@@ -13,6 +13,7 @@ import (
 
 	"github.com/superailabs/miaoqia/services/kernel/db"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
+	aiapi "github.com/superailabs/miaoqia/services/subsystems/aiplatform/api"
 	chnapi "github.com/superailabs/miaoqia/services/subsystems/channels/api"
 	commerceapi "github.com/superailabs/miaoqia/services/subsystems/commerce/api"
 	ccapi "github.com/superailabs/miaoqia/services/subsystems/customercontext/api"
@@ -195,6 +196,12 @@ func TestEveryRoleResolvesBindings(t *testing.T) {
 						_, authz := runtime.Lookup[idapi.Authorizer](b, idapi.AuthorizerBinding)
 						if !sessions || !authz {
 							t.Fatalf("customer-context 的绑定不完整：sessions=%v authz=%v", sessions, authz)
+						}
+					}
+					if m.Name == aiapi.Name {
+						b := envs[i].Bindings
+						if _, ok := runtime.Lookup[aiapi.Gateway](b, aiapi.GatewayBinding); !ok {
+							t.Fatalf("ai-platform 缺少 %s 绑定", aiapi.GatewayBinding)
 						}
 					}
 				}

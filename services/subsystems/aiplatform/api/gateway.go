@@ -226,6 +226,27 @@ func (e *Error) Error() string {
 // LocalGateway 把本地实现包装为经调用管线的接口。各能力都计费且不保证幂等，不自动重试；端点间的主备切换在网关内完成。
 func LocalGateway(impl Gateway) Gateway { return localGateway{impl} }
 
+// NotWiredGateway 在未配置模型目录时提供失败闭合的网关实现：全部能力调用均返回 provider_unavailable，不静默降级。
+type NotWiredGateway struct{}
+
+var _ Gateway = NotWiredGateway{}
+
+func notWiredError() *Error {
+	return &Error{Code: CodeProviderUnavailable, Detail: "ai-platform model catalog not configured"}
+}
+
+func (NotWiredGateway) Generate(context.Context, GenerateRequest) (*GenerateResult, error) {
+	return nil, notWiredError()
+}
+
+func (NotWiredGateway) Classify(context.Context, ClassifyRequest) (*Decision, error) {
+	return nil, notWiredError()
+}
+
+func (NotWiredGateway) Score(context.Context, ScoreRequest) (*Decision, error) {
+	return nil, notWiredError()
+}
+
 type localGateway struct{ impl Gateway }
 
 func (g localGateway) Generate(ctx context.Context, req GenerateRequest) (*GenerateResult, error) {
