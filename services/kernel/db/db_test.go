@@ -2,9 +2,11 @@ package db_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -137,5 +139,156 @@ func TestKernelConstraintsAndRelayPrivileges(t *testing.T) {
 		if _, err := relay.Exec(ctx, sql); err == nil {
 			t.Fatalf("中继越权: %s", sql)
 		}
+	}
+}
+
+func TestPoolOptionsTieringAndOverrides(t *testing.T) {
+	cases := map[string]int32{
+		"detection":        8,
+		"channels":         8,
+		"identity":         8,
+		"customer-context": 4,
+		"pursuit":          4,
+		"search":           4,
+		"governance":       2,
+		"operations":       2,
+		"gateway":          2,
+	}
+	for sub, want := range cases {
+		opts, err := db.PoolOptionsFor(sub, "")
+		if err != nil {
+			t.Fatalf("%s: %v", sub, err)
+		}
+		if opts.MaxConns != want {
+			t.Fatalf("%s: got MaxConns=%d, want %d", sub, opts.MaxConns, want)
+		}
+	}
+	t.Setenv("MIAOQIA_DB_MAX_CONNS", "6")
+	opts, err := db.PoolOptionsFor("governance", "")
+	if err != nil || opts.MaxConns != 6 {
+		t.Fatalf("global override failed: opts=%+v err=%v", opts, err)
+	}
+	opts, err = db.PoolOptionsFor("governance", "3")
+	if err != nil || opts.MaxConns != 3 {
+		t.Fatalf("subsystem override failed: opts=%+v err=%v", opts, err)
+	}
+	if _, err := db.PoolOptionsFor("governance", "0"); err == nil {
+		t.Fatal("expected error for DB_MAX_CONNS=0")
+	}
+	if _, err := db.PoolOptionsFor("governance", "999"); err == nil {
+		t.Fatal("expected error for DB_MAX_CONNS=999")
+	}
+
+	d := testenv.NewDatabase(t)
+	ctx := context.Background()
+	app, err := db.OpenWithOptions(ctx, d.AppDSN, db.PoolOptions{MaxConns: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if got := app.Pool.Config().MaxConns; got != 3 {
+		t.Fatalf("pgxpool MaxConns=%d, want 3", got)
+	}
+}
+
+func TestPruneKernelTables(t *testing.T) {
+	d := testenv.NewDatabase(t)
+	ctx := context.Background()
+	if err := db.Migrate(ctx, d.OwnerDSN, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	oc, err := pgx.Connect(ctx, d.OwnerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed: 5 expired published outbox, 2 fresh published outbox, 2 old unpublished outbox
+	for i := range 5 {
+		if _, err := oc.Exec(ctx,
+			`INSERT INTO kernel_outbox(event_id,topic,partition_key,envelope,created_at,published_at)
+			 VALUES($1,'public.domain','k','{}',now() - interval '20 days', now() - interval '10 days')`,
+			fmt.Sprintf("evt_old_pub_%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 2 {
+		if _, err := oc.Exec(ctx,
+			`INSERT INTO kernel_outbox(event_id,topic,partition_key,envelope,created_at,published_at)
+			 VALUES($1,'public.domain','k','{}',now() - interval '2 days', now() - interval '1 day')`,
+			fmt.Sprintf("evt_fresh_pub_%d", i)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := oc.Exec(ctx,
+			`INSERT INTO kernel_outbox(event_id,topic,partition_key,envelope,created_at,published_at)
+			 VALUES($1,'public.domain','k','{}',now() - interval '30 days', NULL)`,
+			fmt.Sprintf("evt_old_unpub_%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed: 4 expired inbox, 2 fresh inbox
+	for i := range 4 {
+		if _, err := oc.Exec(ctx,
+			`INSERT INTO kernel_inbox(consumer,event_id,processed_at)
+			 VALUES('c1',$1,now() - interval '20 days')`,
+			fmt.Sprintf("evt_old_in_%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 2 {
+		if _, err := oc.Exec(ctx,
+			`INSERT INTO kernel_inbox(consumer,event_id,processed_at)
+			 VALUES('c1',$1,now() - interval '1 day')`,
+			fmt.Sprintf("evt_fresh_in_%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oc.Close(ctx)
+
+	app, err := db.Open(ctx, d.AppDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	// Bounded pass: BatchSize=2, MaxBatches=1 deletes at most 2 of each
+	res, err := app.PruneKernelTables(ctx, db.PruneOptions{
+		OutboxRetention: 7 * 24 * time.Hour,
+		InboxRetention:  14 * 24 * time.Hour,
+		BatchSize:       2,
+		MaxBatches:      1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OutboxDeleted != 2 || res.InboxDeleted != 2 {
+		t.Fatalf("first bounded pass got %+v, want 2/2", res)
+	}
+
+	// Second pass clears remaining expired rows only
+	res2, err := app.PruneKernelTables(ctx, db.PruneOptions{
+		OutboxRetention: 7 * 24 * time.Hour,
+		InboxRetention:  14 * 24 * time.Hour,
+		BatchSize:       2,
+		MaxBatches:      10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.OutboxDeleted != 3 || res2.InboxDeleted != 2 {
+		t.Fatalf("second pass got %+v, want 3/2", res2)
+	}
+
+	// Verify unpublished & fresh rows remain intact
+	var outboxLeft, unpubLeft, inboxLeft int
+	if err := app.Pool.QueryRow(ctx, `SELECT count(*) FROM kernel_outbox`).Scan(&outboxLeft); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Pool.QueryRow(ctx, `SELECT count(*) FROM kernel_outbox WHERE published_at IS NULL`).Scan(&unpubLeft); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Pool.QueryRow(ctx, `SELECT count(*) FROM kernel_inbox`).Scan(&inboxLeft); err != nil {
+		t.Fatal(err)
+	}
+	if outboxLeft != 4 || unpubLeft != 2 || inboxLeft != 2 {
+		t.Fatalf("remaining counts outbox=%d unpub=%d inbox=%d, want 4/2/2", outboxLeft, unpubLeft, inboxLeft)
 	}
 }

@@ -58,7 +58,10 @@ func TestEveryRoleResolvesBindings(t *testing.T) {
 	}
 	orig := openDB
 	// 连接池惰性建立连接：组装与启动不应访问数据库
-	openDB = func(ctx context.Context, _ string) (*db.DB, error) {
+	openDB = func(ctx context.Context, _ string, opts db.PoolOptions) (*db.DB, error) {
+		if opts.MaxConns < 1 || opts.MaxConns > db.DefaultMaxConns {
+			return nil, fmt.Errorf("unexpected pool max conns %d", opts.MaxConns)
+		}
 		pool, err := pgxpool.New(ctx, "postgres://unused@127.0.0.1:1/unused")
 		return &db.DB{Pool: pool}, err
 	}

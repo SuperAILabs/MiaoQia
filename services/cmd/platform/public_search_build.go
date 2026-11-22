@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/superailabs/miaoqia/services/kernel/db"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/transportsecurity"
 	"github.com/superailabs/miaoqia/services/subsystems/search"
@@ -33,7 +34,11 @@ func publicSearchBuild(ctx context.Context, role string, args []string, input io
 	if err != nil {
 		return err
 	}
-	database, err := openDB(ctx, dsn)
+	opts, err := db.PoolOptionsFor("search", os.Getenv(publicSearchPrefix+"DB_MAX_CONNS"))
+	if err != nil {
+		return err
+	}
+	database, err := openDB(ctx, dsn, opts)
 	if err != nil {
 		return err
 	}

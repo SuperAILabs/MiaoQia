@@ -27,7 +27,7 @@ func Ingest(ctx context.Context, tx pgx.Tx, env *outbox.Envelope) error {
 		tenant = &d.Tenant
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO audit_entries (id, event_id, tenant_id, actor, actor_kind, subsystem, action, resource, result, basis, occurred_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11) ON CONFLICT (event_id) DO NOTHING`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11) ON CONFLICT (event_id, occurred_at) DO NOTHING`,
 		ids.New("aud"), env.ID, tenant, d.Actor, d.ActorKind, d.Subsystem, d.Action, d.Resource, d.Result, d.Basis, d.OccurredAt)
 	return err
 }

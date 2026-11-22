@@ -102,7 +102,11 @@ func assemblePublicSearch(ctx context.Context, log *slog.Logger, role string, br
 	if role == publicSearchConsumer && (len(brokers) == 0 || strings.TrimSpace(brokers[0]) == "") {
 		return nil, nil, closeAll, errors.New("public search consumer requires MIAOQIA_KAFKA_BROKERS")
 	}
-	database, err := openDB(ctx, dsn)
+	opts, err := db.PoolOptionsFor("search", env.Config("DB_MAX_CONNS"))
+	if err != nil {
+		return nil, nil, closeAll, fmt.Errorf("public search pool options: %w", err)
+	}
+	database, err := openDB(ctx, dsn, opts)
 	if err != nil {
 		return nil, nil, closeAll, fmt.Errorf("public search database: %w", err)
 	}

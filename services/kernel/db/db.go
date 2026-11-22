@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +20,61 @@ import (
 
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 )
+
+const (
+	// DefaultMaxConns caps each subsystem pool so multi-subsystem roles do not
+	// multiply connections by NumCPU and exhaust PostgreSQL max_connections.
+	DefaultMaxConns        int32 = 8
+	DefaultMaxConnIdleTime       = 5 * time.Minute
+	DefaultMaxConnLifetime       = 30 * time.Minute
+)
+
+// PoolOptions configures bounded per-subsystem pgxpool limits. Zero values use
+// defaults unless the DSN itself explicitly sets pool_max_conns / idle / lifetime.
+type PoolOptions struct {
+	MaxConns        int32
+	MinConns        int32
+	MaxConnIdleTime time.Duration
+	MaxConnLifetime time.Duration
+}
+
+// DefaultPoolOptions returns tiered connection pool bounds for a subsystem.
+func DefaultPoolOptions(subsystem string) PoolOptions {
+	var maxConns int32
+	switch subsystem {
+	case "acquisition", "evidence", "domain-intelligence", "detection", "channels", "identity":
+		maxConns = 8
+	case "customer-context", "pursuit", "learning", "search", "entity-graph", "research", "assessment":
+		maxConns = 4
+	case "commerce", "governance", "operations", "gateway", "ai-platform":
+		maxConns = 2
+	default:
+		maxConns = DefaultMaxConns
+	}
+	return PoolOptions{
+		MaxConns:        maxConns,
+		MaxConnIdleTime: DefaultMaxConnIdleTime,
+		MaxConnLifetime: DefaultMaxConnLifetime,
+	}
+}
+
+// PoolOptionsFor resolves tiered pool options with optional per-subsystem or
+// global MIAOQIA_DB_MAX_CONNS overrides.
+func PoolOptionsFor(subsystem, override string) (PoolOptions, error) {
+	opts := DefaultPoolOptions(subsystem)
+	raw := strings.TrimSpace(override)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("MIAOQIA_DB_MAX_CONNS"))
+	}
+	if raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 256 {
+			return PoolOptions{}, fmt.Errorf("invalid DB_MAX_CONNS %q (want 1..256)", raw)
+		}
+		opts.MaxConns = int32(n)
+	}
+	return opts, nil
+}
 
 //go:embed kernel.sql
 var kernelFS embed.FS
@@ -32,9 +90,44 @@ type DB struct {
 	Pool *pgxpool.Pool
 }
 
-// Open 以应用账号连接子系统数据库。
+// Open 以应用账号连接子系统数据库，采用受控的默认连接池上限。
 func Open(ctx context.Context, dsn string) (*DB, error) {
-	pool, err := pgxpool.New(ctx, dsn)
+	opts, err := PoolOptionsFor("", "")
+	if err != nil {
+		return nil, err
+	}
+	return OpenWithOptions(ctx, dsn, opts)
+}
+
+// OpenWithOptions 以显式连接池上限打开子系统数据库。若 DSN 已显式声明 pool_max_conns 且 opts.MaxConns<=0，
+// 则保留 DSN 设置；否则采用 opts.MaxConns（缺省 DefaultMaxConns），避免多子系统进程放大连接数。
+func OpenWithOptions(ctx context.Context, dsn string, opts PoolOptions) (*DB, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if opts.MaxConns < 0 || opts.MinConns < 0 || (opts.MaxConns > 0 && opts.MinConns > opts.MaxConns) {
+		return nil, fmt.Errorf("invalid pool options: min=%d max=%d", opts.MinConns, opts.MaxConns)
+	}
+	if opts.MaxConns > 0 {
+		cfg.MaxConns = opts.MaxConns
+	} else if !strings.Contains(dsn, "pool_max_conns") && cfg.MaxConns > DefaultMaxConns {
+		cfg.MaxConns = DefaultMaxConns
+	}
+	if opts.MinConns > 0 {
+		cfg.MinConns = opts.MinConns
+	}
+	if opts.MaxConnIdleTime > 0 {
+		cfg.MaxConnIdleTime = opts.MaxConnIdleTime
+	} else if !strings.Contains(dsn, "pool_max_conn_idle_time") {
+		cfg.MaxConnIdleTime = DefaultMaxConnIdleTime
+	}
+	if opts.MaxConnLifetime > 0 {
+		cfg.MaxConnLifetime = opts.MaxConnLifetime
+	} else if !strings.Contains(dsn, "pool_max_conn_lifetime") {
+		cfg.MaxConnLifetime = DefaultMaxConnLifetime
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

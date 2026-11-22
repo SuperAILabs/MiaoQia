@@ -22,7 +22,7 @@
 |---|---|---|
 | HTTP 与契约 | 标准库 `net/http` + ogen（由 OpenAPI 生成服务端与客户端） | 契约先行，生成代码不手改 |
 | 领域类型生成 | go-jsonschema | 由 JSON Schema 生成结构体（流程见 [代码库结构](09-codebase-structure.md#5-代码生成)） |
-| 数据访问 | pgx v5 + sqlc | SQL 优先、编译期类型安全、直接设置 RLS 会话变量 |
+| 数据访问 | pgx v5 | SQL 优先、分级连接池上限、直接设置 RLS 会话变量 |
 | 迁移 | goose | 每子系统独立迁移目录 |
 | 事件 | franz-go | 纯 Go、功能完整的 Kafka 客户端 |
 | 工作流 | Temporal Go SDK + `workflowcheck` | 参考实现，静态检查确定性 |
@@ -63,7 +63,7 @@
 
 | 领域 | 选型 | 说明 |
 |---|---|---|
-| 事务数据库 | **PostgreSQL 17+**（CloudNativePG，ADR-0007） | RLS、分区、只读副本、PITR |
+| 事务数据库 | **PostgreSQL 17+**（CloudNativePG + PgBouncer + pgBackRest，ADR-0007） | RLS、按月分区、只读副本、集群级 WAL 持续归档与 PITR；公共数据面与租户 Cell 物理分群 |
 | 对象存储 | **受测S3公共子集**；生产使用 IaaS 供应商对象存储（ADR-0014 价格例外）；私有部署与 `staging` 使用 Ceph RGW（Rook） | MinIO 社区版已停止积极维护，不采用 |
 | 检索 | **OpenSearch 3.x**（自建，OpenSearch Operator；ADR-0007、ADR-0013） | 中文分词、全文与结构化检索、percolator；版本化索引与别名切换；不建向量索引 |
 | 图查询读模型 | M3 末以真实查询基准测试后选定，候选：PostgreSQL 递归查询、Apache AGE、NebulaGraph | 接口已固定为 `GraphQuery`；M4 才需要 |

@@ -254,12 +254,13 @@ TenantSide:
 
 ## 8. 数据库设计约定
 
-- 每个子系统一个逻辑数据库；数据库内按信息领域或聚合划分 schema；
+- 每个子系统一个逻辑数据库；数据库内按信息领域或聚合划分 schema；常驻生产与共享开发环境按物理双集群隔离：`pg-public` 承载公共数据面（`acq`、`evd`、`dom`、`ent`、`sea_public`），`pg-cell-01` 承载平台与租户在线事务面，同集群使用集群级物理 WAL 持续归档（`pgBackRest`）保证跨子系统库的一致恢复点（LSN）；
+- 连接池按子系统负载分级设置上限（高频 8、中频 4、低频 2，可由 `MIAOQIA_DB_MAX_CONNS` 或子系统级 `DB_MAX_CONNS` 覆盖），未建表且无运行逻辑的子系统不初始化空连接池；多副本生产环境在业务应用与 PostgreSQL 间前置 PgBouncer（Transaction Pooling），而持有会话级咨询锁或 `LISTEN` 的 `outbox-relay` 与 `scheduler` 走独立直连或 Session Pooling；
 - 迁移工具按语言统一（见 [技术选型](08-technology-stack.md)），迁移必须向前兼容，至少支持“扩展—迁移—收缩”三步；
-- 大表按时间分区（领域事实、抓取记录、信号、审计）；
+- 纯追加时序大表（无跨时间全局唯一或子表外键约束，如 `audit_entries`）采用原生按月范围分区并保留 `DEFAULT` 兜底分区；含全局唯一键或子表外键约束的版本/历史表（如 `dom_fact_versions`、`det_matches`、`acq_fetch_attempts`）保持主表结构完整，并通过当前态强类型结构化读表（如 `dom_proc_notices_current`）承接高频过滤与统计汇总；
 - 租户域表全部带 `tenant_id`，启用行级安全（RLS），会话变量由数据访问层从请求上下文设置；
-- 事务性发件箱表与消费去重表（`contracts/storage/kernel.sql`）存在于每个子系统数据库中，由内核迁移创建；
-- 禁止数据库触发器承载业务逻辑。
+- 事务性发件箱表与消费去重表（`contracts/storage/kernel.sql`）存在于每个子系统数据库中，由内核迁移创建；`scheduler` 按小时分批裁剪已发布超期 `kernel_outbox` 记录（默认 7 天，永不删除未发布记录）与超过主题保留期加缓冲的 `kernel_inbox` 记录（公共域 45 天、租户与平台域 14 天）；
+- 允许数据库触发器执行不可变性与审计元数据完整性守卫，禁止触发器承载跨表业务逻辑流转。
 
 ## 9. 派生数据与重建
 

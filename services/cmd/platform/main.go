@@ -370,7 +370,7 @@ func run(ctx context.Context, log *slog.Logger, role string) error {
 }
 
 // openDB 打开子系统数据库（测试替换为不连接的实现）。
-var openDB = db.Open
+var openDB = db.OpenWithOptions
 
 // assemble 按角色与绑定配置加载并启动子系统（登记绑定），不开始服务或消费；返回的 closeAll 关闭已打开的数据库。
 // 被加载子系统所依赖的绑定在这里必须全部可解析，否则子系统的 Start 返回错误，进程不启动。
@@ -430,7 +430,11 @@ func assemble(ctx context.Context, log *slog.Logger, role string, brokers []stri
 		env := &runtime.Env{DataScope: scopes[m.Name], Cell: spec.Cell, Role: role, Brokers: brokers, Log: log.With("subsystem", m.Name), Bindings: bindings,
 			Config: func(k string) string { return os.Getenv(envKey(m.Name, k)) }}
 		if m.Database != "" && (m.Consumers != nil || m.Routes != nil || m.Start != nil) {
-			d, err := openDB(ctx, os.Getenv(envKey(m.Name, "DB_DSN")))
+			opts, err := db.PoolOptionsFor(m.Name, env.Config("DB_MAX_CONNS"))
+			if err != nil {
+				return nil, nil, closeAll, fmt.Errorf("%s 数据库连接池配置：%w", m.Name, err)
+			}
+			d, err := openDB(ctx, os.Getenv(envKey(m.Name, "DB_DSN")), opts)
 			if err != nil {
 				return nil, nil, closeAll, fmt.Errorf("%s 数据库：%w", m.Name, err)
 			}
@@ -673,15 +677,30 @@ func runScheduler(ctx context.Context, log *slog.Logger, loaded []runtime.Module
 func collectJobs(loaded []runtime.Module, envs []*runtime.Env) ([]scheduler.Bound, error) {
 	var jobs []scheduler.Bound
 	for i, m := range loaded {
-		if m.Jobs == nil {
-			continue
+		if m.Jobs != nil {
+			declared, err := m.Jobs(envs[i])
+			if err != nil {
+				return nil, fmt.Errorf("%s 定时任务：%w", m.Name, err)
+			}
+			for _, j := range declared {
+				jobs = append(jobs, scheduler.Bound{Job: j, DB: envs[i].DB})
+			}
 		}
-		declared, err := m.Jobs(envs[i])
-		if err != nil {
-			return nil, fmt.Errorf("%s 定时任务：%w", m.Name, err)
-		}
-		for _, j := range declared {
-			jobs = append(jobs, scheduler.Bound{Job: j, DB: envs[i].DB})
+		if envs[i].DB != nil {
+			subDB := envs[i].DB
+			opts := db.DefaultPruneOptions(envs[i].DataScope)
+			jobs = append(jobs, scheduler.Bound{
+				Job: scheduler.Job{
+					Name:    m.Name + ".prune-kernel-tables",
+					Every:   time.Hour,
+					Timeout: 5 * time.Minute,
+					Run: func(ctx context.Context) (int, error) {
+						res, err := subDB.PruneKernelTables(ctx, opts)
+						return int(res.OutboxDeleted + res.InboxDeleted), err
+					},
+				},
+				DB: subDB,
+			})
 		}
 	}
 	return jobs, scheduler.Validate(jobs)

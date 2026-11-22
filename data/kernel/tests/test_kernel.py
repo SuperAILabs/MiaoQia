@@ -146,3 +146,83 @@ def test_deadline_transaction_sets_local_timeouts_and_read_only(database):
         assert conn.execute(text("SELECT current_setting('transaction_read_only')")).scalar() == "off"
     with pytest.raises(TimeoutError), reqctx.use(tenant("tnt_a")), d.tx(deadline=time.monotonic() + 0.5):
         pass
+
+
+def test_pool_size_for_tiers_and_overrides(monkeypatch):
+    monkeypatch.delenv("MIAOQIA_DB_MAX_CONNS", raising=False)
+    assert db.pool_size_for("acquisition") == (6, 2)
+    assert db.pool_size_for("entity-graph") == (4, 2)
+    assert db.pool_size_for("other") == (5, 2)
+    monkeypatch.setenv("MIAOQIA_DB_MAX_CONNS", "4")
+    assert db.pool_size_for("acquisition") == (2, 2)
+    assert db.pool_size_for("acquisition", "1") == (1, 0)
+    with pytest.raises(ValueError):
+        db.pool_size_for("acquisition", "0")
+    with pytest.raises(ValueError):
+        db.pool_size_for("acquisition", "500")
+
+
+def test_prune_kernel_tables(database):
+    db.migrate(database["owner"])
+    import psycopg
+
+    with psycopg.connect(database["owner"], autocommit=True) as c:
+        for i in range(5):
+            c.execute(
+                "INSERT INTO kernel_outbox(event_id, topic, partition_key, envelope, created_at, published_at) "
+                "VALUES(%s, 'public.domain', 'k', '{}', now() - interval '20 days', now() - interval '10 days')",
+                (f"evt_py_old_pub_{i}",),
+            )
+        for i in range(2):
+            c.execute(
+                "INSERT INTO kernel_outbox(event_id, topic, partition_key, envelope, created_at, published_at) "
+                "VALUES(%s, 'public.domain', 'k', '{}', now() - interval '2 days', now() - interval '1 day')",
+                (f"evt_py_fresh_pub_{i}",),
+            )
+            c.execute(
+                "INSERT INTO kernel_outbox(event_id, topic, partition_key, envelope, created_at, published_at) "
+                "VALUES(%s, 'public.domain', 'k', '{}', now() - interval '30 days', NULL)",
+                (f"evt_py_unpub_{i}",),
+            )
+        for i in range(4):
+            c.execute(
+                "INSERT INTO kernel_inbox(consumer, event_id, processed_at) "
+                "VALUES('c1', %s, now() - interval '60 days')",
+                (f"evt_py_old_in_{i}",),
+            )
+        for i in range(2):
+            c.execute(
+                "INSERT INTO kernel_inbox(consumer, event_id, processed_at) "
+                "VALUES('c1', %s, now() - interval '5 days')",
+                (f"evt_py_fresh_in_{i}",),
+            )
+
+    d = db.Database(database["app"], pool_size=2, max_overflow=1)
+    try:
+        with d.engine.begin() as conn:
+            out_n, in_n = outbox.prune_kernel_tables(
+                conn,
+                outbox_retention_seconds=7 * 86400,
+                inbox_retention_seconds=45 * 86400,
+                batch_size=2,
+                max_batches=1,
+            )
+        assert (out_n, in_n) == (2, 2)
+
+        with d.engine.begin() as conn:
+            out_n2, in_n2 = outbox.prune_kernel_tables(
+                conn,
+                outbox_retention_seconds=7 * 86400,
+                inbox_retention_seconds=45 * 86400,
+                batch_size=2,
+                max_batches=10,
+            )
+        assert (out_n2, in_n2) == (3, 2)
+
+        with d.engine.connect() as conn:
+            outbox_left = conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one()
+            unpub_left = conn.execute(text("SELECT count(*) FROM kernel_outbox WHERE published_at IS NULL")).scalar_one()
+            inbox_left = conn.execute(text("SELECT count(*) FROM kernel_inbox")).scalar_one()
+        assert (outbox_left, unpub_left, inbox_left) == (4, 2, 2)
+    finally:
+        d.close()

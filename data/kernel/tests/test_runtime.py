@@ -117,7 +117,7 @@ def test_worker_role_opens_database_and_stops_workers_without_scheduler(runtime_
     runtime.run("test", "worker", [module])
 
     assert sorted(finished.get_nowait() for _ in worker_names) == sorted(worker_names)
-    database_factory.assert_called_once_with("worker-dsn")
+    database_factory.assert_called_once_with("worker-dsn", pool_size=5, max_overflow=2)
     workers.assert_called_once_with(runtime.Env(role="worker", brokers="", db=database, subsystem="test"))
     consumers.assert_not_called()
     jobs.assert_not_called()

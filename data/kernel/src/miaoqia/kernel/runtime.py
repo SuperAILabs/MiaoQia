@@ -18,7 +18,7 @@ from typing import Callable
 
 import yaml
 
-from . import db, scheduler, tracing
+from . import db, outbox, scheduler, tracing
 from .consumer import Consumer
 from .scopes import instance_scope, role_scopes
 
@@ -107,13 +107,33 @@ def run(unit: str, role: str, modules: list[Module]) -> None:
         worker_factory = module.workers if run_workers else None
         if not (consumer_factory or job_factory or worker_factory):
             continue
-        database = db.Database(os.environ[env_key(module.name, "DB_DSN")]) if module.database else None
+        if module.database:
+            pool_size, max_overflow = db.pool_size_for(module.name, os.environ.get(env_key(module.name, "DB_MAX_CONNS"), ""))
+            database = db.Database(os.environ[env_key(module.name, "DB_DSN")], pool_size=pool_size, max_overflow=max_overflow)
+        else:
+            database = None
         env = Env(role=role, brokers=brokers, db=database, subsystem=module.name, data_scope=scopes[module.name],
                   cell=spec.get("cell", ""))
         if consumer_factory:
             consumers.extend(consumer_factory(env))
         if job_factory:
             jobs.extend(job_factory(env))
+        if run_jobs and database is not None:
+            inbox_days = 45 if scopes[module.name] == "public" else 14
+            sub_db = database
+
+            def _prune(_deadline: float, _db: db.Database = sub_db, _inbox_days: int = inbox_days) -> int:
+                with _db.engine.begin() as conn:
+                    out_n, in_n = outbox.prune_kernel_tables(conn, inbox_retention_seconds=_inbox_days * 86400)
+                return out_n + in_n
+
+            jobs.append(scheduler.Job(
+                name=f"{module.name}.prune-kernel-tables",
+                every=3600.0,
+                timeout=300.0,
+                run=_prune,
+                database=sub_db,
+            ))
         if worker_factory:
             workers.extend(worker_factory(env))
     runner = scheduler.Runner(jobs) if jobs else None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import time
 from importlib import resources
 from typing import Iterator
@@ -10,6 +11,32 @@ from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.engine import Engine
 
 from . import reqctx
+
+_POOL_TIERS: dict[str, tuple[int, int]] = {
+    "acquisition": (6, 2),
+    "evidence": (6, 2),
+    "domain-intelligence": (6, 2),
+    "entity-graph": (4, 2),
+}
+
+
+def pool_size_for(subsystem: str, override: str = "") -> tuple[int, int]:
+    """Return bounded (pool_size, max_overflow) for a Python subsystem.
+
+    Honors per-subsystem override (MIAOQIA_<SUBSYSTEM>_DB_MAX_CONNS) or global
+    MIAOQIA_DB_MAX_CONNS (1..256), ensuring pool_size + max_overflow <= limit.
+    """
+    raw = override.strip() or os.environ.get("MIAOQIA_DB_MAX_CONNS", "").strip()
+    if raw:
+        try:
+            limit = int(raw)
+        except ValueError as err:
+            raise ValueError(f"invalid DB_MAX_CONNS {raw!r} (want 1..256)") from err
+        if limit < 1 or limit > 256:
+            raise ValueError(f"invalid DB_MAX_CONNS {raw!r} (want 1..256)")
+        overflow = min(2, max(0, limit - 1))
+        return max(1, limit - overflow), overflow
+    return _POOL_TIERS.get(subsystem, (5, 2))
 
 
 def kernel_sql() -> str:
@@ -22,12 +49,30 @@ def _url(dsn: str) -> str:
 
 
 class Database:
-    def __init__(self, dsn: str, pool_size: int = 5, *, pool_timeout: float = 5.0):
+    def __init__(
+        self,
+        dsn: str,
+        pool_size: int = 5,
+        *,
+        max_overflow: int = 2,
+        pool_timeout: float = 5.0,
+        pool_recycle: int = 1800,
+    ):
         if type(pool_timeout) not in (int, float) or not 0 < pool_timeout <= 30:
             raise ValueError("invalid pool timeout")
+        if pool_size < 1 or max_overflow < 0:
+            raise ValueError("invalid pool bounds")
         self.pool_timeout = float(pool_timeout)
-        self.engine: Engine = create_engine(_url(dsn), pool_size=pool_size,
-                                             pool_timeout=pool_timeout, pool_pre_ping=True)
+        self.pool_size = pool_size
+        self.max_overflow = max_overflow
+        self.engine: Engine = create_engine(
+            _url(dsn),
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=pool_timeout,
+            pool_recycle=pool_recycle,
+            pool_pre_ping=True,
+        )
 
     def close(self) -> None:
         self.engine.dispose()

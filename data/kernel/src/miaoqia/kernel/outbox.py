@@ -129,3 +129,63 @@ class Writer:
         )
         conn.execute(text("SELECT pg_notify('kernel_outbox', '')"))
         return env
+
+
+def prune_kernel_tables(
+    conn: Connection,
+    *,
+    outbox_retention_seconds: float = 7 * 86400,
+    inbox_retention_seconds: float = 45 * 86400,
+    batch_size: int = 5000,
+    max_batches: int = 20,
+) -> tuple[int, int]:
+    """Delete expired published kernel_outbox rows and expired kernel_inbox rows in bounded batches.
+
+    Unpublished outbox rows (published_at IS NULL) are never deleted.
+    """
+    if outbox_retention_seconds < 1 or inbox_retention_seconds < 1:
+        raise ValueError("prune retention must be at least 1 second")
+    if batch_size < 1 or batch_size > 50000:
+        raise ValueError("prune batch_size must be in 1..50000")
+    if max_batches < 1:
+        raise ValueError("prune max_batches must be >= 1")
+
+    outbox_deleted = 0
+    for _ in range(max_batches):
+        res = conn.execute(
+            text("""
+                DELETE FROM kernel_outbox
+                WHERE seq IN (
+                    SELECT seq FROM kernel_outbox
+                    WHERE published_at IS NOT NULL
+                      AND published_at < now() - make_interval(secs => :secs)
+                    ORDER BY seq
+                    LIMIT :lim
+                )
+            """),
+            {"secs": float(outbox_retention_seconds), "lim": batch_size},
+        )
+        n = int(res.rowcount or 0)
+        outbox_deleted += n
+        if n < batch_size:
+            break
+
+    inbox_deleted = 0
+    for _ in range(max_batches):
+        res = conn.execute(
+            text("""
+                DELETE FROM kernel_inbox
+                WHERE ctid IN (
+                    SELECT ctid FROM kernel_inbox
+                    WHERE processed_at < now() - make_interval(secs => :secs)
+                    LIMIT :lim
+                )
+            """),
+            {"secs": float(inbox_retention_seconds), "lim": batch_size},
+        )
+        n = int(res.rowcount or 0)
+        inbox_deleted += n
+        if n < batch_size:
+            break
+
+    return outbox_deleted, inbox_deleted
