@@ -232,6 +232,188 @@ export type PolicyForm = {
   notify: Record<string, unknown>;
 };
 
+export type NoticeVersion = {
+  id: string;
+  version: number;
+};
+
+export type ModelRef = {
+  endpoint: string;
+  provider: string;
+  model: string;
+  version: string;
+};
+
+export type A02Citation = {
+  evidence_ref: string;
+  snapshot_ref: string;
+  source_id: string;
+  source_key: string;
+  observed_at: string;
+  locator: {
+    block?: number;
+    block_end?: number;
+    row?: number;
+    col?: number;
+    char_start?: number;
+    char_end?: number;
+    [key: string]: unknown;
+  };
+  quote: string;
+};
+
+export type A02AwardFact = {
+  field: string;
+  winner_name: string;
+  citation: A02Citation;
+};
+
+export type A02Unknown = {
+  topic: string;
+  reason: string;
+};
+
+export type A02Recommendation =
+  | "verify_entity_identity"
+  | "verify_contract_role"
+  | "verify_supply_window"
+  | string;
+
+export type A02Report = {
+  template: string;
+  notice: NoticeVersion;
+  facts: A02AwardFact[];
+  inferences: string[];
+  unknowns: A02Unknown[];
+  recommendations: A02Recommendation[];
+  partial: boolean;
+  reads_used: number;
+  model_calls_used: number;
+  model?: ModelRef;
+  invocation_id?: string;
+};
+
+export type WinnerHistorySummary = {
+  winner_name: string;
+  uscc?: string;
+  award_count: number;
+  recent_award_count_90d: number;
+  total_award_amount_cny?: string;
+  recent_notice_ids?: string[];
+  source_coverage: string;
+};
+
+export type ResearchCase = {
+  id: string;
+  tenant_id: string;
+  org_unit_id: string;
+  template: string;
+  notice: NoticeVersion;
+  signal_id?: string;
+  status: "completed" | "partial" | string;
+  reused: boolean;
+  report: A02Report;
+  winner_history?: WinnerHistorySummary[];
+  data_as_of: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type CreateA02CaseRequest = {
+  org_unit_id: string;
+  notice: NoticeVersion;
+  signal_id?: string;
+  use_model?: boolean;
+  force_refresh?: boolean;
+};
+
+export type AssessmentDimension = {
+  id: string;
+  kind: "hard_gate" | "rule_feature" | string;
+  status: "pass" | "fail" | "unknown" | string;
+  reason: string;
+  evidence_ref?: string;
+};
+
+export type SupplyInputs = {
+  winner_identified?: boolean;
+  winner_org_id?: string;
+  winner_name?: string;
+  winner_evidence_ref?: string;
+  self_org_ids?: string[] | null;
+  blocked_org_ids?: string[] | null;
+  fact_categories?: string[];
+  target_categories?: string[];
+  category_evidence_ref?: string;
+  fact_region?: string;
+  target_regions?: string[];
+  region_evidence_ref?: string;
+  amount_cny?: number;
+  amount_currency?: string;
+  large_amount_cny?: number;
+  amount_evidence_ref?: string;
+  customer_org_ids?: string[] | null;
+  winner_buys_our_categories?: boolean;
+  winner_award_count?: number;
+  winner_value_evidence_ref?: string;
+  event_type?: string;
+  contact_window_open?: boolean;
+  contact_window_evidence_ref?: string;
+  winner_credit_risk_count?: number;
+  payment_risk_evidence_ref?: string;
+  winner_uses_competitor_brands?: boolean;
+  competitor_brand_evidence_ref?: string;
+};
+
+export type CreateAssessmentRequest = {
+  org_unit_id: string;
+  subject_id: string;
+  signal_id?: string;
+  research_case_id?: string;
+  framework_id?: string;
+  inputs: SupplyInputs;
+};
+
+export type AssessmentDecision = {
+  id: string;
+  assessment_id: string;
+  tenant_id: string;
+  org_unit_id: string;
+  action: "pursue" | "hold" | "drop" | string;
+  rationale: string;
+  overrides_failed_gate: boolean;
+  approval_id?: string;
+  state: "draft" | "pending_approval" | "recorded" | string;
+  decided_by: string;
+  created_at: string;
+};
+
+export type Assessment = {
+  id: string;
+  tenant_id: string;
+  org_unit_id: string;
+  subject_id: string;
+  signal_id?: string;
+  research_case_id?: string;
+  framework_id: string;
+  framework_version: string;
+  hard_gates: AssessmentDimension[];
+  rule_features: AssessmentDimension[];
+  unknown_dimensions: string[];
+  hard_gate_status: "pass" | "fail" | "unknown" | string;
+  recommendation: "pursue" | "review" | "hold" | "drop" | string;
+  status: "open" | "decided" | string;
+  decisions?: AssessmentDecision[];
+  created_by: string;
+  created_at: string;
+};
+
+export type RecordDecisionRequest = {
+  action: "pursue" | "hold" | "drop";
+  rationale: string;
+  request_approval?: boolean;
+};
+
 export type ApiFailure = {
   kind: "unauthenticated" | "forbidden" | "not_found" | "unavailable" | "unknown";
   problem: Problem;
@@ -404,6 +586,34 @@ export class MiaoQiaApi {
 
   confirmBinding(linkToken: string, confirmation: string, oauthCode?: string) {
     return this.sendJson<BindingConfirmation>("POST", "/v1/channels/bindings:confirm", { link_token: linkToken, confirmation, ...(oauthCode ? { oauth_code: oauthCode } : {}) }, { "Idempotency-Key": `web-bind-confirm-${crypto.randomUUID()}` });
+  }
+
+  listResearchCases(limit?: number) {
+    return this.get<{ items: ResearchCase[] }>("/v1/research/cases", { limit: limit !== undefined ? String(limit) : undefined });
+  }
+
+  getResearchCase(caseId: string) {
+    return this.get<ResearchCase>(`/v1/research/cases/${encodeURIComponent(caseId)}`);
+  }
+
+  createResearchCase(req: CreateA02CaseRequest) {
+    return this.sendJson<ResearchCase>("POST", "/v1/research/cases", req);
+  }
+
+  listAssessments(limit?: number) {
+    return this.get<{ items: Assessment[] }>("/v1/assessments", { limit: limit !== undefined ? String(limit) : undefined });
+  }
+
+  getAssessment(assessmentId: string) {
+    return this.get<Assessment>(`/v1/assessments/${encodeURIComponent(assessmentId)}`);
+  }
+
+  createAssessment(req: CreateAssessmentRequest) {
+    return this.sendJson<Assessment>("POST", "/v1/assessments", req);
+  }
+
+  recordAssessmentDecision(assessmentId: string, req: RecordDecisionRequest) {
+    return this.sendJson<AssessmentDecision>("POST", `/v1/assessments/${encodeURIComponent(assessmentId)}/decisions`, req);
   }
 }
 
