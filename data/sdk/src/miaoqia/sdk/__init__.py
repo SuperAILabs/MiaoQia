@@ -4,6 +4,6 @@
 从而满足“每个解析字段都可回到原文”。
 """
 from .document import Document, Span
-from .extraction import ExtractionContext, ExtractionResult, Extractor
+from .extraction import ExtractionContext, ExtractionResult, Extractor, verify_quote_span
 
-__all__ = ["Document", "Span", "ExtractionContext", "ExtractionResult", "Extractor"]
+__all__ = ["Document", "Span", "ExtractionContext", "ExtractionResult", "Extractor", "verify_quote_span"]

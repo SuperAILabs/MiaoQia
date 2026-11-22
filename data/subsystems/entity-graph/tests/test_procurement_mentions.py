@@ -1,0 +1,426 @@
+"""Public procurement organization mention harvesting tests with real PostgreSQL."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+from sqlalchemy import text
+
+from miaoqia.entity_graph import MIGRATIONS
+from miaoqia.entity_graph.api.procurement_mentions import (
+    SOURCE_COVERAGE,
+    get_public_org_profile,
+    harvest_procurement_notice,
+    list_public_org_mentions,
+    normalize_org_name,
+    profile_key_for,
+)
+from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+from miaoqia.kernel import db, ids, reqctx
+
+WRITER = reqctx.service("procurement-mentions-test")
+
+USCC_A = "91330881MA28F1234X"
+USCC_B = "91130000104365226A"
+USCC_LINKED = "91000000000000000K"
+
+
+def _org(name: str, *, uscc: str | None = None, ev: str | None = None) -> dict:
+    ref = ev or ids.new("ev")
+    out: dict = {
+        "name_raw": name,
+        "prov": {"evidence_ref": ref, "method": "rule", "confidence": 0.95},
+    }
+    if uscc is not None:
+        out["uscc"] = uscc
+        out["uscc_prov"] = {"evidence_ref": ids.new("ev"), "method": "rule", "confidence": 0.95}
+    return out
+
+
+def _notice_base(*, notice_type: str, fact_id: str | None = None, version: int = 1,
+                 observed_at: str = "2026-11-20T01:00:00Z",
+                 recorded_at: str = "2026-11-20T01:05:00Z") -> dict:
+    return {
+        "id": fact_id or ids.new("ntc"),
+        "version": version,
+        "notice_type": notice_type,
+        "observed_at": observed_at,
+        "recorded_at": recorded_at,
+        "lots": [{"lot_key": "1"}],
+    }
+
+
+def test_domain_normalization_and_profile_keys():
+    assert normalize_org_name("  联硕电脑（重庆）　有限公司 ") == "联硕电脑(重庆) 有限公司"
+    assert normalize_org_name("联硕电脑（重庆）有限公司") == "联硕电脑(重庆)有限公司"
+    assert profile_key_for("联硕电脑（重庆）有限公司", USCC_A) == (f"uscc:{USCC_A}", "uscc")
+    assert profile_key_for("联硕电脑（重庆）有限公司", None) == ("name:联硕电脑(重庆)有限公司", "name_only")
+    with pytest.raises(ValueError):
+        profile_key_for("某公司", "BAD_USCC")
+
+
+def test_domain_extraction_skips_missing_evidence_and_invalid_uscc():
+    fact = _notice_base(notice_type="award")
+    fact["buyer"] = {"name_raw": "无证据采购人", "prov": {}}  # missing evidence_ref -> skip
+    fact["agency"] = _org("合规代理机构", uscc="INVALID")   # invalid USCC -> keep mention with uscc=None
+    fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [
+            {"stage": "opening", "bidder": _org("开标记录方")},  # opening not in mention roles -> skip
+            {"stage": "award", "is_winner": True, "bidder": _org("中标公司甲", uscc=USCC_A)},
+        ],
+    }]
+    mentions = extract_procurement_org_mentions(fact, source_id="official-ccgp")
+    assert [(m.role, m.name_raw, m.uscc, m.field_path) for m in mentions] == [
+        ("agency", "合规代理机构", None, "/agency"),
+        ("winner", "中标公司甲", USCC_A, "/lots/0/bid_results/1/bidder"),
+    ]
+
+
+def test_domain_extraction_never_misclassifies_shortlist_non_winner_or_candidate_winner():
+    fact = _notice_base(notice_type="award")
+    fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [
+            # Framework shortlist must NEVER become role="winner"
+            {
+                "stage": "award",
+                "result_kind": "framework_shortlist",
+                "is_winner": False,
+                "bidder": _org("框架入围单位A", uscc=USCC_A),
+                "consortium_members": [_org("入围联合体成员")],
+            },
+            # Unsuccessful award bidder (is_winner=False) must NEVER become role="winner"
+            {
+                "stage": "award",
+                "is_winner": False,
+                "bidder": _org("未中标单位B"),
+            },
+            # Malformed candidate marked is_winner=True must NEVER become role="winner" or "candidate"
+            {
+                "stage": "candidate",
+                "is_winner": True,
+                "bidder": _org("畸形候选单位C"),
+            },
+            # Valid candidate (is_winner omitted or False)
+            {
+                "stage": "candidate",
+                "rank": 1,
+                "bidder": _org("合规候选单位D"),
+            },
+            # Valid contract award winner
+            {
+                "stage": "award",
+                "result_kind": "contract_award",
+                "is_winner": True,
+                "bidder": _org("真实中标单位E", uscc=USCC_B),
+            },
+        ],
+    }]
+    mentions = extract_procurement_org_mentions(fact, source_id="official-ccgp")
+    assert [(m.role, m.name_raw, m.uscc) for m in mentions] == [
+        ("candidate", "合规候选单位D", None),
+        ("winner", "真实中标单位E", USCC_B),
+    ]
+
+
+@pytest.fixture
+def ent_db(pg_factory):
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], MIGRATIONS)
+    database = db.Database(dsns["app"])
+    try:
+        yield database, dsns
+    finally:
+        database.close()
+
+
+def test_migration_upgrade_and_harvest_roles(ent_db):
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        head = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        assert head == "0002"
+
+        buyer_ev = ids.new("ev")
+        winner_ev = ids.new("ev")
+        member_ev = ids.new("ev")
+        award_fact = _notice_base(notice_type="award", observed_at="2026-11-20T02:00:00Z")
+        award_fact["buyer"] = _org("江山市水务有限公司", ev=buyer_ev)
+        award_fact["agency"] = _org("浙江招标代理有限公司")
+        award_fact["project_owner"] = _org("江山市建设业主单位")
+        award_fact["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": _org("新兴铸管股份有限公司", uscc=USCC_B, ev=winner_ev),
+                "consortium_members": [_org("江苏移动信息系统集成有限公司", ev=member_ev)],
+            }],
+        }]
+
+        cand_fact = _notice_base(notice_type="candidate", observed_at="2026-11-21T02:00:00Z")
+        cand_fact["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "candidate",
+                "rank": 1,
+                "bidder": _org("候选供应商有限公司"),
+            }],
+        }]
+
+        contract_fact = _notice_base(notice_type="contract", observed_at="2026-11-22T02:00:00Z")
+        contract_fact["buyer"] = _org("江山市水务有限公司")
+        contract_fact["contract"] = {
+            "id": ids.new("ctr"),
+            "supplier": _org("新兴铸管股份有限公司", uscc=USCC_B),
+            "amount": {"value": "3186000", "currency": "CNY", "prov": {"evidence_ref": ids.new("ev"), "method": "rule", "confidence": 0.95}},
+        }
+
+        m_award = harvest_procurement_notice(conn, award_fact, source_id="official-qzygjy")
+        m_cand = harvest_procurement_notice(conn, cand_fact, source_id="official-qzygjy")
+        m_contract = harvest_procurement_notice(conn, contract_fact, source_id="official-qzygjy")
+
+        assert len(m_award) == 5
+        assert len(m_cand) == 1 and m_cand[0].role == "candidate"
+        assert len(m_contract) == 2 and {m.role for m in m_contract} == {"buyer", "supplier"}
+
+        # Check profiles
+        winner_profile = get_public_org_profile(conn, uscc=USCC_B)
+        assert winner_profile is not None
+        assert winner_profile.profile_key == f"uscc:{USCC_B}"
+        assert winner_profile.identity_basis == "uscc"
+        assert winner_profile.source_coverage == SOURCE_COVERAGE
+        assert winner_profile.mention_count == 2  # 1 winner + 1 contract supplier
+        assert winner_profile.award_count == 1
+        assert winner_profile.buyer_count == 0
+        assert winner_profile.first_seen_at == datetime(2026, 11, 20, 2, 0, tzinfo=timezone.utc)
+        assert winner_profile.last_seen_at == datetime(2026, 11, 22, 2, 0, tzinfo=timezone.utc)
+        assert winner_profile.linked_org_id is None
+
+        buyer_profile = get_public_org_profile(conn, name="江山市水务有限公司")
+        assert buyer_profile is not None
+        assert buyer_profile.profile_key == "name:江山市水务有限公司"
+        assert buyer_profile.identity_basis == "name_only"
+        assert buyer_profile.mention_count == 2
+        assert buyer_profile.buyer_count == 2
+        assert buyer_profile.award_count == 0
+
+        # Check mention listing and exact evidence/field_path preservation
+        winner_mentions = list_public_org_mentions(conn, uscc=USCC_B, role="winner")
+        assert len(winner_mentions) == 1
+        assert winner_mentions[0].evidence_ref == winner_ev
+        assert winner_mentions[0].field_path == "/lots/0/bid_results/0/bidder"
+
+        member_mentions = list_public_org_mentions(conn, name="江苏移动信息系统集成有限公司", role="consortium_member")
+        assert len(member_mentions) == 1
+        assert member_mentions[0].evidence_ref == member_ev
+        assert member_mentions[0].field_path == "/lots/0/bid_results/0/consortium_members/0"
+
+        cand_mentions = list_public_org_mentions(conn, role="candidate")
+        assert len(cand_mentions) == 1 and cand_mentions[0].name_raw == "候选供应商有限公司"
+
+
+def test_replay_is_strictly_idempotent_and_never_double_counts(ent_db):
+    database, _ = ent_db
+    fact = _notice_base(notice_type="award", observed_at="2026-11-20T05:00:00Z")
+    fact["buyer"] = _org("回放采购人有限公司")
+    fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "stage": "award",
+            "is_winner": True,
+            "bidder": _org("回放中标人有限公司", uscc=USCC_A),
+        }],
+    }]
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        harvest_procurement_notice(conn, fact, source_id="official-ccgp")
+        harvest_procurement_notice(conn, fact, source_id="official-ccgp")
+        harvest_procurement_notice(conn, fact, source_id="official-ccgp")
+
+        p_winner = get_public_org_profile(conn, uscc=USCC_A)
+        p_buyer = get_public_org_profile(conn, name="回放采购人有限公司")
+        assert p_winner is not None and p_winner.mention_count == 1 and p_winner.award_count == 1
+        assert p_buyer is not None and p_buyer.mention_count == 1 and p_buyer.buyer_count == 1
+
+
+def test_uscc_and_name_only_profiles_never_silently_merge(ent_db):
+    database, _ = ent_db
+    shared_name = "同名科技（杭州）有限公司"
+
+    fact_with_uscc_a = _notice_base(notice_type="award", observed_at="2026-11-20T01:00:00Z")
+    fact_with_uscc_a["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org(shared_name, uscc=USCC_A)}],
+    }]
+
+    fact_without_uscc = _notice_base(notice_type="award", observed_at="2026-11-21T01:00:00Z")
+    fact_without_uscc["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org("同名科技(杭州)有限公司")}],
+    }]
+
+    fact_with_uscc_b = _notice_base(notice_type="award", observed_at="2026-11-22T01:00:00Z")
+    fact_with_uscc_b["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org(shared_name, uscc=USCC_B)}],
+    }]
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        harvest_procurement_notice(conn, fact_with_uscc_a, source_id="official-ccgp")
+        harvest_procurement_notice(conn, fact_without_uscc, source_id="official-ccgp")
+        harvest_procurement_notice(conn, fact_with_uscc_b, source_id="official-ccgp")
+
+        p_a = get_public_org_profile(conn, uscc=USCC_A)
+        p_b = get_public_org_profile(conn, uscc=USCC_B)
+        p_name = get_public_org_profile(conn, name=shared_name)
+
+        assert p_a is not None and p_a.identity_basis == "uscc" and p_a.mention_count == 1
+        assert p_b is not None and p_b.identity_basis == "uscc" and p_b.mention_count == 1
+        assert p_name is not None and p_name.identity_basis == "name_only" and p_name.mention_count == 1
+        assert len({p_a.profile_key, p_b.profile_key, p_name.profile_key}) == 3
+
+
+def test_linked_org_id_links_only_on_exact_cn_uscc_and_never_mutates_ent_organizations(ent_db):
+    database, _ = ent_db
+    org_id = ids.new("org")
+    ogr_id = ids.new("ogr")
+    org_name = "权威登记企业有限公司"
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        # Seed one confirmed registration in ent_organizations.
+        conn.execute(text("""
+            INSERT INTO ent_organizations (org_id, identifier_namespace, identifier_value, fact_id, source_id, source_key)
+            VALUES (:org_id, 'cn-uscc', :uscc, :fact_id, 'official-reg', 'reg-1')
+        """), {"org_id": org_id, "uscc": USCC_LINKED, "fact_id": ogr_id})
+        conn.execute(text("""
+            INSERT INTO ent_organization_versions (
+                org_id, version, fact_version, recorded_at, name, revision_ref, snapshot_ref,
+                raw_sha256, name_evidence_ref, identifier_path, identifier_evidence_ref
+            ) VALUES (
+                :org_id, 1, 1, now(), :name, :exr, :snp,
+                :sha, :name_ev, '/uscc', :id_ev
+            )
+        """), {
+            "org_id": org_id,
+            "name": org_name,
+            "exr": ids.new("exr"),
+            "snp": ids.new("snp"),
+            "sha": "sha256:" + "a" * 64,
+            "name_ev": ids.new("ev"),
+            "id_ev": ids.new("ev"),
+        })
+
+        # Harvest notice with exact matching cn-uscc -> MUST link to org_id.
+        f_uscc = _notice_base(notice_type="award", observed_at="2026-11-22T01:00:00Z")
+        f_uscc["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org(org_name, uscc=USCC_LINKED)}],
+        }]
+        harvest_procurement_notice(conn, f_uscc, source_id="official-ccgp")
+
+        # Harvest notice with identical name but NO USCC -> MUST NOT link by name alone!
+        f_name_only = _notice_base(notice_type="award", observed_at="2026-11-22T02:00:00Z")
+        f_name_only["buyer"] = _org(org_name)
+        harvest_procurement_notice(conn, f_name_only, source_id="official-ccgp")
+
+        p_uscc = get_public_org_profile(conn, uscc=USCC_LINKED)
+        p_name = get_public_org_profile(conn, name=org_name)
+        assert p_uscc is not None and p_uscc.linked_org_id == org_id
+        assert p_name is not None and p_name.linked_org_id is None
+
+        # Confirm ent_organizations was neither added to nor altered.
+        rows = conn.execute(text("SELECT org_id, fact_id, identifier_value FROM ent_organizations")).all()
+        assert rows == [(org_id, ogr_id, USCC_LINKED)]
+
+
+def test_multiversion_harvest_never_double_counts_and_cleans_removed_profiles(ent_db):
+    database, _ = ent_db
+    shared_fact_id = ids.new("ntc")
+
+    # Notice 1 (v1): buyer = 持续采购人, winner_1 = 持续中标人(USCC_A), winner_2 = 旧中标人(USCC_B), agency = 旧代理
+    v1 = _notice_base(
+        notice_type="award",
+        fact_id=shared_fact_id,
+        version=1,
+        observed_at="2026-11-20T01:00:00Z",
+        recorded_at="2026-11-20T01:05:00Z",
+    )
+    v1["buyer"] = _org("持续采购人有限公司")
+    v1["agency"] = _org("旧代理机构有限公司")
+    v1["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("持续中标人有限公司", uscc=USCC_A)},
+            {"stage": "award", "is_winner": True, "bidder": _org("旧中标人有限公司", uscc=USCC_B)},
+        ],
+    }]
+
+    # Notice 1 (v2): keeps 持续采购人 & 持续中标人(USCC_A), removes 旧中标人(USCC_B) & 旧代理, adds 新代理
+    v2 = _notice_base(
+        notice_type="award",
+        fact_id=shared_fact_id,
+        version=2,
+        observed_at="2026-11-20T01:00:00Z",
+        recorded_at="2026-11-21T02:00:00Z",
+    )
+    v2["buyer"] = _org("持续采购人有限公司")
+    v2["agency"] = _org("新代理机构有限公司")
+    v2["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("持续中标人有限公司", uscc=USCC_A)},
+        ],
+    }]
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        harvest_procurement_notice(conn, v1, source_id="official-ccgp")
+        assert get_public_org_profile(conn, uscc=USCC_A).award_count == 1
+        assert get_public_org_profile(conn, uscc=USCC_B).award_count == 1
+        assert get_public_org_profile(conn, name="旧代理机构有限公司").mention_count == 1
+
+        # Harvest v2 -> surviving orgs must stay at count 1 (NO double counting), removed orgs deleted!
+        harvest_procurement_notice(conn, v2, source_id="official-ccgp")
+
+        p_kept_winner = get_public_org_profile(conn, uscc=USCC_A)
+        p_kept_buyer = get_public_org_profile(conn, name="持续采购人有限公司")
+        p_new_agency = get_public_org_profile(conn, name="新代理机构有限公司")
+        assert p_kept_winner is not None and p_kept_winner.mention_count == 1 and p_kept_winner.award_count == 1
+        assert p_kept_buyer is not None and p_kept_buyer.mention_count == 1 and p_kept_buyer.buyer_count == 1
+        assert p_new_agency is not None and p_new_agency.mention_count == 1
+        assert get_public_org_profile(conn, uscc=USCC_B) is None
+        assert get_public_org_profile(conn, name="旧代理机构有限公司") is None
+
+        # Out-of-order replay of v1 after v2 must NOT rewind or double-count!
+        harvest_procurement_notice(conn, v1, source_id="official-ccgp")
+        assert get_public_org_profile(conn, uscc=USCC_A).award_count == 1
+        assert get_public_org_profile(conn, uscc=USCC_B) is None
+        assert get_public_org_profile(conn, name="旧代理机构有限公司") is None
+
+
+def test_disputed_org_in_conflicts_is_not_linked(ent_db):
+    database, _ = ent_db
+    org_id = ids.new("org")
+    ogr_id = ids.new("ogr")
+    contender_id = ids.new("ogr")
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        conn.execute(text("""
+            INSERT INTO ent_organizations (org_id, identifier_namespace, identifier_value, fact_id, source_id, source_key)
+            VALUES (:org_id, 'cn-uscc', :uscc, :fact_id, 'official-reg', 'reg-disputed')
+        """), {"org_id": org_id, "uscc": USCC_LINKED, "fact_id": ogr_id})
+        conn.execute(text("""
+            INSERT INTO ent_organization_conflicts (org_id, contender_fact_id, contender_fact_version)
+            VALUES (:org_id, :contender_id, 1)
+        """), {"org_id": org_id, "contender_id": contender_id})
+
+        fact = _notice_base(notice_type="award", observed_at="2026-11-22T01:00:00Z")
+        fact["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org("争议企业有限公司", uscc=USCC_LINKED)}],
+        }]
+        harvest_procurement_notice(conn, fact, source_id="official-ccgp")
+
+        profile = get_public_org_profile(conn, uscc=USCC_LINKED)
+        assert profile is not None
+        assert profile.linked_org_id is None

@@ -14,6 +14,37 @@ from . import zh
 from .document import Document, Span
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+VALID_METHODS = ("rule", "model", "manual")
+
+
+def _validate_method(method: str) -> str:
+    if method not in VALID_METHODS:
+        raise ValueError(f"unsupported provenance method: {method!r}")
+    return method
+
+
+def verify_quote_span(doc: Document, quote: str, *, hint_block: int | None = None) -> Span | None:
+    """在规范化文档中做严格逐字子串匹配，返回精确 Span；未精确命中返回 None。
+
+    禁止模糊、改写或归一匹配：返回的 Span 必须严格满足 doc.quote(span.locator()) == quote。
+    """
+    if not isinstance(quote, str) or not quote or not quote.strip():
+        return None
+
+    def _find_in(units) -> Span | None:
+        for unit in units:
+            pos = unit.text.find(quote)
+            if pos >= 0:
+                span = unit.span(pos, pos + len(quote))
+                if doc.quote(span.locator()) == quote:
+                    return span
+        return None
+
+    all_units = list(doc.units())
+    if isinstance(hint_block, int) and not isinstance(hint_block, bool):
+        if (found := _find_in(u for u in all_units if u.block == hint_block)) is not None:
+            return found
+    return _find_in(all_units)
 
 
 def _ulid_like(prefix: str, seed: str) -> str:
@@ -69,47 +100,59 @@ class ExtractionContext:
         return ev
 
     def prov(self, span: Span, confidence: float, method: str = "rule") -> dict:
+        _validate_method(method)
         return {"evidence_ref": self.evidence_ref(span), "method": method,
                 "confidence": round(confidence, 3), "extractor": self.extractor}
 
     # ---- 带证据字段的构造（与 contracts/schemas/common/types.schema.json 对应）----
-    def text(self, span: Span, confidence: float = 0.95) -> dict:
-        return {"value": span.text, "prov": self.prov(span, confidence)}
+    def text(self, span: Span, confidence: float = 0.95, *, method: str = "rule") -> dict:
+        _validate_method(method)
+        return {"value": span.text, "prov": self.prov(span, confidence, method=method)}
 
-    def money(self, span: Span, confidence: float = 0.95, default_unit: str | None = None) -> dict | None:
+    def money(self, span: Span, confidence: float = 0.95, default_unit: str | None = None,
+              *, method: str = "rule") -> dict | None:
+        _validate_method(method)
         parsed = zh.parse_money(span.text, default_unit)
         if parsed is None:
             return None
         value, currency = parsed
-        return {"value": value, "currency": currency, "raw": span.text, "prov": self.prov(span, confidence)}
+        return {"value": value, "currency": currency, "raw": span.text,
+                "prov": self.prov(span, confidence, method=method)}
 
-    def instant(self, span: Span, confidence: float = 0.95, tz: str = "+08:00") -> dict | None:
+    def instant(self, span: Span, confidence: float = 0.95, tz: str = "+08:00",
+                *, method: str = "rule") -> dict | None:
+        _validate_method(method)
         parsed = zh.parse_datetime(span.text, tz)
         if parsed is None:
             return None
         value, precision, tz_raw = parsed
-        return {"value": value, "precision": precision, "tz_raw": tz_raw, "prov": self.prov(span, confidence)}
+        return {"value": value, "precision": precision, "tz_raw": tz_raw,
+                "prov": self.prov(span, confidence, method=method)}
 
-    def quantity(self, span: Span, unit_span: Span | None = None, confidence: float = 0.95) -> dict | None:
+    def quantity(self, span: Span, unit_span: Span | None = None, confidence: float = 0.95,
+                 *, method: str = "rule") -> dict | None:
+        _validate_method(method)
         value = span.text.replace(",", "")
         try:
             float(value)
         except ValueError:
             return None
-        out = {"value": value, "prov": self.prov(span, confidence)}
+        out = {"value": value, "prov": self.prov(span, confidence, method=method)}
         if unit_span is not None:
             out["unit_raw"] = unit_span.text
         return out
 
-    def org(self, span: Span, confidence: float = 0.95) -> dict:
+    def org(self, span: Span, confidence: float = 0.95, *, method: str = "rule") -> dict:
         """组织引用只保留原文名称；解析为 org_id 由 entity-graph 完成。"""
-        return {"name_raw": span.text, "prov": self.prov(span, confidence)}
+        _validate_method(method)
+        return {"name_raw": span.text, "prov": self.prov(span, confidence, method=method)}
 
-    def region(self, span: Span, confidence: float = 0.9) -> dict | None:
+    def region(self, span: Span, confidence: float = 0.9, *, method: str = "rule") -> dict | None:
+        _validate_method(method)
         code = self.region_resolver(span.text)
         if code is None:
             return None
-        return {"code": code, "name_raw": span.text, "prov": self.prov(span, confidence)}
+        return {"code": code, "name_raw": span.text, "prov": self.prov(span, confidence, method=method)}
 
     def new_id(self, prefix: str, *parts: str) -> str:
         return _ulid_like(prefix, "|".join([self.doc.snapshot_ref, prefix, *parts]))
