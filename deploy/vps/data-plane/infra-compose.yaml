@@ -1,0 +1,145 @@
+name: miaoqia-data-plane-infra
+
+# Turnkey single-host self-hosted companion infrastructure for the mainland public
+# data-plane VPS. All host-published ports bind strictly to 127.0.0.1 and all
+# credentials are supplied externally via required environment variables or
+# host-managed read-only files (zero hardcoded default passwords).
+#
+# Connection routing note (PostgreSQL / PgBouncer):
+# - acq-fetcher, data-consumer, and data-api connect through PgBouncer (127.0.0.1:6432)
+#   in transaction pool mode to keep PostgreSQL backend count bounded.
+# - outbox-relay, scheduler, and *-migrate roles connect DIRECTLY to PostgreSQL
+#   (session mode) so advisory locks and migration DDL/session statements work cleanly.
+
+x-hardened: &hardened
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - private
+
+services:
+  # Single-host SeaweedFS master + volume + filer + S3 gateway (127.0.0.1:8333).
+  # After first start, create the archive bucket and enable S3 Versioning so
+  # miaoqia.kernel.objectstore.S3ObjectStore conditional writes (If-None-Match: *)
+  # and list-retention verification match production S3 semantics:
+  #   aws --endpoint-url http://127.0.0.1:8333 s3api create-bucket --bucket "$MQ_S3_BUCKET"
+  #   aws --endpoint-url http://127.0.0.1:8333 s3api put-bucket-versioning \
+  #     --bucket "$MQ_S3_BUCKET" --versioning-configuration Status=Enabled
+  seaweedfs:
+    <<: *hardened
+    image: ${MQ_INFRA_SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:3.85}
+    command:
+      - server
+      - -dir=/data
+      - -filer=true
+      - -s3=true
+      - -s3.port=8333
+      - -s3.config=/etc/seaweedfs/s3.json
+      - -master.volumeSizeLimitMB=1024
+      - -ip=seaweedfs
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - seaweedfs-data:/data
+      - type: bind
+        source: ${MQ_INFRA_FILES_DIR:?set the infra read-only config files directory}/seaweedfs/s3.json
+        target: /etc/seaweedfs/s3.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9333/cluster/status >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Single-node Apache Kafka KRaft (combined broker + controller, zero ZooKeeper).
+  kafka:
+    <<: *hardened
+    image: ${MQ_INFRA_KAFKA_IMAGE:-apache/kafka:4.1.0}
+    environment:
+      CLUSTER_ID: ${MQ_INFRA_KAFKA_CLUSTER_ID:?set a base64 UUID Kafka KRaft CLUSTER_ID}
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: ${MQ_INFRA_KAFKA_ADVERTISED_LISTENERS:?set Kafka advertised listener e.g. PLAINTEXT://127.0.0.1:9092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: "168"
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+
+  # PgBouncer transaction-mode connection pooler (127.0.0.1:6432).
+  # Use PgBouncer for acq-fetcher, data-consumer, and data-api.
+  # Keep outbox-relay, scheduler, and *-migrate directly on PostgreSQL (session mode)
+  # so advisory locks and migration DDL run without transaction-pooling restrictions.
+  pgbouncer:
+    <<: *hardened
+    image: ${MQ_INFRA_PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.24.1-p0}
+    environment:
+      DB_HOST: ${MQ_INFRA_PG_HOST:?set upstream PostgreSQL host}
+      DB_PORT: ${MQ_INFRA_PG_PORT:-5432}
+      POOL_MODE: "transaction"
+      MAX_CLIENT_CONN: "120"
+      DEFAULT_POOL_SIZE: "15"
+      IGNORE_STARTUP_PARAMETERS: "extra_float_digits"
+      AUTH_TYPE: "scram-sha-256"
+      AUTH_FILE: "/etc/pgbouncer/userlist.txt"
+    ports:
+      - "127.0.0.1:6432:5432"
+    volumes:
+      - type: bind
+        source: ${MQ_INFRA_FILES_DIR:?set the infra read-only config files directory}/pgbouncer/userlist.txt
+        target: /etc/pgbouncer/userlist.txt
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1 || nc -z 127.0.0.1 5432 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Single-node OpenSearch with bounded 512 MiB heap (127.0.0.1:9200).
+  opensearch:
+    <<: *hardened
+    image: ${MQ_INFRA_OPENSEARCH_IMAGE:-opensearchproject/opensearch:2.19.1}
+    environment:
+      discovery.type: "single-node"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${MQ_INFRA_OPENSEARCH_ADMIN_PASSWORD:?set OpenSearch initial admin password}
+      bootstrap.memory_lock: "false"
+      plugins.security.disabled: "false"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "code=$$(curl -sSk -o /dev/null -w '%{http_code}' https://127.0.0.1:9200/_cluster/health || true); [ \"$$code\" = \"200\" ] || [ \"$$code\" = \"401\" ]"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+
+volumes:
+  seaweedfs-data:
+  kafka-data:
+  opensearch-data:
+
+networks:
+  private:
+    external: true
+    name: ${MQ_DATA_PLANE_PRIVATE_NETWORK:?set the private runtime network name}

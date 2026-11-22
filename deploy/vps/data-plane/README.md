@@ -7,6 +7,7 @@
 ## Owns
 
 - Python 与 Go 的运行镜像、公共数据面 Compose 清单，以及开发 VPS 原生进程的 systemd 角色模板。
+- 单机自部署配套基础设施清单 [infra-compose.yaml](infra-compose.yaml)（SeaweedFS S3、Kafka KRaft、PgBouncer、OpenSearch）与本地原件迁移到 S3 的核验工具 [migrate_local_objects_to_s3.py](migrate_local_objects_to_s3.py)。
 - 公共数据 PostgreSQL 的库和基础角色引导。
 - 公开数据异地备份、空目标恢复、备份清单和权威对象引用校验工具。[恢复手册](recovery.md)
 - S3 版本桶的列表原件到期只读核验入口。[版本留存验收](#版本留存验收)
@@ -226,3 +227,47 @@ python /opt/miaoqia/deploy/vps/data-plane/verify_list_retention.py verify \
 ```
 
 后置核验绑定原端点、桶前缀和版本设置。所有精确列表键版本及删除标记须消失，普通读取和预先登记的版本读回均须返回明确的缺失信号，长期对照仍须匹配。权限拒绝、枚举失败和未到复核时刻均返回失败。记录前后收据及确切策略。合成缩时演练可验证命令判定，实际生命周期验收按账本的 30 天到期时间记录。[C11 留存验收](../../../contracts/reviews/c11-dev-operations.yaml)
+
+## 单机自部署基础设施与本地原件迁移到 S3
+
+在尚未接入外部托管对象存储与消息集群的单机境内开发 VPS 上，可通过 [infra-compose.yaml](infra-compose.yaml) 启动自部署配套基础设施（SeaweedFS S3、单节点 Kafka KRaft、PgBouncer 与单节点 OpenSearch）。所有宿主机端口仅绑定 `127.0.0.1`，所有凭据均由宿主环境文件或只读凭据目录提供，不在清单中写入缺省密码。
+
+数据库连接分工：`acq-fetcher`、`data-consumer` 与 `data-api` 经 PgBouncer（`127.0.0.1:6432`，事务池模式）访问 PostgreSQL 以约束后端连接数；`outbox-relay`、`scheduler` 与 `*-migrate` 角色直连 PostgreSQL（会话模式），确保咨询锁与迁移语句正常执行。
+
+1. 启动配套基础设施并创建启用版本控制的 S3 桶：
+
+```sh
+podman compose --project-name miaoqia-data-plane-infra \
+  --env-file /etc/miaoqia/data-plane/infra.env \
+  -f deploy/vps/data-plane/infra-compose.yaml config --quiet &&
+podman compose --project-name miaoqia-data-plane-infra \
+  --env-file /etc/miaoqia/data-plane/infra.env \
+  -f deploy/vps/data-plane/infra-compose.yaml up -d
+
+aws --endpoint-url http://127.0.0.1:8333 s3api create-bucket --bucket "$MQ_S3_BUCKET"
+aws --endpoint-url http://127.0.0.1:8333 s3api put-bucket-versioning \
+  --bucket "$MQ_S3_BUCKET" --versioning-configuration Status=Enabled
+```
+
+2. 启用 Evidence 之前，先停止写入本地对象目录的采集进程，使用 [migrate_local_objects_to_s3.py](migrate_local_objects_to_s3.py) 对 `/var/lib/miaoqia-acq-objects` 执行只读预检（`--dry-run`），确认全部键格式与 `raw/`、`projection/` 文件的 SHA-256 摘要无误后，再正式迁移并执行逐件读回核验：
+
+```sh
+uv run --project data python deploy/vps/data-plane/migrate_local_objects_to_s3.py \
+  --source-dir /var/lib/miaoqia-acq-objects --dry-run
+
+uv run --project data python deploy/vps/data-plane/migrate_local_objects_to_s3.py \
+  --source-dir /var/lib/miaoqia-acq-objects \
+  --target-uri "s3://${MQ_S3_BUCKET}/public-archive" \
+  --verify-readback \
+  --receipt-out /var/lib/miaoqia/migration-s3-receipt.json
+```
+
+3. 切换 `acq-fetcher` 与 `acq-scheduler` 的 `MIAOQIA_ACQUISITION_OBJECT_STORE_DIR` 为目标 `s3://` 路径并配置角色 S3 凭据，再依次执行 `data-migrate`、`public-search-migrate`，启动 `outbox-relay`、`data-consumer`、`data-api` 及公共检索角色组，将 `acq` 发件箱中待交付事件持续排空至 `evidence` → `domain-intelligence` → `entity-graph` → `public-search`：
+
+```sh
+mq_data_plane_compose run --rm data-migrate &&
+mq_data_plane_compose run --rm public-search-migrate &&
+mq_data_plane_compose --profile data-ingest --profile data-read \
+  --profile search-export --profile search-ingest \
+  --profile search-worker --profile search-read up -d
+```
