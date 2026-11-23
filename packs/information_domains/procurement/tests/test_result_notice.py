@@ -389,3 +389,286 @@ def test_percentage_award_table_single_agreeing_and_conflicting_rates():
     assert mixed_fact["lots"][0]["bid_results"][0]["price"]["value"] == "1000000"
     assert "price" not in mixed_fact["lots"][0]["bid_results"][1]
     assert "conditions" not in mixed_fact["lots"][0]
+
+
+def _validate_notice_model(fact: dict) -> None:
+    from miaoqia.contracts import models
+    now_iso = "2026-11-23T00:00:00Z"
+    models.Notice.model_validate({
+        **fact,
+        "id": "ntc_" + "0" * 26,
+        "schema_version": "1.2.0",
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "snapshot_ref": "snp_" + "0" * 26,
+        "revision_ref": "exr_" + "0" * 26,
+        "rights_tags": ["public:test"],
+        "classification": "public",
+        "observed_at": now_iso,
+        "recorded_at": now_iso,
+    })
+
+
+def test_wave1b_title_classification_and_non_destructive_exclusions():
+    """询比公告、尾随项目编号标题，以及项目名含“合同/验收”的公告不被误杀；真正合同/验收/更正公告仍拒绝。"""
+    from miaoqia.sdk.normalize import html_to_document as prod_html
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    tex, rex = TenderNoticeExtractor(), ResultNoticeExtractor()
+    for tender_title in (
+        "2026年通讯光缆物资询比公告",
+        "某市政道路改造工程招标公告BB2026SQGCZ1771",
+        "技术服务合同项目询比公告",
+        "某工程竣工验收服务公开招标公告",
+    ):
+        d = Document(prod_html(f"<h2>{tender_title}</h2><p>招标人：合肥市城投公司</p>", "snp_" + "0" * 26))
+        assert tex.applies(d, {}), tender_title
+        assert not rex.applies(d, {}), tender_title
+
+    award_d = Document(prod_html("<h2>竣工验收技术鉴定服务（二次）中标结果公示</h2><p>中标人：甲公司</p>", "snp_" + "0" * 26))
+    assert rex.applies(award_d, {})
+    assert not tex.applies(award_d, {})
+
+    for other_title in (
+        "某市政管网项目合同公告",
+        "某市政管网项目履约验收结果公告",
+        "某市政管网项目中标结果更正公告",
+        "某市政管网项目采购意向公开",
+        "某市政工程更正公开招标公告",
+        "某市政工程变更竞争性磋商公告",
+        "某市政工程终止公开招标公告",
+        "某市政工程废标公开招标公告",
+    ):
+        d = Document(prod_html(f"<h1>{other_title}</h1>", "snp_" + "0" * 26))
+        assert not tex.applies(d, {}), other_title
+        assert not rex.applies(d, {}), other_title
+
+
+def test_wave1b_tender_budget_max_price_ccgp_buyer_location_and_deadlines():
+    """招标公告：budget、max_price、CCGP 采购人/代理机构小节、published_at、location 与 CCGP 截止时间。"""
+    from miaoqia.sdk.normalize import html_to_document as prod_html
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    html = (
+        "<h2>安徽省蚌埠市智慧水务管网改造工程招标公告BB2026SQGCZ1771</h2>"
+        "<p>发布时间：2026-11-20 09:30</p>"
+        "<p>项目地点：安徽省蚌埠市蚌山区</p>"
+        "<p>项目编号：BB2026SQGCZ1771</p>"
+        "<p>预算金额：350.5万元</p>"
+        "<p>最高限价：320（万元）</p>"
+        "<p>提交投标文件截止时间：2026年12月05日 10时00分</p>"
+        "<p>开启时间：2026年12月05日 10时00分</p>"
+        "<p>1.采购人信息</p>"
+        "<p>名 称：蚌埠市水务集团有限公司</p>"
+        "<p>2.采购代理机构信息</p>"
+        "<p>名 称：安徽中技工程咨询有限公司</p>"
+    )
+    doc = Document(prod_html(html, "snp_" + "0" * 26))
+    tex = TenderNoticeExtractor()
+    assert tex.applies(doc, {})
+    ctx = ExtractionContext(doc, f"{tex.id}@{tex.version}")
+    res = tex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    _validate_notice_model(fact)
+    assert fact["budget"]["value"] == "3505000"
+    assert fact["max_price"]["value"] == "3200000"
+    assert fact["buyer"]["name_raw"] == "蚌埠市水务集团有限公司"
+    assert fact["agency"]["name_raw"] == "安徽中技工程咨询有限公司"
+    assert fact["location"]["code"] == "340300" and fact["location"]["name_raw"] == "蚌埠市"
+    assert fact["published_at"]["value"] == "2026-11-20T01:30:00Z"
+    assert {d["type"] for d in fact["lots"][0]["deadlines"]} == {"bid_submission", "bid_opening"}
+
+
+def test_wave1b_result_published_at_location_pending_pdf_and_wrapper_candidate():
+    """结果公告：8位紧凑日期、location、独立“见PDF附件”标记待补采，以及包装标题中标公示+正文候选人重分类。"""
+    from miaoqia.sdk.normalize import html_to_document as prod_html
+
+    # 1. Compact YYYYMMDD + standalone 见PDF附件 -> result_details_pending=True (schema-valid!)
+    pdf_html = (
+        "<h1>安徽省芜湖市给排水工程中标结果公告</h1>"
+        "<p>公示时间：20261119</p>"
+        "<p>建设地点：安徽省芜湖市镜湖区</p>"
+        "<p>招标人：芜湖市水务有限公司</p>"
+        "<p>见PDF附件</p>"
+    )
+    fact1, _ = _run(Document(prod_html(pdf_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact1)
+    assert fact1["published_at"]["value"] == "2026-11-18T16:00:00Z"
+    assert fact1["published_at"]["precision"] == "day"
+    assert fact1["location"]["code"] == "340200"
+    assert fact1["result_details_pending"] is True
+    assert any(w["code"] == "RESULT_DETAILS_PENDING" for w in fact1["quality"]["warnings"])
+
+    # 2. Wrapper heading “中标公示” + body “现将中标候选人公示如下” -> reclassify to candidate!
+    wrapper_html = (
+        "<h1>广东省广州市配网改造工程中标公示</h1>"
+        "<p>发布时间：2026-11-20 19:02</p>"
+        "<p>项目地点：广东省广州市天河区</p>"
+        "<p>现将中标候选人公示如下：</p>"
+        "<p>第一中标候选人：广州电力工程有限公司</p>"
+        "<p>投标报价：218万元</p>"
+    )
+    fact2, _ = _run(Document(prod_html(wrapper_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact2)
+    assert fact2["notice_type"] == "candidate"
+    assert fact2["published_at"]["value"] == "2026-11-20T11:02:00Z"
+    assert fact2["location"]["code"] == "440100"
+    (cand,) = _results(fact2)
+    assert cand["stage"] == "candidate" and cand["rank"] == 1
+    assert cand["bidder"]["name_raw"] == "广州电力工程有限公司"
+    assert cand["price"]["value"] == "2180000"
+    assert "is_winner" not in cand
+
+
+def test_wave1b_kv_award_table_and_row_and_kv_candidate_tables():
+    """2列/4列 KV 中标表单、标准行表头候选人表、KV 候选人表单全部正确解析并通过 Notice Schema 校验。"""
+    from miaoqia.sdk.normalize import html_to_document as prod_html
+
+    # 1. 4-column KV award form table
+    kv_award_html = (
+        "<h1>安徽省合肥市管网建设工程中标结果公告</h1>"
+        "<table>"
+        "<tr><td>项目编号</td><td>HF-2026-100</td><td>招标人</td><td>合肥市建设投资有限公司</td></tr>"
+        "<tr><td>项目地点</td><td>安徽省合肥市高新区</td><td></td><td></td></tr>"
+        "<tr><td>中标人名称</td><td>中铁四局集团有限公司</td><td>中标价（万元）</td><td>865.4</td></tr>"
+        "</table>"
+    )
+    fact_kv, _ = _run(Document(prod_html(kv_award_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact_kv)
+    assert fact_kv["buyer"]["name_raw"] == "合肥市建设投资有限公司"
+    assert fact_kv["location"]["code"] == "340100"
+    (w_res,) = _results(fact_kv)
+    assert w_res["stage"] == "award" and w_res["is_winner"] is True
+    assert w_res["bidder"]["name_raw"] == "中铁四局集团有限公司"
+    assert w_res["price"]["value"] == "8654000" and w_res["price_kind"] == "total"
+
+    # 2. Standard row-header candidate table
+    row_cand_html = (
+        "<h1>江苏省苏州市市政工程中标候选人公示</h1>"
+        "<p>行政区划：江苏省苏州市</p>"
+        "<table>"
+        "<tr><th>名次</th><th>中标候选人名称</th><th>统一社会信用代码</th><th>投标报价（万元）</th></tr>"
+        "<tr><td>第一名</td><td>苏州建设集团有限公司</td><td>91320500137701234X</td><td>420.5</td></tr>"
+        "<tr><td>第二名</td><td>江苏市政工程有限公司</td><td></td><td>435.0</td></tr>"
+        "</table>"
+    )
+    fact_rc, _ = _run(Document(prod_html(row_cand_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact_rc)
+    assert fact_rc["notice_type"] == "candidate"
+    assert fact_rc["location"]["code"] == "320500"
+    rc_list = _results(fact_rc)
+    assert [(r["stage"], r["rank"], r["bidder"]["name_raw"], r["price"]["value"]) for r in rc_list] == [
+        ("candidate", 1, "苏州建设集团有限公司", "4205000"),
+        ("candidate", 2, "江苏市政工程有限公司", "4350000"),
+    ]
+    assert rc_list[0]["bidder"]["uscc"] == "91320500137701234X"
+    assert all("is_winner" not in r for r in rc_list)
+
+    # 3. Key-value candidate form table
+    kv_cand_html = (
+        "<h1>四川省成都市供水工程中标候选人公示</h1>"
+        "<p>所在地区：四川省成都市</p>"
+        "<table>"
+        "<tr><td>第一中标候选人</td><td>成都水务工程有限公司</td></tr>"
+        "<tr><td>投标报价（万元）</td><td>188.2</td></tr>"
+        "<tr><td>中标候选人（第2名）</td><td>四川建工集团有限公司</td></tr>"
+        "<tr><td>投标报价（万元）</td><td>195.0</td></tr>"
+        "</table>"
+    )
+    fact_kvc, _ = _run(Document(prod_html(kv_cand_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact_kvc)
+    assert fact_kvc["notice_type"] == "candidate"
+    assert fact_kvc["location"]["code"] == "510100"
+    kvc_list = _results(fact_kvc)
+    assert [(r["stage"], r["rank"], r["bidder"]["name_raw"], r["price"]["value"]) for r in kvc_list] == [
+        ("candidate", 1, "成都水务工程有限公司", "1882000"),
+        ("candidate", 2, "四川建工集团有限公司", "1950000"),
+    ]
+    assert all("is_winner" not in r for r in kvc_list)
+
+
+def test_wave1b_kv_row0_rowspan_no_duplicates_no_orphan_evidence_and_tender_org_filter():
+    """Row-0 4列KV表不被 _award_tables 误劫持；rowspan 不重复产出；未使用价格行不泄漏孤立证据；招标人占位符过滤。"""
+    from miaoqia.sdk.normalize import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    # 1. Row-0 4-column KV table (中标人 | 甲公司 | 中标价 | 100万元) + Row 1 non-winner metadata
+    kv_row0_html = (
+        "<h1>某市政工程中标公告</h1>"
+        "<table>"
+        "<tr><td>中标人</td><td>甲建筑工程有限公司</td><td>中标价</td><td>100万元</td></tr>"
+        "<tr><td>项目经理</td><td>张三</td><td>工期</td><td>90天</td></tr>"
+        "</table>"
+    )
+    fact_r0, _ = _run(Document(prod_html(kv_row0_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact_r0)
+    (w_r0,) = _results(fact_r0)
+    assert w_r0["bidder"]["name_raw"] == "甲建筑工程有限公司"
+    assert w_r0["price"]["value"] == "1000000" and w_r0["price_kind"] == "total"
+
+    # 2. rowspan in KV award table & price preceding winner + duplicate price -> no duplicate winner, zero orphan ev_!
+    kv_orphan_html = (
+        "<h1>某管材采购中标公告</h1>"
+        "<table>"
+        "<tr><td>中标价</td><td>50万元</td></tr>"
+        "<tr><td rowspan='2'>中标人</td><td rowspan='2'>乙管道有限公司</td></tr>"
+        "<tr></tr>"
+        "<tr><td>中标价</td><td>80万元</td></tr>"
+        "<tr><td>中标价</td><td>90万元</td></tr>"
+        "</table>"
+    )
+    doc_ko = Document(prod_html(kv_orphan_html, "snp_" + "0" * 26))
+    rex = ResultNoticeExtractor()
+    ctx_ko = ExtractionContext(doc_ko, f"{rex.id}@{rex.version}")
+    res_ko = rex.extract(doc_ko, ctx_ko)
+    assert not validate_extraction(doc_ko, res_ko.facts, ctx_ko.evidence)
+    _validate_notice_model(res_ko.facts[0])
+    (w_ko,) = _results(res_ko.facts[0])
+    assert w_ko["bidder"]["name_raw"] == "乙管道有限公司"
+    assert w_ko["price"]["value"] == "800000"
+    used_refs = {ref for _, ref in evidence_links(res_ko.facts)}
+    assert set(ctx_ko.evidence) == used_refs
+
+    # 3. rowspan in row-header candidate table and KV candidate table -> no duplicate candidates!
+    row_span_cand_html = (
+        "<h1>某工程中标候选人公示</h1>"
+        "<table>"
+        "<tr><th>名次</th><th>中标候选人名称</th><th>投标报价（万元）</th><th>资质</th></tr>"
+        "<tr><td rowspan='2'>1</td><td rowspan='2'>丙施工有限公司</td><td rowspan='2'>300</td><td>一级</td></tr>"
+        "<tr><td>市政</td></tr>"
+        "</table>"
+    )
+    fact_rsc, _ = _run(Document(prod_html(row_span_cand_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact_rsc)
+    (c_rsc,) = _results(fact_rsc)
+    assert c_rsc["stage"] == "candidate" and c_rsc["rank"] == 1 and c_rsc["bidder"]["name_raw"] == "丙施工有限公司"
+
+    kv_span_cand_html = (
+        "<h1>某工程中标候选人公示</h1>"
+        "<table>"
+        "<tr><td rowspan='2'>第一中标候选人</td><td rowspan='2'>丁工程有限公司</td></tr>"
+        "<tr></tr>"
+        "<tr><td>投标报价</td><td>210万元</td></tr>"
+        "</table>"
+    )
+    fact_ksc, _ = _run(Document(prod_html(kv_span_cand_html, "snp_" + "0" * 26)))
+    _validate_notice_model(fact_ksc)
+    (c_ksc,) = _results(fact_ksc)
+    assert c_ksc["stage"] == "candidate" and c_ksc["rank"] == 1 and c_ksc["bidder"]["name_raw"] == "丁工程有限公司"
+    assert c_ksc["price"]["value"] == "2100000"
+
+    # 4. TenderNoticeExtractor filters placeholder / pending buyer & agency values.
+    placeholder_tender_html = (
+        "<h1>某水务工程招标公告</h1>"
+        "<p>招标人：详见附件</p>"
+        "<p>代理机构：无</p>"
+    )
+    tdoc = Document(prod_html(placeholder_tender_html, "snp_" + "0" * 26))
+    tex = TenderNoticeExtractor()
+    tctx = ExtractionContext(tdoc, f"{tex.id}@{tex.version}")
+    tres = tex.extract(tdoc, tctx)
+    assert not validate_extraction(tdoc, tres.facts, tctx.evidence)
+    assert "buyer" not in tres.facts[0]
+    assert "agency" not in tres.facts[0]

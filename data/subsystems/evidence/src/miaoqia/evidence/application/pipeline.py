@@ -19,6 +19,7 @@ from miaoqia.kernel import ids, outbox, reqctx
 from miaoqia.kernel.objectstore import ObjectStore, versioned
 from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.normalize import decode_html_bytes, html_to_document
+from miaoqia.sdk.regions import resolve_region
 from miaoqia.sdk.validation import evidence_links, validate_extraction
 
 from ..api import EXTRACTION_REVISED, NAME, SNAPSHOT_CREATED
@@ -248,7 +249,7 @@ class Pipeline:
 
     @staticmethod
     def _evaluate(doc: Document, art: Artifact, pe: PackExtractor):
-        ectx = ExtractionContext(doc, pe.ref)
+        ectx = ExtractionContext(doc, pe.ref, region_resolver=resolve_region)
         result = pe.extractor.extract(doc, ectx)
         if any(part.required and part.status == "pending" for part in art.attachments):
             result.warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})

@@ -15,15 +15,27 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.zh import parse_money
 
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
 RESULT_KINDS = ("award", "candidate", "framework")
-NOT_RESULT = re.compile(r"更正|澄清|变更|补充|终止|废标|流标|失败|验收|合同")   # 结果的更正与其他阶段由各自解析器处理
+NOT_RESULT = re.compile(
+    r"(?:更正|澄清|变更|补充|终止|废标|流标|失败|验收|合同)(?:结果)?(?:公告|公示|通知)"
+    r"|(?:中标|成交|结果|候选人|候选供应商|入围)(?:更正|澄清|变更|补充|终止|废标|流标|取消)(?:公告|公示|通知)?"
+)   # 结果的更正与其他阶段由各自解析器处理
+BODY_CANDIDATE_HEAD = re.compile(
+    r"^\s*[^\n：:]{0,60}(?:中标|成交)候选(?:人|供应商)(?:结果)?(?:公示|公告)\s*$"
+)
+BODY_CANDIDATE_DECL = re.compile(r"现将(?:中标|成交)?候选(?:人|供应商)公示如下")
+BODY_ATTACHMENT_LINE = re.compile(r"^\s*(?:历史)?附件[：:]")
+BODY_RESULT_EXPLICIT = re.compile(r"(?:中标|成交)结果(?:公告|公示)")
 CODE = re.compile(r"(?:项目编号|招标编号|采购编号)[：:]\s*([A-Za-z0-9][A-Za-z0-9_\-/]*)")
+PUBLISHED_LABELS = ["公示时间", "发布时间", "发布日期", "公告时间", "公告日期", "公告发布时间", "信息时间"]
+DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 LOT_HEAD = re.compile(r"^第([一二三四五六七八九十\d]+)包[：:]?$")
 FRAMEWORK_LOT = re.compile(r"^包(\d+)（排序及入围供应商名称）[：:]$")
@@ -42,7 +54,23 @@ CANDIDATE_USCC = re.compile(
     r"[（(]\s*(?:统一社会)?信用代码\s*[：:]\s*([0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10})\s*[）)]"
 )
 CANDIDATE_PRICE = re.compile(r"^\s*(?:投标报价|响应报价|报价)[：:]\s*(?:人民币)?\s*(.+?)\s*$")
-PENDING = re.compile(r"详见附件")
+KV_AWARD_WINNER = re.compile(
+    r"^(?:拟中标人|中标人名称|中标人|中标单位名称|中标单位|中标供应商名称|中标供应商|成交供应商名称|成交供应商|成交人|成交单位)$"
+)
+KV_AWARD_PRICE = re.compile(
+    r"^(?:中标价|中标金额|中标价格|成交金额|成交价|中标[（(]成交[)）]金额|投标报价|中标总价)"
+    r"(?:[（(](?:人民币)?(亿元|万元|元)[)）])?$"
+)
+KV_CANDIDATE_LABEL = re.compile(
+    r"^(?:第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?"
+    r"|(?:中标|成交)?(?:候选人|候选供应商)\s*[（(]\s*第\s*([一二三四五六七八九十\d]+)\s*名?\s*[）)])$"
+)
+KV_CANDIDATE_PRICE = re.compile(
+    r"^(?:投标报价|响应报价|报价|评审价|中标价|投标总价)(?:[（(](?:人民币)?(亿元|万元|元)[)）])?$"
+)
+USCC_EXACT = re.compile(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}")
+PLACEHOLDER_ORG = re.compile(r"^[-—/\\无暂无空]+$")
+PENDING = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
 VOIDED = re.compile(r"第([一二三四五六七八九十\d]+)包[^。]*?废标")
 CONSORTIUM = re.compile(r"中标供应商([^，,。]{4,60})[，,]\s*联合体成员(?:单位)?为[：:]\s*([^。]{4,200})")
 MONEY_PAREN = re.compile(r"^([0-9][0-9,]*(?:\.[0-9]+)?)\s*[（(](亿元|万元|元)[）)]$")
@@ -95,13 +123,26 @@ class ResultNoticeExtractor:
         if title is None:
             res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题"})
             return res
+        if not candidate and not BODY_RESULT_EXPLICIT.search(title.text) and self._body_declares_candidate(doc):
+            candidate = True
+            framework = False
         fact: dict = {"notice_type": "candidate" if candidate else "award", "title": ctx.text(title)}
         if (code := self._first(doc, CODE)) is not None and len(code.text) <= 128:
             fact["project_code"] = ctx.text(code)
         if framework and self._first(doc, re.compile(r"框架协议采购")) is not None:
             fact["method"] = "framework"
-        if (buyer := self._buyer(doc)) is not None:
-            fact["buyer"] = ctx.org(buyer)
+        buyer_span = self._buyer(doc)
+        if buyer_span is not None:
+            fact["buyer"] = ctx.org(buyer_span)
+        if (loc_span := find_region_span(doc, buyer_span=buyer_span)) is not None:
+            if (loc := ctx.region(loc_span)) is not None:
+                fact["location"] = loc
+        publication = doc.find_labeled(PUBLISHED_LABELS)
+        published = ctx.instant(publication) if publication else None
+        if published is None and (signature := self._signature_date(doc)):
+            published = ctx.instant(signature)
+        if published is not None:
+            fact["published_at"] = published
         warnings: list[dict] = []
         if candidate:
             lots = self._candidates(doc, ctx)
@@ -109,6 +150,10 @@ class ResultNoticeExtractor:
             lots = self._framework(doc, ctx)
         else:
             lots = self._awards(doc, ctx, fact, warnings)
+        if not any(lot.get("bid_results") for lot in lots) and not fact.get("result_details_pending"):
+            if self._has_pending_attachment_body(doc):
+                fact["result_details_pending"] = True
+                warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "结果明细仅在附件中，不伪造中标人或候选人"})
         fact["lots"] = lots or [{"lot_key": "1"}]
         if warnings:
             fact["quality"] = {"status": "warning", "warnings": warnings}
@@ -162,7 +207,37 @@ class ResultNoticeExtractor:
             m = re.search(r"采购人信息\s+名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
                 return u.span(m.start(1), m.end(1))
+        found = doc.find_labeled(["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位", "发包人", "公示单位"])
+        if found is not None and not PENDING.search(found.text) and not PLACEHOLDER_ORG.fullmatch(found.text):
+            return found
         return None
+
+    @staticmethod
+    def _signature_date(doc: Document) -> Span | None:
+        last = None
+        for b in doc.blocks:
+            text = b.get("text", "")
+            if text.startswith("附件"):
+                break
+            if b["kind"] == "paragraph" and DATE_ONLY.match(text.strip()):
+                last = doc.block_span(b["index"])
+        return last
+
+    @staticmethod
+    def _body_declares_candidate(doc: Document) -> bool:
+        """包装页标题只写“中标公示”但正文开头明确声明为候选人公示时，重分类为 candidate（忽略附件引用）。"""
+        early = [
+            b.get("text", "")
+            for b in doc.blocks[1:12]
+            if b["kind"] != "table" and not BODY_ATTACHMENT_LINE.match(b.get("text", ""))
+        ]
+        if any(BODY_RESULT_EXPLICIT.search(t) for t in early):
+            return False
+        return any(BODY_CANDIDATE_HEAD.match(t) or BODY_CANDIDATE_DECL.search(t) for t in early)
+
+    @staticmethod
+    def _has_pending_attachment_body(doc: Document) -> bool:
+        return any(PENDING.search(u.text) for u in doc.units())
 
     def _money(self, ctx: ExtractionContext, span: Span, default_unit: str | None = None) -> dict | None:
         if (m := ctx.money(span, default_unit=default_unit)) is not None:
@@ -187,6 +262,8 @@ class ResultNoticeExtractor:
             self._award_tables(doc, ctx, lots)
         if not lots:
             self._award_pdf_lines(doc, ctx, lots, warnings)
+        if not lots:
+            self._award_kv_tables(doc, ctx, lots, fact, warnings)
         self._consortium(doc, ctx, lots)
         self._voided(doc, ctx, lots)
         if fact.get("result_details_pending"):
@@ -239,6 +316,8 @@ class ResultNoticeExtractor:
             header = [s.text if s else "" for s in grid[0]]
             name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
             price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h)), None)
+            if name_col is not None and price_col is not None and _looks_like_kv_row0(grid[0], name_col, price_col):
+                continue
             if name_col is None or price_col is None:
                 # HTML 嵌套结果表被规范化为外表单元格中的多行文本；只接收完整、明确的单中标人折扣率行。
                 # 折扣率保留为合同定价原文，不能塞进 money 或 A02 的 amount。
@@ -258,9 +337,9 @@ class ResultNoticeExtractor:
             addr_col = next((i for i, h in enumerate(header) if "地址" in h), None)
             rate_spans: dict[str, list[Span]] = {}
             non_rate_lots: set[str] = set()
-            for row in grid[1:]:
+            for r, row in enumerate(grid[1:], start=1):
                 name = row[name_col]
-                if name is None or PENDING.search(name.text):
+                if name is None or name.row != r or name.col != name_col or PENDING.search(name.text):
                     continue
                 key = _lot_key(row[lot_col].text) if lot_col is not None and row[lot_col] else "1"
                 lot = lots.setdefault(key, {"lot_key": key})
@@ -320,6 +399,54 @@ class ResultNoticeExtractor:
                 break
         if unit_sum:
             warnings.append({"code": "UNIT_SUM_NOT_TOTAL", "message": "报价为年单价合计，不能当项目总额或累加为总成交额"})
+
+    def _award_kv_tables(self, doc: Document, ctx: ExtractionContext, lots: dict[str, dict],
+                         fact: dict, warnings: list[dict]) -> None:
+        """键值对表单形态的中标结果表（2 列或 4 列）：如 中标人 | X / 中标价 | Y。"""
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            grid = doc.table_grid(b["index"])
+            pending_result: dict | None = None
+            for r, row in enumerate(grid):
+                for c, cell in enumerate(row):
+                    if cell is None or cell.row != r or cell.col != c:
+                        continue
+                    label = _clean_kv_label(cell.text)
+                    if not label:
+                        continue
+                    if KV_AWARD_WINNER.fullmatch(label):
+                        val = _next_row_value(row, c, cell)
+                        if val is None:
+                            continue
+                        if PENDING.search(val.text):
+                            fact["result_details_pending"] = True
+                            warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
+                            pending_result = None
+                            continue
+                        if PLACEHOLDER_ORG.fullmatch(val.text):
+                            continue
+                        lot = lots.setdefault("1", {"lot_key": "1"})
+                        results = lot.setdefault("bid_results", [])
+                        pending_result = self._result(ctx, "1", "award", val, len(results))
+                        pending_result.update(result_kind="contract_award", is_winner=True)
+                        results.append(pending_result)
+                    elif (pm := KV_AWARD_PRICE.fullmatch(label)):
+                        needs_winner_price = pending_result is not None and "price" not in pending_result
+                        needs_award_amount = bool(fact.get("result_details_pending")) and "award_amount" not in fact
+                        if not (needs_winner_price or needs_award_amount):
+                            continue
+                        val = _next_row_value(row, c, cell)
+                        if val is None:
+                            continue
+                        unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
+                        if (money := self._money(ctx, val, default_unit=unit)) is not None:
+                            if needs_winner_price:
+                                pending_result["price"] = money
+                                pending_result["price_kind"] = "total"
+                                pending_result["price_kind_prov"] = money["prov"]
+                            elif needs_award_amount:
+                                fact["award_amount"] = money
 
     def _consortium(self, doc, ctx, lots) -> None:
         for u in doc.units():
@@ -414,7 +541,89 @@ class ResultNoticeExtractor:
                 results.append(result)
             if results:
                 return [{"lot_key": "1", "bid_results": results}]
+        if (row_lots := self._candidate_row_tables(doc, ctx)):
+            return row_lots
+        if (kv_lots := self._candidate_kv_tables(doc, ctx)):
+            return kv_lots
         return self._candidate_paragraphs(doc, ctx)
+
+    def _candidate_row_tables(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
+        """标准行表头候选人表：首行含“候选人名称/中标候选人/投标人名称”列，其后各行为候选人。"""
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            grid = doc.table_grid(b["index"])
+            if len(grid) < 2:
+                continue
+            header = [s.text if s else "" for s in grid[0]]
+            name_col = next((i for i, h in enumerate(header) if _is_candidate_name_header(h)), None)
+            if name_col is None:
+                continue
+            rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
+            price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
+            uscc_col = next((i for i, h in enumerate(header) if "信用代码" in h), None)
+            unit = None
+            if price_col is not None:
+                ph = header[price_col]
+                unit = "亿元" if "亿元" in ph else ("万元" if "万元" in ph else ("元" if "元" in ph else None))
+            results: list[dict] = []
+            for r, row in enumerate(grid[1:], start=1):
+                name = row[name_col]
+                if name is None or name.row != r or name.col != name_col or PENDING.search(name.text) or PLACEHOLDER_ORG.fullmatch(name.text):
+                    continue
+                if _is_candidate_name_header(name.text):
+                    continue
+                rank = len(results) + 1
+                if rank_col is not None and row[rank_col] is not None:
+                    raw_r = row[rank_col].text.replace("第", "").replace("名", "").strip()
+                    rank = _parse_rank(raw_r, rank)
+                result = self._result(ctx, "1", "candidate", name, len(results))
+                result["rank"] = rank
+                if uscc_col is not None and (u := row[uscc_col]) and USCC_EXACT.fullmatch(u.text):
+                    result["bidder"]["uscc"] = u.text
+                    result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
+                if price_col is not None and (p := row[price_col]) is not None:
+                    if (money := self._money(ctx, p, default_unit=unit)) is not None:
+                        result["price"] = money
+                results.append(result)
+            if results:
+                return [{"lot_key": "1", "bid_results": results}]
+        return []
+
+    def _candidate_kv_tables(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
+        """键值对表单形态的候选人表：如 第一中标候选人 | X / 投标报价 | Y。"""
+        results: list[dict] = []
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            grid = doc.table_grid(b["index"])
+            pending_result: dict | None = None
+            for r, row in enumerate(grid):
+                for c, cell in enumerate(row):
+                    if cell is None or cell.row != r or cell.col != c:
+                        continue
+                    label = _clean_kv_label(cell.text)
+                    if not label:
+                        continue
+                    if (cm := KV_CANDIDATE_LABEL.fullmatch(label)):
+                        val = _next_row_value(row, c, cell)
+                        if val is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text):
+                            pending_result = None
+                            continue
+                        raw_r = cm.group(1) or cm.group(2) or ""
+                        rank = _parse_rank(raw_r, len(results) + 1)
+                        result = self._result(ctx, "1", "candidate", val, len(results))
+                        result["rank"] = rank
+                        results.append(result)
+                        pending_result = result
+                    elif pending_result is not None and "price" not in pending_result and (pm := KV_CANDIDATE_PRICE.fullmatch(label)):
+                        val = _next_row_value(row, c, cell)
+                        if val is None:
+                            continue
+                        unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
+                        if (money := self._money(ctx, val, default_unit=unit)) is not None:
+                            pending_result["price"] = money
+        return [{"lot_key": "1", "bid_results": results}] if results else []
 
     def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """段落形态的候选人公示：第一成交候选供应商：X（信用代码：...） / 第一中标候选人：X。"""
@@ -464,6 +673,63 @@ class ResultNoticeExtractor:
                         pending_result["price"] = money
                 offset += len(raw_line)
         return [{"lot_key": "1", "bid_results": results}] if results else []
+
+
+_COLUMN_HEADER_WORDS = (
+    "采购内容", "项目名称", "标段", "包号", "包件", "地址", "信用代码",
+    "数量", "单价", "备注", "品牌", "规格", "型号", "名称", "金额", "价格", "报价",
+)
+
+
+def _looks_like_kv_row0(row0: list[Span | None], name_col: int, price_col: int) -> bool:
+    """Detect a 4-column KV data row at row 0 (e.g. 中标人 | 甲公司 | 中标价 | 100万元) so _award_tables yields to _award_kv_tables."""
+    if price_col + 1 < len(row0) and (pv := row0[price_col + 1]) is not None:
+        ph = row0[price_col].text if row0[price_col] else ""
+        unit = "亿元" if "亿元" in ph else ("万元" if "万元" in ph else ("元" if "元" in ph else None))
+        if parse_money(pv.text, default_unit=unit) is not None or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", pv.text.strip()):
+            return True
+    if name_col + 1 < len(row0) and price_col == name_col + 2 and row0[name_col] is not None:
+        if KV_AWARD_WINNER.fullmatch(_clean_kv_label(row0[name_col].text)):
+            nv = row0[name_col + 1]
+            if nv is not None and not any(w in nv.text for w in _COLUMN_HEADER_WORDS):
+                return True
+    return False
+
+
+def _clean_kv_label(text: str) -> str:
+    return re.sub(r"\s+", "", text).rstrip("：:")
+
+
+def _next_row_value(row: list[Span | None], col: int, label_cell: Span) -> Span | None:
+    c2 = col + 1
+    while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (label_cell.row, label_cell.col):
+        c2 += 1
+    if c2 < len(row) and row[c2] is not None:
+        return row[c2]
+    return None
+
+
+def _is_candidate_name_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h)
+    if any(bad in cleaned for bad in ("地址", "信用代码", "代码", "电话", "联系", "邮箱", "备注", "报价", "金额", "价格", "名次", "排名", "排序", "得分", "工期")):
+        return False
+    return (
+        "候选人名称" in cleaned
+        or "候选供应商" in cleaned
+        or "投标人名称" in cleaned
+        or "供应商名称" in cleaned
+        or cleaned in ("中标候选人", "成交候选人", "候选人", "投标人", "单位名称")
+    )
+
+
+def _is_rank_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h)
+    return cleaned in ("名次", "排名", "排序", "候选人排序", "候选人名次", "序号")
+
+
+def _is_candidate_price_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h)
+    return any(k in cleaned for k in ("投标报价", "响应报价", "评审价", "中标价", "投标总价", "报价", "金额"))
 
 
 def _parse_rank(raw: str, fallback: int) -> int:

@@ -12,6 +12,7 @@ from typing import Callable, Protocol
 
 from . import zh
 from .document import Document, Span
+from .regions import resolve_region
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 VALID_METHODS = ("rule", "model", "manual")
@@ -79,7 +80,7 @@ class Extractor(Protocol):
 class ExtractionContext:
     doc: Document
     extractor: str                      # 形如 proc.cn-ccgp@0.1.0
-    region_resolver: Callable[[str], str | None] = lambda name: None
+    region_resolver: Callable[[str], str | None] = resolve_region
     evidence: dict[str, dict] = field(default_factory=dict)   # ev_ → EvidenceRef
 
     # ---- 证据 ----

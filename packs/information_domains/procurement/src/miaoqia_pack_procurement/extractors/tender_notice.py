@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
-from miaoqia.sdk.document import Span
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span
+from miaoqia.sdk.document import Span, TextUnit
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
+BUDGET_LABELS = ["预算金额", "采购预算", "项目预算", "项目概算", "工程概算", "估算价", "项目估算价"]
+MAX_PRICE_LABELS = ["最高限价", "招标控制价", "最高投标限价", "最高报价限价", "控制价"]
+PUBLISHED_LABELS = ["公告时间", "发布时间", "发布日期", "公示时间", "公告日期", "公告发布时间", "信息时间"]
 BRACKETED_CODE = re.compile(
     rf"[（(]\s*(?:{'|'.join(NOTICE_CODE_LABELS)})\s*[：:]\s*([A-Za-z0-9][A-Za-z0-9_./-]*)\s*[）)]"
 )
@@ -24,7 +27,8 @@ REQ_KINDS = [("营业范围", "qualification"), ("资质", "qualification"), ("�
              ("人员", "personnel"), ("授权", "authorization"), ("联合体", "consortium")]
 MOBILE = re.compile(r"1[3-9]\d{9}|0\d{2,3}-?\d{7,8}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-DATE_ONLY = re.compile(r"^\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日$")
+DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
+INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
 
 
 class TenderNoticeExtractor:
@@ -60,15 +64,38 @@ class TenderNoticeExtractor:
             fact["method"] = method
         if self._valid_code(s := doc.find_labeled(["项目编号"])):
             fact["project_code"] = ctx.text(s)
-        for key, labels, summary_label in (
-            ("buyer", ["招标人", "采购人", "采购人名称"], "采购单位"),
-            ("agency", ["招标组织单位", "招标代理机构", "采购代理机构", "代理机构"], "代理机构名称"),
+        buyer_span: Span | None = None
+        for key, labels, summary_label, sec_start, sec_stop in (
+            (
+                "buyer",
+                ["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "发包人"],
+                "采购单位",
+                r"采购人信息|招标人信息",
+                r"代理机构信息|项目联系方式|联系方法",
+            ),
+            (
+                "agency",
+                ["招标组织单位", "招标代理机构", "采购代理机构", "代理机构"],
+                "代理机构名称",
+                r"(?:采购|招标)?代理机构信息",
+                r"项目联系方式|联系方法|采购人信息|招标人信息",
+            ),
         ):
-            if (s := doc.find_labeled(labels) or doc.find_labeled([summary_label])):
+            s = doc.find_labeled(labels) or doc.find_labeled([summary_label]) or self._section_org(doc, sec_start, sec_stop)
+            if s is not None and not INVALID_ORG.search(s.text.strip()):
                 fact[key] = ctx.org(s)
+                if key == "buyer":
+                    buyer_span = s
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
-        publication = doc.find_labeled(["公告时间"])
+        if (s := doc.find_labeled(BUDGET_LABELS)) and (m := ctx.money(s)) is not None:
+            fact["budget"] = m
+        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and (m := ctx.money(s)) is not None:
+            fact["max_price"] = m
+        if (loc_span := find_region_span(doc, buyer_span=buyer_span)) is not None:
+            if (loc := ctx.region(loc_span)) is not None:
+                fact["location"] = loc
+        publication = doc.find_labeled(PUBLISHED_LABELS)
         published = ctx.instant(publication) if publication else None
         if published is None and (signature := self._signature_date(doc)):
             published = ctx.instant(signature)
@@ -140,11 +167,48 @@ class TenderNoticeExtractor:
                 last = doc.block_span(b["index"])
         return last
 
+    @staticmethod
+    def _section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
+        """CCGP “采购人信息 / 代理机构信息” 小节中的 “名 称：X”。"""
+        start_re = re.compile(start_pat)
+        stop_re = re.compile(stop_pat)
+        name_re = re.compile(r"^\s*(?:单位)?名\s*称[：:]\s*(\S.{1,80}?)\s*$")
+        in_section = False
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            if start_re.search(text):
+                in_section = True
+                continue
+            if in_section:
+                if (m := name_re.match(text)):
+                    return TextUnit(text, b["index"]).span(m.start(1), m.end(1))
+                if stop_re.search(text):
+                    break
+        cell_re = re.compile(rf"(?:{start_pat})\s+(?:单位)?名\s*称[：:]\s*([^\n]+)")
+        for u in doc.units():
+            if (m := cell_re.search(u.text)):
+                return u.span(m.start(1), m.end(1))
+        return None
+
     def _deadlines(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
         out = []
-        for typ, labels in (("bid_submission", ["投标文件递交截止时间", "投标截止时间", "递交投标文件截止时间"]),
-                            ("bid_opening", ["开标时间", "电子投标文件解密时间", "解密时间"]),
-                            ("doc_obtain_end", ["招标文件售卖截止时间为", "招标文件获取截止时间", "招标文件售卖截止时间"])):
+        for typ, labels in (
+            (
+                "bid_submission",
+                [
+                    "投标文件递交截止时间",
+                    "提交投标文件截止时间",
+                    "响应文件提交截止时间",
+                    "递交响应文件截止时间",
+                    "递交投标文件截止时间",
+                    "投标截止时间",
+                ],
+            ),
+            ("bid_opening", ["开标时间", "开启时间", "电子投标文件解密时间", "解密时间"]),
+            ("doc_obtain_end", ["招标文件售卖截止时间为", "招标文件获取截止时间", "招标文件售卖截止时间"]),
+        ):
             s = doc.find_labeled(labels)
             if s and (t := ctx.instant(s)):
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})

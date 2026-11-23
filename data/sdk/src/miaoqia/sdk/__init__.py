@@ -6,6 +6,7 @@
 from .document import Document, Span
 from .extraction import ExtractionContext, ExtractionResult, Extractor, verify_quote_span
 from .normalize import decode_html_bytes, html_to_document
+from .regions import find_region_span, resolve_region
 
 __all__ = [
     "Document",
@@ -16,4 +17,6 @@ __all__ = [
     "verify_quote_span",
     "decode_html_bytes",
     "html_to_document",
+    "resolve_region",
+    "find_region_span",
 ]

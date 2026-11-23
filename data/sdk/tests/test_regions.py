@@ -1,0 +1,80 @@
+"""Unit tests for GB/T 2260 region resolver and verbatim find_region_span."""
+from __future__ import annotations
+
+import re
+
+from miaoqia.sdk import Document, ExtractionContext, find_region_span, html_to_document, resolve_region
+from miaoqia.sdk.regions import CITIES, PROVINCES, REGION_CODES
+from miaoqia.sdk.validation import validate_extraction, validate_field_quotes
+
+SNP = "snp_" + "0" * 26
+
+
+def test_all_region_codes_are_valid_six_digit_gbt2260():
+    assert len(set(PROVINCES.values())) == 31
+    assert len(CITIES) >= 120
+    for name, code in REGION_CODES.items():
+        assert re.fullmatch(r"[0-9]{6}", code), f"{name}: {code}"
+
+
+def test_resolve_region_provinces_cities_and_composite_addresses():
+    assert resolve_region("安徽省") == "340000"
+    assert resolve_region("安徽") == "340000"
+    assert resolve_region("新疆维吾尔自治区") == "650000"
+    assert resolve_region("西藏") == "540000"
+    assert resolve_region("重庆市") == "500000"
+    assert resolve_region("合肥市") == "340100"
+    assert resolve_region("宣城") == "341800"
+    assert resolve_region("上饶市") == "361100"
+    assert resolve_region("泸州市") == "510500"
+    # Composite address resolves to more specific prefecture city over province.
+    assert resolve_region("安徽省合肥市高新区创新大道100号") == "340100"
+    assert resolve_region("江苏省苏州市工业园区") == "320500"
+    # Direct-administered municipalities must NOT be overridden by street names containing another city.
+    assert resolve_region("上海市南京东路100号") == "310000"
+    assert resolve_region("北京市西安门大街1号") == "110000"
+    assert resolve_region("天津市南京路88号") == "120000"
+    assert resolve_region("重庆市渝中区西安路12号") == "500000"
+    assert resolve_region("未知地点") is None
+    assert resolve_region("") is None
+
+
+def test_find_region_span_priority_and_verbatim_provenance():
+    # 1. Explicit labeled location wins over title and buyer.
+    html1 = (
+        "<h1>安徽省某市政管网工程招标公告</h1>"
+        "<p>项目地点：安徽省芜湖市镜湖区</p>"
+        "<p>招标人：合肥市水务有限公司</p>"
+    )
+    doc1 = Document(html_to_document(html1, SNP))
+    ctx1 = ExtractionContext(doc1, "proc.test@0.1.0")
+    span1 = find_region_span(doc1, buyer_span=doc1.find_labeled(["招标人"]))
+    assert span1 is not None and span1.text == "芜湖市"
+    loc1 = ctx1.region(span1)
+    assert loc1 is not None and loc1["code"] == "340200" and loc1["name_raw"] == "芜湖市"
+    assert doc1.quote(span1.locator()) == "芜湖市"
+    assert not validate_extraction(doc1, [{"location": loc1}], ctx1.evidence)
+    assert not validate_field_quotes(doc1, [{"location": loc1}], ctx1.evidence, {"name_raw": ("prov", None)})
+
+    # 2. Without explicit labeled location, default returns None (never conflates portal banner / buyer name).
+    html2 = "<h1>江西省上饶市排水管网改造工程中标公告</h1><p>采购人：某单位</p>"
+    doc2 = Document(html_to_document(html2, SNP))
+    assert find_region_span(doc2) is None
+    span2 = find_region_span(doc2, allow_title_or_buyer=True)
+    assert span2 is not None and span2.text == "上饶市"
+    assert resolve_region(span2.text) == "361100"
+    assert doc2.quote(span2.locator()) == "上饶市"
+
+    # 3. Opt-in buyer fallback when allow_title_or_buyer=True.
+    html3 = "<h1>管材采购项目招标公告</h1><p>招标人：成都市水务集团有限责任公司</p>"
+    doc3 = Document(html_to_document(html3, SNP))
+    assert find_region_span(doc3, buyer_span=doc3.find_labeled(["招标人"])) is None
+    span3 = find_region_span(doc3, buyer_span=doc3.find_labeled(["招标人"]), allow_title_or_buyer=True)
+    assert span3 is not None and span3.text == "成都市"
+    assert resolve_region(span3.text) == "510100"
+    assert doc3.quote(span3.locator()) == "成都市"
+
+    # 4. No region anywhere -> returns None cleanly.
+    html4 = "<h1>管材采购项目招标公告</h1><p>招标人：某工业有限公司</p>"
+    doc4 = Document(html_to_document(html4, SNP))
+    assert find_region_span(doc4, buyer_span=doc4.find_labeled(["招标人"]), allow_title_or_buyer=True) is None

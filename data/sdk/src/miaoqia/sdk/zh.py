@@ -53,7 +53,11 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
         except InvalidOperation:
             return None
     t = text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
-    m = re.search(r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(亿元|万元|元)", t)
+    m = re.search(
+        r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+        r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))",
+        t,
+    )
     if not m:
         m2 = re.search(r"[￥¥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)", t)
         if m2:
@@ -63,7 +67,7 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
             up = _upper_to_decimal(re.sub(r"[\s(（].*$", "", t))
             return (_fmt(up), "CNY") if up is not None else None
     else:
-        unit = UNITS[m.group(2)]
+        unit = UNITS[m.group(2) or m.group(3)]
     try:
         value = Decimal(m.group(1).replace(",", "")) * unit
     except InvalidOperation:
@@ -80,17 +84,23 @@ DATE = re.compile(
     r"(\d{4})\s*(?:年|-|/|\.)\s*(\d{1,2})\s*(?:月|-|/|\.)\s*(\d{1,2})\s*日?"
     r"(?:\s*(上午|下午)?\s*(\d{1,2})\s*(?:时|点|:|：)\s*(\d{1,2})?\s*(?:分)?\s*(?:(?::|：)\s*(\d{1,2})\s*秒?)?)?"
 )
+COMPACT_DATE = re.compile(r"(?<![A-Za-z0-9_-])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?![A-Za-z0-9_-])")
 
 
 def parse_datetime(text: str, tz: str = "+08:00") -> tuple[str, str, str] | None:
     """返回 (UTC 时间 RFC 3339, 精度 day|minute|second, 原始时区)。精度为日时取原始时区当日零点。"""
-    m = DATE.search(text)
-    if not m:
-        return None
-    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    ampm, hh, mm, ss = m.group(4), m.group(5), m.group(6), m.group(7)
     sign = 1 if tz[0] == "+" else -1
     offset = timezone(sign * timedelta(hours=int(tz[1:3]), minutes=int(tz[4:6])))
+    m = DATE.search(text)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        ampm, hh, mm, ss = m.group(4), m.group(5), m.group(6), m.group(7)
+    else:
+        cm = COMPACT_DATE.search(text)
+        if not cm:
+            return None
+        y, mo, d = int(cm.group(1)), int(cm.group(2)), int(cm.group(3))
+        ampm = hh = mm = ss = None
     try:
         if hh is None:
             local = datetime(y, mo, d, tzinfo=offset)

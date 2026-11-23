@@ -13,14 +13,18 @@ from miaoqia.sdk.zh import parse_datetime, parse_money
     ("壹仟零伍拾元伍角", "1050.5"),
     ("壹亿贰仟万元", "120000000"),
     ("2980000.50元", "2980000.5"),
+    ("284.863（万元）", "2848630"),
+    ("100(元)", "100"),
+    ("1.5（人民币亿元）", "150000000"),
 ])
 def test_money(text, want):
     assert parse_money(text) == (want, "CNY")
 
 
-@pytest.mark.parametrize("text", ["3200000", "详见附件", ""])
+@pytest.mark.parametrize("text", ["3200000", "详见附件", "", "76.5%", "98.20%"])
 def test_money_without_unit_is_not_guessed(text):
     assert parse_money(text) is None
+    assert parse_money("76.5%", default_unit="元") is None
 
 
 @pytest.mark.parametrize("text,value,precision", [
@@ -30,6 +34,8 @@ def test_money_without_unit_is_not_guessed(text):
     ("2026年11月20日下午2点", "2026-11-20T06:00:00Z", "minute"),
     ("2026/11/20", "2026-11-19T16:00:00Z", "day"),
     ("截止时间：2026.11.20", "2026-11-19T16:00:00Z", "day"),
+    ("20261119", "2026-11-18T16:00:00Z", "day"),
+    ("公示时间：20261119", "2026-11-18T16:00:00Z", "day"),
 ])
 def test_datetime(text, value, precision):
     assert parse_datetime(text) == (value, precision, "+08:00")
@@ -37,6 +43,9 @@ def test_datetime(text, value, precision):
 
 def test_invalid_date():
     assert parse_datetime("2026年2月30日") is None
+    assert parse_datetime("20260230") is None
+    for code in ("项目编号：20261119001", "CG20261119", "HT-20261119-01", "20261119A", "20261119_01"):
+        assert parse_datetime(code) is None, code
 
 
 def test_money_with_default_unit_from_header():
