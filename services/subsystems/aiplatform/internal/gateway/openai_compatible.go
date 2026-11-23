@@ -47,6 +47,9 @@ func NewOpenAICompatible(cfg OpenAICompatibleConfig, client *http.Client) (*Open
 	if cfg.BaseURL == "" || cfg.APIKey == "" {
 		return nil, fmt.Errorf("%s: base URL and API key are required", cfg.Vendor)
 	}
+	if err := validateHTTPBaseURL(cfg.BaseURL); err != nil {
+		return nil, fmt.Errorf("%s: invalid base URL: %w", cfg.Vendor, err)
+	}
 	switch cfg.Structured {
 	case StructuredJSONSchema, StructuredJSONObject:
 	default:
@@ -105,8 +108,13 @@ func (p *OpenAICompatible) complete(ctx context.Context, ep Endpoint, r rendered
 	}
 	body[p.cfg.MaxTokensParam] = maxTokens
 
+	baseURL := p.cfg.BaseURL
+	if ep.BaseURL != "" {
+		baseURL = strings.TrimRight(ep.BaseURL, "/")
+	}
+
 	var resp oaiResponse
-	if err := p.http.post(ctx, p.cfg.BaseURL+"/chat/completions",
+	if err := p.http.post(ctx, baseURL+"/chat/completions",
 		map[string]string{"Authorization": "Bearer " + p.cfg.APIKey}, body, &resp); err != nil {
 		return completion{}, err
 	}

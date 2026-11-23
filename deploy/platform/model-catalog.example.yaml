@@ -5,12 +5,14 @@
 #
 # No credentials belong in this file. Each provider reads its key from deployment config:
 #   MIAOQIA_AI_PLATFORM_DEEPSEEK_API_KEY, MIAOQIA_AI_PLATFORM_DOUBAO_API_KEY, MIAOQIA_AI_PLATFORM_OPENAI_API_KEY,
-#   MIAOQIA_AI_PLATFORM_ANTHROPIC_API_KEY, MIAOQIA_AI_PLATFORM_GOOGLE_API_KEY
-# Optional per vendor: ..._BASE_URL (region, proxy or private deployment) and, for OpenAI-compatible
-# vendors, ..._STRUCTURED (json_schema or json_object) and ..._STRICT (true or false; strict decision schemas).
+#   MIAOQIA_AI_PLATFORM_ANTHROPIC_API_KEY, MIAOQIA_AI_PLATFORM_GOOGLE_API_KEY,
+#   MIAOQIA_AI_PLATFORM_OPENAI_COMPATIBLE_API_KEY (generic third-party OpenAI-compatible relay; requires ..._BASE_URL)
+# Optional per vendor: ..._BASE_URL (region, third-party relay/proxy, or private deployment) and, for OpenAI-compatible
+# vendors, ..._STRUCTURED (json_schema or json_object), ..._STRICT (true or false; strict decision schemas), and
+# ..._MAX_TOKENS_PARAM (max_tokens or max_completion_tokens).
+# Optional per endpoint: `base_url` overrides the vendor-level ..._BASE_URL for that specific endpoint.
 # request_overhead_tokens must cover the fixed text each adapter adds; the gateway rejects a lower value.
-# The platform process does not load a model catalog yet: gateway assembly ships with persisted metering
-# (docs/03-architecture/subsystems/ai-platform.md).
+# Point the platform process at your catalog with MIAOQIA_AI_PLATFORM_MODEL_CATALOG (see config/local/ai-platform.env.example).
 endpoints:
   - id: deepseek-chat
     provider: deepseek
@@ -83,3 +85,20 @@ endpoints:
     request_overhead_tokens: 2048
     timeout: 60s
     no_training_on_customer: true
+  - id: third-party-openai-compatible
+    provider: openai_compatible
+    # Optional per-endpoint base_url overrides MIAOQIA_AI_PLATFORM_OPENAI_COMPATIBLE_BASE_URL.
+    base_url: https://relay.example.com/v1
+    model: deepseek-v3
+    version: example
+    capabilities: [generate, classify]
+    region: cn
+    tier: 3
+    billing: token
+    input_price_per_1k: 1
+    output_price_per_1k: 1
+    request_overhead_tokens: 2048
+    timeout: 60s
+    no_training_on_customer: true
+    decision_tasks:
+      - {task: notice.doc_type, version: "1", capability: classify, score_meaning: none}

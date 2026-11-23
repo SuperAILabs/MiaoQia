@@ -121,7 +121,7 @@ func (f *fakeVendor) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-var allVendors = []string{VendorDeepSeek, VendorDoubao, VendorOpenAI, VendorAnthropic, VendorGoogle}
+var allVendors = []string{VendorDeepSeek, VendorDoubao, VendorOpenAI, VendorAnthropic, VendorGoogle, VendorOpenAICompatible}
 
 // vendorCatalog has the vendor under test as primary and a stub as backup, so failover is observable.
 func vendorCatalog(vendor string) string {
@@ -267,9 +267,9 @@ func checkWireRequest(t *testing.T, vendor string, f *fakeVendor, maxTokens int)
 			t.Fatalf("messages = %v", msgs)
 		}
 		system, user = msgs[0].(map[string]any)["content"].(string), msgs[1].(map[string]any)["content"].(string)
-		if vendor == VendorDeepSeek {
+		if vendor == VendorDeepSeek || vendor == VendorOpenAICompatible {
 			if rf["type"] != "json_object" || !strings.Contains(system, "JSON Schema") {
-				t.Errorf("deepseek uses json_object with the schema in the system message: %v", rf)
+				t.Errorf("%s uses json_object with the schema in the system message: %v", vendor, rf)
 			}
 		} else if rf["type"] != "json_schema" || rf["json_schema"].(map[string]any)["schema"] == nil {
 			t.Errorf("response_format = %v", rf)
@@ -561,6 +561,9 @@ func TestExampleCatalogAndVendorProviders(t *testing.T) {
 			t.Errorf("example catalog has no %s endpoint", v)
 		}
 		cfg[strings.ToUpper(v)+"_API_KEY"] = "placeholder"
+		if v == VendorOpenAICompatible {
+			cfg["OPENAI_COMPATIBLE_BASE_URL"] = "https://relay.example.com/v1"
+		}
 	}
 	providers, err := VendorProviders(func(k string) string { return cfg[k] }, nil)
 	if err != nil || len(providers) != len(allVendors) {
@@ -586,4 +589,261 @@ func vendorClassifyReq() api.ClassifyRequest {
 	r := classifyReq()
 	r.Budget.MaxCostMicroYuan = 1_000_000
 	return r
+}
+
+func TestOpenAICompatibleVendorRegistration(t *testing.T) {
+	// Missing OPENAI_COMPATIBLE_BASE_URL must fail fast when OPENAI_COMPATIBLE_API_KEY is set.
+	_, err := VendorProviders(func(k string) string {
+		return map[string]string{"OPENAI_COMPATIBLE_API_KEY": "sk-third-party"}[k]
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "OPENAI_COMPATIBLE_BASE_URL") {
+		t.Fatalf("expected fail-fast error for missing OPENAI_COMPATIBLE_BASE_URL, got %v", err)
+	}
+
+	// Invalid BASE_URL must fail fast.
+	_, err = VendorProviders(func(k string) string {
+		return map[string]string{
+			"OPENAI_COMPATIBLE_API_KEY":  "sk-third-party",
+			"OPENAI_COMPATIBLE_BASE_URL": "ftp://relay.example.com/v1",
+		}[k]
+	}, nil)
+	if err == nil {
+		t.Fatal("expected invalid OPENAI_COMPATIBLE_BASE_URL to be rejected")
+	}
+
+	// Defaults: json_object, Strict=false, max_tokens.
+	providers, err := VendorProviders(func(k string) string {
+		return map[string]string{
+			"OPENAI_COMPATIBLE_API_KEY":  "sk-third-party",
+			"OPENAI_COMPATIBLE_BASE_URL": "https://relay.example.com/v1/",
+		}[k]
+	}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	p, ok := providers[VendorOpenAICompatible].(*OpenAICompatible)
+	if !ok {
+		t.Fatalf("missing openai_compatible provider: %v", providers)
+	}
+	if p.cfg.BaseURL != "https://relay.example.com/v1" || p.cfg.Structured != StructuredJSONObject || p.cfg.Strict || p.cfg.MaxTokensParam != "max_tokens" {
+		t.Fatalf("unexpected defaults: %+v", p.cfg)
+	}
+
+	// All optional overrides apply cleanly.
+	providers, err = VendorProviders(func(k string) string {
+		return map[string]string{
+			"OPENAI_COMPATIBLE_API_KEY":          "sk-third-party",
+			"OPENAI_COMPATIBLE_BASE_URL":         "https://relay.example.com/v1",
+			"OPENAI_COMPATIBLE_STRUCTURED":       "json_schema",
+			"OPENAI_COMPATIBLE_STRICT":           "true",
+			"OPENAI_COMPATIBLE_MAX_TOKENS_PARAM": "max_completion_tokens",
+		}[k]
+	}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error with overrides: %v", err)
+	}
+	p = providers[VendorOpenAICompatible].(*OpenAICompatible)
+	if p.cfg.Structured != StructuredJSONSchema || !p.cfg.Strict || p.cfg.MaxTokensParam != "max_completion_tokens" {
+		t.Fatalf("overrides not applied: %+v", p.cfg)
+	}
+}
+
+func TestMaxTokensParamOverride(t *testing.T) {
+	f := newFakeVendor(t, VendorOpenAI)
+	f.set(reply{content: `{"category":"pipe"}`})
+	cfg := map[string]string{
+		"OPENAI_API_KEY":          "test-key",
+		"OPENAI_BASE_URL":         f.srv.URL,
+		"OPENAI_MAX_TOKENS_PARAM": "max_tokens",
+	}
+	providers, err := VendorProviders(func(k string) string { return cfg[k] }, f.srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers["stub"] = NewStub(nil)
+	c, err := ParseCatalog([]byte(vendorCatalog(VendorOpenAI)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(c, providers, &MemoryMeter{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Generate(ctx(), vendorGenReq()); err != nil {
+		t.Fatal(err)
+	}
+	_, _, body := f.last()
+	if body["max_tokens"] != float64(100) {
+		t.Fatalf("expected max_tokens=100, got body=%v", body)
+	}
+	if _, exists := body["max_completion_tokens"]; exists {
+		t.Fatalf("unexpected max_completion_tokens in body=%v", body)
+	}
+
+	// Unknown max tokens parameter must be rejected.
+	cfg["OPENAI_MAX_TOKENS_PARAM"] = "max_output_tokens"
+	if _, err := VendorProviders(func(k string) string { return cfg[k] }, nil); err == nil {
+		t.Fatal("unknown MAX_TOKENS_PARAM accepted")
+	}
+}
+
+func TestEndpointBaseURLOverrideAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		vendor       string
+		expectedPath string
+	}{
+		{name: "openai_compatible", vendor: VendorOpenAICompatible, expectedPath: "/chat/completions"},
+		{name: "anthropic", vendor: VendorAnthropic, expectedPath: "/v1/messages"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vendorDefault := newFakeVendor(t, tc.vendor)
+			endpointOverride := newFakeVendor(t, tc.vendor)
+			endpointOverride.set(reply{content: `{"category":"pipe"}`})
+			vendorDefault.set(reply{content: `{"category":"fallback-default"}`})
+
+			prefix := strings.ToUpper(tc.vendor) + "_"
+			cfg := map[string]string{
+				prefix + "API_KEY":  "test-key",
+				prefix + "BASE_URL": vendorDefault.srv.URL,
+			}
+			providers, err := VendorProviders(func(k string) string { return cfg[k] }, endpointOverride.srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			catYAML := fmt.Sprintf(`
+endpoints:
+  - id: ep-override
+    provider: %s
+    base_url: %s/
+    model: m-override
+    version: "1"
+    capabilities: [generate]
+    region: cn
+    tier: 0
+    billing: token
+    input_price_per_1k: 1000
+    output_price_per_1k: 2000
+    request_overhead_tokens: 2048
+    timeout: 2s
+    no_training_on_customer: true
+  - id: ep-default
+    provider: %s
+    model: m-default
+    version: "1"
+    capabilities: [generate]
+    region: us
+    tier: 1
+    billing: token
+    input_price_per_1k: 1000
+    output_price_per_1k: 2000
+    request_overhead_tokens: 2048
+    timeout: 2s
+    no_training_on_customer: true
+`, tc.vendor, endpointOverride.srv.URL, tc.vendor)
+
+			c, err := ParseCatalog([]byte(catYAML))
+			if err != nil {
+				t.Fatalf("ParseCatalog failed: %v", err)
+			}
+			s, err := New(c, providers, &MemoryMeter{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Tier-0 endpoint has base_url -> must hit endpointOverride, never vendorDefault.
+			res, err := s.Generate(ctx(), vendorGenReq())
+			if err != nil {
+				t.Fatalf("Generate via endpoint override failed: %v", err)
+			}
+			if res.Model.Endpoint != "ep-override" || string(res.Output) != `{"category":"pipe"}` {
+				t.Fatalf("unexpected result: model=%+v output=%s", res.Model, res.Output)
+			}
+			path, _, body := endpointOverride.last()
+			if path != tc.expectedPath || body["model"] != "m-override" {
+				t.Fatalf("override server received path=%s model=%v", path, body["model"])
+			}
+			vendorDefault.mu.Lock()
+			defaultHits := len(vendorDefault.bodies)
+			vendorDefault.mu.Unlock()
+			if defaultHits != 0 {
+				t.Fatalf("expected 0 hits on vendor default server, got %d", defaultHits)
+			}
+
+			// When ep-override fails with 503, failover to ep-default (no base_url) on the same provider
+			// must route to vendorDefault, proving ep.BaseURL does not mutate p.cfg.BaseURL.
+			endpointOverride.set(reply{status: http.StatusServiceUnavailable})
+			resDef, err := s.Generate(ctx(), vendorGenReq())
+			if err != nil {
+				t.Fatalf("Generate failover to vendor default failed: %v", err)
+			}
+			if resDef.Model.Endpoint != "ep-default" || string(resDef.Output) != `{"category":"fallback-default"}` {
+				t.Fatalf("unexpected default-server result: model=%+v output=%s", resDef.Model, resDef.Output)
+			}
+			pathDef, _, bodyDef := vendorDefault.last()
+			if pathDef != tc.expectedPath || bodyDef["model"] != "m-default" {
+				t.Fatalf("default server received path=%s model=%v", pathDef, bodyDef["model"])
+			}
+		})
+	}
+
+	// ParseCatalog and VendorProviders must reject invalid, credentialed, or query/fragment base_url values
+	// and never leak embedded credentials in error strings.
+	badURLs := []string{
+		"ftp://relay.example.com/v1",
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"https://",
+		"not-a-url",
+		"https://:8080/v1",
+		" https://relay.example.com/v1 ",
+		"https://user:secret@relay.example.com/v1",
+		"https://relay.example.com/v1?foo=bar",
+		"https://relay.example.com/v1?",
+		"https://relay.example.com/v1#frag",
+	}
+	for _, bad := range badURLs {
+		raw := fmt.Sprintf(`
+endpoints:
+  - id: bad-url
+    provider: openai_compatible
+    base_url: %q
+    model: m-test
+    version: "1"
+    capabilities: [generate]
+    region: cn
+    billing: token
+    input_price_per_1k: 1
+    output_price_per_1k: 1
+    request_overhead_tokens: 2048
+    no_training_on_customer: true
+`, bad)
+		if _, err := ParseCatalog([]byte(raw)); err == nil {
+			t.Errorf("ParseCatalog accepted invalid base_url %q", bad)
+		} else if strings.Contains(err.Error(), "secret") {
+			t.Errorf("ParseCatalog error leaked credential for %q: %v", bad, err)
+		}
+
+		if _, err := VendorProviders(func(k string) string {
+			return map[string]string{
+				"OPENAI_COMPATIBLE_API_KEY":  "k",
+				"OPENAI_COMPATIBLE_BASE_URL": bad,
+			}[k]
+		}, nil); err == nil {
+			t.Errorf("VendorProviders(openai_compatible) accepted invalid base_url %q", bad)
+		} else if strings.Contains(err.Error(), "secret") {
+			t.Errorf("VendorProviders(openai_compatible) error leaked credential for %q: %v", bad, err)
+		}
+
+		if _, err := VendorProviders(func(k string) string {
+			return map[string]string{
+				"ANTHROPIC_API_KEY":  "k",
+				"ANTHROPIC_BASE_URL": bad,
+			}[k]
+		}, nil); err == nil {
+			t.Errorf("VendorProviders(anthropic) accepted invalid base_url %q", bad)
+		} else if strings.Contains(err.Error(), "secret") {
+			t.Errorf("VendorProviders(anthropic) error leaked credential for %q: %v", bad, err)
+		}
+	}
 }

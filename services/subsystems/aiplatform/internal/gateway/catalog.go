@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -20,7 +22,8 @@ import (
 // 价格按 Billing 声明的单位登记：token 计费按每千 token 的微元，按请求计费按每次请求的微元；未登记价格的端点不能通过校验，不按免费处理。
 type Endpoint struct {
 	ID               string           `yaml:"id"`
-	Provider         string           `yaml:"provider"` // 适配器名：deepseek、doubao、openai、anthropic、google（见 VendorProviders），测试用 stub
+	Provider         string           `yaml:"provider"`           // 适配器名：deepseek、doubao、openai、anthropic、google、openai_compatible（见 VendorProviders），测试用 stub
+	BaseURL          string           `yaml:"base_url,omitempty"` // 可选端点级 API 基地址（覆盖供应商默认/环境变量 BASE_URL，适用于第三方中转/代理/私有部署）
 	Model            string           `yaml:"model"`
 	Version          string           `yaml:"version"`
 	Capabilities     []api.Capability `yaml:"capabilities"`
@@ -86,7 +89,7 @@ func (c *Catalog) Validate() error {
 		case e.InputPricePer1K < 0 || e.OutputPricePer1K < 0 || e.RequestPrice < 0 || e.Tier < 0 || e.MaxInputTokens < 0 || e.RequestOverheadTokens < 0 || e.Timeout < 0:
 			errs = append(errs, fmt.Errorf("端点 %q 的价格、级别、上下文或时限为负", e.ID))
 		default:
-			errs = append(errs, e.validatePricing(), e.validateDecisionTasks())
+			errs = append(errs, e.validateBaseURL(), e.validatePricing(), e.validateDecisionTasks())
 		}
 		seen[e.ID] = true
 	}
@@ -101,6 +104,36 @@ func (c *Catalog) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (e Endpoint) validateBaseURL() error {
+	if e.BaseURL == "" {
+		return nil
+	}
+	if err := validateHTTPBaseURL(e.BaseURL); err != nil {
+		return fmt.Errorf("端点 %q 的 base_url 无效: %w", e.ID, err)
+	}
+	return nil
+}
+
+func validateHTTPBaseURL(raw string) error {
+	if raw != strings.TrimSpace(raw) {
+		return errors.New("包含首尾空白")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("URL 解析失败")
+	}
+	if u.User != nil {
+		return errors.New("不允许包含内嵌凭据（userinfo）")
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("%q 必须是包含有效主机名的 http 或 https URL", u.Redacted())
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("%q 不允许包含查询参数或片段", u.Redacted())
+	}
+	return nil
 }
 
 func (e Endpoint) validatePricing() error {

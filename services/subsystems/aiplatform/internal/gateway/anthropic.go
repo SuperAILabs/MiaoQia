@@ -32,6 +32,9 @@ func NewAnthropic(cfg AnthropicConfig, client *http.Client) (*Anthropic, error) 
 	if cfg.BaseURL == "" || cfg.APIKey == "" {
 		return nil, fmt.Errorf("%s: base URL and API key are required", VendorAnthropic)
 	}
+	if err := validateHTTPBaseURL(cfg.BaseURL); err != nil {
+		return nil, fmt.Errorf("%s: invalid base URL: %w", VendorAnthropic, err)
+	}
 	if cfg.DefaultMaxTokens <= 0 {
 		cfg.DefaultMaxTokens = defaultDecisionMaxTokens
 	}
@@ -67,8 +70,12 @@ func (p *Anthropic) complete(ctx context.Context, ep Endpoint, r rendered, maxTo
 		"messages":      []chatMessage{{Role: "user", Content: r.User}},
 		"output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": r.Schema}},
 	}
+	baseURL := p.cfg.BaseURL
+	if ep.BaseURL != "" {
+		baseURL = strings.TrimRight(ep.BaseURL, "/")
+	}
 	var resp anthropicResponse
-	err := p.http.post(ctx, p.cfg.BaseURL+"/v1/messages",
+	err := p.http.post(ctx, baseURL+"/v1/messages",
 		map[string]string{"x-api-key": p.cfg.APIKey, "anthropic-version": anthropicVersion}, body, &resp)
 	if err != nil {
 		return completion{}, err
