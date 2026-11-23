@@ -42,7 +42,7 @@ def validate(env: Any) -> None:
         raise InvalidEnvelope(f"事件 {env['id']} 的 specversion 必须是 1.0")
     patterns = {"id": r"evt_[0-9A-HJKMNP-TV-Z]{26}", "type": r"[a-z_]+\.[a-z_]+\.[a-z_]+\.v[1-9][0-9]*",
                 "source": r"miaoqia/[a-z][a-z0-9_-]*", "miaoqiacell": r"[a-z0-9][a-z0-9-]{0,62}",
-                "traceparent": r"00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]"}
+                "traceparent": r"00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}"}
     for key, pattern in patterns.items():
         if key in env and not re.fullmatch(pattern, env[key]):
             raise InvalidEnvelope(f"信封{key}格式无效")

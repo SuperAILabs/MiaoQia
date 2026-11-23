@@ -59,7 +59,7 @@
     },
     "traceparent": {
       "type": "string",
-      "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$"
+      "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
     },
     "data": {
       "type": "object",

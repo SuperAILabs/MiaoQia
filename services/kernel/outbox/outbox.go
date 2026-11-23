@@ -24,7 +24,7 @@ var eventIDPattern = regexp.MustCompile(`^evt_[0-9A-HJKMNP-TV-Z]{26}$`)
 var sourcePattern = regexp.MustCompile(`^miaoqia/[a-z][a-z0-9_-]*$`)
 var eventTypePattern = regexp.MustCompile(`^[a-z_]+\.[a-z_]+\.[a-z_]+\.v[1-9][0-9]*$`)
 var cellPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-var tracePattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$`)
+var tracePattern = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 var topicPattern = regexp.MustCompile(`^(public|platform|cell-[a-z0-9][a-z0-9-]{0,62})\.[a-z][a-z0-9_-]*$`)
 
 // UnmarshalJSON 拒绝未知信封键和显式null，防止零值掩盖非法输入。

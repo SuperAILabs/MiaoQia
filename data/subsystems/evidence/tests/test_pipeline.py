@@ -311,7 +311,7 @@ def test_replay_events_carry_a_contract_valid_root_traceparent_inherited_downstr
     database, pipeline, _ = evd
     replay(database, pipeline, [CORPUS / "official-award-20261014"])
     events = _outbox(database)
-    assert all(re.fullmatch(r"00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]", e["traceparent"]) for e in events)
+    assert all(re.fullmatch(r"00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}", e["traceparent"]) for e in events)
     tracing.setup("data", "test")
     try:
         with tracing.tracer("t").start_as_current_span("consume", context=tracing.context_from(events[-1]["traceparent"]),
