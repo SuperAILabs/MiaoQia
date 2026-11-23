@@ -35,7 +35,7 @@ def primary_title(doc: Document) -> PrimaryTitle | None:
     if not doc.blocks:
         return None
     first = doc.blocks[0]
-    if first["kind"] != "heading" or first.get("level") != 1:
+    if first["kind"] != "heading" or first.get("level") not in (1, 2, 3):
         return None
     span = doc.block_span(first["index"])
     title = "".join(span.text.split())

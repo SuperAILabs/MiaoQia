@@ -5,5 +5,15 @@
 """
 from .document import Document, Span
 from .extraction import ExtractionContext, ExtractionResult, Extractor, verify_quote_span
+from .normalize import decode_html_bytes, html_to_document
 
-__all__ = ["Document", "Span", "ExtractionContext", "ExtractionResult", "Extractor", "verify_quote_span"]
+__all__ = [
+    "Document",
+    "Span",
+    "ExtractionContext",
+    "ExtractionResult",
+    "Extractor",
+    "verify_quote_span",
+    "decode_html_bytes",
+    "html_to_document",
+]

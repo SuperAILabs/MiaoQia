@@ -256,6 +256,8 @@ class ResultNoticeExtractor:
             lot_col = next((i for i, h in enumerate(header) if h in ("包号", "包件号", "标包号")), None)
             uscc_col = next((i for i, h in enumerate(header) if "信用代码" in h), None)
             addr_col = next((i for i, h in enumerate(header) if "地址" in h), None)
+            rate_spans: dict[str, list[Span]] = {}
+            non_rate_lots: set[str] = set()
             for row in grid[1:]:
                 name = row[name_col]
                 if name is None or PENDING.search(name.text):
@@ -270,11 +272,24 @@ class ResultNoticeExtractor:
                     result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
                 if addr_col is not None and (a := row[addr_col]):
                     result["bidder"]["address"] = ctx.text(a)
-                if (p := row[price_col]) and (money := self._money(ctx, p, default_unit="万元" if "万元" in header[price_col] else ("元" if "元" in header[price_col] else None))):
-                    result["price"] = money
-                    result["price_kind"] = "total"
-                    result["price_kind_prov"] = money["prov"]
+                if (p := row[price_col]):
+                    if (money := self._money(ctx, p, default_unit="万元" if "万元" in header[price_col] else ("元" if "元" in header[price_col] else None))):
+                        result["price"] = money
+                        result["price_kind"] = "total"
+                        result["price_kind_prov"] = money["prov"]
+                        non_rate_lots.add(key)
+                    elif re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", p.text.strip()):
+                        rate_spans.setdefault(key, []).append(p)
+                    else:
+                        non_rate_lots.add(key)
+                else:
+                    non_rate_lots.add(key)
                 results.append(result)
+            for key, spans in rate_spans.items():
+                if key in non_rate_lots or not spans:
+                    continue
+                if len({s.text.strip() for s in spans}) == 1 and "contract_pricing" not in lots[key].get("conditions", {}):
+                    lots[key].setdefault("conditions", {})["contract_pricing"] = ctx.text(spans[0])
 
     def _award_pdf_lines(self, doc, ctx, lots, warnings) -> None:
         """文本层中的“中标人N：X，投标报价：[年单价合计]Y”（多名中标人共享同一采购、未分包）。"""

@@ -127,13 +127,16 @@ class Document:
         for b in self.blocks:
             if b["kind"] != "table":
                 continue
-            for r, row in enumerate(b.get("rows", [])):
-                for c, cell in enumerate(row[:-1]):
-                    if exact.match(cell["text"]):
-                        val = row[c + 1]["text"]
-                        s, e = _trim(val, 0, len(val))
-                        if e > s:
-                            return TextUnit(val, b["index"], r, c + 1).span(s, e)
+            grid = self.table_grid(b["index"])
+            for r, row in enumerate(grid):
+                for c, cell in enumerate(row):
+                    if cell is None or cell.col != c or not exact.match(cell.text):
+                        continue
+                    c2 = c + 1
+                    while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
+                        c2 += 1
+                    if c2 < len(row) and row[c2] is not None:
+                        return row[c2]
         return None
 
 

@@ -301,3 +301,91 @@ def test_candidate_rank_zero_falls_back_to_positive_and_announcement_suffix_is_c
     t_fact, _ = _run(table_doc)
     (t_result,) = _results(t_fact)
     assert t_result["rank"] == 1
+
+
+def test_primary_title_accepts_h1_h2_h3_at_block_zero():
+    """block 0 为 h1/h2/h3 时均触发 primary_title()；h4 不触发。"""
+    from miaoqia_pack_procurement.extractors.notice_title import primary_title
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    for level in (1, 2, 3):
+        award_doc = Document(html_to_document(f"<h{level}>某市政管网工程中标公告</h{level}><p>中标人：甲公司</p>", "snp_" + "0" * 26))
+        pt = primary_title(award_doc)
+        assert pt is not None and pt.kind == "award" and pt.span.text == "某市政管网工程中标公告"
+        assert ResultNoticeExtractor().applies(award_doc, {})
+
+        tender_doc = Document(html_to_document(f"<h{level}>某市政管网工程招标公告</h{level}><p>招标人：乙单位</p>", "snp_" + "0" * 26))
+        pt2 = primary_title(tender_doc)
+        assert pt2 is not None and pt2.kind == "tender" and pt2.span.text == "某市政管网工程招标公告"
+        assert TenderNoticeExtractor().applies(tender_doc, {})
+
+    h4_doc = Document(html_to_document("<h4>某市政管网工程中标公告</h4>", "snp_" + "0" * 26))
+    assert primary_title(h4_doc) is None
+
+
+def test_percentage_award_table_single_agreeing_and_conflicting_rates():
+    """百分比下浮/折扣率中标表：单中标人或全部中标人一致时记录 contract_pricing；费率冲突或混杂金额时省略，绝不伪造金额。"""
+    from miaoqia.sdk.normalize import html_to_document as prod_html_to_document
+
+    # 1. Single-winner percentage table
+    single_html = (
+        "<h1>某管材采购中标结果公告</h1>"
+        "<table>"
+        "<tr><th>中标供应商名称</th><th>中标（成交）金额</th></tr>"
+        "<tr><td>新兴铸管股份有限公司</td><td>76.5000%</td></tr>"
+        "</table>"
+    )
+    single_fact, _ = _run(Document(prod_html_to_document(single_html, "snp_" + "0" * 26)))
+    assert single_fact["lots"][0]["conditions"]["contract_pricing"]["value"] == "76.5000%"
+    assert "price" not in single_fact["lots"][0]["bid_results"][0]
+
+    # 2. Agreeing multi-winner percentage table
+    agree_html = (
+        "<h1>某工程施工中标结果公告</h1>"
+        "<table>"
+        "<tr><th>中标供应商名称</th><th>中标（成交）金额</th></tr>"
+        "<tr><td>甲工程有限公司</td><td>82.5%</td></tr>"
+        "<tr><td>乙工程有限公司</td><td>82.5%</td></tr>"
+        "</table>"
+    )
+    agree_fact, _ = _run(Document(prod_html_to_document(agree_html, "snp_" + "0" * 26)))
+    assert len(agree_fact["lots"][0]["bid_results"]) == 2
+    assert agree_fact["lots"][0]["conditions"]["contract_pricing"]["value"] == "82.5%"
+    assert all("price" not in r for r in agree_fact["lots"][0]["bid_results"])
+
+    # 3. Conflicting multi-winner percentage table -> omit contract_pricing, zero orphan evidence
+    conflict_html = (
+        "<h1>某工程施工中标结果公告</h1>"
+        "<table>"
+        "<tr><th>中标供应商名称</th><th>中标（成交）金额</th></tr>"
+        "<tr><td>甲工程有限公司</td><td>82.5%</td></tr>"
+        "<tr><td>乙工程有限公司</td><td>79.0%</td></tr>"
+        "</table>"
+    )
+    conflict_doc = Document(prod_html_to_document(conflict_html, "snp_" + "0" * 26))
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(conflict_doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(conflict_doc, ctx)
+    assert not validate_extraction(conflict_doc, res.facts, ctx.evidence)
+    conflict_fact = res.facts[0]
+    assert len(conflict_fact["lots"][0]["bid_results"]) == 2
+    assert "conditions" not in conflict_fact["lots"][0]
+    assert all("price" not in r for r in conflict_fact["lots"][0]["bid_results"])
+    # Ensure no orphan evidence_ref was registered for the omitted conflicting rates.
+    from miaoqia.sdk.validation import evidence_links
+    used_refs = {ref for _, ref in evidence_links(res.facts)}
+    assert set(ctx.evidence) == used_refs
+
+    # 4. Mixed money + percentage in same lot -> keep money on winner 1, omit lot-level contract_pricing
+    mixed_html = (
+        "<h1>某混合采购中标结果公告</h1>"
+        "<table>"
+        "<tr><th>中标供应商名称</th><th>中标（成交）金额</th></tr>"
+        "<tr><td>甲工程有限公司</td><td>100万元</td></tr>"
+        "<tr><td>乙工程有限公司</td><td>80%</td></tr>"
+        "</table>"
+    )
+    mixed_fact, _ = _run(Document(prod_html_to_document(mixed_html, "snp_" + "0" * 26)))
+    assert mixed_fact["lots"][0]["bid_results"][0]["price"]["value"] == "1000000"
+    assert "price" not in mixed_fact["lots"][0]["bid_results"][1]
+    assert "conditions" not in mixed_fact["lots"][0]

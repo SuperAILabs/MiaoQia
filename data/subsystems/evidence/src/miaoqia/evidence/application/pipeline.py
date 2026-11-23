@@ -18,7 +18,7 @@ from miaoqia.acquisition.api.browser_pairs import read_browser_pair
 from miaoqia.kernel import ids, outbox, reqctx
 from miaoqia.kernel.objectstore import ObjectStore, versioned
 from miaoqia.sdk import Document, ExtractionContext
-from miaoqia.sdk.testing import html_to_document
+from miaoqia.sdk.normalize import decode_html_bytes, html_to_document
 from miaoqia.sdk.validation import evidence_links, validate_extraction
 
 from ..api import EXTRACTION_REVISED, NAME, SNAPSHOT_CREATED
@@ -27,7 +27,7 @@ from ..extensions.packs import PackExtractor
 from .bindings import bind_browser_observation, lock_snapshot_stream
 from .grouped import GroupedObservation
 
-HTML_PIPELINE = "doc.html-dev@0.1.0"     # SDK 的 HTML 规范化（与语料评测同一坐标系）；PDF/OCR 管线随 M1 交付
+HTML_PIPELINE = "doc.html@1.0.0"         # 生产 HTML 规范化管线；PDF/OCR 管线随 M1 交付
 
 writer = outbox.Writer(subsystem=NAME, namespace=NAME, zone=reqctx.PUBLIC)
 
@@ -98,7 +98,7 @@ class Pipeline:
             return html_to_document(art.html, placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
         if art.media_type != "text/html":
             raise ValueError(f"不支持的媒体类型：{art.media_type}（PDF 需提供经复核的规范化表示）")
-        return html_to_document(art.raw.decode("utf-8"), placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
+        return html_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
 
     def ingest(self, conn: Connection, art: Artifact, *, archived_ref: str | None = None,
                grouped: GroupedObservation | None = None) -> Ingested:
