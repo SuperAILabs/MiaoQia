@@ -131,3 +131,173 @@ def test_official_building_pair_has_the_same_code_and_percentage_is_not_money():
     assert award["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "新兴铸管股份有限公司"
     assert award["lots"][0]["conditions"]["contract_pricing"]["value"] == "76.5000%"
     assert "price" not in award["lots"][0]["bid_results"][0] and "award_amount" not in award
+
+
+def test_anhui_engineering_award_labels_and_table_headers():
+    """安徽工程类中标公告：中标人名称 + 中标价段落格式，以及中标单位/中标价表头。"""
+    html = (
+        "<h1>某变电站配套工程中标结果公告</h1>"
+        "<p>项目编号：AH-2026-GC-001</p>"
+        "<p>招标人：国网安徽省电力有限公司</p>"
+        "<p>中标人名称：安徽博冠电力工程有限公司</p>"
+        "<p>中标价：4453348.33元</p>"
+    )
+    doc = Document(html_to_document(html, "snp_" + "0" * 26))
+    assert ResultNoticeExtractor().applies(doc, {})
+    fact, _ = _run(doc)
+    assert fact["notice_type"] == "award"
+    assert fact["project_code"]["value"] == "AH-2026-GC-001"
+    (result,) = _results(fact)
+    assert result["stage"] == "award"
+    assert result["is_winner"] is True
+    assert result["bidder"]["name_raw"] == "安徽博冠电力工程有限公司"
+    assert result["price"]["value"] == "4453348.33"
+    assert result["price"]["currency"] == "CNY"
+    assert result["price_kind"] == "total"
+
+    # 工程类表格表头含“中标人地址”时，不把地址列错认成中标单位列；中标价（万元）正确换算。
+    table_html = (
+        "<h1>某市政管网工程中标公告</h1>"
+        "<table>"
+        "<tr><th>包号</th><th>中标人地址</th><th>中标单位</th><th>中标价（万元）</th></tr>"
+        "<tr><td>1</td><td>合肥市高新区</td><td>安徽市政建设有限公司</td><td>128.5</td></tr>"
+        "</table>"
+    )
+    table_doc = Document(html_to_document(table_html, "snp_" + "0" * 26))
+    table_fact, _ = _run(table_doc)
+    (t_result,) = _results(table_fact)
+    assert t_result["bidder"]["name_raw"] == "安徽市政建设有限公司"
+    assert t_result["bidder"]["address"]["value"] == "合肥市高新区"
+    assert t_result["price"]["value"] == "1285000"
+    assert t_result["price_kind"] == "total"
+
+
+def test_candidate_supplier_title_and_paragraph_fallback_with_uscc_and_price():
+    """全国公共资源交易平台成交候选供应商公示：归类为 candidate（非 award）且解析段落候选人、信用代码与报价。"""
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    html = (
+        "<h1>2026年通讯基站配套工程-成交候选供应商公示</h1>"
+        "<p>项目编号：JX-2026-088</p>"
+        "<p>采购人：江西省通信产业服务有限公司</p>"
+        "<p>第一成交候选供应商：江西省邮电建设工程有限公司（信用代码：91360000158262609P）。</p>"
+        "<p>投标报价：1250000.50元。</p>"
+        "<p>第2名中标候选人：南昌市政工程建设有限公司</p>"
+        "<p>响应报价：131.2万元</p>"
+    )
+    doc = Document(html_to_document(html, "snp_" + "0" * 26))
+    assert ResultNoticeExtractor().applies(doc, {})
+    assert not TenderNoticeExtractor().applies(doc, {})
+
+    fact, _ = _run(doc)
+    assert fact["notice_type"] == "candidate"
+    results = _results(fact)
+    assert len(results) == 2
+    assert [(r["stage"], r["rank"], r["bidder"]["name_raw"]) for r in results] == [
+        ("candidate", 1, "江西省邮电建设工程有限公司"),
+        ("candidate", 2, "南昌市政工程建设有限公司"),
+    ]
+    assert results[0]["bidder"]["uscc"] == "91360000158262609P"
+    assert results[0]["bidder"]["uscc_prov"]["evidence_ref"].startswith("ev_")
+    assert results[0]["price"]["value"] == "1250000.5"
+    assert results[1]["price"]["value"] == "1312000"
+    assert all("is_winner" not in r for r in results)
+
+
+def test_untitled_tender_and_result_omit_schema_invalid_facts_with_warning():
+    """缺少必需标题的公告不输出违背 Schema 的事实，不泄漏孤立证据，同时保留 MISSING_KEY_FIELD 警告。"""
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    # Tender: only standalone marker block followed immediately by labeled line -> _title returns None.
+    tender_html = "<p>招标公告</p><p>招标人：某某有限公司</p><p>项目编号：CODE-001</p>"
+    tender_doc = Document(html_to_document(tender_html, "snp_" + "0" * 26))
+    tex = TenderNoticeExtractor()
+    assert tex.applies(tender_doc, {})
+    tctx = ExtractionContext(tender_doc, f"{tex.id}@{tex.version}")
+    tres = tex.extract(tender_doc, tctx)
+    assert tres.facts == []
+    assert tctx.evidence == {}
+    assert any(w["code"] == "MISSING_KEY_FIELD" for w in tres.warnings)
+
+    # Result: table-only / empty first blocks -> _title returns None.
+    result_doc = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html-dev@0.1.0",
+        "blocks": [{"index": 0, "kind": "paragraph", "text": "   "}],
+    })
+    rex = ResultNoticeExtractor()
+    rctx = ExtractionContext(result_doc, f"{rex.id}@{rex.version}")
+    rres = rex.extract(result_doc, rctx)
+    assert rres.facts == []
+    assert rctx.evidence == {}
+    assert any(w["code"] == "MISSING_KEY_FIELD" for w in rres.warnings)
+
+
+def test_tender_notice_guards_oversized_or_multiline_project_code():
+    """招标公告中超长或跨行的脏项目编号不被写入 project_code / notice_code。"""
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    dirty_code = "X" * 200
+    html = (
+        "<h1>某给排水工程招标公告</h1>"
+        f"<p>项目编号：{dirty_code}</p>"
+        "<p>招标人：某某水务有限公司</p>"
+    )
+    doc = Document(html_to_document(html, "snp_" + "0" * 26))
+    tex = TenderNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{tex.id}@{tex.version}")
+    res = tex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    assert len(res.facts) == 1
+    assert "project_code" not in res.facts[0]
+    assert "notice_code" not in res.facts[0]
+
+
+def test_candidate_rank_zero_falls_back_to_positive_and_announcement_suffix_is_candidate():
+    """第0名候选人必须回退为 >=1 的合法名次；“候选供应商公告”归类为 candidate 而非 award。"""
+    from miaoqia.contracts import models
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    html = (
+        "<h1>某工程成交候选供应商公告</h1>"
+        "<p>第0名中标候选人：某某建筑工程有限公司</p>"
+    )
+    doc = Document(html_to_document(html, "snp_" + "0" * 26))
+    assert ResultNoticeExtractor().applies(doc, {})
+    assert not TenderNoticeExtractor().applies(doc, {})
+
+    fact, _ = _run(doc)
+    assert fact["notice_type"] == "candidate"
+    (result,) = _results(fact)
+    assert result["stage"] == "candidate"
+    assert result["rank"] >= 1 and result["rank"] == 1
+    assert "is_winner" not in result
+
+    # Also validate against full contracts Notice model (enforces rank minimum: 1).
+    now_iso = "2026-11-23T00:00:00Z"
+    models.Notice.model_validate({
+        **fact,
+        "id": "ntc_" + "0" * 26,
+        "schema_version": "1.2.0",
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "snapshot_ref": "snp_" + "0" * 26,
+        "revision_ref": "exr_" + "0" * 26,
+        "rights_tags": ["public:test"],
+        "classification": "public",
+        "observed_at": now_iso,
+        "recorded_at": now_iso,
+    })
+
+    # Table rank "0" also falls back to positive rank >= 1.
+    table_html = (
+        "<h1>某工程中标候选人公示</h1>"
+        "<table>"
+        "<tr><td>名次</td><td>第0名</td></tr>"
+        "<tr><td>中标候选人名称</td><td>某某表格候选有限公司</td></tr>"
+        "</table>"
+    )
+    table_doc = Document(html_to_document(table_html, "snp_" + "0" * 26))
+    t_fact, _ = _run(table_doc)
+    (t_result,) = _results(t_fact)
+    assert t_result["rank"] == 1

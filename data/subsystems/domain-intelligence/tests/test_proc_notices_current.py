@@ -14,6 +14,7 @@ from miaoqia import evidence
 from miaoqia.domain_intelligence import MIGRATIONS as DOM_MIGRATIONS
 from miaoqia.domain_intelligence.application.current_notices import (
     list_current_notices,
+    upsert_proc_notice_current,
     winner_award_summary,
 )
 from miaoqia.domain_intelligence.application.facts import Materializer
@@ -211,3 +212,249 @@ def test_materializer_populates_dom_proc_notices_current(pg_factory, tmp_path):
         reader.close()
         evd_db.close()
         dom_db.close()
+
+
+def test_award_amount_cny_derivation_semantics():
+    # Single-lot CNY total winner derives award_amount_cny when top-level award_amount is absent.
+    single = _sample_award_fact(award_amount=None)
+    single["lots"][0]["bid_results"][0].update(
+        price={"value": "4453348.33", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    assert extract_notice_current(single, source_id="src-ah")["award_amount_cny"] == Decimal("4453348.33")
+
+    # Multi-lot CNY total winners sum cleanly.
+    multi = _sample_award_fact(award_amount=None)
+    multi["lots"][0]["bid_results"][0].update(
+        price={"value": "100000.50", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    multi["lots"].append({
+        "lot_key": "2",
+        "bid_results": [{
+            "id": ids.new("bdr"),
+            "stage": "award",
+            "result_kind": "contract_award",
+            "is_winner": True,
+            "bidder": {"name_raw": "第二标段中标公司", "prov": _prov()},
+            "price": {"value": "250000.25", "currency": "CNY", "prov": _prov()},
+            "price_kind": "total",
+        }],
+    })
+    assert extract_notice_current(multi, source_id="src-ah")["award_amount_cny"] == Decimal("350000.75")
+
+    # annual_unit_sum must stay None (never summed into total award amount).
+    unit_sum = _sample_award_fact(award_amount=None)
+    unit_sum["lots"][0]["bid_results"][0].update(
+        price={"value": "88000", "currency": "CNY", "prov": _prov()},
+        price_kind="annual_unit_sum",
+    )
+    assert extract_notice_current(unit_sum, source_id="src-ah")["award_amount_cny"] is None
+
+    # framework_shortlist must stay None.
+    shortlist = _sample_award_fact(award_amount=None)
+    shortlist["lots"][0]["bid_results"][0].update(
+        result_kind="framework_shortlist",
+        is_winner=False,
+        price={"value": "88000", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    assert extract_notice_current(shortlist, source_id="src-ah")["award_amount_cny"] is None
+
+    # Non-CNY currency must stay None.
+    usd = _sample_award_fact(award_amount=None)
+    usd["lots"][0]["bid_results"][0].update(
+        price={"value": "88000", "currency": "USD", "prov": _prov()},
+        price_kind="total",
+    )
+    assert extract_notice_current(usd, source_id="src-ah")["award_amount_cny"] is None
+
+    # Candidate notice must stay None even if bid_results carry prices.
+    cand = _sample_award_fact(award_amount=None, include_candidate_loser=False)
+    cand["notice_type"] = "candidate"
+    cand["lots"][0]["bid_results"][0].update(
+        stage="candidate",
+        price={"value": "88000", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    assert extract_notice_current(cand, source_id="src-ah")["award_amount_cny"] is None
+
+    # Partial lot prices (one winner priced, one unpriced) must stay None.
+    partial = _sample_award_fact(award_amount=None)
+    partial["lots"][0]["bid_results"][0].update(
+        price={"value": "100000", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    partial["lots"].append({
+        "lot_key": "2",
+        "bid_results": [{
+            "id": ids.new("bdr"),
+            "stage": "award",
+            "is_winner": True,
+            "bidder": {"name_raw": "无报价中标公司", "prov": _prov()},
+        }],
+    })
+    assert extract_notice_current(partial, source_id="src-ah")["award_amount_cny"] is None
+
+    # result_details_pending=True must stay None (never emit a partial sum when attachments are pending).
+    pending = _sample_award_fact(award_amount=None)
+    pending["result_details_pending"] = True
+    pending["lots"][0]["bid_results"][0].update(
+        price={"value": "100000", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    assert extract_notice_current(pending, source_id="src-ah")["award_amount_cny"] is None
+
+    # Explicit non-CNY top-level award_amount must NOT fall through to bid_results.
+    non_cny_top = _sample_award_fact(award_amount={"value": "50000", "currency": "USD", "prov": _prov()})
+    non_cny_top["lots"][0]["bid_results"][0].update(
+        price={"value": "350000", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+    assert extract_notice_current(non_cny_top, source_id="src-ah")["award_amount_cny"] is None
+
+    # Non-finite decimals ("NaN", "Infinity", "-Infinity") must be rejected as None.
+    for bad_num in ("NaN", "Infinity", "-Infinity"):
+        bad = _sample_award_fact(award_amount={"value": bad_num, "currency": "CNY", "prov": _prov()})
+        bad["budget"] = {"value": bad_num, "currency": "CNY", "prov": _prov()}
+        projected = extract_notice_current(bad, source_id="src-ah")
+        assert projected["award_amount_cny"] is None
+        assert projected["budget_cny"] is None
+
+        bad_br = _sample_award_fact(award_amount=None)
+        bad_br["lots"][0]["bid_results"][0].update(
+            price={"value": bad_num, "currency": "CNY", "prov": _prov()},
+            price_kind="total",
+        )
+        assert extract_notice_current(bad_br, source_id="src-ah")["award_amount_cny"] is None
+
+
+def test_oversized_dirty_project_code_and_buyer_name_guard_prevents_btree_crash(pg_factory):
+    dom = pg_factory()
+    db.migrate(dom["owner"], DOM_MIGRATIONS)
+    dom_app = db.Database(dom["app"], pool_size=2, max_overflow=1)
+    try:
+        dirty_code = "脏项目编号-" + ("甲" * 1500)  # >4KB UTF-8 (would crash unguarded B-tree!)
+        dirty_buyer = "超长采购人-" + ("乙" * 1500)  # >4KB UTF-8
+        fact = _sample_award_fact(buyer_name=dirty_buyer, award_amount=None)
+        fact["project_code"] = {"value": dirty_code, "prov": _prov()}
+        fact["lots"][0]["bid_results"][0].update(
+            price={"value": "4453348.33", "currency": "CNY", "prov": _prov()},
+            price_kind="total",
+        )
+
+        # Also check newline-containing project_code projects None.
+        newline_fact = _sample_award_fact()
+        newline_fact["project_code"] = {"value": "CODE-1\n第二行", "prov": _prov()}
+        assert extract_notice_current(newline_fact, source_id="src-test")["project_code"] is None
+
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_app.tx() as conn:
+            conn.execute(text("""
+                INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                VALUES (:id, 'INF-PROC', 'tendering.notice', 'src-test', 'dirty-1', 0, 1)
+            """), {"id": fact["id"]})
+            conn.execute(text("""
+                INSERT INTO dom_fact_versions (
+                    fact_id, version, content, value_hash, schema_version, snapshot_ref,
+                    revision_ref, changed_fields, rights_tags, observed_at, recorded_at
+                ) VALUES (
+                    :id, 1, CAST(:c AS jsonb), :vh, '1.2.0', :snp, :exr, '["/title"]'::jsonb,
+                    '["public:open"]'::jsonb, now(), now()
+                )
+            """), {
+                "id": fact["id"],
+                "c": json.dumps(fact, ensure_ascii=False),
+                "vh": "sha256:" + ("1" * 64),
+                "snp": fact["snapshot_ref"],
+                "exr": fact["revision_ref"],
+            })
+            # Must NOT trigger PostgreSQL ProgramLimitExceeded!
+            upsert_proc_notice_current(conn, fact, source_id="src-test")
+
+            row = conn.execute(text("""
+                SELECT project_code, buyer_name, award_amount_cny
+                FROM dom_proc_notices_current WHERE fact_id = :id
+            """), {"id": fact["id"]}).mappings().one()
+            assert row["project_code"] is None
+            assert row["buyer_name"] is None
+            assert row["award_amount_cny"] == Decimal("4453348.33")
+
+            # Original full JSONB in dom_fact_versions stays intact.
+            stored_code = conn.execute(text("""
+                SELECT content->'project_code'->>'value' FROM dom_fact_versions WHERE fact_id = :id AND version = 1
+            """), {"id": fact["id"]}).scalar_one()
+            assert stored_code == dirty_code
+
+            # Verify partial B-tree index guards exist in PostgreSQL catalog.
+            idx_defs = dict(conn.execute(text("""
+                SELECT indexname, indexdef FROM pg_indexes
+                WHERE tablename = 'dom_proc_notices_current'
+                  AND indexname IN ('dom_proc_notices_current_project_code', 'dom_proc_notices_current_buyer')
+            """)).all())
+            assert "octet_length(project_code) <= 512" in idx_defs["dom_proc_notices_current_project_code"]
+            assert "octet_length(buyer_name) <= 1024" in idx_defs["dom_proc_notices_current_buyer"]
+    finally:
+        dom_app.close()
+
+
+def test_migration_0003_backfills_derived_award_amount_and_clears_dirty_values(pg_factory):
+    dom = pg_factory()
+    db.migrate(dom["owner"], None)
+    cfg = Config()
+    cfg.set_main_option("script_location", DOM_MIGRATIONS)
+    cfg.set_main_option("sqlalchemy.url", db._url(dom["owner"]).replace("%", "%%"))
+    command.upgrade(cfg, "0002")
+
+    fact = _sample_award_fact(award_amount=None)
+    fact["project_code"] = {"value": "BAD\nCODE-" + ("x" * 150), "prov": _prov()}
+    fact["lots"][0]["bid_results"][0].update(
+        price={"value": "512000.80", "currency": "CNY", "prov": _prov()},
+        price_kind="total",
+    )
+
+    dom_app = db.Database(dom["app"], pool_size=2, max_overflow=1)
+    try:
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_app.tx() as conn:
+            conn.execute(text("""
+                INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                VALUES (:id, 'INF-PROC', 'tendering.notice', 'src-test', 'backfill-0003', 0, 1)
+            """), {"id": fact["id"]})
+            conn.execute(text("""
+                INSERT INTO dom_fact_versions (
+                    fact_id, version, content, value_hash, schema_version, snapshot_ref,
+                    revision_ref, changed_fields, rights_tags, observed_at, recorded_at
+                ) VALUES (
+                    :id, 1, CAST(:c AS jsonb), :vh, '1.2.0', :snp, :exr, '["/title"]'::jsonb,
+                    '["public:open"]'::jsonb, now(), now()
+                )
+            """), {
+                "id": fact["id"],
+                "c": json.dumps(fact, ensure_ascii=False),
+                "vh": "sha256:" + ("2" * 64),
+                "snp": fact["snapshot_ref"],
+                "exr": fact["revision_ref"],
+            })
+            # Simulate pre-0003 row with stale dirty project_code and NULL award_amount_cny.
+            conn.execute(text("""
+                INSERT INTO dom_proc_notices_current (
+                    fact_id, current_version, source_id, notice_type, title, project_code,
+                    buyer_name, award_amount_cny, observed_at, recorded_at
+                ) VALUES (
+                    :id, 1, 'src-test', 'award', '旧行', :dirty_code, '江山市水务有限公司', NULL, now(), now()
+                )
+            """), {"id": fact["id"], "dirty_code": fact["project_code"]["value"]})
+
+        command.upgrade(cfg, "head")
+
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_app.tx() as conn:
+            row = conn.execute(text("""
+                SELECT project_code, award_amount_cny FROM dom_proc_notices_current WHERE fact_id = :id
+            """), {"id": fact["id"]}).mappings().one()
+            assert row["project_code"] is None
+            assert row["award_amount_cny"] == Decimal("512000.80")
+
+        # Clean downgrade and re-upgrade.
+        command.downgrade(cfg, "0002")
+        command.upgrade(cfg, "head")
+    finally:
+        dom_app.close()

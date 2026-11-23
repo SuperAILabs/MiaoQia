@@ -29,8 +29,19 @@ LOT_HEAD = re.compile(r"^第([一二三四五六七八九十\d]+)包[：:]?$")
 FRAMEWORK_LOT = re.compile(r"^包(\d+)（排序及入围供应商名称）[：:]$")
 RANKED_LINE = re.compile(r"^(\d{1,3})\s+(\S.{1,60})$")
 PDF_WINNER = re.compile(r"中标人\d+[：:]\s*([^，,\n]{2,60})[，,]\s*投标报价[：:]\s*(年单价合计)?\s*([0-9][0-9.,]*\s*(?:亿元|万元|元))")
-SUPPLIER = re.compile(r"^供应商名称[：:]\s*(.+?)\s*$")
-AMOUNT = re.compile(r"^中标（成交）金额[：:]\s*(?:人民币)?\s*(.+?)\s*$")
+SUPPLIER = re.compile(
+    r"^(?:(?:中标|成交)?供应商名称|中标人名称|中标单位名称|中标人|中标单位|成交供应商)[：:]\s*(.+?)\s*$"
+)
+AMOUNT = re.compile(
+    r"^(?:中标（成交）金额|中标\(成交\)金额|中标金额|成交金额|中标价|中标价格|成交价)[：:]\s*(?:人民币)?\s*(.+?)\s*$"
+)
+CANDIDATE_LINE = re.compile(
+    r"^\s*第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?[：:]\s*(.+?)\s*$"
+)
+CANDIDATE_USCC = re.compile(
+    r"[（(]\s*(?:统一社会)?信用代码\s*[：:]\s*([0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10})\s*[）)]"
+)
+CANDIDATE_PRICE = re.compile(r"^\s*(?:投标报价|响应报价|报价)[：:]\s*(?:人民币)?\s*(.+?)\s*$")
 PENDING = re.compile(r"详见附件")
 VOIDED = re.compile(r"第([一二三四五六七八九十\d]+)包[^。]*?废标")
 CONSORTIUM = re.compile(r"中标供应商([^，,。]{4,60})[，,]\s*联合体成员(?:单位)?为[：:]\s*([^。]{4,200})")
@@ -81,10 +92,11 @@ class ResultNoticeExtractor:
             candidate = bool(CANDIDATE.search(head))
             framework = "入围" in head and not candidate
             title = self._title(doc)
-        fact: dict = {"notice_type": "candidate" if candidate else "award"}
-        if title is not None:
-            fact["title"] = ctx.text(title)
-        if (code := self._first(doc, CODE)) is not None:
+        if title is None:
+            res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题"})
+            return res
+        fact: dict = {"notice_type": "candidate" if candidate else "award", "title": ctx.text(title)}
+        if (code := self._first(doc, CODE)) is not None and len(code.text) <= 128:
             fact["project_code"] = ctx.text(code)
         if framework and self._first(doc, re.compile(r"框架协议采购")) is not None:
             fact["method"] = "framework"
@@ -100,8 +112,6 @@ class ResultNoticeExtractor:
         fact["lots"] = lots or [{"lot_key": "1"}]
         if warnings:
             fact["quality"] = {"status": "warning", "warnings": warnings}
-        if "title" not in fact:
-            res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题"})
         if not any(lot.get("bid_results") for lot in fact["lots"]) and not fact.get("result_details_pending"):
             res.warnings.append({"code": "NO_RESULT", "message": "未识别任何结果"})
         res.facts.append(fact)
@@ -221,14 +231,14 @@ class ResultNoticeExtractor:
                         fact["award_amount"] = money
 
     def _award_tables(self, doc, ctx, lots) -> None:
-        """结果表：表头含“供应商名称”与“中标/成交金额”列。"""
+        """结果表：表头含“供应商名称/中标人/中标单位”与“中标/成交金额/中标价/成交价”列。"""
         for b in doc.blocks:
             if b["kind"] != "table":
                 continue
             grid = doc.table_grid(b["index"])
             header = [s.text if s else "" for s in grid[0]]
-            name_col = next((i for i, h in enumerate(header) if "供应商名称" in h or "中标人名称" in h), None)
-            price_col = next((i for i, h in enumerate(header) if "金额" in h and ("中标" in h or "成交" in h)), None)
+            name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
+            price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h)), None)
             if name_col is None or price_col is None:
                 # HTML 嵌套结果表被规范化为外表单元格中的多行文本；只接收完整、明确的单中标人折扣率行。
                 # 折扣率保留为合同定价原文，不能塞进 money 或 A02 的 amount。
@@ -260,7 +270,7 @@ class ResultNoticeExtractor:
                     result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
                 if addr_col is not None and (a := row[addr_col]):
                     result["bidder"]["address"] = ctx.text(a)
-                if (p := row[price_col]) and (money := self._money(ctx, p, default_unit="元" if "元" in header[price_col] else None)):
+                if (p := row[price_col]) and (money := self._money(ctx, p, default_unit="万元" if "万元" in header[price_col] else ("元" if "元" in header[price_col] else None))):
                     result["price"] = money
                     result["price_kind"] = "total"
                     result["price_kind_prov"] = money["prov"]
@@ -379,8 +389,8 @@ class ResultNoticeExtractor:
                     continue
                 rank = len(results) + 1
                 if rank_row is not None and grid[rank_row][c] is not None:
-                    raw = grid[rank_row][c].text.replace("第", "").replace("名", "")
-                    rank = CN_NUM.get(raw, int(raw) if raw.isdigit() else rank)
+                    raw = grid[rank_row][c].text.replace("第", "").replace("名", "").strip()
+                    rank = _parse_rank(raw, rank)
                 result = self._result(ctx, "1", "candidate", name, len(results))
                 result["rank"] = rank
                 if price_row is not None and (p := grid[price_row][c]) is not None:
@@ -389,7 +399,87 @@ class ResultNoticeExtractor:
                 results.append(result)
             if results:
                 return [{"lot_key": "1", "bid_results": results}]
-        return []
+        return self._candidate_paragraphs(doc, ctx)
+
+    def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
+        """段落形态的候选人公示：第一成交候选供应商：X（信用代码：...） / 第一中标候选人：X。"""
+        results: list[dict] = []
+        pending_result: dict | None = None
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            unit = TextUnit(text, b["index"])
+            offset = 0
+            for raw_line in text.splitlines(keepends=True):
+                line = raw_line.rstrip("\r\n")
+                if (m := CANDIDATE_LINE.match(line)):
+                    rank = _parse_rank(m.group(1), len(results) + 1)
+                    val_start, val_end = offset + m.start(2), offset + m.end(2)
+                    uscc_span: Span | None = None
+                    if (uscc_m := CANDIDATE_USCC.search(text, val_start, val_end)):
+                        uscc_span = unit.span(uscc_m.start(1), uscc_m.end(1))
+                        name_end = uscc_m.start()
+                    else:
+                        name_end = val_end
+                    name_start = val_start
+                    while name_start < name_end and text[name_start].isspace():
+                        name_start += 1
+                    while name_end > name_start and text[name_end - 1] in " \t\u3000。；;，,.":
+                        name_end -= 1
+                    if name_end > name_start:
+                        name_span = unit.span(name_start, name_end)
+                        if not PENDING.search(name_span.text):
+                            result = self._result(ctx, "1", "candidate", name_span, len(results))
+                            result["rank"] = rank
+                            if uscc_span is not None:
+                                result["bidder"]["uscc"] = uscc_span.text
+                                result["bidder"]["uscc_prov"] = ctx.prov(uscc_span, 0.95)
+                            results.append(result)
+                            pending_result = result
+                        else:
+                            pending_result = None
+                    else:
+                        pending_result = None
+                elif pending_result is not None and "price" not in pending_result and (pm := CANDIDATE_PRICE.match(line)):
+                    p_start, p_end = offset + pm.start(1), offset + pm.end(1)
+                    while p_end > p_start and text[p_end - 1] in " \t\u3000。；;，,":
+                        p_end -= 1
+                    if p_end > p_start and (money := self._money(ctx, unit.span(p_start, p_end))) is not None:
+                        pending_result["price"] = money
+                offset += len(raw_line)
+        return [{"lot_key": "1", "bid_results": results}] if results else []
+
+
+def _parse_rank(raw: str, fallback: int) -> int:
+    if raw in CN_NUM:
+        return CN_NUM[raw]
+    if raw.isdigit():
+        parsed = int(raw)
+        if parsed >= 1:
+            return parsed
+    return fallback
+
+
+def _is_winner_name_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h)
+    if any(bad in cleaned for bad in ("地址", "信用代码", "代码", "电话", "联系", "邮箱", "备注", "报价", "金额", "价格")):
+        return False
+    return (
+        "供应商名称" in cleaned
+        or "中标人名称" in cleaned
+        or "中标单位" in cleaned
+        or cleaned in ("中标人", "成交人", "成交供应商", "中标供应商")
+    )
+
+
+def _is_award_price_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h)
+    return (
+        ("金额" in cleaned and ("中标" in cleaned or "成交" in cleaned))
+        or "中标价" in cleaned
+        or "成交价" in cleaned
+    )
 
 
 def label_text(span: Span | None) -> str:

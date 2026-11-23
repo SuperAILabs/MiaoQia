@@ -10,6 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+MAX_PROJECT_CODE_CHARS = 128
+MAX_PROJECT_CODE_BYTES = 512
+MAX_BUYER_NAME_BYTES = 1024
+
 
 def _text_value(obj: object) -> str | None:
     if isinstance(obj, dict):
@@ -17,6 +21,27 @@ def _text_value(obj: object) -> str | None:
         if isinstance(v, str) and v.strip():
             return v.strip()
     return None
+
+
+def _safe_project_code(obj: object) -> str | None:
+    cleaned = _text_value(obj)
+    if cleaned is None:
+        return None
+    if "\n" in cleaned or "\r" in cleaned:
+        return None
+    if len(cleaned) > MAX_PROJECT_CODE_CHARS or len(cleaned.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
+        return None
+    return cleaned
+
+
+def _safe_buyer_name(buyer: dict) -> str | None:
+    raw = buyer.get("name_raw")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+        return None
+    return cleaned
 
 
 def _cny_decimal(obj: object) -> Decimal | None:
@@ -28,9 +53,45 @@ def _cny_decimal(obj: object) -> Decimal | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        return Decimal(raw.strip())
+        val = Decimal(raw.strip())
     except InvalidOperation:
         return None
+    if not val.is_finite():
+        return None
+    return val
+
+
+def _derive_award_amount_cny(fact: dict) -> Decimal | None:
+    if fact.get("award_amount") is not None:
+        return _cny_decimal(fact.get("award_amount"))
+    if fact.get("notice_type") != "award":
+        return None
+    if fact.get("result_details_pending") is True:
+        return None
+    winners: list[dict] = []
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        for br in lot.get("bid_results") or []:
+            if not isinstance(br, dict):
+                continue
+            if (
+                br.get("stage") == "award"
+                and br.get("result_kind") != "framework_shortlist"
+                and br.get("is_winner") is not False
+            ):
+                winners.append(br)
+    if not winners:
+        return None
+    total = Decimal(0)
+    for br in winners:
+        if br.get("price_kind") != "total":
+            return None
+        price = _cny_decimal(br.get("price"))
+        if price is None:
+            return None
+        total += price
+    return total
 
 
 def _instant_dt(obj: object) -> datetime | None:
@@ -118,16 +179,16 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "method": fact.get("method"),
         "procurement_category": fact.get("procurement_category"),
         "title": title,
-        "project_code": _text_value(fact.get("project_code")),
+        "project_code": _safe_project_code(fact.get("project_code")),
         "project_id": fact.get("project_id"),
-        "buyer_name": buyer.get("name_raw") if isinstance(buyer.get("name_raw"), str) else None,
+        "buyer_name": _safe_buyer_name(buyer),
         "buyer_uscc": buyer.get("uscc") if isinstance(buyer.get("uscc"), str) else None,
         "winner_names": winner_names,
         "winner_usccs": winner_usccs,
         "categories": categories,
         "region_code": location.get("code") if isinstance(location.get("code"), str) else None,
         "budget_cny": _cny_decimal(fact.get("budget")),
-        "award_amount_cny": _cny_decimal(fact.get("award_amount")),
+        "award_amount_cny": _derive_award_amount_cny(fact),
         "published_at": _instant_dt(fact.get("published_at")),
         "bid_submission_at": bid_submission_at,
         "observed_at": observed_at,

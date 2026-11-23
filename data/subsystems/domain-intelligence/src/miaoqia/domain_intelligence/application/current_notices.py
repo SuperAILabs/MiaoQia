@@ -83,7 +83,7 @@ def list_current_notices(
         clauses.append("winner_usccs @> ARRAY[CAST(:winner_uscc AS text)]")
         params["winner_uscc"] = winner_uscc
     if buyer_name:
-        clauses.append("buyer_name = :buyer_name")
+        clauses.append("buyer_name = :buyer_name AND octet_length(buyer_name) <= 1024")
         params["buyer_name"] = buyer_name
     if category:
         clauses.append("categories @> ARRAY[CAST(:category AS text)]")

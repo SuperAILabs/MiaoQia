@@ -43,17 +43,22 @@ class TenderNoticeExtractor:
         return next((b for b in doc.blocks[:5] if FULL_TENDER_TITLE.match(b.get("text", ""))
                      and not NOT_TENDER.search(b.get("text", ""))), None)
 
+    @staticmethod
+    def _valid_code(span: Span | None) -> bool:
+        return span is not None and len(span.text) <= 128 and "\n" not in span.text and "\r" not in span.text
+
     def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:
         res = ExtractionResult()
-        fact: dict = {"notice_type": "tender"}
         title = self._title(doc)
-        if title:
-            fact["title"] = ctx.text(title)
-        if (code := self._notice_code(doc)) is not None:
+        if title is None:
+            res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题"})
+            return res
+        fact: dict = {"notice_type": "tender", "title": ctx.text(title)}
+        if self._valid_code(code := self._notice_code(doc)):
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:
             fact["method"] = method
-        if (s := doc.find_labeled(["项目编号"])):
+        if self._valid_code(s := doc.find_labeled(["项目编号"])):
             fact["project_code"] = ctx.text(s)
         for key, labels, summary_label in (
             ("buyer", ["招标人", "采购人", "采购人名称"], "采购单位"),
@@ -73,7 +78,7 @@ class TenderNoticeExtractor:
         contacts = self._contacts(doc, ctx)
         if contacts:
             fact["contacts"] = contacts
-        if "title" not in fact or "buyer" not in fact:
+        if "buyer" not in fact:
             res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题或招标人"})
         res.facts.append(fact)
         return res
