@@ -546,11 +546,15 @@ name = "miaoqia-entity-graph"
 version = "0.1.0"
 source = { editable = "subsystems/entity-graph" }
 dependencies = [
+    { name = "miaoqia-domain-intelligence" },
     { name = "miaoqia-kernel" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "miaoqia-kernel", editable = "kernel" }]
+requires-dist = [
+    { name = "miaoqia-domain-intelligence", editable = "subsystems/domain-intelligence" },
+    { name = "miaoqia-kernel", editable = "kernel" },
+]
 
 [[package]]
 name = "miaoqia-evidence"

@@ -2,16 +2,38 @@
 from __future__ import annotations
 
 from importlib import resources
+from typing import Callable
 
-from miaoqia.kernel.runtime import Module
+from miaoqia.domain_intelligence import api as domain_api
+from miaoqia.kernel.consumer import Consumer
+from miaoqia.kernel.runtime import Env, Module
 
 from .api import NAME
 
 MIGRATIONS = str(resources.files(__name__) / "migrations")  # Alembic 迁移随包分发，安装后同样可定位
 
 
-def module() -> Module:
-    return Module(name=NAME, database="ent", migrations=MIGRATIONS)
+def module(facts: Callable[[], domain_api.Facts] | None = None) -> Module:
+    """facts 由部署单元注入（数据单元内为 domain-intelligence 的本地只读绑定）；未注入时不启动采集消费者。"""
+
+    def consumers(env: Env) -> list[Consumer]:
+        if env.role != "data-consumer" or facts is None:
+            return []
+        from .application.procurement_mentions import ProcurementMentionHarvester
+
+        harvester = ProcurementMentionHarvester(facts())
+        return [
+            Consumer(
+                name=f"{NAME}.procurement-mentions",
+                subsystem=NAME,
+                brokers=env.brokers,
+                topics=[domain_api.TOPIC],
+                handlers={domain_api.FACT_UPSERTED: harvester.on_fact_upserted},
+                db=env.db,
+            )
+        ]
+
+    return Module(name=NAME, database="ent", migrations=MIGRATIONS, consumers=consumers)
 
 
 def fixture_resolver(registry):

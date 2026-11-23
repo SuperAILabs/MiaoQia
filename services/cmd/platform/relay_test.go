@@ -141,20 +141,21 @@ func TestRelayPublicEventContracts(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatal(err)
 	}
-	for name, namespace := range map[string]string{"acquisition": "acquisition", "evidence": "evidence", "domain-intelligence": "domain", "entity-graph": "entity"} {
+	for name, spec := range publicRelaySources {
 		sources, err := relaySources(relayTestRegistry(t), testRelayTemplate, name, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		checked := 0
 		for _, fixture := range fixtures.Cases {
-			if !fixture.Valid || fixture.Name != "base" || !strings.HasPrefix(fixture.Event, namespace+".") {
+			ns, _, _ := strings.Cut(fixture.Event, ".")
+			if !fixture.Valid || fixture.Name != "base" || !slices.Contains(spec.allowedNamespaces, ns) {
 				continue
 			}
 			checked++
-			t.Run(fixture.Event, func(t *testing.T) {
+			t.Run(name+"/"+fixture.Event, func(t *testing.T) {
 				envelope := relayTestEnvelope("miaoqia/"+name, fixture.Event, fixture.Value)
-				if err := sources[0].Validate("public."+namespace, marshalRelayEnvelope(t, envelope)); err != nil {
+				if err := sources[0].Validate("public."+spec.topicNamespace, marshalRelayEnvelope(t, envelope)); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -163,11 +164,24 @@ func TestRelayPublicEventContracts(t *testing.T) {
 			t.Fatalf("no public event fixtures for %s", name)
 		}
 	}
+
+	// Live domain-intelligence emits domain-pack events (such as tendering.notice.published.v1) onto public.domain.
+	t.Run("domain-intelligence/tendering.notice.published.v1", func(t *testing.T) {
+		sources, err := relaySources(relayTestRegistry(t), testRelayTemplate, "domain-intelligence", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := json.RawMessage(`{"project_id":null,"notice_id":"ntc_00000000000000000000000000","fact_version":1,"rights_tags":["public:official-ccgp"],"notice_type":"award"}`)
+		envelope := relayTestEnvelope("miaoqia/domain-intelligence", "tendering.notice.published.v1", payload)
+		if err := sources[0].Validate("public.domain", marshalRelayEnvelope(t, envelope)); err != nil {
+			t.Fatalf("domain-intelligence rejected tendering.notice.published.v1: %v", err)
+		}
+	})
 }
 
 func TestRelayRejectsInvalidPublicEvents(t *testing.T) {
 	allowed := relayTestEnvelope("miaoqia/acquisition", "acquisition.probe.emitted.v1", json.RawMessage(`{"probe_id":"prb_00000000000000000000000000","hops":["fixture-value"]}`))
-	validate := publicRelayValidator("acquisition", "acquisition")
+	validate := publicRelayValidator("acquisition", publicRelaySources["acquisition"])
 	for _, test := range []struct {
 		name, topic string
 		amend       func(*outbox.Envelope)
@@ -191,6 +205,40 @@ func TestRelayRejectsInvalidPublicEvents(t *testing.T) {
 			}
 			if err := validate(test.topic, marshalRelayEnvelope(t, envelope)); err == nil {
 				t.Fatal("invalid record admitted")
+			}
+		})
+	}
+
+	// Other public sources must still reject domain-pack events (e.g. tendering.notice.published.v1).
+	tenderingPayload := json.RawMessage(`{"project_id":null,"notice_id":"ntc_00000000000000000000000000","fact_version":1,"rights_tags":["public:official-ccgp"],"notice_type":"award"}`)
+	for _, other := range []string{"acquisition", "evidence", "entity-graph"} {
+		spec := publicRelaySources[other]
+		v := publicRelayValidator(other, spec)
+		t.Run(other+"_rejects_tendering", func(t *testing.T) {
+			env := relayTestEnvelope("miaoqia/"+other, "tendering.notice.published.v1", tenderingPayload)
+			if err := v("public."+spec.topicNamespace, marshalRelayEnvelope(t, env)); err == nil {
+				t.Fatalf("%s admitted tendering.notice.published.v1", other)
+			}
+		})
+	}
+
+	// domain-intelligence must still reject namespaces owned by other subsystems.
+	domValidate := publicRelayValidator("domain-intelligence", publicRelaySources["domain-intelligence"])
+	for _, tc := range []struct {
+		name      string
+		eventType string
+		data      json.RawMessage
+	}{
+		{name: "evidence", eventType: "evidence.probe.forwarded.v1", data: json.RawMessage(`{"probe_id":"prb_00000000000000000000000000","hops":["fixture-value"]}`)},
+		{name: "acquisition", eventType: "acquisition.probe.emitted.v1", data: json.RawMessage(`{"probe_id":"prb_00000000000000000000000000","hops":["fixture-value"]}`)},
+		{name: "entity", eventType: "entity.entity.created.v1", data: json.RawMessage(`{}`)},
+		{name: "detection", eventType: "detection.signal.detected.v1", data: json.RawMessage(`{}`)},
+		{name: "identity", eventType: "identity.tenant.created.v1", data: json.RawMessage(`{}`)},
+	} {
+		t.Run("domain_intelligence_rejects_"+tc.name, func(t *testing.T) {
+			env := relayTestEnvelope("miaoqia/domain-intelligence", tc.eventType, tc.data)
+			if err := domValidate("public.domain", marshalRelayEnvelope(t, env)); err == nil {
+				t.Fatalf("domain-intelligence admitted %s", tc.eventType)
 			}
 		})
 	}

@@ -22,7 +22,35 @@ def modules() -> list[runtime.Module]:
             raise SystemExit(f"未配置 {key}（domain-intelligence 读取解析修订）")
         return evidence.extractions(os.environ[key])
 
-    return [evidence_module(), domain_intelligence_module(extractions), entity_graph_module()]
+    def facts():
+        # 数据单元内的本地绑定：entity-graph 以 domain-intelligence 的数据库账号只读已发布公共事实。
+        from miaoqia import domain_intelligence
+        from miaoqia.kernel import db, reqctx
+
+        key = runtime.env_key("domain-intelligence", "DB_DSN")
+        dsn = os.environ.get(key)
+        if not dsn:
+            raise SystemExit(f"未配置 {key}（entity-graph 读取公共采购事实）")
+        pool_size, max_overflow = db.pool_size_for(
+            "domain-intelligence",
+            os.environ.get(runtime.env_key("domain-intelligence", "DB_MAX_CONNS"), ""),
+        )
+        dom_db = db.Database(dsn, pool_size=pool_size, max_overflow=max_overflow)
+
+        def allowed(rights_tags: tuple[str, ...], purpose: str) -> bool:
+            ctx = reqctx.current()
+            return (
+                ctx.principal.kind == "service"
+                and ctx.principal.id == "svc:entity-graph"
+                and not ctx.tenant
+                and not ctx.cell
+                and purpose == "event"
+                and bool(rights_tags)
+            )
+
+        return domain_intelligence.queries(dom_db, allowed=allowed)
+
+    return [evidence_module(), domain_intelligence_module(extractions), entity_graph_module(facts)]
 
 
 # Seconds; well below the listener's per-request budget (internal_http.Server timeout, at most 5).

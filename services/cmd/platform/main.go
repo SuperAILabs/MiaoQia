@@ -580,11 +580,16 @@ func runRelay(ctx context.Context, log *slog.Logger, brokers []string) error {
 	return (&relay.Relay{Sources: sources, Producer: prod, Log: log}).Run(ctx)
 }
 
-var publicRelayNamespaces = map[string]string{
-	"acquisition":         "acquisition",
-	"evidence":            "evidence",
-	"domain-intelligence": "domain",
-	"entity-graph":        "entity",
+type publicRelaySpec struct {
+	topicNamespace    string
+	allowedNamespaces []string
+}
+
+var publicRelaySources = map[string]publicRelaySpec{
+	"acquisition":         {topicNamespace: "acquisition", allowedNamespaces: []string{"acquisition"}},
+	"evidence":            {topicNamespace: "evidence", allowedNamespaces: []string{"evidence"}},
+	"domain-intelligence": {topicNamespace: "domain", allowedNamespaces: []string{"domain", "tendering", "investment", "org", "credit"}},
+	"entity-graph":        {topicNamespace: "entity", allowedNamespaces: []string{"entity"}},
 }
 
 func relaySources(reg registry, template, selection string, scoped bool) ([]relay.Source, error) {
@@ -597,7 +602,7 @@ func relaySources(reg registry, template, selection string, scoped bool) ([]rela
 		for index, name := range strings.Split(selection, ",") {
 			name = strings.TrimSpace(name)
 			entry, registered := reg.Subsystems[name]
-			namespace, allowed := publicRelayNamespaces[name]
+			spec, allowed := publicRelaySources[name]
 			if !registered || !allowed || entry.Database == "" || !slices.Contains(entry.DataScopes, "public") {
 				return nil, fmt.Errorf("MIAOQIA_RELAY_SOURCES 第 %d 项不是已注册的公共事件来源", index+1)
 			}
@@ -615,7 +620,7 @@ func relaySources(reg registry, template, selection string, scoped bool) ([]rela
 			if err != nil || config.Database != entry.Database || config.RuntimeParams["role"] != "" || config.RuntimeParams["options"] != "" {
 				return nil, fmt.Errorf("MIAOQIA_RELAY_DSN_TEMPLATE 未为 %s 解析出有效的专用数据库连接", name)
 			}
-			sources = append(sources, relay.Source{Name: name, DSN: dsn, Validate: publicRelayValidator(name, namespace)})
+			sources = append(sources, relay.Source{Name: name, DSN: dsn, Validate: publicRelayValidator(name, spec)})
 		}
 	} else {
 		for name, entry := range reg.Subsystems {
@@ -631,8 +636,8 @@ func relaySources(reg registry, template, selection string, scoped bool) ([]rela
 	return sources, nil
 }
 
-func publicRelayValidator(name, namespace string) func(string, []byte) error {
-	expectedTopic := outbox.Topic(reqctx.ZonePublic, "", namespace)
+func publicRelayValidator(name string, spec publicRelaySpec) func(string, []byte) error {
+	expectedTopic := outbox.Topic(reqctx.ZonePublic, "", spec.topicNamespace)
 	expectedSource := "miaoqia/" + name
 	return func(topic string, raw []byte) error {
 		if topic != expectedTopic {
@@ -642,7 +647,7 @@ func publicRelayValidator(name, namespace string) func(string, []byte) error {
 		if json.Unmarshal(raw, &envelope) != nil || envelope.CheckTopic(topic) != nil {
 			return fmt.Errorf("事件信封不符合公共主题契约")
 		}
-		if envelope.Source != expectedSource || envelope.Namespace() != namespace {
+		if envelope.Source != expectedSource || !slices.Contains(spec.allowedNamespaces, envelope.Namespace()) {
 			return fmt.Errorf("事件归属与公共来源不符")
 		}
 		schema, err := events.Schema(envelope.Type)

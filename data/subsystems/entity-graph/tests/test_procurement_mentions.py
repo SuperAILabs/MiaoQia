@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import text
 
-from miaoqia.entity_graph import MIGRATIONS
+from miaoqia.domain_intelligence import api as domain_api
+from miaoqia.entity_graph import MIGRATIONS, module as entity_graph_module
 from miaoqia.entity_graph.api.procurement_mentions import (
     SOURCE_COVERAGE,
     get_public_org_profile,
@@ -15,8 +16,10 @@ from miaoqia.entity_graph.api.procurement_mentions import (
     normalize_org_name,
     profile_key_for,
 )
+from miaoqia.entity_graph.application.procurement_mentions import ProcurementMentionHarvester
 from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
 from miaoqia.kernel import db, ids, reqctx
+from miaoqia.kernel.runtime import Env
 
 WRITER = reqctx.service("procurement-mentions-test")
 
@@ -424,3 +427,156 @@ def test_disputed_org_in_conflicts_is_not_linked(ent_db):
         profile = get_public_org_profile(conn, uscc=USCC_LINKED)
         assert profile is not None
         assert profile.linked_org_id is None
+
+
+class _FakeFacts:
+    def __init__(self, facts_by_key: dict[tuple[str, int], dict]):
+        self._facts = facts_by_key
+        self.calls: list[tuple[str, domain_api.Basis, int | None]] = []
+
+    def get_fact(self, fact_id: str, basis: domain_api.Basis, *, version: int | None = None):
+        self.calls.append((fact_id, basis, version))
+        if version is None:
+            return None
+        fact = self._facts.get((fact_id, version))
+        return domain_api.FactRead(basis=basis, fact=fact) if fact is not None else None
+
+
+def _fact_upserted_envelope(
+    *,
+    fact_id: str,
+    fact_version: int = 1,
+    info_domain: str = "INF-PROC",
+    object_type: str = "tendering.notice",
+    rights_tags: list[str] | None = None,
+    source: str = "miaoqia/domain-intelligence",
+    zone: str = reqctx.PUBLIC,
+) -> dict:
+    return {
+        "specversion": "1.0",
+        "id": ids.new("evt"),
+        "source": source,
+        "type": domain_api.FACT_UPSERTED,
+        "subject": fact_id,
+        "time": "2026-11-23T00:00:00Z",
+        "datacontenttype": "application/json",
+        "miaoqiazone": zone,
+        "data": {
+            "info_domain": info_domain,
+            "fact_id": fact_id,
+            "fact_version": fact_version,
+            "object_type": object_type,
+            "schema_version": "1.2.0",
+            "snapshot_ref": ids.new("snp"),
+            "revision_ref": ids.new("exr"),
+            "changed_fields": ["/title"],
+            "rights_tags": rights_tags if rights_tags is not None else ["public:official-qzygjy"],
+        },
+    }
+
+
+def test_harvester_processes_fact_upserted_and_is_idempotent_on_replay(ent_db):
+    database, _ = ent_db
+    fact_id = ids.new("ntc")
+    fact = _notice_base(notice_type="award", fact_id=fact_id, version=2, observed_at="2026-11-23T01:00:00Z")
+    fact["buyer"] = _org("衢州采购人有限公司")
+    fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "stage": "award",
+            "is_winner": True,
+            "bidder": _org("消费链路中标有限公司", uscc=USCC_A),
+        }],
+    }]
+    fake_facts = _FakeFacts({(fact_id, 2): fact})
+    harvester = ProcurementMentionHarvester(fake_facts)
+    env = _fact_upserted_envelope(fact_id=fact_id, fact_version=2, rights_tags=["public:official-qzygjy"])
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        harvester.on_fact_upserted(conn, env)
+        harvester.on_fact_upserted(conn, env)  # replay must stay strictly idempotent
+
+        assert fake_facts.calls == [
+            (fact_id, domain_api.Basis("current"), 2),
+            (fact_id, domain_api.Basis("current"), 2),
+        ]
+        winner = get_public_org_profile(conn, uscc=USCC_A)
+        buyer = get_public_org_profile(conn, name="衢州采购人有限公司")
+        assert winner is not None and winner.mention_count == 1 and winner.award_count == 1
+        assert buyer is not None and buyer.mention_count == 1 and buyer.buyer_count == 1
+        mentions = list_public_org_mentions(conn, uscc=USCC_A, role="winner")
+        assert len(mentions) == 1 and mentions[0].source_id == "official-qzygjy"
+
+        # Fallback source_id="unknown" when no public:<source_id> tag is present.
+        fact2_id = ids.new("ntc")
+        fact2 = _notice_base(notice_type="award", fact_id=fact2_id, version=1)
+        fact2["buyer"] = _org("无前缀标签采购人")
+        fake_facts._facts[(fact2_id, 1)] = fact2
+        harvester.on_fact_upserted(conn, _fact_upserted_envelope(fact_id=fact2_id, fact_version=1, rights_tags=["corpus:sample"]))
+        m2 = list_public_org_mentions(conn, name="无前缀标签采购人", role="buyer")
+        assert len(m2) == 1 and m2[0].source_id == "unknown"
+
+        # Missing fact must raise LookupError so the consumer retries.
+        missing_env = _fact_upserted_envelope(fact_id=ids.new("ntc"), fact_version=1)
+        with pytest.raises(LookupError):
+            harvester.on_fact_upserted(conn, missing_env)
+
+
+def test_harvester_ignores_non_procurement_events_and_rejects_bad_source(ent_db):
+    database, _ = ent_db
+    fake_facts = _FakeFacts({})
+    harvester = ProcurementMentionHarvester(fake_facts)
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        # INF-ORG registration -> clean no-op
+        harvester.on_fact_upserted(
+            conn,
+            _fact_upserted_envelope(fact_id=ids.new("ogr"), info_domain="INF-ORG", object_type="organization.registration"),
+        )
+        # INF-PROC procurement_project -> clean no-op
+        harvester.on_fact_upserted(
+            conn,
+            _fact_upserted_envelope(fact_id=ids.new("pp"), info_domain="INF-PROC", object_type="tendering.procurement_project"),
+        )
+        assert fake_facts.calls == []
+        assert conn.execute(text("SELECT count(*) FROM ent_public_org_mentions")).scalar_one() == 0
+
+        # Non-public zone or wrong source must fail closed.
+        with pytest.raises(ValueError):
+            harvester.on_fact_upserted(conn, _fact_upserted_envelope(fact_id=ids.new("ntc"), zone="tenant"))
+        with pytest.raises(ValueError):
+            harvester.on_fact_upserted(conn, _fact_upserted_envelope(fact_id=ids.new("ntc"), source="miaoqia/evidence"))
+
+
+def test_module_registers_procurement_mentions_consumer_only_on_data_consumer(ent_db):
+    database, _ = ent_db
+    factory_calls = 0
+
+    def facts_factory():
+        nonlocal factory_calls
+        factory_calls += 1
+        return _FakeFacts({})
+
+    mod = entity_graph_module(facts_factory)
+    assert mod.consumers is not None
+
+    # Non-consumer roles must NOT invoke facts_factory or return consumers.
+    for role in ("data-api", "data-workflow-worker"):
+        env = Env(role=role, brokers="127.0.0.1:9092", db=database, subsystem="entity-graph")
+        assert mod.consumers(env) == []
+    assert factory_calls == 0
+
+    # data-consumer role registers the procurement-mentions consumer on public.domain.
+    consumer_env = Env(role="data-consumer", brokers="127.0.0.1:9092", db=database, subsystem="entity-graph")
+    consumers = mod.consumers(consumer_env)
+    assert factory_calls == 1
+    assert len(consumers) == 1
+    assert consumers[0].name == "entity-graph.procurement-mentions"
+    assert consumers[0].subsystem == "entity-graph"
+    assert consumers[0].topics == [domain_api.TOPIC]
+    assert set(consumers[0].handlers) == {domain_api.FACT_UPSERTED}
+
+    # Default module() without facts factory keeps backward compatibility.
+    default_mod = entity_graph_module()
+    assert default_mod.consumers is not None
+    assert default_mod.consumers(consumer_env) == []
