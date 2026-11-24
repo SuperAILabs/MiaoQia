@@ -207,6 +207,17 @@ def drain(database, ingest, source):
 def test_assessment_reports_admitted_inputs_without_materializing(live, monkeypatch, capsys):
     database, ingest, store = live
     source = "m2-bid-list"
+    set_live_parse(ingest, source, False)
+    from miaoqia.evidence.extensions import packs as evd_packs
+    real_load_documents = evd_packs.load_documents
+    monkeypatch.setattr(
+        evd_packs,
+        "load_documents",
+        lambda packs_dir: {
+            k: (replace(v, live_parse=False) if k == source else v)
+            for k, v in real_load_documents(packs_dir).items()
+        },
+    )
     url = "https://gzc.m2.com.cn/detail/notice?id=ASSESSMENT-URL&platformKey=M2"
     clock = "2026-11-11T08:00:00Z"
 
@@ -417,5 +428,65 @@ def test_live_and_drain_share_transaction_source_fence(live, contender):
     assert not drain(database, ingest, source)
     deliver(database, ingest, event)
     assert rows(database, f"SELECT version FROM evd_live_observations WHERE source_id = '{source}'") == [(2,)]
+
+
+def test_drain_pending_batch_drains_enabled_sources_only_and_isolates_failures(live):
+    from time import monotonic
+
+    from miaoqia.evidence.application.live import drain_pending_batch
+    from miaoqia.kernel import outbox
+
+    database, ingest, store = live
+    src_ok = CASES[0][0]
+    src_paused = CASES[1][0]
+    src_broken = CASES[2][0]
+
+    ev_ok_1 = archived(store, *CASES[0][:3], notice_key="batch:ok", version=1)
+    ev_ok_2 = archived(store, *CASES[0][:3], notice_key="batch:ok", version=2)
+    ev_paused = archived(store, *CASES[1][:3], notice_key="batch:paused", version=1)
+    ev_broken = archived(store, *CASES[2][:3], notice_key="batch:broken", version=1)
+    # Corrupt archive hash for src_broken so drain_one raises ValueError on src_broken only.
+    ev_broken_bad = {**ev_broken, "data": {**ev_broken["data"], "content_hash": "sha256:" + "f" * 64}}
+
+    for source_id in (src_ok, src_paused, src_broken):
+        set_live_parse(ingest, source_id, False)
+
+    deliver(database, ingest, ev_ok_1)
+    deliver(database, ingest, ev_ok_2)
+    deliver(database, ingest, ev_paused)
+    # Seed broken pending event directly (simulating archive corruption discovered during drain).
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        from sqlalchemy.dialects.postgresql import JSONB
+        from sqlalchemy.sql import bindparam
+        conn.execute(
+            text("""
+                INSERT INTO evd_pending_live_events (event_id, source_id, envelope)
+                VALUES (:event_id, :source, :envelope)
+            """).bindparams(bindparam("envelope", type_=JSONB)),
+            {"event_id": ev_broken_bad["id"], "source": src_broken, "envelope": ev_broken_bad},
+        )
+
+    # Enable src_ok and src_broken; keep src_paused at live_parse=False.
+    set_live_parse(ingest, src_ok, True)
+    set_live_parse(ingest, src_broken, True)
+
+    counts = drain_pending_batch(database, ingest, batch_size=10, deadline=monotonic() + 30)
+    assert counts == {src_ok: 2}
+
+    # src_ok is completely drained in receipt order; src_paused and src_broken remain pending.
+    remaining = rows(database, "SELECT source_id, count(*) FROM evd_pending_live_events GROUP BY source_id ORDER BY source_id")
+    assert remaining == sorted([(src_paused, 1), (src_broken, 1)])
+    assert rows(database, f"SELECT version FROM evd_live_observations WHERE source_id = '{src_ok}'") == [(2,)]
+    assert rows(database, f"SELECT count(*) FROM evd_snapshots WHERE source_id = '{src_paused}'") == [(0,)]
+
+    # Every outbox event written during batch drain carries a contract-valid W3C traceparent (flag 0[01]).
+    outbox_envs = [r[0] for r in rows(database, "SELECT envelope FROM kernel_outbox ORDER BY seq")]
+    assert len(outbox_envs) >= 2
+    for env in outbox_envs:
+        outbox.validate(env)
+
+    # Expired deadline returns immediately without touching pending queue.
+    assert drain_pending_batch(database, ingest, batch_size=10, deadline=monotonic() - 1) == {}
+
 
 

@@ -1,0 +1,302 @@
+"""Tests for Amendment, Termination, Contract, and Intent procurement extractors.
+
+Verifies:
+- Schema validity (notice.schema.json via jsonschema + generated Pydantic Notice model)
+- Provenance integrity & semantic validation (validate_extraction + validation.validate, zero orphan ev_ refs)
+- Strict 6-way mutual exclusivity of applies() across Tender, Result, Amendment, Termination, Contract, Intent
+- Missing/invalid required fields (Contract missing supplier or amount or percentage rate -> facts=[], ctx.evidence={})
+- Real frozen corpus samples (official-amendment-20261014, official-contract-20261014, official-failure-20261014)
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from miaoqia.contracts import models
+from miaoqia.sdk import Document, ExtractionContext, html_to_document
+from miaoqia.sdk.validation import validate_extraction
+from miaoqia_pack_procurement.extractors.amendment_notice import AmendmentNoticeExtractor
+from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+from miaoqia_pack_procurement.extractors.intent_notice import IntentNoticeExtractor
+from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+from miaoqia_pack_procurement.extractors.termination_notice import TerminationNoticeExtractor
+from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+from miaoqia_pack_procurement.validation import validate
+
+PACK_ROOT = Path(__file__).resolve().parents[1]
+REPO = PACK_ROOT.parents[2]
+SCHEMA = REPO / "contracts/schemas/domains/procurement/notice.schema.json"
+CORPUS = PACK_ROOT / "corpus"
+
+ALL_EXTRACTORS = (
+    TenderNoticeExtractor(),
+    ResultNoticeExtractor(),
+    AmendmentNoticeExtractor(),
+    TerminationNoticeExtractor(),
+    ContractNoticeExtractor(),
+    IntentNoticeExtractor(),
+)
+
+
+def _doc(html: str) -> Document:
+    return Document(html_to_document(html, snapshot_ref="snp_01J00000000000000000000001"))
+
+
+def _run_and_validate(extractor, doc: Document):
+    assert extractor.applies(doc, {})
+    ctx = ExtractionContext(doc, f"{extractor.id}@{extractor.version}")
+    res = extractor.extract(doc, ctx)
+    # Full schema + evidence + domain semantic validation when facts are emitted
+    if res.facts:
+        errors = validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate)
+        assert errors == [], f"validate_extraction failed: {errors}"
+        now = datetime(2026, 11, 24, tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+        for idx, fact in enumerate(res.facts):
+            full = {
+                "id": f"ntc_01J0000000000000000000000{idx}",
+                "version": 1,
+                "schema_version": "1.2.0",
+                "info_domain": "INF-PROC",
+                "snapshot_ref": doc.snapshot_ref,
+                "revision_ref": "exr_01J00000000000000000000001",
+                "rights_tags": ["public:test"],
+                "classification": "public",
+                "observed_at": now,
+                "recorded_at": now,
+                **fact,
+            }
+            models.Notice.model_validate(full)
+    return res, ctx
+
+
+@pytest.mark.parametrize(
+    "html, expected_id",
+    [
+        ("<h1>合肥市道路改造工程公开招标公告</h1><p>采购人：合肥市交通局</p>", "proc.tender-notice"),
+        ("<h1>合肥市道路改造工程询比公告</h1><p>采购人：合肥市交通局</p>", "proc.tender-notice"),
+        ("<h1>合肥市道路改造工程中标结果公告</h1><p>中标人：甲公司</p>", "proc.result-notice"),
+        ("<h1>合肥市道路改造工程中标候选人公示</h1><p>第一名：甲公司</p>", "proc.result-notice"),
+        ("<h1>合肥市道路改造工程中标更正公告</h1><p>更正内容：调整开标时间</p>", "proc.amendment-notice"),
+        ("<h1>合肥市道路改造工程合同更正公告</h1><p>更正内容：调整金额</p>", "proc.amendment-notice"),
+        ("<h1>合肥市道路改造工程澄清答疑公告</h1><p>澄清内容：答复潜在投标人疑问</p>", "proc.amendment-notice"),
+        ("<h1>合肥市道路改造工程补遗通知</h1><p>补充内容：详见正文</p>", "proc.amendment-notice"),
+        ("<h1>合肥市道路改造工程终止公告</h1><p>终止原因：采购计划调整</p>", "proc.termination-notice"),
+        ("<h1>合肥市道路改造工程废标公告</h1><p>废标原因：有效投标人不足三家</p>", "proc.termination-notice"),
+        ("<h1>合肥市道路改造工程流标公示</h1><p>流标原因：递交文件不足三家</p>", "proc.termination-notice"),
+        ("<h1>合肥市道路改造工程合同终止公告</h1><p>终止原因：协议解除</p>", "proc.termination-notice"),
+        ("<h1>合肥市道路改造工程合同公告</h1><p>供应商：甲公司</p><p>合同金额：100万元</p>", "proc.contract-notice"),
+        ("<h1>合肥市医院设备政府采购合同公示</h1><p>乙方：甲公司</p><p>合同金额：100万元</p>", "proc.contract-notice"),
+        ("<h1>合肥市教育局2026年11月政府采购意向公开</h1><p>采购人：合肥市教育局</p>", "proc.intent-notice"),
+        ("<h1>合肥市地铁2026年度招标计划公告</h1><p>招标人：合肥轨道集团</p>", "proc.intent-notice"),
+        ("<h1>合肥市道路改造工程履约验收公告</h1><p>验收结论：合格</p>", None),
+        # Paragraph-only (no heading block) mutual exclusivity checks
+        ("<p>合肥市道路改造工程更正公告</p><p>更正内容：延期开标</p>", "proc.amendment-notice"),
+        ("<p>某工程中标后变更（补充）公告</p><p>变更内容：延期</p>", "proc.amendment-notice"),
+        ("<p>某工程中标后终止（废标）公告</p><p>终止原因：不足三家</p>", "proc.termination-notice"),
+        ("<p>某工程中标后取消（终止）公告</p><p>取消原因：计划调整</p>", "proc.termination-notice"),
+        ("<p>合肥市道路改造工程废标公告</p><p>废标原因：不足三家</p>", "proc.termination-notice"),
+        ("<p>合肥市道路改造工程合同公告</p><p>乙方：甲公司</p><p>合同金额：100万元</p>", "proc.contract-notice"),
+        ("<p>合肥市教育局2026年采购意向公开</p><p>采购人：合肥市教育局</p>", "proc.intent-notice"),
+    ],
+)
+def test_six_extractors_are_strictly_mutually_exclusive(html, expected_id):
+    doc = _doc(html)
+    matched = [ex.id for ex in ALL_EXTRACTORS if ex.applies(doc, {})]
+    if expected_id is None:
+        assert matched == []
+    else:
+        assert matched == [expected_id], f"Expected [{expected_id}], got {matched} for {html}"
+
+
+def test_amendment_extractor_on_official_corpus_and_clarification():
+    raw = (CORPUS / "official-amendment-20261014/raw.html").read_text(encoding="utf-8")
+    doc = _doc(raw)
+    res, _ = _run_and_validate(AmendmentNoticeExtractor(), doc)
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert fact["notice_type"] == "amendment"
+    assert fact["title"]["value"] == "产品质量国家监督抽查（二次）中标更正公告"
+    assert fact["project_code"]["value"] == "TF20260063"
+    assert fact["buyer"]["name_raw"] == "国家市场监督管理总局本级"
+    assert fact["agency"]["name_raw"] == "中国国际工程咨询有限公司"
+    assert fact["amendment"]["amends_notice_ids"] == []
+    assert fact["amendment"]["original_reference"]["value"] == "https://www.ccgp.gov.cn/cggg/zygg/zbgg/202606/t20260617_26763266.htm"
+    assert "更正" in fact["amendment"]["summary"]["value"]
+    assert fact["published_at"]["value"] == "2026-06-21T16:00:00Z"
+
+    # Clarification notice without URL falls back to labeled original project name / title
+    clar_doc = _doc(
+        "<h1>芜湖市图书馆采购项目澄清答疑公告</h1>"
+        "<p>原公告的采购项目名称：芜湖市图书馆采购项目招标公告</p>"
+        "<p>项目地点：芜湖市</p>"
+        "<p>澄清内容：本项目投标截止时间顺延至2026年12月01日。</p>"
+        "<p>采购人：芜湖市图书馆</p>"
+    )
+    res2, _ = _run_and_validate(AmendmentNoticeExtractor(), clar_doc)
+    fact2 = res2.facts[0]
+    assert fact2["notice_type"] == "clarification"
+    assert fact2["amendment"]["original_reference"]["value"] == "芜湖市图书馆采购项目招标公告"
+    assert fact2["location"]["code"] == "340200"
+
+
+def test_termination_extractor_on_official_corpus_and_variants():
+    raw = (CORPUS / "official-failure-20261014/raw.html").read_text(encoding="utf-8")
+    doc = _doc(raw)
+    res, _ = _run_and_validate(TerminationNoticeExtractor(), doc)
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert fact["notice_type"] == "failure"
+    assert fact["project_code"]["value"] == "EP-SZCG2026068C-重2"
+    assert fact["buyer"]["name_raw"] == "宿州市农业农村局"
+    assert fact["lots"] == [{"lot_key": "3"}]
+    assert fact["ending"]["ending_type"] == "failed_bid"
+    assert fact["ending"]["lot_keys"] == ["3"]
+    assert "不足法定数量" in fact["ending"]["reason"]["value"]
+
+    # Pure termination (non-failure)
+    term_doc = _doc(
+        "<h1>南京市智慧园区建设项目终止公告</h1>"
+        "<p>项目编号：NJ-2026-088</p>"
+        "<p>项目地点：南京市</p>"
+        "<p>采购人：南京市科技局</p>"
+        "<p>终止原因：因采购需求重大调整，经研究决定终止本项目采购活动。</p>"
+        "<p>发布日期：2026-11-20</p>"
+    )
+    res_t, _ = _run_and_validate(TerminationNoticeExtractor(), term_doc)
+    ft = res_t.facts[0]
+    assert ft["notice_type"] == "termination"
+    assert ft["ending"]["ending_type"] == "terminated"
+    assert "lot_keys" not in ft["ending"]
+    assert ft["location"]["code"] == "320100"
+
+    # Explicit voided (废标)
+    void_doc = _doc("<h1>杭州市某设备采购废标公告</h1><p>废标原因：所有投标人均未通过资格审查。</p>")
+    res_v, _ = _run_and_validate(TerminationNoticeExtractor(), void_doc)
+    assert res_v.facts[0]["notice_type"] == "failure"
+    assert res_v.facts[0]["ending"]["ending_type"] == "voided"
+
+
+def test_contract_extractor_on_official_corpus_and_kv_table():
+    raw = (CORPUS / "official-contract-20261014/raw.html").read_text(encoding="utf-8")
+    doc = _doc(raw)
+    res, _ = _run_and_validate(ContractNoticeExtractor(), doc)
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert fact["notice_type"] == "contract"
+    assert fact["project_code"]["value"] == "YZLNN2026-Q7-001-ZYQT"
+    assert fact["buyer"]["name_raw"] == "广西某单位"
+    c = fact["contract"]
+    assert c["id"].startswith("ctr_")
+    assert c["code"]["value"] == "JW-2026-GX16-B001"
+    assert c["name"]["value"] == "营区零星维修工程合同"
+    assert c["supplier"]["name_raw"] == "广西丰尚建设集团有限公司"
+    assert c["amount"]["value"] == "350000" and c["amount"]["currency"] == "CNY"
+    assert c["amount_kind"] == "ceiling" and "amount_kind_prov" in c
+    assert c["signed_at"]["value"] == "2026-04-15T16:00:00Z"
+    assert fact["published_at"]["value"] == "2026-04-20T16:00:00Z"
+
+    # KV table with unit in header (万元)
+    tbl_doc = _doc(
+        "<h1>苏州市政绿化养护政府采购合同公告</h1>"
+        "<p>项目地点：苏州市</p>"
+        "<table>"
+        "<tr><td>采购人</td><td>苏州市园林局</td><td>供应商（乙方）</td><td>苏州绿城养护有限公司</td></tr>"
+        "<tr><td>合同金额（万元）</td><td>128.5</td><td>签订日期</td><td>2026-11-18</td></tr>"
+        "</table>"
+    )
+    res2, _ = _run_and_validate(ContractNoticeExtractor(), tbl_doc)
+    f2 = res2.facts[0]
+    assert f2["contract"]["supplier"]["name_raw"] == "苏州绿城养护有限公司"
+    assert f2["contract"]["amount"]["value"] == "1285000"
+    assert "amount_kind" not in f2["contract"]
+    assert f2["location"]["code"] == "320500"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # Missing supplier
+        "<h1>某单位设备合同公告</h1><p>合同金额：50万元</p>",
+        # Missing amount
+        "<h1>某单位设备合同公告</h1><p>供应商（乙方）：甲公司</p>",
+        # Percentage rate is not money — must NOT fabricate amount
+        "<h1>某单位设备合同公告</h1><p>供应商（乙方）：甲公司</p><p>合同金额：88.5%</p>",
+        # Attachment placeholder supplier
+        "<h1>某单位设备合同公告</h1><p>供应商（乙方）：详见PDF附件</p><p>合同金额：50万元</p>",
+    ],
+)
+def test_contract_extractor_missing_required_fields_emits_zero_facts_and_zero_orphan_evidence(html):
+    doc = _doc(html)
+    ex = ContractNoticeExtractor()
+    assert ex.applies(doc, {})
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts == []
+    assert ctx.evidence == {}, f"Orphan evidence leaked: {ctx.evidence}"
+    assert any(w["code"] == "MISSING_KEY_FIELD" for w in res.warnings)
+
+
+def test_intent_extractor_single_and_multi_row_tables():
+    # Single-row intent table: extracts item AND single-row budget cleanly
+    single_doc = _doc(
+        "<h1>合肥市大数据局2026年11月政府采购意向公开</h1>"
+        "<p>采购人：合肥市大数据局</p>"
+        "<p>项目地点：合肥市</p>"
+        "<p>发布时间：2026-11-20</p>"
+        "<table>"
+        "<tr><th>序号</th><th>采购项目名称</th><th>预算金额（万元）</th><th>预计采购时间</th></tr>"
+        "<tr><td>1</td><td>政务云安全运维服务</td><td>240</td><td>2026年12月</td></tr>"
+        "</table>"
+    )
+    res1, _ = _run_and_validate(IntentNoticeExtractor(), single_doc)
+    f1 = res1.facts[0]
+    assert f1["notice_type"] == "intent"
+    assert f1["buyer"]["name_raw"] == "合肥市大数据局"
+    assert f1["budget"]["value"] == "2400000"
+    assert [i["name"]["value"] for i in f1["lots"][0]["items"]] == ["政务云安全运维服务"]
+    assert f1["location"]["code"] == "340100"
+
+    # Multi-row intent table: extracts all item names, does NOT fabricate summed top-level budget
+    multi_doc = _doc(
+        "<h1>武汉市卫健委2026年12月采购意向公告</h1>"
+        "<p>采购单位：武汉市卫生健康委员会</p>"
+        "<p>项目地点：武汉市</p>"
+        "<table>"
+        "<tr><th>采购项目名称</th><th>预算金额（万元）</th></tr>"
+        "<tr><td>医疗影像设备采购</td><td>500</td></tr>"
+        "<tr><td>医院信息系统升级</td><td>300</td></tr>"
+        "</table>"
+    )
+    res2, _ = _run_and_validate(IntentNoticeExtractor(), multi_doc)
+    f2 = res2.facts[0]
+    assert f2["notice_type"] == "intent"
+    assert "budget" not in f2
+    assert [i["name"]["value"] for i in f2["lots"][0]["items"]] == ["医疗影像设备采购", "医院信息系统升级"]
+    assert f2["location"]["code"] == "420100"
+
+
+def test_punctuation_only_section_paragraphs_skipped_cleanly():
+    amd_doc = _doc("<h1>某工程更正公告</h1><p>一、更正内容</p><p>。</p><p>实际更正内容：顺延开标</p>")
+    res_a, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_doc)
+    assert res_a.facts[0]["amendment"]["summary"]["value"] == "实际更正内容：顺延开标"
+
+    term_doc = _doc("<h1>某工程终止公告</h1><p>一、终止原因</p><p>；</p><p>实际终止原因：需求调整</p>")
+    res_t, _ = _run_and_validate(TerminationNoticeExtractor(), term_doc)
+    assert res_t.facts[0]["ending"]["reason"]["value"] == "实际终止原因：需求调整"
+
+
+def test_contract_label_side_ceiling_amount_kind():
+    doc = _doc(
+        "<h1>某工程框架合同公告</h1>"
+        "<table>"
+        "<tr><td>采购人</td><td>合肥市某局</td><td>供应商（乙方）</td><td>安徽建设有限公司</td></tr>"
+        "<tr><td>最高合同金额（万元）</td><td>35</td></tr>"
+        "</table>"
+    )
+    res, _ = _run_and_validate(ContractNoticeExtractor(), doc)
+    c = res.facts[0]["contract"]
+    assert c["amount"]["value"] == "350000"
+    assert c["amount_kind"] == "ceiling"
+    assert "amount_kind_prov" in c

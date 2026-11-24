@@ -19,13 +19,14 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_regi
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
-from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, primary_title
+from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
 RESULT_KINDS = ("award", "candidate", "framework")
 NOT_RESULT = re.compile(
-    r"(?:更正|澄清|变更|补充|终止|废标|流标|失败|验收|合同)(?:结果)?(?:公告|公示|通知)"
-    r"|(?:中标|成交|结果|候选人|候选供应商|入围)(?:更正|澄清|变更|补充|终止|废标|流标|取消)(?:公告|公示|通知)?"
+    r"(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同)(?:结果)?(?:公告|公示|通知|函)"
+    r"|(?:中标|成交|结果|候选人|候选供应商|入围)(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|取消)(?:公告|公示|通知|函)?"
+    r"|采购意向|招标计划(?:公开|公告|公示)?"
 )   # 结果的更正与其他阶段由各自解析器处理
 BODY_CANDIDATE_HEAD = re.compile(
     r"^\s*[^\n：:]{0,60}(?:中标|成交)候选(?:人|供应商)(?:结果)?(?:公示|公告)\s*$"
@@ -106,6 +107,11 @@ class ResultNoticeExtractor:
         if primary := primary_title(doc):
             return primary.kind in RESULT_KINDS
         head = _head(doc)
+        first_line = next((line for line in head.splitlines() if line.strip()), "")
+        if first_line:
+            classified = classify_title_text(first_line)
+            if classified is not None:
+                return classified in RESULT_KINDS
         return bool(RESULT_TITLE.search(head)) and not NOT_RESULT.search(head)
 
     def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:

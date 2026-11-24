@@ -108,8 +108,8 @@ class Document:
         取值截止到行尾或下一个“标签：”之前，并去掉首尾空白与句末标点。
         """
         alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
-        # 标签前可以是行首、空白、标点，或编号（“（1）招标人：”“6.2投标文件递交截止时间：”）
-        inline = re.compile(rf"(?:^|[\s　，,；;。）)】\].、0-9])(?:{alt}){SEP}")
+        # 标签前可以是行首、空白、标点，或编号（“（1）招标人：”“6.2投标文件递交截止时间：”“②合同金额：”）
+        inline = re.compile(rf"(?:^|[\s　，,；;。）)】\].、0-9\u2460-\u2473])(?:{alt}){SEP}")
         for u in self.units():
             for m in inline.finditer(u.text):
                 start = m.end()

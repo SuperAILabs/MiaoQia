@@ -17,6 +17,10 @@ pack:
     extractors:                        # Python 代码（src/），SPI 见 miaoqia.sdk
       - miaoqia_pack_procurement.extractors.tender_notice:TenderNoticeExtractor
       - miaoqia_pack_procurement.extractors.result_notice:ResultNoticeExtractor   # 中标（成交）结果、框架入围与候选人公示
+      - miaoqia_pack_procurement.extractors.amendment_notice:AmendmentNoticeExtractor   # 更正、变更、澄清、补充公告
+      - miaoqia_pack_procurement.extractors.termination_notice:TerminationNoticeExtractor   # 终止、废标、流标、失败公告
+      - miaoqia_pack_procurement.extractors.contract_notice:ContractNoticeExtractor   # 合同公告
+      - miaoqia_pack_procurement.extractors.intent_notice:IntentNoticeExtractor   # 采购意向公开与招标计划
     corpus: corpus/                    # 真实样本与人工标注，评测命令见 data/sdk/src/miaoqia/sdk/corpus.py
     semantic_validator: miaoqia_pack_procurement.validation:validate   # 领域语义校验，SDK 只做证据完整性
     relationships: relationships.yaml  # 关系类型定义（mqc P8）

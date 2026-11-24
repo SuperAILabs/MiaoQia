@@ -15,9 +15,9 @@ TENDER_METHOD = r"(?:公开招标|邀请招标|竞争性磋商|竞争性谈判|�
 TENDER_SUFFIX = rf"{TENDER_METHOD}公告|(?:招标)?邀请书"
 FULL_TENDER_TITLE = re.compile(rf"\S{{4,}}(?:{TENDER_SUFFIX})\s*{EDITION}\s*{TRAILING_CODE}$")
 NOT_TENDER = re.compile(
-    rf"(?:更正|变更|澄清|补充|终止|废标|流标|失败|验收|合同|结果|中标|成交|入围|候选(?:人|供应商))"
+    rf"(?:更正|变更|澄清|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同|结果|中标|成交|入围|候选(?:人|供应商))"
     rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|邀请书)"
-    r"|采购意向"
+    r"|采购意向|招标计划(?:公开|公告|公示)?"
 )
 RESULT_MARK = r"中标|成交|入围"
 RESULT_SUFFIX = r"(?:结果)?(?:公告|公示)"
@@ -26,16 +26,70 @@ PRIMARY_RESULT = re.compile(
     rf"(?:(?P<candidate>{CANDIDATE.pattern})|(?P<framework>入围){RESULT_SUFFIX}"
     rf"|(?:{RESULT_MARK}){RESULT_SUFFIX}|中标[(（]成交[)）]{RESULT_SUFFIX}|采购(?:的)?结果公告){EDITION}{TRAILING_CODE}$"
 )
-OTHER_TITLE = re.compile(
-    rf"(?:(?:更正|变更|澄清|补充|终止|废标|流标|失败|验收|合同)(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知)"
-    rf"|采购意向(?:公开|公告|公示)?){EDITION}{TRAILING_CODE}$"
+AMENDMENT_TITLE = re.compile(
+    rf"(?:更正|变更|澄清|补充|补遗|答疑|延期|修改)(?:[(（](?:更正|变更|澄清|补充|补遗|答疑)[)）])?"
+    rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函){EDITION}{TRAILING_CODE}$"
 )
+TERMINATION_TITLE = re.compile(
+    rf"(?:终止|中止|废标|流标|失败|取消)(?:[(（](?:终止|废标|流标|失败)[)）])?"
+    rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知){EDITION}{TRAILING_CODE}$"
+)
+CONTRACT_TITLE = re.compile(
+    rf"(?:采购|政府采购|工程|服务|货物)?合同(?:结果)?(?:公告|公示|公开|信息公开){EDITION}{TRAILING_CODE}$"
+)
+INTENT_TITLE = re.compile(
+    rf"(?:采购意向(?:公开|公告|公示)?|招标计划(?:公开|公告|公示)?){EDITION}{TRAILING_CODE}$"
+)
+OTHER_TITLE = re.compile(
+    rf"(?:验收)(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知){EDITION}{TRAILING_CODE}$"
+)
+
+TitleKind = Literal[
+    "tender",
+    "tender_marker",
+    "award",
+    "candidate",
+    "framework",
+    "amendment",
+    "termination",
+    "contract",
+    "intent",
+    "other",
+]
 
 
 @dataclass(frozen=True)
 class PrimaryTitle:
-    kind: Literal["tender", "tender_marker", "award", "candidate", "framework", "other"]
+    kind: TitleKind
     span: Span
+
+
+def classify_title_text(raw_title: str) -> TitleKind | None:
+    """按严格优先级判定单行标题所属公告阶段，确保各解析器互斥。"""
+    title = "".join(raw_title.split())
+    if not title:
+        return None
+    if TENDER_MARK.fullmatch(title):
+        return "tender_marker"
+    if AMENDMENT_TITLE.search(title):
+        return "amendment"
+    if TERMINATION_TITLE.search(title):
+        return "termination"
+    if CONTRACT_TITLE.search(title):
+        return "contract"
+    if INTENT_TITLE.search(title):
+        return "intent"
+    if OTHER_TITLE.search(title):
+        return "other"
+    if FULL_TENDER_TITLE.fullmatch(title) and not NOT_TENDER.search(title):
+        return "tender"
+    if match := PRIMARY_RESULT.search(title):
+        if match["candidate"]:
+            return "candidate"
+        if match["framework"]:
+            return "framework"
+        return "award"
+    return None
 
 
 def primary_title(doc: Document) -> PrimaryTitle | None:
@@ -45,17 +99,5 @@ def primary_title(doc: Document) -> PrimaryTitle | None:
     if first["kind"] != "heading" or first.get("level") not in (1, 2, 3):
         return None
     span = doc.block_span(first["index"])
-    title = "".join(span.text.split())
-    if TENDER_MARK.fullmatch(title):
-        return PrimaryTitle("tender_marker", span)
-    if OTHER_TITLE.search(title):
-        return PrimaryTitle("other", span)
-    if FULL_TENDER_TITLE.fullmatch(title) and not NOT_TENDER.search(title):
-        return PrimaryTitle("tender", span)
-    if match := PRIMARY_RESULT.search(title):
-        if match["candidate"]:
-            return PrimaryTitle("candidate", span)
-        if match["framework"]:
-            return PrimaryTitle("framework", span)
-        return PrimaryTitle("award", span)
-    return None
+    kind = classify_title_text(span.text)
+    return PrimaryTitle(kind, span) if kind is not None else None

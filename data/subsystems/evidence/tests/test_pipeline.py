@@ -68,7 +68,8 @@ def test_replay_creates_snapshot_revision_evidence_and_valid_events(evd):
 
 
 @pytest.mark.parametrize("title,body,expected_stage", [
-    pytest.param("合成设备采购更正公告", "<h2>采购公告</h2>", None, id="correction-quotes-tender"),
+    pytest.param("合成设备采购更正公告", "<h2>采购公告</h2>", "amendment", id="correction-quotes-tender"),
+    pytest.param("合成设备采购验收公告", "<h2>采购公告</h2>", None, id="acceptance-quotes-tender"),
     pytest.param(
         "合成设备采购中标结果公告", "<h2>采购公告</h2><h2>合成配套设备采购的结果公告</h2>",
         "award", id="award-quotes-tender",
@@ -108,12 +109,15 @@ def test_procurement_pipeline_routes_by_main_title(evd, title, body, expected_st
         revision = reader.revision(revision_ref)
     finally:
         reader.close()
-    expected_extractor = "proc.tender-notice@0.5.3" if expected_stage == "tender" else "proc.result-notice@0.2.1"
+    expected_extractor = {
+        "tender": "proc.tender-notice@0.5.3",
+        "amendment": "proc.amendment-notice@0.1.0",
+    }.get(expected_stage, "proc.result-notice@0.2.1")
     assert revision.extractor == expected_extractor
     assert revision.quality_status != "suspect"
     fact, = revision.facts
     assert fact["notice_type"] == expected_stage
-    if expected_stage != "tender":
+    if expected_stage in ("award", "candidate"):
         bid_result, = (bid for lot in fact["lots"] for bid in lot["bid_results"])
         assert bid_result["stage"] == expected_stage
     expected_title, title_block = ("合成设备采购项目", 1) if expected_stage == "tender" else (title, 0)

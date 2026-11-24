@@ -64,6 +64,11 @@ def _cny_decimal(obj: object) -> Decimal | None:
 def _derive_award_amount_cny(fact: dict) -> Decimal | None:
     if fact.get("award_amount") is not None:
         return _cny_decimal(fact.get("award_amount"))
+    if fact.get("notice_type") == "contract":
+        contract = fact.get("contract")
+        if isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
+            return _cny_decimal(contract.get("amount"))
+        return None
     if fact.get("notice_type") != "award":
         return None
     if fact.get("result_details_pending") is True:

@@ -2,20 +2,26 @@
 from __future__ import annotations
 
 from datetime import datetime
+import logging
+import secrets
+from time import monotonic
 
+from opentelemetry import context as otel_context
 from sqlalchemy import Connection, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import bindparam
 
 from miaoqia.acquisition.api.browser_pairs import BROWSER_NOTICE_ARCHIVED, read_browser_pair, validate_browser_event
-from miaoqia.kernel import outbox, payloads, reqctx
+from miaoqia.kernel import db, outbox, payloads, reqctx, tracing
 from miaoqia.kernel.objectstore import ObjectStore
 
+from ..api import NAME
 from ..extensions.packs import DocumentAdapter
 from .bindings import advance_live_stream, lock_snapshot_stream
 from .grouped import MAX_ORIGINAL, GroupedObservation, check_ref, verified_bytes
 from .pipeline import Artifact, Attachment, Pipeline, browser_artifact
 
+log = logging.getLogger("miaoqia.evidence.live")
 NOTICE_ARCHIVED = "acquisition.notice.archived.v1"
 GROUPED_NOTICE_ARCHIVED = "acquisition.grouped_notice.archived.v1"
 ARCHIVED_EVENTS = (NOTICE_ARCHIVED, GROUPED_NOTICE_ARCHIVED, BROWSER_NOTICE_ARCHIVED)
@@ -23,11 +29,63 @@ NOTICE_PAYLOAD = payloads.validator(NOTICE_ARCHIVED, {})
 GROUPED_PAYLOAD = payloads.validator(GROUPED_NOTICE_ARCHIVED, {})
 
 
+def root_traceparent() -> str:
+    """排空/回放是一条链路的起点：显式给出 W3C 第 1 级的根 traceparent（标志 01）。"""
+    return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
+
+
 def pending_events(conn: Connection, source_id: str, limit: int):
     return conn.execute(text("""
         SELECT receipt_seq, event_id, envelope FROM evd_pending_live_events
         WHERE source_id = :source ORDER BY receipt_seq LIMIT :limit
     """), {"source": source_id, "limit": limit}).all()
+
+
+def drain_pending_batch(
+    database: db.Database,
+    live: "LiveIngest",
+    *,
+    batch_size: int = 25,
+    deadline: float | None = None,
+) -> dict[str, int]:
+    """按接收顺序批量排空所有已获准（live_parse=True）来源的待解析观察。
+
+    单源单条出错只记录告警并跳过该源余下本轮，不阻塞其他已获准来源；尊重调度器 deadline。
+    """
+    if batch_size <= 0:
+        return {}
+    drained: dict[str, int] = {}
+    with reqctx.use(reqctx.service(NAME)):
+        if deadline is not None and monotonic() >= deadline:
+            return drained
+        with database.tx() as conn:
+            source_ids = [
+                row[0]
+                for row in conn.execute(
+                    text("SELECT DISTINCT source_id FROM evd_pending_live_events ORDER BY source_id")
+                ).all()
+            ]
+        eligible = [
+            source_id
+            for source_id in source_ids
+            if (adapter := live.adapters.get(source_id)) is not None and adapter.live_parse is True
+        ]
+        for source_id in eligible:
+            for _ in range(batch_size):
+                if deadline is not None and monotonic() >= deadline:
+                    return drained
+                token = otel_context.attach(tracing.context_from(root_traceparent()))
+                try:
+                    with database.tx() as conn:
+                        if not live.drain_one(conn, source_id):
+                            break
+                except Exception as exc:  # noqa: BLE001 — 单源失败不阻塞其他已获准来源
+                    log.warning("drain pending failed source=%s error=%s", source_id, exc)
+                    break
+                finally:
+                    otel_context.detach(token)
+                drained[source_id] = drained.get(source_id, 0) + 1
+    return drained
 
 
 class LiveIngest:

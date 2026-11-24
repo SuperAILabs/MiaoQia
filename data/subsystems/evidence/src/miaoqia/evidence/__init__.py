@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from importlib import resources
 
+from miaoqia.kernel import scheduler
 from miaoqia.kernel.consumer import Consumer
 from miaoqia.kernel.runtime import Env, Module
 
@@ -48,7 +49,29 @@ def module() -> Module:
                                 handlers={kind: live.on_archived for kind in live_mod.ARCHIVED_EVENTS}, db=env.db))
         return out
 
-    return Module(name=NAME, database="evd", migrations=MIGRATIONS, consumers=consumers)
+    def jobs(env: Env) -> list[scheduler.Job]:
+        if env.data_scope == "tenant" or env.role != "data-consumer" or env.db is None:
+            return []
+        live = live_ingest(env.config("OBJECT_STORE_DIR"), os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
+        if live is None:
+            return []
+        database = env.db
+
+        def _drain(deadline: float) -> int:
+            counts = live_mod.drain_pending_batch(database, live, batch_size=25, deadline=deadline)
+            return sum(counts.values())
+
+        # live.drain_one 内部对每来源持有事务级咨询锁（pg_advisory_xact_lock），
+        # 与 PgBouncer 事务池模式完全兼容，不依赖会话级咨询锁。
+        return [scheduler.Job(
+            name=f"{NAME}.drain-pending",
+            every=10.0,
+            timeout=9.0,
+            run=_drain,
+            database=None,
+        )]
+
+    return Module(name=NAME, database="evd", migrations=MIGRATIONS, consumers=consumers, jobs=jobs)
 
 
 def resolver(database, store, *, display=None, enrichments=None, authorize=None):

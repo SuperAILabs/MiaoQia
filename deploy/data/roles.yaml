@@ -6,6 +6,7 @@ roles:
   data-consumer:
     data_scopes: {evidence: public}
     subsystems: [evidence, domain-intelligence, entity-graph]
+    jobs: true
   document-worker:
     data_scopes: {evidence: public}
     subsystems: [evidence]

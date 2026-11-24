@@ -1,0 +1,144 @@
+"""更正 / 变更 / 澄清 / 补充公告解析器。
+
+只依赖规范化文档，不依赖具体站点结构；输出 contracts/schemas/domains/procurement/notice.schema.json 中的领域字段。
+前序公告尚未归并时 amends_notice_ids 保持为空数组，保留 original_reference 原文证据，不伪造公告标识或变更路径。
+"""
+from __future__ import annotations
+
+import re
+
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
+from miaoqia.sdk.document import Span, TextUnit
+
+from ._common import (
+    PLACEHOLDER_TEXT,
+    attach_common_metadata,
+    extract_lot_key_from_title,
+    extract_title_span,
+)
+
+CLARIFICATION_ONLY = re.compile(r"(?:澄清|答疑)")
+AMENDMENT_STRONG = re.compile(r"(?:更正|变更|修改|延期)")
+URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'*+,;=%-]+")
+ORIG_REF_LABELS = [
+    "原公告的采购项目名称",
+    "原公告项目名称",
+    "原公告名称",
+    "原项目名称",
+    "原公告标题",
+    "原公告的采购项目编号",
+    "原采购项目编号",
+    "原项目编号",
+    "首次公告日期",
+]
+SUMMARY_LABELS = [
+    "更正内容",
+    "变更内容",
+    "澄清内容",
+    "答疑内容",
+    "补充内容",
+    "补遗内容",
+    "修改内容",
+]
+SUMMARY_SECTION_HEAD = re.compile(
+    r"(?:更正内容|变更内容|更正信息|变更信息|澄清内容|答疑内容|补充内容|补遗内容|修改内容)"
+)
+STOP_SECTION = re.compile(
+    r"^(?:[二三四五六七八九十]+[、.．]\s*)?(?:其他补充事宜|凡对本次公告|联系|采购人信息|招标人信息|附件)"
+)
+SKIP_LINE = re.compile(
+    r"^(?:更正事项|变更事项|更正日期|变更日期|澄清日期|首次公告日期|原公告)[：:]"
+)
+ATTACHMENT_LINE = re.compile(r"^\s*(?:历史)?附件")
+
+
+class AmendmentNoticeExtractor:
+    id = "proc.amendment-notice"
+    version = "0.1.0"
+    fact_types = ("tendering.notice",)
+
+    def applies(self, doc: Document, source: dict) -> bool:
+        return extract_title_span(doc, "amendment") is not None
+
+    def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:
+        res = ExtractionResult()
+        title_span = extract_title_span(doc, "amendment")
+        if title_span is None:
+            res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别更正公告标题"})
+            return res
+
+        is_clarification = bool(
+            CLARIFICATION_ONLY.search(title_span.text) and not AMENDMENT_STRONG.search(title_span.text)
+        )
+        notice_type = "clarification" if is_clarification else "amendment"
+        orig_ref_span = self._original_reference(doc, title_span)
+        summary_span = self._summary(doc)
+
+        lot_key = extract_lot_key_from_title(title_span.text) or "1"
+        amendment: dict = {
+            "amends_notice_ids": [],
+            "original_reference": ctx.text(orig_ref_span),
+            "changes": [],
+        }
+        if summary_span is not None:
+            amendment["summary"] = ctx.text(summary_span, confidence=0.9)
+
+        fact: dict = {
+            "notice_type": notice_type,
+            "title": ctx.text(title_span),
+            "lots": [{"lot_key": lot_key}],
+            "amendment": amendment,
+        }
+        attach_common_metadata(
+            doc,
+            ctx,
+            fact,
+            extra_published_labels=["更正日期", "变更日期", "澄清日期", "补充公告日期"],
+        )
+        res.facts.append(fact)
+        return res
+
+    @staticmethod
+    def _original_reference(doc: Document, title_span: Span) -> Span:
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            if ATTACHMENT_LINE.match(text):
+                break
+            if m := URL_RE.search(text):
+                url = m.group(0).rstrip("。；;，,.")
+                if url:
+                    return TextUnit(text, b["index"]).span(m.start(), m.start() + len(url))
+        found = doc.find_labeled(ORIG_REF_LABELS)
+        if found is not None and not PLACEHOLDER_TEXT.fullmatch(found.text.strip()):
+            return found
+        return title_span
+
+    @staticmethod
+    def _summary(doc: Document) -> Span | None:
+        labeled = doc.find_labeled(SUMMARY_LABELS)
+        if labeled is not None and not PLACEHOLDER_TEXT.fullmatch(labeled.text.strip()):
+            return labeled
+        in_section = False
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "").strip()
+            if not text:
+                continue
+            if ATTACHMENT_LINE.match(text):
+                break
+            if not in_section:
+                if SUMMARY_SECTION_HEAD.search(text):
+                    in_section = True
+                continue
+            if STOP_SECTION.match(text):
+                break
+            if SKIP_LINE.match(text) or PLACEHOLDER_TEXT.fullmatch(text):
+                continue
+            span = doc.block_span(b["index"])
+            if not span.text:
+                continue
+            return span
+        return None

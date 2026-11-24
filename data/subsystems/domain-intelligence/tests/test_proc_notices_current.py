@@ -1,6 +1,7 @@
 """Tests for dom_proc_notices_current structured projection, migration backfill, and queries."""
 from __future__ import annotations
 
+import copy
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -327,6 +328,32 @@ def test_award_amount_cny_derivation_semantics():
             price_kind="total",
         )
         assert extract_notice_current(bad_br, source_id="src-ah")["award_amount_cny"] is None
+
+    # Contract notice: CNY total or omitted amount_kind populates award_amount_cny; ceiling/estimated/USD stay None.
+    base_contract = _sample_award_fact(award_amount=None, include_candidate_loser=False)
+    base_contract["notice_type"] = "contract"
+    base_contract["lots"] = [{"lot_key": "1"}]
+    base_contract["contract"] = {
+        "id": ids.new("ctr"),
+        "supplier": {"name_raw": "合同中标供应商", "prov": _prov()},
+        "amount": {"value": "520000.50", "currency": "CNY", "prov": _prov()},
+    }
+    projected_contract = extract_notice_current(base_contract, source_id="src-ah")
+    assert projected_contract["award_amount_cny"] == Decimal("520000.50")
+    assert projected_contract["winner_names"] == ["合同中标供应商"]
+
+    total_contract = copy.deepcopy(base_contract)
+    total_contract["contract"]["amount_kind"] = "total"
+    assert extract_notice_current(total_contract, source_id="src-ah")["award_amount_cny"] == Decimal("520000.50")
+
+    for non_actual_kind in ("ceiling", "estimated"):
+        capped = copy.deepcopy(base_contract)
+        capped["contract"]["amount_kind"] = non_actual_kind
+        assert extract_notice_current(capped, source_id="src-ah")["award_amount_cny"] is None
+
+    usd_contract = copy.deepcopy(base_contract)
+    usd_contract["contract"]["amount"]["currency"] = "USD"
+    assert extract_notice_current(usd_contract, source_id="src-ah")["award_amount_cny"] is None
 
 
 def test_oversized_dirty_project_code_and_buyer_name_guard_prevents_btree_crash(pg_factory):
