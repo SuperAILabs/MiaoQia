@@ -296,6 +296,7 @@ class AccessContract:
     headers: tuple[tuple[str, str], ...] = field(default=())
     list_retention_days: int = 30
     attachment_origins: tuple[str, ...] = ()
+    tls_legacy_renegotiation: bool = False
 
     def __post_init__(self):
         if self.min_interval_seconds < 1 or self.throttle_backoff_seconds < self.min_interval_seconds:
@@ -304,6 +305,8 @@ class AccessContract:
             raise ValueError("invalid access contract bounds")
         if type(self.list_retention_days) is not int or not 0 <= self.list_retention_days <= 365:
             raise ValueError("list_retention_days must be between 0 and 365")
+        if type(self.tls_legacy_renegotiation) is not bool:
+            raise ValueError("tls_legacy_renegotiation must be a boolean")
         if not isinstance(self.attachment_origins, (tuple, list)):
             raise ValueError("attachment_origins must be a list of exact HTTPS origins")
         for value in self.attachment_origins:

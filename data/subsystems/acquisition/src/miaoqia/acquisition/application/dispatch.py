@@ -43,9 +43,12 @@ def dispatch_once(fetcher: Fetcher, declared: dict[str, sources.DeclaredSource],
                                    deadline=fetcher.clock.monotonic() + budget)
 
 
-def workers(fetcher: Fetcher, declared: dict[str, sources.DeclaredSource], *, browser_only: bool = False):
+def workers(fetcher: Fetcher, declared: dict[str, sources.DeclaredSource], *, browser_only: bool = False,
+            online_workers: int = 2, backfill_workers: int = 1):
     from miaoqia.kernel.runtime import Worker
 
+    if type(online_workers) is not int or type(backfill_workers) is not int or online_workers < 1 or backfill_workers < 1:
+        raise ValueError("worker counts must be positive integers")
     fingerprints = plans.fingerprints_json(declared)
 
     def worker(name: str, mode: str, *, prefer_recovery: bool = False, allow_backfill: bool = False) -> Worker:
@@ -64,5 +67,10 @@ def workers(fetcher: Fetcher, declared: dict[str, sources.DeclaredSource], *, br
 
     if browser_only:
         return [worker("browser-collect", "incremental", prefer_recovery=True, allow_backfill=True)]
-    return [worker("fetch-online-1", "incremental"), worker("fetch-online-2", "incremental"),
-            worker("fetch-recovery", "incremental", prefer_recovery=True), worker("fetch-history", "backfill")]
+    out = [worker(f"fetch-online-{i}", "incremental") for i in range(1, online_workers + 1)]
+    out.append(worker("fetch-recovery", "incremental", prefer_recovery=True))
+    if backfill_workers == 1:
+        out.append(worker("fetch-history", "backfill"))
+    else:
+        out.extend(worker(f"fetch-history-{i}", "backfill") for i in range(1, backfill_workers + 1))
+    return out

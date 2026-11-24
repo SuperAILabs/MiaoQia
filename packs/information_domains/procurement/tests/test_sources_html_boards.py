@@ -456,3 +456,19 @@ def test_henan_open_procurement_fetches_the_official_body_fragment():
     assert "MOCK-1" in normalized and "站点公共文件" not in normalized
     with pytest.raises(ValueError, match="announcement body"):
         handler.check_detail(FetchResponse(200, "text/html", b'<h2>Header only</h2>', detail.request.url))
+
+
+def test_html_text_handles_utf8_bom_gb18030_and_rejects_binary_or_non_text_codecs():
+    from miaoqia_pack_procurement.sources import html_text
+
+    assert html_text(FetchResponse(200, "text/html", "\ufeff<h1>招标公告</h1>".encode("utf-8"), "https://a.test/")) == "<h1>招标公告</h1>"
+    gb_body = '<meta charset="gb_2312-80"><h1>江西省公共资源交易公告</h1>'.encode("gb18030")
+    assert "江西省公共资源交易公告" in html_text(FetchResponse(200, "text/html", gb_body, "https://a.test/"))
+    # Non-text codec (base64/hex) must NOT raise LookupError; either falls back to gb18030 or raises ValueError
+    with pytest.raises(ValueError):
+        html_text(FetchResponse(200, "text/html", b'<meta charset="base64">\x80\xff', "https://a.test/"))
+    with pytest.raises(ValueError):
+        html_text(FetchResponse(200, "text/html", b'<meta charset="hex">\x80\xff', "https://a.test/"))
+    # Binary NUL-bearing payloads (e.g. PDF mislabeled as text/html) must be rejected
+    with pytest.raises(ValueError, match="NUL"):
+        html_text(FetchResponse(200, "text/html", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n\x00\x01", "https://a.test/"))

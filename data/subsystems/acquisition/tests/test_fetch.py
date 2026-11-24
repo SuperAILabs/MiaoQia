@@ -1006,6 +1006,27 @@ def test_slots_share_site_and_online_limit_and_reserve_backfill(env):
         peer.close()
 
 
+def test_slots_isolate_online_and_backfill_across_mixed_configs(env):
+    database, _, _ = env
+    peer = db.Database(database.engine.url.render_as_string(hide_password=False))
+    try:
+        wide = DownloadSlots(database, online_slots=5, backfill_slots=2)
+        default = DownloadSlots(peer, online_slots=3, backfill_slots=1)
+        with ExitStack() as held:
+            # Acquire 4 online slots (including index 3, which previously collided with default backfill)
+            for idx in range(4):
+                slot = held.enter_context(wide.try_acquire(source=f"s-{idx}", site=f"h-{idx}", mode="incremental"))
+                assert isinstance(slot, DownloadSlot)
+            # Default peer's backfill slot MUST still succeed without colliding with online slot #3
+            with default.try_acquire(source="bf-0", site="bf-h-0", mode="backfill") as bf0:
+                assert isinstance(bf0, DownloadSlot)
+                # Wide peer still has a 2nd backfill slot available
+                with wide.try_acquire(source="bf-1", site="bf-h-1", mode="backfill") as bf1:
+                    assert isinstance(bf1, DownloadSlot)
+    finally:
+        peer.close()
+
+
 def test_concurrent_same_host_waits_while_other_site_continues(env):
     database, store, _ = env
     sending, finish = Event(), Event()

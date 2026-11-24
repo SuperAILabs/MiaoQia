@@ -49,7 +49,17 @@ def module(*, browser_factory: Callable[[], BrowserRenderer] | None = None) -> M
         from .application import discovery, dispatch, sources
         from .application.fetch import Fetcher
         from .infrastructure.archive_spool import ArchiveSpool
+        from .infrastructure.download_slots import DownloadSlots
         from .infrastructure.transport import UrllibTransport
+
+        def _int_env(key: str, default: int, lo: int, hi: int) -> int:
+            raw = env.config(key).strip()
+            if not raw:
+                return default
+            val = int(raw)
+            if not lo <= val <= hi:
+                raise ValueError(f"{key} must be between {lo} and {hi}")
+            return val
 
         browser_only = env.role == "acq-browser"
         declared = sources.load(os.environ.get("MIAOQIA_PACKS_DIR", "packs"),
@@ -65,7 +75,12 @@ def module(*, browser_factory: Callable[[], BrowserRenderer] | None = None) -> M
             browser = browser_factory()
             if not callable(getattr(browser, "render", None)):
                 raise ValueError("acq-browser renderer is invalid")
-        fetcher = Fetcher(env.db, store, UrllibTransport(), spool=spool, browser=browser)
+        online_slots = _int_env("ONLINE_SLOTS", 3, 1, 32)
+        backfill_slots = _int_env("BACKFILL_SLOTS", 1, 1, 8)
+        prefer_ipv4 = env.config("PREFER_IPV4").strip().lower() in ("1", "true", "yes")
+        transport = UrllibTransport(prefer_ipv4=prefer_ipv4)
+        slots = DownloadSlots(env.db, online_slots=online_slots, backfill_slots=backfill_slots)
+        fetcher = Fetcher(env.db, store, transport, spool=spool, browser=browser, slots=slots)
         maintenance = [scheduler.Job(name=f"{NAME}.expire-discovery", every=600, timeout=30, database=env.db,
                                      run=lambda deadline: discovery.expire(env.db, store, deadline=deadline))]
         if spool is not None:
@@ -76,7 +91,10 @@ def module(*, browser_factory: Callable[[], BrowserRenderer] | None = None) -> M
             # A separate host may share the acquisition database but not this volume.
             maintenance.append(scheduler.Job(name=f"{NAME}.expire-archive-spool", every=600, timeout=30,
                                              run=expire_spool))
-        return [*dispatch.workers(fetcher, declared, browser_only=browser_only),
+        online_workers = 2 if not env.config("ONLINE_SLOTS").strip() else max(2, min(online_slots, 6))
+        backfill_workers = 1 if not env.config("BACKFILL_SLOTS").strip() else max(1, min(backfill_slots, 3))
+        return [*dispatch.workers(fetcher, declared, browser_only=browser_only,
+                                  online_workers=online_workers, backfill_workers=backfill_workers),
                 Worker(f"{NAME}.maintenance", scheduler.Runner(maintenance).run)]
 
     return Module(name=NAME, database="acq", migrations=MIGRATIONS, consumers=consumers, jobs=jobs, workers=workers)

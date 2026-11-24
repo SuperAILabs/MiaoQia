@@ -186,7 +186,8 @@ class _Attachment:
 
 class Fetcher:
     def __init__(self, database: db.Database, store: ObjectStore, transport: Transport, *, clock: Clock | None = None,
-                 spool: ArchiveSpool | None = None, browser: BrowserRenderer | None = None):
+                 spool: ArchiveSpool | None = None, browser: BrowserRenderer | None = None,
+                 slots: DownloadSlots | None = None):
         self.db = database
         self.store = store
         self.transport = transport
@@ -194,7 +195,9 @@ class Fetcher:
         self.spool = spool
         self.browser = browser
         self.clock = clock or SystemClock()
-        if clock is None:
+        if slots is not None:
+            self.slots = slots
+        elif clock is None:
             self.slots = DownloadSlots(database)
         else:
             self.slots = DownloadSlots(database, now=lambda: datetime.fromtimestamp(clock.monotonic(), timezone.utc))
@@ -1248,10 +1251,11 @@ class Fetcher:
         timeout = min(access.timeout_seconds, self._remaining(run))
         delay = access.min_interval_seconds * 2 ** attempt
         try:
+            tls_kwargs = {"allow_legacy_renegotiation": True} if access.tls_legacy_renegotiation else {}
             if incoming is None:
-                response = self.transport.send(request, timeout)
+                response = self.transport.send(request, timeout, **tls_kwargs)
             else:
-                response = self._stream(request, timeout, incoming.write)
+                response = self._stream(request, timeout, incoming.write, **tls_kwargs)
                 if response.status == 200:
                     response = replace(response, body=incoming.body())
         except SpoolWriteError as exc:

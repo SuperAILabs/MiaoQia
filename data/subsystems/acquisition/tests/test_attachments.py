@@ -188,7 +188,18 @@ def test_crccep_freezes_original_before_field_approval_then_replays_same_observa
     db.migrate(dsns["owner"], EVIDENCE_MIGRATIONS)
     evidence = db.Database(dsns["app"])
     pack_root, object_root = REPO / "packs", tmp_path / "objects"
-    ingest = live_ingest(str(object_root), str(pack_root))
+    pack_path = "information_domains/procurement"
+    original = pack_root / pack_path
+    paused_packs = tmp_path / "paused-packs"
+    paused = paused_packs / pack_path
+    paused.mkdir(parents=True)
+    copyfile(original / "pack.yaml", paused / "pack.yaml")
+    (paused / "src").symlink_to(original / "src", target_is_directory=True)
+    paused_docs = yaml.safe_load((original / "documents.yaml").read_text())
+    paused_entry, = [item for item in paused_docs["documents"] if item["source_id"] == source.source_id]
+    paused_entry["live_parse"] = False
+    (paused / "documents.yaml").write_text(yaml.safe_dump(paused_docs))
+    ingest = live_ingest(str(object_root), str(paused_packs))
     try:
         for event in acquired:
             with reqctx.use(reqctx.service("evidence")), evidence.tx() as conn:
@@ -200,13 +211,12 @@ def test_crccep_freezes_original_before_field_approval_then_replays_same_observa
                    "--limit", "1", "--packs"]
         settings = os.environ | {"MIAOQIA_EVIDENCE_DB_DSN": dsns["app"],
                                  "MIAOQIA_EVIDENCE_OBJECT_STORE_DIR": str(object_root)}
-        held = subprocess.run([*command, str(pack_root)], env=settings, capture_output=True, text=True, timeout=30)
+        held = subprocess.run([*command, str(paused_packs)], env=settings, capture_output=True, text=True, timeout=30)
         assert held.returncode == 2
         assert rows(evidence, "SELECT count(*) FROM evd_pending_live_events") == [(2,)]
 
         approved_packs = tmp_path / "approved-packs"
-        pack_path = "information_domains/procurement"
-        original, approved = pack_root / pack_path, approved_packs / pack_path
+        approved = approved_packs / pack_path
         approved.mkdir(parents=True)
         copyfile(original / "pack.yaml", approved / "pack.yaml")
         (approved / "src").symlink_to(original / "src", target_is_directory=True)

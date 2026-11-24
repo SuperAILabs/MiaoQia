@@ -307,7 +307,8 @@ class _Validation:
             evidence["phase"] = phase
         self.report.requests.append(evidence)
         try:
-            response = self.transport.send(request, min(access.timeout_seconds, self.deadline - now))
+            tls_kwargs = {"allow_legacy_renegotiation": True} if access.tls_legacy_renegotiation else {}
+            response = self.transport.send(request, min(access.timeout_seconds, self.deadline - now), **tls_kwargs)
         except TransportError as exc:
             raise _Stop("network_error") from exc
         evidence["status"] = response.status

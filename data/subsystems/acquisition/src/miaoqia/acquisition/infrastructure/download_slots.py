@@ -57,15 +57,22 @@ class DownloadSlot:
 
 
 class DownloadSlots:
-    """One transfer per source and site, three online slots and one reserved for backfill.
+    """One transfer per source and site, configurable online and backfill slots (default 3 online + 1 backfill).
 
     Lock ownership lasts through transport, including response reads. Process exit frees the locks.
     Ready times persist across process exits and use the database clock in production.
     """
 
-    def __init__(self, database, *, now: Callable[[], datetime | None] = lambda: None):
+    def __init__(self, database, *, now: Callable[[], datetime | None] = lambda: None,
+                 online_slots: int = _BACKFILL_SLOT, backfill_slots: int = 1):
+        if type(online_slots) is not int or not 1 <= online_slots <= 32:
+            raise ValueError("online_slots must be between 1 and 32")
+        if type(backfill_slots) is not int or not 1 <= backfill_slots <= 8:
+            raise ValueError("backfill_slots must be between 1 and 8")
         self.database = database
         self.now = now
+        self.online_slots = online_slots
+        self.backfill_slots = backfill_slots
 
     @contextmanager
     def try_acquire(self, *, source: str, site: str, mode: str) -> Iterator[DownloadSlot | float]:
@@ -82,8 +89,11 @@ class DownloadSlots:
             try:
                 with conn.begin():
                     scoped = all(take(f"acq/download/{scope}") for scope in scopes)
-                    indices = (_BACKFILL_SLOT,) if mode == "backfill" else range(_BACKFILL_SLOT)
-                    admitted = scoped and any(take(f"acq/download/slot/{index}") for index in indices)
+                    if mode == "backfill":
+                        slot_keys = (f"acq/download/backfill/{index}" for index in range(self.backfill_slots))
+                    else:
+                        slot_keys = (f"acq/download/slot/{index}" for index in range(self.online_slots))
+                    admitted = scoped and any(take(key) for key in slot_keys)
                 if admitted:
                     yield DownloadSlot(conn, scopes, site, self.now)
             finally:

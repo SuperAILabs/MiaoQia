@@ -79,12 +79,64 @@ def _shutdown(sock: socket.socket) -> None:
         pass  # The peer or HTTPResponse already closed the socket.
 
 
+def _format_transport_error(exc: Exception) -> str:
+    """Format a concise single-line network/TLS error preserving URLError.reason for diagnostics."""
+    if isinstance(exc, urllib.error.URLError) and exc.reason is not None:
+        reason = exc.reason
+        detail = f"{type(reason).__name__}: {reason}" if isinstance(reason, BaseException) else str(reason)
+        msg = f"URLError: {detail}"
+    else:
+        text = str(exc).strip()
+        msg = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+    return " ".join(msg.split())[:256]
+
+
+def _create_ipv4_first_connection(address: tuple[str, int], timeout, source_address=None) -> socket.socket:
+    """Resolve IPv4 addresses first while sharing a single wall-clock connect deadline across candidates."""
+    host, port = address
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    v4 = [info for info in infos if info[0] == socket.AF_INET]
+    ordered = v4 if v4 else infos
+    deadline = (time.monotonic() + timeout) if isinstance(timeout, (int, float)) else None
+    last_err: OSError | None = None
+    for family, socktype, proto, _, sockaddr in ordered:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise last_err or TimeoutError("connect deadline exceeded")
+        else:
+            remaining = timeout
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            if remaining is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(remaining)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                sock.close()
+        except BaseException:
+            if sock is not None:
+                sock.close()
+            raise
+    if last_err is not None:
+        raise last_err
+    raise OSError("getaddrinfo returns an empty list")
+
+
 class _RequestTimeout(urllib.request.HTTPSHandler):
     """Enforce a wall-clock deadline once a socket is connected, including headers and chunk framing."""
 
-    def __init__(self, deadline: float, context: ssl.SSLContext):
+    def __init__(self, deadline: float, context: ssl.SSLContext, *,
+                 allow_legacy_renegotiation: bool = False, prefer_ipv4: bool = False):
         super().__init__(context=context)
         self.deadline = deadline
+        self.allow_legacy_renegotiation = allow_legacy_renegotiation
+        self.prefer_ipv4 = prefer_ipv4
         self.timer: Timer | None = None
 
     def _connection(self, connection_type):
@@ -92,6 +144,8 @@ class _RequestTimeout(urllib.request.HTTPSHandler):
 
         class Connection(connection_type):
             def connect(self):
+                if budget.prefer_ipv4:
+                    self._create_connection = _create_ipv4_first_connection
                 super().connect()
                 remaining = budget.deadline - time.monotonic()
                 if remaining <= 0:
@@ -108,14 +162,20 @@ class _RequestTimeout(urllib.request.HTTPSHandler):
         try:
             return self.do_open(connection, req, context=self._context)
         except urllib.error.URLError as error:
-            if (self.timer is not None or not isinstance(error.reason, ssl.SSLError)
-                    or getattr(error.reason, "reason", None) != "BAD_ECPOINT"):
+            if self.timer is not None or not isinstance(error.reason, ssl.SSLError):
+                raise
+            reason = getattr(error.reason, "reason", None)
+            if reason == "BAD_ECPOINT":
+                compatible = ssl.create_default_context()
+                compatible.set_ecdh_curve("prime256v1")
+            elif reason == "UNSAFE_LEGACY_RENEGOTIATION_DISABLED" and self.allow_legacy_renegotiation:
+                compatible = ssl.create_default_context()
+                compatible.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
+            else:
                 raise
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 raise
-            compatible = ssl.create_default_context()
-            compatible.set_ecdh_curve("prime256v1")
             req.timeout = remaining
             return self.do_open(connection, req, context=compatible)
 
@@ -130,18 +190,23 @@ class _TimedHTTP(urllib.request.HTTPHandler):
 
 
 class UrllibTransport:
-    def __init__(self, *, max_body: int = MAX_BODY):
+    def __init__(self, *, max_body: int = MAX_BODY, prefer_ipv4: bool = False):
         if max_body <= 0:
             raise ValueError("max_body must be positive")
         self.max_body = max_body
+        self.prefer_ipv4 = prefer_ipv4
         self.context = ssl.create_default_context()
 
-    def send(self, request: FetchRequest, timeout: float) -> FetchResponse:
+    def send(self, request: FetchRequest, timeout: float, *,
+             allow_legacy_renegotiation: bool = False) -> FetchResponse:
         with BytesIO() as body:
-            response = self.send_capture(request, timeout, body.write)
+            response = self.send_capture(
+                request, timeout, body.write, allow_legacy_renegotiation=allow_legacy_renegotiation
+            )
             return replace(response, body=body.getvalue())
 
-    def send_capture(self, request: FetchRequest, timeout: float, write: Callable[[bytes], int]) -> FetchResponse:
+    def send_capture(self, request: FetchRequest, timeout: float, write: Callable[[bytes], int], *,
+                     allow_legacy_renegotiation: bool = False) -> FetchResponse:
         """Stream a successful hop's original bytes to write; return its response metadata."""
         request_origin(request.url)
         deadline = time.monotonic() + timeout
@@ -155,7 +220,12 @@ class UrllibTransport:
             body = request.json_body.encode("utf-8")
             headers.setdefault("Content-Type", "application/json;charset=UTF-8")
         req = urllib.request.Request(request.url, data=body, headers=headers, method=request.method)
-        budget = _RequestTimeout(deadline, self.context)
+        budget = _RequestTimeout(
+            deadline,
+            self.context,
+            allow_legacy_renegotiation=allow_legacy_renegotiation,
+            prefer_ipv4=self.prefer_ipv4,
+        )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), _TimedHTTP(budget), budget)
         try:
             try:
@@ -172,7 +242,7 @@ class UrllibTransport:
                 return FetchResponse(response.status, _media_type(response.headers.get("Content-Type")),
                                      b"", response.geturl(), retry_after, redirect_to)
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-            raise TransportError(type(exc).__name__) from exc
+            raise TransportError(_format_transport_error(exc)) from exc
         finally:
             if budget.timer is not None:
                 budget.timer.cancel()

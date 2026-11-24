@@ -15,7 +15,7 @@ from miaoqia.sdk.entrypoints import ENTRY_PATTERN, load_pack_module
 from ..api.handlers import AccessContract, BrowserSourceHandler, SourceHandler
 
 ACCESS_KEYS = {"min_interval_seconds", "throttle_backoff_seconds", "max_attempts", "timeout_seconds", "list_retention_days",
-               "attachment_origins"}
+               "attachment_origins", "tls_legacy_renegotiation"}
 SCHEDULE_KEYS = {"every_minutes", "lookback_days", "max_pages"}
 OPTIONAL_SCHEDULE_KEYS = {"initial_backfill_days", "backfill_max_pages"}
 SourceTransport = Literal["http", "browser"]
@@ -62,7 +62,8 @@ class DeclaredSource:
         return {"min_interval_seconds": a.min_interval_seconds, "throttle_backoff_seconds": a.throttle_backoff_seconds,
                 "max_attempts": a.max_attempts, "timeout_seconds": a.timeout_seconds,
                 "list_retention_days": a.list_retention_days,
-                **({"attachment_origins": list(a.attachment_origins)} if a.attachment_origins else {})}
+                **({"attachment_origins": list(a.attachment_origins)} if a.attachment_origins else {}),
+                **({"tls_legacy_renegotiation": True} if a.tls_legacy_renegotiation else {})}
 
 
 @dataclass(frozen=True)
