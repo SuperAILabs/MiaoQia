@@ -28,7 +28,7 @@ func openAIStubServer(t *testing.T, failStatus *atomic.Int32, content string, pr
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path != "/chat/completions" {
+		if r.URL.Path != "/responses" && r.URL.Path != "/chat/completions" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -37,19 +37,40 @@ func openAIStubServer(t *testing.T, failStatus *atomic.Int32, content string, pr
 			_, _ = w.Write([]byte(`{"error":{"message":"upstream unavailable","type":"server_error"}}`))
 			return
 		}
-		resp := map[string]any{
-			"choices": []map[string]any{
-				{
-					"index":         0,
-					"message":       map[string]any{"role": "assistant", "content": content},
-					"finish_reason": "stop",
+		var resp map[string]any
+		if r.URL.Path == "/responses" {
+			resp = map[string]any{
+				"status": "completed",
+				"output": []map[string]any{
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": []map[string]any{
+							{"type": "output_text", "text": content},
+						},
+					},
 				},
-			},
-			"usage": map[string]any{
-				"prompt_tokens":     promptTokens,
-				"completion_tokens": completionTokens,
-				"total_tokens":      promptTokens + completionTokens,
-			},
+				"usage": map[string]any{
+					"input_tokens":  promptTokens,
+					"output_tokens": completionTokens,
+					"total_tokens":  promptTokens + completionTokens,
+				},
+			}
+		} else {
+			resp = map[string]any{
+				"choices": []map[string]any{
+					{
+						"index":         0,
+						"message":       map[string]any{"role": "assistant", "content": content},
+						"finish_reason": "stop",
+					},
+				},
+				"usage": map[string]any{
+					"prompt_tokens":     promptTokens,
+					"completion_tokens": completionTokens,
+					"total_tokens":      promptTokens + completionTokens,
+				},
+			}
 		}
 		_ = json.NewEncoder(w).Encode(resp)
 	}))

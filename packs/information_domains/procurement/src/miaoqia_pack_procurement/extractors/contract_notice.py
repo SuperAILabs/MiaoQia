@@ -136,6 +136,7 @@ class ContractNoticeExtractor:
             ctx,
             fact,
             extra_published_labels=["合同公告日期", "合同公示日期"],
+            title_span=title_span,
         )
         res.facts.append(fact)
         return res

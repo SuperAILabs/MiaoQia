@@ -3,7 +3,7 @@ name = "miaoqia-evidence"
 version = "0.1.0"
 description = "evidence 子系统：证据与内容理解（规格见 docs/03-architecture/subsystems/evidence.md）"
 requires-python = ">=3.14"
-dependencies = ["miaoqia-kernel", "miaoqia-sdk", "miaoqia-acquisition"]
+dependencies = ["miaoqia-kernel", "miaoqia-sdk", "miaoqia-acquisition", "openai>=2.0.0", "pydantic>=2.10.0"]
 
 [project.scripts]
 mq-evidence-replay = "miaoqia.evidence.replay:main"

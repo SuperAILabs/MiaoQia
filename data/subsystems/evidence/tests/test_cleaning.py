@@ -18,6 +18,7 @@ from miaoqia.evidence.application.cleaning import (
     clean_snapshots_with_llm,
     cleaning_stats,
     reextract_legacy_snapshots,
+    reextract_rule_upgrades,
 )
 from miaoqia.evidence.application.live import root_traceparent
 from miaoqia.evidence.application.pipeline import Artifact, Pipeline
@@ -86,30 +87,97 @@ def test_migration_0002_upgrade_downgrade_roundtrip(pg_factory):
 
 
 def test_proposer_with_usage_and_env_builder(monkeypatch):
-    responses = [
-        (502, {"error": "transient bad gateway"}),
-        (
-            200,
-            {
-                "choices": [{"message": {"content": json.dumps({"notice_type": "tender", "title_quote": "测试标题"})}}],
-                "usage": {"prompt_tokens": 123, "completion_tokens": 45},
+    def _sse_completed(payload: dict) -> bytes:
+        text_json = json.dumps(payload, ensure_ascii=False)
+        resp_obj = {
+            "id": "resp_clean_1",
+            "object": "response",
+            "created_at": 1700000000,
+            "model": "gpt-6-luna",
+            "status": "completed",
+            "output": [{
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": text_json, "annotations": []}],
+            }],
+            "usage": {
+                "input_tokens": 123,
+                "output_tokens": 45,
+                "output_tokens_details": {"reasoning_tokens": 18},
+                "total_tokens": 168,
             },
-        ),
-        (502, {"error": "persistent bad gateway"}),
-        (502, {"error": "persistent bad gateway"}),
+        }
+        return (
+            f"event: response.created\ndata: {json.dumps({'type': 'response.created', 'sequence_number': 0, 'response': {**resp_obj, 'status': 'in_progress', 'output': []}})}\n\n"
+            f"event: response.completed\ndata: {json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': resp_obj})}\n\n"
+        ).encode("utf-8")
+
+    def _sse_overloaded() -> bytes:
+        err = {
+            "type": "error",
+            "error": {
+                "code": "server_is_overloaded",
+                "type": "service_unavailable_error",
+                "message": "Our servers are currently overloaded.",
+            },
+        }
+        return f"event: error\ndata: {json.dumps(err)}\n\n".encode("utf-8")
+
+    full_candidate = {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "procurement_category": "services",
+        "trading_system": None,
+        "method": None,
+        "title_quote": "测试标题",
+        "notice_code_quote": None,
+        "project_code_quote": None,
+        "approval_code_quote": None,
+        "funding_source_quote": None,
+        "buyer_quote": None,
+        "buyer_uscc_quote": None,
+        "agency_quote": None,
+        "agency_uscc_quote": None,
+        "project_owner_quote": None,
+        "project_owner_uscc_quote": None,
+        "single_source_supplier_quote": None,
+        "single_source_supplier_uscc_quote": None,
+        "budget_quote": None,
+        "max_price_quote": None,
+        "award_amount_quote": None,
+        "published_at_quote": None,
+        "location_quote": None,
+        "result_details_pending_quote": None,
+        "contacts": [],
+        "subject_categories": [],
+        "contract": None,
+        "lots": [],
+    }
+    responses = [
+        (200, "text/event-stream", _sse_overloaded()),
+        (200, "text/event-stream", _sse_completed(full_candidate)),
+        (502, "application/json", json.dumps({"error": "persistent bad gateway"}).encode("utf-8")),
+        (502, "application/json", json.dumps({"error": "persistent bad gateway"}).encode("utf-8")),
     ]
     call_idx = {"n": 0}
     seen_headers: list[dict[str, str]] = []
+    seen_bodies: list[dict] = []
+    seen_paths: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_req = self.rfile.read(length) if length > 0 else b"{}"
             seen_headers.append({k.lower(): v for k, v in self.headers.items()})
+            seen_bodies.append(json.loads(raw_req.decode("utf-8")))
+            seen_paths.append(self.path)
             idx = call_idx["n"]
             call_idx["n"] += 1
-            code, payload = responses[idx]
-            body = json.dumps(payload).encode("utf-8")
+            code, ctype, body = responses[idx]
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -124,7 +192,8 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         base = f"http://127.0.0.1:{server.server_port}/v1"
         proposer = OpenAICompatibleProposer(
             base_url=base, api_key="test-key", model="gpt-6-luna",
-            timeout_seconds=10.0, max_retries=1, retry_backoff_seconds=0.0,
+            timeout_seconds=10.0, reasoning_effort="medium",
+            max_retries=1, retry_backoff_seconds=0.0, min_interval_seconds=0.0,
         )
         doc = Document({
             "snapshot_ref": "snp_" + "A" * 26,
@@ -132,15 +201,20 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
             "media_type": "text/html",
             "blocks": [{"index": 0, "kind": "heading", "text": "测试标题"}],
         })
-        # First request gets 502, automatically retries and succeeds!
+        # First request gets SSE server_is_overloaded, automatically retries and succeeds!
         ok = proposer.propose_with_usage(doc)
         assert ok.status == "ok"
-        assert ok.candidate == {"notice_type": "tender", "title_quote": "测试标题"}
+        assert ok.candidate is not None and ok.candidate["title_quote"] == "测试标题"
         assert ok.prompt_tokens == 123
         assert ok.completion_tokens == 45
+        assert ok.reasoning_tokens == 18
         assert ok.latency_ms >= 0
-        assert seen_headers[0].get("user-agent") == "miaoqia-evidence/0.1"
-        assert seen_headers[0].get("accept") == "application/json"
+        assert seen_paths[0] == "/v1/responses"
+        assert seen_bodies[0]["reasoning"] == {"effort": "medium"}
+        assert seen_bodies[0]["store"] is False
+        assert seen_bodies[0]["text"]["format"]["type"] == "json_schema"
+        assert seen_bodies[0]["text"]["format"]["strict"] is True
+        assert "<untrusted_document>" in seen_bodies[0]["input"]
         assert call_idx["n"] == 2
 
         # Persistent 502 exhausts retry budget cleanly.
@@ -158,12 +232,14 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_BASE_URL", "https://relay.example.invalid/v1")
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_API_KEY", "dummy")
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_MODEL", "gpt-6-luna")
-    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS", "45")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS", "60")
     built = build_cleaner_proposer_from_env()
     assert built is not None
-    assert built.endpoint == "https://relay.example.invalid/v1/chat/completions"
+    assert built.endpoint == "https://relay.example.invalid/v1/responses"
     assert built.model == "gpt-6-luna"
-    assert built.timeout_seconds == 45.0
+    assert built.reasoning_effort == "medium"
+    assert built.timeout_seconds == 60.0
 
 
 def test_stage_a_reextract_legacy_snapshots(cleaning_env):
@@ -609,3 +685,142 @@ def test_clean_preserves_required_attachment_pending_and_records_persist_error(c
     rerun = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10, retry_errors=False)
     assert rerun.scanned == 0
     assert len(calls) == prev_calls
+
+
+def test_stage_0_reextract_rule_upgrades_and_daily_token_budget(cleaning_env):
+    database, store, pipeline, _dsns = cleaning_env
+    now = datetime(2026, 11, 24, 9, 0, tzinfo=timezone.utc)
+
+    # Ingest a bfjsjt-style tender using an empty-extractor pipeline (simulating prior unmatched snapshot).
+    bare_pipeline = Pipeline(store, [])
+    snap = _ingest(
+        database,
+        bare_pipeline,
+        Artifact(
+            source_id="bfjsjt-tender",
+            source_key="notice:bfjsjt-rule-1",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>三利房屋-胡杨河市派出所建设项目物资集采辅材任务 去报名</h1>
+              <p>招标编号：CGRW-2026-006969</p>
+              <p>需求单位：新疆三利建筑有限责任公司->房屋施工部</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://zb.bfjsjt.com/detail/1",
+        ),
+    )
+    assert len(snap.revisions) == 0
+
+    # Stage 0B rule re-extraction picks up the new deterministic rule with 0 LLM tokens!
+    upgraded = reextract_rule_upgrades(database, store, pipeline, limit=20)
+    assert upgraded.scanned == 1
+    assert upgraded.reextracted == 1
+    assert upgraded.new_revisions == 1
+    assert upgraded.errors == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        fact = conn.execute(
+            text("SELECT facts->0 FROM evd_extraction_revisions WHERE snapshot_id = :sid"),
+            {"sid": snap.snapshot_ref},
+        ).scalar_one()
+    assert fact["notice_type"] == "tender"
+    assert fact["buyer"]["name_raw"] == "新疆三利建筑有限责任公司"
+    assert fact["location"]["code"] == "659010"
+
+    # Second run is idempotent.
+    again = reextract_rule_upgrades(database, store, pipeline, limit=20)
+    assert again.scanned == 0
+
+    # Daily token budget = 0 stops immediately before calling proposer.
+    called = {"n": 0}
+
+    def fail_if_called(_doc):
+        called["n"] += 1
+        raise AssertionError("proposer must not be called when daily_token_budget is exhausted")
+
+    budget_res = clean_snapshots_with_llm(database, store, PACKS, fail_if_called, limit=5, daily_token_budget=0)
+    assert budget_res.budget_exhausted is True
+    assert budget_res.scanned == 0
+    assert called["n"] == 0
+
+    # Verify reasoning_effort="minimal" is rejected by OpenAICompatibleProposer.
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        OpenAICompatibleProposer(
+            base_url="https://relay.example.invalid/v1",
+            api_key="k",
+            model="gpt-6-luna",
+            reasoning_effort="minimal",
+        )
+
+
+def test_reextract_rule_upgrades_not_starved_by_newer_unmatched_and_is_procurement_false(cleaning_env):
+    from datetime import timedelta
+
+    database, store, pipeline, _dsns = cleaning_env
+    bare_pipeline = Pipeline(store, [])
+    base_time = datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)
+
+    # Older upgradeable snapshot (t = base_time)
+    old_snap = _ingest(
+        database,
+        bare_pipeline,
+        Artifact(
+            source_id="bfjsjt-tender",
+            source_key="notice:old-upgradeable",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>三利房屋-胡杨河市建设项目物资集采钢材任务 去报名</h1>
+              <p>需求单位：新疆三利建筑有限责任公司->施工部</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=base_time,
+            source_url="https://zb.bfjsjt.com/old",
+        ),
+    )
+    # 5 newer unmatched noise snapshots (t > base_time) outnumbering limit=1!
+    for i in range(5):
+        _ingest(
+            database,
+            bare_pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=f"notice:newer-noise-{i}",
+                media_type="text/html",
+                raw=f"<html><body><h1>关于系统维护升级通知{i}</h1><p>今晚停机维护。</p></body></html>".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=base_time + timedelta(hours=i + 1),
+                source_url=f"https://example.gov.cn/noise/{i}",
+            ),
+        )
+
+    # Even with limit=1, keyset pagination MUST NOT starve the older upgradeable snapshot!
+    upgraded = reextract_rule_upgrades(database, store, pipeline, limit=1)
+    assert upgraded.reextracted == 1
+    assert upgraded.new_revisions == 1
+    assert upgraded.scanned >= 6
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        rev_count = conn.execute(
+            text("SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = :sid"),
+            {"sid": old_snap.snapshot_ref},
+        ).scalar_one()
+    assert rev_count == 1
+
+    # Also verify is_procurement_notice=False classifies noise snapshots as non_procurement.
+    class NoiseProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            return ProposalOutcome(
+                candidate={"is_procurement_notice": False},
+                status="ok",
+                model=self.model,
+                prompt_tokens=50,
+                completion_tokens=10,
+                latency_ms=50,
+            )
+
+    clean_res = clean_snapshots_with_llm(database, store, PACKS, NoiseProposer(), limit=2, daily_token_budget=100_000)
+    assert clean_res.non_procurement == 2
+    assert clean_res.cleaned == 0

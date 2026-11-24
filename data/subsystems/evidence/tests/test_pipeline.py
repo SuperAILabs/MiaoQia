@@ -634,23 +634,77 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
     for bad_url in ("ftp://x.test/v1", "https://user:pass@x.test/v1", "https://x.test/v1?a=1", "https://x.test/v1#f"):
         with pytest.raises(ValueError, match="base_url"):
             OpenAICompatibleProposer(base_url=bad_url, api_key="", model="m")
-    for bad_t in (float("nan"), float("inf"), 0, -1, 121, True):
+    for bad_t in (float("nan"), float("inf"), 0, -1, 181, True):
         with pytest.raises(ValueError, match="timeout"):
             OpenAICompatibleProposer(base_url="https://x.test/v1", api_key="", model="m", timeout_seconds=bad_t)
     assert _extract_json_object('```json\n{"notice_type": "tender"}\n```') == {"notice_type": "tender"}
     assert _extract_json_object("not json") is None
 
+    def _sse_completed(payload_json: str) -> bytes:
+        resp_obj = {
+            "id": "resp_test_1",
+            "object": "response",
+            "created_at": 1700000000,
+            "model": "gpt-6-luna",
+            "status": "completed",
+            "output": [{
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": payload_json, "annotations": []}],
+            }],
+            "usage": {"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
+        }
+        events = [
+            f"event: response.created\ndata: {json.dumps({'type': 'response.created', 'sequence_number': 0, 'response': {**resp_obj, 'status': 'in_progress', 'output': []}})}\n\n",
+            f"event: response.completed\ndata: {json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': resp_obj})}\n\n",
+        ]
+        return "".join(events).encode("utf-8")
+
+    minimal_candidate = json.dumps({
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "procurement_category": None,
+        "trading_system": None,
+        "method": None,
+        "title_quote": "T",
+        "notice_code_quote": None,
+        "project_code_quote": None,
+        "approval_code_quote": None,
+        "funding_source_quote": None,
+        "buyer_quote": None,
+        "buyer_uscc_quote": None,
+        "agency_quote": None,
+        "agency_uscc_quote": None,
+        "project_owner_quote": None,
+        "project_owner_uscc_quote": None,
+        "single_source_supplier_quote": None,
+        "single_source_supplier_uscc_quote": None,
+        "budget_quote": None,
+        "max_price_quote": None,
+        "award_amount_quote": None,
+        "published_at_quote": None,
+        "location_quote": None,
+        "result_details_pending_quote": None,
+        "contacts": [],
+        "subject_categories": [],
+        "contract": None,
+        "lots": [],
+    })
+
     class StubLLM(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def do_POST(self):
-            if self.path == "/redirect/chat/completions":
+            if self.path == "/redirect/responses":
                 self.send_response(302)
                 self.send_header("Location", "http://127.0.0.1/leak")
                 self.end_headers()
                 return
-            body = json.dumps({"choices": [{"message": {"content": '{"notice_type": "award", "title_quote": "T"}'}}]}).encode()
+            assert self.path == "/v1/responses", f"unexpected path {self.path}"
+            body = _sse_completed(minimal_candidate)
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -663,10 +717,17 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
         from miaoqia.sdk import Document, html_to_document
         sample_doc = Document(html_to_document("<h1>T</h1><p>正文</p>", "snp_" + "0" * 26))
         assert "[block 0 heading] T" in _render_blocks(sample_doc)
-        ok_prop = OpenAICompatibleProposer(base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="deepseek-chat")
-        assert ok_prop(sample_doc) == {"notice_type": "award", "title_quote": "T"}
+        ok_prop = OpenAICompatibleProposer(
+            base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="gpt-6-luna",
+            max_retries=0, min_interval_seconds=0.0,
+        )
+        got = ok_prop(sample_doc)
+        assert got is not None and got["notice_type"] == "award" and got["title_quote"] == "T"
         # Redirect MUST NOT be followed (returns None cleanly)
-        redir_prop = OpenAICompatibleProposer(base_url=f"http://127.0.0.1:{port}/redirect", api_key="sk-secret", model="m")
+        redir_prop = OpenAICompatibleProposer(
+            base_url=f"http://127.0.0.1:{port}/redirect", api_key="sk-secret", model="m",
+            max_retries=0, min_interval_seconds=0.0,
+        )
         assert redir_prop(sample_doc) is None
     finally:
         srv.shutdown()
@@ -674,7 +735,7 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
 
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_ENABLED", "true")
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_BASE_URL", "https://api.example.invalid/v1")
-    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_MODEL", "deepseek-chat")
+    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_MODEL", "gpt-6-luna")
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_API_KEY", "sk-test")
     prop = build_proposer_from_env()
-    assert isinstance(prop, OpenAICompatibleProposer) and prop.endpoint == "https://api.example.invalid/v1/chat/completions"
+    assert isinstance(prop, OpenAICompatibleProposer) and prop.endpoint == "https://api.example.invalid/v1/responses"

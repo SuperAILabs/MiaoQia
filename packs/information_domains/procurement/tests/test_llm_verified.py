@@ -621,3 +621,202 @@ def test_merge_verified_fact_preserves_lot_ending_and_deterministic_lot_fields()
     assert merged_meta["lots"][0]["conditions"] == {"note": "rule_condition"}
     assert merged_meta["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "新兴铸管股份有限公司"
     assert not validate_extraction(AWARD_DOC, [merged_meta], ev_meta)
+
+
+def test_rich_fields_org_prefix_stripping_and_stage0_intent_buyer(monkeypatch):
+    from miaoqia.sdk.normalize import html_to_document
+    from miaoqia_pack_procurement.extractors.intent_notice import IntentNoticeExtractor
+
+    monkeypatch.chdir(ROOT)
+    validator, _ = _validator("domains/procurement/notice.schema.json")
+
+    doc = Document({
+        "snapshot_ref": "snp_" + "D" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "九江市湖口县安防监控及弱电智能化建设公开招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：湖口县城市建设投资有限公司；资金来源：财政资金"},
+            {"index": 2, "kind": "paragraph", "text": "预算金额：300万元；投标保证金：3万元；投标截止时间：2026年12月20日09:30"},
+            {"index": 3, "kind": "paragraph", "text": "采购标的：高清红外监控摄像头，数量50台，工期：90日历天"},
+            {"index": 4, "kind": "paragraph", "text": "联系人：李工，电话：0792-6331234，邮箱：li@example.gov.cn"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.2.0")
+    res = verify_model_extraction(doc, ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "procurement_category": "works",
+        "trading_system": "government_procurement",
+        "method": "open_tender",
+        "title_quote": "九江市湖口县安防监控及弱电智能化建设公开招标公告",
+        "funding_source_quote": "财政资金",
+        # Accidental label prefix "采购人：" must be cleanly stripped to pure org name!
+        "buyer_quote": "采购人：湖口县城市建设投资有限公司",
+        "budget_quote": "300万元",
+        "location_quote": "湖口县",
+        "contacts": [{"role": "buyer", "name_quote": "李工", "phone_quote": "0792-6331234", "email_quote": "li@example.gov.cn"}],
+        "subject_categories": [{"code": "security_weak_current", "evidence_quote": "安防监控及弱电智能化"}],
+        "lots": [{
+            "lot_key": "1",
+            "bid_bond_quote": "3万元",
+            "evaluation_method": "comprehensive_scoring",
+            "deadlines": [{"type": "bid_submission", "at_quote": "2026年12月20日09:30"}],
+            "items": [{"name_quote": "高清红外监控摄像头", "quantity_quote": "50", "unit_quote": "台"}],
+            "conditions": {"delivery_period_quote": "90日历天"},
+            "bid_results": [],
+        }],
+    })
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert fact["buyer"]["name_raw"] == "湖口县城市建设投资有限公司"
+    assert fact["method"] == "open_tender"
+    assert fact["funding_source"]["value"] == "财政资金"
+    assert fact["location"]["code"] == "360429"
+    assert fact["contacts"][0]["name"] == "李工" and fact["contacts"][0]["phone"] == "0792-6331234"
+    assert [c["category"]["code"] for c in fact["subject_categories"]] == ["security_weak_current"]
+    lot0 = fact["lots"][0]
+    assert lot0["bid_bond"]["value"] == "30000"
+    assert lot0["deadlines"][0]["type"] == "bid_submission"
+    assert lot0["items"][0]["name"]["value"] == "高清红外监控摄像头"
+    assert lot0["conditions"]["delivery_period"]["value"] == "90日历天"
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    assert list(validator.iter_errors(_with_public_meta(fact, doc))) == []
+
+    # Stage 0 intent buyer extraction (MOF 财库〔2020〕10号 standard template) + title region.
+    intent_html = """<html><body>
+      <h1>蚌埠市发展和改革委员会2026年12月政府采购意向</h1>
+      <p>为便于供应商及时了解政府采购信息，现将蚌埠市发展和改革委员会2026年12月采购意向公开如下：</p>
+      <table>
+        <tr><th>序号</th><th>采购项目名称</th><th>预算金额（万元）</th></tr>
+        <tr><td>1</td><td>运维平台开发项目</td><td>65</td></tr>
+      </table>
+      <p>本次公开的采购意向是本单位政府采购工作的初步安排。</p>
+      <p>蚌埠市发展和改革委员会</p>
+      <p>2026年11月24日</p>
+    </body></html>"""
+    intent_doc = Document(html_to_document(intent_html, "snp_" + "E" * 26))
+    i_ex = IntentNoticeExtractor()
+    i_ctx = ExtractionContext(intent_doc, f"{i_ex.id}@{i_ex.version}")
+    i_res = i_ex.extract(intent_doc, i_ctx)
+    assert len(i_res.facts) == 1
+    assert i_res.facts[0]["buyer"]["name_raw"] == "蚌埠市发展和改革委员会"
+    assert i_res.facts[0]["location"]["code"] == "340300"
+    assert not validate_extraction(intent_doc, i_res.facts, i_ctx.evidence)
+
+
+def test_non_decimal_quantity_rejected_and_intent_disclaimer_not_buyer(monkeypatch):
+    from miaoqia.sdk.normalize import html_to_document
+    from miaoqia_pack_procurement.extractors.intent_notice import IntentNoticeExtractor
+    from miaoqia_pack_procurement.extractors.llm_verified import merge_verified_fact
+
+    monkeypatch.chdir(ROOT)
+    validator, _ = _validator("domains/procurement/notice.schema.json")
+
+    # 1. Non-decimal quantities ("nan", "inf", "1e3", "+50", ".5", "50.", "-5") must be omitted, never breaking decimal schema.
+    q_doc = Document({
+        "snapshot_ref": "snp_" + "F" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某单位办公设备采购公开招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "清单：电脑 nan 台，打印机 inf 台，耗材 1e3 盒，投影仪 +50 台，扫描仪 .5 台，纸张 50. 箱，线缆 -5 根，显示器 12.5 台"},
+        ],
+    })
+    ctx = ExtractionContext(q_doc, "proc.llm-cleaner@0.2.0")
+    res = verify_model_extraction(q_doc, ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某单位办公设备采购公开招标公告",
+        "lots": [{
+            "lot_key": "1",
+            "items": [
+                {"name_quote": "电脑", "quantity_quote": "nan"},
+                {"name_quote": "打印机", "quantity_quote": "inf"},
+                {"name_quote": "耗材", "quantity_quote": "1e3"},
+                {"name_quote": "投影仪", "quantity_quote": "+50"},
+                {"name_quote": "扫描仪", "quantity_quote": ".5"},
+                {"name_quote": "纸张", "quantity_quote": "50."},
+                {"name_quote": "线缆", "quantity_quote": "-5"},
+                {"name_quote": "显示器", "quantity_quote": "12.5", "unit_quote": "台"},
+            ],
+            "bid_results": [],
+        }],
+    })
+    assert len(res.facts) == 1
+    items = {it["name"]["value"]: it for it in res.facts[0]["lots"][0]["items"]}
+    for bad_name in ("电脑", "打印机", "耗材", "投影仪", "扫描仪", "纸张", "线缆"):
+        assert "quantity" not in items[bad_name]
+    assert items["显示器"]["quantity"]["value"] == "12.5"
+    assert items["显示器"]["quantity"]["unit_raw"] == "台"
+    assert not validate_extraction(q_doc, res.facts, ctx.evidence)
+    assert list(validator.iter_errors(_with_public_meta(res.facts[0], q_doc))) == []
+
+    # 2. IntentNoticeExtractor sign-off heuristic must NOT treat disclaimers above the date as buyer.
+    disclaimer_html = """<html><body>
+      <h1>2026年12月政府采购意向公开</h1>
+      <table>
+        <tr><th>序号</th><th>采购项目名称</th><th>预算金额（万元）</th></tr>
+        <tr><td>1</td><td>办公家具采购</td><td>20</td></tr>
+      </table>
+      <p>具体以实际采购文件为准</p>
+      <p>2026年11月24日</p>
+    </body></html>"""
+    d_doc = Document(html_to_document(disclaimer_html, "snp_" + "G" * 26))
+    i_ex = IntentNoticeExtractor()
+    i_ctx = ExtractionContext(d_doc, f"{i_ex.id}@{i_ex.version}")
+    i_res = i_ex.extract(d_doc, i_ctx)
+    assert len(i_res.facts) == 1
+    assert "buyer" not in i_res.facts[0]
+
+    # 3. merge_verified_fact enriches missing contract sub-fields without overwriting deterministic supplier/amount.
+    ctr_doc = Document({
+        "snapshot_ref": "snp_" + "H" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市智慧水务项目合同公告"},
+            {"index": 1, "kind": "paragraph", "text": "合同编号：HT-2026-01；供应商：新兴铸管股份有限公司；合同金额：318万元"},
+            {"index": 2, "kind": "paragraph", "text": "签订日期：2026-11-20；履约期限：2026-11-21至2027-11-20"},
+        ],
+    })
+    r_ctx = ExtractionContext(ctr_doc, "proc.contract-notice@0.1.0")
+    t_span = next(ctr_doc.units()).span(0, len("某市智慧水务项目合同公告"))
+    u1 = [u for u in ctr_doc.units() if u.block == 1][0]
+    s_pos = u1.text.index("新兴铸管股份有限公司")
+    a_pos = u1.text.index("318万元")
+    base_ctr = {
+        "notice_type": "contract",
+        "title": r_ctx.text(t_span, method="rule"),
+        "lots": [{"lot_key": "1"}],
+        "contract": {
+            "id": r_ctx.new_id("ctr", "新兴铸管股份有限公司", "3180000"),
+            "supplier": r_ctx.org(u1.span(s_pos, s_pos + len("新兴铸管股份有限公司")), method="rule"),
+            "amount": r_ctx.money(u1.span(a_pos, a_pos + len("318万元")), method="rule"),
+        },
+    }
+    l_ctx = ExtractionContext(ctr_doc, "proc.llm-cleaner@0.2.0")
+    l_res = verify_model_extraction(
+        ctr_doc,
+        l_ctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "contract",
+            "contract": {
+                "code_quote": "HT-2026-01",
+                "signed_at_quote": "2026-11-20",
+                "term_start_quote": "2026-11-21",
+                "term_end_quote": "2027-11-20",
+            },
+        },
+        base_fact=base_ctr,
+        base_evidence=r_ctx.evidence,
+    )
+    merged_ctr, merged_ev, added = merge_verified_fact(
+        base_ctr, r_ctx.evidence, l_res.facts[0], l_ctx.evidence, doc=ctr_doc
+    )
+    assert set(added) >= {"contract.code", "contract.signed_at", "contract.term_start", "contract.term_end"}
+    assert merged_ctr["contract"]["supplier"]["prov"]["method"] == "rule"
+    assert merged_ctr["contract"]["code"]["value"] == "HT-2026-01"
+    assert not validate_extraction(ctr_doc, [merged_ctr], merged_ev)
+    assert list(validator.iter_errors(_with_public_meta(merged_ctr, ctr_doc))) == []

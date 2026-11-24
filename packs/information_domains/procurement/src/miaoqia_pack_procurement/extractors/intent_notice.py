@@ -13,15 +13,27 @@ from miaoqia.sdk.document import Span
 from ._common import (
     PLACEHOLDER_TEXT,
     attach_common_metadata,
+    clean_org_span,
     extract_title_span,
+    signature_date,
 )
 
 BUDGET_LABELS = ["预算金额", "采购预算", "项目预算", "预计采购金额", "估算价", "项目估算价"]
+_INTENT_INTRO_BUYER = re.compile(
+    r"现将\s*([^\s，,。；;：:]{3,60}?)\s*(?:20\d{2}\s*年|本年度)[^，,。；;]{0,24}?(?:政府)?采购意向"
+)
+_SIGN_OFF_EXCLUDE = re.compile(r"[：:。！？!?]|本次公开|采购意向|仅供参考|具体采购|具体以|为准|如下")
+_ORG_SUFFIX_RE = re.compile(
+    r"(?:公司|集团|局|委员会|管委会|厅|部|院|医院|卫生院|研究院|设计院|所|事务所|学校|中学|小学|大学|学院|幼儿园|"
+    r"中心|办公室|办事处|管理处|管理局|政府|法院|检察院|银行|信用社|联社|联合社|合作社|社|协会|学会|基金会|工会|会|"
+    r"支队|大队|队|站|馆|厂|矿|场|镇|乡|街道|指挥部|电视台|报社|出版社)"
+    r"(?:[（(][^）)]{1,30}[）)])?$"
+)
 
 
 class IntentNoticeExtractor:
     id = "proc.intent-notice"
-    version = "0.1.0"
+    version = "0.2.0"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -38,7 +50,10 @@ class IntentNoticeExtractor:
             "notice_type": "intent",
             "title": ctx.text(title_span),
         }
-        attach_common_metadata(doc, ctx, fact)
+        attach_common_metadata(doc, ctx, fact, title_span=title_span)
+        if "buyer" not in fact:
+            if (intent_buyer := self._intent_buyer(doc)) is not None:
+                fact["buyer"] = ctx.org(intent_buyer, confidence=0.9)
 
         if (b_span := doc.find_labeled(BUDGET_LABELS)) is not None:
             if (money := ctx.money(b_span)) is not None:
@@ -56,6 +71,30 @@ class IntentNoticeExtractor:
         fact["lots"] = [lot]
         res.facts.append(fact)
         return res
+
+    @staticmethod
+    def _intent_buyer(doc: Document) -> Span | None:
+        """从财政部财库〔2020〕10号标准导语或落款行提取采购人名称（零 Token 确定性兜底）。"""
+        for unit in doc.units():
+            if m := _INTENT_INTRO_BUYER.search(unit.text):
+                cand = clean_org_span(unit.span(m.start(1), m.end(1)))
+                if cand is not None:
+                    return cand
+        sig = signature_date(doc)
+        if sig is not None and sig.block > 0:
+            prev = doc.blocks[sig.block - 1]
+            if prev["kind"] == "paragraph":
+                raw = prev.get("text", "").strip()
+                if (
+                    3 <= len(raw) <= 64
+                    and "\n" not in raw
+                    and not _SIGN_OFF_EXCLUDE.search(raw)
+                    and _ORG_SUFFIX_RE.search(raw)
+                ):
+                    cand = clean_org_span(doc.block_span(prev["index"]))
+                    if cand is not None:
+                        return cand
+        return None
 
     @staticmethod
     def _intent_table(

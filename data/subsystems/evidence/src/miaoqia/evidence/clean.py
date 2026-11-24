@@ -2,18 +2,23 @@
 
 用法：
   mq-evidence-clean --reextract-legacy [--limit 200] [--source-id SOURCE_ID]
-  mq-evidence-clean --clean-llm [--limit 25] [--source-id SOURCE_ID] [--retry-errors]
+  mq-evidence-clean --reextract-rules  [--limit 500] [--source-id SOURCE_ID]
+  mq-evidence-clean --clean-llm        [--limit 25]  [--source-id SOURCE_ID] [--retry-errors] [--daily-token-budget 2000000]
   mq-evidence-clean --stats
 
 环境变量：
-  MIAOQIA_EVIDENCE_DB_DSN              evidence 数据库连接串
-  MIAOQIA_EVIDENCE_OBJECT_STORE_DIR    对象存储（文件系统目录或 S3 URL）
-  MIAOQIA_PACKS_DIR                    领域包目录（默认 packs）
-  MIAOQIA_LLM_CLEAN_ENABLED            启用 --clean-llm（true/1/yes）
-  MIAOQIA_LLM_CLEAN_BASE_URL           OpenAI 协议地址（如 https://relay.example.invalid/v1）
-  MIAOQIA_LLM_CLEAN_API_KEY            API Key
-  MIAOQIA_LLM_CLEAN_MODEL              模型名（如 gpt-6-luna）
-  MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS    单次请求超时秒数（默认 45）
+  MIAOQIA_EVIDENCE_DB_DSN               evidence 数据库连接串
+  MIAOQIA_EVIDENCE_OBJECT_STORE_DIR     对象存储（文件系统目录或 S3 URL）
+  MIAOQIA_PACKS_DIR                     领域包目录（默认 packs）
+  MIAOQIA_LLM_CLEAN_ENABLED             启用 --clean-llm（true/1/yes）
+  MIAOQIA_LLM_CLEAN_BASE_URL            OpenAI Responses API 地址（如 https://relay.example.invalid/v1）
+  MIAOQIA_LLM_CLEAN_API_KEY             API Key
+  MIAOQIA_LLM_CLEAN_MODEL               模型名（默认 gpt-6-luna）
+  MIAOQIA_LLM_CLEAN_REASONING_EFFORT    推理档位（默认 medium）
+  MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS     单次请求超时秒数（默认 60）
+  MIAOQIA_LLM_CLEAN_MAX_RETRIES         过载/限流重试次数（默认 3）
+  MIAOQIA_LLM_CLEAN_PACING_SECONDS      请求间隔秒数（默认 1.2）
+  MIAOQIA_LLM_CLEAN_DAILY_TOKEN_BUDGET  每日 Token 硬预算上限（默认 2000000）
 """
 from __future__ import annotations
 
@@ -27,21 +32,36 @@ from miaoqia.kernel.objectstore import open_object_store
 
 from .application.cleaning import (
     DEFAULT_CLEANER_VERSION,
+    DEFAULT_DAILY_TOKEN_BUDGET,
     clean_snapshots_with_llm,
     cleaning_stats,
     reextract_legacy_snapshots,
+    reextract_rule_upgrades,
 )
 from .application.pipeline import Pipeline
 from .extensions import packs
 from .infrastructure.llm_proposer import build_cleaner_proposer_from_env
 
 
+def _env_daily_budget() -> int:
+    raw = os.environ.get("MIAOQIA_LLM_CLEAN_DAILY_TOKEN_BUDGET", "").strip()
+    if not raw:
+        return DEFAULT_DAILY_TOKEN_BUDGET
+    try:
+        val = int(raw)
+        return val if val >= 0 else DEFAULT_DAILY_TOKEN_BUDGET
+    except ValueError:
+        return DEFAULT_DAILY_TOKEN_BUDGET
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mq-evidence-clean")
     ap.add_argument("--reextract-legacy", action="store_true",
-                    help="Stage A: deterministically re-normalize and re-extract doc.html-dev@0.1.0 snapshots (0 tokens)")
+                    help="Stage 0A: deterministically re-normalize and re-extract doc.html-dev@0.1.0 snapshots (0 tokens)")
+    ap.add_argument("--reextract-rules", action="store_true",
+                    help="Stage 0B: run newly added/updated deterministic extractors on existing snapshots (0 tokens)")
     ap.add_argument("--clean-llm", action="store_true",
-                    help="Stage B: run decoupled Extract-then-Verify LLM cleaning & taxonomy enrichment")
+                    help="Stage 1: run decoupled Extract-then-Verify full-field LLM cleaning via OpenAI Responses API")
     ap.add_argument("--stats", action="store_true",
                     help="Print JSON telemetry summary of evd_cleaning_runs and legacy snapshot backlog")
     ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run")
@@ -50,12 +70,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="With --clean-llm, also retry snapshots previously recorded with status='error'")
     ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
                     help=f"Extractor version tag for LLM cleaning revisions (default: {DEFAULT_CLEANER_VERSION})")
+    ap.add_argument("--daily-token-budget", type=int, default=None,
+                    help=f"Hard daily token budget cap (default: env or {DEFAULT_DAILY_TOKEN_BUDGET})")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     args = ap.parse_args(argv)
 
-    modes = sum(map(bool, (args.reextract_legacy, args.clean_llm, args.stats)))
+    modes = sum(map(bool, (args.reextract_legacy, args.reextract_rules, args.clean_llm, args.stats)))
     if modes != 1:
-        ap.error("specify exactly one of --reextract-legacy, --clean-llm, or --stats")
+        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --clean-llm, or --stats")
 
     dsn = os.environ.get("MIAOQIA_EVIDENCE_DB_DSN")
     if not dsn:
@@ -92,10 +114,29 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
         return 0
 
+    if args.reextract_rules:
+        limit = args.limit if args.limit is not None else 500
+        if not 1 <= limit <= 5000:
+            ap.error("--limit for --reextract-rules must be between 1 and 5000")
+        database = db.Database(dsn)
+        try:
+            store = open_object_store(objects, read_only=True)
+            pipeline = Pipeline(store, packs.load(args.packs))
+            summary = reextract_rule_upgrades(
+                database, store, pipeline, limit=limit, source_id=args.source_id
+            )
+        finally:
+            database.close()
+        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+        return 0
+
     # --clean-llm
     limit = args.limit if args.limit is not None else 25
     if not 1 <= limit <= 500:
         ap.error("--limit for --clean-llm must be between 1 and 500")
+    budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget()
+    if budget < 0:
+        ap.error("--daily-token-budget must be non-negative")
     proposer = build_cleaner_proposer_from_env()
     if proposer is None:
         print(
@@ -116,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             cleaner_version=args.cleaner_version,
             retry_errors=args.retry_errors,
             source_id=args.source_id,
+            daily_token_budget=budget,
         )
     finally:
         database.close()

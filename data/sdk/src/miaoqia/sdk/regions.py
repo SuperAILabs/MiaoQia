@@ -111,11 +111,27 @@ CITIES: dict[str, str] = {
     # Major Shanxi cities
     "太原市": "140100", "太原": "140100",
     "大同市": "140200", "大同": "140200",
-    # Major Jiangxi cities
+    # Major Jiangxi cities & counties
     "南昌市": "360100", "南昌": "360100",
+    "景德镇市": "360200", "景德镇": "360200",
+    "萍乡市": "360300", "萍乡": "360300",
     "九江市": "360400", "九江": "360400",
+    "湖口县": "360429",
+    "新余市": "360500", "新余": "360500",
+    "鹰潭市": "360600", "鹰潭": "360600",
     "赣州市": "360700", "赣州": "360700",
+    "吉安市": "360800", "吉安": "360800",
+    "万安县": "360828",
+    "宜春市": "360900", "宜春": "360900",
+    "抚州市": "361000", "抚州": "361000",
+    "南城县": "361021",
+    "乐安县": "361025",
     "上饶市": "361100", "上饶": "361100",
+    "玉山县": "361123",
+    # Additional Sichuan / Xinjiang divisions
+    "北川羌族自治县": "510726",
+    "胡杨河市": "659010",
+    "民丰县": "653227",
     # Major Guangdong cities
     "广州市": "440100", "广州": "440100",
     "深圳市": "440300", "深圳": "440300",
@@ -206,6 +222,13 @@ def _sub_span_match(doc: Document, span: Span) -> Span | None:
         col=span.col,
     )
     return sub if doc.quote(sub.locator()) == sub.text else None
+
+
+def find_title_region_span(doc: Document, title_span: Span | None) -> Span | None:
+    """Resolve a verbatim region sub-span strictly inside an already-verified notice title Span."""
+    if title_span is None:
+        return None
+    return _sub_span_match(doc, title_span)
 
 
 def find_region_span(

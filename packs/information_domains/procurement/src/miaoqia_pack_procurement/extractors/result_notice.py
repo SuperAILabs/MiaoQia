@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
@@ -140,7 +140,10 @@ class ResultNoticeExtractor:
         buyer_span = self._buyer(doc)
         if buyer_span is not None:
             fact["buyer"] = ctx.org(buyer_span)
-        if (loc_span := find_region_span(doc, buyer_span=buyer_span)) is not None:
+        loc_span = find_region_span(doc, buyer_span=buyer_span)
+        if loc_span is None:
+            loc_span = find_title_region_span(doc, title)
+        if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc
         publication = doc.find_labeled(PUBLISHED_LABELS)

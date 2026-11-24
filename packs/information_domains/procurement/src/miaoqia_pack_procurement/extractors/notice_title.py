@@ -12,7 +12,7 @@ EDITION = r"(?:[(（](?:第\S{1,3}次|二次|三次|重新招标|重招)[)）]|\
 TRAILING_CODE = r"(?:[(（]?[A-Z0-9][A-Z0-9_-]{5,30}[)）]?)?"
 TENDER_MARK = re.compile(r"^(招标公告|采购公告|招标采购公告|公开招标公告)$")
 TENDER_METHOD = r"(?:公开招标|邀请招标|竞争性磋商|竞争性谈判|询比采购|询比|比选|竞价|遴选|磋商|谈判|询价|招标|采购)"
-TENDER_SUFFIX = rf"{TENDER_METHOD}公告|(?:招标)?邀请书"
+TENDER_SUFFIX = rf"{TENDER_METHOD}公告|(?:招标)?邀请书|(?:集采|采购|招标|询价)\S{{0,24}}任务(?:去报名)?"
 FULL_TENDER_TITLE = re.compile(rf"\S{{4,}}(?:{TENDER_SUFFIX})\s*{EDITION}\s*{TRAILING_CODE}$")
 NOT_TENDER = re.compile(
     rf"(?:更正|变更|澄清|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同|结果|中标|成交|入围|候选(?:人|供应商))"

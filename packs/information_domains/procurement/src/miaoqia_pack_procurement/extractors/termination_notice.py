@@ -75,7 +75,7 @@ class TerminationNoticeExtractor:
             "lots": [{"lot_key": lot_key}],
             "ending": ending,
         }
-        attach_common_metadata(doc, ctx, fact)
+        attach_common_metadata(doc, ctx, fact, title_span=title_span)
         res.facts.append(fact)
         return res
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
@@ -68,7 +68,7 @@ class TenderNoticeExtractor:
         for key, labels, summary_label, sec_start, sec_stop in (
             (
                 "buyer",
-                ["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "发包人"],
+                ["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "发包人", "需求单位"],
                 "采购单位",
                 r"采购人信息|招标人信息",
                 r"代理机构信息|项目联系方式|联系方法",
@@ -82,6 +82,22 @@ class TenderNoticeExtractor:
             ),
         ):
             s = doc.find_labeled(labels) or doc.find_labeled([summary_label]) or self._section_org(doc, sec_start, sec_stop)
+            if s is not None and "->" in s.text and s.block_end is None:
+                prefix = next((seg.strip() for seg in s.text.split("->") if seg.strip()), "")
+                if prefix:
+                    start = s.text.find(prefix)
+                    sub = Span(
+                        text=prefix,
+                        block=s.block,
+                        char_start=s.char_start + start,
+                        char_end=s.char_start + start + len(prefix),
+                        row=s.row,
+                        col=s.col,
+                    )
+                    if doc.quote(sub.locator()) == sub.text:
+                        s = sub
+                else:
+                    s = None
             if s is not None and not INVALID_ORG.search(s.text.strip()):
                 fact[key] = ctx.org(s)
                 if key == "buyer":
@@ -92,7 +108,10 @@ class TenderNoticeExtractor:
             fact["budget"] = m
         if (s := doc.find_labeled(MAX_PRICE_LABELS)) and (m := ctx.money(s)) is not None:
             fact["max_price"] = m
-        if (loc_span := find_region_span(doc, buyer_span=buyer_span)) is not None:
+        loc_span = find_region_span(doc, buyer_span=buyer_span)
+        if loc_span is None:
+            loc_span = find_title_region_span(doc, title)
+        if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc
         publication = doc.find_labeled(PUBLISHED_LABELS)

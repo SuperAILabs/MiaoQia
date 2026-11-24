@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, find_region_span
+from miaoqia.sdk import Document, ExtractionContext, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
@@ -220,6 +220,7 @@ def attach_common_metadata(
     fact: dict,
     *,
     extra_published_labels: list[str] | None = None,
+    title_span: Span | None = None,
 ) -> None:
     if (code := extract_project_code(doc)) is not None:
         fact["project_code"] = ctx.text(code)
@@ -228,7 +229,10 @@ def attach_common_metadata(
         fact["buyer"] = ctx.org(buyer_span)
     if (agency_span := extract_agency(doc)) is not None:
         fact["agency"] = ctx.org(agency_span)
-    if (loc_span := find_region_span(doc, buyer_span=buyer_span)) is not None:
+    loc_span = find_region_span(doc, buyer_span=buyer_span)
+    if loc_span is None and title_span is not None:
+        loc_span = find_title_region_span(doc, title_span)
+    if loc_span is not None:
         if (loc := ctx.region(loc_span)) is not None:
             fact["location"] = loc
     if (published := extract_published_at(doc, ctx, extra_labels=extra_published_labels)) is not None:

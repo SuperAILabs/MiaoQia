@@ -30,7 +30,7 @@ type reply struct {
 
 type fakeVendor struct {
 	t    *testing.T
-	kind string // "openai" (Chat Completions) or "anthropic" (Messages)
+	kind string // "openai_responses", "openai_chat", or "anthropic"
 	srv  *httptest.Server
 
 	mu      sync.Mutex
@@ -42,9 +42,12 @@ type fakeVendor struct {
 
 func newFakeVendor(t *testing.T, vendor string) *fakeVendor {
 	t.Helper()
-	f := &fakeVendor{t: t, kind: "openai"}
-	if vendor == VendorAnthropic {
+	f := &fakeVendor{t: t, kind: "openai_chat"}
+	switch vendor {
+	case VendorAnthropic:
 		f.kind = "anthropic"
+	case VendorOpenAI, VendorOpenAICompatible:
+		f.kind = "openai_responses"
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
@@ -107,6 +110,16 @@ func (f *fakeVendor) serve(w http.ResponseWriter, r *http.Request) {
 		if !rep.noUsage {
 			// 20 uncached + 10 cache-read input tokens are metered as 30 input tokens.
 			resp["usage"] = map[string]any{"input_tokens": 20, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 0, "output_tokens": 10}
+		}
+	case "openai_responses":
+		content := []map[string]any{{"type": "output_text", "text": rep.content}}
+		if rep.refusal {
+			content = []map[string]any{{"type": "refusal", "refusal": "I can't help with that."}}
+		}
+		resp["status"] = "completed"
+		resp["output"] = []map[string]any{{"type": "message", "role": "assistant", "content": content}}
+		if !rep.noUsage {
+			resp["usage"] = map[string]any{"input_tokens": 30, "output_tokens": 10, "total_tokens": 40}
 		}
 	default:
 		msg := map[string]any{"role": "assistant", "content": rep.content}
@@ -250,16 +263,28 @@ func checkWireRequest(t *testing.T, vendor string, f *fakeVendor, maxTokens int)
 			t.Fatalf("messages = %v", msgs)
 		}
 		user = msgs[0].(map[string]any)["content"].(string)
+	case VendorOpenAI, VendorOpenAICompatible:
+		if path != "/responses" || h.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("path=%s auth=%q", path, h.Get("Authorization"))
+		}
+		if body["max_output_tokens"] != float64(maxTokens) {
+			t.Errorf("max_output_tokens = %v (body %v)", body["max_output_tokens"], body)
+		}
+		if body["store"] != false {
+			t.Errorf("store = %v, want false", body["store"])
+		}
+		format := body["text"].(map[string]any)["format"].(map[string]any)
+		if format["type"] != "json_schema" || format["schema"] == nil {
+			t.Errorf("text.format = %v", format)
+		}
+		system = body["instructions"].(string)
+		user = body["input"].(string)
 	default:
 		if path != "/chat/completions" || h.Get("Authorization") != "Bearer test-key" {
 			t.Errorf("path=%s auth=%q", path, h.Get("Authorization"))
 		}
-		param := "max_tokens"
-		if vendor == VendorOpenAI {
-			param = "max_completion_tokens"
-		}
-		if body[param] != float64(maxTokens) {
-			t.Errorf("%s = %v (body %v)", param, body[param], body)
+		if body["max_tokens"] != float64(maxTokens) {
+			t.Errorf("max_tokens = %v (body %v)", body["max_tokens"], body)
 		}
 		rf := body["response_format"].(map[string]any)
 		msgs := body["messages"].([]any)
@@ -267,7 +292,7 @@ func checkWireRequest(t *testing.T, vendor string, f *fakeVendor, maxTokens int)
 			t.Fatalf("messages = %v", msgs)
 		}
 		system, user = msgs[0].(map[string]any)["content"].(string), msgs[1].(map[string]any)["content"].(string)
-		if vendor == VendorDeepSeek || vendor == VendorOpenAICompatible {
+		if vendor == VendorDeepSeek {
 			if rf["type"] != "json_object" || !strings.Contains(system, "JSON Schema") {
 				t.Errorf("%s uses json_object with the schema in the system message: %v", vendor, rf)
 			}
@@ -501,7 +526,7 @@ func TestNewRejectsOverheadBelowAdapterFloor(t *testing.T) {
 func TestStrictOnlyForDecisionSchemas(t *testing.T) {
 	strict := func(f *fakeVendor) any {
 		_, _, body := f.last()
-		return body["response_format"].(map[string]any)["json_schema"].(map[string]any)["strict"]
+		return body["text"].(map[string]any)["format"].(map[string]any)["strict"]
 	}
 	s, f, _, _ := setupVendor(t, VendorOpenAI)
 	f.set(reply{content: `{"category":"pipe"}`})
@@ -625,17 +650,19 @@ func TestOpenAICompatibleVendorRegistration(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing openai_compatible provider: %v", providers)
 	}
-	if p.cfg.BaseURL != "https://relay.example.com/v1" || p.cfg.Structured != StructuredJSONObject || p.cfg.Strict || p.cfg.MaxTokensParam != "max_tokens" {
+	if p.cfg.BaseURL != "https://relay.example.com/v1" || p.cfg.Protocol != ProtocolResponses || p.cfg.Structured != StructuredJSONSchema || !p.cfg.Strict || p.cfg.MaxTokensParam != "max_tokens" {
 		t.Fatalf("unexpected defaults: %+v", p.cfg)
 	}
 
-	// All optional overrides apply cleanly.
+	// All optional overrides apply cleanly (including legacy chat_completions & reasoning effort).
 	providers, err = VendorProviders(func(k string) string {
 		return map[string]string{
 			"OPENAI_COMPATIBLE_API_KEY":          "sk-third-party",
 			"OPENAI_COMPATIBLE_BASE_URL":         "https://relay.example.com/v1",
-			"OPENAI_COMPATIBLE_STRUCTURED":       "json_schema",
-			"OPENAI_COMPATIBLE_STRICT":           "true",
+			"OPENAI_COMPATIBLE_PROTOCOL":         "chat_completions",
+			"OPENAI_COMPATIBLE_STRUCTURED":       "json_object",
+			"OPENAI_COMPATIBLE_STRICT":           "false",
+			"OPENAI_COMPATIBLE_REASONING_EFFORT": "medium",
 			"OPENAI_COMPATIBLE_MAX_TOKENS_PARAM": "max_completion_tokens",
 		}[k]
 	}, nil)
@@ -643,17 +670,18 @@ func TestOpenAICompatibleVendorRegistration(t *testing.T) {
 		t.Fatalf("unexpected error with overrides: %v", err)
 	}
 	p = providers[VendorOpenAICompatible].(*OpenAICompatible)
-	if p.cfg.Structured != StructuredJSONSchema || !p.cfg.Strict || p.cfg.MaxTokensParam != "max_completion_tokens" {
+	if p.cfg.Protocol != ProtocolChatCompletions || p.cfg.Structured != StructuredJSONObject || p.cfg.Strict || p.cfg.ReasoningEffort != "medium" || p.cfg.MaxTokensParam != "max_completion_tokens" {
 		t.Fatalf("overrides not applied: %+v", p.cfg)
 	}
 }
 
 func TestMaxTokensParamOverride(t *testing.T) {
-	f := newFakeVendor(t, VendorOpenAI)
+	f := newFakeVendor(t, VendorDeepSeek)
 	f.set(reply{content: `{"category":"pipe"}`})
 	cfg := map[string]string{
 		"OPENAI_API_KEY":          "test-key",
 		"OPENAI_BASE_URL":         f.srv.URL,
+		"OPENAI_PROTOCOL":         "chat_completions",
 		"OPENAI_MAX_TOKENS_PARAM": "max_tokens",
 	}
 	providers, err := VendorProviders(func(k string) string { return cfg[k] }, f.srv.Client())
@@ -693,7 +721,7 @@ func TestEndpointBaseURLOverrideAndValidation(t *testing.T) {
 		vendor       string
 		expectedPath string
 	}{
-		{name: "openai_compatible", vendor: VendorOpenAICompatible, expectedPath: "/chat/completions"},
+		{name: "openai_compatible", vendor: VendorOpenAICompatible, expectedPath: "/responses"},
 		{name: "anthropic", vendor: VendorAnthropic, expectedPath: "/v1/messages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -845,5 +873,96 @@ endpoints:
 		} else if strings.Contains(err.Error(), "secret") {
 			t.Errorf("VendorProviders(anthropic) error leaked credential for %q: %v", bad, err)
 		}
+	}
+}
+
+func TestResponsesAPIReasoningAndOverloadFailover(t *testing.T) {
+	var seenReasoning any
+	overloaded := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/responses" {
+			t.Errorf("unexpected path %q, want /responses", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenReasoning = body["reasoning"]
+		w.Header().Set("Content-Type", "application/json")
+		if overloaded {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "failed",
+				"error": map[string]any{
+					"code":    "server_is_overloaded",
+					"type":    "service_unavailable_error",
+					"message": "Our servers are currently overloaded.",
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "completed",
+			"output": []map[string]any{{
+				"type":    "message",
+				"role":    "assistant",
+				"content": []map[string]any{{"type": "output_text", "text": `{"category":"pipe"}`}},
+			}},
+			"usage": map[string]any{"input_tokens": 25, "output_tokens": 12, "total_tokens": 37},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := map[string]string{
+		"OPENAI_COMPATIBLE_API_KEY":          "test-key",
+		"OPENAI_COMPATIBLE_BASE_URL":         srv.URL,
+		"OPENAI_COMPATIBLE_REASONING_EFFORT": "medium",
+	}
+	providers, err := VendorProviders(func(k string) string { return cfg[k] }, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := NewStub(map[string]StubBehavior{"backup": {Output: json.RawMessage(`{"category":"backup"}`)}})
+	providers["stub"] = stub
+	c, err := ParseCatalog([]byte(vendorCatalog(VendorOpenAICompatible)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(c, providers, &MemoryMeter{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. status="failed" with server_is_overloaded must fail over to backup stub!
+	out, err := s.Generate(ctx(), vendorGenReq())
+	if err != nil {
+		t.Fatalf("expected failover on server_is_overloaded, got error: %v", err)
+	}
+	if string(out.Output) != `{"category":"backup"}` {
+		t.Fatalf("expected backup output, got %s", out.Output)
+	}
+	if m, ok := seenReasoning.(map[string]any); !ok || m["effort"] != "medium" {
+		t.Fatalf("expected reasoning.effort=medium, got %#v", seenReasoning)
+	}
+
+	// 2. When primary succeeds, output_text and usage are returned directly.
+	overloaded = false
+	out, err = s.Generate(ctx(), vendorGenReq())
+	if err != nil {
+		t.Fatalf("expected primary success, got error: %v", err)
+	}
+	if string(out.Output) != `{"category":"pipe"}` || out.Usage.InputTokens != 25 || out.Usage.OutputTokens != 12 {
+		t.Fatalf("unexpected primary result: %+v", out)
+	}
+
+	// 3. Invalid protocol or reasoning effort must be rejected.
+	if _, err := VendorProviders(func(k string) string {
+		return map[string]string{"OPENAI_API_KEY": "k", "OPENAI_PROTOCOL": "bogus"}[k]
+	}, nil); err == nil {
+		t.Fatal("unknown PROTOCOL accepted")
+	}
+	if _, err := VendorProviders(func(k string) string {
+		return map[string]string{"OPENAI_API_KEY": "k", "OPENAI_REASONING_EFFORT": "minimal"}[k]
+	}, nil); err == nil {
+		t.Fatal("unsupported REASONING_EFFORT=minimal accepted")
 	}
 }

@@ -16,16 +16,16 @@ const (
 	VendorOpenAICompatible = "openai_compatible"
 )
 
-// openAICompatibleDefaults holds the vendors served by the shared OpenAI-compatible adapter.
-// Structured is the default mode: DeepSeek and generic openai_compatible proxies default to json_object,
-// the others default to json_schema. Strict (decision schemas only) defaults on for OpenAI, whose strict
-// mode is documented; others opt in.
+// openAICompatibleDefaults holds the vendors served by the shared OpenAI / OpenAI-compatible adapter.
+// OpenAI and generic openai_compatible relays default to OpenAI Responses API (POST /responses) with
+// strict json_schema; DeepSeek, Doubao, and Google default to legacy chat_completions until migrated
+// (any vendor can switch via <VENDOR>_PROTOCOL=responses|chat_completions).
 var openAICompatibleDefaults = []OpenAICompatibleConfig{
-	{Vendor: VendorDeepSeek, BaseURL: "https://api.deepseek.com", Structured: StructuredJSONObject, MaxTokensParam: "max_tokens"},
-	{Vendor: VendorDoubao, BaseURL: "https://ark.cn-beijing.volces.com/api/v3", Structured: StructuredJSONSchema, MaxTokensParam: "max_tokens"},
-	{Vendor: VendorOpenAI, BaseURL: "https://api.openai.com/v1", Structured: StructuredJSONSchema, Strict: true, MaxTokensParam: "max_completion_tokens"},
-	{Vendor: VendorGoogle, BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", Structured: StructuredJSONSchema, MaxTokensParam: "max_tokens"},
-	{Vendor: VendorOpenAICompatible, BaseURL: "", Structured: StructuredJSONObject, Strict: false, MaxTokensParam: "max_tokens"},
+	{Vendor: VendorDeepSeek, BaseURL: "https://api.deepseek.com", Protocol: ProtocolChatCompletions, Structured: StructuredJSONObject, MaxTokensParam: "max_tokens"},
+	{Vendor: VendorDoubao, BaseURL: "https://ark.cn-beijing.volces.com/api/v3", Protocol: ProtocolChatCompletions, Structured: StructuredJSONSchema, MaxTokensParam: "max_tokens"},
+	{Vendor: VendorOpenAI, BaseURL: "https://api.openai.com/v1", Protocol: ProtocolResponses, Structured: StructuredJSONSchema, Strict: true, MaxTokensParam: "max_completion_tokens"},
+	{Vendor: VendorGoogle, BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", Protocol: ProtocolChatCompletions, Structured: StructuredJSONSchema, MaxTokensParam: "max_tokens"},
+	{Vendor: VendorOpenAICompatible, BaseURL: "", Protocol: ProtocolResponses, Structured: StructuredJSONSchema, Strict: true, MaxTokensParam: "max_tokens"},
 }
 
 const anthropicDefaultBaseURL = "https://api.anthropic.com"
@@ -36,9 +36,11 @@ const anthropicDefaultBaseURL = "https://api.anthropic.com"
 //	<VENDOR>_API_KEY           API key; the vendor is registered only when set. Never committed to the repository.
 //	<VENDOR>_BASE_URL          optional base URL override (another region, a proxy, or a private deployment);
 //	                           required when OPENAI_COMPATIBLE_API_KEY is set.
-//	<VENDOR>_STRUCTURED        optional structured output mode for OpenAI-compatible vendors: json_schema or json_object
-//	<VENDOR>_STRICT            optional true or false: strict json_schema for the decision schemas (OpenAI-compatible vendors)
-//	<VENDOR>_MAX_TOKENS_PARAM  optional max_tokens or max_completion_tokens (OpenAI-compatible vendors)
+//	<VENDOR>_PROTOCOL          optional wire protocol: responses or chat_completions
+//	<VENDOR>_STRUCTURED        optional structured output mode: json_schema or json_object
+//	<VENDOR>_STRICT            optional true or false: strict json_schema for the decision schemas
+//	<VENDOR>_REASONING_EFFORT  optional reasoning.effort for Responses API (none|low|medium|high|xhigh|max)
+//	<VENDOR>_MAX_TOKENS_PARAM  optional max_tokens or max_completion_tokens (for chat_completions)
 //
 // VENDOR is DEEPSEEK, DOUBAO, OPENAI, ANTHROPIC, GOOGLE or OPENAI_COMPATIBLE. A catalog endpoint whose
 // provider is not registered makes New fail, so a missing key surfaces at startup rather than at the first call.
@@ -55,8 +57,14 @@ func VendorProviders(config func(string) string, client *http.Client) (map[strin
 		if cfg.BaseURL == "" {
 			return nil, fmt.Errorf("%s: %sBASE_URL is required when %sAPI_KEY is set", cfg.Vendor, prefix, prefix)
 		}
+		if v := config(prefix + "PROTOCOL"); v != "" {
+			cfg.Protocol = v
+		}
 		if v := config(prefix + "STRUCTURED"); v != "" {
 			cfg.Structured = v
+		}
+		if v := config(prefix + "REASONING_EFFORT"); v != "" {
+			cfg.ReasoningEffort = v
 		}
 		if v := config(prefix + "MAX_TOKENS_PARAM"); v != "" {
 			cfg.MaxTokensParam = v

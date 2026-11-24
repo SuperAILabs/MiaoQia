@@ -46,7 +46,8 @@ from .pipeline import (
 log = logging.getLogger("miaoqia.evidence.cleaning")
 
 LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
-DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.1.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.2.0"
+DEFAULT_DAILY_TOKEN_BUDGET = 2_000_000
 _ATTACHMENT_KEYS = frozenset({
     "part_key", "required", "status", "name", "artifact_ref", "content_hash", "media_type", "size_bytes",
 })
@@ -80,7 +81,9 @@ class CleaningSummary:
     errors: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    reasoning_tokens: int = 0
     total_latency_ms: int = 0
+    budget_exhausted: bool = False
     fields_added: dict[str, int] = field(default_factory=dict)
     revisions: list[str] = field(default_factory=list)
 
@@ -94,7 +97,9 @@ class CleaningSummary:
             "errors": self.errors,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
             "total_latency_ms": self.total_latency_ms,
+            "budget_exhausted": self.budget_exhausted,
             "fields_added": dict(self.fields_added),
             "revisions": list(self.revisions),
         }
@@ -226,6 +231,157 @@ def reextract_legacy_snapshots(
                 otel_context.detach(token)
 
     return summary
+
+
+def reextract_rule_upgrades(
+    database: db.Database,
+    store: ObjectStore,
+    pipeline: Pipeline,
+    *,
+    limit: int = 500,
+    source_id: str | None = None,
+    max_scan: int | None = None,
+) -> ReextractSummary:
+    """阶段 0 确定性规则补跑（零 Token）：对现有最新快照中尚未运行当前规则版本的快照执行确定性提取。
+
+    按优先级（已有旧版修订优先于从未匹配快照）配合键集游标分批扫描，避免新入库的未匹配快照饿死
+    较早的待升级快照；直接读取既有规范化文档并追加新修订，无需重抓原件、无需新建快照、消耗零 Token。
+    """
+    summary = ReextractSummary()
+    if limit <= 0 or not pipeline.extractors:
+        return summary
+
+    current_refs = [pe.ref for pe in pipeline.extractors]
+    scan_cap = max_scan if max_scan is not None else max(limit * 20, 5000)
+    page_size = min(200, max(limit, 50))
+    cursor_prio: int | None = None
+    cursor_obs = None
+    cursor_id: str | None = None
+
+    with reqctx.use(reqctx.service(NAME)):
+        while summary.reextracted < limit and summary.scanned < scan_cap:
+            with database.tx() as conn:
+                rows = conn.execute(
+                    text("""
+                        WITH latest AS (
+                            SELECT DISTINCT ON (s.source_id, s.source_key)
+                                s.id, s.source_id, s.source_key, s.document_ref,
+                                s.media_type, s.rights_tags, s.observed_at
+                            FROM evd_snapshots s
+                            WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                            ORDER BY s.source_id, s.source_key, s.seq DESC
+                        ),
+                        pending AS (
+                            SELECT l.id, l.source_id, l.source_key, l.document_ref, l.media_type,
+                                   l.rights_tags, l.observed_at,
+                                   CASE WHEN EXISTS (
+                                       SELECT 1 FROM evd_extraction_revisions r0
+                                       WHERE r0.snapshot_id = l.id
+                                   ) THEN 0 ELSE 1 END AS prio
+                            FROM latest l
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM evd_extraction_revisions r
+                                WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
+                            )
+                        )
+                        SELECT id, source_id, source_key, document_ref, media_type, rights_tags, observed_at, prio
+                        FROM pending
+                        WHERE (
+                            CAST(:c_prio AS integer) IS NULL
+                            OR prio > CAST(:c_prio AS integer)
+                            OR (prio = CAST(:c_prio AS integer) AND observed_at < CAST(:c_obs AS timestamptz))
+                            OR (prio = CAST(:c_prio AS integer) AND observed_at = CAST(:c_obs AS timestamptz) AND id < CAST(:c_id AS text))
+                        )
+                        ORDER BY prio ASC, observed_at DESC, id DESC
+                        LIMIT :page_size
+                    """),
+                    {
+                        "source_id": source_id,
+                        "refs": current_refs,
+                        "c_prio": cursor_prio,
+                        "c_obs": cursor_obs,
+                        "c_id": cursor_id,
+                        "page_size": page_size,
+                    },
+                ).all()
+
+            if not rows:
+                break
+
+            for snap_id, src_id, src_key, document_ref, media_type, rights_tags, observed_at, prio in rows:
+                cursor_prio, cursor_obs, cursor_id = prio, observed_at, snap_id
+                if summary.reextracted >= limit or summary.scanned >= scan_cap:
+                    break
+                summary.scanned += 1
+                try:
+                    raw_doc = store.get(document_ref, max_bytes=OBJECT_READ_MAX)
+                    doc_dict = json.loads(raw_doc.decode("utf-8"))
+                    doc_dict["snapshot_ref"] = snap_id
+                    doc = Document(doc_dict)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("rule upgrade read failed snapshot=%s error=%s", snap_id, exc)
+                    summary.errors += 1
+                    continue
+
+                tags = tuple(dict.fromkeys(str(t) for t in (rights_tags or []) if t))
+                if not tags:
+                    summary.skipped += 1
+                    continue
+
+                source = {"source_id": src_id, "source_url": doc_dict.get("source_url")}
+                applicable = [pe for pe in pipeline.extractors if pe.extractor.applies(doc, source)]
+                if not applicable:
+                    summary.skipped += 1
+                    continue
+
+                token = otel_context.attach(tracing.context_from(root_traceparent()))
+                try:
+                    with database.tx() as conn:
+                        attachments = _load_attachments(conn, snap_id)
+                        art = Artifact(
+                            source_id=src_id,
+                            source_key=src_key,
+                            media_type=media_type,
+                            raw=b"",
+                            rights_tags=tags,
+                            observed_at=observed_at,
+                            source_url=doc_dict.get("source_url"),
+                            attachments=attachments,
+                        )
+                        created_here = 0
+                        for pe in applicable:
+                            exists = conn.execute(
+                                text("SELECT 1 FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+                                {"s": snap_id, "e": pe.ref},
+                            ).first()
+                            if exists is not None:
+                                continue
+                            rev_id, _ = pipeline._extract(conn, doc, art, pe, persist_empty=True)
+                            if rev_id is not None:
+                                created_here += 1
+                    if created_here > 0:
+                        summary.reextracted += 1
+                        summary.new_revisions += created_here
+                    else:
+                        summary.skipped += 1
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("rule upgrade extract failed snapshot=%s error=%s", snap_id, exc)
+                    summary.errors += 1
+                finally:
+                    otel_context.detach(token)
+
+    return summary
+
+
+def _daily_tokens_used(conn: Connection) -> int:
+    val = conn.execute(
+        text("""
+            SELECT coalesce(sum(prompt_tokens + completion_tokens), 0)
+            FROM evd_cleaning_runs
+            WHERE cleaned_at >= date_trunc('day', now())
+        """)
+    ).scalar_one()
+    return int(val)
 
 
 def _invoke_proposer(proposer: Any, doc: Document) -> ProposalOutcome:
@@ -431,8 +587,9 @@ def clean_snapshots_with_llm(
     cleaner_version: str = DEFAULT_CLEANER_VERSION,
     retry_errors: bool = False,
     source_id: str | None = None,
+    daily_token_budget: int | None = None,
 ) -> CleaningSummary:
-    """阶段 B：挑选待清洗快照 → LLM 提取 → 逐字核验 → 安全合并 → 落库修订与计量日志。"""
+    """阶段 B：挑选待清洗快照 → 单次全量 LLM 提取 → 逐字核验 → 安全合并 → 落库修订与计量日志。"""
     summary = CleaningSummary()
     if limit <= 0:
         return summary
@@ -444,6 +601,11 @@ def clean_snapshots_with_llm(
     field_counter: Counter[str] = Counter()
 
     with reqctx.use(reqctx.service(NAME)):
+        if daily_token_budget is not None and daily_token_budget >= 0:
+            with database.tx() as conn:
+                if _daily_tokens_used(conn) >= daily_token_budget:
+                    summary.budget_exhausted = True
+                    return summary
         with database.tx() as conn:
             candidates = conn.execute(
                 text("""
@@ -540,6 +702,11 @@ def clean_snapshots_with_llm(
             ).all()
 
         for row in candidates:
+            if daily_token_budget is not None and daily_token_budget >= 0:
+                with database.tx() as conn:
+                    if _daily_tokens_used(conn) >= daily_token_budget:
+                        summary.budget_exhausted = True
+                        break
             snap_id, src_id, src_key, document_ref, rights_tags, rev_id, facts, rev_q, _rev_w, _prio = row
             summary.scanned += 1
 
@@ -601,6 +768,7 @@ def clean_snapshots_with_llm(
             outcome = _invoke_proposer(proposer, doc)
             summary.prompt_tokens += outcome.prompt_tokens
             summary.completion_tokens += outcome.completion_tokens
+            summary.reasoning_tokens += outcome.reasoning_tokens
             summary.total_latency_ms += outcome.latency_ms
 
             if outcome.status != "ok" or outcome.candidate is None:
@@ -619,7 +787,11 @@ def clean_snapshots_with_llm(
                 summary.errors += 1
                 continue
 
-            if outcome.candidate.get("non_procurement") is True and base_fact is None:
+            is_non_proc = (
+                outcome.candidate.get("non_procurement") is True
+                or outcome.candidate.get("is_procurement_notice") is False
+            )
+            if is_non_proc and base_fact is None:
                 with database.tx() as conn:
                     _record_cleaning_run(
                         conn,

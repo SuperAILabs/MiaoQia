@@ -6,10 +6,11 @@
   - 无法逐字定位的候选字段一律省略并产出 UNVERIFIED_MODEL_QUOTE 告警，绝不写入 ctx.evidence；
   - 仅在事实满足 notice.schema.json 必填约束时才产出事实并合入 ctx.evidence，杜绝孤儿证据；
   - 所有金额经 ctx.money(..., method="model") 确定性解析，拒绝百分比/费率与不可解析文本（UNVERIFIED_MODEL_MONEY）；
+  - 组织名自动剥离模型偶发携带的标签前缀（如“采购人：”“招标人：”）后再做原文逐字定位；
   - USCC 须同时通过逐字定位与 18 位格式校验，附带 method="model" 的 uscc_prov；
   - “详见附件”绝不在任何组织槽位生成组织实体，结果槽位转为 result_details_pending + RESULT_DETAILS_PENDING；
   - candidate 阶段永不标记 is_winner=True，framework_shortlist 永不标记 is_winner=True；
-  - subject_categories 必须命中白名单类目编码，且证据原文须为公告标题（/title/value）的逐字子串。
+  - subject_categories 必须命中 18 类白名单编码，且证据定位必须严格落于已核验标题（/title/value）区间内。
 """
 from __future__ import annotations
 
@@ -17,44 +18,128 @@ import copy
 import math
 import re
 from collections.abc import Callable
+from datetime import datetime
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, verify_quote_span
 from miaoqia.sdk.validation import evidence_links
 
-SUPPORTED_NOTICE_TYPES = ("tender", "award", "candidate", "contract", "intent")
+SUPPORTED_NOTICE_TYPES = (
+    "tender",
+    "award",
+    "candidate",
+    "contract",
+    "intent",
+    "inquiry",
+    "consultation",
+    "negotiation",
+    "single_source",
+    "framework",
+    "prequalification",
+)
 VALID_RESULT_KINDS = ("contract_award", "framework_shortlist")
 VALID_PRICE_KINDS = ("total", "unit", "annual_unit_sum", "estimated_total")
 VALID_PROCUREMENT_CATEGORIES = ("goods", "works", "services")
 VALID_TRADING_SYSTEMS = ("government_procurement", "construction_bidding", "soe_procurement")
+VALID_METHODS = (
+    "open_tender",
+    "invited_tender",
+    "negotiation",
+    "consultation",
+    "inquiry",
+    "single_source",
+    "framework",
+    "comparison",
+    "direct",
+    "e_mall",
+    "selection",
+    "other",
+)
+VALID_EVALUATION_METHODS = ("lowest_price", "comprehensive_scoring", "other")
+VALID_CONTACT_ROLES = ("buyer", "agency", "other", "project_owner", "technical_support", "supervisor")
+VALID_DEADLINE_TYPES = (
+    "registration_end",
+    "doc_obtain_end",
+    "clarification_end",
+    "bid_submission",
+    "bid_opening",
+    "publicity_end",
+    "registration_start",
+    "doc_obtain_start",
+    "bid_bond_end",
+    "site_visit",
+    "clarification_meeting",
+)
+VALID_CONDITION_FIELDS = (
+    "scope",
+    "delivery_period",
+    "delivery_location",
+    "payment_terms",
+    "document_access",
+    "submission_place",
+    "opening_place",
+    "consortium_terms",
+    "sme_policy",
+    "imported_products",
+    "agent_participation",
+    "contract_pricing",
+    "planned_publication",
+)
+
 SUBJECT_CATEGORY_SCHEME = "miaoqia:procurement-subject"
 SUBJECT_CATEGORY_SCHEME_VERSION = "1.0.0"
 SUBJECT_CATEGORY_CODES = (
     "construction_engineering",
     "municipal_infrastructure",
-    "it_software",
-    "medical_equipment",
+    "water_conservancy_agriculture",
     "electrical_power",
-    "building_materials",
-    "property_service",
     "consulting_design",
+    "property_service",
     "environmental_protection",
     "transport_logistics",
+    "financial_legal_admin",
+    "it_software",
+    "security_weak_current",
+    "medical_equipment",
     "industrial_equipment",
+    "education_research",
+    "building_materials",
     "office_supplies",
+    "food_catering",
+    "vehicles_fuel",
 )
 USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+POSITIVE_DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 PENDING_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
+ORG_LABEL_PREFIX_RE = re.compile(
+    r"^(?:采购人|采购单位|招标人|招标单位|发包人|招标代理机构|采购代理机构|代理机构|中标人|中标供应商|成交供应商|供应商|建设单位|项目业主|需求单位)\s*[：:]\s*"
+)
 
 _MERGEABLE_SCALAR_FIELDS = (
     "project_code",
+    "notice_code",
+    "approval_code",
+    "funding_source",
     "budget",
     "max_price",
     "published_at",
     "location",
     "procurement_category",
     "trading_system",
+    "method",
 )
-_MERGEABLE_ORG_FIELDS = ("buyer", "agency", "project_owner")
+_MERGEABLE_ORG_FIELDS = ("buyer", "agency", "project_owner", "single_source_supplier")
+_MERGEABLE_LOT_FIELDS = (
+    "name",
+    "budget",
+    "max_price",
+    "bid_bond",
+    "document_fee",
+    "evaluation_method",
+    "consortium_allowed",
+    "deadlines",
+    "items",
+    "conditions",
+)
 
 
 def _validate_confidence(value: float) -> float:
@@ -88,12 +173,12 @@ def _unwrap_quote(raw: object, fallback_hint: int | None = None) -> tuple[str | 
     if raw is None:
         return None, fallback_hint
     if isinstance(raw, str):
-        return raw, fallback_hint
+        return (raw if raw.strip() else None), fallback_hint
     if isinstance(raw, dict):
         q = raw.get("quote")
         hb = raw.get("hint_block")
         hint = hb if isinstance(hb, int) and not isinstance(hb, bool) and hb >= 0 else fallback_hint
-        return (q if isinstance(q, str) else ""), hint
+        return (q if isinstance(q, str) and q.strip() else ""), hint
     return "", fallback_hint
 
 
@@ -146,6 +231,29 @@ def _verify_money(
     return money_obj
 
 
+def _verify_instant(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw: object,
+    hint_block: int | None,
+    field_path: str,
+    confidence: float,
+    warnings: list[dict],
+) -> dict | None:
+    quote, hb = _unwrap_quote(raw, hint_block)
+    if quote is None:
+        return None
+    span = verify_quote_span(doc, quote, hint_block=hb)
+    if span is None:
+        _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选时间未在原文逐字命中：{quote!r}")
+        return None
+    parsed = ctx.instant(span, confidence=confidence, method="model")
+    if parsed is None:
+        _warn(warnings, "UNVERIFIED_MODEL_DATE", field_path, f"模型候选时间无法确定性解析：{span.text!r}")
+        return None
+    return parsed
+
+
 def _verify_org(
     doc: Document,
     ctx: ExtractionContext,
@@ -164,23 +272,28 @@ def _verify_org(
         _warn(warnings, "RESULT_DETAILS_PENDING", field_path,
               f"组织字段标注为详见附件，未伪造组织实体：{quote!r}")
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb)
+    # Strip accidental label prefix (e.g. "招标人：某公司") while still verifying verbatim in doc.
+    stripped = ORG_LABEL_PREFIX_RE.sub("", quote).strip()
+    span = verify_quote_span(doc, stripped, hint_block=hb) if stripped else None
+    if span is None and stripped != quote:
+        span = verify_quote_span(doc, quote, hint_block=hb)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选组织名未在原文逐字命中：{quote!r}")
         return None
     org_obj = ctx.org(span, confidence=confidence, method="model")
     if raw_uscc is not None:
         uscc_quote, u_hb = _unwrap_quote(raw_uscc, uscc_hint)
-        uscc_span = verify_quote_span(doc, uscc_quote or "", hint_block=u_hb)
-        if uscc_span is None:
-            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{field_path}/uscc",
-                  f"模型候选统一社会信用代码未在原文逐字命中：{uscc_quote!r}")
-        elif not USCC_RE.fullmatch(uscc_span.text):
-            _warn(warnings, "UNVERIFIED_MODEL_USCC", f"{field_path}/uscc",
-                  f"模型候选统一社会信用代码格式不合法：{uscc_span.text!r}")
-        else:
-            org_obj["uscc"] = uscc_span.text
-            org_obj["uscc_prov"] = ctx.prov(uscc_span, confidence=confidence, method="model")
+        if uscc_quote is not None:
+            uscc_span = verify_quote_span(doc, uscc_quote, hint_block=u_hb)
+            if uscc_span is None:
+                _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{field_path}/uscc",
+                      f"模型候选统一社会信用代码未在原文逐字命中：{uscc_quote!r}")
+            elif not USCC_RE.fullmatch(uscc_span.text):
+                _warn(warnings, "UNVERIFIED_MODEL_USCC", f"{field_path}/uscc",
+                      f"模型候选统一社会信用代码格式不合法：{uscc_span.text!r}")
+            else:
+                org_obj["uscc"] = uscc_span.text
+                org_obj["uscc_prov"] = ctx.prov(uscc_span, confidence=confidence, method="model")
     return org_obj
 
 
@@ -266,8 +379,6 @@ def _verify_subject_categories(
             continue
         if code in seen_codes:
             continue
-        # Deliberately ignore any untrusted LLM hint_block so source_field="/title/value"
-        # can NEVER anchor outside the verified title span.
         quote, _ = _unwrap_quote(item.get("evidence_quote"), None)
         if not quote or not quote.strip():
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
@@ -297,6 +408,172 @@ def _verify_subject_categories(
     return verified
 
 
+def _verify_contacts(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_contacts: object,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    if not isinstance(raw_contacts, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str | None, str | None, str | None]] = set()
+    for idx, item in enumerate(raw_contacts):
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in VALID_CONTACT_ROLES:
+            continue
+        entry: dict = {"role": role}
+        for field_name, quote_key in (("name", "name_quote"), ("phone", "phone_quote"), ("email", "email_quote")):
+            q, hb = _unwrap_quote(item.get(quote_key), _hint_block(item, field_name))
+            if q is None:
+                continue
+            span = verify_quote_span(doc, q, hint_block=hb)
+            if span is None:
+                _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/contacts/{idx}/{field_name}",
+                      f"模型候选联系人字段未在原文逐字命中：{q!r}")
+                continue
+            entry[field_name] = span.text
+            entry[f"{field_name}_prov"] = ctx.prov(span, confidence=confidence, method="model")
+        if len(entry) == 1:
+            continue
+        dedup_key = (role, entry.get("name"), entry.get("phone"), entry.get("email"))
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        out.append(entry)
+    return out
+
+
+def _verify_lot_deadlines(
+    doc: Document,
+    ctx: ExtractionContext,
+    lot_key: str,
+    raw_deadlines: object,
+    lot_path: str,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    if not isinstance(raw_deadlines, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, item in enumerate(raw_deadlines):
+        if not isinstance(item, dict):
+            continue
+        dtype = item.get("type")
+        if dtype not in VALID_DEADLINE_TYPES:
+            continue
+        at = _verify_instant(
+            doc, ctx, item.get("at_quote"), _hint_block(item, "at"),
+            f"{lot_path}/deadlines/{idx}/at", confidence, warnings,
+        )
+        if at is None:
+            continue
+        key = (dtype, at["value"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "id": ctx.new_id("ddl", lot_key, dtype, at["value"]),
+            "type": dtype,
+            "at": at,
+        })
+    return out
+
+
+def _verify_lot_items(
+    doc: Document,
+    ctx: ExtractionContext,
+    lot_key: str,
+    raw_items: object,
+    lot_path: str,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    seen_names: set[str] = set()
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        item_path = f"{lot_path}/items/{idx}"
+        name = _verify_text(
+            doc, ctx, item.get("name_quote"), _hint_block(item, "name"),
+            f"{item_path}/name", confidence, warnings,
+        )
+        if name is None or name["value"] in seen_names:
+            continue
+        seen_names.add(name["value"])
+        entry: dict = {
+            "id": ctx.new_id("itm", lot_key, str(len(out)), name["value"]),
+            "name": name,
+        }
+        for field_name, quote_key in (
+            ("spec", "spec_quote"),
+            ("brand_required", "brand_required_quote"),
+            ("model_required", "model_required_quote"),
+            ("unit_price_unit", "unit_price_unit_quote"),
+        ):
+            if (val := _verify_text(
+                doc, ctx, item.get(quote_key), _hint_block(item, field_name),
+                f"{item_path}/{field_name}", confidence, warnings,
+            )) is not None:
+                entry[field_name] = val
+
+        qty_q, qty_hb = _unwrap_quote(item.get("quantity_quote"), _hint_block(item, "quantity"))
+        if qty_q is not None:
+            qty_span = verify_quote_span(doc, qty_q, hint_block=qty_hb)
+            if qty_span is None:
+                _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{item_path}/quantity",
+                      f"模型候选数量未在原文逐字命中：{qty_q!r}")
+            elif not POSITIVE_DECIMAL_RE.fullmatch(qty_span.text.strip().replace(",", "")):
+                _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
+                      f"模型候选数量不是合法非负十进制数字：{qty_span.text!r}")
+            else:
+                unit_span = None
+                unit_q, unit_hb = _unwrap_quote(item.get("unit_quote"), _hint_block(item, "unit"))
+                if unit_q is not None:
+                    unit_span = verify_quote_span(doc, unit_q, hint_block=unit_hb)
+                if (qty_obj := ctx.quantity(qty_span, unit_span=unit_span, confidence=confidence, method="model")) is not None:
+                    entry["quantity"] = qty_obj
+
+        if (unit_price := _verify_money(
+            doc, ctx, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
+            f"{item_path}/unit_price", confidence, warnings,
+        )) is not None:
+            entry["unit_price"] = unit_price
+
+        out.append(entry)
+    return out
+
+
+def _verify_lot_conditions(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_cond: object,
+    lot_path: str,
+    confidence: float,
+    warnings: list[dict],
+) -> dict | None:
+    if not isinstance(raw_cond, dict):
+        return None
+    cond: dict = {}
+    for field_name in VALID_CONDITION_FIELDS:
+        raw_val = raw_cond.get(f"{field_name}_quote")
+        if raw_val is None:
+            continue
+        if (val := _verify_text(
+            doc, ctx, raw_val, _hint_block(raw_cond, field_name),
+            f"{lot_path}/conditions/{field_name}", confidence, warnings,
+        )) is not None:
+            cond[field_name] = val
+    return cond or None
+
+
 def verify_model_extraction(
     doc: Document,
     ctx: ExtractionContext,
@@ -318,7 +595,8 @@ def verify_model_extraction(
         _warn(res.warnings, "INVALID_MODEL_CANDIDATE", "", "模型候选输出必须为对象")
         return res
 
-    if candidate.get("non_procurement") is True and base_fact is None:
+    is_non_proc = candidate.get("non_procurement") is True or candidate.get("is_procurement_notice") is False
+    if is_non_proc and base_fact is None:
         _warn(res.warnings, "NON_PROCUREMENT_DOCUMENT", "", "模型判定文档为非采购类页面")
         return res
 
@@ -340,49 +618,36 @@ def verify_model_extraction(
                               "/title", confidence, warnings)) is not None:
         fact["title"] = title
 
-    if (code := _verify_text(doc, staged, candidate.get("project_code_quote"), _hint_block(candidate, "project_code"),
-                             "/project_code", confidence, warnings)) is not None:
-        fact["project_code"] = code
+    for field_name, quote_key in (
+        ("notice_code", "notice_code_quote"),
+        ("project_code", "project_code_quote"),
+        ("approval_code", "approval_code_quote"),
+        ("funding_source", "funding_source_quote"),
+    ):
+        if (val := _verify_text(doc, staged, candidate.get(quote_key), _hint_block(candidate, field_name),
+                                f"/{field_name}", confidence, warnings)) is not None:
+            fact[field_name] = val
 
-    if (buyer := _verify_org(doc, staged, candidate.get("buyer_quote"), _hint_block(candidate, "buyer"),
-                             candidate.get("buyer_uscc_quote"), _hint_block(candidate, "buyer_uscc"),
-                             "/buyer", confidence, warnings)) is not None:
-        fact["buyer"] = buyer
+    for field_name in ("buyer", "agency", "project_owner", "single_source_supplier"):
+        if (org := _verify_org(
+            doc, staged,
+            candidate.get(f"{field_name}_quote"), _hint_block(candidate, field_name),
+            candidate.get(f"{field_name}_uscc_quote"), _hint_block(candidate, f"{field_name}_uscc"),
+            f"/{field_name}", confidence, warnings,
+        )) is not None:
+            fact[field_name] = org
 
-    if (agency := _verify_org(doc, staged, candidate.get("agency_quote"), _hint_block(candidate, "agency"),
-                              candidate.get("agency_uscc_quote"), _hint_block(candidate, "agency_uscc"),
-                              "/agency", confidence, warnings)) is not None:
-        fact["agency"] = agency
+    for field_name in ("budget", "max_price", "award_amount"):
+        if (money := _verify_money(doc, staged, candidate.get(f"{field_name}_quote"),
+                                   _hint_block(candidate, field_name),
+                                   f"/{field_name}", confidence, warnings)) is not None:
+            fact[field_name] = money
 
-    if (owner := _verify_org(doc, staged, candidate.get("project_owner_quote"), _hint_block(candidate, "project_owner"),
-                             candidate.get("project_owner_uscc_quote"), _hint_block(candidate, "project_owner_uscc"),
-                             "/project_owner", confidence, warnings)) is not None:
-        fact["project_owner"] = owner
-
-    if (budget := _verify_money(doc, staged, candidate.get("budget_quote"), _hint_block(candidate, "budget"),
-                                "/budget", confidence, warnings)) is not None:
-        fact["budget"] = budget
-
-    if (max_price := _verify_money(doc, staged, candidate.get("max_price_quote"), _hint_block(candidate, "max_price"),
-                                   "/max_price", confidence, warnings)) is not None:
-        fact["max_price"] = max_price
-
-    if (award_amount := _verify_money(doc, staged, candidate.get("award_amount_quote"),
-                                      _hint_block(candidate, "award_amount"),
-                                      "/award_amount", confidence, warnings)) is not None:
-        fact["award_amount"] = award_amount
-
-    pub_quote, pub_hint = _unwrap_quote(candidate.get("published_at_quote"), _hint_block(candidate, "published_at"))
-    if pub_quote is not None:
-        pub_span = verify_quote_span(doc, pub_quote, hint_block=pub_hint)
-        if pub_span is None:
-            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", "/published_at", "模型提供的发布时间原文未能逐字定位，已省略")
-        else:
-            parsed_pub = staged.instant(pub_span, confidence=confidence, method="model")
-            if parsed_pub is not None:
-                fact["published_at"] = parsed_pub
-            else:
-                _warn(warnings, "UNVERIFIED_MODEL_DATE", "/published_at", "模型提供的发布时间无法确定性解析，已省略")
+    if (parsed_pub := _verify_instant(
+        doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
+        "/published_at", confidence, warnings,
+    )) is not None:
+        fact["published_at"] = parsed_pub
 
     loc_quote, loc_hint = _unwrap_quote(candidate.get("location_quote"), _hint_block(candidate, "location"))
     if loc_quote is not None:
@@ -403,6 +668,13 @@ def verify_model_extraction(
     trading_sys = candidate.get("trading_system")
     if isinstance(trading_sys, str) and trading_sys in VALID_TRADING_SYSTEMS:
         fact["trading_system"] = trading_sys
+
+    method = candidate.get("method")
+    if isinstance(method, str) and method in VALID_METHODS:
+        fact["method"] = method
+
+    if (contacts := _verify_contacts(doc, staged, candidate.get("contacts"), confidence, warnings)):
+        fact["contacts"] = contacts
 
     # Determine anchor title text & exact locator for subject_categories (/title/value).
     anchor_title_text: str | None = None
@@ -452,12 +724,51 @@ def verify_model_extraction(
             "/contract/amount", confidence, warnings,
         )
         if supplier is not None and amount is not None:
-            fact["contract"] = {
+            ctr_obj: dict = {
                 "id": contract_staged.new_id("ctr", supplier["name_raw"], amount["value"]),
                 "supplier": supplier,
                 "amount": amount,
             }
-            staged.evidence.update(contract_staged.evidence)
+        elif enrichment_mode:
+            ctr_obj = {}
+        else:
+            ctr_obj = None
+
+        if ctr_obj is not None:
+            if (signed_at := _verify_instant(
+                doc, contract_staged, contract_cand.get("signed_at_quote"), _hint_block(contract_cand, "signed_at"),
+                "/contract/signed_at", confidence, warnings,
+            )) is not None:
+                ctr_obj["signed_at"] = signed_at
+            term_start = _verify_instant(
+                doc, contract_staged, contract_cand.get("term_start_quote"), _hint_block(contract_cand, "term_start"),
+                "/contract/term_start", confidence, warnings,
+            )
+            term_end = _verify_instant(
+                doc, contract_staged, contract_cand.get("term_end_quote"), _hint_block(contract_cand, "term_end"),
+                "/contract/term_end", confidence, warnings,
+            )
+            if term_start is not None and term_end is not None:
+                ts = datetime.fromisoformat(term_start["value"].replace("Z", "+00:00"))
+                te = datetime.fromisoformat(term_end["value"].replace("Z", "+00:00"))
+                if ts <= te:
+                    ctr_obj["term_start"] = term_start
+                    ctr_obj["term_end"] = term_end
+                else:
+                    _warn(warnings, "UNVERIFIED_MODEL_DATE", "/contract/term_end", "模型候选合同期限倒置，已省略")
+            elif term_start is not None:
+                ctr_obj["term_start"] = term_start
+            elif term_end is not None:
+                ctr_obj["term_end"] = term_end
+            for cf, cq in (("code", "code_quote"), ("name", "name_quote")):
+                if (cv := _verify_text(
+                    doc, contract_staged, contract_cand.get(cq), _hint_block(contract_cand, cf),
+                    f"/contract/{cf}", confidence, warnings,
+                )) is not None:
+                    ctr_obj[cf] = cv
+            if ctr_obj:
+                fact["contract"] = ctr_obj
+                staged.evidence.update(contract_staged.evidence)
 
     lots: list[dict] = []
     seen_lot_keys: set[str] = set()
@@ -474,8 +785,43 @@ def verify_model_extraction(
 
             lot_obj: dict = {"lot_key": lot_key}
             lot_path = f"/lots/{len(lots)}"
-            bid_results: list[dict] = []
 
+            if (lot_name := _verify_text(
+                doc, staged, raw_lot.get("name_quote"), _hint_block(raw_lot, "name"),
+                f"{lot_path}/name", confidence, warnings,
+            )) is not None:
+                lot_obj["name"] = lot_name
+
+            for mf in ("budget", "max_price", "bid_bond", "document_fee"):
+                if (mv := _verify_money(
+                    doc, staged, raw_lot.get(f"{mf}_quote"), _hint_block(raw_lot, mf),
+                    f"{lot_path}/{mf}", confidence, warnings,
+                )) is not None:
+                    lot_obj[mf] = mv
+
+            eval_m = raw_lot.get("evaluation_method")
+            if isinstance(eval_m, str) and eval_m in VALID_EVALUATION_METHODS:
+                lot_obj["evaluation_method"] = eval_m
+
+            if isinstance(raw_lot.get("consortium_allowed"), bool):
+                lot_obj["consortium_allowed"] = raw_lot["consortium_allowed"]
+
+            if (deadlines := _verify_lot_deadlines(
+                doc, staged, lot_key, raw_lot.get("deadlines"), lot_path, confidence, warnings
+            )):
+                lot_obj["deadlines"] = deadlines
+
+            if (items := _verify_lot_items(
+                doc, staged, lot_key, raw_lot.get("items"), lot_path, confidence, warnings
+            )):
+                lot_obj["items"] = items
+
+            if (cond := _verify_lot_conditions(
+                doc, staged, raw_lot.get("conditions"), lot_path, confidence, warnings
+            )) is not None:
+                lot_obj["conditions"] = cond
+
+            bid_results: list[dict] = []
             raw_results = raw_lot.get("bid_results")
             if isinstance(raw_results, list):
                 for br_idx, raw_br in enumerate(raw_results):
@@ -563,7 +909,10 @@ def verify_model_extraction(
                                           f"{br_path}/consortium_members/{m_idx}",
                                           "联合体成员标注为详见附件，未伪造组织实体")
                                 continue
-                            m_span = verify_quote_span(doc, m_quote, hint_block=m_hb)
+                            m_stripped = ORG_LABEL_PREFIX_RE.sub("", m_quote).strip()
+                            m_span = verify_quote_span(doc, m_stripped, hint_block=m_hb) if m_stripped else None
+                            if m_span is None and m_stripped != m_quote:
+                                m_span = verify_quote_span(doc, m_quote, hint_block=m_hb)
                             if m_span is None:
                                 _warn(warnings, "UNVERIFIED_MODEL_QUOTE",
                                       f"{br_path}/consortium_members/{m_idx}",
@@ -585,7 +934,6 @@ def verify_model_extraction(
     fact["lots"] = lots or [{"lot_key": "1"}]
 
     if not enrichment_mode:
-        # Enforce mandatory notice.schema.json invariants before emitting the fact or committing evidence.
         missing_required = False
         if "title" not in fact:
             missing_required = True
@@ -625,8 +973,8 @@ def merge_verified_fact(
     """把已逐字核验的 LLM 增强字段安全合入确定性规则事实。
 
     规则不变式：
-      - 绝不覆盖确定性规则已提取出的合法字段与 notice_type；
-      - 仅在缺失时补充标量、组织、USCC、主题品类以及 award/candidate 的 bid_results；
+      - 绝不覆盖确定性规则已提取出的合法字段、标包元数据与 notice_type；
+      - 仅在缺失时补充标量、组织、USCC、联系人、主题品类、标包元数据以及 award/candidate 的 bid_results；
       - 自动清除已被补齐的 NO_RESULT / MISSING_KEY_FIELD 告警；
       - 最终证据字典严格裁剪到合并后事实引用的 ev_ 集合，杜绝孤儿证据。
     """
@@ -660,6 +1008,37 @@ def merge_verified_fact(
             merged[org_field]["uscc"] = llm_fact[org_field]["uscc"]
             merged[org_field]["uscc_prov"] = copy.deepcopy(llm_fact[org_field]["uscc_prov"])
             fields_added.append(f"{org_field}.uscc")
+
+    if not merged.get("contacts") and llm_fact.get("contacts"):
+        merged["contacts"] = copy.deepcopy(llm_fact["contacts"])
+        fields_added.append("contacts")
+
+    # Enrich missing contract metadata sub-fields without overwriting deterministic contract fields.
+    if (
+        notice_type == "contract"
+        and isinstance(merged.get("contract"), dict)
+        and isinstance(llm_fact.get("contract"), dict)
+    ):
+        base_ctr = merged["contract"]
+        llm_ctr = llm_fact["contract"]
+        for cf in ("signed_at", "code", "name"):
+            if cf not in base_ctr and cf in llm_ctr:
+                base_ctr[cf] = copy.deepcopy(llm_ctr[cf])
+                fields_added.append(f"contract.{cf}")
+        cand_start = base_ctr.get("term_start") or llm_ctr.get("term_start")
+        cand_end = base_ctr.get("term_end") or llm_ctr.get("term_end")
+        terms_ok = True
+        if cand_start is not None and cand_end is not None:
+            ts = datetime.fromisoformat(cand_start["value"].replace("Z", "+00:00"))
+            te = datetime.fromisoformat(cand_end["value"].replace("Z", "+00:00"))
+            terms_ok = ts <= te
+        if terms_ok:
+            if "term_start" not in base_ctr and "term_start" in llm_ctr:
+                base_ctr["term_start"] = copy.deepcopy(llm_ctr["term_start"])
+                fields_added.append("contract.term_start")
+            if "term_end" not in base_ctr and "term_end" in llm_ctr:
+                base_ctr["term_end"] = copy.deepcopy(llm_ctr["term_end"])
+                fields_added.append("contract.term_end")
 
     # Subject categories must anchor verbatim inside merged["title"]["value"] & its title locator.
     if not merged.get("subject_categories") and llm_fact.get("subject_categories"):
@@ -705,12 +1084,32 @@ def merge_verified_fact(
                 merged["subject_categories"] = valid_cats
                 fields_added.append("subject_categories")
 
+    # Merge missing lot-level metadata (deadlines, items, conditions, lot budgets, etc.) onto matching lot_key
+    # without overwriting any deterministic lot field.
+    base_lots = merged.get("lots") or []
+    llm_lots = llm_fact.get("lots") or []
+    base_by_key = {
+        lot["lot_key"]: lot for lot in base_lots if isinstance(lot, dict) and "lot_key" in lot
+    }
+    lot_meta_added: set[str] = set()
+    for llm_lot in llm_lots:
+        if not isinstance(llm_lot, dict):
+            continue
+        lkey = llm_lot.get("lot_key")
+        if lkey not in base_by_key:
+            continue
+        target_lot = base_by_key[lkey]
+        for lf in _MERGEABLE_LOT_FIELDS:
+            if lf not in target_lot and lf in llm_lot:
+                target_lot[lf] = copy.deepcopy(llm_lot[lf])
+                lot_meta_added.add(f"lots.{lf}")
+    for lf in sorted(lot_meta_added):
+        fields_added.append(lf)
+
     # Fill bid_results / result_details_pending ONLY when base_fact lacks results on award/candidate notices,
     # while NEVER overwriting deterministic lot-level fields (ending, conditions, budget, deadlines, etc.).
     if notice_type in ("award", "candidate"):
-        base_lots = merged.get("lots") or []
         base_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in base_lots)
-        llm_lots = llm_fact.get("lots") or []
         llm_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in llm_lots)
         if not base_has_results:
             if llm_has_results and llm_fact.get("notice_type") == notice_type:
@@ -748,10 +1147,6 @@ def merge_verified_fact(
                         merged.pop("result_details_pending", None)
                         fields_added.append("lots.bid_results")
                     else:
-                        # Preserve all existing deterministic lot fields; merge bid_results onto matching lots.
-                        base_by_key = {
-                            lot["lot_key"]: lot for lot in base_lots if isinstance(lot, dict) and "lot_key" in lot
-                        }
                         added_any = False
                         for llm_lot in cleaned_lots:
                             brs = llm_lot.get("bid_results")

@@ -94,6 +94,7 @@ class AmendmentNoticeExtractor:
             ctx,
             fact,
             extra_published_labels=["更正日期", "变更日期", "澄清日期", "补充公告日期"],
+            title_span=title_span,
         )
         res.facts.append(fact)
         return res

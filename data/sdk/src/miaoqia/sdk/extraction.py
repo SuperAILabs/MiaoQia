@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
@@ -16,6 +17,7 @@ from .regions import resolve_region
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 VALID_METHODS = ("rule", "model", "manual")
+_DECIMAL_RE = re.compile(r"^-?[0-9]+(?:\.[0-9]+)?$")
 
 
 def _validate_method(method: str) -> str:
@@ -133,10 +135,8 @@ class ExtractionContext:
     def quantity(self, span: Span, unit_span: Span | None = None, confidence: float = 0.95,
                  *, method: str = "rule") -> dict | None:
         _validate_method(method)
-        value = span.text.replace(",", "")
-        try:
-            float(value)
-        except ValueError:
+        value = span.text.strip().replace(",", "")
+        if not _DECIMAL_RE.fullmatch(value):
             return None
         out = {"value": value, "prov": self.prov(span, confidence, method=method)}
         if unit_span is not None:
