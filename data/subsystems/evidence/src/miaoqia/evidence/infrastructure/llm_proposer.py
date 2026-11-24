@@ -51,8 +51,9 @@ Return ONLY a single JSON object with keys from:
 Rules:
 1. Every *_quote value and every subject_categories[].evidence_quote MUST appear VERBATIM inside one of the numbered blocks below (do NOT paraphrase, translate, or add punctuation).
 2. Each subject_categories[].evidence_quote MUST be an exact substring of title_quote.
-3. Omit any field not explicitly present in the document.
-4. For candidates (stage="candidate") or framework_shortlist, NEVER set is_winner=true.
+3. For buyer_quote, agency_quote, project_owner_quote, supplier_quote, and bidder_quote, quote ONLY the organization name itself without leading labels such as "采购人：" or "招标人：".
+4. Omit any field not explicitly present in the document.
+5. For candidates (stage="candidate") or framework_shortlist, NEVER set is_winner=true.
 """
 
 
@@ -118,12 +119,17 @@ def _nonneg_int(value: object) -> int:
     return value if type(value) is int and value >= 0 else 0
 
 
+_TRANSIENT_HTTP_CODES = frozenset({429, 502, 503, 504})
+
+
 @dataclass(frozen=True)
 class OpenAICompatibleProposer:
     base_url: str
     api_key: str
     model: str
     timeout_seconds: float = 20.0
+    max_retries: int = 2
+    retry_backoff_seconds: float = 1.5
 
     def __post_init__(self) -> None:
         parsed = urllib.parse.urlsplit(self.base_url.strip())
@@ -144,6 +150,14 @@ class OpenAICompatibleProposer:
             or not (0 < self.timeout_seconds <= 120)
         ):
             raise ValueError("invalid LLM verify timeout_seconds")
+        if type(self.max_retries) is not int or not (0 <= self.max_retries <= 5):
+            raise ValueError("invalid LLM verify max_retries")
+        if (
+            type(self.retry_backoff_seconds) not in (int, float)
+            or not math.isfinite(self.retry_backoff_seconds)
+            or not (0 <= self.retry_backoff_seconds <= 10)
+        ):
+            raise ValueError("invalid LLM verify retry_backoff_seconds")
 
     @property
     def endpoint(self) -> str:
@@ -173,54 +187,64 @@ class OpenAICompatibleProposer:
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            self.endpoint,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        try:
-            with opener.open(req, timeout=self.timeout_seconds) as resp:
-                raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+        envelope = None
+        latency_ms = 0
+        for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(
+                self.endpoint,
+                data=body_bytes,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with opener.open(req, timeout=self.timeout_seconds) as resp:
+                    raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+                    latency_ms = max(0, int((time.monotonic() - started) * 1000))
+                    if len(raw) > _MAX_RESPONSE_BYTES:
+                        log.warning("llm proposer response exceeded cap model=%s", self.model)
+                        return ProposalOutcome(
+                            candidate=None,
+                            status="error",
+                            model=self.model,
+                            latency_ms=latency_ms,
+                            error="response_too_large",
+                        )
+                    envelope = json.loads(raw.decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as exc:
                 latency_ms = max(0, int((time.monotonic() - started) * 1000))
-                if len(raw) > _MAX_RESPONSE_BYTES:
-                    log.warning("llm proposer response exceeded cap model=%s", self.model)
-                    return ProposalOutcome(
-                        candidate=None,
-                        status="error",
-                        model=self.model,
-                        latency_ms=latency_ms,
-                        error="response_too_large",
-                    )
-                envelope = json.loads(raw.decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            latency_ms = max(0, int((time.monotonic() - started) * 1000))
-            log.warning("llm proposer http error model=%s status=%s", self.model, exc.code)
-            return ProposalOutcome(
-                candidate=None,
-                status="error",
-                model=self.model,
-                latency_ms=latency_ms,
-                error=f"http_{exc.code}",
-            )
-        except (
-            urllib.error.URLError,
-            http.client.HTTPException,
-            TimeoutError,
-            OSError,
-            json.JSONDecodeError,
-            UnicodeDecodeError,
-        ) as exc:
-            latency_ms = max(0, int((time.monotonic() - started) * 1000))
-            log.warning("llm proposer call failed model=%s error=%s", self.model, type(exc).__name__)
-            return ProposalOutcome(
-                candidate=None,
-                status="error",
-                model=self.model,
-                latency_ms=latency_ms,
-                error=type(exc).__name__,
-            )
+                if exc.code in _TRANSIENT_HTTP_CODES and attempt < self.max_retries:
+                    log.info("llm proposer transient http=%s attempt=%d/%d retrying", exc.code, attempt + 1, self.max_retries + 1)
+                    if self.retry_backoff_seconds > 0:
+                        time.sleep(self.retry_backoff_seconds * (attempt + 1))
+                    continue
+                log.warning("llm proposer http error model=%s status=%s", self.model, exc.code)
+                return ProposalOutcome(
+                    candidate=None,
+                    status="error",
+                    model=self.model,
+                    latency_ms=latency_ms,
+                    error=f"http_{exc.code}",
+                )
+            except (
+                urllib.error.URLError,
+                http.client.HTTPException,
+                TimeoutError,
+                OSError,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+            ) as exc:
+                latency_ms = max(0, int((time.monotonic() - started) * 1000))
+                log.warning("llm proposer call failed model=%s error=%s", self.model, type(exc).__name__)
+                return ProposalOutcome(
+                    candidate=None,
+                    status="error",
+                    model=self.model,
+                    latency_ms=latency_ms,
+                    error=type(exc).__name__,
+                )
 
         usage = envelope.get("usage") if isinstance(envelope, dict) else None
         prompt_tokens = _nonneg_int(usage.get("prompt_tokens")) if isinstance(usage, dict) else 0

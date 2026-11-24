@@ -87,6 +87,7 @@ def test_migration_0002_upgrade_downgrade_roundtrip(pg_factory):
 
 def test_proposer_with_usage_and_env_builder(monkeypatch):
     responses = [
+        (502, {"error": "transient bad gateway"}),
         (
             200,
             {
@@ -94,7 +95,8 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
                 "usage": {"prompt_tokens": 123, "completion_tokens": 45},
             },
         ),
-        (502, {"error": "bad gateway"}),
+        (502, {"error": "persistent bad gateway"}),
+        (502, {"error": "persistent bad gateway"}),
     ]
     call_idx = {"n": 0}
     seen_headers: list[dict[str, str]] = []
@@ -120,13 +122,17 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
     thread.start()
     try:
         base = f"http://127.0.0.1:{server.server_port}/v1"
-        proposer = OpenAICompatibleProposer(base_url=base, api_key="test-key", model="gpt-6-luna", timeout_seconds=10.0)
+        proposer = OpenAICompatibleProposer(
+            base_url=base, api_key="test-key", model="gpt-6-luna",
+            timeout_seconds=10.0, max_retries=1, retry_backoff_seconds=0.0,
+        )
         doc = Document({
             "snapshot_ref": "snp_" + "A" * 26,
             "pipeline_version": "doc.html@1.0.0",
             "media_type": "text/html",
             "blocks": [{"index": 0, "kind": "heading", "text": "测试标题"}],
         })
+        # First request gets 502, automatically retries and succeeds!
         ok = proposer.propose_with_usage(doc)
         assert ok.status == "ok"
         assert ok.candidate == {"notice_type": "tender", "title_quote": "测试标题"}
@@ -135,11 +141,14 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         assert ok.latency_ms >= 0
         assert seen_headers[0].get("user-agent") == "miaoqia-evidence/0.1"
         assert seen_headers[0].get("accept") == "application/json"
+        assert call_idx["n"] == 2
 
+        # Persistent 502 exhausts retry budget cleanly.
         err = proposer.propose_with_usage(doc)
         assert err.status == "error"
         assert err.candidate is None
         assert err.error == "http_502"
+        assert call_idx["n"] == 4
     finally:
         server.shutdown()
         server.server_close()
