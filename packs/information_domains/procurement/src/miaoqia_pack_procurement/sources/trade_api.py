@@ -1,6 +1,7 @@
 """JSON and form protocols for local and specialist procurement notice sources."""
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import Callable
@@ -502,7 +503,7 @@ class M2BidList(_JsonNotice):
     windowed = True
     page_size = 100
     title_fields = ("noticeName", "projectName")
-    content_fields = ("context", "content")
+    content_fields = ("context", "content", "publicityContent")
     headers = ACCEPT_JSON + (("Referer", f"{portal}/bid-list?platformKey=M2"),)
     attachment_host = "guangzc-pd-file.obs.cn-north-1.myhuaweicloud.com"
     attachment_path = re.compile(r"/upload1/[0-9a-f]{32}/20[0-9]{2}(?:0[1-9]|1[0-2])/[0-9a-f]{32}\.(docx|xls|pdf)", re.I)
@@ -608,6 +609,28 @@ class M2BidList(_JsonNotice):
     @staticmethod
     def document_payload(envelope: dict) -> dict:
         return _object(envelope, "data")
+
+    def render_document(self, payload: dict) -> str:
+        if _first_text(payload, *self.content_fields):
+            return super().render_document(payload)
+        title = _first_text(payload, *self.title_fields)
+        parts = self._file_parts(payload)
+        names = [part.name for part in parts if part.name]
+        if not title or not names:
+            raise ValueError("announcement title or body missing")
+        lines = [f"<h1>{html.escape(title)}</h1>"]
+        for field_name, label in (
+            ("tenderCode", "项目编号"),
+            ("tenderCompanyName", "招标人"),
+            ("publishedAt", "发布时间"),
+            ("address", "项目地点"),
+            ("bidDeadlineTime", "投标截止时间"),
+        ):
+            val = _first_text(payload, field_name)
+            if val:
+                lines.append(f"<p>{label}：{html.escape(val)}</p>")
+        lines.append(f"<p>详见附件：{html.escape('、'.join(names))}</p>")
+        return f"<html><body>{''.join(lines)}</body></html>"
 
 
 class YmzecTradeInfo(_JsonNotice):

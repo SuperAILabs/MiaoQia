@@ -245,3 +245,32 @@ def test_llm_verified_verifies_max_price_published_at_location_and_pdf_pending()
     res_pend = pend_ext.extract(pdf_doc, ctx_pend)
     assert len(res_pend.facts) == 1 and res_pend.facts[0]["result_details_pending"] is True
     assert validate_extraction(pdf_doc, res_pend.facts, ctx_pend.evidence, semantic_validator=validate) == []
+
+
+def test_m2_attachment_only_notice_renders_metadata_and_empty_files_still_rejected():
+    import pytest
+
+    adapters = load_documents(PACKS)
+    m2 = adapters["m2-bid-list"]
+    att_only_raw = json.dumps({
+        "code": 200,
+        "data": {
+            "tenderInfoId": "25989",
+            "noticeName": "浦东新区幕墙及门窗工程钢材采购招标公告",
+            "tenderCode": "M2-2026-25989",
+            "tenderCompanyName": "上海浦东某建设有限公司",
+            "publishedAt": "2026-11-20 10:00:00",
+            "address": "上海市浦东新区",
+            "context": "",
+            "files": [{"id": "2122640517246799873", "name": "招标文件.doc", "url": "https://example.invalid/a.doc"}],
+        },
+    }).encode("utf-8")
+    fact = _extract_single(m2.to_html(att_only_raw), "m2-bid-list")
+    assert fact["notice_type"] == "tender"
+    assert fact["project_code"]["value"] == "M2-2026-25989"
+    assert fact["buyer"]["name_raw"] == "上海浦东某建设有限公司"
+    assert fact["location"]["code"] == "310000"
+
+    empty_raw = json.dumps({"data": {"noticeName": "无正文无附件公告", "context": "", "files": []}}).encode("utf-8")
+    with pytest.raises(ValueError, match="announcement title or body missing"):
+        m2.to_html(empty_raw)
