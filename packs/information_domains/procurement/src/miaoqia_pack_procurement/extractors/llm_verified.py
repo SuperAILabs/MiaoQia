@@ -8,21 +8,53 @@
   - 所有金额经 ctx.money(..., method="model") 确定性解析，拒绝百分比/费率与不可解析文本（UNVERIFIED_MODEL_MONEY）；
   - USCC 须同时通过逐字定位与 18 位格式校验，附带 method="model" 的 uscc_prov；
   - “详见附件”绝不在任何组织槽位生成组织实体，结果槽位转为 result_details_pending + RESULT_DETAILS_PENDING；
-  - candidate 阶段永不标记 is_winner=True，framework_shortlist 永不标记 is_winner=True。
+  - candidate 阶段永不标记 is_winner=True，framework_shortlist 永不标记 is_winner=True；
+  - subject_categories 必须命中白名单类目编码，且证据原文须为公告标题（/title/value）的逐字子串。
 """
 from __future__ import annotations
 
+import copy
 import math
 import re
 from collections.abc import Callable
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, verify_quote_span
+from miaoqia.sdk.validation import evidence_links
 
-SUPPORTED_NOTICE_TYPES = ("tender", "award", "candidate", "contract")
+SUPPORTED_NOTICE_TYPES = ("tender", "award", "candidate", "contract", "intent")
 VALID_RESULT_KINDS = ("contract_award", "framework_shortlist")
 VALID_PRICE_KINDS = ("total", "unit", "annual_unit_sum", "estimated_total")
+VALID_PROCUREMENT_CATEGORIES = ("goods", "works", "services")
+VALID_TRADING_SYSTEMS = ("government_procurement", "construction_bidding", "soe_procurement")
+SUBJECT_CATEGORY_SCHEME = "miaoqia:procurement-subject"
+SUBJECT_CATEGORY_SCHEME_VERSION = "1.0.0"
+SUBJECT_CATEGORY_CODES = (
+    "construction_engineering",
+    "municipal_infrastructure",
+    "it_software",
+    "medical_equipment",
+    "electrical_power",
+    "building_materials",
+    "property_service",
+    "consulting_design",
+    "environmental_protection",
+    "transport_logistics",
+    "industrial_equipment",
+    "office_supplies",
+)
 USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
 PENDING_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
+
+_MERGEABLE_SCALAR_FIELDS = (
+    "project_code",
+    "budget",
+    "max_price",
+    "published_at",
+    "location",
+    "procurement_category",
+    "trading_system",
+)
+_MERGEABLE_ORG_FIELDS = ("buyer", "agency", "project_owner")
 
 
 def _validate_confidence(value: float) -> float:
@@ -152,14 +184,133 @@ def _verify_org(
     return org_obj
 
 
+def _locate_quote_in_title(
+    doc: Document,
+    quote: str,
+    title_text: str,
+    title_locator: dict | None,
+):
+    """在标题所在定位范围内严格定位子串，禁止外部 hint_block 越界指向正文块。"""
+    rel = title_text.find(quote)
+    if rel < 0:
+        return None
+    if isinstance(title_locator, dict) and isinstance(title_locator.get("block"), int):
+        t_block = title_locator["block"]
+        t_start = title_locator.get("char_start")
+        t_end = title_locator.get("char_end")
+        t_row = title_locator.get("row")
+        t_col = title_locator.get("col")
+        if isinstance(t_start, int) and isinstance(t_end, int):
+            for unit in doc.units():
+                if unit.block != t_block:
+                    continue
+                if t_row is not None and unit.row != t_row:
+                    continue
+                if t_col is not None and unit.col != t_col:
+                    continue
+                abs_start = t_start + rel
+                abs_end = abs_start + len(quote)
+                if abs_start >= t_start and abs_end <= t_end and abs_end <= len(unit.text):
+                    span = unit.span(abs_start, abs_end)
+                    if doc.quote(span.locator()) == quote:
+                        return span
+            return None
+        span = verify_quote_span(doc, quote, hint_block=t_block)
+        if span is not None and span.locator().get("block") == t_block:
+            return span
+        return None
+    return verify_quote_span(doc, quote)
+
+
+def _locator_within_title(locator: dict, title_locator: dict | None) -> bool:
+    if not isinstance(title_locator, dict):
+        return True
+    if locator.get("block") != title_locator.get("block"):
+        return False
+    for key in ("row", "col"):
+        if key in title_locator and locator.get(key) != title_locator.get(key):
+            return False
+    t_start = title_locator.get("char_start")
+    t_end = title_locator.get("char_end")
+    c_start = locator.get("char_start")
+    c_end = locator.get("char_end")
+    if isinstance(t_start, int) and isinstance(t_end, int):
+        if not (isinstance(c_start, int) and isinstance(c_end, int)):
+            return False
+        if c_start < t_start or c_end > t_end:
+            return False
+    return True
+
+
+def _verify_subject_categories(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_categories: object,
+    title_text: str | None,
+    title_locator: dict | None,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    """核验公告主题品类：类目编码须在白名单内，且证据定位必须严格落于标题原文区间内。"""
+    if not isinstance(raw_categories, list) or not title_text:
+        return []
+    verified: list[dict] = []
+    seen_codes: set[str] = set()
+    for idx, item in enumerate(raw_categories):
+        if not isinstance(item, dict):
+            continue
+        code = item.get("code")
+        if not isinstance(code, str) or code not in SUBJECT_CATEGORY_CODES:
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  f"模型候选主题品类编码不在白名单内：{code!r}")
+            continue
+        if code in seen_codes:
+            continue
+        # Deliberately ignore any untrusted LLM hint_block so source_field="/title/value"
+        # can NEVER anchor outside the verified title span.
+        quote, _ = _unwrap_quote(item.get("evidence_quote"), None)
+        if not quote or not quote.strip():
+            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
+                  "模型候选主题品类缺少标题原文依据")
+            continue
+        if quote not in title_text:
+            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
+                  f"模型候选主题品类依据不在公告标题内：{quote!r}")
+            continue
+        span = _locate_quote_in_title(doc, quote, title_text, title_locator)
+        if span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
+                  f"模型候选主题品类依据未在标题区间逐字命中：{quote!r}")
+            continue
+        seen_codes.add(code)
+        verified.append({
+            "category": {
+                "scheme": SUBJECT_CATEGORY_SCHEME,
+                "scheme_version": SUBJECT_CATEGORY_SCHEME_VERSION,
+                "code": code,
+                "confidence": round(confidence, 3),
+            },
+            "prov": ctx.prov(span, confidence=confidence, method="model"),
+            "scope": "notice_subject",
+            "source_field": "/title/value",
+        })
+    return verified
+
+
 def verify_model_extraction(
     doc: Document,
     ctx: ExtractionContext,
     candidate: dict,
     *,
     default_confidence: float = 0.85,
+    base_fact: dict | None = None,
+    base_evidence: dict[str, dict] | None = None,
 ) -> ExtractionResult:
-    """对模型产出的采购公告候选 JSON 做确定性逐字核验与语义约束检查。"""
+    """对模型产出的采购公告候选 JSON 做确定性逐字核验与语义约束检查。
+
+    当提供 base_fact 时进入增强核验模式：保留 base_fact 的公告类型与标题锚点，核验所有可补充字段
+    （含锚定于 base_fact 标题的 subject_categories），交由 merge_verified_fact 合并并再次校验。
+    """
     confidence = _validate_confidence(default_confidence)
 
     res = ExtractionResult()
@@ -167,11 +318,19 @@ def verify_model_extraction(
         _warn(res.warnings, "INVALID_MODEL_CANDIDATE", "", "模型候选输出必须为对象")
         return res
 
-    notice_type = candidate.get("notice_type")
-    if notice_type not in SUPPORTED_NOTICE_TYPES:
-        _warn(res.warnings, "INVALID_MODEL_CANDIDATE", "/notice_type",
-              f"不支持或缺失公告类型：{notice_type!r}")
+    if candidate.get("non_procurement") is True and base_fact is None:
+        _warn(res.warnings, "NON_PROCUREMENT_DOCUMENT", "", "模型判定文档为非采购类页面")
         return res
+
+    enrichment_mode = isinstance(base_fact, dict) and isinstance(base_fact.get("notice_type"), str)
+    if enrichment_mode:
+        notice_type = base_fact["notice_type"]
+    else:
+        notice_type = candidate.get("notice_type")
+        if notice_type not in SUPPORTED_NOTICE_TYPES:
+            _warn(res.warnings, "INVALID_MODEL_CANDIDATE", "/notice_type",
+                  f"不支持或缺失公告类型：{notice_type!r}")
+            return res
 
     staged = _scratch_ctx(ctx)
     warnings: list[dict] = []
@@ -237,6 +396,37 @@ def verify_model_extraction(
             else:
                 _warn(warnings, "UNVERIFIED_MODEL_REGION", "/location", "模型提供的项目地点无法映射国标区划码，已省略")
 
+    proc_cat = candidate.get("procurement_category")
+    if isinstance(proc_cat, str) and proc_cat in VALID_PROCUREMENT_CATEGORIES:
+        fact["procurement_category"] = proc_cat
+
+    trading_sys = candidate.get("trading_system")
+    if isinstance(trading_sys, str) and trading_sys in VALID_TRADING_SYSTEMS:
+        fact["trading_system"] = trading_sys
+
+    # Determine anchor title text & exact locator for subject_categories (/title/value).
+    anchor_title_text: str | None = None
+    anchor_title_locator: dict | None = None
+    if enrichment_mode and isinstance(base_fact.get("title"), dict):
+        anchor_title_text = base_fact["title"].get("value")
+        ev_id = (base_fact["title"].get("prov") or {}).get("evidence_ref")
+        if base_evidence and isinstance(ev_id, str) and ev_id in base_evidence:
+            loc = base_evidence[ev_id].get("locator")
+            if isinstance(loc, dict):
+                anchor_title_locator = loc
+    elif "title" in fact:
+        anchor_title_text = fact["title"]["value"]
+        ev_id = fact["title"]["prov"]["evidence_ref"]
+        if ev_id in staged.evidence:
+            loc = staged.evidence[ev_id].get("locator")
+            if isinstance(loc, dict):
+                anchor_title_locator = loc
+
+    if (subject_cats := _verify_subject_categories(
+        doc, staged, candidate.get("subject_categories"), anchor_title_text, anchor_title_locator, confidence, warnings
+    )):
+        fact["subject_categories"] = subject_cats
+
     pending_quote, pending_hint = _unwrap_quote(
         candidate.get("result_details_pending_quote"), _hint_block(candidate, "result_details_pending")
     )
@@ -298,9 +488,10 @@ def verify_model_extraction(
                     if bidder_quote is None:
                         continue
                     if PENDING_RE.search(bidder_quote):
-                        fact["result_details_pending"] = True
-                        _warn(warnings, "RESULT_DETAILS_PENDING", f"{br_path}/bidder",
-                              "结果主体标注为详见附件，未伪造组织实体")
+                        if notice_type in ("award", "candidate"):
+                            fact["result_details_pending"] = True
+                            _warn(warnings, "RESULT_DETAILS_PENDING", f"{br_path}/bidder",
+                                  "结果主体标注为详见附件，未伪造组织实体")
                         continue
 
                     bidder = _verify_org(
@@ -366,10 +557,11 @@ def verify_model_extraction(
                             if m_quote is None:
                                 continue
                             if PENDING_RE.search(m_quote):
-                                fact["result_details_pending"] = True
-                                _warn(warnings, "RESULT_DETAILS_PENDING",
-                                      f"{br_path}/consortium_members/{m_idx}",
-                                      "联合体成员标注为详见附件，未伪造组织实体")
+                                if notice_type in ("award", "candidate"):
+                                    fact["result_details_pending"] = True
+                                    _warn(warnings, "RESULT_DETAILS_PENDING",
+                                          f"{br_path}/consortium_members/{m_idx}",
+                                          "联合体成员标注为详见附件，未伪造组织实体")
                                 continue
                             m_span = verify_quote_span(doc, m_quote, hint_block=m_hb)
                             if m_span is None:
@@ -392,31 +584,261 @@ def verify_model_extraction(
 
     fact["lots"] = lots or [{"lot_key": "1"}]
 
-    # Enforce mandatory notice.schema.json invariants before emitting the fact or committing evidence.
-    missing_required = False
-    if "title" not in fact:
-        missing_required = True
-        _warn(warnings, "MISSING_REQUIRED_FIELD", "/title", "公告缺少通过逐字核验的标题，已丢弃该候选事实")
-    if notice_type == "contract" and "contract" not in fact:
-        missing_required = True
-        _warn(warnings, "MISSING_REQUIRED_FIELD", "/contract", "合同公告缺少完整的已核验合同主体与金额，已丢弃该候选事实")
-    if notice_type in ("award", "candidate"):
-        has_bid_results = any(lot.get("bid_results") for lot in fact["lots"])
-        if not has_bid_results and fact.get("result_details_pending") is not True:
+    if not enrichment_mode:
+        # Enforce mandatory notice.schema.json invariants before emitting the fact or committing evidence.
+        missing_required = False
+        if "title" not in fact:
             missing_required = True
-            _warn(warnings, "MISSING_REQUIRED_FIELD", "/lots", "结果或候选人公告未核验到有效投标结果且未标注详见附件，已丢弃该候选事实")
+            _warn(warnings, "MISSING_REQUIRED_FIELD", "/title", "公告缺少通过逐字核验的标题，已丢弃该候选事实")
+        if notice_type == "contract" and "contract" not in fact:
+            missing_required = True
+            _warn(warnings, "MISSING_REQUIRED_FIELD", "/contract", "合同公告缺少完整的已核验合同主体与金额，已丢弃该候选事实")
+        if notice_type in ("award", "candidate"):
+            has_bid_results = any(lot.get("bid_results") for lot in fact["lots"])
+            if not has_bid_results and fact.get("result_details_pending") is not True:
+                missing_required = True
+                _warn(warnings, "MISSING_REQUIRED_FIELD", "/lots", "结果或候选人公告未核验到有效投标结果且未标注详见附件，已丢弃该候选事实")
 
-    if missing_required:
-        res.warnings.extend(warnings)
-        return res
+        if missing_required:
+            res.warnings.extend(warnings)
+            return res
 
-    ctx.evidence.update(staged.evidence)
+    used_refs = {ref for _, ref in evidence_links([fact])}
+    ctx.evidence.update({k: v for k, v in staged.evidence.items() if k in used_refs})
     if warnings:
-        fact["quality"] = {"status": "warning", "warnings": list(warnings)}
+        if not enrichment_mode:
+            fact["quality"] = {"status": "warning", "warnings": list(warnings)}
         res.warnings.extend(warnings)
 
     res.facts.append(fact)
     return res
+
+
+def merge_verified_fact(
+    base_fact: dict,
+    base_evidence: dict[str, dict],
+    llm_fact: dict,
+    llm_evidence: dict[str, dict],
+    *,
+    doc: Document | None = None,
+) -> tuple[dict, dict[str, dict], list[str]]:
+    """把已逐字核验的 LLM 增强字段安全合入确定性规则事实。
+
+    规则不变式：
+      - 绝不覆盖确定性规则已提取出的合法字段与 notice_type；
+      - 仅在缺失时补充标量、组织、USCC、主题品类以及 award/candidate 的 bid_results；
+      - 自动清除已被补齐的 NO_RESULT / MISSING_KEY_FIELD 告警；
+      - 最终证据字典严格裁剪到合并后事实引用的 ev_ 集合，杜绝孤儿证据。
+    """
+    merged = copy.deepcopy(base_fact)
+    fields_added: list[str] = []
+    notice_type = merged.get("notice_type")
+
+    for field in _MERGEABLE_SCALAR_FIELDS:
+        if field not in merged and field in llm_fact:
+            merged[field] = copy.deepcopy(llm_fact[field])
+            fields_added.append(field)
+
+    if notice_type in ("award", "candidate") and "award_amount" not in merged and "award_amount" in llm_fact:
+        merged["award_amount"] = copy.deepcopy(llm_fact["award_amount"])
+        fields_added.append("award_amount")
+
+    for org_field in _MERGEABLE_ORG_FIELDS:
+        if org_field not in merged and org_field in llm_fact:
+            merged[org_field] = copy.deepcopy(llm_fact[org_field])
+            fields_added.append(org_field)
+        elif (
+            org_field in merged
+            and org_field in llm_fact
+            and isinstance(merged[org_field], dict)
+            and isinstance(llm_fact[org_field], dict)
+            and "uscc" not in merged[org_field]
+            and "uscc" in llm_fact[org_field]
+            and "uscc_prov" in llm_fact[org_field]
+            and merged[org_field].get("name_raw") == llm_fact[org_field].get("name_raw")
+        ):
+            merged[org_field]["uscc"] = llm_fact[org_field]["uscc"]
+            merged[org_field]["uscc_prov"] = copy.deepcopy(llm_fact[org_field]["uscc_prov"])
+            fields_added.append(f"{org_field}.uscc")
+
+    # Subject categories must anchor verbatim inside merged["title"]["value"] & its title locator.
+    if not merged.get("subject_categories") and llm_fact.get("subject_categories"):
+        title_obj = merged.get("title") if isinstance(merged.get("title"), dict) else None
+        title_val = title_obj.get("value") if title_obj else None
+        title_ev_id = (title_obj.get("prov") or {}).get("evidence_ref") if title_obj else None
+        title_locator = (
+            base_evidence[title_ev_id].get("locator")
+            if isinstance(title_ev_id, str) and title_ev_id in base_evidence
+            else None
+        )
+        if isinstance(title_val, str) and title_val:
+            valid_cats: list[dict] = []
+            seen_codes: set[tuple[str, str, str]] = set()
+            for item in llm_fact["subject_categories"]:
+                if not isinstance(item, dict):
+                    continue
+                cat = item.get("category")
+                prov = item.get("prov")
+                if not isinstance(cat, dict) or not isinstance(prov, dict):
+                    continue
+                key = (cat.get("scheme", ""), cat.get("scheme_version", ""), cat.get("code", ""))
+                if key in seen_codes or cat.get("code") not in SUBJECT_CATEGORY_CODES:
+                    continue
+                ev_ref = prov.get("evidence_ref")
+                ev_obj = llm_evidence.get(ev_ref) if isinstance(ev_ref, str) else None
+                if ev_obj is None:
+                    continue
+                if not _locator_within_title(ev_obj.get("locator") or {}, title_locator):
+                    continue
+                if doc is not None:
+                    try:
+                        quoted = doc.quote(ev_obj["locator"])
+                    except Exception:
+                        continue
+                    if quoted not in title_val:
+                        continue
+                elif llm_fact.get("title", {}).get("value") != title_val:
+                    continue
+                seen_codes.add(key)
+                valid_cats.append(copy.deepcopy(item))
+            if valid_cats:
+                merged["subject_categories"] = valid_cats
+                fields_added.append("subject_categories")
+
+    # Fill bid_results / result_details_pending ONLY when base_fact lacks results on award/candidate notices,
+    # while NEVER overwriting deterministic lot-level fields (ending, conditions, budget, deadlines, etc.).
+    if notice_type in ("award", "candidate"):
+        base_lots = merged.get("lots") or []
+        base_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in base_lots)
+        llm_lots = llm_fact.get("lots") or []
+        llm_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in llm_lots)
+        if not base_has_results:
+            if llm_has_results and llm_fact.get("notice_type") == notice_type:
+                cleaned_lots = copy.deepcopy(llm_lots)
+                valid_lots = True
+                llm_has_winner = False
+                for lot in cleaned_lots:
+                    if not isinstance(lot, dict) or not lot.get("lot_key"):
+                        valid_lots = False
+                        break
+                    if lot.get("ending") and any(br.get("is_winner") for br in lot.get("bid_results", [])):
+                        valid_lots = False
+                        break
+                    for br in lot.get("bid_results", []):
+                        if br.get("stage") != notice_type:
+                            valid_lots = False
+                            break
+                        if notice_type == "candidate" and br.get("is_winner"):
+                            valid_lots = False
+                            break
+                        if br.get("result_kind") == "framework_shortlist" and br.get("is_winner"):
+                            valid_lots = False
+                            break
+                        if br.get("is_winner"):
+                            llm_has_winner = True
+                    if not valid_lots:
+                        break
+                base_has_ending = any(isinstance(lot, dict) and lot.get("ending") for lot in base_lots)
+                if valid_lots and not (base_has_ending and llm_has_winner):
+                    bare_placeholders = bool(base_lots) and all(
+                        isinstance(lot, dict) and set(lot.keys()) == {"lot_key"} for lot in base_lots
+                    )
+                    if not base_lots or bare_placeholders:
+                        merged["lots"] = cleaned_lots
+                        merged.pop("result_details_pending", None)
+                        fields_added.append("lots.bid_results")
+                    else:
+                        # Preserve all existing deterministic lot fields; merge bid_results onto matching lots.
+                        base_by_key = {
+                            lot["lot_key"]: lot for lot in base_lots if isinstance(lot, dict) and "lot_key" in lot
+                        }
+                        added_any = False
+                        for llm_lot in cleaned_lots:
+                            brs = llm_lot.get("bid_results")
+                            if not brs:
+                                continue
+                            lkey = llm_lot["lot_key"]
+                            if lkey in base_by_key:
+                                target_lot = base_by_key[lkey]
+                                if target_lot.get("ending") and any(br.get("is_winner") for br in brs):
+                                    continue
+                                target_lot["bid_results"] = brs
+                                added_any = True
+                            else:
+                                base_lots.append(llm_lot)
+                                base_by_key[lkey] = llm_lot
+                                added_any = True
+                        if added_any:
+                            merged["lots"] = base_lots
+                            merged.pop("result_details_pending", None)
+                            fields_added.append("lots.bid_results")
+            elif not merged.get("result_details_pending") and llm_fact.get("result_details_pending") is True:
+                merged["result_details_pending"] = True
+                fields_added.append("result_details_pending")
+
+    # Clean resolved quality warnings and maintain notice.schema.json invariants.
+    existing_warnings = list((merged.get("quality") or {}).get("warnings") or [])
+    if fields_added:
+        kept_warnings: list[dict] = []
+        for w in existing_warnings:
+            if not isinstance(w, dict):
+                continue
+            code = w.get("code")
+            fp = w.get("field_path")
+            if "lots.bid_results" in fields_added and code in ("NO_RESULT", "RESULT_DETAILS_PENDING"):
+                continue
+            if "buyer" in fields_added and code == "MISSING_KEY_FIELD" and fp == "/buyer":
+                continue
+            if "budget" in fields_added and code == "MISSING_KEY_FIELD" and fp == "/budget":
+                continue
+            kept_warnings.append(w)
+        if merged.get("result_details_pending") is True and not any(
+            w.get("code") == "RESULT_DETAILS_PENDING" for w in kept_warnings
+        ):
+            kept_warnings.append({
+                "code": "RESULT_DETAILS_PENDING",
+                "field_path": "/result_details_pending",
+                "message": "模型定位到正文标注结果详见附件",
+            })
+        if kept_warnings:
+            prev_status = (merged.get("quality") or {}).get("status")
+            merged["quality"] = {
+                "status": "suspect" if prev_status == "suspect" else "warning",
+                "warnings": kept_warnings,
+            }
+        else:
+            merged.pop("quality", None)
+
+    combined_ev = {**base_evidence, **llm_evidence}
+    used_refs = {ref for _, ref in evidence_links([merged])}
+    pruned_ev = {k: v for k, v in combined_ev.items() if k in used_refs}
+    return merged, pruned_ev, fields_added
+
+
+def is_complete_notice_fact(fact: dict) -> bool:
+    """检查事实是否满足 notice.schema.json 的阶段必填结构约束，防止物化阶段触发契约失败。"""
+    if not isinstance(fact, dict):
+        return False
+    notice_type = fact.get("notice_type")
+    if not isinstance(notice_type, str) or "title" not in fact:
+        return False
+    lots = fact.get("lots")
+    if not isinstance(lots, list) or not lots:
+        return False
+    if notice_type in ("amendment", "clarification") and "amendment" not in fact:
+        return False
+    if notice_type == "contract" and "contract" not in fact:
+        return False
+    if notice_type == "acceptance" and "acceptance" not in fact:
+        return False
+    if notice_type in ("termination", "failure") and "ending" not in fact:
+        return False
+    if notice_type in ("award", "candidate"):
+        if fact.get("result_details_pending") is True:
+            warnings = (fact.get("quality") or {}).get("warnings") or []
+            return any(isinstance(w, dict) and w.get("code") == "RESULT_DETAILS_PENDING" for w in warnings)
+        return any(isinstance(lot, dict) and bool(lot.get("bid_results")) for lot in lots)
+    return True
 
 
 class ModelVerifiedNoticeExtractor:

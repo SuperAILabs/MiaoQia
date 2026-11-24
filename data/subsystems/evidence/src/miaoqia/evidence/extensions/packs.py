@@ -80,6 +80,45 @@ def load_llm_fallback(packs_dir: str | Path, proposer: Callable) -> tuple[PackEx
 
 
 @dataclass(frozen=True)
+class PackCleaner:
+    pack_id: str
+    pack_version: str
+    verify: Callable
+    merge: Callable
+    is_complete: Callable
+    semantic_validator: Callable
+
+
+def load_llm_cleaner(packs_dir: str | Path) -> PackCleaner | None:
+    """Load standalone Extract-then-Verify cleaner callbacks from the procurement information domain pack."""
+    for manifest in sorted(Path(packs_dir).glob("information_domains/*/pack.yaml")):
+        pack = yaml.safe_load(manifest.read_text(encoding="utf-8"))["pack"]
+        provides = pack.get("provides", {})
+        if "semantic_validator" not in provides:
+            continue
+        llm_path = manifest.parent / "src" / f"miaoqia_pack_{manifest.parent.name}" / "extractors" / "llm_verified.py"
+        if not llm_path.is_file():
+            continue
+        module, name, source = resolve_semantic_validator(manifest.parent, provides["semantic_validator"])
+        validator = getattr(load_pack_module(manifest.parent, module), name)
+        validate_loaded_semantic_validator(validator, source, provides["semantic_validator"])
+        mod = load_pack_module(manifest.parent, f"miaoqia_pack_{manifest.parent.name}.extractors.llm_verified")
+        verify_fn = getattr(mod, "verify_model_extraction", None)
+        merge_fn = getattr(mod, "merge_verified_fact", None)
+        complete_fn = getattr(mod, "is_complete_notice_fact", None)
+        if callable(verify_fn) and callable(merge_fn) and callable(complete_fn):
+            return PackCleaner(
+                pack_id=pack["id"],
+                pack_version=pack["version"],
+                verify=verify_fn,
+                merge=merge_fn,
+                is_complete=complete_fn,
+                semantic_validator=validator,
+            )
+    return None
+
+
+@dataclass(frozen=True)
 class DocumentAdapter:
     """Admit prebuilt browser projections or adapt original responses to HTML."""
 

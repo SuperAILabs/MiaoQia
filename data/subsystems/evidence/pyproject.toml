@@ -7,6 +7,7 @@ dependencies = ["miaoqia-kernel", "miaoqia-sdk", "miaoqia-acquisition"]
 
 [project.scripts]
 mq-evidence-replay = "miaoqia.evidence.replay:main"
+mq-evidence-clean = "miaoqia.evidence.clean:main"
 
 [tool.uv.sources]
 miaoqia-acquisition = { workspace = true }

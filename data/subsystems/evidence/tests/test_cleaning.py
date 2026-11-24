@@ -1,0 +1,598 @@
+"""独立数据清洗与增强流水线测试：迁移 0002、阶段 A 历史重提取、阶段 B LLM 清洗与下游物化。"""
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import psycopg
+import pytest
+from opentelemetry import context as otel_context
+from sqlalchemy import text
+
+from miaoqia.evidence import MIGRATIONS
+from miaoqia.evidence.application.cleaning import (
+    DEFAULT_CLEANER_VERSION,
+    clean_snapshots_with_llm,
+    cleaning_stats,
+    reextract_legacy_snapshots,
+)
+from miaoqia.evidence.application.live import root_traceparent
+from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+from miaoqia.evidence.extensions import packs
+from miaoqia.evidence.infrastructure.llm_proposer import (
+    OpenAICompatibleProposer,
+    ProposalOutcome,
+    build_cleaner_proposer_from_env,
+)
+from miaoqia.evidence.infrastructure.store import SqlExtractions
+from miaoqia.kernel import db, reqctx, tracing
+from miaoqia.kernel.objectstore import FilesystemObjectStore
+from miaoqia.sdk import Document
+from miaoqia.sdk.normalize import html_to_document
+from miaoqia.sdk.validation import evidence_links
+
+REPO = Path(__file__).resolve().parents[4]
+PACKS = REPO / "packs"
+
+
+@pytest.fixture
+def cleaning_env(pg_factory, tmp_path):
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], MIGRATIONS)
+    database = db.Database(dsns["app"])
+    store = FilesystemObjectStore(tmp_path / "objects")
+    pipeline = Pipeline(store, packs.load(PACKS))
+    yield database, store, pipeline, dsns
+    database.close()
+
+
+def _ingest(database: db.Database, pipeline: Pipeline, art: Artifact):
+    with reqctx.use(reqctx.service("evidence")):
+        token = otel_context.attach(tracing.context_from(root_traceparent()))
+        try:
+            with database.tx() as conn:
+                return pipeline.ingest(conn, art)
+        finally:
+            otel_context.detach(token)
+
+
+def test_migration_0002_upgrade_downgrade_roundtrip(pg_factory):
+    from alembic import command
+    from alembic.config import Config
+
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], MIGRATIONS)
+
+    # evd_app can read/write evd_cleaning_runs via default privileges.
+    with psycopg.connect(dsns["app"]) as conn:
+        assert conn.execute("SELECT count(*) FROM evd_cleaning_runs").fetchone()[0] == 0
+
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS))
+    cfg.set_main_option("sqlalchemy.url", dsns["owner"])
+    command.downgrade(cfg, "0001")
+    with psycopg.connect(dsns["owner"]) as conn:
+        exists = conn.execute(
+            "SELECT to_regclass('public.evd_cleaning_runs')"
+        ).fetchone()[0]
+        assert exists is None
+
+    command.upgrade(cfg, "head")
+    with psycopg.connect(dsns["app"]) as conn:
+        assert conn.execute("SELECT count(*) FROM evd_cleaning_runs").fetchone()[0] == 0
+
+
+def test_proposer_with_usage_and_env_builder(monkeypatch):
+    responses = [
+        (
+            200,
+            {
+                "choices": [{"message": {"content": json.dumps({"notice_type": "tender", "title_quote": "测试标题"})}}],
+                "usage": {"prompt_tokens": 123, "completion_tokens": 45},
+            },
+        ),
+        (502, {"error": "bad gateway"}),
+    ]
+    call_idx = {"n": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            idx = call_idx["n"]
+            call_idx["n"] += 1
+            code, payload = responses[idx]
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        proposer = OpenAICompatibleProposer(base_url=base, api_key="test-key", model="gpt-6-luna", timeout_seconds=10.0)
+        doc = Document({
+            "snapshot_ref": "snp_" + "A" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{"index": 0, "kind": "heading", "text": "测试标题"}],
+        })
+        ok = proposer.propose_with_usage(doc)
+        assert ok.status == "ok"
+        assert ok.candidate == {"notice_type": "tender", "title_quote": "测试标题"}
+        assert ok.prompt_tokens == 123
+        assert ok.completion_tokens == 45
+        assert ok.latency_ms >= 0
+
+        err = proposer.propose_with_usage(doc)
+        assert err.status == "error"
+        assert err.candidate is None
+        assert err.error == "http_502"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_ENABLED", "true")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_BASE_URL", "https://relay.example.invalid/v1")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_API_KEY", "dummy")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS", "45")
+    built = build_cleaner_proposer_from_env()
+    assert built is not None
+    assert built.endpoint == "https://relay.example.invalid/v1/chat/completions"
+    assert built.model == "gpt-6-luna"
+    assert built.timeout_seconds == 45.0
+
+
+def test_stage_a_reextract_legacy_snapshots(cleaning_env):
+    database, store, pipeline, _dsns = cleaning_env
+    html = """
+    <html><body>
+      <h1>某市市政道路改造工程公开招标公告</h1>
+      <p>项目编号：SZ-2026-0099</p>
+      <p>采购人：某市市政工程建设中心</p>
+      <p>预算金额：620 万元</p>
+    </body></html>
+    """
+    raw = html.encode("utf-8")
+    legacy_doc = html_to_document(
+        html, "snp_" + "0" * 26, "https://example.gov.cn/legacy/1", pipeline_version="doc.html-dev@0.1.0"
+    )
+    first = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="https://example.gov.cn/legacy/1",
+            media_type="text/html",
+            raw=raw,
+            rights_tags=("public-official-review",),
+            observed_at=datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc),
+            source_url="https://example.gov.cn/legacy/1",
+            normalized=legacy_doc,
+        ),
+    )
+    assert first.snapshot_created
+
+    adapters = packs.load_documents(PACKS)
+    res1 = reextract_legacy_snapshots(database, store, pipeline, adapters, limit=10)
+    assert res1.scanned == 1
+    assert res1.reextracted == 1
+    assert res1.new_revisions >= 1
+    assert res1.errors == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        latest = conn.execute(
+            text("""
+                SELECT seq, pipeline_version FROM evd_snapshots
+                WHERE source_id = 'ccgp-central' AND source_key = 'https://example.gov.cn/legacy/1'
+                ORDER BY seq DESC LIMIT 1
+            """)
+        ).first()
+    assert latest == (2, "doc.html@1.0.0")
+
+    # Second run is idempotent: no legacy snapshots remain.
+    res2 = reextract_legacy_snapshots(database, store, pipeline, adapters, limit=10)
+    assert res2.scanned == 0
+    assert res2.reextracted == 0
+
+
+def test_stage_b_llm_cleaning_end_to_end_and_materialization(cleaning_env, pg_factory):
+    from miaoqia.domain_intelligence import MIGRATIONS as DOM_MIGRATIONS
+    from miaoqia.domain_intelligence.application.facts import Materializer
+
+    database, store, pipeline, dsns = cleaning_env
+    now = datetime(2026, 11, 24, 6, 0, tzinfo=timezone.utc)
+
+    # 1. Matched rule tender missing buyer, budget, and subject_categories.
+    s1 = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-enrich-1",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某区医院智慧医疗信息化软件采购招标公告</h1>
+              <p>实施主体为某区卫生健康局，拟投入资金 450 万元，实施地位于浙江省杭州市。</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/1",
+        ),
+    )
+    assert len(s1.revisions) == 1
+
+    # 2. Unmatched page (no standard notice marker) -> 0 deterministic revisions -> LLM standalone extraction.
+    s2 = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-unmatched-2",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>2026年校园物业保洁服务项目发包信息</h1>
+              <p>发包单位：某市第一中学</p>
+              <p>预计费用：120 万元</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/2",
+        ),
+    )
+    assert len(s2.revisions) == 0
+
+    # 3. Non-procurement admin page -> 0 deterministic revisions -> LLM classifies non_procurement.
+    s3 = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-noise-3",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>关于2026年国庆节放假安排的通知</h1>
+              <p>本交易中心将于10月1日至10月7日放假调休。</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/3",
+        ),
+    )
+    assert len(s3.revisions) == 0
+
+    # 4. Snapshot that errors on first attempt and succeeds on --retry-errors.
+    s4 = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-retry-4",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某园区工业设备维保服务发包说明</h1>
+              <p>发包方：某高新区开发集团</p>
+              <p>预算：88 万元</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/4",
+        ),
+    )
+    assert len(s4.revisions) == 0
+
+    retry_fail = {"once": True}
+
+    class StubProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            heading = doc.blocks[0]["text"]
+            if "智慧医疗信息化软件" in heading:
+                return ProposalOutcome(
+                    candidate={
+                        "notice_type": "tender",
+                        "procurement_category": "services",
+                        "trading_system": "government_procurement",
+                        "title_quote": heading,
+                        "buyer_quote": "某区卫生健康局",
+                        "budget_quote": "450 万元",
+                        "location_quote": "浙江省杭州市",
+                        "subject_categories": [
+                            {"code": "it_software", "evidence_quote": "智慧医疗信息化软件"},
+                        ],
+                    },
+                    status="ok",
+                    model=self.model,
+                    prompt_tokens=200,
+                    completion_tokens=80,
+                    latency_ms=420,
+                )
+            if "校园物业保洁服务" in heading:
+                return ProposalOutcome(
+                    candidate={
+                        "notice_type": "tender",
+                        "procurement_category": "services",
+                        "title_quote": heading,
+                        "buyer_quote": "某市第一中学",
+                        "budget_quote": "120 万元",
+                        "subject_categories": [
+                            {"code": "property_service", "evidence_quote": "物业保洁服务"},
+                        ],
+                    },
+                    status="ok",
+                    model=self.model,
+                    prompt_tokens=180,
+                    completion_tokens=70,
+                    latency_ms=350,
+                )
+            if "国庆节放假" in heading:
+                return ProposalOutcome(
+                    candidate={"non_procurement": True},
+                    status="ok",
+                    model=self.model,
+                    prompt_tokens=100,
+                    completion_tokens=15,
+                    latency_ms=210,
+                )
+            if "工业设备维保服务" in heading:
+                if retry_fail["once"]:
+                    retry_fail["once"] = False
+                    return ProposalOutcome(
+                        candidate=None, status="error", model=self.model, latency_ms=100, error="http_502"
+                    )
+                return ProposalOutcome(
+                    candidate={
+                        "notice_type": "tender",
+                        "title_quote": heading,
+                        "buyer_quote": "某高新区开发集团",
+                        "budget_quote": "88 万元",
+                        "subject_categories": [
+                            {"code": "industrial_equipment", "evidence_quote": "工业设备"},
+                        ],
+                    },
+                    status="ok",
+                    model=self.model,
+                    prompt_tokens=150,
+                    completion_tokens=60,
+                    latency_ms=300,
+                )
+            raise AssertionError(f"unexpected heading: {heading}")
+
+    summary1 = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10)
+    assert summary1.scanned == 4
+    assert summary1.cleaned == 2
+    assert summary1.non_procurement == 1
+    assert summary1.errors == 1
+    assert summary1.prompt_tokens == 480
+    assert summary1.completion_tokens == 165
+    assert summary1.fields_added.get("subject_categories") == 2
+
+    # Without retry_errors, second run scans nothing.
+    summary2 = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10, retry_errors=False)
+    assert summary2.scanned == 0
+
+    # With retry_errors=True, s4 retries and succeeds!
+    summary3 = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10, retry_errors=True)
+    assert summary3.scanned == 1
+    assert summary3.cleaned == 1
+    assert summary3.errors == 0
+
+    # Check telemetry stats.
+    stats = cleaning_stats(database)
+    assert stats["by_status"]["cleaned"]["count"] == 3
+    assert stats["by_status"]["non_procurement"]["count"] == 1
+    assert stats["total_prompt_tokens"] == 630
+    assert stats["total_completion_tokens"] == 225
+    assert stats["legacy_snapshots_remaining"] == 0
+
+    # End-to-end verification with real domain-intelligence Materializer:
+    # Materialize rule revision (version 1) then cleaned revision (version 2) for s1!
+    dom_dsns = pg_factory()
+    db.migrate(dom_dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dom_dsns["app"])
+    extractions = SqlExtractions(dsns["app"])
+    try:
+        mat = Materializer(extractions)
+        rule_rev = extractions.revision(s1.revisions[0])
+        with reqctx.use(reqctx.service("test")), database.tx() as conn:
+            cleaned_rev_id = conn.execute(
+                text("SELECT revision_id FROM evd_cleaning_runs WHERE snapshot_id = :s AND cleaner_version = :v"),
+                {"s": s1.snapshot_ref, "v": DEFAULT_CLEANER_VERSION},
+            ).scalar_one()
+        cleaned_rev = extractions.revision(cleaned_rev_id)
+
+        # Verify cleaned revision has zero orphan ev_ refs!
+        referenced = {ref for _, ref in evidence_links(list(cleaned_rev.facts))}
+        assert referenced
+
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            token = otel_context.attach(tracing.context_from(root_traceparent()))
+            try:
+                with dom_db.tx() as dconn:
+                    v1 = mat.materialize(dconn, rule_rev)
+                    assert len(v1) == 1 and v1[0]["version"] == 1
+                    v2 = mat.materialize(dconn, cleaned_rev)
+                    assert len(v2) == 1 and v2[0]["version"] == 2
+                    row = dconn.execute(
+                        text("""
+                            SELECT buyer_name, budget_cny, region_code, categories
+                            FROM dom_proc_notices_current WHERE fact_id = :fid
+                        """),
+                        {"fid": v2[0]["id"]},
+                    ).first()
+            finally:
+                otel_context.detach(token)
+
+        assert row is not None
+        assert row[0] == "某区卫生健康局"
+        assert str(row[1]) in ("4500000", "4500000.00")
+        assert row[2] == "330100"
+        assert row[3] == ["it_software"]
+    finally:
+        extractions.close()
+        dom_db.close()
+
+
+def test_clean_preserves_required_attachment_pending_and_records_persist_error(cleaning_env, monkeypatch):
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.evidence.application.pipeline import Attachment
+
+    database, store, pipeline, _dsns = cleaning_env
+    now = datetime(2026, 11, 24, 7, 0, tzinfo=timezone.utc)
+
+    # 1. Snapshot with a required pending attachment must keep REQUIRED_ATTACHMENT_PENDING & quality_status='warning'.
+    s_att = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-pending-att-1",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某市医疗设备采购项目招标公告</h1>
+              <p>实施主体为某市第一医院，详见附件。</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/att1",
+            attachments=(Attachment(part_key="spec.pdf", required=True, status="pending", name="招标文件.pdf"),),
+        ),
+    )
+
+    # 2. Snapshot whose persist step raises -> must record status='error' in evd_cleaning_runs so it won't loop infinitely.
+    s_err = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-persist-err-2",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某园区配电改造工程发包公告</h1>
+              <p>发包单位：某园区供电公司</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/err2",
+        ),
+    )
+
+    # 3. Separate snapshot with a synthetic revision containing JSON null `lots` to verify candidate SQL safety.
+    s_null = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:clean-json-null-3",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某园区绿化养护发包说明</h1>
+              <p>发包单位：某园区管委会</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/null3",
+        ),
+    )
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES (:id, :sid, 'proc.null-test@0.1.0', 'INF-PROC', '0.1.0',
+                        CAST('[{"notice_type": "award", "lots": null}]' AS jsonb), 'warning', CAST('[]' AS jsonb))
+            """),
+            {"id": "exr_" + "9" * 26, "sid": s_null.snapshot_ref},
+        )
+
+    orig_persist = cleaning_mod._persist_cleaned_revision
+
+    def flaky_persist(*args, **kwargs):
+        if kwargs.get("snapshot_id") == s_err.snapshot_ref:
+            raise RuntimeError("simulated db error")
+        return orig_persist(*args, **kwargs)
+
+    monkeypatch.setattr(cleaning_mod, "_persist_cleaned_revision", flaky_persist)
+
+    calls: list[str] = []
+
+    class StubProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            heading = doc.blocks[0]["text"]
+            calls.append(heading)
+            if "医疗设备" in heading:
+                return ProposalOutcome(
+                    candidate={
+                        "notice_type": "tender",
+                        "title_quote": heading,
+                        "buyer_quote": "某市第一医院",
+                        "subject_categories": [{"code": "medical_equipment", "evidence_quote": "医疗设备"}],
+                    },
+                    status="ok",
+                    model=self.model,
+                    prompt_tokens=90,
+                    completion_tokens=30,
+                    latency_ms=100,
+                )
+            return ProposalOutcome(
+                candidate={
+                    "notice_type": "tender",
+                    "title_quote": heading,
+                    "buyer_quote": "某园区供电公司",
+                    "subject_categories": [{"code": "electrical_power", "evidence_quote": "配电改造"}],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=80,
+                completion_tokens=25,
+                latency_ms=110,
+            )
+
+    summary = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10)
+    assert summary.cleaned == 1
+    assert summary.errors == 1
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        att_rev = conn.execute(
+            text("""
+                SELECT r.quality_status, r.warnings
+                FROM evd_cleaning_runs cr
+                JOIN evd_extraction_revisions r ON r.id = cr.revision_id
+                WHERE cr.snapshot_id = :sid AND cr.cleaner_version = :ver
+            """),
+            {"sid": s_att.snapshot_ref, "ver": DEFAULT_CLEANER_VERSION},
+        ).first()
+        err_run = conn.execute(
+            text("""
+                SELECT status, error, prompt_tokens FROM evd_cleaning_runs
+                WHERE snapshot_id = :sid AND cleaner_version = :ver
+            """),
+            {"sid": s_err.snapshot_ref, "ver": DEFAULT_CLEANER_VERSION},
+        ).first()
+
+    assert att_rev is not None
+    assert att_rev[0] == "warning"
+    assert any(w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in att_rev[1])
+
+    assert err_run is not None
+    assert err_run[0] == "error"
+    assert err_run[1] == "persist_failed: RuntimeError"
+    assert err_run[2] == 80
+
+    # Non-retry rerun must NOT re-call the LLM for the failed snapshot!
+    prev_calls = len(calls)
+    rerun = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10, retry_errors=False)
+    assert rerun.scanned == 0
+    assert len(calls) == prev_calls

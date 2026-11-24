@@ -1,0 +1,840 @@
+"""独立异步数据清洗与增强管线：与实时采集/确定性解析完全解耦的两阶段作业。
+
+阶段 A（reextract_legacy_snapshots，零 Token）：
+  从不可变原始制品（artifact_ref）重新用生产 HTML 规范化管线（doc.html@1.0.0）与当前全量确定性解析器
+  重建历史试点快照（doc.html-dev@0.1.0），自动通过 evidence.extraction.revised.v1 驱动下游物化更新。
+
+阶段 B（clean_snapshots_with_llm，Extract-then-Verify）：
+  按优先级挑选未匹配或关键字段/主题品类缺失的快照，在数据库事务外调用 OpenAI 协议 LLM，
+  通过领域包 verify_model_extraction 逐字核验原文、通过 merge_verified_fact 安全合入（绝不覆盖有效规则字段、
+  绝不留下孤儿证据、绝不产出不合 notice.schema.json 的修订），在同一短事务内写入新修订、发件箱事件与
+  evd_cleaning_runs 计量记录。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from opentelemetry import context as otel_context
+from sqlalchemy import Connection, text
+
+from miaoqia.kernel import db, ids, outbox, reqctx, tracing
+from miaoqia.kernel.objectstore import ObjectStore
+from miaoqia.sdk import Document, ExtractionContext
+from miaoqia.sdk.regions import resolve_region
+from miaoqia.sdk.validation import validate_extraction
+
+from ..api import EXTRACTION_REVISED, NAME
+from ..domain.snapshot import OBJECT_READ_MAX, quality_status
+from ..extensions import packs
+from ..infrastructure.llm_proposer import ProposalOutcome
+from .live import root_traceparent
+from .pipeline import (
+    DOCX_MEDIA_TYPE,
+    Artifact,
+    Attachment,
+    Pipeline,
+    writer,
+)
+
+log = logging.getLogger("miaoqia.evidence.cleaning")
+
+LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.1.0"
+_ATTACHMENT_KEYS = frozenset({
+    "part_key", "required", "status", "name", "artifact_ref", "content_hash", "media_type", "size_bytes",
+})
+
+
+@dataclass
+class ReextractSummary:
+    scanned: int = 0
+    reextracted: int = 0
+    new_revisions: int = 0
+    skipped: int = 0
+    errors: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "scanned": self.scanned,
+            "reextracted": self.reextracted,
+            "new_revisions": self.new_revisions,
+            "skipped": self.skipped,
+            "errors": self.errors,
+        }
+
+
+@dataclass
+class CleaningSummary:
+    scanned: int = 0
+    cleaned: int = 0
+    unchanged: int = 0
+    non_procurement: int = 0
+    skipped: int = 0
+    errors: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_latency_ms: int = 0
+    fields_added: dict[str, int] = field(default_factory=dict)
+    revisions: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scanned": self.scanned,
+            "cleaned": self.cleaned,
+            "unchanged": self.unchanged,
+            "non_procurement": self.non_procurement,
+            "skipped": self.skipped,
+            "errors": self.errors,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_latency_ms": self.total_latency_ms,
+            "fields_added": dict(self.fields_added),
+            "revisions": list(self.revisions),
+        }
+
+
+def _load_attachments(conn: Connection, snapshot_id: str) -> tuple[Attachment, ...]:
+    receipts = conn.execute(
+        text("SELECT receipts FROM evd_snapshot_attachments WHERE snapshot_id = :id"),
+        {"id": snapshot_id},
+    ).scalar_one_or_none()
+    if not isinstance(receipts, list):
+        return ()
+    out: list[Attachment] = []
+    for item in receipts:
+        if not isinstance(item, dict):
+            continue
+        filtered = {k: v for k, v in item.items() if k in _ATTACHMENT_KEYS}
+        if {"part_key", "required", "status"} <= filtered.keys():
+            out.append(Attachment(**filtered))
+    return tuple(out)
+
+
+def _read_source_url(store: ObjectStore, document_ref: str) -> str | None:
+    try:
+        raw_doc = store.get(document_ref, max_bytes=OBJECT_READ_MAX)
+        parsed = json.loads(raw_doc.decode("utf-8"))
+        url = parsed.get("source_url") if isinstance(parsed, dict) else None
+        return url if isinstance(url, str) and url else None
+    except Exception:
+        return None
+
+
+def reextract_legacy_snapshots(
+    database: db.Database,
+    store: ObjectStore,
+    pipeline: Pipeline,
+    adapters: dict[str, packs.DocumentAdapter],
+    *,
+    limit: int = 200,
+    source_id: str | None = None,
+    legacy_pipeline: str = LEGACY_PIPELINE_VERSION,
+) -> ReextractSummary:
+    """阶段 A：从不可变原件重跑历史试点快照（doc.html-dev@0.1.0 → doc.html@1.0.0），零 LLM Token。"""
+    summary = ReextractSummary()
+    if limit <= 0:
+        return summary
+
+    with reqctx.use(reqctx.service(NAME)):
+        with database.tx() as conn:
+            rows = conn.execute(
+                text("""
+                    WITH latest AS (
+                        SELECT DISTINCT ON (s.source_id, s.source_key)
+                            s.id, s.source_id, s.source_key, s.artifact_ref, s.document_ref,
+                            s.media_type, s.pipeline_version, s.rights_tags, s.observed_at
+                        FROM evd_snapshots s
+                        WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                        ORDER BY s.source_id, s.source_key, s.seq DESC
+                    )
+                    SELECT l.id, l.source_id, l.source_key, l.artifact_ref, l.document_ref,
+                           l.media_type, l.rights_tags, l.observed_at
+                    FROM latest l
+                    WHERE l.pipeline_version = :legacy
+                      AND NOT EXISTS (SELECT 1 FROM evd_grouped_observations g WHERE g.snapshot_id = l.id)
+                      AND NOT EXISTS (SELECT 1 FROM evd_browser_observations b WHERE b.snapshot_id = l.id)
+                    ORDER BY l.observed_at DESC, l.id DESC
+                    LIMIT :limit
+                """),
+                {"source_id": source_id, "legacy": legacy_pipeline, "limit": limit},
+            ).all()
+
+        for snap_id, src_id, src_key, artifact_ref, document_ref, media_type, rights_tags, observed_at in rows:
+            summary.scanned += 1
+            try:
+                raw = store.get(artifact_ref)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("legacy reextract failed to read artifact snapshot=%s ref=%s error=%s", snap_id, artifact_ref, exc)
+                summary.errors += 1
+                continue
+
+            adapter = adapters.get(src_id)
+            html: str | None = None
+            if (
+                adapter is not None
+                and not adapter.browser_projection
+                and adapter.to_selected_html is None
+                and adapter.to_html is not None
+                and adapter.media_type == media_type
+            ):
+                try:
+                    html = adapter.to_html(raw)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("legacy reextract adapter failed snapshot=%s source=%s error=%s", snap_id, src_id, exc)
+                    summary.errors += 1
+                    continue
+            elif media_type not in ("text/html", DOCX_MEDIA_TYPE, "text/plain"):
+                summary.skipped += 1
+                continue
+
+            source_url = _read_source_url(store, document_ref)
+            tags = tuple(dict.fromkeys(str(t) for t in (rights_tags or []) if t))
+            if not tags:
+                summary.skipped += 1
+                continue
+
+            token = otel_context.attach(tracing.context_from(root_traceparent()))
+            try:
+                with database.tx() as conn:
+                    attachments = _load_attachments(conn, snap_id)
+                    art = Artifact(
+                        source_id=src_id,
+                        source_key=src_key,
+                        media_type=media_type,
+                        raw=raw,
+                        rights_tags=tags,
+                        observed_at=observed_at,
+                        source_url=source_url,
+                        html=html,
+                        attachments=attachments,
+                    )
+                    ingested = pipeline.ingest(conn, art, archived_ref=artifact_ref)
+                if ingested.snapshot_created:
+                    summary.reextracted += 1
+                summary.new_revisions += len(ingested.revisions)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("legacy reextract ingest failed snapshot=%s source=%s error=%s", snap_id, src_id, exc)
+                summary.errors += 1
+            finally:
+                otel_context.detach(token)
+
+    return summary
+
+
+def _invoke_proposer(proposer: Any, doc: Document) -> ProposalOutcome:
+    if hasattr(proposer, "propose_with_usage") and callable(proposer.propose_with_usage):
+        return proposer.propose_with_usage(doc)
+    started = time.monotonic()
+    try:
+        candidate = proposer(doc)
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        if isinstance(candidate, dict):
+            return ProposalOutcome(candidate=candidate, status="ok", model=getattr(proposer, "model", "custom"), latency_ms=latency_ms)
+        return ProposalOutcome(
+            candidate=None,
+            status="error",
+            model=getattr(proposer, "model", "custom"),
+            latency_ms=latency_ms,
+            error="empty_candidate",
+        )
+    except Exception as exc:  # noqa: BLE001
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        return ProposalOutcome(
+            candidate=None,
+            status="error",
+            model=getattr(proposer, "model", "custom"),
+            latency_ms=latency_ms,
+            error=type(exc).__name__,
+        )
+
+
+def _record_cleaning_run(
+    conn: Connection,
+    *,
+    snapshot_id: str,
+    cleaner_version: str,
+    status: str,
+    revision_id: str | None = None,
+    model: str | None = None,
+    fields_added: list[str] | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    latency_ms: int = 0,
+    error: str | None = None,
+) -> None:
+    conn.execute(
+        text("""
+            INSERT INTO evd_cleaning_runs (
+                snapshot_id, cleaner_version, status, revision_id, model,
+                fields_added, prompt_tokens, completion_tokens, latency_ms, error, cleaned_at
+            )
+            VALUES (
+                :sid, :ver, :status, :rev_id, :model,
+                CAST(:fields AS jsonb), :pt, :ct, :lat, :err, now()
+            )
+            ON CONFLICT (snapshot_id, cleaner_version) DO UPDATE SET
+                status = EXCLUDED.status,
+                revision_id = EXCLUDED.revision_id,
+                model = EXCLUDED.model,
+                fields_added = EXCLUDED.fields_added,
+                prompt_tokens = EXCLUDED.prompt_tokens,
+                completion_tokens = EXCLUDED.completion_tokens,
+                latency_ms = EXCLUDED.latency_ms,
+                error = EXCLUDED.error,
+                cleaned_at = now()
+        """),
+        {
+            "sid": snapshot_id,
+            "ver": cleaner_version,
+            "status": status,
+            "rev_id": revision_id,
+            "model": model,
+            "fields": json.dumps(fields_added or [], ensure_ascii=False),
+            "pt": max(0, int(prompt_tokens)),
+            "ct": max(0, int(completion_tokens)),
+            "lat": max(0, int(latency_ms)),
+            "err": error[:300] if error else None,
+        },
+    )
+
+
+def _persist_cleaned_revision(
+    conn: Connection,
+    *,
+    snapshot_id: str,
+    source_id: str,
+    source_key: str,
+    rights_tags: list[str],
+    cleaner_version: str,
+    cleaner: packs.PackCleaner,
+    final_fact: dict,
+    final_evidence: dict[str, dict],
+    q_status: str,
+    rev_warnings: list[dict],
+    fields_added: list[str],
+    outcome: ProposalOutcome,
+) -> str | None:
+    existing = conn.execute(
+        text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+        {"s": snapshot_id, "e": cleaner_version},
+    ).scalar_one_or_none()
+    if existing is not None:
+        _record_cleaning_run(
+            conn,
+            snapshot_id=snapshot_id,
+            cleaner_version=cleaner_version,
+            status="skipped",
+            revision_id=existing,
+            model=outcome.model,
+            prompt_tokens=outcome.prompt_tokens,
+            completion_tokens=outcome.completion_tokens,
+            latency_ms=outcome.latency_ms,
+            error="revision_already_exists",
+        )
+        return None
+
+    revision_id = ids.new("exr")
+    conn.execute(
+        text("""
+            INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+            VALUES (:id, :s, :e, :pid, :pv, CAST(:f AS jsonb), :q, CAST(:w AS jsonb))
+        """),
+        {
+            "id": revision_id,
+            "s": snapshot_id,
+            "e": cleaner_version,
+            "pid": cleaner.pack_id,
+            "pv": cleaner.pack_version,
+            "f": json.dumps([final_fact], ensure_ascii=False),
+            "q": q_status,
+            "w": json.dumps(rev_warnings, ensure_ascii=False),
+        },
+    )
+    for ref in final_evidence.values():
+        stored = conn.execute(
+            text("""
+                INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                VALUES (:id, :s, :p, CAST(:l AS jsonb), :q)
+                ON CONFLICT (id) DO NOTHING RETURNING id
+            """),
+            {
+                "id": ref["id"],
+                "s": ref["snapshot_ref"],
+                "p": ref["pipeline_version"],
+                "l": json.dumps(ref["locator"], sort_keys=True),
+                "q": ref["quote_hash"],
+            },
+        ).first()
+        if stored is None:
+            same = conn.execute(
+                text("""
+                    SELECT snapshot_id = :s AND pipeline_version = :p
+                           AND locator = CAST(:l AS jsonb) AND quote_hash = :q
+                    FROM evd_evidence_refs WHERE id = :id
+                """),
+                {
+                    "id": ref["id"],
+                    "s": ref["snapshot_ref"],
+                    "p": ref["pipeline_version"],
+                    "l": json.dumps(ref["locator"], sort_keys=True),
+                    "q": ref["quote_hash"],
+                },
+            ).scalar_one()
+            if not same:
+                raise ValueError(f"证据引用冲突：{ref['id']}")
+
+    writer.append(
+        conn,
+        outbox.Event(
+            type=EXTRACTION_REVISED,
+            subject=revision_id,
+            partition_key=f"{source_id}|{source_key}",
+            data={
+                "snapshot_ref": snapshot_id,
+                "revision_ref": revision_id,
+                "rights_tags": list(rights_tags),
+                "pack_id": cleaner.pack_id,
+                "pack_version": cleaner.pack_version,
+                "quality_status": q_status,
+            },
+        ),
+    )
+    _record_cleaning_run(
+        conn,
+        snapshot_id=snapshot_id,
+        cleaner_version=cleaner_version,
+        status="cleaned",
+        revision_id=revision_id,
+        model=outcome.model,
+        fields_added=fields_added,
+        prompt_tokens=outcome.prompt_tokens,
+        completion_tokens=outcome.completion_tokens,
+        latency_ms=outcome.latency_ms,
+    )
+    return revision_id
+
+
+def clean_snapshots_with_llm(
+    database: db.Database,
+    store: ObjectStore,
+    packs_dir: str | Path,
+    proposer: Callable[[Document], dict | None] | Any,
+    *,
+    limit: int = 25,
+    cleaner_version: str = DEFAULT_CLEANER_VERSION,
+    retry_errors: bool = False,
+    source_id: str | None = None,
+) -> CleaningSummary:
+    """阶段 B：挑选待清洗快照 → LLM 提取 → 逐字核验 → 安全合并 → 落库修订与计量日志。"""
+    summary = CleaningSummary()
+    if limit <= 0:
+        return summary
+
+    cleaner = packs.load_llm_cleaner(packs_dir)
+    if cleaner is None:
+        raise RuntimeError(f"未在 {packs_dir} 中发现可用的信息领域包 LLM 清洗器")
+
+    field_counter: Counter[str] = Counter()
+
+    with reqctx.use(reqctx.service(NAME)):
+        with database.tx() as conn:
+            candidates = conn.execute(
+                text("""
+                    WITH latest_snapshots AS (
+                        SELECT DISTINCT ON (s.source_id, s.source_key)
+                            s.id, s.source_id, s.source_key, s.seq, s.document_ref,
+                            s.rights_tags, s.observed_at
+                        FROM evd_snapshots s
+                        WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                        ORDER BY s.source_id, s.source_key, s.seq DESC
+                    ),
+                    latest_revisions AS (
+                        SELECT DISTINCT ON (r.snapshot_id)
+                            r.snapshot_id, r.id AS rev_id, r.facts, r.quality_status, r.warnings
+                        FROM evd_extraction_revisions r
+                        ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
+                    )
+                    SELECT
+                        ls.id, ls.source_id, ls.source_key, ls.document_ref, ls.rights_tags,
+                        lr.rev_id, lr.facts, lr.quality_status, lr.warnings,
+                        CASE
+                            WHEN lr.rev_id IS NULL THEN 1
+                            WHEN lr.quality_status = 'suspect'
+                                 OR jsonb_typeof(lr.facts) <> 'array'
+                                 OR jsonb_array_length(lr.facts) = 0 THEN 1
+                            WHEN EXISTS (
+                                SELECT 1 FROM jsonb_array_elements(
+                                    CASE WHEN jsonb_typeof(lr.warnings) = 'array' THEN lr.warnings ELSE '[]'::jsonb END
+                                ) w
+                                WHERE w->>'code' IN ('NO_RESULT', 'MISSING_KEY_FIELD')
+                            ) THEN 2
+                            WHEN lr.facts->0->>'notice_type' IN ('award', 'candidate')
+                                 AND NOT COALESCE((lr.facts->0->>'result_details_pending')::boolean, false)
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM jsonb_array_elements(
+                                         CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                     ) lot
+                                     WHERE jsonb_typeof(lot->'bid_results') = 'array'
+                                       AND jsonb_array_length(lot->'bid_results') > 0
+                                 ) THEN 2
+                            WHEN lr.facts->0->'buyer' IS NULL
+                                 OR lr.facts->0->'subject_categories' IS NULL
+                                 OR (lr.facts->0->>'notice_type' IN ('tender', 'intent') AND lr.facts->0->'budget' IS NULL)
+                                 THEN 3
+                            ELSE 9
+                        END AS priority
+                    FROM latest_snapshots ls
+                    LEFT JOIN latest_revisions lr ON lr.snapshot_id = ls.id
+                    LEFT JOIN evd_cleaning_runs cr
+                        ON cr.snapshot_id = ls.id AND cr.cleaner_version = :cleaner_version
+                    WHERE (
+                        cr.snapshot_id IS NULL
+                        OR (:retry_errors AND cr.status = 'error')
+                    )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM evd_extraction_revisions r2
+                          WHERE r2.snapshot_id = ls.id AND r2.extractor = :cleaner_version
+                      )
+                      AND (
+                          lr.rev_id IS NULL
+                          OR lr.quality_status = 'suspect'
+                          OR jsonb_typeof(lr.facts) <> 'array'
+                          OR jsonb_array_length(lr.facts) = 0
+                          OR EXISTS (
+                              SELECT 1 FROM jsonb_array_elements(
+                                  CASE WHEN jsonb_typeof(lr.warnings) = 'array' THEN lr.warnings ELSE '[]'::jsonb END
+                              ) w
+                              WHERE w->>'code' IN ('NO_RESULT', 'MISSING_KEY_FIELD')
+                          )
+                          OR (
+                              lr.facts->0->>'notice_type' IN ('award', 'candidate')
+                              AND NOT COALESCE((lr.facts->0->>'result_details_pending')::boolean, false)
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM jsonb_array_elements(
+                                      CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                  ) lot
+                                  WHERE jsonb_typeof(lot->'bid_results') = 'array'
+                                    AND jsonb_array_length(lot->'bid_results') > 0
+                              )
+                          )
+                          OR lr.facts->0->'buyer' IS NULL
+                          OR lr.facts->0->'subject_categories' IS NULL
+                          OR (lr.facts->0->>'notice_type' IN ('tender', 'intent') AND lr.facts->0->'budget' IS NULL)
+                      )
+                    ORDER BY priority ASC, ls.observed_at DESC, ls.id DESC
+                    LIMIT :limit
+                """),
+                {
+                    "source_id": source_id,
+                    "cleaner_version": cleaner_version,
+                    "retry_errors": bool(retry_errors),
+                    "limit": limit,
+                },
+            ).all()
+
+        for row in candidates:
+            snap_id, src_id, src_key, document_ref, rights_tags, rev_id, facts, rev_q, _rev_w, _prio = row
+            summary.scanned += 1
+
+            # 1. Load normalized Document from immutable object store (outside DB tx, bounded read).
+            try:
+                raw_doc = store.get(document_ref, max_bytes=OBJECT_READ_MAX)
+                doc_dict = json.loads(raw_doc.decode("utf-8"))
+                doc_dict["snapshot_ref"] = snap_id
+                doc = Document(doc_dict)
+            except Exception as exc:  # noqa: BLE001
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="error",
+                        error=f"document_read_failed: {type(exc).__name__}",
+                    )
+                summary.errors += 1
+                continue
+
+            # 2. Load snapshot attachment receipts & base rule fact/evidence if single-fact revision exists.
+            base_fact: dict | None = None
+            base_evidence: dict[str, dict] = {}
+            if rev_id is not None and rev_q != "suspect" and isinstance(facts, list) and len(facts) > 1:
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="skipped",
+                        error="multi_fact_snapshot",
+                    )
+                summary.skipped += 1
+                continue
+            with database.tx() as conn:
+                attachments = _load_attachments(conn, snap_id)
+                if rev_id is not None and rev_q != "suspect" and isinstance(facts, list) and len(facts) == 1:
+                    base_fact = facts[0]
+                    ev_rows = conn.execute(
+                        text("""
+                            SELECT id, snapshot_id, pipeline_version, locator, quote_hash
+                            FROM evd_evidence_refs WHERE snapshot_id = :s
+                        """),
+                        {"s": snap_id},
+                    ).all()
+                    base_evidence = {
+                        r[0]: {
+                            "id": r[0],
+                            "snapshot_ref": r[1],
+                            "pipeline_version": r[2],
+                            "locator": r[3],
+                            "quote_hash": r[4],
+                        }
+                        for r in ev_rows
+                    }
+
+            # 3. Call LLM proposer OUTSIDE any DB transaction.
+            outcome = _invoke_proposer(proposer, doc)
+            summary.prompt_tokens += outcome.prompt_tokens
+            summary.completion_tokens += outcome.completion_tokens
+            summary.total_latency_ms += outcome.latency_ms
+
+            if outcome.status != "ok" or outcome.candidate is None:
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="error",
+                        model=outcome.model,
+                        prompt_tokens=outcome.prompt_tokens,
+                        completion_tokens=outcome.completion_tokens,
+                        latency_ms=outcome.latency_ms,
+                        error=outcome.error or "proposer_failed",
+                    )
+                summary.errors += 1
+                continue
+
+            if outcome.candidate.get("non_procurement") is True and base_fact is None:
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="non_procurement",
+                        model=outcome.model,
+                        prompt_tokens=outcome.prompt_tokens,
+                        completion_tokens=outcome.completion_tokens,
+                        latency_ms=outcome.latency_ms,
+                    )
+                summary.non_procurement += 1
+                continue
+
+            # 4. Deterministic verbatim verification & safe merge (no DB lock held).
+            ectx = ExtractionContext(doc, cleaner_version, region_resolver=resolve_region)
+            result = cleaner.verify(
+                doc,
+                ectx,
+                outcome.candidate,
+                base_fact=base_fact,
+                base_evidence=base_evidence,
+            )
+
+            if not result.facts:
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="unchanged",
+                        model=outcome.model,
+                        prompt_tokens=outcome.prompt_tokens,
+                        completion_tokens=outcome.completion_tokens,
+                        latency_ms=outcome.latency_ms,
+                    )
+                summary.unchanged += 1
+                continue
+
+            if base_fact is None:
+                final_fact = result.facts[0]
+                final_evidence = ectx.evidence
+                fields_added = sorted(
+                    k for k in final_fact.keys() if k not in ("lots", "quality")
+                )
+                if any(isinstance(lot, dict) and lot.get("bid_results") for lot in final_fact.get("lots", [])):
+                    fields_added.append("lots.bid_results")
+                rev_warnings = list(result.warnings)
+            else:
+                final_fact, final_evidence, fields_added = cleaner.merge(
+                    base_fact,
+                    base_evidence,
+                    result.facts[0],
+                    ectx.evidence,
+                    doc=doc,
+                )
+                if not fields_added:
+                    with database.tx() as conn:
+                        _record_cleaning_run(
+                            conn,
+                            snapshot_id=snap_id,
+                            cleaner_version=cleaner_version,
+                            status="unchanged",
+                            model=outcome.model,
+                            prompt_tokens=outcome.prompt_tokens,
+                            completion_tokens=outcome.completion_tokens,
+                            latency_ms=outcome.latency_ms,
+                        )
+                    summary.unchanged += 1
+                    continue
+                rev_warnings = list((final_fact.get("quality") or {}).get("warnings") or [])
+
+            if not cleaner.is_complete(final_fact):
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="unchanged",
+                        model=outcome.model,
+                        prompt_tokens=outcome.prompt_tokens,
+                        completion_tokens=outcome.completion_tokens,
+                        latency_ms=outcome.latency_ms,
+                        error="incomplete_notice_fact",
+                    )
+                summary.unchanged += 1
+                continue
+
+            if any(part.required and part.status == "pending" for part in attachments):
+                if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
+                    rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
+
+            errors = validate_extraction(
+                doc, [final_fact], final_evidence, semantic_validator=cleaner.semantic_validator
+            )
+            q_status = quality_status(errors, rev_warnings, [final_fact])
+            if errors or q_status == "suspect":
+                with database.tx() as conn:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="error",
+                        model=outcome.model,
+                        prompt_tokens=outcome.prompt_tokens,
+                        completion_tokens=outcome.completion_tokens,
+                        latency_ms=outcome.latency_ms,
+                        error="validation_failed: " + "; ".join(errors[:3]),
+                    )
+                summary.errors += 1
+                continue
+
+            # 5. Persist revision + evidence refs + outbox event + cleaning run atomically.
+            token = otel_context.attach(tracing.context_from(root_traceparent()))
+            try:
+                with database.tx() as conn:
+                    new_rev = _persist_cleaned_revision(
+                        conn,
+                        snapshot_id=snap_id,
+                        source_id=src_id,
+                        source_key=src_key,
+                        rights_tags=list(rights_tags or []),
+                        cleaner_version=cleaner_version,
+                        cleaner=cleaner,
+                        final_fact=final_fact,
+                        final_evidence=final_evidence,
+                        q_status=q_status,
+                        rev_warnings=rev_warnings,
+                        fields_added=fields_added,
+                        outcome=outcome,
+                    )
+                if new_rev is None:
+                    summary.skipped += 1
+                else:
+                    summary.cleaned += 1
+                    summary.revisions.append(new_rev)
+                    for f in fields_added:
+                        field_counter[f] += 1
+            except Exception as exc:  # noqa: BLE001
+                log.warning("clean persist failed snapshot=%s error=%s", snap_id, exc)
+                try:
+                    with database.tx() as err_conn:
+                        _record_cleaning_run(
+                            err_conn,
+                            snapshot_id=snap_id,
+                            cleaner_version=cleaner_version,
+                            status="error",
+                            model=outcome.model,
+                            prompt_tokens=outcome.prompt_tokens,
+                            completion_tokens=outcome.completion_tokens,
+                            latency_ms=outcome.latency_ms,
+                            error=f"persist_failed: {type(exc).__name__}",
+                        )
+                except Exception as rec_exc:  # noqa: BLE001
+                    log.warning("clean error recording failed snapshot=%s error=%s", snap_id, rec_exc)
+                summary.errors += 1
+            finally:
+                otel_context.detach(token)
+
+    summary.fields_added = dict(field_counter)
+    return summary
+
+
+def cleaning_stats(database: db.Database, *, legacy_pipeline: str = LEGACY_PIPELINE_VERSION) -> dict[str, Any]:
+    """统计清洗作业运行情况与历史试点快照积压。"""
+    with reqctx.use(reqctx.service(NAME)), database.tx() as conn:
+        by_status_rows = conn.execute(
+            text("""
+                SELECT status, count(*), coalesce(sum(prompt_tokens), 0),
+                       coalesce(sum(completion_tokens), 0), coalesce(round(avg(latency_ms))::int, 0)
+                FROM evd_cleaning_runs
+                GROUP BY status
+                ORDER BY status
+            """)
+        ).all()
+        top_fields_rows = conn.execute(
+            text("""
+                SELECT f.field, count(*)
+                FROM evd_cleaning_runs r
+                CROSS JOIN LATERAL jsonb_array_elements_text(r.fields_added) AS f(field)
+                WHERE r.status = 'cleaned'
+                GROUP BY f.field
+                ORDER BY count(*) DESC, f.field ASC
+                LIMIT 20
+            """)
+        ).all()
+        legacy_remaining = conn.execute(
+            text("""
+                WITH latest AS (
+                    SELECT DISTINCT ON (source_id, source_key) id, pipeline_version
+                    FROM evd_snapshots
+                    ORDER BY source_id, source_key, seq DESC
+                )
+                SELECT count(*) FROM latest WHERE pipeline_version = :legacy
+            """),
+            {"legacy": legacy_pipeline},
+        ).scalar_one()
+
+    by_status = {}
+    total_prompt = 0
+    total_completion = 0
+    for status, cnt, pt, ct, avg_lat in by_status_rows:
+        by_status[status] = {
+            "count": int(cnt),
+            "prompt_tokens": int(pt),
+            "completion_tokens": int(ct),
+            "avg_latency_ms": int(avg_lat),
+        }
+        total_prompt += int(pt)
+        total_completion += int(ct)
+
+    return {
+        "by_status": by_status,
+        "total_prompt_tokens": total_prompt,
+        "total_completion_tokens": total_completion,
+        "fields_added": {field: int(cnt) for field, cnt in top_fields_rows},
+        "legacy_snapshots_remaining": int(legacy_remaining),
+    }

@@ -1,0 +1,127 @@
+"""独立数据清洗与增强 CLI（mq-evidence-clean）。
+
+用法：
+  mq-evidence-clean --reextract-legacy [--limit 200] [--source-id SOURCE_ID]
+  mq-evidence-clean --clean-llm [--limit 25] [--source-id SOURCE_ID] [--retry-errors]
+  mq-evidence-clean --stats
+
+环境变量：
+  MIAOQIA_EVIDENCE_DB_DSN              evidence 数据库连接串
+  MIAOQIA_EVIDENCE_OBJECT_STORE_DIR    对象存储（文件系统目录或 S3 URL）
+  MIAOQIA_PACKS_DIR                    领域包目录（默认 packs）
+  MIAOQIA_LLM_CLEAN_ENABLED            启用 --clean-llm（true/1/yes）
+  MIAOQIA_LLM_CLEAN_BASE_URL           OpenAI 协议地址（如 https://relay.example.invalid/v1）
+  MIAOQIA_LLM_CLEAN_API_KEY            API Key
+  MIAOQIA_LLM_CLEAN_MODEL              模型名（如 gpt-6-luna）
+  MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS    单次请求超时秒数（默认 45）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from miaoqia.kernel import db
+from miaoqia.kernel.objectstore import open_object_store
+
+from .application.cleaning import (
+    DEFAULT_CLEANER_VERSION,
+    clean_snapshots_with_llm,
+    cleaning_stats,
+    reextract_legacy_snapshots,
+)
+from .application.pipeline import Pipeline
+from .extensions import packs
+from .infrastructure.llm_proposer import build_cleaner_proposer_from_env
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mq-evidence-clean")
+    ap.add_argument("--reextract-legacy", action="store_true",
+                    help="Stage A: deterministically re-normalize and re-extract doc.html-dev@0.1.0 snapshots (0 tokens)")
+    ap.add_argument("--clean-llm", action="store_true",
+                    help="Stage B: run decoupled Extract-then-Verify LLM cleaning & taxonomy enrichment")
+    ap.add_argument("--stats", action="store_true",
+                    help="Print JSON telemetry summary of evd_cleaning_runs and legacy snapshot backlog")
+    ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run")
+    ap.add_argument("--source-id", help="Optional source_id filter")
+    ap.add_argument("--retry-errors", action="store_true",
+                    help="With --clean-llm, also retry snapshots previously recorded with status='error'")
+    ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
+                    help=f"Extractor version tag for LLM cleaning revisions (default: {DEFAULT_CLEANER_VERSION})")
+    ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
+    args = ap.parse_args(argv)
+
+    modes = sum(map(bool, (args.reextract_legacy, args.clean_llm, args.stats)))
+    if modes != 1:
+        ap.error("specify exactly one of --reextract-legacy, --clean-llm, or --stats")
+
+    dsn = os.environ.get("MIAOQIA_EVIDENCE_DB_DSN")
+    if not dsn:
+        print("未配置 MIAOQIA_EVIDENCE_DB_DSN", file=sys.stderr)
+        return 2
+
+    if args.stats:
+        database = db.Database(dsn, pool_size=1)
+        try:
+            print(json.dumps(cleaning_stats(database), ensure_ascii=False))
+        finally:
+            database.close()
+        return 0
+
+    objects = os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR")
+    if not objects:
+        print("未配置 MIAOQIA_EVIDENCE_OBJECT_STORE_DIR", file=sys.stderr)
+        return 2
+
+    if args.reextract_legacy:
+        limit = args.limit if args.limit is not None else 200
+        if not 1 <= limit <= 5000:
+            ap.error("--limit for --reextract-legacy must be between 1 and 5000")
+        database = db.Database(dsn)
+        try:
+            store = open_object_store(objects)
+            pipeline = Pipeline(store, packs.load(args.packs))
+            adapters = packs.load_documents(args.packs)
+            summary = reextract_legacy_snapshots(
+                database, store, pipeline, adapters, limit=limit, source_id=args.source_id
+            )
+        finally:
+            database.close()
+        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+        return 0
+
+    # --clean-llm
+    limit = args.limit if args.limit is not None else 25
+    if not 1 <= limit <= 500:
+        ap.error("--limit for --clean-llm must be between 1 and 500")
+    proposer = build_cleaner_proposer_from_env()
+    if proposer is None:
+        print(
+            "未启用或未完整配置 MIAOQIA_LLM_CLEAN_ENABLED / BASE_URL / MODEL",
+            file=sys.stderr,
+        )
+        return 2
+
+    database = db.Database(dsn)
+    try:
+        store = open_object_store(objects, read_only=True)
+        summary = clean_snapshots_with_llm(
+            database,
+            store,
+            args.packs,
+            proposer,
+            limit=limit,
+            cleaner_version=args.cleaner_version,
+            retry_errors=args.retry_errors,
+            source_id=args.source_id,
+        )
+    finally:
+        database.close()
+    print(json.dumps(summary.to_dict(), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
