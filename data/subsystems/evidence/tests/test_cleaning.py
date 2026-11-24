@@ -97,9 +97,11 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         (502, {"error": "bad gateway"}),
     ]
     call_idx = {"n": 0}
+    seen_headers: list[dict[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            seen_headers.append({k.lower(): v for k, v in self.headers.items()})
             idx = call_idx["n"]
             call_idx["n"] += 1
             code, payload = responses[idx]
@@ -131,6 +133,8 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         assert ok.prompt_tokens == 123
         assert ok.completion_tokens == 45
         assert ok.latency_ms >= 0
+        assert seen_headers[0].get("user-agent") == "miaoqia-evidence/0.1"
+        assert seen_headers[0].get("accept") == "application/json"
 
         err = proposer.propose_with_usage(doc)
         assert err.status == "error"

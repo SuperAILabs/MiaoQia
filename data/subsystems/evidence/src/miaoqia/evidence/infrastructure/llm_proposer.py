@@ -166,7 +166,11 @@ class OpenAICompatibleProposer:
                 {"role": "user", "content": rendered},
             ],
         }
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "miaoqia-evidence/0.1",
+        }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(
