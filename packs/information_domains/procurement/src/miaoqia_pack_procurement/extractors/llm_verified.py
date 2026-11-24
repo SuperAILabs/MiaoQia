@@ -22,7 +22,7 @@ SUPPORTED_NOTICE_TYPES = ("tender", "award", "candidate", "contract")
 VALID_RESULT_KINDS = ("contract_award", "framework_shortlist")
 VALID_PRICE_KINDS = ("total", "unit", "annual_unit_sum", "estimated_total")
 USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
-PENDING_RE = re.compile(r"详见附件")
+PENDING_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
 
 
 def _validate_confidence(value: float) -> float:
@@ -204,10 +204,48 @@ def verify_model_extraction(
                                 "/budget", confidence, warnings)) is not None:
         fact["budget"] = budget
 
+    if (max_price := _verify_money(doc, staged, candidate.get("max_price_quote"), _hint_block(candidate, "max_price"),
+                                   "/max_price", confidence, warnings)) is not None:
+        fact["max_price"] = max_price
+
     if (award_amount := _verify_money(doc, staged, candidate.get("award_amount_quote"),
                                       _hint_block(candidate, "award_amount"),
                                       "/award_amount", confidence, warnings)) is not None:
         fact["award_amount"] = award_amount
+
+    pub_quote, pub_hint = _unwrap_quote(candidate.get("published_at_quote"), _hint_block(candidate, "published_at"))
+    if pub_quote is not None:
+        pub_span = verify_quote_span(doc, pub_quote, hint_block=pub_hint)
+        if pub_span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", "/published_at", "模型提供的发布时间原文未能逐字定位，已省略")
+        else:
+            parsed_pub = staged.instant(pub_span, confidence=confidence, method="model")
+            if parsed_pub is not None:
+                fact["published_at"] = parsed_pub
+            else:
+                _warn(warnings, "UNVERIFIED_MODEL_DATE", "/published_at", "模型提供的发布时间无法确定性解析，已省略")
+
+    loc_quote, loc_hint = _unwrap_quote(candidate.get("location_quote"), _hint_block(candidate, "location"))
+    if loc_quote is not None:
+        loc_span = verify_quote_span(doc, loc_quote, hint_block=loc_hint)
+        if loc_span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", "/location", "模型提供的项目地点原文未能逐字定位，已省略")
+        else:
+            parsed_loc = staged.region(loc_span, confidence=confidence, method="model")
+            if parsed_loc is not None:
+                fact["location"] = parsed_loc
+            else:
+                _warn(warnings, "UNVERIFIED_MODEL_REGION", "/location", "模型提供的项目地点无法映射国标区划码，已省略")
+
+    pending_quote, pending_hint = _unwrap_quote(
+        candidate.get("result_details_pending_quote"), _hint_block(candidate, "result_details_pending")
+    )
+    if pending_quote is not None and notice_type in ("award", "candidate"):
+        if PENDING_RE.search(pending_quote) and verify_quote_span(doc, pending_quote, hint_block=pending_hint) is not None:
+            fact["result_details_pending"] = True
+            _warn(warnings, "RESULT_DETAILS_PENDING", "/result_details_pending", "模型定位到正文标注结果详见附件")
+        else:
+            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", "/result_details_pending", "模型提供的详见附件原文未能逐字核验，已忽略")
 
     if notice_type == "contract":
         contract_cand = candidate.get("contract") if isinstance(candidate.get("contract"), dict) else candidate

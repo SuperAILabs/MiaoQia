@@ -9,7 +9,11 @@ Preserves contracts/schemas/evidence/normalized-document.schema.json invariants:
 """
 from __future__ import annotations
 
+import io
 import re
+import zipfile
+import zlib
+from collections.abc import Iterable
 
 from lxml import etree
 from lxml import html as lxml_html
@@ -299,4 +303,231 @@ def html_to_document(
     title = root.findtext(".//title")
     if title and title.strip():
         doc["title"] = title.strip()
+    return doc
+
+
+_DOCX_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_DOCX_W = f"{{{_DOCX_NS}}}"
+_MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
+_DOCX_HEADING_RE = re.compile(r"(?:heading|标题)\s*([1-6])", re.I)
+
+
+def plain_text_to_document(
+    text: str,
+    snapshot_ref: str,
+    source_url: str | None = None,
+    pipeline_version: str = "doc.text@1.0.0",
+) -> dict:
+    """Convert plain text into a schema-valid NormalizedDocument (one block per non-empty line)."""
+    doc: dict = {
+        "snapshot_ref": snapshot_ref,
+        "pipeline_version": pipeline_version,
+        "media_type": "plain_text",
+        "blocks": [],
+    }
+    if source_url:
+        doc["source_url"] = source_url
+    blocks = doc["blocks"]
+    for line in re.split(r"\r?\n+", text or ""):
+        cleaned = _HSPACE.sub(" ", line).strip()
+        if cleaned:
+            blocks.append({"index": len(blocks), "kind": "paragraph", "text": cleaned})
+    return doc
+
+
+def pdf_text_to_document(
+    pages: Iterable[str],
+    snapshot_ref: str,
+    source_url: str | None = None,
+    pipeline_version: str = "doc.pdf@1.0.0",
+) -> dict:
+    """Convert extracted PDF page texts into line-split blocks (avoiding giant single-page blocks)."""
+    doc: dict = {
+        "snapshot_ref": snapshot_ref,
+        "pipeline_version": pipeline_version,
+        "media_type": "application_pdf",
+        "blocks": [],
+    }
+    if source_url:
+        doc["source_url"] = source_url
+    blocks = doc["blocks"]
+    for page_text in pages:
+        for line in re.split(r"\r?\n+", page_text or ""):
+            cleaned = _HSPACE.sub(" ", line).strip()
+            if cleaned:
+                blocks.append({"index": len(blocks), "kind": "paragraph", "text": cleaned})
+    return doc
+
+
+def pdf_to_document(
+    raw: bytes,
+    snapshot_ref: str,
+    source_url: str | None = None,
+    pipeline_version: str = "doc.pdf@1.0.0",
+) -> dict:
+    """Normalize PDF bytes using optional pypdf when installed; raises ValueError otherwise."""
+    try:
+        from pypdf import PdfReader  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ValueError("不支持的媒体类型：application/pdf（PDF 需提供经复核的规范化表示或安装 pypdf）") from exc
+    try:
+        reader = PdfReader(io.BytesIO(raw))
+        pages = [page.extract_text() or "" for page in reader.pages]
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"PDF 解析失败：{type(exc).__name__}") from exc
+    return pdf_text_to_document(pages, snapshot_ref, source_url=source_url, pipeline_version=pipeline_version)
+
+
+def _docx_paragraph_text(p_el) -> str:
+    parts: list[str] = []
+    for node in p_el.iter():
+        tag = node.tag
+        if tag == f"{_DOCX_W}t" and node.text:
+            parts.append(node.text)
+        elif tag in (f"{_DOCX_W}br", f"{_DOCX_W}cr"):
+            parts.append("\n")
+        elif tag == f"{_DOCX_W}tab":
+            parts.append(" ")
+    return _clean_multiline("".join(parts))
+
+
+def _docx_heading_level(p_el) -> int | None:
+    ppr = p_el.find(f"{_DOCX_W}pPr")
+    if ppr is None:
+        return None
+    pstyle = ppr.find(f"{_DOCX_W}pStyle")
+    if pstyle is not None:
+        val = pstyle.get(f"{_DOCX_W}val", "")
+        if m := _DOCX_HEADING_RE.search(val):
+            return int(m.group(1))
+    outline = ppr.find(f"{_DOCX_W}outlineLvl")
+    if outline is not None:
+        val = (outline.get(f"{_DOCX_W}val") or "").strip()
+        if val.isdigit() and 0 <= int(val) <= 5:
+            return int(val) + 1
+    return None
+
+
+def _docx_table_grid(tbl_el) -> list[list[dict]]:
+    trs = tbl_el.findall(f"{_DOCX_W}tr")
+    if not trs:
+        return []
+    grid: dict[tuple[int, int], dict] = {}
+    active_vmerge: dict[int, tuple[int, int]] = {}
+    for r, tr in enumerate(trs):
+        c = 0
+        next_active: dict[int, tuple[int, int]] = {}
+        for tc in tr.findall(f"{_DOCX_W}tc"):
+            tc_pr = tc.find(f"{_DOCX_W}tcPr")
+            cs = 1
+            vmerge_state: str | None = None
+            if tc_pr is not None:
+                gs = tc_pr.find(f"{_DOCX_W}gridSpan")
+                if gs is not None:
+                    raw_cs = (gs.get(f"{_DOCX_W}val") or "").strip()
+                    if raw_cs.isdigit() and int(raw_cs) > 1:
+                        cs = min(int(raw_cs), _MAX_SPAN)
+                vm = tc_pr.find(f"{_DOCX_W}vMerge")
+                if vm is not None:
+                    val = (vm.get(f"{_DOCX_W}val") or "").strip().lower()
+                    vmerge_state = "restart" if val == "restart" else "continue"
+            paras = [_docx_paragraph_text(p) for p in tc.findall(f"{_DOCX_W}p")]
+            cell_text = "\n".join(p for p in paras if p)
+            can_continue = False
+            if vmerge_state == "continue" and c in active_vmerge:
+                src_r, src_c = active_vmerge[c]
+                origin = grid[(src_r, src_c)]
+                if (
+                    c == src_c
+                    and cs == origin.get("col_span", 1)
+                    and all(active_vmerge.get(c + dc) == (src_r, src_c) for dc in range(cs))
+                ):
+                    can_continue = True
+            if can_continue:
+                src_r, src_c = active_vmerge[c]
+                origin = grid[(src_r, src_c)]
+                origin["row_span"] = max(origin.get("row_span", 1), r - src_r + 1)
+                for dc in range(cs):
+                    grid[(r, c + dc)] = {"text": "", "covered_by": {"row": src_r, "col": src_c}}
+                    next_active[c + dc] = (src_r, src_c)
+            else:
+                cell: dict = {"text": cell_text}
+                if cs > 1:
+                    cell["col_span"] = cs
+                grid[(r, c)] = cell
+                for dc in range(1, cs):
+                    grid[(r, c + dc)] = {"text": "", "covered_by": {"row": r, "col": c}}
+                if vmerge_state == "restart":
+                    for dc in range(cs):
+                        next_active[c + dc] = (r, c)
+            c += cs
+        active_vmerge = next_active
+    if not grid:
+        return []
+    nrows = max(r for r, _ in grid) + 1
+    ncols = max(c for _, c in grid) + 1
+    return [[grid.get((r, c), {"text": ""}) for c in range(ncols)] for r in range(nrows)]
+
+
+def docx_to_document(
+    raw: bytes,
+    snapshot_ref: str,
+    source_url: str | None = None,
+    pipeline_version: str = "doc.docx@1.0.0",
+) -> dict:
+    """Convert DOCX bytes into a schema-valid NormalizedDocument (XXE- and zip-bomb-safe)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            try:
+                info = zf.getinfo("word/document.xml")
+            except KeyError as exc:
+                raise ValueError("DOCX 缺少 word/document.xml") from exc
+            if info.file_size > _MAX_DOCX_XML_BYTES:
+                raise ValueError("DOCX 正文 XML 超出大小上限")
+            with zf.open(info) as fp:
+                xml_bytes = fp.read(_MAX_DOCX_XML_BYTES + 1)
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, RuntimeError) as exc:
+        raise ValueError(f"无效或损坏的 DOCX 压缩包：{type(exc).__name__}") from exc
+    if len(xml_bytes) > _MAX_DOCX_XML_BYTES:
+        raise ValueError("DOCX 正文 XML 超出大小上限")
+    try:
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+        root = etree.fromstring(xml_bytes, parser=parser)
+    except etree.XMLSyntaxError as exc:
+        raise ValueError(f"DOCX XML 解析失败：{exc}") from exc
+
+    doc: dict = {
+        "snapshot_ref": snapshot_ref,
+        "pipeline_version": pipeline_version,
+        "media_type": "office_document",
+        "blocks": [],
+    }
+    if source_url:
+        doc["source_url"] = source_url
+    blocks = doc["blocks"]
+
+    def add(block: dict) -> None:
+        block["index"] = len(blocks)
+        blocks.append(block)
+
+    body = root.find(f"{_DOCX_W}body")
+    if body is None:
+        return doc
+    for child in body:
+        if child.tag == f"{_DOCX_W}p":
+            text = _docx_paragraph_text(child)
+            if not text:
+                continue
+            level = _docx_heading_level(child)
+            if level is not None:
+                add({"kind": "heading", "level": level, "text": _clean_inline(text)})
+            else:
+                for line in re.split(r"\n+", text):
+                    cleaned = _HSPACE.sub(" ", line).strip()
+                    if cleaned:
+                        add({"kind": "paragraph", "text": cleaned})
+        elif child.tag == f"{_DOCX_W}tbl":
+            rows = _docx_table_grid(child)
+            if rows:
+                add({"kind": "table", "rows": rows})
     return doc

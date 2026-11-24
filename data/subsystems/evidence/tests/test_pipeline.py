@@ -513,3 +513,168 @@ def test_reviewed_actual_pdf_path_retains_normalized_artifact(name):
     assert art.media_type == 'application/pdf' and art.normalized == doc.data
     assert art.raw == (sample / 'raw.pdf').read_bytes()
     assert art.source_url == meta['source_url'] and art.normalized['blocks']
+
+
+def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses(evd, monkeypatch):
+    import io
+    import zipfile
+    from miaoqia.evidence.application.pipeline import Artifact, DOCX_MEDIA_TYPE, Pipeline
+    from miaoqia.evidence.extensions import packs as evd_packs
+    from miaoqia.evidence.infrastructure.llm_proposer import OpenAICompatibleProposer, build_proposer_from_env
+
+    database, pipeline, _dsns = evd
+    store = pipeline.store
+    packs_root = CORPUS.parents[2]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>合肥市智慧水务项目公开招标公告</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>项目编号：SW-2026-01</w:t><w:br/><w:t>招标人：合肥市水务局</w:t></w:r></w:p>'
+                '</w:body></w:document>'
+            ).encode("utf-8"),
+        )
+    calls = []
+
+    def stub_proposer(doc):
+        calls.append(doc.snapshot_ref)
+        return {
+            "notice_type": "award",
+            "title_quote": doc.blocks[0]["text"],
+            "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "result_kind": "contract_award",
+                      "is_winner": True, "bidder_quote": "中标单位甲公司", "price_quote": "120万元", "price_kind": "total"}]}],
+        }
+
+    fallbacks = evd_packs.load_llm_fallback(packs_root, stub_proposer)
+    assert len(fallbacks) == 1
+    p2 = Pipeline(store, pipeline.extractors, fallback_extractors=fallbacks)
+
+    now = datetime.now(timezone.utc)
+    # 1. Clean DOCX tender -> primary extractor succeeds cleanly -> fallback MUST NOT fire!
+    docx_art = Artifact("test-docx", "docx:1", DOCX_MEDIA_TYPE, buf.getvalue(), ("public:test",), now)
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing = p2.ingest(conn, docx_art)
+        assert len(ing.revisions) == 1
+    assert calls == []
+
+    # 2. Non-standard award notice where deterministic rule emits NO_RESULT -> fallback fires!
+    weird_award = (
+        "<h1>某非标设备中标结果公告</h1>"
+        "<p>经评审确定，本次由中标单位甲公司承接，总费用120万元。</p>"
+    ).encode("utf-8")
+    weird_art = Artifact("test-fallback", "weird:1", "text/html", weird_award, ("public:test",), now)
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing2 = p2.ingest(conn, weird_art)
+        assert len(ing2.revisions) == 2
+        revs = conn.execute(
+            text("SELECT extractor, quality_status, facts FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY extractor"),
+            {"s": ing2.snapshot_ref},
+        ).all()
+    assert len(calls) == 1
+    by_ext = {r[0]: (r[1], r[2]) for r in revs}
+    assert "proc.llm-verified@0.1.0" in by_ext
+    assert by_ext["proc.llm-verified@0.1.0"][0] == "ok"
+    assert by_ext["proc.llm-verified@0.1.0"][1][0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "中标单位甲公司"
+
+    # 3. Failing proposer must NEVER roll back primary ingest
+    def broken_proposer(_doc):
+        raise RuntimeError("upstream 503")
+
+    p3 = Pipeline(store, pipeline.extractors, fallback_extractors=evd_packs.load_llm_fallback(packs_root, broken_proposer))
+    weird_art2 = Artifact("test-fallback", "weird:2", "text/html", weird_award + b"<!--2-->", ("public:test",), now)
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing3 = p3.ingest(conn, weird_art2)
+        assert len(ing3.revisions) == 1
+
+    # 4. None-returning proposer writes NO fallback revision and allows subsequent retry
+    none_art = Artifact("test-fallback", "weird:none", "text/html", weird_award + b"<!--none-->", ("public:test",), now)
+    p_none = Pipeline(store, pipeline.extractors, fallback_extractors=evd_packs.load_llm_fallback(packs_root, lambda _d: None))
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_none = p_none.ingest(conn, none_art)
+        assert len(ing_none.revisions) == 1
+        cnt_none = conn.execute(
+            text("SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = 'proc.llm-verified@0.1.0'"),
+            {"s": ing_none.snapshot_ref},
+        ).scalar_one()
+        assert cnt_none == 0
+    # Retry with working proposer now succeeds on the same snapshot
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_retry = p2.ingest(conn, none_art)
+        assert len(ing_retry.revisions) == 1 and len(ing_retry.existing_revisions) == 1
+
+    # 5. DB error inside fallback rolls back ONLY savepoint; primary snapshot + revision still commit!
+    class SqlFailingFallback:
+        id = "proc.sql-fail-fallback"
+        version = "0.1.0"
+        fact_types = ("tendering.notice",)
+        def applies(self, _doc, _src): return True
+        def extract(self, _doc, _ctx): return ExtractionResult(facts=[{"bad": "\x00"}])
+
+    from miaoqia.sdk import ExtractionResult
+    bad_pe = dataclasses.replace(fallbacks[0], extractor=SqlFailingFallback())
+    p_sql_fail = Pipeline(store, pipeline.extractors, fallback_extractors=(bad_pe,))
+    sql_art = Artifact("test-fallback", "weird:sql", "text/html", weird_award + b"<!--sql-->", ("public:test",), now)
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_sql = p_sql_fail.ingest(conn, sql_art)
+        assert len(ing_sql.revisions) == 1
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        assert conn.execute(text("SELECT count(*) FROM evd_snapshots WHERE id = :s"), {"s": ing_sql.snapshot_ref}).scalar_one() == 1
+        assert conn.execute(text("SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = :s"), {"s": ing_sql.snapshot_ref}).scalar_one() == 1
+
+    # 6. Env toggle disabled by default; validates base_url/timeout strictly & works over loopback HTTP without following redirects
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from miaoqia.evidence.infrastructure.llm_proposer import _extract_json_object, _render_blocks
+
+    monkeypatch.delenv("MIAOQIA_LLM_VERIFY_ENABLED", raising=False)
+    assert build_proposer_from_env() is None
+    for bad_url in ("ftp://x.test/v1", "https://user:pass@x.test/v1", "https://x.test/v1?a=1", "https://x.test/v1#f"):
+        with pytest.raises(ValueError, match="base_url"):
+            OpenAICompatibleProposer(base_url=bad_url, api_key="", model="m")
+    for bad_t in (float("nan"), float("inf"), 0, -1, 121, True):
+        with pytest.raises(ValueError, match="timeout"):
+            OpenAICompatibleProposer(base_url="https://x.test/v1", api_key="", model="m", timeout_seconds=bad_t)
+    assert _extract_json_object('```json\n{"notice_type": "tender"}\n```') == {"notice_type": "tender"}
+    assert _extract_json_object("not json") is None
+
+    class StubLLM(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_POST(self):
+            if self.path == "/redirect/chat/completions":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1/leak")
+                self.end_headers()
+                return
+            body = json.dumps({"choices": [{"message": {"content": '{"notice_type": "award", "title_quote": "T"}'}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), StubLLM)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        port = srv.server_address[1]
+        from miaoqia.sdk import Document, html_to_document
+        sample_doc = Document(html_to_document("<h1>T</h1><p>正文</p>", "snp_" + "0" * 26))
+        assert "[block 0 heading] T" in _render_blocks(sample_doc)
+        ok_prop = OpenAICompatibleProposer(base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="deepseek-chat")
+        assert ok_prop(sample_doc) == {"notice_type": "award", "title_quote": "T"}
+        # Redirect MUST NOT be followed (returns None cleanly)
+        redir_prop = OpenAICompatibleProposer(base_url=f"http://127.0.0.1:{port}/redirect", api_key="sk-secret", model="m")
+        assert redir_prop(sample_doc) is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_ENABLED", "true")
+    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_BASE_URL", "https://api.example.invalid/v1")
+    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_MODEL", "deepseek-chat")
+    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_API_KEY", "sk-test")
+    prop = build_proposer_from_env()
+    assert isinstance(prop, OpenAICompatibleProposer) and prop.endpoint == "https://api.example.invalid/v1/chat/completions"

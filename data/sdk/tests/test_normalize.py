@@ -238,3 +238,110 @@ def test_overlapping_rowspan_and_colspan_preserves_non_overlapping_rectangular_g
     assert rows3[2][0] == {"text": "", "covered_by": {"row": 1, "col": 0}}
     assert rows3[1][1] == {"text": "", "covered_by": {"row": 0, "col": 1}}
     assert rows3[2][1] == {"text": "", "covered_by": {"row": 0, "col": 1}}
+
+
+def _make_docx(document_xml: str) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", document_xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def test_docx_plain_text_and_pdf_text_normalizers_produce_schema_valid_documents():
+    from miaoqia.sdk.normalize import docx_to_document, pdf_text_to_document, plain_text_to_document
+
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>合肥市道路改造工程中标结果公告</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>采购人：合肥市交通局</w:t><w:br/><w:t>项目编号：HF-2026-099</w:t></w:r></w:p>'
+        '<w:tbl>'
+        '<w:tr>'
+        '<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>中标信息</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '<w:tr>'
+        '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>中标人</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:p><w:r><w:t>安徽建设工程有限公司</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '<w:tr>'
+        '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t></w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:p><w:r><w:t>中标价：450万元</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '</w:tbl>'
+        '</w:body></w:document>'
+    )
+    raw_doc = docx_to_document(_make_docx(xml), SNP)
+    VALIDATOR.validate(raw_doc)
+    assert raw_doc["media_type"] == "office_document"
+    doc = Document(raw_doc)
+    assert doc.blocks[0] == {"index": 0, "kind": "heading", "level": 1, "text": "合肥市道路改造工程中标结果公告"}
+    assert doc.blocks[1]["text"] == "采购人：合肥市交通局"
+    assert doc.blocks[2]["text"] == "项目编号：HF-2026-099"
+    assert doc.find_labeled(["中标人"]).text == "安徽建设工程有限公司"
+
+    import pytest
+    with pytest.raises(ValueError, match="DOCX"):
+        docx_to_document(b"not a zip", SNP)
+
+    # Plain text and line-split PDF text
+    pt = plain_text_to_document("第一行\r\n\r\n第二行  第三词", SNP)
+    VALIDATOR.validate(pt)
+    assert [b["text"] for b in pt["blocks"]] == ["第一行", "第二行 第三词"]
+
+    pdf_doc = pdf_text_to_document(["标题行\n采购人：甲公司", "中标人：乙公司\n中标价：100万元"], SNP)
+    VALIDATOR.validate(pdf_doc)
+    assert pdf_doc["media_type"] == "application_pdf"
+    assert len(pdf_doc["blocks"]) == 4
+
+
+def test_docx_security_and_mismatched_vmerge_grid_invariants():
+    import pytest
+    from miaoqia.sdk.normalize import docx_to_document
+
+    # 1. Mismatched gridSpan + vMerge must NEVER produce invalid non-rectangular covered_by pointers
+    mismatched_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>'
+        '<w:tr>'
+        '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '<w:tr>'
+        '<w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '</w:tbl></w:body></w:document>'
+    )
+    raw_doc = docx_to_document(_make_docx(mismatched_xml), SNP)
+    VALIDATOR.validate(raw_doc)
+    assert validate_extraction(Document(raw_doc), [], {}) == []
+
+    # 2. XXE entity declaration is NOT expanded
+    xxe_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:r><w:t>&xxe;安全正文</w:t></w:r></w:p>'
+        '</w:body></w:document>'
+    )
+    xxe_doc = docx_to_document(_make_docx(xxe_xml), SNP)
+    VALIDATOR.validate(xxe_doc)
+    assert "root:" not in json.dumps(xxe_doc)
+
+    # 3. Corrupt CRC-32 inside ZIP raises ValueError (never raw BadZipFile/zlib.error)
+    good_zip = bytearray(_make_docx(mismatched_xml))
+    # Flip a byte in the compressed payload area
+    good_zip[45] ^= 0xFF
+    with pytest.raises(ValueError, match="DOCX"):
+        docx_to_document(bytes(good_zip), SNP)
+
+    # 4. Oversized XML (>20MB uncompressed) rejected by zip-bomb guard
+    huge_xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:r><w:t>' + ("A" * (20 * 1024 * 1024 + 64)) + '</w:t></w:r></w:p>'
+        '</w:body></w:document>'
+    )
+    with pytest.raises(ValueError, match="上限"):
+        docx_to_document(_make_docx(huge_xml), SNP)

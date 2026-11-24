@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
@@ -18,7 +19,7 @@ from miaoqia.acquisition.api.browser_pairs import read_browser_pair
 from miaoqia.kernel import ids, outbox, reqctx
 from miaoqia.kernel.objectstore import ObjectStore, versioned
 from miaoqia.sdk import Document, ExtractionContext
-from miaoqia.sdk.normalize import decode_html_bytes, html_to_document
+from miaoqia.sdk.normalize import decode_html_bytes, docx_to_document, html_to_document, plain_text_to_document
 from miaoqia.sdk.regions import resolve_region
 from miaoqia.sdk.validation import evidence_links, validate_extraction
 
@@ -28,7 +29,13 @@ from ..extensions.packs import PackExtractor
 from .bindings import bind_browser_observation, lock_snapshot_stream
 from .grouped import GroupedObservation
 
-HTML_PIPELINE = "doc.html@1.0.0"         # 生产 HTML 规范化管线；PDF/OCR 管线随 M1 交付
+log = logging.getLogger("miaoqia.evidence.pipeline")
+
+HTML_PIPELINE = "doc.html@1.0.0"         # 生产 HTML 规范化管线
+DOCX_PIPELINE = "doc.docx@1.0.0"         # 生产 DOCX 规范化管线
+TEXT_PIPELINE = "doc.text@1.0.0"         # 纯文本规范化管线
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_FALLBACK_WARNING_CODES = frozenset({"NO_RESULT", "MISSING_KEY_FIELD"})
 
 writer = outbox.Writer(subsystem=NAME, namespace=NAME, zone=reqctx.PUBLIC)
 
@@ -87,9 +94,16 @@ def browser_artifact(archive: ObjectStore, event: dict, observed_at: datetime) -
 
 
 class Pipeline:
-    def __init__(self, store: ObjectStore, extractors: list[PackExtractor]):
+    def __init__(
+        self,
+        store: ObjectStore,
+        extractors: list[PackExtractor],
+        *,
+        fallback_extractors: tuple[PackExtractor, ...] = (),
+    ):
         self.store = store
         self.extractors = extractors
+        self.fallback_extractors = tuple(fallback_extractors)
 
     def _normalize(self, art: Artifact) -> dict:
         placeholder = "snp_" + "0" * 26
@@ -97,9 +111,13 @@ class Pipeline:
             return {**art.normalized, "snapshot_ref": placeholder}
         if art.html is not None:
             return html_to_document(art.html, placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
-        if art.media_type != "text/html":
-            raise ValueError(f"不支持的媒体类型：{art.media_type}（PDF 需提供经复核的规范化表示）")
-        return html_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
+        if art.media_type == "text/html":
+            return html_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
+        if art.media_type == DOCX_MEDIA_TYPE:
+            return docx_to_document(art.raw, placeholder, art.source_url, pipeline_version=DOCX_PIPELINE)
+        if art.media_type == "text/plain":
+            return plain_text_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=TEXT_PIPELINE)
+        raise ValueError(f"不支持的媒体类型：{art.media_type}（PDF 需提供经复核的规范化表示）")
 
     def ingest(self, conn: Connection, art: Artifact, *, archived_ref: str | None = None,
                grouped: GroupedObservation | None = None) -> Ingested:
@@ -234,13 +252,42 @@ class Pipeline:
             bind_browser_observation(conn, browser, snapshot, is_anchor=created)
         doc = Document(document)
         new, existing = [], []
+        needs_fallback = True
         for pe in self._applicable(doc, art):
-            prior = conn.execute(text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
-                                 {"s": snapshot, "e": pe.ref}).first()
+            prior = conn.execute(
+                text("SELECT id, facts, quality_status, warnings FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+                {"s": snapshot, "e": pe.ref},
+            ).first()
             if prior is not None:
                 existing.append(prior[0])
+                prior_facts = prior[1] or []
+                prior_warns = {w.get("code") for w in (prior[3] or []) if isinstance(w, dict)}
+                if prior_facts and prior[2] != "suspect" and not (prior_warns & _FALLBACK_WARNING_CODES):
+                    needs_fallback = False
                 continue
-            new.append(self._extract(conn, doc, art, pe))
+            rev_id, clean = self._extract(conn, doc, art, pe)
+            new.append(rev_id)
+            if clean:
+                needs_fallback = False
+        if needs_fallback and self.fallback_extractors:
+            source = {"source_id": art.source_id, "source_url": art.source_url}
+            for pe in self.fallback_extractors:
+                if not pe.extractor.applies(doc, source):
+                    continue
+                prior = conn.execute(
+                    text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+                    {"s": snapshot, "e": pe.ref},
+                ).first()
+                if prior is not None:
+                    existing.append(prior[0])
+                    continue
+                try:
+                    with conn.begin_nested():
+                        rev_id, _ = self._extract(conn, doc, art, pe, persist_empty=False)
+                    if rev_id is not None:
+                        new.append(rev_id)
+                except Exception as exc:  # noqa: BLE001 — fallback extraction must never break primary ingest
+                    log.warning("fallback extractor failed snapshot=%s extractor=%s error=%s", snapshot, pe.ref, exc)
         return Ingested(snapshot, created, tuple(new), tuple(existing))
 
     def _applicable(self, doc: Document, art: Artifact):
@@ -257,8 +304,11 @@ class Pipeline:
         status = quality_status(errors, result.warnings, result.facts)
         return result, ectx.evidence, errors, status
 
-    def _extract(self, conn: Connection, doc: Document, art: Artifact, pe: PackExtractor) -> str:
+    def _extract(self, conn: Connection, doc: Document, art: Artifact, pe: PackExtractor, *,
+                 persist_empty: bool = True) -> tuple[str | None, bool]:
         result, evidence, errors, status = self._evaluate(doc, art, pe)
+        if not persist_empty and not result.facts:
+            return None, False
         warnings = list(result.warnings) + [{"code": "VALIDATION_FAILED", "message": e} for e in errors]
         revision = ids.new("exr")
         conn.execute(text("""
@@ -283,4 +333,6 @@ class Pipeline:
                                          data={"snapshot_ref": doc.snapshot_ref, "revision_ref": revision,
                                                "rights_tags": list(art.rights_tags), "pack_id": pe.pack_id,
                                                "pack_version": pe.pack_version, "quality_status": status}))
-        return revision
+        warn_codes = {w.get("code") for w in warnings if isinstance(w, dict)}
+        clean = bool(result.facts) and status != "suspect" and not (warn_codes & _FALLBACK_WARNING_CODES)
+        return revision, clean

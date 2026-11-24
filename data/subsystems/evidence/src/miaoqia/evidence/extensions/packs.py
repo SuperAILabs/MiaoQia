@@ -58,6 +58,27 @@ def load(packs_dir: str | Path) -> list[PackExtractor]:
     return out
 
 
+def load_llm_fallback(packs_dir: str | Path, proposer: Callable) -> tuple[PackExtractor, ...]:
+    """Build opt-in second-stage ModelVerifiedNoticeExtractor for packs that provide it."""
+    out: list[PackExtractor] = []
+    for manifest in sorted(Path(packs_dir).glob("information_domains/*/pack.yaml")):
+        pack = yaml.safe_load(manifest.read_text(encoding="utf-8"))["pack"]
+        provides = pack.get("provides", {})
+        if "semantic_validator" not in provides:
+            continue
+        llm_path = manifest.parent / "src" / f"miaoqia_pack_{manifest.parent.name}" / "extractors" / "llm_verified.py"
+        if not llm_path.is_file():
+            continue
+        module, name, source = resolve_semantic_validator(manifest.parent, provides["semantic_validator"])
+        validator = getattr(load_pack_module(manifest.parent, module), name)
+        validate_loaded_semantic_validator(validator, source, provides["semantic_validator"])
+        mod = load_pack_module(manifest.parent, f"miaoqia_pack_{manifest.parent.name}.extractors.llm_verified")
+        cls = getattr(mod, "ModelVerifiedNoticeExtractor", None)
+        if cls is not None:
+            out.append(PackExtractor(pack["id"], pack["version"], cls(proposer), validator))
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class DocumentAdapter:
     """Admit prebuilt browser projections or adapt original responses to HTML."""

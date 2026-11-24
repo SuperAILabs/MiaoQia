@@ -30,9 +30,16 @@ def live_ingest(object_store_dir: str, packs_dir: str):
 
     from .application.pipeline import Pipeline
     from .extensions import packs
+    from .infrastructure.llm_proposer import build_proposer_from_env
 
     store = open_object_store(object_store_dir)
-    return live_mod.LiveIngest(store, Pipeline(store, packs.load(packs_dir)), packs.load_documents(packs_dir))
+    proposer = build_proposer_from_env()
+    fallbacks = packs.load_llm_fallback(packs_dir, proposer) if proposer is not None else ()
+    return live_mod.LiveIngest(
+        store,
+        Pipeline(store, packs.load(packs_dir), fallback_extractors=fallbacks),
+        packs.load_documents(packs_dir),
+    )
 
 
 def module() -> Module:
