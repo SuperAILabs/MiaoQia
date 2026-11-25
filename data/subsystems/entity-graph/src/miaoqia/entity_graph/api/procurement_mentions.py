@@ -8,6 +8,7 @@ from ..application.procurement_mentions import (
 )
 from ..domain.procurement_mentions import (
     IdentityBasis,
+    MAX_ORG_NAME_BYTES,
     PublicOrgMention,
     PublicOrgProfile,
     PublicOrgRole,
@@ -18,6 +19,7 @@ from ..domain.procurement_mentions import (
 
 __all__ = [
     "IdentityBasis",
+    "MAX_ORG_NAME_BYTES",
     "PublicOrgMention",
     "PublicOrgProfile",
     "PublicOrgRole",

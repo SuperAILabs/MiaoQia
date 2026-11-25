@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 SOURCE_COVERAGE = "public_procurement_notice"
+MAX_ORG_NAME_BYTES = 1024
 VALID_ROLES = (
     "buyer",
     "agency",
@@ -84,6 +85,8 @@ def profile_key_for(name_raw: str, uscc: str | None) -> tuple[str, IdentityBasis
     norm = normalize_org_name(name_raw)
     if not norm:
         raise ValueError("organization name_raw cannot be empty")
+    if len(norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+        raise ValueError(f"organization name exceeds maximum {MAX_ORG_NAME_BYTES} bytes")
     return f"name:{norm}", "name_only"
 
 
@@ -127,8 +130,10 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
         name_raw = org.get("name_raw")
         if not isinstance(name_raw, str) or not name_raw.strip():
             return
+        if len(name_raw.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+            return
         name_norm = normalize_org_name(name_raw)
-        if not name_norm:
+        if not name_norm or len(name_norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
             return
         prov = org.get("prov")
         if not isinstance(prov, dict):

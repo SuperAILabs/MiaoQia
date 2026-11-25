@@ -9,6 +9,7 @@ from miaoqia.sdk.document import Span, TextUnit
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
 
 INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
+MAX_ORG_NAME_BYTES = 1024
 PLACEHOLDER_TEXT = re.compile(r"^[-—/\\无暂无空]+$")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -79,7 +80,7 @@ def clean_org_span(span: Span | None) -> Span | None:
     cleaned = span.text.strip()
     if not cleaned or INVALID_ORG.search(cleaned):
         return None
-    if len(cleaned.encode("utf-8")) > 1024:
+    if len(cleaned.encode("utf-8")) > MAX_ORG_NAME_BYTES:
         return None
     return span
 

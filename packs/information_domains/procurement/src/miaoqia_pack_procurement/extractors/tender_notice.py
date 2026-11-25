@@ -10,6 +10,7 @@ import re
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
+from ._common import MAX_ORG_NAME_BYTES
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
@@ -98,7 +99,11 @@ class TenderNoticeExtractor:
                         s = sub
                 else:
                     s = None
-            if s is not None and not INVALID_ORG.search(s.text.strip()):
+            if (
+                s is not None
+                and not INVALID_ORG.search(s.text.strip())
+                and len(s.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
+            ):
                 fact[key] = ctx.org(s)
                 if key == "buyer":
                     buyer_span = s

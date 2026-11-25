@@ -19,6 +19,7 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_regi
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
+from ._common import MAX_ORG_NAME_BYTES
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
@@ -215,9 +216,11 @@ class ResultNoticeExtractor:
         for u in doc.units():
             m = re.search(r"采购人信息\s+名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
-                return u.span(m.start(1), m.end(1))
+                cand = u.span(m.start(1), m.end(1))
+                if _within_org_bytes(cand):
+                    return cand
         found = doc.find_labeled(["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位", "发包人", "公示单位"])
-        if found is not None and not PENDING.search(found.text) and not PLACEHOLDER_ORG.fullmatch(found.text):
+        if found is not None and _within_org_bytes(found) and not PENDING.search(found.text) and not PLACEHOLDER_ORG.fullmatch(found.text):
             return found
         return None
 
@@ -298,10 +301,14 @@ class ResultNoticeExtractor:
                     warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将“详见附件”当作组织"})
                     pending_result = None
                     continue
+                supplier_span = unit.span(m.start(1), m.end(1))
+                if not _within_org_bytes(supplier_span):
+                    pending_result = None
+                    continue
                 key = current or "1"
                 lot = lots.setdefault(key, {"lot_key": key})
                 results = lot.setdefault("bid_results", [])
-                pending_result = self._result(ctx, key, "award", unit.span(m.start(1), m.end(1)), len(results))
+                pending_result = self._result(ctx, key, "award", supplier_span, len(results))
                 pending_result.update(result_kind="contract_award", is_winner=True)
                 results.append(pending_result)
                 continue
@@ -335,8 +342,11 @@ class ResultNoticeExtractor:
                         continue
                     m = re.fullmatch(r"\s*中标供应商名称\s+采购内容\s+中标（成交）金额\s+([^\n]+)\s*\n[^\n]+\n\s*([0-9]+(?:\.[0-9]+)?%)\s*", u.text)
                     if m and not lots:
+                        cand_span = u.span(m.start(1), m.end(1))
+                        if not _within_org_bytes(cand_span):
+                            continue
                         key = "1"
-                        result = self._result(ctx, key, "award", u.span(m.start(1), m.end(1)), 0)
+                        result = self._result(ctx, key, "award", cand_span, 0)
                         result.update(result_kind="contract_award", is_winner=True)
                         lots[key] = {"lot_key": key, "bid_results": [result],
                                      "conditions": {"contract_pricing": ctx.text(u.span(m.start(2), m.end(2)))}}
@@ -348,7 +358,7 @@ class ResultNoticeExtractor:
             non_rate_lots: set[str] = set()
             for r, row in enumerate(grid[1:], start=1):
                 name = row[name_col]
-                if name is None or name.row != r or name.col != name_col or PENDING.search(name.text):
+                if name is None or name.row != r or name.col != name_col or PENDING.search(name.text) or not _within_org_bytes(name):
                     continue
                 key = _lot_key(row[lot_col].text) if lot_col is not None and row[lot_col] else "1"
                 lot = lots.setdefault(key, {"lot_key": key})
@@ -433,7 +443,8 @@ class ResultNoticeExtractor:
                             warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
                             pending_result = None
                             continue
-                        if PLACEHOLDER_ORG.fullmatch(val.text):
+                        if PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val):
+                            pending_result = None
                             continue
                         lot = lots.setdefault("1", {"lot_key": "1"})
                         results = lot.setdefault("bid_results", [])
@@ -472,7 +483,9 @@ class ResultNoticeExtractor:
                         offset = start + len(part)
                         if part.strip():
                             s = start + len(part) - len(part.lstrip())
-                            members.append(ctx.org(u.span(s, s + len(part.strip()))))
+                            member_span = u.span(s, s + len(part.strip()))
+                            if _within_org_bytes(member_span):
+                                members.append(ctx.org(member_span))
                     if members:
                         result["consortium_members"] = members
 
@@ -536,7 +549,7 @@ class ResultNoticeExtractor:
             results = []
             for c in range(1, len(grid[name_row])):
                 name = grid[name_row][c]
-                if name is None or name.col != c:          # 合并单元格覆盖的位置不是新的候选人
+                if name is None or name.col != c or not _within_org_bytes(name):          # 合并单元格覆盖的位置不是新的候选人
                     continue
                 rank = len(results) + 1
                 if rank_row is not None and grid[rank_row][c] is not None:
@@ -578,7 +591,14 @@ class ResultNoticeExtractor:
             results: list[dict] = []
             for r, row in enumerate(grid[1:], start=1):
                 name = row[name_col]
-                if name is None or name.row != r or name.col != name_col or PENDING.search(name.text) or PLACEHOLDER_ORG.fullmatch(name.text):
+                if (
+                    name is None
+                    or name.row != r
+                    or name.col != name_col
+                    or PENDING.search(name.text)
+                    or PLACEHOLDER_ORG.fullmatch(name.text)
+                    or not _within_org_bytes(name)
+                ):
                     continue
                 if _is_candidate_name_header(name.text):
                     continue
@@ -616,7 +636,7 @@ class ResultNoticeExtractor:
                         continue
                     if (cm := KV_CANDIDATE_LABEL.fullmatch(label)):
                         val = _next_row_value(row, c, cell)
-                        if val is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text):
+                        if val is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val):
                             pending_result = None
                             continue
                         raw_r = cm.group(1) or cm.group(2) or ""
@@ -662,7 +682,7 @@ class ResultNoticeExtractor:
                         name_end -= 1
                     if name_end > name_start:
                         name_span = unit.span(name_start, name_end)
-                        if not PENDING.search(name_span.text):
+                        if not PENDING.search(name_span.text) and _within_org_bytes(name_span):
                             result = self._result(ctx, "1", "candidate", name_span, len(results))
                             result["rank"] = rank
                             if uscc_span is not None:
@@ -774,3 +794,7 @@ def _is_award_price_header(h: str) -> bool:
 
 def label_text(span: Span | None) -> str:
     return span.text if span else ""
+
+
+def _within_org_bytes(span: Span | None) -> bool:
+    return span is not None and len(span.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES

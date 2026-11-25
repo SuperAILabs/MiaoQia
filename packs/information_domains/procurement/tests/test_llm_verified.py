@@ -820,3 +820,39 @@ def test_non_decimal_quantity_rejected_and_intent_disclaimer_not_buyer(monkeypat
     assert merged_ctr["contract"]["code"]["value"] == "HT-2026-01"
     assert not validate_extraction(ctr_doc, [merged_ctr], merged_ev)
     assert list(validator.iter_errors(_with_public_meta(merged_ctr, ctr_doc))) == []
+
+
+def test_verify_model_extraction_omits_oversized_org_names():
+    from miaoqia.sdk.validation import evidence_links
+
+    blob = "超长模型提取组织段落" * 120  # >3600 UTF-8 bytes
+    assert len(blob.encode("utf-8")) > 3400
+    doc = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html-dev@0.1.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "某项目招标公告"},
+            {"index": 1, "kind": "paragraph", "text": f"采购人：{blob}"},
+            {"index": 2, "kind": "paragraph", "text": "代理机构：正常代理有限公司"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.2.0")
+    res = verify_model_extraction(
+        doc,
+        ctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "某项目招标公告",
+            "buyer_quote": blob,
+            "agency_quote": "正常代理有限公司",
+        },
+    )
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert "buyer" not in fact
+    assert fact["agency"]["name_raw"] == "正常代理有限公司"
+    assert any(w["code"] == "UNVERIFIED_MODEL_QUOTE" and "1024B" in w.get("message", "") for w in res.warnings)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}

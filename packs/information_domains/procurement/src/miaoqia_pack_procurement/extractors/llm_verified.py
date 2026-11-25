@@ -23,6 +23,8 @@ from datetime import datetime
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, verify_quote_span
 from miaoqia.sdk.validation import evidence_links
 
+from ._common import MAX_ORG_NAME_BYTES
+
 SUPPORTED_NOTICE_TYPES = (
     "tender",
     "award",
@@ -279,6 +281,14 @@ def _verify_org(
         span = verify_quote_span(doc, quote, hint_block=hb)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选组织名未在原文逐字命中：{quote!r}")
+        return None
+    if len(span.text.strip().encode("utf-8")) > MAX_ORG_NAME_BYTES:
+        _warn(
+            warnings,
+            "UNVERIFIED_MODEL_QUOTE",
+            field_path,
+            f"模型候选组织名超过最大字节长度（{MAX_ORG_NAME_BYTES}B），已忽略",
+        )
         return None
     org_obj = ctx.org(span, confidence=confidence, method="model")
     if raw_uscc is not None:

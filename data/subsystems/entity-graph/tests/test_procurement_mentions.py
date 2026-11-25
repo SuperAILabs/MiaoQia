@@ -9,6 +9,7 @@ from sqlalchemy import text
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.entity_graph import MIGRATIONS, module as entity_graph_module
 from miaoqia.entity_graph.api.procurement_mentions import (
+    MAX_ORG_NAME_BYTES,
     SOURCE_COVERAGE,
     get_public_org_profile,
     harvest_procurement_notice,
@@ -580,3 +581,49 @@ def test_module_registers_procurement_mentions_consumer_only_on_data_consumer(en
     default_mod = entity_graph_module()
     assert default_mod.consumers is not None
     assert default_mod.consumers(consumer_env) == []
+
+
+def test_oversized_org_names_are_skipped_without_hitting_pg_btree_limit(ent_db):
+    """Org names exceeding MAX_ORG_NAME_BYTES (1024B) must never trigger PG B-tree 2704B errors."""
+    database, _ = ent_db
+    # ~3,450 UTF-8 bytes — exceeds PostgreSQL's 2704-byte B-tree v4 maximum row size.
+    oversized_buyer = "超长采购人段落" * 165
+    oversized_agency = "超长代理机构段落" * 150
+    assert len(oversized_buyer.encode("utf-8")) > 3400
+    assert len(oversized_agency.encode("utf-8")) > 3400
+
+    # Pure domain guard: profile_key_for rejects oversized name_only keys.
+    with pytest.raises(ValueError, match=str(MAX_ORG_NAME_BYTES)):
+        profile_key_for(oversized_buyer, None)
+
+    fact = _notice_base(notice_type="award", version=1)
+    fact["buyer"] = _org(oversized_buyer)
+    fact["agency"] = _org(oversized_agency, uscc=USCC_B)
+    fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [
+            {"stage": "award", "result_kind": "contract_award", "is_winner": True, "bidder": _org("正常中标有限公司", uscc=USCC_A)},
+        ],
+    }]
+
+    extracted = extract_procurement_org_mentions(fact, source_id="national-public-resources")
+    assert [(m.role, m.name_raw) for m in extracted] == [("winner", "正常中标有限公司")]
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        persisted = harvest_procurement_notice(conn, fact, source_id="national-public-resources")
+        assert len(persisted) == 1
+        assert persisted[0].role == "winner"
+
+        # Valid winner is stored; oversized buyer/agency were skipped cleanly.
+        winner = get_public_org_profile(conn, uscc=USCC_A)
+        assert winner is not None and winner.display_name == "正常中标有限公司" and winner.award_count == 1
+        assert get_public_org_profile(conn, uscc=USCC_B) is None
+
+        # Read-side queries with oversized name must return empty without hitting PG index limits.
+        assert get_public_org_profile(conn, name=oversized_buyer) is None
+        assert list_public_org_mentions(conn, name=oversized_buyer) == []
+
+        # Notice containing ONLY oversized org names must be a clean no-op (no PG error).
+        only_oversized = _notice_base(notice_type="tender", version=1)
+        only_oversized["buyer"] = _org(oversized_buyer)
+        assert harvest_procurement_notice(conn, only_oversized, source_id="national-public-resources") == []

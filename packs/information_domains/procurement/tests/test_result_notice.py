@@ -672,3 +672,45 @@ def test_wave1b_kv_row0_rowspan_no_duplicates_no_orphan_evidence_and_tender_org_
     assert not validate_extraction(tdoc, tres.facts, tctx.evidence)
     assert "buyer" not in tres.facts[0]
     assert "agency" not in tres.facts[0]
+
+
+def test_oversized_org_names_are_omitted_by_tender_and_result_extractors():
+    from miaoqia.sdk.normalize import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    blob = "超长采购段落正文" * 160  # >3800 UTF-8 bytes
+    assert len(blob.encode("utf-8")) > 3400
+
+    # 1. TenderNoticeExtractor omits >1024B buyer/agency blobs without orphan evidence.
+    tender_html = (
+        "<h1>某水务工程招标公告</h1>"
+        f"<p>招标人：{blob}</p>"
+        f"<p>代理机构：{blob}</p>"
+    )
+    tdoc = Document(prod_html(tender_html, "snp_" + "0" * 26))
+    tex = TenderNoticeExtractor()
+    tctx = ExtractionContext(tdoc, f"{tex.id}@{tex.version}")
+    tres = tex.extract(tdoc, tctx)
+    assert not validate_extraction(tdoc, tres.facts, tctx.evidence)
+    assert "buyer" not in tres.facts[0]
+    assert "agency" not in tres.facts[0]
+    assert set(tctx.evidence) == {ref for _, ref in evidence_links(tres.facts)}
+
+    # 2. ResultNoticeExtractor omits >1024B buyer and bidder blobs without orphan evidence.
+    result_html = (
+        "<h1>某工程中标结果公告</h1>"
+        f"<table><tr><td>采购人</td><td>{blob}</td></tr></table>"
+        f"<p>中标供应商名称：{blob}</p>"
+        "<p>中标供应商名称：正常科技股份有限公司</p>"
+        "<p>中标金额：120万元</p>"
+    )
+    rdoc = Document(prod_html(result_html, "snp_" + "0" * 26))
+    rex = ResultNoticeExtractor()
+    rctx = ExtractionContext(rdoc, f"{rex.id}@{rex.version}")
+    rres = rex.extract(rdoc, rctx)
+    assert not validate_extraction(rdoc, rres.facts, rctx.evidence)
+    fact = rres.facts[0]
+    assert "buyer" not in fact
+    assert [r["bidder"]["name_raw"] for r in _results(fact)] == ["正常科技股份有限公司"]
+    assert set(rctx.evidence) == {ref for _, ref in evidence_links(rres.facts)}

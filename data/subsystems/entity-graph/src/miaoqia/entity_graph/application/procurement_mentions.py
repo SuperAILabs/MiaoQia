@@ -7,6 +7,7 @@ from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
 
 from ..domain.procurement_mentions import (
+    MAX_ORG_NAME_BYTES,
     PublicOrgMention,
     PublicOrgProfile,
     USCC_RE,
@@ -77,7 +78,7 @@ def get_public_org_profile(
             raise ValueError(f"invalid USCC format: {uscc!r}")
         return store.get_profile(conn, uscc=uscc)
     norm = normalize_org_name(name or "")
-    if not norm:
+    if not norm or len(norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
         return None
     return store.get_profile(conn, name_norm=norm)
 
@@ -98,6 +99,6 @@ def list_public_org_mentions(
     if role is not None and role not in VALID_ROLES:
         raise ValueError(f"unsupported role: {role!r}")
     norm = normalize_org_name(name) if name is not None else None
-    if name is not None and not norm:
+    if name is not None and (not norm or len(norm.encode("utf-8")) > MAX_ORG_NAME_BYTES):
         return []
     return store.list_mentions(conn, uscc=uscc, name_norm=norm, role=role, limit=limit)
