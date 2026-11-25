@@ -95,7 +95,14 @@ def serve():
     from miaoqia.kernel import db
     # Pool checkout must fit inside one request budget: db.tx refuses a request
     # whose remaining deadline is shorter than the checkout bound.
-    dom, evd = db.Database(dom_dsn, pool_timeout=POOL_TIMEOUT), db.Database(evd_dsn, pool_timeout=POOL_TIMEOUT)
+    dom_pool, dom_overflow = db.pool_size_for(
+        "domain-intelligence", os.environ.get(runtime.env_key("domain-intelligence", "DB_MAX_CONNS"), ""),
+    )
+    evd_pool, evd_overflow = db.pool_size_for(
+        "evidence", os.environ.get(runtime.env_key("evidence", "DB_MAX_CONNS"), ""),
+    )
+    dom = db.Database(dom_dsn, pool_size=dom_pool, max_overflow=dom_overflow, pool_timeout=POOL_TIMEOUT)
+    evd = db.Database(evd_dsn, pool_size=evd_pool, max_overflow=evd_overflow, pool_timeout=POOL_TIMEOUT)
     try:
         identity = Identity(Client(os.environ["MIAOQIA_IDENTITY_URL"], _tls(), os.environ["MIAOQIA_IDENTITY_PEER"]))
         rights = RightsClient(Client(rights_url, _tls(), os.environ["MIAOQIA_ACQUISITION_PEER"]))

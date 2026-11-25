@@ -22,6 +22,7 @@ const (
 	publicQueryTimeout = 8 * time.Second
 	publicCursorTTL    = 55 * time.Second
 	maxPublicCursor    = 16384
+	minPublicAuthChunk = 8
 )
 
 type publicCandidate struct {
@@ -243,44 +244,70 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 }
 
 func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, candidates []publicCandidate) (api.PublicSearchPage, error) {
-	refs := make([]api.PublicRef, len(candidates))
-	allowed := make(map[api.PublicRef]*api.PublicHit, len(refs))
-	for i, candidate := range candidates {
-		refs[i] = candidate.Ref
-		allowed[candidate.Ref] = nil
-	}
-	verified, err := s.authority.AuthorizePublicSearch(ctx, request.Query, refs)
-	if errors.Is(err, api.ErrPublicDenied) {
-		return api.PublicSearchPage{}, api.ErrPublicDenied
-	}
-	if err != nil || ctx.Err() != nil {
-		return api.PublicSearchPage{}, api.ErrPublicUnavailable
-	}
-	if !time.Now().Before(token.Expires) {
-		return api.PublicSearchPage{}, api.ErrPublicCursor
-	}
-	for _, hit := range verified {
-		if prior, inBatch := allowed[hit.Ref]; !inBatch || prior != nil {
+	page := api.PublicSearchPage{Hits: make([]api.PublicHit, 0, request.PageSize), IndexedAt: current.IndexedAt}
+	if len(candidates) == 0 {
+		// Preserve single-call authority check even when OpenSearch returns zero candidates.
+		verified, err := s.authority.AuthorizePublicSearch(ctx, request.Query, []api.PublicRef{})
+		if errors.Is(err, api.ErrPublicDenied) {
+			return api.PublicSearchPage{}, api.ErrPublicDenied
+		}
+		if err != nil || ctx.Err() != nil || len(verified) != 0 {
 			return api.PublicSearchPage{}, api.ErrPublicUnavailable
 		}
-		allowed[hit.Ref] = &hit
-	}
-	page := api.PublicSearchPage{Hits: make([]api.PublicHit, 0, request.PageSize), IndexedAt: current.IndexedAt}
-	for _, candidate := range candidates {
-		hit := allowed[candidate.Ref]
-		if hit == nil {
-			continue
+		if !time.Now().Before(token.Expires) {
+			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
-		if len(page.Hits) == request.PageSize {
-			// The next request checks this lookahead again under current rights.
-			page.NextCursor, err = s.encode(token)
-			if err != nil {
+		return page, nil
+	}
+	for offset := 0; offset < len(candidates); {
+		// Authorize progressively in bounded chunks so small page_size requests
+		// do not verify all 256 candidates when the first chunk already yields
+		// page_size hits plus one verified lookahead for next_cursor.
+		need := request.PageSize + 1 - len(page.Hits)
+		chunkLen := max(need, minPublicAuthChunk)
+		end := min(offset+chunkLen, len(candidates))
+		chunk := candidates[offset:end]
+
+		refs := make([]api.PublicRef, len(chunk))
+		allowed := make(map[api.PublicRef]*api.PublicHit, len(chunk))
+		for i, candidate := range chunk {
+			refs[i] = candidate.Ref
+			allowed[candidate.Ref] = nil
+		}
+		verified, err := s.authority.AuthorizePublicSearch(ctx, request.Query, refs)
+		if errors.Is(err, api.ErrPublicDenied) {
+			return api.PublicSearchPage{}, api.ErrPublicDenied
+		}
+		if err != nil || ctx.Err() != nil {
+			return api.PublicSearchPage{}, api.ErrPublicUnavailable
+		}
+		if !time.Now().Before(token.Expires) {
+			return api.PublicSearchPage{}, api.ErrPublicCursor
+		}
+		for i := range verified {
+			hit := verified[i]
+			if prior, inBatch := allowed[hit.Ref]; !inBatch || prior != nil {
 				return api.PublicSearchPage{}, api.ErrPublicUnavailable
 			}
-			break
+			allowed[hit.Ref] = &hit
 		}
-		page.Hits = append(page.Hits, *hit)
-		token.After = candidate.Sort
+		for _, candidate := range chunk {
+			hit := allowed[candidate.Ref]
+			if hit == nil {
+				continue
+			}
+			if len(page.Hits) == request.PageSize {
+				// The next request checks this lookahead again under current rights.
+				page.NextCursor, err = s.encode(token)
+				if err != nil {
+					return api.PublicSearchPage{}, api.ErrPublicUnavailable
+				}
+				return page, nil
+			}
+			page.Hits = append(page.Hits, *hit)
+			token.After = candidate.Sort
+		}
+		offset = end
 	}
 	return page, nil
 }

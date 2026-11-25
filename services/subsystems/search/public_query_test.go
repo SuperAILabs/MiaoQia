@@ -258,3 +258,113 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 		t.Fatalf("empty page skipped admission: %v", err)
 	}
 }
+
+func TestPublicSearchAuthorizesProgressively(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-prog-"+generation, "mq-public-prog-current"
+	activation := generation + ":1795068000000"
+	refs := make([]api.PublicRef, 40)
+	for i := range refs {
+		refs[i] = publicFixtureRef("doc-" + string(rune('a'+i/26)) + string(rune('a'+i%26)))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]string{"pit_id": "prog-pit"})
+		case "/_search":
+			docs := make([]map[string]any, 0, len(refs))
+			for _, ref := range refs {
+				docs = append(docs, map[string]any{
+					"_source": map[string]any{"ref": ref},
+					"sort":    []any{1.0, publicKey(ref)},
+				})
+			}
+			putPublicJSON(t, w, map[string]any{"hits": map[string]any{"hits": docs}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	index, err := NewPublicOpenSearch(srv.URL, "prog", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := reqctx.With(t.Context(), publicUser())
+	req := api.PublicSearchRequest{PageSize: 3, Query: api.PublicQuery{Text: "医院"}}
+
+	// 1. All candidates allowed -> must stop after the first chunk (8 refs), never checking all 40.
+	var checked, calls int
+	searcher, err := NewPublicSearcher(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, batch []api.PublicRef) ([]api.PublicHit, error) {
+		calls++
+		checked += len(batch)
+		hits := make([]api.PublicHit, 0, len(batch))
+		for _, ref := range batch {
+			hits = append(hits, api.PublicHit{Ref: ref})
+		}
+		return hits, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := searcher.Search(ctx, req)
+	if err != nil || len(page.Hits) != 3 || page.NextCursor == "" {
+		t.Fatalf("progressive first chunk: page=%+v err=%v", page, err)
+	}
+	if calls != 1 || checked != minPublicAuthChunk {
+		t.Fatalf("expected 1 chunk of %d refs, got calls=%d checked=%d", minPublicAuthChunk, calls, checked)
+	}
+	for i := range 3 {
+		if page.Hits[i].Ref != refs[i] {
+			t.Fatalf("order mismatch at %d: got %+v want %+v", i, page.Hits[i].Ref, refs[i])
+		}
+	}
+
+	// 2. First 10 candidates filtered out -> must advance across chunks until 3 hits + 1 lookahead are verified.
+	checked, calls = 0, 0
+	allowed := map[api.PublicRef]bool{refs[10]: true, refs[11]: true, refs[12]: true, refs[13]: true}
+	searcher2, err := NewPublicSearcher(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, batch []api.PublicRef) ([]api.PublicHit, error) {
+		calls++
+		checked += len(batch)
+		hits := make([]api.PublicHit, 0, len(batch))
+		for _, ref := range batch {
+			if allowed[ref] {
+				hits = append(hits, api.PublicHit{Ref: ref})
+			}
+		}
+		return hits, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page2, err := searcher2.Search(ctx, req)
+	if err != nil || len(page2.Hits) != 3 || page2.NextCursor == "" {
+		t.Fatalf("progressive multi-chunk: page=%+v err=%v", page2, err)
+	}
+	if calls != 2 || checked != 16 {
+		t.Fatalf("expected 2 chunks (16 refs), got calls=%d checked=%d", calls, checked)
+	}
+	for i := range 3 {
+		if page2.Hits[i].Ref != refs[10+i] {
+			t.Fatalf("multi-chunk order mismatch at %d: got %+v want %+v", i, page2.Hits[i].Ref, refs[10+i])
+		}
+	}
+
+	// 3. Denial in a subsequent chunk must still withhold the entire page.
+	searcher3, err := NewPublicSearcher(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, batch []api.PublicRef) ([]api.PublicHit, error) {
+		for _, ref := range batch {
+			if ref == refs[10] {
+				return nil, api.ErrPublicDenied
+			}
+		}
+		return nil, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denied, err := searcher3.Search(ctx, req); !errors.Is(err, api.ErrPublicDenied) || len(denied.Hits) != 0 {
+		t.Fatalf("subsequent chunk denial did not withhold page: %+v %v", denied, err)
+	}
+}

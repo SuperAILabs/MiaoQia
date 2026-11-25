@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 import re
 
 from sqlalchemy import text
 
 from miaoqia.acquisition.api import SourceInput, identifier, policy
-from miaoqia.kernel import db, ids
+from miaoqia.kernel import db, ids, runtime
 
 
 PUBLIC_COMMANDS = {
@@ -24,7 +25,10 @@ _PUBLIC_COMMAND = text(
 
 class Registry:
     def __init__(self, dsn):
-        self.database = db.Database(dsn)
+        pool_size, max_overflow = db.pool_size_for(
+            "acquisition", os.environ.get(runtime.env_key("acquisition", "DB_MAX_CONNS"), ""),
+        )
+        self.database = db.Database(dsn, pool_size=pool_size, max_overflow=max_overflow)
         # A reader that waited for a writer must see the newly committed epoch and rights.
         self.database.engine.update_execution_options(isolation_level="READ COMMITTED")
 
