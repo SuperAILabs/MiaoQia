@@ -3,7 +3,7 @@
 用法：
   mq-evidence-clean --reextract-legacy [--limit 200] [--source-id SOURCE_ID]
   mq-evidence-clean --reextract-rules  [--limit 500] [--source-id SOURCE_ID]
-  mq-evidence-clean --clean-llm        [--limit 25]  [--source-id SOURCE_ID] [--retry-errors] [--daily-token-budget 2000000]
+  mq-evidence-clean --clean-llm        [--limit 25]  [--workers 4] [--lease-ttl-seconds 300] [--source-id SOURCE_ID] [--retry-errors] [--daily-token-budget 2000000]
   mq-evidence-clean --stats
 
 环境变量：
@@ -18,6 +18,7 @@
   MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS     单次请求超时秒数（默认 60）
   MIAOQIA_LLM_CLEAN_MAX_RETRIES         过载/限流重试次数（默认 3）
   MIAOQIA_LLM_CLEAN_PACING_SECONDS      请求间隔秒数（默认 1.2）
+  MIAOQIA_LLM_CLEAN_WORKERS             并发清洗工作线程数（默认 4，范围 1..16）
   MIAOQIA_LLM_CLEAN_DAILY_TOKEN_BUDGET  每日 Token 硬预算上限（默认 2000000）
 """
 from __future__ import annotations
@@ -33,6 +34,10 @@ from miaoqia.kernel.objectstore import open_object_store
 from .application.cleaning import (
     DEFAULT_CLEANER_VERSION,
     DEFAULT_DAILY_TOKEN_BUDGET,
+    DEFAULT_LEASE_TTL_SECONDS,
+    MAX_CLEANER_WORKERS,
+    MAX_LEASE_TTL_SECONDS,
+    MIN_LEASE_TTL_SECONDS,
     clean_snapshots_with_llm,
     cleaning_stats,
     reextract_legacy_snapshots,
@@ -41,6 +46,8 @@ from .application.cleaning import (
 from .application.pipeline import Pipeline
 from .extensions import packs
 from .infrastructure.llm_proposer import build_cleaner_proposer_from_env
+
+DEFAULT_CLI_WORKERS = 4
 
 
 def _env_daily_budget() -> int:
@@ -52,6 +59,17 @@ def _env_daily_budget() -> int:
         return val if val >= 0 else DEFAULT_DAILY_TOKEN_BUDGET
     except ValueError:
         return DEFAULT_DAILY_TOKEN_BUDGET
+
+
+def _env_workers() -> int:
+    raw = os.environ.get("MIAOQIA_LLM_CLEAN_WORKERS", "").strip()
+    if not raw:
+        return DEFAULT_CLI_WORKERS
+    try:
+        val = int(raw)
+        return val if 1 <= val <= MAX_CLEANER_WORKERS else DEFAULT_CLI_WORKERS
+    except ValueError:
+        return DEFAULT_CLI_WORKERS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -72,6 +90,10 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"Extractor version tag for LLM cleaning revisions (default: {DEFAULT_CLEANER_VERSION})")
     ap.add_argument("--daily-token-budget", type=int, default=None,
                     help=f"Hard daily token budget cap (default: env or {DEFAULT_DAILY_TOKEN_BUDGET})")
+    ap.add_argument("--workers", type=int, default=None,
+                    help=f"Concurrent LLM cleaning worker threads (1..{MAX_CLEANER_WORKERS}, default: env or {DEFAULT_CLI_WORKERS})")
+    ap.add_argument("--lease-ttl-seconds", type=int, default=DEFAULT_LEASE_TTL_SECONDS,
+                    help=f"Distributed lease TTL per claimed snapshot in seconds ({MIN_LEASE_TTL_SECONDS}..{MAX_LEASE_TTL_SECONDS}, default: {DEFAULT_LEASE_TTL_SECONDS})")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     args = ap.parse_args(argv)
 
@@ -134,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
     limit = args.limit if args.limit is not None else 25
     if not 1 <= limit <= 500:
         ap.error("--limit for --clean-llm must be between 1 and 500")
+    workers = args.workers if args.workers is not None else _env_workers()
+    if not 1 <= workers <= MAX_CLEANER_WORKERS:
+        ap.error(f"--workers must be between 1 and {MAX_CLEANER_WORKERS}")
+    if not MIN_LEASE_TTL_SECONDS <= args.lease_ttl_seconds <= MAX_LEASE_TTL_SECONDS:
+        ap.error(f"--lease-ttl-seconds must be between {MIN_LEASE_TTL_SECONDS} and {MAX_LEASE_TTL_SECONDS}")
     budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget()
     if budget < 0:
         ap.error("--daily-token-budget must be non-negative")
@@ -145,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    database = db.Database(dsn)
+    database = db.Database(dsn, pool_size=max(5, workers + 2), max_overflow=2)
     try:
         store = open_object_store(objects, read_only=True)
         summary = clean_snapshots_with_llm(
@@ -158,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
             retry_errors=args.retry_errors,
             source_id=args.source_id,
             daily_token_budget=budget,
+            workers=workers,
+            lease_ttl_seconds=args.lease_ttl_seconds,
         )
     finally:
         database.close()

@@ -17,6 +17,9 @@ dependencies = [
     "sqlalchemy==2.1.4",
 ]
 
+[project.scripts]
+mq-dlq = "miaoqia.kernel.dlq:main"
+
 [dependency-groups]
 dev = [
     "pytest==8.4.2",

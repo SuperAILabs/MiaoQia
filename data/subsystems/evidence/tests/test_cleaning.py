@@ -824,3 +824,389 @@ def test_reextract_rule_upgrades_not_starved_by_newer_unmatched_and_is_procureme
     clean_res = clean_snapshots_with_llm(database, store, PACKS, NoiseProposer(), limit=2, daily_token_budget=100_000)
     assert clean_res.non_procurement == 2
     assert clean_res.cleaned == 0
+
+
+def test_migration_0003_cleaning_leases_roundtrip(pg_factory):
+    from alembic import command
+    from alembic.config import Config
+
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], MIGRATIONS)
+
+    with psycopg.connect(dsns["app"]) as conn:
+        assert conn.execute("SELECT count(*) FROM evd_cleaning_leases").fetchone()[0] == 0
+
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS))
+    cfg.set_main_option("sqlalchemy.url", dsns["owner"])
+    command.downgrade(cfg, "0002")
+    with psycopg.connect(dsns["owner"]) as conn:
+        assert conn.execute("SELECT to_regclass('public.evd_cleaning_leases')").fetchone()[0] is None
+
+    command.upgrade(cfg, "head")
+    with psycopg.connect(dsns["app"]) as conn:
+        assert conn.execute("SELECT count(*) FROM evd_cleaning_leases").fetchone()[0] == 0
+
+
+def test_concurrent_workers_and_distributed_leases(cleaning_env):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    database, store, pipeline, _dsns = cleaning_env
+    now = datetime(2026, 11, 25, 4, 0, tzinfo=timezone.utc)
+
+    # 1. Ingest 6 incomplete notices to test overlapping multi-runner + multi-worker concurrency.
+    snaps = []
+    for i in range(6):
+        s = _ingest(
+            database,
+            pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=f"notice:concurrent-{i}",
+                media_type="text/html",
+                raw=f"""<html><body>
+                  <h1>2026年第{i}批智慧园区弱电智能化维保发包信息</h1>
+                  <p>发包方：某市高新发展集团{i}分公司</p>
+                  <p>预算费用：{100 + i * 10} 万元</p>
+                </body></html>""".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=now,
+                source_url=f"https://example.gov.cn/concurrent/{i}",
+            ),
+        )
+        snaps.append(s)
+
+    seen_lock = threading.Lock()
+    seen_snapshots: list[str] = []
+    in_flight = 0
+    max_in_flight = 0
+
+    class ConcurrentProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            nonlocal in_flight, max_in_flight
+            with seen_lock:
+                seen_snapshots.append(doc.snapshot_ref)
+                in_flight += 1
+                if in_flight > max_in_flight:
+                    max_in_flight = in_flight
+            try:
+                time.sleep(0.06)
+                heading = doc.blocks[0]["text"]
+                idx = heading.split("第", 1)[1].split("批", 1)[0]
+                return ProposalOutcome(
+                    candidate={
+                        "is_procurement_notice": True,
+                        "notice_type": "tender",
+                        "title_quote": heading,
+                        "buyer_quote": f"某市高新发展集团{idx}分公司",
+                        "budget_quote": f"{100 + int(idx) * 10} 万元",
+                        "subject_categories": [
+                            {"code": "security_weak_current", "evidence_quote": "弱电智能化"},
+                        ],
+                    },
+                    status="ok",
+                    model=self.model,
+                    prompt_tokens=120,
+                    completion_tokens=50,
+                    latency_ms=60,
+                )
+            finally:
+                with seen_lock:
+                    in_flight -= 1
+
+    # Run TWO overlapping cleaner runners simultaneously, each with workers=3!
+    with ThreadPoolExecutor(max_workers=2) as runners:
+        f1 = runners.submit(
+            clean_snapshots_with_llm,
+            database, store, PACKS, ConcurrentProposer(),
+            limit=6, workers=3, lease_ttl_seconds=120, owner_id="runner-a",
+        )
+        f2 = runners.submit(
+            clean_snapshots_with_llm,
+            database, store, PACKS, ConcurrentProposer(),
+            limit=6, workers=3, lease_ttl_seconds=120, owner_id="runner-b",
+        )
+        r1, r2 = f1.result(), f2.result()
+
+    # Every snapshot must be called EXACTLY ONCE across both overlapping runners!
+    assert len(seen_snapshots) == 6
+    assert len(set(seen_snapshots)) == 6
+    assert r1.cleaned + r2.cleaned == 6
+    assert r1.errors + r2.errors == 0
+    assert max_in_flight >= 2
+    assert cleaning_stats(database)["active_leases"] == 0
+
+    # 2. Active lease blocks claim; expired lease is atomically taken over and released.
+    s_active = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:lease-active",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>2026年校园安防监控维保发包信息</h1>
+              <p>发包方：某市实验小学</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/lease-active",
+        ),
+    )
+    s_expired = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:lease-expired",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>2026年数据中心软件系统运维发包信息</h1>
+              <p>发包方：某市信息中心</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/lease-expired",
+        ),
+    )
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO evd_cleaning_leases (snapshot_id, cleaner_version, owner_id, claimed_at, expires_at)
+                VALUES
+                    (:active_id, :ver, 'other-live-worker', now(), now() + interval '5 minutes'),
+                    (:expired_id, :ver, 'dead-worker', now() - interval '10 minutes', now() - interval '1 minute')
+            """),
+            {"active_id": s_active.snapshot_ref, "expired_id": s_expired.snapshot_ref, "ver": DEFAULT_CLEANER_VERSION},
+        )
+
+    assert cleaning_stats(database)["active_leases"] == 1
+    lease_called: list[str] = []
+
+    class SimpleLeaseProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            lease_called.append(doc.snapshot_ref)
+            heading = doc.blocks[0]["text"]
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": heading,
+                    "buyer_quote": "某市信息中心",
+                    "subject_categories": [{"code": "it_software", "evidence_quote": "软件系统"}],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=100,
+                completion_tokens=40,
+                latency_ms=20,
+            )
+
+    res_lease = clean_snapshots_with_llm(database, store, PACKS, SimpleLeaseProposer(), limit=10, workers=2)
+    assert lease_called == [s_expired.snapshot_ref]
+    assert res_lease.cleaned == 1
+    # Active lease owned by other-live-worker remains untouched; expired lease was cleaned and deleted.
+    assert cleaning_stats(database)["active_leases"] == 1
+
+    # 3. Budget exhaustion mid-batch releases all unstarted leases cleanly.
+    s_b1 = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:budget-rel-1",
+            media_type="text/html",
+            raw="""<html><body><h1>2026年办公耗材集采发包信息</h1><p>发包方：某局办公室</p></body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/b1",
+        ),
+    )
+    s_b2 = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:budget-rel-2",
+            media_type="text/html",
+            raw="""<html><body><h1>2026年办公桌椅采购发包信息</h1><p>发包方：某局后勤处</p></body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/b2",
+        ),
+    )
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        used_so_far = int(conn.execute(
+            text("SELECT coalesce(sum(prompt_tokens + completion_tokens), 0) FROM evd_cleaning_runs WHERE cleaned_at >= date_trunc('day', now())")
+        ).scalar_one())
+
+    b_res = clean_snapshots_with_llm(
+        database,
+        store,
+        PACKS,
+        SimpleLeaseProposer(),
+        limit=2,
+        workers=1,
+        daily_token_budget=used_so_far + 100,
+    )
+    assert b_res.scanned == 1
+    assert b_res.budget_exhausted is True
+    # Only the unrelated other-live-worker lease remains; neither s_b1 nor s_b2 holds a stuck lease.
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        stuck = conn.execute(
+            text("SELECT count(*) FROM evd_cleaning_leases WHERE snapshot_id = ANY(:sids)"),
+            {"sids": [s_b1.snapshot_ref, s_b2.snapshot_ref]},
+        ).scalar_one()
+    assert stuck == 0
+
+
+def test_cleaning_lease_edge_cases_and_no_clobber(cleaning_env, monkeypatch):
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+
+    database, store, pipeline, _dsns = cleaning_env
+    now = datetime(2026, 11, 25, 5, 0, tzinfo=timezone.utc)
+
+    # 1. Negative validation bounds for workers and lease_ttl_seconds.
+    for bad_workers in (0, -1, 17, True):
+        with pytest.raises(ValueError, match="workers"):
+            clean_snapshots_with_llm(database, store, PACKS, lambda _d: None, limit=1, workers=bad_workers)
+    for bad_ttl in (0, 29, 3601, True):
+        with pytest.raises(ValueError, match="lease_ttl_seconds"):
+            clean_snapshots_with_llm(database, store, PACKS, lambda _d: None, limit=1, lease_ttl_seconds=bad_ttl)
+
+    # 2. Mid-batch budget exhaustion with workers > 1, zero DB connection checked out during LLM call,
+    #    and zero orphan leases left behind.
+    snaps = []
+    for i in range(4):
+        snaps.append(
+            _ingest(
+                database,
+                pipeline,
+                Artifact(
+                    source_id="ccgp-central",
+                    source_key=f"notice:multi-budget-{i}",
+                    media_type="text/html",
+                    raw=f"""<html><body>
+                      <h1>2026年第{i}批数据中心运维服务发包信息</h1>
+                      <p>发包方：某市信息中心{i}处</p>
+                    </body></html>""".encode("utf-8"),
+                    rights_tags=("public-official-review",),
+                    observed_at=now,
+                    source_url=f"https://example.gov.cn/mb/{i}",
+                ),
+            )
+        )
+
+    tx_depth = threading.local()
+    orig_tx = database.tx
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def tracked_tx(*args, **kwargs):
+        tx_depth.n = getattr(tx_depth, "n", 0) + 1
+        try:
+            with orig_tx(*args, **kwargs) as conn:
+                yield conn
+        finally:
+            tx_depth.n -= 1
+
+    monkeypatch.setattr(database, "tx", tracked_tx)
+    tx_depth_during_llm: list[int] = []
+
+    class HeavyBudgetProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            tx_depth_during_llm.append(getattr(tx_depth, "n", 0))
+            heading = doc.blocks[0]["text"]
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": heading,
+                    "buyer_quote": "某市信息中心0处" if "第0批" in heading else heading[:6],
+                    "subject_categories": [{"code": "it_software", "evidence_quote": "数据中心运维"}],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=600,
+                completion_tokens=400,
+                latency_ms=10,
+            )
+
+    res_mb = clean_snapshots_with_llm(
+        database, store, PACKS, HeavyBudgetProposer(),
+        limit=4, workers=2, daily_token_budget=900,
+    )
+    assert res_mb.budget_exhausted is True
+    assert res_mb.scanned < 4
+    assert tx_depth_during_llm and all(d == 0 for d in tx_depth_during_llm)
+    assert cleaning_stats(database)["active_leases"] == 0
+
+    # 3. Late/raced worker calling _record_cleaning_run or _persist_cleaned_revision must NEVER clobber
+    #    a terminal 'cleaned' row in evd_cleaning_runs.
+    cleaned_snap = snaps[0].snapshot_ref
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        before_row = conn.execute(
+            text("""
+                SELECT status, revision_id, fields_added, prompt_tokens
+                FROM evd_cleaning_runs WHERE snapshot_id = :sid AND cleaner_version = :ver
+            """),
+            {"sid": cleaned_snap, "ver": DEFAULT_CLEANER_VERSION},
+        ).first()
+    if before_row is None or before_row[0] != "cleaned":
+        # Pick whichever snapshot actually finished as 'cleaned'.
+        with reqctx.use(reqctx.service("test")), database.tx() as conn:
+            row = conn.execute(
+                text("""
+                    SELECT snapshot_id, status, revision_id, fields_added, prompt_tokens
+                    FROM evd_cleaning_runs WHERE status = 'cleaned' AND cleaner_version = :ver LIMIT 1
+                """),
+                {"ver": DEFAULT_CLEANER_VERSION},
+            ).first()
+            assert row is not None
+            cleaned_snap = row[0]
+            before_row = row[1:]
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        cleaning_mod._record_cleaning_run(
+            conn,
+            snapshot_id=cleaned_snap,
+            cleaner_version=DEFAULT_CLEANER_VERSION,
+            status="skipped",
+            revision_id=before_row[1],
+            fields_added=[],
+            prompt_tokens=1,
+            completion_tokens=1,
+            error="revision_already_exists",
+        )
+        cleaning_mod._record_cleaning_run(
+            conn,
+            snapshot_id=cleaned_snap,
+            cleaner_version=DEFAULT_CLEANER_VERSION,
+            status="error",
+            error="persist_failed: IntegrityError",
+        )
+        after_row = conn.execute(
+            text("""
+                SELECT status, revision_id, fields_added, prompt_tokens
+                FROM evd_cleaning_runs WHERE snapshot_id = :sid AND cleaner_version = :ver
+            """),
+            {"sid": cleaned_snap, "ver": DEFAULT_CLEANER_VERSION},
+        ).first()
+    assert after_row == before_row
+
+    # 4. Unexpected exception raised mid-batch still releases all remaining leases cleanly.
+    def boom_process(*_args, **_kwargs):
+        raise RuntimeError("unexpected worker crash")
+
+    monkeypatch.setattr(cleaning_mod, "_process_candidate", boom_process)
+    with pytest.raises(RuntimeError, match="unexpected worker crash"):
+        clean_snapshots_with_llm(database, store, PACKS, HeavyBudgetProposer(), limit=4, workers=2)
+    assert cleaning_stats(database)["active_leases"] == 0
