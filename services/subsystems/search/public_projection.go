@@ -60,6 +60,17 @@ var publicEventStreams = []publicEventStream{
 	}},
 	{"public.domain", "miaoqia/domain-intelligence", []string{"domain.fact.upserted.v1"}, []string{
 		"domain.aggregation.changed.v1", "domain.coverage.gap_detected.v1",
+		"tendering.acceptance.published.v1", "tendering.contract.published.v1",
+		"tendering.deadline.changed.v1", "tendering.framework.shortlisted.v1",
+		"tendering.notice.amended.v1", "tendering.notice.published.v1",
+		"tendering.procurement.failed.v1", "tendering.project.linked.v1",
+		"tendering.project.stage_changed.v1", "tendering.project.unlinked.v1",
+		"tendering.result.published.v1",
+		"investment.approval.granted.v1", "investment.completion.filed.v1",
+		"investment.construction_permit.issued.v1", "investment.record.published.v1",
+		"org.abnormal.listed.v1", "org.abnormal.removed.v1",
+		"org.change.recorded.v1", "org.registration.updated.v1", "org.status.changed.v1",
+		"credit.record.published.v1", "credit.record.resolved.v1",
 	}},
 	{"public.entity", "miaoqia/entity-graph", []string{
 		"entity.entity.created.v1", "entity.entity.updated.v1", "entity.merge.applied.v1", "entity.merge.reverted.v1",

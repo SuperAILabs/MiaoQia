@@ -16,6 +16,7 @@ import json
 import logging
 import threading
 import time
+import uuid
 from collections import Counter, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -1155,7 +1156,7 @@ def clean_snapshots_with_llm(
         raise RuntimeError(f"未在 {packs_dir} 中发现可用的信息领域包 LLM 清洗器")
 
     field_counter: Counter[str] = Counter()
-    lease_owner = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else ids.new("cln")
+    lease_owner = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else f"cleaner-{uuid.uuid4().hex[:16]}"
 
     with reqctx.use(reqctx.service(NAME)):
         if daily_token_budget is not None and daily_token_budget >= 0:

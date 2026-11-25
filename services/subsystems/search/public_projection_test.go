@@ -117,6 +117,71 @@ func TestPublicNoticeArchiveEventsAreNoOps(t *testing.T) {
 	}
 }
 
+func TestPublicDomainPackEventsAreNoOps(t *testing.T) {
+	var domain *consumer.Consumer
+	for _, c := range PublicConsumers(nil, nil) {
+		if slices.Equal(c.Topics, []string{"public.domain"}) {
+			domain = c
+			break
+		}
+	}
+	if domain == nil {
+		t.Fatal("missing public domain consumer")
+	}
+	if err := domain.Prepare(); err != nil {
+		t.Fatalf("prepare public domain consumer: %v", err)
+	}
+	for _, eventType := range []string{
+		"domain.aggregation.changed.v1",
+		"domain.coverage.gap_detected.v1",
+		"tendering.acceptance.published.v1",
+		"tendering.contract.published.v1",
+		"tendering.deadline.changed.v1",
+		"tendering.framework.shortlisted.v1",
+		"tendering.notice.amended.v1",
+		"tendering.notice.published.v1",
+		"tendering.procurement.failed.v1",
+		"tendering.project.linked.v1",
+		"tendering.project.stage_changed.v1",
+		"tendering.project.unlinked.v1",
+		"tendering.result.published.v1",
+		"investment.approval.granted.v1",
+		"investment.completion.filed.v1",
+		"investment.construction_permit.issued.v1",
+		"investment.record.published.v1",
+		"org.abnormal.listed.v1",
+		"org.abnormal.removed.v1",
+		"org.change.recorded.v1",
+		"org.registration.updated.v1",
+		"org.status.changed.v1",
+		"credit.record.published.v1",
+		"credit.record.resolved.v1",
+	} {
+		t.Run(eventType, func(t *testing.T) {
+			handler := domain.Handlers[eventType]
+			if handler == nil {
+				t.Fatal("missing domain-pack no-op handler")
+			}
+			event := outbox.Envelope{
+				SpecVersion: "1.0", ID: ids.New("evt"), Source: "miaoqia/domain-intelligence", Type: eventType,
+				Time: time.Now(), Zone: reqctx.ZonePublic, DataContentType: "application/json", Data: json.RawMessage(`{}`),
+			}
+			if err := handler(t.Context(), nil, &event); err != nil {
+				t.Fatalf("domain-pack no-op failed: %v", err)
+			}
+			wrongProducer := event
+			wrongProducer.Source = "miaoqia/acquisition"
+			if err := handler(t.Context(), nil, &wrongProducer); err == nil {
+				t.Fatal("domain-pack no-op accepted a mismatched producer")
+			}
+			event.Zone, event.Tenant, event.Cell = reqctx.ZoneTenant, "ta", "cell-01"
+			if err := handler(t.Context(), nil, &event); err == nil {
+				t.Fatal("domain-pack no-op accepted a tenant event")
+			}
+		})
+	}
+}
+
 func TestPublicProjectionPostgresAndOpenSearch(t *testing.T) {
 	dsn := os.Getenv("MIAOQIA_TEST_PG")
 	endpoint := os.Getenv("MIAOQIA_TEST_OPENSEARCH")

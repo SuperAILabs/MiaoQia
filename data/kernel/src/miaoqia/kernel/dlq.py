@@ -15,6 +15,7 @@ import math
 import os
 import sys
 import time
+import uuid
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -22,7 +23,7 @@ from typing import Any
 from confluent_kafka import Consumer as KafkaConsumer
 from confluent_kafka import KafkaError, Message, Producer, TopicPartition
 
-from . import ids, kafka, outbox
+from . import kafka, outbox
 
 DLQ_HEADER_PREFIX = "dlq_"
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -193,7 +194,7 @@ def _open_readonly_consumer(brokers: str) -> KafkaConsumer:
         KafkaConsumer,
         {
             **connection,
-            "group.id": f"miaoqia.dlq-cli.{ids.new('dlq')}",
+            "group.id": f"miaoqia.dlq-cli.{uuid.uuid4().hex[:16]}",
             "enable.auto.commit": False,
             "enable.partition.eof": True,
         },
