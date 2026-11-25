@@ -10,6 +10,7 @@ mq-data = "miaoqia.runtime_data:main"
 mq-notice-enrich = "miaoqia.runtime_data.enrich:main"
 mq-provenance = "miaoqia.runtime_data.provenance:main"
 mq-project-backfill = "miaoqia.runtime_data.backfill:main"
+mq-search-build = "miaoqia.runtime_data.search_build:main"
 
 [tool.uv.sources]
 miaoqia-kernel = { workspace = true }

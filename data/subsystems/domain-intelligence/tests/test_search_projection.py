@@ -454,3 +454,67 @@ def test_owner_over_real_certificate_only_https(plane, export, pg_factory, tls_f
                      MIAOQIA_INTERNAL_TLS_CA=worker.ca),
         )
         assert run.returncode == 0 and "--- PASS: TestPublicProjectionAgainstPythonOwner" in run.stdout, run.stdout + run.stderr
+
+
+def test_distinct_facts_project_concurrently_without_global_lock_contention(plane, export):
+    import threading
+
+    _, _, reader = export
+    _materialize(plane, _ingest(plane, "tender", [f"public:{SOURCE}"]))
+    events = _facts_events(plane)
+    assert len(events) == 2  # notice + project (distinct fact_ids)
+
+    base_policy = RegistryDiscoveryPolicy(reader, [SOURCE])
+    barrier = threading.Barrier(2, timeout=3.0)
+
+    class BarrierPolicy:
+        def resolve(self, source_ids, *, deadline):
+            # Both threads must enter resolve() simultaneously INSIDE their DB transactions
+            # (proving shared global + distinct per-fact locks do NOT block each other).
+            barrier.wait()
+            return base_policy.resolve(source_ids, deadline=deadline)
+
+    projection = owner(plane[1], BarrierPolicy())
+    handle = route(projection)
+
+    def run_one(ev):
+        with reqctx.use(WORKER):
+            prepared = handle(ev, time.monotonic() + 5)
+        return prepared.payload["mutations"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run_one, events))
+
+    assert len(results) == 2
+    assert all(len(muts) == 1 and muts[0]["revision"] == 1 for muts in results)
+
+    # Now verify RIGHTS_CHANGED exclusive global lock strictly blocks concurrent FACT_UPSERTED
+    # until the RIGHTS_CHANGED transaction commits.
+    _, revoked_event = export[1]("revoke_public", 0)
+    rights_entered = threading.Event()
+    release_rights = threading.Event()
+    fact_entered_after_release = {"ok": False}
+
+    class SerializingPolicy:
+        def resolve(self, source_ids, *, deadline):
+            res = base_policy.resolve(source_ids, deadline=deadline)
+            if not rights_entered.is_set():
+                rights_entered.set()
+                release_rights.wait(timeout=3.0)
+            else:
+                fact_entered_after_release["ok"] = release_rights.is_set()
+            return res
+
+    ser_handle = route(owner(plane[1], SerializingPolicy()))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_rights = pool.submit(lambda: _prepared(ser_handle, revoked_event))
+        assert rights_entered.wait(timeout=3.0)
+        f_fact = pool.submit(lambda: _prepared(ser_handle, events[0]))
+        time.sleep(0.08)
+        assert not f_fact.done(), "FACT_UPSERTED must block while RIGHTS_CHANGED holds exclusive global lock"
+        release_rights.set()
+        r_rights = f_rights.result(timeout=5.0)
+        r_fact = f_fact.result(timeout=5.0)
+    assert r_rights.payload["mutations"] and r_fact.payload["mutations"]
+    assert fact_entered_after_release["ok"] is True

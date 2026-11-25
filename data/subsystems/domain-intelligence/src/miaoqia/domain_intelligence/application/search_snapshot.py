@@ -10,8 +10,8 @@ from miaoqia.sdk.derivation import fingerprint
 from ..api.search_projection import InvalidProjectionEvent
 from .search_projection import DOMAIN, KINDS, MAX_BATCH, _kind
 
-MAX_HANDLES = 100_000
-MAX_SECONDS = 60
+MAX_HANDLES = 2_000_000
+MAX_SECONDS = 600
 DEFAULT_SECONDS = 30
 
 _HANDLES = text("""

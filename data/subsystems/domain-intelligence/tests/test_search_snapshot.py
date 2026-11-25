@@ -218,3 +218,27 @@ def test_singleton_manifest_pages_feed_existing_export_and_stale_page_fails(plan
     stale = export_page(manifest["pages"][-1])
     assert (stale.returncode, stale.stdout) == (1, "")
     _assert_manifest(json.loads(result.stdout), [[notice], [blocked], [project]])
+
+
+def test_lifted_handle_cap_and_atomic_output_file(store, tmp_path):
+    database, dsns = store
+    assert search_snapshot.MAX_HANDLES == 2_000_000
+    assert search_snapshot.MAX_SECONDS == 600
+    with database.engine.begin() as conn:
+        notice = _seed(conn, _id("ntc", 1))
+    out_file = tmp_path / "nested" / "owner-snapshot.json"
+    result = _cli(
+        OWNER_CLI,
+        dsns["app"],
+        "--max-handles",
+        "250000",
+        "--timeout-seconds",
+        "120",
+        "--output",
+        str(out_file),
+    )
+    assert (result.returncode, result.stderr, result.stdout) == (0, "", "")
+    assert out_file.exists()
+    _assert_manifest(json.loads(out_file.read_text(encoding="utf-8")), [[notice]])
+    bad_out = _cli(OWNER_CLI, dsns["app"], "--output", "")
+    assert bad_out.returncode == 2

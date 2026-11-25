@@ -175,9 +175,15 @@ class Projection:
             # These registered event families do not own notice/project revisions.
             return Prepared([], self, {}, {}, frozenset(), None)
         with self.database.tx() as conn:
-            self._lock(conn, deadline)
             if name == FACT_UPSERTED:
+                fact_id = data["fact_id"]
+                if not isinstance(fact_id, str) or not _FACT_ID.fullmatch(fact_id):
+                    # Unsupported object types may have other prefixes; validate via _for_fact after shared lock.
+                    self._lock_facts(conn, (), deadline)
+                else:
+                    self._lock_facts(conn, (fact_id,), deadline)
                 return self._prepare(conn, self._for_fact(conn, data), deadline)
+            self._lock_global(conn, deadline)
             source_id = data["source_id"]
             trigger = self._decide(frozenset({source_id}), deadline)
             if trigger.epoch < data["rights_version"]:
@@ -202,7 +208,7 @@ class Projection:
                 raise ValueError("invalid or repeated snapshot handle")
             expected[fact_id] = version
         with self.database.tx() as conn:
-            self._lock(conn, deadline)
+            self._lock_facts(conn, sorted(expected), deadline)
             rows = conn.execute(
                 text(_CURRENT + " WHERE f.id=ANY(:ids) AND f.info_domain=:domain "
                      'AND f.object_type=ANY(:types) ORDER BY f.id COLLATE "C"'),
@@ -212,11 +218,33 @@ class Projection:
                 raise ProjectionUnavailable("snapshot page no longer matches the current fixed versions")
             return self._prepare(conn, rows, deadline)
 
-    def _lock(self, conn, deadline):
+    def _lock_global(self, conn, deadline):
         _budget(conn, deadline)
-        # Serialize exported revisions across owner processes. A rights read
-        # performed before another reconciliation cannot overwrite it.
-        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('dom.public-search-projection'))"))
+        # Exclusive global lock for source-wide RIGHTS_CHANGED sweeps so no concurrent
+        # per-fact export can commit stale rights revisions across the transition.
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('dom.public-search-projection'), 0)"))
+        _budget(conn, deadline)
+
+    def _lock_facts(self, conn, fact_ids, deadline):
+        _budget(conn, deadline)
+        # Lock-order DAG: shared global lock FIRST (blocks only against exclusive RIGHTS_CHANGED),
+        # then exclusive per-fact lock(s) in ascending integer hash order (DISTINCT k ORDER BY k),
+        # guaranteeing deadlock freedom even under 32-bit hashtext collisions and using 1 round-trip.
+        conn.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext('dom.public-search-projection'), 0)"))
+        unique_ids = sorted(set(fact_ids))
+        if unique_ids:
+            _budget(conn, deadline)
+            conn.execute(
+                text("""
+                    SELECT pg_advisory_xact_lock(hashtext('dom.public-search-projection:fact'), k)
+                    FROM (
+                        SELECT DISTINCT hashtext(id) AS k
+                        FROM unnest(CAST(:ids AS text[])) AS id
+                        ORDER BY k
+                    ) AS keys
+                """),
+                {"ids": unique_ids},
+            )
         _budget(conn, deadline)
 
     def _for_fact(self, conn, data):

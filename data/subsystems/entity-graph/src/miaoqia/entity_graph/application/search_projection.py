@@ -19,8 +19,8 @@ from ..domain.organizations import check_id, check_ref, check_version
 from ..infrastructure import organizations, search_projection as store
 from .organizations import _confirm
 
-_MAX_HANDLES = 100_000
-_MAX_SECONDS = 60
+_MAX_HANDLES = 2_000_000
+_MAX_SECONDS = 600
 
 
 def _remaining_ms(deadline):
@@ -124,12 +124,36 @@ class Projection:
         denied_admissions = []
         with self.database.tx() as conn:
             _budget(conn, deadline)
-            # Serialize projection revisions across the worker and rebuild loaders.
-            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('ent.public-search-projection'))"))
-            _budget(conn, deadline)
-            selected = select_ids(conn)
-            org_ids = selected[:MAX_BATCH]
-            next_after = org_ids[-1] if len(selected) > MAX_BATCH else None
+            if source is not None:
+                # Exclusive global lock for source-wide rights sweeps.
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('ent.public-search-projection'), 0)"))
+                _budget(conn, deadline)
+                selected = select_ids(conn)
+                org_ids = selected[:MAX_BATCH]
+                next_after = org_ids[-1] if len(selected) > MAX_BATCH else None
+            else:
+                # Shared global lock + ascending integer hash order per-org exclusive locks
+                # (deadlock-free DAG even under 32-bit hashtext collisions; 1 round-trip).
+                conn.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext('ent.public-search-projection'), 0)"))
+                _budget(conn, deadline)
+                selected = select_ids(conn)
+                org_ids = selected[:MAX_BATCH]
+                next_after = org_ids[-1] if len(selected) > MAX_BATCH else None
+                unique_orgs = sorted(set(org_ids))
+                if unique_orgs:
+                    _budget(conn, deadline)
+                    conn.execute(
+                        text("""
+                            SELECT pg_advisory_xact_lock(hashtext('ent.public-search-projection:org'), k)
+                            FROM (
+                                SELECT DISTINCT hashtext(id) AS k
+                                FROM unnest(CAST(:ids AS text[])) AS id
+                                ORDER BY k
+                            ) AS keys
+                        """),
+                        {"ids": unique_orgs},
+                    )
+                _budget(conn, deadline)
             stored = organizations.projection_heads(conn, org_ids)
             heads = tuple((org, undisputed) for org, undisputed, _ in stored)
             if tuple(org.org_id for org, _ in heads) != org_ids:

@@ -377,15 +377,13 @@ func (p *PublicProjector) withGeneration(ctx context.Context, name string, fn fu
 }
 
 func (p *PublicProjector) apply(ctx context.Context, generation string, mutations []PublicMutation) error {
-	for _, mutation := range mutations {
-		if err := p.index.apply(ctx, generation, mutation); err != nil {
-			return err
-		}
+	if len(mutations) == 0 {
+		return nil
 	}
-	if len(mutations) != 0 {
-		// Also refresh version-conflict retries that follow a lost write
-		// acknowledgment. The journal checkpoint follows search visibility.
-		return p.index.refresh(ctx, generation)
+	if err := p.index.applyBatch(ctx, generation, mutations); err != nil {
+		return err
 	}
-	return nil
+	// Also refresh version-conflict retries that follow a lost write
+	// acknowledgment. The journal checkpoint follows search visibility.
+	return p.index.refresh(ctx, generation)
 }

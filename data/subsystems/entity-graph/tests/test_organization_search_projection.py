@@ -308,3 +308,31 @@ def test_production_owner_ports_with_synthetic_documents_and_registry(plane, mon
     restore_epoch = plane.change_rights("restore_public", revoke_epoch)
     assert _apply(search.prepare_source, REGISTRY_SOURCE, rights_version=restore_epoch).mutations == [_mutation(org, 3)]
     assert plane.store.reads > reads
+
+
+def test_distinct_orgs_project_concurrently(projection):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    _, registrations, bind, discovery, search = projection
+    org1 = ingest(bind, registrations.add(identifier=_synthetic_uscc(10))).organization
+    org2 = ingest(bind, registrations.add(identifier=_synthetic_uscc(11))).organization
+
+    barrier = threading.Barrier(2, timeout=3.0)
+    orig_resolve = discovery.resolve
+
+    def barrier_resolve(sources, *, deadline):
+        barrier.wait()
+        return orig_resolve(sources, deadline=deadline)
+
+    discovery.resolve = barrier_resolve
+
+    def project_one(org):
+        with reqctx.use(SEARCH):
+            prepared = search.prepare_ids([org.org_id], deadline=_deadline())
+            return prepared.mutations
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(project_one, [org1, org2]))
+
+    assert results == [[_mutation(org1, 1)], [_mutation(org2, 1)]]

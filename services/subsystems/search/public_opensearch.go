@@ -166,7 +166,6 @@ func (s *PublicOpenSearch) apply(ctx context.Context, generation string, mutatio
 	if err != nil {
 		return err
 	}
-	resource := "/" + s.prefix + generation + "/_doc/" + doc.Key
 	params := url.Values{
 		"version": {strconv.FormatInt(mutation.Revision, 10)}, "version_type": {"external"},
 		"require_alias": {"true"},
@@ -175,10 +174,91 @@ func (s *PublicOpenSearch) apply(ctx context.Context, generation string, mutatio
 	if err == nil || status != http.StatusConflict {
 		return err
 	}
+	return s.verifyConflict(ctx, generation, doc, mutation.Revision)
+}
 
+// applyBatch writes multiple mutations using OpenSearch's _bulk API (falling back
+// to single-doc PUT when len(mutations) == 1) and resolves any 409 conflicts
+// against stored _version and digest with identical idempotency guarantees.
+func (s *PublicOpenSearch) applyBatch(ctx context.Context, generation string, mutations []PublicMutation) error {
+	if len(mutations) == 0 {
+		return nil
+	}
+	if len(mutations) == 1 {
+		return s.apply(ctx, generation, mutations[0])
+	}
+	docs := make([]publicDocument, len(mutations))
+	var ndjson bytes.Buffer
+	for i, mutation := range mutations {
+		doc, err := mutation.document()
+		if err != nil {
+			return err
+		}
+		docs[i] = doc
+		meta, err := json.Marshal(map[string]any{
+			"index": map[string]any{
+				"_id":          doc.Key,
+				"version":      mutation.Revision,
+				"version_type": "external",
+			},
+		})
+		if err != nil {
+			return err
+		}
+		body, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		ndjson.Write(meta)
+		ndjson.WriteByte('\n')
+		ndjson.Write(body)
+		ndjson.WriteByte('\n')
+	}
+
+	var result struct {
+		Errors bool `json:"errors"`
+		Items  []struct {
+			Index *struct {
+				ID     string `json:"_id"`
+				Status int    `json:"status"`
+			} `json:"index"`
+		} `json:"items"`
+	}
+	params := url.Values{"require_alias": {"true"}}
+	if _, err := s.callRaw(ctx, http.MethodPost, "/"+s.writeAlias(generation)+"/_bulk", params, "application/x-ndjson", ndjson.Bytes(), &result); err != nil {
+		return err
+	}
+	if len(result.Items) != len(docs) {
+		return errors.New("search: incomplete OpenSearch bulk response")
+	}
+	sawConflict := false
+	for i, item := range result.Items {
+		if item.Index == nil || item.Index.ID != docs[i].Key {
+			return errors.New("search: malformed OpenSearch bulk item")
+		}
+		if item.Index.Status >= 200 && item.Index.Status < 300 {
+			continue
+		}
+		if item.Index.Status == http.StatusConflict {
+			sawConflict = true
+			if err := s.verifyConflict(ctx, generation, docs[i], mutations[i].Revision); err != nil {
+				return err
+			}
+			continue
+		}
+		return fmt.Errorf("search: OpenSearch bulk item status %d", item.Index.Status)
+	}
+	if result.Errors && !sawConflict {
+		return errors.New("search: OpenSearch bulk reported errors without a resolved conflict")
+	}
+	return nil
+}
+
+func (s *PublicOpenSearch) verifyConflict(ctx context.Context, generation string, doc publicDocument, revision int64) error {
 	// A retained tombstone uses the same version rules as a live document.
 	// A retry can acknowledge an identical write, including one that reached
 	// OpenSearch immediately before the process lost its SQL commit.
+	resource := "/" + s.prefix + generation + "/_doc/" + doc.Key
 	var existing struct {
 		Version int64 `json:"_version"`
 		Found   bool  `json:"found"`
@@ -189,8 +269,8 @@ func (s *PublicOpenSearch) apply(ctx context.Context, generation string, mutatio
 	if _, err := s.call(ctx, http.MethodGet, resource, nil, nil, &existing); err != nil {
 		return err
 	}
-	if !existing.Found || existing.Version < mutation.Revision ||
-		(existing.Version == mutation.Revision && existing.Source.Digest != doc.Digest) {
+	if !existing.Found || existing.Version < revision ||
+		(existing.Version == revision && existing.Source.Digest != doc.Digest) {
 		return errors.New("search: conflicting public projection revision")
 	}
 	return nil
@@ -283,24 +363,34 @@ func (s *PublicOpenSearch) acknowledged(ctx context.Context, method, path string
 }
 
 func (s *PublicOpenSearch) call(ctx context.Context, method, path string, query url.Values, body, result any) (int, error) {
-	u := *s.base
-	u.Path = strings.TrimRight(u.Path, "/") + path
-	u.RawPath = ""
-	u.RawQuery = query.Encode()
-	var input io.Reader
+	var payload []byte
+	contentType := ""
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return 0, err
 		}
-		input = bytes.NewReader(raw)
+		payload = raw
+		contentType = "application/json"
+	}
+	return s.callRaw(ctx, method, path, query, contentType, payload, result)
+}
+
+func (s *PublicOpenSearch) callRaw(ctx context.Context, method, path string, query url.Values, contentType string, payload []byte, result any) (int, error) {
+	u := *s.base
+	u.Path = strings.TrimRight(u.Path, "/") + path
+	u.RawPath = ""
+	u.RawQuery = query.Encode()
+	var input io.Reader
+	if payload != nil {
+		input = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), input)
 	if err != nil {
 		return 0, err
 	}
-	if input != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	res, err := s.client.Do(req)
 	if err != nil {

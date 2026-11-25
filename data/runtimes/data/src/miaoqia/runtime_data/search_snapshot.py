@@ -117,7 +117,10 @@ def main(argv=None):
     parser.add_argument("--page-size", type=int, default=default_page_size, metavar=f"1..{MAX_BATCH}")
     parser.add_argument("--max-handles", type=int, default=MAX_HANDLES, metavar=f"1..{MAX_HANDLES}")
     parser.add_argument("--timeout-seconds", type=int, default=DEFAULT_SECONDS, metavar=f"1..{MAX_SECONDS}")
+    parser.add_argument("--output", help="Optional path to write the manifest atomically instead of stdout")
     args = parser.parse_args(argv)
+    if args.output is not None and not args.output.strip():
+        parser.error("--output must be a non-empty file path")
     if default_page_size == 1 and args.page_size != 1:
         parser.error("notice chunk projection requires a snapshot page size of 1")
 
@@ -155,7 +158,32 @@ def main(argv=None):
         print("owner snapshot database unavailable", file=sys.stderr)
         return 1
 
-    print(json.dumps(manifest, separators=(",", ":")))
+    payload = json.dumps(manifest, separators=(",", ":"))
+    if args.output is not None:
+        from pathlib import Path
+        import tempfile
+
+        target = Path(args.output)
+        tmp_name: str | None = None
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        except OSError:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            print("owner snapshot output write failed", file=sys.stderr)
+            return 1
+    else:
+        print(payload)
     return 0
 
 
