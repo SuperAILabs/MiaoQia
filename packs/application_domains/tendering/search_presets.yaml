@@ -60,7 +60,7 @@ search_presets:
     - id: SP-TENDER-RECENT-WINNERS
       order: 4
       name: 刚中标总包（供货切入）
-      say: 近 14 天内中标或签约的百万级工程与货物项目，抢在总包二次材料采购前切入供货
+      say: 近 14 天内中标或签约的百万级项目，抢在总包二次材料与设备采购前切入供货
       objective: APP-TENDER.A02
       roles: [ROLE-MFR, ROLE-DEALER]
       tier: primary
@@ -70,7 +70,6 @@ search_presets:
         kind: notice
         domain: INF-PROC
         notice_types: [award, contract]
-        procurement_categories: [works, goods]
         min_award_cny: 1000000
       time_windows:
         from_offset_days: -14

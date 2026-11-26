@@ -21,7 +21,8 @@ _INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d
 _MAX_INT64 = (1 << 63) - 1
 _GET_PUBLIC_ORGANIZATION = "data.get_public_organization"
 RIGHTS_OPERATIONS = {
-    "data.get_fact": "fact_read", "data.fact_history": "fact_read", "data.query_facts": "fact_read",
+    "data.get_fact": "fact_read", "data.get_facts_batch": "fact_read",
+    "data.fact_history": "fact_read", "data.query_facts": "fact_read",
     "data.bid_result_units": "fact_read", "data.resolve_evidence": "evidence_resolve",
     "data.get_notice_chunk": "evidence_resolve",
     _GET_PUBLIC_ORGANIZATION: "evidence_resolve",
@@ -218,6 +219,70 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             lambda value: None if value is None else {"basis": _basis_dto(value.basis), "fact": value.fact},
                             deadline)
 
+    def get_facts_batch(body, deadline):
+        body = closed(body, {"basis", "items"})
+        basis = _basis(body["basis"])
+        if basis.view != "current":
+            raise ValueError("batch read requires current basis")
+        raw_items = body["items"]
+        if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 64:
+            raise ValueError("batch items must have length 1..64")
+        seen_versions: dict[str, int] = {}
+        pairs_req: list[tuple[str, int]] = []
+        for entry in raw_items:
+            entry = closed(entry, {"fact_id", "version"})
+            fid = _identifier(entry["fact_id"], _FACT_ID)
+            ver = _bounded(entry["version"], 1, _MAX_INT64)
+            prior = seen_versions.get(fid)
+            if prior is None:
+                seen_versions[fid] = ver
+                pairs_req.append((fid, ver))
+            elif prior != ver:
+                raise ValueError("conflicting versions for fact_id in batch")
+
+        if hasattr(facts, "prepare_read_batch"):
+            try:
+                loaded = facts.prepare_read_batch(pairs_req, deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+        else:
+            loaded = []
+            for fid, ver in pairs_req:
+                try:
+                    value, groups = facts.prepare_read(
+                        lambda query, _fid=fid: query.get_fact(_fid, basis, deadline=deadline),
+                        deadline=deadline,
+                    )
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                if value is not None and value.fact.get("version") == ver:
+                    loaded.append((value.fact, groups))
+
+        # Deduplicate distinct source groups and admit every source upfront (fails closed on any denied source).
+        unique_groups: list[dict] = []
+        seen_groups: set[tuple[str, tuple[str, ...]]] = set()
+        for _, groups in loaded:
+            for g in groups:
+                key = (g["source_id"], tuple(sorted(g.get("tags", ()))))
+                if key not in seen_groups:
+                    seen_groups.add(key)
+                    unique_groups.append(g)
+
+        if not unique_groups:
+            confirm = admit("data.get_facts_batch", [], deadline)
+            return PreparedResponse({"basis": _basis_dto(basis), "items": []}, confirm)
+
+        confirmations = [
+            admit("data.get_facts_batch", unique_groups[i:i + 64], deadline)
+            for i in range(0, len(unique_groups), 64)
+        ]
+
+        def confirm_all(remaining_deadline):
+            for confirm_fn in confirmations:
+                confirm_fn(remaining_deadline)
+
+        return PreparedResponse({"basis": _basis_dto(basis), "items": [fact for fact, _ in loaded]}, confirm_all)
+
     def history(body, deadline):
         body = closed(body, {"fact_id", "basis", "after", "limit"})
         fact_id, basis = _identifier(body["fact_id"], _FACT_ID), _basis(body["basis"])
@@ -329,6 +394,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
     result = {
         "/internal/v1/data/get-fact": ("data.get_fact", get_fact),
+        "/internal/v1/data/get-facts-batch": ("data.get_facts_batch", get_facts_batch),
         "/internal/v1/data/fact-history": ("data.fact_history", history),
         "/internal/v1/data/query-facts": ("data.query_facts", query_facts),
         "/internal/v1/data/bid-result-units": ("data.bid_result_units", units),

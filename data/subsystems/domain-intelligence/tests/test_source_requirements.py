@@ -397,3 +397,34 @@ def test_prepared_read_receipt_covers_page_lookahead_and_derived_dependencies(pl
         page = read("query-facts", page_body)
         assert len(page["items"]) == 1 and page["next_cursor"] == page["items"][0]["id"]
         assert any(tender in g["tags"] for g in decisions[-1]["inputs"])
+
+        # Real-PG get-facts-batch: verifies Queries(dom, provenance=provenance) wiring, deduped rights.resolve,
+        # stale version omission, and fail-closed 403 when any matched fact's source is denied.
+        tender_fact = next(n for n in _facts(plane[1]) if n["notice_type"] == "tender")
+        decisions.clear()
+        batch_ok = read("get-facts-batch", {
+            "basis": basis,
+            "items": [
+                {"fact_id": award["id"], "version": 2},
+                {"fact_id": tender_fact["id"], "version": tender_fact["version"]},
+                {"fact_id": award["id"], "version": 2},
+            ],
+        })
+        assert [item["id"] for item in batch_ok["items"]] == [award["id"], tender_fact["id"]]
+        assert len(decisions) == 1
+        assert {"official-qzygjy", "reference-proc-building-topic-v0-1"} <= {g["source_id"] for g in decisions[0]["inputs"]}
+        assert any(tender in g["tags"] for g in decisions[0]["inputs"])
+
+        stale_batch = read("get-facts-batch", {
+            "basis": basis,
+            "items": [{"fact_id": award["id"], "version": 1}, {"fact_id": tender_fact["id"], "version": tender_fact["version"]}],
+        })
+        assert [item["id"] for item in stale_batch["items"]] == [tender_fact["id"]]
+
+        rights.deny_tender = True
+        with pytest.raises(PermissionError):
+            read("get-facts-batch", {
+                "basis": basis,
+                "items": [{"fact_id": award["id"], "version": 2}, {"fact_id": tender_fact["id"], "version": tender_fact["version"]}],
+            })
+        rights.deny_tender = False

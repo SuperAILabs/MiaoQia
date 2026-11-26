@@ -280,7 +280,7 @@ class Server(ThreadingHTTPServer):
     ):
         if not 0 < timeout <= 5:
             raise ValueError("internal admission configuration required")
-        if type(max_response_body) is not int or not MAX_BODY <= max_response_body <= (1 << 20):
+        if type(max_response_body) is not int or not MAX_BODY <= max_response_body <= (8 << 20):
             raise ValueError("invalid max_response_body")
         if certificate_services is None:
             if not delegations or identity is None:
@@ -429,7 +429,7 @@ class Handler(BaseHTTPRequestHandler):
             max_resp = self.server.max_response_body
             raw = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
             if len(raw) > max_resp:
-                raise ValueError("JSON too large")
+                raise Problem(413)
             loads(raw, max_body=max_resp)
             if status == 200 and finalizer is not None:
                 if context is None:
@@ -442,7 +442,8 @@ class Handler(BaseHTTPRequestHandler):
             if time.monotonic() >= deadline:
                 raise Problem(503)
         except Problem as e:
-            status, result = e.status, {"title": "unavailable", "status": e.status}
+            status = e.status
+            result = {"title": "unavailable" if e.status == 503 else "request rejected", "status": e.status}
             raw = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
         except PermissionError:
             status, result = 403, {"title": "request rejected", "status": 403}

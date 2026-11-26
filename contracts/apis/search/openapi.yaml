@@ -127,6 +127,38 @@ components:
                   col: *coordinate
                   char_start: *coordinate
                   char_end: *coordinate
+              summary: {$ref: '#/components/schemas/PublicHitSummary'}
+    PublicHitSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        notice_type: {type: string, minLength: 1, maxLength: 64}
+        procurement_category: {type: string, minLength: 1, maxLength: 64}
+        region: {type: string, minLength: 1, maxLength: 64}
+        published_at: *instant
+        deadline_at: *instant
+        doc_obtain_end_at: *instant
+        budget_cny: *amountCny
+        max_price_cny: *amountCny
+        award_amount_cny: *amountCny
+        effective_amount_cny: *amountCny
+        buyer: {type: string, minLength: 1, maxLength: 512}
+        winners:
+          type: array
+          maxItems: 5
+          items: {type: string, minLength: 1, maxLength: 512}
+        categories:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 128}
+        evaluation_method: {type: string, minLength: 1, maxLength: 64}
+        consortium_allowed: {type: boolean}
+        authorization_required: {type: boolean}
+        sme_policy: {type: string, minLength: 1, maxLength: 512}
+        brands:
+          type: array
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 512}
     Problem:
       type: object
       required: [title, status]

@@ -19,6 +19,32 @@ MAX_NOTICE_RICH_LIST_BYTES = 6144
 MAX_SEARCH_TEXT_ITEM_BYTES = 1024
 MAX_SEARCH_SCOPE_ITEM_BYTES = 2048
 MAX_CNY_AMOUNT = Decimal("1000000000000000")
+_NEGATED_SME_MARKERS = (
+    "非专门面向",
+    "不属于专门面向",
+    "不专门面向",
+    "不是专门面向",
+    "未专门面向",
+    "非面向中小企业",
+    "不面向中小企业",
+    "是否专门面向中小企业：否",
+    "是否专门面向中小企业:否",
+    "专门面向中小企业：否",
+    "专门面向中小企业:否",
+    "是否专门面向中小企业采购：否",
+    "是否专门面向中小企业采购:否",
+    "专门面向中小企业采购：否",
+    "专门面向中小企业采购:否",
+    "是否专门面向中小企业采购项目：否",
+    "是否专门面向中小企业采购项目:否",
+)
+
+
+def _is_negated_sme_policy(value: str | None) -> bool:
+    if not value:
+        return False
+    compact = "".join(value.split())
+    return any(marker in compact for marker in _NEGATED_SME_MARKERS)
 
 
 def _text_value(obj: object) -> str | None:
@@ -208,7 +234,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             scopes, seen_scopes, scopes_bytes, _text_value(cond.get("scope")),
             max_item_bytes=MAX_SEARCH_SCOPE_ITEM_BYTES,
         )
-        _add_bounded_unique(sme_policies, seen_sme_policies, sme_policies_bytes, _text_value(cond.get("sme_policy")))
+        sme_val = _text_value(cond.get("sme_policy"))
+        if not _is_negated_sme_policy(sme_val):
+            _add_bounded_unique(sme_policies, seen_sme_policies, sme_policies_bytes, sme_val)
 
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):

@@ -222,6 +222,52 @@ func (o OptInt64) Or(d int64) int64 {
 	return d
 }
 
+// NewOptPublicHitSummary returns new OptPublicHitSummary with value set to v.
+func NewOptPublicHitSummary(v PublicHitSummary) OptPublicHitSummary {
+	return OptPublicHitSummary{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicHitSummary is optional PublicHitSummary.
+type OptPublicHitSummary struct {
+	Value PublicHitSummary
+	Set   bool
+}
+
+// IsSet returns true if OptPublicHitSummary was set.
+func (o OptPublicHitSummary) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicHitSummary) Reset() {
+	var v PublicHitSummary
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicHitSummary) SetTo(v PublicHitSummary) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicHitSummary) Get() (v PublicHitSummary, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicHitSummary) Or(d PublicHitSummary) PublicHitSummary {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicSearchPageHitsItemLocator returns new OptPublicSearchPageHitsItemLocator with value set to v.
 func NewOptPublicSearchPageHitsItemLocator(v PublicSearchPageHitsItemLocator) OptPublicSearchPageHitsItemLocator {
 	return OptPublicSearchPageHitsItemLocator{
@@ -480,6 +526,208 @@ func (s *ProblemStatusCode) SetResponse(val Problem) {
 	s.Response = val
 }
 
+// Ref: #/components/schemas/PublicHitSummary
+type PublicHitSummary struct {
+	NoticeType            OptString   `json:"notice_type"`
+	ProcurementCategory   OptString   `json:"procurement_category"`
+	Region                OptString   `json:"region"`
+	PublishedAt           OptDateTime `json:"published_at"`
+	DeadlineAt            OptDateTime `json:"deadline_at"`
+	DocObtainEndAt        OptDateTime `json:"doc_obtain_end_at"`
+	BudgetCny             OptFloat64  `json:"budget_cny"`
+	MaxPriceCny           OptFloat64  `json:"max_price_cny"`
+	AwardAmountCny        OptFloat64  `json:"award_amount_cny"`
+	EffectiveAmountCny    OptFloat64  `json:"effective_amount_cny"`
+	Buyer                 OptString   `json:"buyer"`
+	Winners               []string    `json:"winners"`
+	Categories            []string    `json:"categories"`
+	EvaluationMethod      OptString   `json:"evaluation_method"`
+	ConsortiumAllowed     OptBool     `json:"consortium_allowed"`
+	AuthorizationRequired OptBool     `json:"authorization_required"`
+	SmePolicy             OptString   `json:"sme_policy"`
+	Brands                []string    `json:"brands"`
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *PublicHitSummary) GetNoticeType() OptString {
+	return s.NoticeType
+}
+
+// GetProcurementCategory returns the value of ProcurementCategory.
+func (s *PublicHitSummary) GetProcurementCategory() OptString {
+	return s.ProcurementCategory
+}
+
+// GetRegion returns the value of Region.
+func (s *PublicHitSummary) GetRegion() OptString {
+	return s.Region
+}
+
+// GetPublishedAt returns the value of PublishedAt.
+func (s *PublicHitSummary) GetPublishedAt() OptDateTime {
+	return s.PublishedAt
+}
+
+// GetDeadlineAt returns the value of DeadlineAt.
+func (s *PublicHitSummary) GetDeadlineAt() OptDateTime {
+	return s.DeadlineAt
+}
+
+// GetDocObtainEndAt returns the value of DocObtainEndAt.
+func (s *PublicHitSummary) GetDocObtainEndAt() OptDateTime {
+	return s.DocObtainEndAt
+}
+
+// GetBudgetCny returns the value of BudgetCny.
+func (s *PublicHitSummary) GetBudgetCny() OptFloat64 {
+	return s.BudgetCny
+}
+
+// GetMaxPriceCny returns the value of MaxPriceCny.
+func (s *PublicHitSummary) GetMaxPriceCny() OptFloat64 {
+	return s.MaxPriceCny
+}
+
+// GetAwardAmountCny returns the value of AwardAmountCny.
+func (s *PublicHitSummary) GetAwardAmountCny() OptFloat64 {
+	return s.AwardAmountCny
+}
+
+// GetEffectiveAmountCny returns the value of EffectiveAmountCny.
+func (s *PublicHitSummary) GetEffectiveAmountCny() OptFloat64 {
+	return s.EffectiveAmountCny
+}
+
+// GetBuyer returns the value of Buyer.
+func (s *PublicHitSummary) GetBuyer() OptString {
+	return s.Buyer
+}
+
+// GetWinners returns the value of Winners.
+func (s *PublicHitSummary) GetWinners() []string {
+	return s.Winners
+}
+
+// GetCategories returns the value of Categories.
+func (s *PublicHitSummary) GetCategories() []string {
+	return s.Categories
+}
+
+// GetEvaluationMethod returns the value of EvaluationMethod.
+func (s *PublicHitSummary) GetEvaluationMethod() OptString {
+	return s.EvaluationMethod
+}
+
+// GetConsortiumAllowed returns the value of ConsortiumAllowed.
+func (s *PublicHitSummary) GetConsortiumAllowed() OptBool {
+	return s.ConsortiumAllowed
+}
+
+// GetAuthorizationRequired returns the value of AuthorizationRequired.
+func (s *PublicHitSummary) GetAuthorizationRequired() OptBool {
+	return s.AuthorizationRequired
+}
+
+// GetSmePolicy returns the value of SmePolicy.
+func (s *PublicHitSummary) GetSmePolicy() OptString {
+	return s.SmePolicy
+}
+
+// GetBrands returns the value of Brands.
+func (s *PublicHitSummary) GetBrands() []string {
+	return s.Brands
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *PublicHitSummary) SetNoticeType(val OptString) {
+	s.NoticeType = val
+}
+
+// SetProcurementCategory sets the value of ProcurementCategory.
+func (s *PublicHitSummary) SetProcurementCategory(val OptString) {
+	s.ProcurementCategory = val
+}
+
+// SetRegion sets the value of Region.
+func (s *PublicHitSummary) SetRegion(val OptString) {
+	s.Region = val
+}
+
+// SetPublishedAt sets the value of PublishedAt.
+func (s *PublicHitSummary) SetPublishedAt(val OptDateTime) {
+	s.PublishedAt = val
+}
+
+// SetDeadlineAt sets the value of DeadlineAt.
+func (s *PublicHitSummary) SetDeadlineAt(val OptDateTime) {
+	s.DeadlineAt = val
+}
+
+// SetDocObtainEndAt sets the value of DocObtainEndAt.
+func (s *PublicHitSummary) SetDocObtainEndAt(val OptDateTime) {
+	s.DocObtainEndAt = val
+}
+
+// SetBudgetCny sets the value of BudgetCny.
+func (s *PublicHitSummary) SetBudgetCny(val OptFloat64) {
+	s.BudgetCny = val
+}
+
+// SetMaxPriceCny sets the value of MaxPriceCny.
+func (s *PublicHitSummary) SetMaxPriceCny(val OptFloat64) {
+	s.MaxPriceCny = val
+}
+
+// SetAwardAmountCny sets the value of AwardAmountCny.
+func (s *PublicHitSummary) SetAwardAmountCny(val OptFloat64) {
+	s.AwardAmountCny = val
+}
+
+// SetEffectiveAmountCny sets the value of EffectiveAmountCny.
+func (s *PublicHitSummary) SetEffectiveAmountCny(val OptFloat64) {
+	s.EffectiveAmountCny = val
+}
+
+// SetBuyer sets the value of Buyer.
+func (s *PublicHitSummary) SetBuyer(val OptString) {
+	s.Buyer = val
+}
+
+// SetWinners sets the value of Winners.
+func (s *PublicHitSummary) SetWinners(val []string) {
+	s.Winners = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *PublicHitSummary) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetEvaluationMethod sets the value of EvaluationMethod.
+func (s *PublicHitSummary) SetEvaluationMethod(val OptString) {
+	s.EvaluationMethod = val
+}
+
+// SetConsortiumAllowed sets the value of ConsortiumAllowed.
+func (s *PublicHitSummary) SetConsortiumAllowed(val OptBool) {
+	s.ConsortiumAllowed = val
+}
+
+// SetAuthorizationRequired sets the value of AuthorizationRequired.
+func (s *PublicHitSummary) SetAuthorizationRequired(val OptBool) {
+	s.AuthorizationRequired = val
+}
+
+// SetSmePolicy sets the value of SmePolicy.
+func (s *PublicHitSummary) SetSmePolicy(val OptString) {
+	s.SmePolicy = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *PublicHitSummary) SetBrands(val []string) {
+	s.Brands = val
+}
+
 // Ref: #/components/schemas/PublicSearchPage
 type PublicSearchPage struct {
 	IndexedAsOf time.Time                  `json:"indexed_as_of"`
@@ -525,6 +773,7 @@ type PublicSearchPageHitsItem struct {
 	EvidenceRef OptString                          `json:"evidence_ref"`
 	SnapshotRef OptString                          `json:"snapshot_ref"`
 	Locator     OptPublicSearchPageHitsItemLocator `json:"locator"`
+	Summary     OptPublicHitSummary                `json:"summary"`
 }
 
 // GetRef returns the value of Ref.
@@ -562,6 +811,11 @@ func (s *PublicSearchPageHitsItem) GetLocator() OptPublicSearchPageHitsItemLocat
 	return s.Locator
 }
 
+// GetSummary returns the value of Summary.
+func (s *PublicSearchPageHitsItem) GetSummary() OptPublicHitSummary {
+	return s.Summary
+}
+
 // SetRef sets the value of Ref.
 func (s *PublicSearchPageHitsItem) SetRef(val PublicSearchPageHitsItemRef) {
 	s.Ref = val
@@ -595,6 +849,11 @@ func (s *PublicSearchPageHitsItem) SetSnapshotRef(val OptString) {
 // SetLocator sets the value of Locator.
 func (s *PublicSearchPageHitsItem) SetLocator(val OptPublicSearchPageHitsItemLocator) {
 	s.Locator = val
+}
+
+// SetSummary sets the value of Summary.
+func (s *PublicSearchPageHitsItem) SetSummary(val OptPublicHitSummary) {
+	s.Summary = val
 }
 
 type PublicSearchPageHitsItemLocator struct {

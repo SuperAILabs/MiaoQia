@@ -209,6 +209,75 @@ class Queries:
             raise ProvenanceIntegrityError("nonempty read has no source proof")
         return value, [source.dto() for source in groups]
 
+    def prepare_read_batch(self, items: list[tuple[str, int]], *, deadline=None) -> list[tuple[dict, list[dict]]]:
+        """Load matching current fact versions in one SQL roundtrip and resolve fixed-version source closures."""
+        from miaoqia.evidence.api.provenance import Closure, ProvenanceIntegrityError, Unbound
+
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose or self.provenance is None:
+            raise ProvenanceIntegrityError("unbound source requirements reader")
+        if not items:
+            return []
+        wanted: dict[str, int] = {}
+        ordered_ids: list[str] = []
+        for fact_id, version in items:
+            prior = wanted.get(fact_id)
+            if prior is None:
+                wanted[fact_id] = version
+                ordered_ids.append(fact_id)
+            elif prior != version:
+                raise ValueError("conflicting versions requested in batch")
+
+        matched: list[dict] = []
+        req_by_key: dict[tuple[str, int], dict] = {}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text("""SELECT f.id, v.version, v.content
+                        FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.id = ANY(:ids)"""),
+                {"ids": ordered_ids},
+            ).all()
+            by_id = {row[0]: row[2] for row in rows if row[1] == wanted.get(row[0])}
+            matched = [by_id[fid] for fid in ordered_ids if fid in by_id]
+            if not matched:
+                return []
+            if conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is None:
+                raise Unbound("fact closure schema unavailable")
+            req_rows = conn.execute(
+                text("""SELECT r.fact_id, r.version, r.subject_hash, r.closure, r.proof_hash
+                        FROM dom_version_requirements r
+                        JOIN dom_facts f ON f.id = r.fact_id AND f.current_version = r.version
+                        WHERE f.id = ANY(:ids)"""),
+                {"ids": [f["id"] for f in matched]},
+            ).mappings().all()
+            req_by_key = {(r["fact_id"], r["version"]): dict(r) for r in req_rows}
+
+        resolved_by_closure: dict[tuple, list[dict]] = {}
+        out: list[tuple[dict, list[dict]]] = []
+        for fact in matched:
+            row = req_by_key.get((fact["id"], fact["version"]))
+            if row is None:
+                raise Unbound("fact closure unavailable")
+            closure = Closure.parse(row["closure"])
+            if not (closure.sources or closure.references):
+                raise Unbound("fact closure has no source proof")
+            digest = fingerprint(fact)
+            if row["subject_hash"] != digest or row["proof_hash"] != closure.proof(digest):
+                raise ProvenanceIntegrityError("fact closure mismatch")
+            cache_key = (closure.sources, closure.references)
+            groups = resolved_by_closure.get(cache_key)
+            if groups is None:
+                resolved = self.provenance.resolve(closure, deadline=deadline)
+                if not resolved:
+                    raise ProvenanceIntegrityError("nonempty read has no source proof")
+                groups = [source.dto() for source in resolved]
+                resolved_by_closure[cache_key] = groups
+            out.append((fact, groups))
+        return out
+
     def bid_result_units(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> Page:
         self._require_access()
         with self.database.tx(deadline=deadline) as conn:

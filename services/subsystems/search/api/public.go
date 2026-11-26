@@ -91,16 +91,39 @@ type PublicSearchRequest struct {
 	Cursor   string      `json:"cursor,omitempty"`
 }
 
+// PublicHitSummary contains owner-confirmed metadata for list rendering.
+type PublicHitSummary struct {
+	NoticeType            string     `json:"notice_type,omitempty"`
+	ProcurementCategory   string     `json:"procurement_category,omitempty"`
+	Region                string     `json:"region,omitempty"`
+	PublishedAt           *time.Time `json:"published_at,omitempty"`
+	DeadlineAt            *time.Time `json:"deadline_at,omitempty"`
+	DocObtainEndAt        *time.Time `json:"doc_obtain_end_at,omitempty"`
+	BudgetCNY             *float64   `json:"budget_cny,omitempty"`
+	MaxPriceCNY           *float64   `json:"max_price_cny,omitempty"`
+	AwardAmountCNY        *float64   `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY    *float64   `json:"effective_amount_cny,omitempty"`
+	Buyer                 string     `json:"buyer,omitempty"`
+	Winners               []string   `json:"winners,omitempty"`
+	Categories            []string   `json:"categories,omitempty"`
+	EvaluationMethod      string     `json:"evaluation_method,omitempty"`
+	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
+	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
+	SMEPolicy             string     `json:"sme_policy,omitempty"`
+	Brands                []string   `json:"brands,omitempty"`
+}
+
 // PublicHit contains only fields produced by the authority for this request.
 // Excerpt and Text must satisfy the current display rights for the exact version.
 type PublicHit struct {
-	Ref         PublicRef     `json:"ref"`
-	Title       string        `json:"title,omitempty"`
-	Excerpt     string        `json:"excerpt,omitempty"`
-	Text        string        `json:"text,omitempty"`
-	EvidenceRef string        `json:"evidence_ref,omitempty"`
-	SnapshotRef string        `json:"snapshot_ref,omitempty"`
-	Locator     *ChunkLocator `json:"locator,omitempty"`
+	Ref         PublicRef         `json:"ref"`
+	Title       string            `json:"title,omitempty"`
+	Excerpt     string            `json:"excerpt,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	EvidenceRef string            `json:"evidence_ref,omitempty"`
+	SnapshotRef string            `json:"snapshot_ref,omitempty"`
+	Locator     *ChunkLocator     `json:"locator,omitempty"`
+	Summary     *PublicHitSummary `json:"summary,omitempty"`
 }
 
 type ChunkLocator struct {

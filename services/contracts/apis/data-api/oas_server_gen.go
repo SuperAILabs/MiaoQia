@@ -26,6 +26,12 @@ type Handler interface {
 	//
 	// POST /internal/v1/data/get-fact
 	GetFact(ctx context.Context, req *FactRequest) (NilFactRead, error)
+	// GetFactsBatch implements getFactsBatch operation.
+	//
+	// 批量读取仍为当前固定版本的公共事实.
+	//
+	// POST /internal/v1/data/get-facts-batch
+	GetFactsBatch(ctx context.Context, req *FactBatchRequest) (*FactBatchRead, error)
 	// GetNoticeChunk implements getNoticeChunk operation.
 	//
 	// 读取仍为当前版本的授权公共公告分块.

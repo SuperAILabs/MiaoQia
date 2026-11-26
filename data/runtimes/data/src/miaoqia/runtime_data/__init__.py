@@ -111,7 +111,8 @@ def serve():
         store = open_object_store(root)
         with configured_public_organizations(os.environ, dom, evd, store, evd_dsn, pool_timeout=POOL_TIMEOUT) as bind:
             server = Server((host, int(port)), _tls(), delegations, identity,
-                            read_routes(dom, evd, store, rights, identity, bind_public_organizations=bind))
+                            read_routes(dom, evd, store, rights, identity, bind_public_organizations=bind),
+                            max_response_body=8 << 20)
             stop = threading.Event()
             signal.signal(signal.SIGTERM, lambda *_: stop.set())
             signal.signal(signal.SIGINT, lambda *_: stop.set())

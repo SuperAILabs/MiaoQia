@@ -21,7 +21,7 @@ import (
 
 const (
 	timeout          = 5 * time.Second
-	maxResponseBytes = 65536
+	maxResponseBytes = 8 << 20
 	serverPeer       = "spiffe://miaoqia/service/data-api"
 )
 

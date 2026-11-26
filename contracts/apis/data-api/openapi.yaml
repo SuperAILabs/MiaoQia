@@ -8,7 +8,7 @@ info:
     tenant 与 cell 必填。interactive 按当前用户会话校验，monitoring 和 simulation 要求显式委托的服务主体。
     请求不得提供来源权利或 SQL。来源组来自所有者的持久化证明，返回前重新校验当前权利。
     Go 客户端核验服务端 SPIFFE 身份 spiffe://miaoqia/service/data-api。单次 HTTP 请求和 Go
-    调用使用五秒预算，仅瞬时故障可重试。请求与响应的 JSON 正文均以 65536 字节为上限。
+    调用使用五秒预算，仅瞬时故障可重试。请求 JSON 正文以 65536 字节为上限，响应 JSON 正文最高 8 MiB。
     接口仅用于受权内部读取。来源采集、对外再分发、搜索和研究授权需要各自的准入。
 paths:
   /internal/v1/data/get-notice-chunk:
@@ -55,6 +55,24 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
+  /internal/v1/data/get-facts-batch:
+    post:
+      operationId: getFactsBatch
+      summary: 批量读取仍为当前固定版本的公共事实
+      x-timeout-ms: 5000
+      x-idempotent: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FactBatchRequest'}
+      responses:
+        '200':
+          description: 当前版本匹配且全部来源获权时的事实集合；版本过期或不存在的项不返回，任一匹配项来源被拒绝时返回 403。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FactBatchRead'}
+        default: *problem
   /internal/v1/data/get-public-organization:
     post:
       operationId: getPublicOrganization
@@ -163,6 +181,24 @@ components:
         fact_id: &factID {type: string, pattern: '^(ntc|pp)_[A-Za-z0-9_-]{1,128}$'}
         basis: &basis {$ref: '#/components/schemas/Basis'}
         version: {type: [integer, 'null'], format: int64, minimum: 1, maximum: 9223372036854775807}
+    FactBatchItem:
+      type: object
+      additionalProperties: false
+      required: [fact_id, version]
+      properties:
+        fact_id: *factID
+        version: {type: integer, format: int64, minimum: 1, maximum: 9223372036854775807}
+    FactBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [basis, items]
+      properties:
+        basis: *basis
+        items:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: {$ref: '#/components/schemas/FactBatchItem'}
     FactHistoryRequest:
       type: object
       additionalProperties: false
@@ -195,6 +231,16 @@ components:
       properties:
         basis: *basis
         fact: &fact {$ref: '#/components/schemas/Fact'}
+    FactBatchRead:
+      type: object
+      additionalProperties: false
+      required: [basis, items]
+      properties:
+        basis: *basis
+        items:
+          type: array
+          maxItems: 64
+          items: *fact
     Fact:
       type: object
       description: >-

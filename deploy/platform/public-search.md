@@ -24,7 +24,7 @@ python3 deploy/platform/provision_public_opensearch.py \
 
 入口接受 `application/json`。请求需要 `query` 对象和 1–50 的 `page_size`，可传 `cursor`。查询键为 `text`、`identifier`、`kind`、`domain`、`region`、`notice_type`、`from`（含）和 `before`（不含）。返回 `hits`、`indexed_as_of`，有经核验的后续候选时带 `next_cursor`。每页最多检查 256 个索引候选，空游标只说明该窗口内无可确认的后续候选。部署边缘路由须转发经过会话处理的用户 Bearer 令牌。[公共检索 OpenAPI](../../contracts/apis/search/openapi.yaml)
 
-查询适配器通过 data-api `GetFact` 对 `INF-PROC` 公告和采购项目逐项核验固定版本、当前版本、来源标签和查询条件，返回固定引用。启用分块后，`GetNoticeChunk` 核验当前公告版本和全文展示权利，从哈希已验证的规范化文档返回匹配的文字、快照与定位。公告和采购项目按标题复核文本，分块按原文片段复核。所有来源标签仍须满足 `MIAOQIA_PUBLIC_SEARCH_DISCOVERY_SOURCES`。data-api 对 API 证书精确委托 `data.get_fact`，分块另需 `data.get_notice_chunk`，两者都绑定 `interactive` 和用户主体。identity 的内部 peer 白名单也须接纳该角色证书。data-api 的 403 会拒绝整页。依赖不可用或无法核验时返回 503。
+查询适配器通过 data-api `GetFact` 对 `INF-PROC` 公告和采购项目逐项核验固定版本、当前版本、来源标签和查询条件，返回固定引用。启用分块后，`GetNoticeChunk` 核验当前公告版本和全文展示权利，从哈希已验证的规范化文档返回匹配的文字、快照与定位。公告和采购项目按标题复核文本，分块按原文片段复核。所有来源标签仍须满足 `MIAOQIA_PUBLIC_SEARCH_DISCOVERY_SOURCES`。data-api 对 API 证书精确委托 `data.get_fact` 和 `data.get_facts_batch`，分块另需 `data.get_notice_chunk`，三者都绑定 `interactive` 和用户主体。identity 的内部 peer 白名单也须接纳该角色证书。data-api 的 403 会拒绝整页。依赖不可用或无法核验时返回 503。
 
 企业检索通过 `GetPublicOrganization` 复查 `INF-ORG` 已确认组织的当前固定版本。可按组织 ID、统一社会信用代码和登记名称检索，命中返回固定引用与权威登记名。data-api 需配置实体数据库和 `MIAOQIA_PUBLIC_REGISTRY_SOURCES`，并额外委托 `data.get_public_organization`。证据闭包仍由当前身份与来源权利核验。
 

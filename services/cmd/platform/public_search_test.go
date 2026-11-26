@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,8 +21,10 @@ import (
 	"testing"
 	"time"
 
+	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
 	"github.com/superailabs/miaoqia/services/kernel/binding"
+	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
 	"github.com/superailabs/miaoqia/services/kernel/transportsecurity"
@@ -212,6 +215,69 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 		case "/internal/v1/data/get-public-organization":
 			readSearchOrganization(t, w, r, ownerMode.Load().(string))
 			return
+		case "/internal/v1/data/get-facts-batch":
+			var req struct {
+				Basis struct {
+					View   string `json:"view"`
+					Cutoff any    `json:"recorded_cutoff"`
+				} `json:"basis"`
+				Items []struct {
+					FactID  string `json:"fact_id"`
+					Version int64  `json:"version"`
+				} `json:"items"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Basis.View != "current" || req.Basis.Cutoff != nil || len(req.Items) == 0 {
+				t.Errorf("unexpected get-facts-batch request: %v %+v", err, req)
+			}
+			mode := ownerMode.Load().(string)
+			switch mode {
+			case "revoked":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"title":"request rejected","status":403}`)
+				return
+			case "unavailable":
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"title":"unavailable","status":503}`)
+				return
+			case "null":
+				replySearchJSON(w, map[string]any{
+					"basis": map[string]any{"view": "current", "recorded_cutoff": nil},
+					"items": []any{},
+				})
+				return
+			case "unexpected-peer":
+				t.Error("untrusted data-api received an authenticated request")
+			}
+			tags := []string{"public:synthetic"}
+			if mode == "private" {
+				tags = []string{"restricted:synthetic"}
+			}
+			if mode == "outside-discovery" {
+				tags = []string{"public:synthetic", "public:unapproved-source"}
+			}
+			items := make([]map[string]any, 0, len(req.Items))
+			for _, it := range req.Items {
+				callsMu.Lock()
+				calls[it.FactID] = append(calls[it.FactID], it.Version)
+				callsMu.Unlock()
+				if mode == "stale" && it.FactID == testPublicNotice {
+					continue
+				}
+				items = append(items, map[string]any{
+					"id": it.FactID, "version": it.Version, "classification": "public", "info_domain": "INF-PROC",
+					"title": map[string]string{"value": "合成安徽工程公告"}, "rights_tags": tags,
+					"location": map[string]string{"code": "340000"}, "notice_type": "award",
+					"notice_code": map[string]string{"value": "AH-001"}, "project_code": map[string]string{"value": "AH-002"},
+					"published_at": map[string]string{"value": "2026-11-19T00:00:00Z"},
+				})
+			}
+			replySearchJSON(w, map[string]any{
+				"basis": map[string]any{"view": "current", "recorded_cutoff": nil},
+				"items": items,
+			})
+			return
 		}
 		var request struct {
 			ID      string `json:"fact_id"`
@@ -349,8 +415,8 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 	callsMu.Lock()
 	for _, id := range []string{testPublicNotice, testPublicFact} {
 		values := calls[id]
-		if len(values) != 2 || values[0] != 1 || values[1] != 0 {
-			t.Errorf("%s owner reads = %v, want fixed version followed by current", id, values)
+		if len(values) != 1 || values[0] != 1 {
+			t.Errorf("%s owner batch reads = %v, want [1]", id, values)
 		}
 	}
 	callsMu.Unlock()
@@ -502,12 +568,13 @@ func assertSearchHits(t *testing.T, w *httptest.ResponseRecorder, ids ...string)
 		t.Fatalf("unexpected search response (%d): %s", w.Code, w.Body)
 	}
 	for i, hit := range page.Hits {
-		if hit.Ref.ID != ids[i] || hit != (searchapi.PublicHit{Ref: hit.Ref}) {
+		if hit.Ref.ID != ids[i] || hit.Title != "合成安徽工程公告" || hit.Summary == nil ||
+			hit.Summary.NoticeType != "award" || hit.Summary.Region != "340000" {
 			t.Fatalf("unexpected authority result: %+v", hit)
 		}
 	}
-	if strings.Contains(w.Body.String(), "index-") || strings.Contains(w.Body.String(), "合成安徽") {
-		t.Fatalf("search leaked index or owner text: %s", w.Body)
+	if strings.Contains(w.Body.String(), "index-") {
+		t.Fatalf("search leaked index text: %s", w.Body)
 	}
 }
 
@@ -788,5 +855,74 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	}
 	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{Brand: "迈瑞"}, chunkRef); err != nil || hit.Ref.ID != "" {
 		t.Fatalf("confirmChunk accepted brand filter: %+v %v", hit, err)
+	}
+
+	// Negated SME policy phrases must never match sme_policy="中小企业" or surface in hit summary.
+	for _, phrase := range []string{"本项目非专门面向中小企业采购", "是否专门面向中小企业采购：否", "不面向中小企业"} {
+		negatedSMEFact := strings.Replace(slice2FactJSON, `"专门面向中小企业采购"`, `"`+phrase+`"`, 1)
+		if !strings.Contains(negatedSMEFact, phrase) {
+			t.Fatal("test setup replacement failed")
+		}
+		var negFields publicFactFields
+		if err := json.Unmarshal([]byte(negatedSMEFact), &negFields); err != nil {
+			t.Fatal(err)
+		}
+		if negFields.matches(searchapi.PublicQuery{SMEPolicy: "中小企业"}, ref, discovery) {
+			t.Fatalf("negated SME policy %q unexpectedly matched", phrase)
+		}
+		if negHit := buildNoticeHit(ref, negFields); negHit.Summary == nil || negHit.Summary.SMEPolicy != "" {
+			t.Fatalf("negated SME policy %q leaked into hit summary: %+v", phrase, negHit.Summary)
+		}
+	}
+	if emptyHit := buildNoticeHit(ref, publicFactFields{}); emptyHit.Summary != nil {
+		t.Fatalf("expected nil Summary when all fields are empty, got %+v", emptyHit.Summary)
+	}
+	hitSummary := buildNoticeHit(ref, s2)
+	if hitSummary.Title != "某市三甲医院高端超声设备采购中标公告" || hitSummary.Excerpt == "" || hitSummary.Summary == nil ||
+		hitSummary.Summary.EffectiveAmountCNY == nil || *hitSummary.Summary.EffectiveAmountCNY != 3000000.01 ||
+		len(hitSummary.Summary.Winners) != 1 || hitSummary.Summary.SMEPolicy != "专门面向中小企业采购" {
+		t.Fatalf("unexpected buildNoticeHit summary: %+v", hitSummary)
+	}
+}
+
+type stubBatchFactReader func(context.Context, dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error)
+
+func (f stubBatchFactReader) ReadFactsBatch(ctx context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+	return f(ctx, req)
+}
+
+func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
+	calls := 0
+	splitOn413 := stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+		calls++
+		if len(req.Items) > 1 {
+			return nil, &dataread.Error{Status: http.StatusRequestEntityTooLarge, Code: "invalid_request"}
+		}
+		return &dataapi.FactBatchRead{
+			Basis: req.Basis,
+			Items: []dataapi.Fact{{ID: req.Items[0].FactID, Version: req.Items[0].Version}},
+		}, nil
+	})
+	got, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}})
+	if err != nil || len(got) != 2 || calls != 3 {
+		t.Fatalf("splitOn413: got=%+v err=%v calls=%d", got, err, calls)
+	}
+
+	calls = 0
+	noSplit503 := stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+		calls++
+		return nil, &dataread.Error{Status: http.StatusServiceUnavailable, Code: "unavailable"}
+	})
+	if _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
+		t.Fatalf("expected 1 call -> ErrPublicUnavailable on 503, got err=%v calls=%d", err, calls)
+	}
+
+	calls = 0
+	noSplit403 := stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+		calls++
+		return nil, &dataread.Error{Status: http.StatusForbidden, Code: "forbidden"}
+	})
+	if _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
+		t.Fatalf("expected 1 call -> ErrPublicDenied on 403, got err=%v calls=%d", err, calls)
 	}
 }

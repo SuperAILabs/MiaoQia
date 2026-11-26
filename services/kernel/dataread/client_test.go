@@ -114,3 +114,37 @@ func TestGeneratedServerOverrideCannotForwardContext(t *testing.T) {
 		t.Fatal("generated server override accepted")
 	}
 }
+
+func TestReadFactsBatchValidatesCurrentBasisAndItems(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/data/get-facts-batch" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		var req dataapi.FactBatchRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) != 2 {
+			t.Fatalf("invalid batch request: %v %+v", err, req)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"basis":{"view":"current","recorded_cutoff":null},"items":[{"id":"ntc_1","version":1},{"id":"ntc_2","version":3}]}`))
+	}))
+	defer server.Close()
+	client, err := NewWithHTTPClient(server.URL, &http.Client{Transport: transportWithContext{base: http.DefaultTransport}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	basis := dataapi.Basis{View: dataapi.BasisViewCurrent}
+	basis.RecordedCutoff.SetToNull()
+	res, err := client.ReadFactsBatch(readContext(), dataapi.FactBatchRequest{
+		Basis: basis,
+		Items: []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 3}},
+	})
+	if err != nil || res == nil || len(res.Items) != 2 {
+		t.Fatalf("ReadFactsBatch failed: err=%v res=%+v", err, res)
+	}
+	if _, err := client.ReadFactsBatch(readContext(), dataapi.FactBatchRequest{
+		Basis: dataapi.Basis{View: dataapi.BasisViewKnownAt},
+		Items: []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}},
+	}); err == nil {
+		t.Fatal("expected known_at batch request to fail")
+	}
+}

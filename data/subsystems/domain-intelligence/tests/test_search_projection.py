@@ -678,6 +678,20 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     umeta = extract_search_metadata_fields(usd_top_cny_lot)
     assert "budget_cny" not in umeta
     assert "max_price_cny" not in umeta
+
+    # Negated SME policy phrases must never be indexed as positive SME reservation signals.
+    negated_sme = {
+        "id": "ntc_01M89W00000000000000000005",
+        "notice_type": "tender",
+        "lots": [
+            {"lot_key": "1", "conditions": {"sme_policy": {"value": "非专门面向中小企业采购"}}},
+            {"lot_key": "2", "conditions": {"sme_policy": {"value": "是否专门面向中小企业采购：否"}}},
+            {"lot_key": "3", "conditions": {"sme_policy": {"value": "不面向中小企业"}}},
+            {"lot_key": "4", "conditions": {"sme_policy": {"value": "专门面向中小企业预留采购份额"}}},
+        ],
+    }
+    sme_meta = extract_search_metadata_fields(negated_sme)
+    assert sme_meta["sme_policies"] == ["专门面向中小企业预留采购份额"]
     assert "effective_amount_cny" not in umeta
 
     # Worst-case 32-notice enriched CJK export page must stay strictly under SEARCH_EXPORT_MAX_BODY (1 MiB)

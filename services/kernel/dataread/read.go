@@ -17,6 +17,11 @@ type NoticeChunkReader interface {
 	ReadNoticeChunk(context.Context, dataapi.NoticeChunkRequest) (*dataapi.NoticeChunkRead, error)
 }
 
+// BatchFactReader batch-reads fixed current versions of public facts in one roundtrip.
+type BatchFactReader interface {
+	ReadFactsBatch(context.Context, dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error)
+}
+
 func (c *Client) ReadNoticeChunk(ctx context.Context, request dataapi.NoticeChunkRequest) (*dataapi.NoticeChunkRead, error) {
 	if err := request.Validate(); err != nil {
 		return nil, err
@@ -85,6 +90,46 @@ func (c *Client) ReadFact(ctx context.Context, request dataapi.FactRequest) (*da
 			return nil, errMismatch
 		}
 		return &value, nil
+	})
+}
+
+func (c *Client) ReadFactsBatch(ctx context.Context, request dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+	if err := validateBasis(request.Basis); err != nil {
+		return nil, err
+	}
+	if request.Basis.View != dataapi.BasisViewCurrent {
+		return nil, errors.New("data-api batch read requires current basis")
+	}
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	wanted := make(map[string]int64, len(request.Items))
+	for _, item := range request.Items {
+		if prior, exists := wanted[item.FactID]; exists && prior != item.Version {
+			return nil, errors.New("data-api batch request contains conflicting versions")
+		}
+		wanted[item.FactID] = item.Version
+	}
+	return invoke(ctx, c, "GetFactsBatch", func(ctx context.Context) (*dataapi.FactBatchRead, error) {
+		page, err := c.invoker.GetFactsBatch(ctx, &request)
+		if err != nil || page == nil {
+			return page, err
+		}
+		if err := page.Validate(); err != nil {
+			return nil, err
+		}
+		if !equalBasis(request.Basis, page.Basis) || len(page.Items) > len(wanted) {
+			return nil, errMismatch
+		}
+		seen := make(map[string]bool, len(page.Items))
+		for _, fact := range page.Items {
+			ver, ok := wanted[fact.ID]
+			if !ok || ver != fact.Version || seen[fact.ID] {
+				return nil, errMismatch
+			}
+			seen[fact.ID] = true
+		}
+		return page, nil
 	})
 }
 

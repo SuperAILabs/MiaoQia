@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/superailabs/miaoqia/services/contracts"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
@@ -62,20 +63,112 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	var workers sync.WaitGroup
-	parallelism := min(8, len(refs))
 	hits := make([]searchapi.PublicHit, len(refs))
-	for offset := range parallelism {
+
+	type factSlot struct {
+		idx int
+		ref searchapi.PublicRef
+		ver int64
+	}
+	var factSlots []factSlot
+	var otherIndices []int
+	_, canBatch := a.reader.(dataread.BatchFactReader)
+	for i, ref := range refs {
+		if (query.Kind != "" && query.Kind != ref.Kind) || (query.Domain != "" && query.Domain != ref.Domain) {
+			continue
+		}
+		if canBatch {
+			if req, ok := publicFactRequest(ref); ok {
+				if ver, set := req.Version.Get(); set {
+					factSlots = append(factSlots, factSlot{idx: i, ref: ref, ver: ver})
+					continue
+				}
+			}
+		}
+		otherIndices = append(otherIndices, i)
+	}
+
+	var workers sync.WaitGroup
+	if len(factSlots) > 0 {
+		batchReader := a.reader.(dataread.BatchFactReader)
 		workers.Go(func() {
-			for i := offset; i < len(refs) && work.Err() == nil; i += parallelism {
-				hit, err := a.confirmRef(work, query, refs[i])
+			byID := make(map[string]dataapi.Fact, len(factSlots))
+			const maxBatch = 64
+			for start := 0; start < len(factSlots) && work.Err() == nil; start += maxBatch {
+				end := min(start+maxBatch, len(factSlots))
+				batchReq := make([]dataapi.FactBatchItem, 0, end-start)
+				seenVer := make(map[string]int64, end-start)
+				for _, s := range factSlots[start:end] {
+					if prior, exists := seenVer[s.ref.ID]; exists {
+						if prior == s.ver {
+							continue
+						}
+						// Conflicting versions for the same FactID cannot be queried in one batch item.
+						if items, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}); err != nil {
+							cancel(err)
+							return
+						} else if len(items) > 0 && items[0].ID == s.ref.ID && items[0].Version == s.ver {
+							hits[s.idx] = func() searchapi.PublicHit {
+								fields, err := publicDiscoveryFields(items[0])
+								if err != nil {
+									cancel(err)
+									return searchapi.PublicHit{}
+								}
+								if fields.matches(query, s.ref, a.discovery) {
+									return buildNoticeHit(s.ref, fields)
+								}
+								return searchapi.PublicHit{}
+							}()
+						}
+						continue
+					}
+					seenVer[s.ref.ID] = s.ver
+					batchReq = append(batchReq, dataapi.FactBatchItem{FactID: s.ref.ID, Version: s.ver})
+				}
+				items, err := fetchBatchFactsSplit(work, batchReader, batchReq)
 				if err != nil {
 					cancel(err)
 					return
 				}
-				hits[i] = hit
+				for _, f := range items {
+					byID[f.ID] = f
+				}
+			}
+			for _, s := range factSlots {
+				if hits[s.idx].Ref.ID != "" {
+					continue
+				}
+				fact, found := byID[s.ref.ID]
+				if !found || fact.Version != s.ver {
+					continue
+				}
+				fields, err := publicDiscoveryFields(fact)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				if fields.matches(query, s.ref, a.discovery) {
+					hits[s.idx] = buildNoticeHit(s.ref, fields)
+				}
 			}
 		})
+	}
+
+	if len(otherIndices) > 0 {
+		parallelism := min(8, len(otherIndices))
+		for offset := range parallelism {
+			workers.Go(func() {
+				for pos := offset; pos < len(otherIndices) && work.Err() == nil; pos += parallelism {
+					idx := otherIndices[pos]
+					hit, err := a.confirmRef(work, query, refs[idx])
+					if err != nil {
+						cancel(err)
+						return
+					}
+					hits[idx] = hit
+				}
+			})
+		}
 	}
 	workers.Wait()
 	if err := context.Cause(work); err != nil {
@@ -90,6 +183,40 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 	return allowed, nil
 }
 
+func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem) ([]dataapi.Fact, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	basis := dataapi.Basis{View: dataapi.BasisViewCurrent}
+	basis.RecordedCutoff.SetToNull()
+	resp, err := reader.ReadFactsBatch(ctx, dataapi.FactBatchRequest{
+		Basis: basis,
+		Items: items,
+	})
+	if err == nil {
+		if resp == nil {
+			return nil, searchapi.ErrPublicUnavailable
+		}
+		return resp.Items, nil
+	}
+	var drErr *dataread.Error
+	isTooLarge := (errors.As(err, &drErr) && drErr.Status == http.StatusRequestEntityTooLarge) ||
+		strings.Contains(err.Error(), "exceeds limit")
+	if len(items) > 1 && isTooLarge {
+		mid := len(items) / 2
+		left, err := fetchBatchFactsSplit(ctx, reader, items[:mid])
+		if err != nil {
+			return nil, err
+		}
+		right, err := fetchBatchFactsSplit(ctx, reader, items[mid:])
+		if err != nil {
+			return nil, err
+		}
+		return append(left, right...), nil
+	}
+	return nil, publicReaderError(err)
+}
+
 func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.PublicQuery, ref searchapi.PublicRef) (searchapi.PublicHit, error) {
 	var empty searchapi.PublicHit
 	if (q.Kind != "" && q.Kind != ref.Kind) || (q.Domain != "" && q.Domain != ref.Domain) {
@@ -102,9 +229,9 @@ func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.Publi
 		return a.confirmOrganization(ctx, q, ref, entity)
 	}
 	if fact, ok := publicFactRequest(ref); ok {
-		allowed, err := a.confirmCandidate(ctx, q, ref, fact)
+		fields, allowed, err := a.confirmCandidate(ctx, q, ref, fact)
 		if allowed && err == nil {
-			return searchapi.PublicHit{Ref: ref}, nil
+			return buildNoticeHit(ref, fields), nil
 		}
 		return empty, err
 	}
@@ -246,36 +373,40 @@ func publicFactRequest(ref searchapi.PublicRef) (dataapi.FactRequest, bool) {
 	return request, request.Validate() == nil
 }
 
-func (a publicSearchAuthority) confirmCandidate(ctx context.Context, query searchapi.PublicQuery, ref searchapi.PublicRef, request dataapi.FactRequest) (bool, error) {
+func (a publicSearchAuthority) confirmCandidate(ctx context.Context, query searchapi.PublicQuery, ref searchapi.PublicRef, request dataapi.FactRequest) (publicFactFields, bool, error) {
+	var zero publicFactFields
 	version, _ := request.Version.Get()
 	fixed, err := a.reader.ReadFact(ctx, request)
 	if err != nil || fixed == nil {
-		return false, publicReaderError(err)
+		return zero, false, publicReaderError(err)
 	}
 	request.Version.SetToNull()
 	current, err := a.reader.ReadFact(ctx, request)
 	if err != nil || current == nil {
-		return false, publicReaderError(err)
+		return zero, false, publicReaderError(err)
 	}
 	if fixed.Fact.ID != ref.ID || current.Fact.ID != ref.ID {
-		return false, searchapi.ErrPublicUnavailable
+		return zero, false, searchapi.ErrPublicUnavailable
 	}
 	if fixed.Fact.Version != version {
-		return false, searchapi.ErrPublicUnavailable
+		return zero, false, searchapi.ErrPublicUnavailable
 	}
 	if current.Fact.Version != version {
-		return false, nil
+		return zero, false, nil
 	}
 
 	fixedFields, err := publicDiscoveryFields(fixed.Fact)
 	if err != nil {
-		return false, err
+		return zero, false, err
 	}
 	currentFields, err := publicDiscoveryFields(current.Fact)
 	if err != nil {
-		return false, err
+		return zero, false, err
 	}
-	return fixedFields.matches(query, ref, a.discovery) && currentFields.matches(query, ref, a.discovery), nil
+	if !fixedFields.matches(query, ref, a.discovery) || !currentFields.matches(query, ref, a.discovery) {
+		return zero, false, nil
+	}
+	return currentFields, true, nil
 }
 
 func publicReaderError(err error) error {
@@ -792,21 +923,223 @@ func (f publicFactFields) requirements() []string {
 	return out
 }
 
+var negatedSMEMarkers = []string{
+	"非专门面向",
+	"不属于专门面向",
+	"不专门面向",
+	"不是专门面向",
+	"未专门面向",
+	"非面向中小企业",
+	"不面向中小企业",
+	"是否专门面向中小企业：否",
+	"是否专门面向中小企业:否",
+	"专门面向中小企业：否",
+	"专门面向中小企业:否",
+	"是否专门面向中小企业采购：否",
+	"是否专门面向中小企业采购:否",
+	"专门面向中小企业采购：否",
+	"专门面向中小企业采购:否",
+	"是否专门面向中小企业采购项目：否",
+	"是否专门面向中小企业采购项目:否",
+}
+
+func isNegatedSMEPolicy(s string) bool {
+	compact := strings.Join(strings.Fields(s), "")
+	for _, marker := range negatedSMEMarkers {
+		if strings.Contains(compact, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f publicFactFields) smePolicies() []string {
 	var out []string
 	for _, lot := range f.Lots {
 		if lot.Conditions != nil {
-			if s := strings.TrimSpace(lot.Conditions.SMEPolicy.Value); s != "" {
+			if s := strings.TrimSpace(lot.Conditions.SMEPolicy.Value); s != "" && !isNegatedSMEPolicy(s) {
 				out = append(out, s)
 			}
 		}
 	}
 	if f.Contract != nil && f.Contract.Conditions != nil {
-		if s := strings.TrimSpace(f.Contract.Conditions.SMEPolicy.Value); s != "" {
+		if s := strings.TrimSpace(f.Contract.Conditions.SMEPolicy.Value); s != "" && !isNegatedSMEPolicy(s) {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || !utf8.ValidString(s) {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	out := make([]byte, 0, maxBytes)
+	for _, r := range s {
+		n := utf8.RuneLen(r)
+		if len(out)+n > maxBytes {
+			break
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func uniqueCappedStrings(src []string, maxItems, maxBytes int) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, min(len(src), maxItems))
+	out := make([]string, 0, min(len(src), maxItems))
+	for _, s := range src {
+		v := truncateUTF8Bytes(s, maxBytes)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) categoryCodes() []string {
+	var codes []string
+	for _, sc := range f.SubjectCategories {
+		if c := strings.TrimSpace(sc.Category.Code); c != "" {
+			codes = append(codes, c)
+		}
+	}
+	for _, lot := range f.Lots {
+		for _, item := range lot.Items {
+			for _, cat := range item.Categories {
+				if c := strings.TrimSpace(cat.Code); c != "" {
+					codes = append(codes, c)
+				}
+			}
+		}
+		for _, br := range lot.BidResults {
+			for _, aitem := range br.AwardedItems {
+				for _, cat := range aitem.Categories {
+					if c := strings.TrimSpace(cat.Code); c != "" {
+						codes = append(codes, c)
+					}
+				}
+			}
+		}
+	}
+	if f.Contract != nil {
+		for _, citem := range f.Contract.Items {
+			for _, cat := range citem.Categories {
+				if c := strings.TrimSpace(cat.Code); c != "" {
+					codes = append(codes, c)
+				}
+			}
+		}
+	}
+	return uniqueCappedStrings(codes, 8, 128)
+}
+
+func (f publicFactFields) firstEvaluationMethod() string {
+	for _, lot := range f.Lots {
+		if m := truncateUTF8Bytes(lot.EvaluationMethod, 64); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.PublicHit {
+	hit := searchapi.PublicHit{
+		Ref:   ref,
+		Title: strings.TrimSpace(f.Title.Value),
+	}
+	summary := &searchapi.PublicHitSummary{
+		NoticeType:          truncateUTF8Bytes(string(f.NoticeType), 64),
+		ProcurementCategory: truncateUTF8Bytes(f.effectiveProcurementCategory(), 64),
+		Region:              truncateUTF8Bytes(f.Region.Code, 64),
+		Categories:          f.categoryCodes(),
+		EvaluationMethod:    f.firstEvaluationMethod(),
+		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
+	}
+	if f.Buyer != nil {
+		summary.Buyer = truncateUTF8Bytes(f.Buyer.NameRaw, 512)
+	}
+	winnerNames, _ := f.winners()
+	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
+	if f.PublishedAt != nil && !f.PublishedAt.Value.IsZero() {
+		t := f.PublishedAt.Value.UTC()
+		summary.PublishedAt = &t
+	}
+	if ddl, ok := f.earliestDeadline("bid_submission"); ok {
+		t := ddl.UTC()
+		summary.DeadlineAt = &t
+	}
+	if docDdl, ok := f.earliestDeadline("doc_obtain_end"); ok {
+		t := docDdl.UTC()
+		summary.DocObtainEndAt = &t
+	}
+	if b, ok := f.deriveBudgetCNY(); ok {
+		summary.BudgetCNY = &b
+	}
+	if mp, ok := f.deriveMaxPriceCNY(); ok {
+		summary.MaxPriceCNY = &mp
+	}
+	if aw, ok := f.deriveAwardCNY(); ok {
+		summary.AwardAmountCNY = &aw
+	}
+	if ef, ok := f.deriveEffectiveAmountCNY(); ok {
+		summary.EffectiveAmountCNY = &ef
+	}
+	if ca, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed }); ok {
+		summary.ConsortiumAllowed = &ca
+	}
+	if ar, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired }); ok {
+		summary.AuthorizationRequired = &ar
+	}
+	if smes := f.smePolicies(); len(smes) > 0 {
+		summary.SMEPolicy = truncateUTF8Bytes(smes[0], 512)
+	}
+
+	var parts []string
+	if summary.Buyer != "" {
+		parts = append(parts, "采购人: "+summary.Buyer)
+	}
+	if len(summary.Winners) > 0 {
+		parts = append(parts, "中标: "+strings.Join(summary.Winners, "、"))
+	}
+	for _, lot := range f.Lots {
+		if lot.Conditions != nil {
+			if sc := truncateUTF8Bytes(lot.Conditions.Scope.Value, 120); sc != "" {
+				parts = append(parts, sc)
+				break
+			}
+		}
+	}
+	if len(parts) > 0 {
+		hit.Excerpt = truncateUTF8Bytes(strings.Join(parts, " | "), 512)
+	}
+	if hasSummaryContent(summary) {
+		hit.Summary = summary
+	}
+	return hit
+}
+
+func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
+	if s == nil {
+		return false
+	}
+	return s.NoticeType != "" || s.ProcurementCategory != "" || s.Region != "" ||
+		s.PublishedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
+		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
+		s.Buyer != "" || len(s.Winners) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
+		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0
 }
 
 func (f publicFactFields) searchableTexts() []string {

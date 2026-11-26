@@ -64,6 +64,7 @@ def test_all_five_routes_prepare_and_finalize():
     basis = {"view": "current", "recorded_cutoff": None}
     requests = [
         ("/internal/v1/data/get-fact", {"fact_id": "ntc_1", "basis": basis, "version": 1}),
+        ("/internal/v1/data/get-facts-batch", {"basis": basis, "items": [{"fact_id": "ntc_1", "version": 1}]}),
         ("/internal/v1/data/fact-history", {"fact_id": "ntc_1", "basis": basis, "after": 0, "limit": 10}),
         ("/internal/v1/data/query-facts", {"info_domain": "procurement", "object_type": "notice", "basis": basis, "after": "cursor", "limit": 10}),
         ("/internal/v1/data/bid-result-units", {"fact_id": "ntc_1", "basis": basis, "version": None}),
@@ -77,6 +78,33 @@ def test_all_five_routes_prepare_and_finalize():
             response.before_send(9.0)
             assert finals[-2][0] == "admit" and finals[-1][0] == "confirm"
     assert [v[1] for v in finals if v[0] == "admit"] == [op for _, (op, _) in handlers.items()]
+
+
+def test_get_facts_batch_validation_and_multi_source_admission():
+    handlers, _, finals = _routes()
+    basis = {"view": "current", "recorded_cutoff": None}
+    fn = handlers["/internal/v1/data/get-facts-batch"][1]
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        # Fake head always has version=2 when called without explicit version; request version=2 to verify match.
+        resp = fn({"basis": basis, "items": [{"fact_id": "ntc_1", "version": 2}, {"fact_id": "ntc_2", "version": 2}]}, 10.0)
+        assert [item["id"] for item in resp.payload["items"]] == ["ntc_1", "ntc_2"]
+        resp.before_send(9.0)
+        assert finals[-2][:2] == ("admit", "data.get_facts_batch")
+        assert finals[-1][:2] == ("confirm", "data.get_facts_batch")
+
+        # Fallback head check must omit stale versions (head returns version=2 while requested version=1).
+        stale_resp = fn({"basis": basis, "items": [{"fact_id": "ntc_3", "version": 1}]}, 10.0)
+        assert stale_resp.payload["items"] == []
+        stale_resp.before_send(9.0)
+
+        for bad in (
+            {"basis": {"view": "known_at", "recorded_cutoff": "2026-01-01T00:00:00Z"}, "items": [{"fact_id": "ntc_1", "version": 1}]},
+            {"basis": basis, "items": []},
+            {"basis": basis, "items": [{"fact_id": "ntc_1", "version": 1}, {"fact_id": "ntc_1", "version": 2}]},
+            {"basis": basis, "items": [{"fact_id": f"ntc_{i}", "version": 1} for i in range(65)]},
+        ):
+            with pytest.raises((ValueError, TypeError)):
+                fn(bad, 10.0)
 
 
 def test_query_facts_accepts_empty_cursor_for_first_page():

@@ -80,6 +80,25 @@ fixtures:
   - name: 禁止返回索引分数
     valid: false
     patch: [{op: add, path: /hits/0/_score, value: 1}]
+- schema: PublicHitSummary
+  base:
+    notice_type: tender
+    procurement_category: goods
+    region: '340100'
+    published_at: '2026-11-19T00:00:00Z'
+    deadline_at: '2026-12-01T09:00:00Z'
+    budget_cny: 1200000
+    effective_amount_cny: 1200000
+    buyer: 合肥市第一人民医院
+    categories: [medical_equipment]
+    consortium_allowed: false
+  cases:
+  - name: 命中摘要拒收未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+  - name: 金额不能为负
+    valid: false
+    patch: [{op: replace, path: /budget_cny, value: -10}]
 - schema: Problem
   base: {title: search_denied, status: 403, code: search_denied}
   cases:

@@ -203,6 +203,30 @@ fixtures:
   - name: 只返回公开身份字段
     valid: false
     patch: [{op: add, path: /snapshot_ref, value: snp_00000000000000000000000001}]
+- schema: FactBatchItem
+  base: {fact_id: ntc_mock, version: 1}
+  cases:
+  - name: 批量项版本必填且为正整数
+    valid: false
+    patch: [{op: replace, path: /version, value: 0}]
+- schema: FactBatchRequest
+  base: {basis: *current, items: [{fact_id: ntc_mock, version: 1}]}
+  cases:
+  - name: 批量项不能为空
+    valid: false
+    patch: [{op: replace, path: /items, value: []}]
+  - name: 批量请求拒收未知键
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: FactBatchRead
+  base: {basis: *current, items: [*fact]}
+  cases:
+  - name: 批量返回空数组有效
+    valid: true
+    patch: [{op: replace, path: /items, value: []}]
+  - name: 批量返回拒收未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: true}]
 - schema: Problem
   base: {title: request rejected, status: 400}
   cases:

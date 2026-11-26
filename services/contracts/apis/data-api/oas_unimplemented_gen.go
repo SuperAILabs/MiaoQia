@@ -40,6 +40,15 @@ func (UnimplementedHandler) GetFact(ctx context.Context, req *FactRequest) (r Ni
 	return r, ht.ErrNotImplemented
 }
 
+// GetFactsBatch implements getFactsBatch operation.
+//
+// 批量读取仍为当前固定版本的公共事实.
+//
+// POST /internal/v1/data/get-facts-batch
+func (UnimplementedHandler) GetFactsBatch(ctx context.Context, req *FactBatchRequest) (r *FactBatchRead, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetNoticeChunk implements getNoticeChunk operation.
 //
 // 读取仍为当前版本的授权公共公告分块.

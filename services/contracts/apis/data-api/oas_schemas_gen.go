@@ -1510,6 +1510,84 @@ func (s *FactAdditional) init() FactAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/FactBatchItem
+type FactBatchItem struct {
+	FactID  string `json:"fact_id"`
+	Version int64  `json:"version"`
+}
+
+// GetFactID returns the value of FactID.
+func (s *FactBatchItem) GetFactID() string {
+	return s.FactID
+}
+
+// GetVersion returns the value of Version.
+func (s *FactBatchItem) GetVersion() int64 {
+	return s.Version
+}
+
+// SetFactID sets the value of FactID.
+func (s *FactBatchItem) SetFactID(val string) {
+	s.FactID = val
+}
+
+// SetVersion sets the value of Version.
+func (s *FactBatchItem) SetVersion(val int64) {
+	s.Version = val
+}
+
+// Ref: #/components/schemas/FactBatchRead
+type FactBatchRead struct {
+	Basis Basis  `json:"basis"`
+	Items []Fact `json:"items"`
+}
+
+// GetBasis returns the value of Basis.
+func (s *FactBatchRead) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetItems returns the value of Items.
+func (s *FactBatchRead) GetItems() []Fact {
+	return s.Items
+}
+
+// SetBasis sets the value of Basis.
+func (s *FactBatchRead) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetItems sets the value of Items.
+func (s *FactBatchRead) SetItems(val []Fact) {
+	s.Items = val
+}
+
+// Ref: #/components/schemas/FactBatchRequest
+type FactBatchRequest struct {
+	Basis Basis           `json:"basis"`
+	Items []FactBatchItem `json:"items"`
+}
+
+// GetBasis returns the value of Basis.
+func (s *FactBatchRequest) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetItems returns the value of Items.
+func (s *FactBatchRequest) GetItems() []FactBatchItem {
+	return s.Items
+}
+
+// SetBasis sets the value of Basis.
+func (s *FactBatchRequest) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetItems sets the value of Items.
+func (s *FactBatchRequest) SetItems(val []FactBatchItem) {
+	s.Items = val
+}
+
 // Ref: #/components/schemas/FactHistoryPage
 type FactHistoryPage struct {
 	Basis      Basis                      `json:"basis"`
