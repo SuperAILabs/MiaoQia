@@ -49,7 +49,7 @@ from .pipeline import (
 log = logging.getLogger("miaoqia.evidence.cleaning")
 
 LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
-DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.2.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.3.0"
 DEFAULT_DAILY_TOKEN_BUDGET = 2_000_000
 DEFAULT_CLEANER_WORKERS = 1
 MAX_CLEANER_WORKERS = 16
@@ -689,6 +689,20 @@ def _claim_candidates(
                                      OR lr.facts->0->'subject_categories' IS NULL
                                      OR (lr.facts->0->>'notice_type' IN ('tender', 'intent') AND lr.facts->0->'budget' IS NULL)
                                      THEN 3
+                                WHEN lr.facts->0->'procurement_category' IS NULL
+                                     OR lr.facts->0->'trading_system' IS NULL
+                                     OR (
+                                         lr.facts->0->>'notice_type' IN ('tender', 'negotiation', 'consultation', 'inquiry', 'framework', 'prequalification')
+                                         AND NOT EXISTS (
+                                             SELECT 1 FROM jsonb_array_elements(
+                                                 CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                             ) lot
+                                             WHERE (jsonb_typeof(lot->'items') = 'array' AND jsonb_array_length(lot->'items') > 0)
+                                                OR (jsonb_typeof(lot->'requirements') = 'array' AND jsonb_array_length(lot->'requirements') > 0)
+                                                OR (jsonb_typeof(lot->'conditions') = 'object' AND lot->'conditions' <> '{}'::jsonb)
+                                         )
+                                     )
+                                     THEN 4
                                 ELSE 9
                             END AS priority
                         FROM latest_snapshots ls
@@ -734,6 +748,19 @@ def _claim_candidates(
                               OR lr.facts->0->'buyer' IS NULL
                               OR lr.facts->0->'subject_categories' IS NULL
                               OR (lr.facts->0->>'notice_type' IN ('tender', 'intent') AND lr.facts->0->'budget' IS NULL)
+                              OR lr.facts->0->'procurement_category' IS NULL
+                              OR lr.facts->0->'trading_system' IS NULL
+                              OR (
+                                  lr.facts->0->>'notice_type' IN ('tender', 'negotiation', 'consultation', 'inquiry', 'framework', 'prequalification')
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM jsonb_array_elements(
+                                          CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                      ) lot
+                                      WHERE (jsonb_typeof(lot->'items') = 'array' AND jsonb_array_length(lot->'items') > 0)
+                                         OR (jsonb_typeof(lot->'requirements') = 'array' AND jsonb_array_length(lot->'requirements') > 0)
+                                         OR (jsonb_typeof(lot->'conditions') = 'object' AND lot->'conditions' <> '{}'::jsonb)
+                                  )
+                              )
                           )
                         ORDER BY priority ASC, ls.observed_at DESC, ls.id DESC
                         LIMIT :need

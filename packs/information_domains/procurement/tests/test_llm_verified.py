@@ -856,3 +856,171 @@ def test_verify_model_extraction_omits_oversized_org_names():
     assert any(w["code"] == "UNVERIFIED_MODEL_QUOTE" and "1024B" in w.get("message", "") for w in res.warnings)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
     assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+
+def test_requirements_awarded_items_authorization_and_deep_lot_merge(monkeypatch):
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.llm_verified import (
+        is_complete_notice_fact,
+        merge_verified_fact,
+    )
+
+    monkeypatch.chdir(ROOT)
+    validator, _ = _validator("domains/procurement/notice.schema.json")
+
+    doc = Document({
+        "snapshot_ref": "snp_" + "R" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市三甲医院高端超声医疗设备采购中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市第一人民医院；预算金额：520万元；最高限价：500万元"},
+            {"index": 2, "kind": "paragraph", "text": "获取招标文件截止时间：2026年12月05日17:00；投标截止时间：2026年12月15日09:30"},
+            {"index": 3, "kind": "paragraph", "text": "采购范围：全院彩超主机及配套探头供货安装调试；交货期：30日历天；专门面向中小企业采购；允许进口产品；允许代理商参与投标，需提供原厂授权书"},
+            {"index": 4, "kind": "paragraph", "text": "资格要求：具备医疗器械经营许可证（二级及以上）；近三年类似三甲医院业绩不少于3项"},
+            {"index": 5, "kind": "paragraph", "text": "中标供应商：迈瑞医疗国际有限公司；中标标的：彩色多普勒超声诊断仪，品牌：迈瑞，型号：Resona R9，规格：全身应用型，数量：2台，单价：240万元/台；另含备用耗材报价10万元"},
+        ],
+    })
+
+    # Base deterministic rule fact has title, buyer, bid_submission deadline, delivery_period condition, and winner bidder.
+    r_ctx = ExtractionContext(doc, "proc.result-notice@0.3.0")
+    u0 = [u for u in doc.units() if u.block == 0][0]
+    u1 = [u for u in doc.units() if u.block == 1][0]
+    u2 = [u for u in doc.units() if u.block == 2][0]
+    u3 = [u for u in doc.units() if u.block == 3][0]
+    u5 = [u for u in doc.units() if u.block == 5][0]
+    bid_sub_pos = u2.text.index("2026年12月15日09:30")
+    deliv_pos = u3.text.index("30日历天")
+    buyer_pos = u1.text.index("某市第一人民医院")
+    winner_pos = u5.text.index("迈瑞医疗国际有限公司")
+    base_fact = {
+        "notice_type": "award",
+        "title": r_ctx.text(u0.span(0, len(u0.text)), method="rule"),
+        "buyer": r_ctx.org(u1.span(buyer_pos, buyer_pos + len("某市第一人民医院")), method="rule"),
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [{
+                "id": r_ctx.new_id("ddl", "1", "bid_submission", "2026-12-15T01:30:00Z"),
+                "type": "bid_submission",
+                "at": r_ctx.instant(u2.span(bid_sub_pos, bid_sub_pos + len("2026年12月15日09:30")), method="rule"),
+            }],
+            "conditions": {
+                "delivery_period": r_ctx.text(u3.span(deliv_pos, deliv_pos + len("30日历天")), method="rule"),
+            },
+            "bid_results": [{
+                "id": r_ctx.new_id("bdr", "1", "0", "迈瑞医疗国际有限公司"),
+                "stage": "award",
+                "is_winner": True,
+                "bidder": r_ctx.org(u5.span(winner_pos, winner_pos + len("迈瑞医疗国际有限公司")), method="rule"),
+            }],
+        }],
+    }
+
+    l_ctx = ExtractionContext(doc, "proc.llm-cleaner@0.3.0")
+    l_res = verify_model_extraction(
+        doc,
+        l_ctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "procurement_category": "goods",
+            "trading_system": "government_procurement",
+            "title_quote": u0.text,
+            "max_price_quote": "500万元",
+            "subject_categories": [{"code": "medical_equipment", "evidence_quote": "医疗设备"}],
+            "lots": [{
+                "lot_key": "1",
+                "procurement_category": "goods",
+                "authorization_required": True,
+                "consortium_allowed": False,
+                "deadlines": [
+                    {"type": "bid_submission", "at_quote": "2026年12月15日09:30"},  # must NOT overwrite rule deadline
+                    {"type": "doc_obtain_end", "at_quote": "2026年12月05日17:00"},  # must be appended!
+                ],
+                "requirements": [
+                    {"kind": "qualification", "text_quote": "具备医疗器械经营许可证（二级及以上）", "grade_required_quote": "二级及以上"},
+                    {"kind": "performance", "text_quote": "近三年类似三甲医院业绩不少于3项"},
+                    {"kind": "invalid_kind", "text_quote": "具备医疗器械经营许可证（二级及以上）"},
+                    {"kind": "technical", "text_quote": "不存在的幻觉技术条款"},
+                ],
+                "conditions": {
+                    "delivery_period_quote": "30日历天",  # must NOT overwrite rule delivery_period
+                    "scope_quote": "全院彩超主机及配套探头供货安装调试",
+                    "sme_policy_quote": "专门面向中小企业采购",
+                    "imported_products_quote": "允许进口产品",
+                    "agent_participation_quote": "允许代理商参与投标",
+                },
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "迈瑞医疗国际有限公司",
+                    "awarded_items": [
+                        {
+                            "name_quote": "彩色多普勒超声诊断仪",
+                            "brand_quote": "迈瑞",
+                            "model_quote": "Resona R9",
+                            "spec_quote": "全身应用型",
+                            "quantity_quote": "2",
+                            "unit_quote": "台",
+                            "unit_price_quote": "240万元",
+                            "unit_price_unit_quote": "台",
+                        },
+                        {
+                            # unit_price without unit_price_unit must omit unit_price (schema dependentRequired)
+                            "name_quote": "备用耗材",
+                            "unit_price_quote": "10万元",
+                            "unit_price_unit_quote": None,
+                        },
+                    ],
+                }],
+            }],
+        },
+        base_fact=base_fact,
+        base_evidence=r_ctx.evidence,
+    )
+    assert len(l_res.facts) == 1
+    merged, pruned_ev, added = merge_verified_fact(
+        base_fact, r_ctx.evidence, l_res.facts[0], l_ctx.evidence, doc=doc
+    )
+
+    lot0 = merged["lots"][0]
+    assert lot0["procurement_category"] == "goods"
+    assert lot0["authorization_required"] is True
+    assert lot0["consortium_allowed"] is False
+    # Deadlines: rule bid_submission preserved, LLM doc_obtain_end appended!
+    ddls = {d["type"]: d for d in lot0["deadlines"]}
+    assert set(ddls) == {"bid_submission", "doc_obtain_end"}
+    assert ddls["bid_submission"]["at"]["prov"]["method"] == "rule"
+    assert ddls["doc_obtain_end"]["at"]["prov"]["method"] == "model"
+    # Conditions: rule delivery_period preserved, LLM sub-fields merged in!
+    assert lot0["conditions"]["delivery_period"]["prov"]["method"] == "rule"
+    assert lot0["conditions"]["scope"]["value"] == "全院彩超主机及配套探头供货安装调试"
+    assert lot0["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
+    assert lot0["conditions"]["imported_products"]["value"] == "允许进口产品"
+    assert lot0["conditions"]["agent_participation"]["value"] == "允许代理商参与投标"
+    # Requirements verified & hallucinated/invalid filtered out!
+    assert [(r["kind"], r["text"]["value"]) for r in lot0["requirements"]] == [
+        ("qualification", "具备医疗器械经营许可证（二级及以上）"),
+        ("performance", "近三年类似三甲医院业绩不少于3项"),
+    ]
+    assert lot0["requirements"][0]["grade_required"]["value"] == "二级及以上"
+    assert lot0["requirements"][0]["id"].startswith("req_")
+    # Awarded items enriched onto existing rule winner without overwriting rule bidder!
+    br0 = lot0["bid_results"][0]
+    assert br0["bidder"]["prov"]["method"] == "rule"
+    assert len(br0["awarded_items"]) == 2
+    assert br0["awarded_items"][0]["brand"]["value"] == "迈瑞"
+    assert br0["awarded_items"][0]["model"]["value"] == "Resona R9"
+    assert br0["awarded_items"][0]["unit_price"]["value"] == "2400000"
+    assert br0["awarded_items"][0]["unit_price_unit"]["value"] == "台"
+    assert "unit_price" not in br0["awarded_items"][1]
+
+    assert set(added) >= {
+        "max_price", "procurement_category", "trading_system", "subject_categories",
+        "lots.procurement_category", "lots.authorization_required", "lots.consortium_allowed",
+        "lots.deadlines", "lots.conditions", "lots.requirements", "lots.bid_results.awarded_items",
+    }
+    assert is_complete_notice_fact(merged)
+    assert set(pruned_ev) == {ref for _, ref in evidence_links([merged])}
+    assert not validate_extraction(doc, [merged], pruned_ev)
+    assert list(validator.iter_errors(_with_public_meta(merged, doc))) == []

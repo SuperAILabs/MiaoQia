@@ -214,6 +214,16 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         assert seen_bodies[0]["store"] is False
         assert seen_bodies[0]["text"]["format"]["type"] == "json_schema"
         assert seen_bodies[0]["text"]["format"]["strict"] is True
+        schema_str = json.dumps(seen_bodies[0]["text"]["format"]["schema"])
+        for expected_key in (
+            "requirements",
+            "authorization_required",
+            "awarded_items",
+            "imported_products_quote",
+            "agent_participation_quote",
+            "grade_required_quote",
+        ):
+            assert expected_key in schema_str
         assert "<untrusted_document>" in seen_bodies[0]["input"]
         assert call_idx["n"] == 2
 
@@ -1210,3 +1220,81 @@ def test_cleaning_lease_edge_cases_and_no_clobber(cleaning_env, monkeypatch):
     with pytest.raises(RuntimeError, match="unexpected worker crash"):
         clean_snapshots_with_llm(database, store, PACKS, HeavyBudgetProposer(), limit=4, workers=2)
     assert cleaning_stats(database)["active_leases"] == 0
+
+
+def test_priority4_enriches_sparse_metadata_on_rule_complete_tender(cleaning_env):
+    """Rule-matched tender with buyer+budget+subject_categories but missing procurement_category/requirements/conditions is enriched at Priority 4."""
+    database, store, pipeline, dsns = cleaning_env
+    now = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
+
+    snap = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:prio4-enrich-1",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某市教育局智慧校园软件平台公开招标公告</h1>
+              <p>采购人：某市教育局</p>
+              <p>预算金额：260万元</p>
+              <p>采购范围：全市中小学教学管理云平台建设；专门面向中小企业采购</p>
+              <p>资格要求：具备软件企业认定证书；需提供原厂授权书</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/prio4-1",
+        ),
+    )
+    assert len(snap.revisions) == 1
+
+    class EnrichProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "procurement_category": "services",
+                    "trading_system": "government_procurement",
+                    "title_quote": doc.blocks[0]["text"],
+                    "subject_categories": [{"code": "it_software", "evidence_quote": "智慧校园软件平台"}],
+                    "lots": [{
+                        "lot_key": "1",
+                        "authorization_required": True,
+                        "requirements": [{"kind": "qualification", "text_quote": "具备软件企业认定证书"}],
+                        "conditions": {
+                            "scope_quote": "全市中小学教学管理云平台建设",
+                            "sme_policy_quote": "专门面向中小企业采购",
+                        },
+                        "deadlines": [],
+                        "items": [],
+                        "bid_results": [],
+                    }],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=120,
+                completion_tokens=60,
+                latency_ms=200,
+            )
+
+    summary = clean_snapshots_with_llm(database, store, PACKS, EnrichProposer(), limit=5)
+    assert summary.scanned == 1
+    assert summary.cleaned == 1
+    assert summary.errors == 0
+    assert "lots.requirements" in summary.fields_added
+    assert "lots.authorization_required" in summary.fields_added
+    assert "lots.conditions" in summary.fields_added
+
+    extractions = SqlExtractions(dsns["app"])
+    try:
+        rev = extractions.revision(summary.revisions[0])
+        fact = rev.facts[0]
+        assert fact["buyer"]["prov"]["method"] == "rule"
+        assert fact["lots"][0]["authorization_required"] is True
+        assert fact["lots"][0]["requirements"][0]["text"]["value"] == "具备软件企业认定证书"
+        assert fact["lots"][0]["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
+    finally:
+        extractions.close()

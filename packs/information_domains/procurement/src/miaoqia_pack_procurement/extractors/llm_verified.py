@@ -57,6 +57,18 @@ VALID_METHODS = (
     "other",
 )
 VALID_EVALUATION_METHODS = ("lowest_price", "comprehensive_scoring", "other")
+VALID_REQUIREMENT_KINDS = (
+    "qualification",
+    "performance",
+    "personnel",
+    "financial",
+    "quality",
+    "credit",
+    "authorization",
+    "consortium",
+    "technical",
+    "other",
+)
 VALID_CONTACT_ROLES = ("buyer", "agency", "other", "project_owner", "technical_support", "supervisor")
 VALID_DEADLINE_TYPES = (
     "registration_end",
@@ -132,14 +144,17 @@ _MERGEABLE_SCALAR_FIELDS = (
 _MERGEABLE_ORG_FIELDS = ("buyer", "agency", "project_owner", "single_source_supplier")
 _MERGEABLE_LOT_FIELDS = (
     "name",
+    "procurement_category",
     "budget",
     "max_price",
     "bid_bond",
     "document_fee",
     "evaluation_method",
     "consortium_allowed",
+    "authorization_required",
     "deadlines",
     "items",
+    "requirements",
     "conditions",
 )
 
@@ -561,6 +576,131 @@ def _verify_lot_items(
     return out
 
 
+def _verify_lot_requirements(
+    doc: Document,
+    ctx: ExtractionContext,
+    lot_key: str,
+    raw_reqs: object,
+    lot_path: str,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    if not isinstance(raw_reqs, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, item in enumerate(raw_reqs):
+        if not isinstance(item, dict):
+            continue
+        req_path = f"{lot_path}/requirements/{idx}"
+        kind = item.get("kind")
+        if kind not in VALID_REQUIREMENT_KINDS:
+            continue
+        req_text = _verify_text(
+            doc, ctx, item.get("text_quote"), _hint_block(item, "text"),
+            f"{req_path}/text", confidence, warnings,
+        )
+        if req_text is None:
+            continue
+        key = (kind, req_text["value"])
+        if key in seen:
+            continue
+        seen.add(key)
+        entry: dict = {
+            "id": ctx.new_id("req", lot_key, kind, req_text["value"]),
+            "kind": kind,
+            "text": req_text,
+        }
+        if (grade := _verify_text(
+            doc, ctx, item.get("grade_required_quote"), _hint_block(item, "grade_required"),
+            f"{req_path}/grade_required", confidence, warnings,
+        )) is not None:
+            entry["grade_required"] = grade
+        out.append(entry)
+    return out
+
+
+def _verify_awarded_items(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_items: object,
+    br_path: str,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str | None, str | None, str | None]] = set()
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        item_path = f"{br_path}/awarded_items/{idx}"
+        item_staged = _scratch_ctx(ctx)
+        name = _verify_text(
+            doc, item_staged, item.get("name_quote"), _hint_block(item, "name"),
+            f"{item_path}/name", confidence, warnings,
+        )
+        if name is None:
+            continue
+        entry: dict = {"name": name}
+        for field_name, quote_key in (
+            ("spec", "spec_quote"),
+            ("brand", "brand_quote"),
+            ("model", "model_quote"),
+        ):
+            if (val := _verify_text(
+                doc, item_staged, item.get(quote_key), _hint_block(item, field_name),
+                f"{item_path}/{field_name}", confidence, warnings,
+            )) is not None:
+                entry[field_name] = val
+
+        dedup_key = (
+            name["value"],
+            entry["brand"]["value"] if "brand" in entry else None,
+            entry["model"]["value"] if "model" in entry else None,
+            entry["spec"]["value"] if "spec" in entry else None,
+        )
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+
+        qty_q, qty_hb = _unwrap_quote(item.get("quantity_quote"), _hint_block(item, "quantity"))
+        if qty_q is not None:
+            qty_span = verify_quote_span(doc, qty_q, hint_block=qty_hb)
+            if qty_span is None:
+                _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{item_path}/quantity",
+                      f"模型候选成交数量未在原文逐字命中：{qty_q!r}")
+            elif not POSITIVE_DECIMAL_RE.fullmatch(qty_span.text.strip().replace(",", "")):
+                _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
+                      f"模型候选成交数量不是合法非负十进制数字：{qty_span.text!r}")
+            else:
+                unit_span = None
+                unit_q, unit_hb = _unwrap_quote(item.get("unit_quote"), _hint_block(item, "unit"))
+                if unit_q is not None:
+                    unit_span = verify_quote_span(doc, unit_q, hint_block=unit_hb)
+                if (qty_obj := item_staged.quantity(qty_span, unit_span=unit_span, confidence=confidence, method="model")) is not None:
+                    entry["quantity"] = qty_obj
+
+        # defs.schema.json#/$defs/awarded_item dependentRequired: unit_price requires unit_price_unit.
+        unit_price_unit = _verify_text(
+            doc, item_staged, item.get("unit_price_unit_quote"), _hint_block(item, "unit_price_unit"),
+            f"{item_path}/unit_price_unit", confidence, warnings,
+        )
+        if unit_price_unit is not None:
+            entry["unit_price_unit"] = unit_price_unit
+            if (unit_price := _verify_money(
+                doc, item_staged, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
+                f"{item_path}/unit_price", confidence, warnings,
+            )) is not None:
+                entry["unit_price"] = unit_price
+
+        used_here = {ref for _, ref in evidence_links([entry])}
+        ctx.evidence.update({k: v for k, v in item_staged.evidence.items() if k in used_here})
+        out.append(entry)
+    return out
+
+
 def _verify_lot_conditions(
     doc: Document,
     ctx: ExtractionContext,
@@ -802,6 +942,10 @@ def verify_model_extraction(
             )) is not None:
                 lot_obj["name"] = lot_name
 
+            lot_cat = raw_lot.get("procurement_category")
+            if isinstance(lot_cat, str) and lot_cat in VALID_PROCUREMENT_CATEGORIES:
+                lot_obj["procurement_category"] = lot_cat
+
             for mf in ("budget", "max_price", "bid_bond", "document_fee"):
                 if (mv := _verify_money(
                     doc, staged, raw_lot.get(f"{mf}_quote"), _hint_block(raw_lot, mf),
@@ -816,6 +960,9 @@ def verify_model_extraction(
             if isinstance(raw_lot.get("consortium_allowed"), bool):
                 lot_obj["consortium_allowed"] = raw_lot["consortium_allowed"]
 
+            if isinstance(raw_lot.get("authorization_required"), bool):
+                lot_obj["authorization_required"] = raw_lot["authorization_required"]
+
             if (deadlines := _verify_lot_deadlines(
                 doc, staged, lot_key, raw_lot.get("deadlines"), lot_path, confidence, warnings
             )):
@@ -825,6 +972,11 @@ def verify_model_extraction(
                 doc, staged, lot_key, raw_lot.get("items"), lot_path, confidence, warnings
             )):
                 lot_obj["items"] = items
+
+            if (reqs := _verify_lot_requirements(
+                doc, staged, lot_key, raw_lot.get("requirements"), lot_path, confidence, warnings
+            )):
+                lot_obj["requirements"] = reqs
 
             if (cond := _verify_lot_conditions(
                 doc, staged, raw_lot.get("conditions"), lot_path, confidence, warnings
@@ -934,6 +1086,11 @@ def verify_model_extraction(
                             members.append(staged.org(m_span, confidence=confidence, method="model"))
                         if members:
                             entry["consortium_members"] = members
+
+                    if (awarded_items := _verify_awarded_items(
+                        doc, staged, raw_br.get("awarded_items"), br_path, confidence, warnings
+                    )):
+                        entry["awarded_items"] = awarded_items
 
                     bid_results.append(entry)
 
@@ -1094,8 +1251,8 @@ def merge_verified_fact(
                 merged["subject_categories"] = valid_cats
                 fields_added.append("subject_categories")
 
-    # Merge missing lot-level metadata (deadlines, items, conditions, lot budgets, etc.) onto matching lot_key
-    # without overwriting any deterministic lot field.
+    # Merge missing lot-level metadata (deadlines, items, requirements, conditions, lot budgets, etc.)
+    # onto matching lot_key without overwriting any deterministic lot field or sub-field.
     base_lots = merged.get("lots") or []
     llm_lots = llm_fact.get("lots") or []
     base_by_key = {
@@ -1110,9 +1267,72 @@ def merge_verified_fact(
             continue
         target_lot = base_by_key[lkey]
         for lf in _MERGEABLE_LOT_FIELDS:
-            if lf not in target_lot and lf in llm_lot:
+            if lf not in llm_lot:
+                continue
+            if lf == "conditions":
+                llm_cond = llm_lot["conditions"]
+                if not isinstance(llm_cond, dict) or not llm_cond:
+                    continue
+                if "conditions" not in target_lot or not isinstance(target_lot["conditions"], dict):
+                    target_lot["conditions"] = copy.deepcopy(llm_cond)
+                    lot_meta_added.add("lots.conditions")
+                else:
+                    cond_added = False
+                    for ck, cv in llm_cond.items():
+                        if ck not in target_lot["conditions"]:
+                            target_lot["conditions"][ck] = copy.deepcopy(cv)
+                            cond_added = True
+                    if cond_added:
+                        lot_meta_added.add("lots.conditions")
+            elif lf == "deadlines":
+                llm_ddls = llm_lot["deadlines"]
+                if not isinstance(llm_ddls, list) or not llm_ddls:
+                    continue
+                if not target_lot.get("deadlines"):
+                    target_lot["deadlines"] = copy.deepcopy(llm_ddls)
+                    lot_meta_added.add("lots.deadlines")
+                elif isinstance(target_lot["deadlines"], list):
+                    existing_types = {
+                        d.get("type") for d in target_lot["deadlines"] if isinstance(d, dict) and d.get("type")
+                    }
+                    ddl_added = False
+                    for d in llm_ddls:
+                        if isinstance(d, dict) and d.get("type") and d["type"] not in existing_types:
+                            target_lot["deadlines"].append(copy.deepcopy(d))
+                            existing_types.add(d["type"])
+                            ddl_added = True
+                    if ddl_added:
+                        lot_meta_added.add("lots.deadlines")
+            elif lf in ("items", "requirements"):
+                llm_list = llm_lot[lf]
+                if not isinstance(llm_list, list) or not llm_list:
+                    continue
+                if not target_lot.get(lf):
+                    target_lot[lf] = copy.deepcopy(llm_list)
+                    lot_meta_added.add(f"lots.{lf}")
+            elif lf not in target_lot:
                 target_lot[lf] = copy.deepcopy(llm_lot[lf])
                 lot_meta_added.add(f"lots.{lf}")
+
+        # Enrich missing awarded_items on existing deterministic bid_results matched by (stage, bidder.name_raw).
+        if isinstance(target_lot.get("bid_results"), list) and isinstance(llm_lot.get("bid_results"), list):
+            llm_items_by_bidder: dict[tuple[str, str], list[dict]] = {}
+            for lbr in llm_lot["bid_results"]:
+                if not isinstance(lbr, dict) or not lbr.get("awarded_items"):
+                    continue
+                bname = (lbr.get("bidder") or {}).get("name_raw") if isinstance(lbr.get("bidder"), dict) else None
+                stage = lbr.get("stage")
+                if isinstance(bname, str) and isinstance(stage, str):
+                    llm_items_by_bidder.setdefault((stage, bname), lbr["awarded_items"])
+            if llm_items_by_bidder:
+                for tbr in target_lot["bid_results"]:
+                    if not isinstance(tbr, dict) or tbr.get("awarded_items"):
+                        continue
+                    bname = (tbr.get("bidder") or {}).get("name_raw") if isinstance(tbr.get("bidder"), dict) else None
+                    stage = tbr.get("stage")
+                    if isinstance(bname, str) and isinstance(stage, str) and (stage, bname) in llm_items_by_bidder:
+                        tbr["awarded_items"] = copy.deepcopy(llm_items_by_bidder[(stage, bname)])
+                        lot_meta_added.add("lots.bid_results.awarded_items")
     for lf in sorted(lot_meta_added):
         fields_added.append(lf)
 

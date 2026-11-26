@@ -128,6 +128,38 @@ class ItemCandidate(BaseModel):
     unit_price_unit_quote: str | None
 
 
+class RequirementCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal[
+        "qualification",
+        "performance",
+        "personnel",
+        "financial",
+        "quality",
+        "credit",
+        "authorization",
+        "consortium",
+        "technical",
+        "other",
+    ]
+    text_quote: str
+    grade_required_quote: str | None
+
+
+class AwardedItemCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name_quote: str
+    spec_quote: str | None
+    brand_quote: str | None
+    model_quote: str | None
+    quantity_quote: str | None
+    unit_quote: str | None
+    unit_price_quote: str | None
+    unit_price_unit_quote: str | None
+
+
 class ConditionsCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -140,6 +172,8 @@ class ConditionsCandidate(BaseModel):
     opening_place_quote: str | None
     consortium_terms_quote: str | None
     sme_policy_quote: str | None
+    imported_products_quote: str | None
+    agent_participation_quote: str | None
     contract_pricing_quote: str | None
 
 
@@ -155,6 +189,7 @@ class BidResultCandidate(BaseModel):
     price_quote: str | None
     price_kind: Literal["total", "unit", "annual_unit_sum", "estimated_total"] | None
     consortium_member_quotes: list[str]
+    awarded_items: list[AwardedItemCandidate]
 
 
 class LotCandidate(BaseModel):
@@ -162,14 +197,17 @@ class LotCandidate(BaseModel):
 
     lot_key: str
     name_quote: str | None
+    procurement_category: Literal["goods", "works", "services"] | None
     budget_quote: str | None
     max_price_quote: str | None
     bid_bond_quote: str | None
     document_fee_quote: str | None
     evaluation_method: Literal["lowest_price", "comprehensive_scoring", "other"] | None
     consortium_allowed: bool | None
+    authorization_required: bool | None
     deadlines: list[DeadlineCandidate]
     items: list[ItemCandidate]
+    requirements: list[RequirementCandidate]
     conditions: ConditionsCandidate | None
     bid_results: list[BidResultCandidate]
 
@@ -245,7 +283,7 @@ EXTRACTION RULES:
 5. MONEY SAFETY: Quote exact money text with its unit (e.g. "350万元" or "1280000.00元"). NEVER put percentages/discounts/rates (e.g. "92.5%") or agency service fees into budget/max_price/award_amount/price fields.
 6. RESULT SEMANTICS: For `stage="candidate"` or `result_kind="framework_shortlist"`, NEVER set `is_winner=true`. If winners/results are explicitly deferred to an attachment (e.g. "详见附件"), populate `result_details_pending_quote` verbatim.
 7. SUBJECT CATEGORIES: Output 1 to 3 items in `subject_categories` choosing from the schema's 18 allowed codes. Each `evidence_quote` MUST be an exact verbatim substring of `title_quote`.
-8. LOTS & RICH DETAILS: Extract lot-level `deadlines` (bid_submission, bid_opening, doc_obtain_end, etc.), core procurement `items`, `conditions` (delivery_period, delivery_location, payment_terms, scope, etc.), `contacts` (buyer/agency name, phone, email), and `bid_results` whenever present.
+8. LOTS & RICH DETAILS: Use `lot_key: "1"` when the notice is not split into multiple lots. Extract lot-level `name_quote`, `procurement_category`, `budget_quote`/`max_price_quote`, `evaluation_method`, `consortium_allowed`, `authorization_required`, `deadlines` (`doc_obtain_end`, `bid_submission`, `bid_opening`, etc.), core procurement `items` (name, spec, quantity/unit, `brand_required_quote`, `model_required_quote`, unit_price), `requirements` (qualification, performance, personnel, financial, quality, credit, authorization, technical, plus `grade_required_quote`), `conditions` (`scope_quote`, `sme_policy_quote`, `imported_products_quote`, `agent_participation_quote`, `delivery_period_quote`, `delivery_location_quote`, `payment_terms_quote`, `consortium_terms_quote`, `contract_pricing_quote`), `contacts` (buyer/agency name, phone, email), and `bid_results` (including `awarded_items` with winning product name, brand, model, spec when explicitly listed).
 """
 
 
