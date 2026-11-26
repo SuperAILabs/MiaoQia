@@ -13,6 +13,12 @@ from decimal import Decimal, InvalidOperation
 MAX_PROJECT_CODE_CHARS = 128
 MAX_PROJECT_CODE_BYTES = 512
 MAX_BUYER_NAME_BYTES = 1024
+MAX_SEARCH_LIST_ITEMS = 32
+MAX_SEARCH_LIST_BYTES = 2048
+MAX_NOTICE_RICH_LIST_BYTES = 6144
+MAX_SEARCH_TEXT_ITEM_BYTES = 1024
+MAX_SEARCH_SCOPE_ITEM_BYTES = 2048
+MAX_CNY_AMOUNT = Decimal("1000000000000000")
 
 
 def _text_value(obj: object) -> str | None:
@@ -66,6 +72,58 @@ def _safe_code(obj: object) -> str | None:
     return None
 
 
+def _add_bounded_unique(
+    target: list[str],
+    seen: set[str],
+    budget: list[int],
+    value: object,
+    *,
+    max_items: int = MAX_SEARCH_LIST_ITEMS,
+    max_item_bytes: int = MAX_SEARCH_TEXT_ITEM_BYTES,
+    max_total_bytes: int = MAX_SEARCH_LIST_BYTES,
+) -> None:
+    if not isinstance(value, str) or len(target) >= max_items:
+        return
+    cleaned = value.strip()
+    if not cleaned or cleaned in seen:
+        return
+    size = len(cleaned.encode("utf-8"))
+    if size > max_item_bytes or budget[0] + size > max_total_bytes:
+        return
+    seen.add(cleaned)
+    target.append(cleaned)
+    budget[0] += size
+
+
+def _derive_lot_sum_cny(fact: dict, field: str) -> Decimal | None:
+    """Return top-level CNY amount or, if top-level is absent, sum across all lots when every lot has a CNY amount."""
+    if fact.get(field) is not None:
+        return _cny_decimal(fact.get(field))
+    lots = fact.get("lots")
+    if not isinstance(lots, list) or not lots:
+        return None
+    total = Decimal(0)
+    count = 0
+    for lot in lots:
+        if not isinstance(lot, dict):
+            return None
+        val = _cny_decimal(lot.get(field))
+        if val is None:
+            return None
+        total += val
+        count += 1
+    return total if count > 0 else None
+
+
+def _quantize_cny(dec: Decimal | None) -> float | None:
+    if dec is None or dec < Decimal(0) or dec > MAX_CNY_AMOUNT:
+        return None
+    quantized = dec.quantize(Decimal("0.01"))
+    if quantized > MAX_CNY_AMOUNT:
+        return None
+    return float(quantized)
+
+
 def extract_search_metadata_fields(fact: dict) -> dict:
     """Extract cleaned structured search metadata from a notice or procurement_project fact.
 
@@ -84,7 +142,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
     agency = fact.get("agency") if isinstance(fact.get("agency"), dict) else {}
     project_owner = fact.get("project_owner") if isinstance(fact.get("project_owner"), dict) else {}
-    for org in (buyer, agency, project_owner):
+    single_source = fact.get("single_source_supplier") if isinstance(fact.get("single_source_supplier"), dict) else {}
+    for org in (buyer, agency, project_owner, single_source):
         _add_unique(extra_identifiers, seen_ids, _safe_code(org.get("uscc")))
 
     winner_names: list[str] = []
@@ -94,6 +153,34 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     categories: list[str] = []
     seen_categories: set[str] = set()
     bid_submission_at: datetime | None = None
+    doc_obtain_end_at: datetime | None = None
+
+    lot_names: list[str] = []
+    seen_lot_names: set[str] = set()
+    lot_names_bytes = [0]
+    item_names: list[str] = []
+    seen_item_names: set[str] = set()
+    item_names_bytes = [0]
+    item_specs: list[str] = []
+    seen_item_specs: set[str] = set()
+    item_specs_bytes = [0]
+    brands: list[str] = []
+    seen_brands: set[str] = set()
+    brands_bytes = [0]
+    requirements: list[str] = []
+    seen_requirements: set[str] = set()
+    requirements_bytes = [0]
+    scopes: list[str] = []
+    seen_scopes: set[str] = set()
+    scopes_bytes = [0]
+    sme_policies: list[str] = []
+    seen_sme_policies: set[str] = set()
+    sme_policies_bytes = [0]
+    evaluation_methods: list[str] = []
+    seen_eval_methods: set[str] = set()
+    lot_proc_categories: set[str] = set()
+    consortium_vals: set[bool] = set()
+    auth_vals: set[bool] = set()
 
     for sc in fact.get("subject_categories") or []:
         if isinstance(sc, dict):
@@ -101,19 +188,64 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
 
+    def _collect_item_fields(item: dict, *, is_awarded: bool) -> None:
+        _add_bounded_unique(item_names, seen_item_names, item_names_bytes, _text_value(item.get("name")))
+        _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
+        if is_awarded:
+            _add_bounded_unique(brands, seen_brands, brands_bytes, _text_value(item.get("brand")), max_item_bytes=512)
+            _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model")))
+        else:
+            _add_bounded_unique(brands, seen_brands, brands_bytes, _text_value(item.get("brand_required")), max_item_bytes=512)
+            _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
+        for cat in item.get("categories") or []:
+            if isinstance(cat, dict):
+                _add_unique(categories, seen_categories, cat.get("code"))
+
+    def _collect_conditions(cond: object) -> None:
+        if not isinstance(cond, dict):
+            return
+        _add_bounded_unique(
+            scopes, seen_scopes, scopes_bytes, _text_value(cond.get("scope")),
+            max_item_bytes=MAX_SEARCH_SCOPE_ITEM_BYTES,
+        )
+        _add_bounded_unique(sme_policies, seen_sme_policies, sme_policies_bytes, _text_value(cond.get("sme_policy")))
+
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
+        _add_bounded_unique(lot_names, seen_lot_names, lot_names_bytes, _text_value(lot.get("name")))
+        lcat = lot.get("procurement_category")
+        if isinstance(lcat, str) and lcat.strip():
+            lot_proc_categories.add(lcat.strip())
+        eval_m = lot.get("evaluation_method")
+        if isinstance(eval_m, str) and eval_m.strip():
+            _add_unique(evaluation_methods, seen_eval_methods, eval_m)
+        if isinstance(lot.get("consortium_allowed"), bool):
+            consortium_vals.add(lot["consortium_allowed"])
+        if isinstance(lot.get("authorization_required"), bool):
+            auth_vals.add(lot["authorization_required"])
         for item in lot.get("items") or []:
             if isinstance(item, dict):
-                for cat in item.get("categories") or []:
-                    if isinstance(cat, dict):
-                        _add_unique(categories, seen_categories, cat.get("code"))
+                _collect_item_fields(item, is_awarded=False)
+        for req in lot.get("requirements") or []:
+            if isinstance(req, dict):
+                rtext = _text_value(req.get("text"))
+                _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
+                grade = _text_value(req.get("grade_required"))
+                if grade and (not rtext or grade not in rtext):
+                    _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
+        _collect_conditions(lot.get("conditions"))
         for ddl in lot.get("deadlines") or []:
-            if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
-                at = _instant_dt(ddl.get("at"))
-                if at is not None and (bid_submission_at is None or at < bid_submission_at):
-                    bid_submission_at = at
+            if not isinstance(ddl, dict):
+                continue
+            dtype = ddl.get("type")
+            at = _instant_dt(ddl.get("at"))
+            if at is None:
+                continue
+            if dtype == "bid_submission" and (bid_submission_at is None or at < bid_submission_at):
+                bid_submission_at = at
+            elif dtype == "doc_obtain_end" and (doc_obtain_end_at is None or at < doc_obtain_end_at):
+                doc_obtain_end_at = at
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
                 continue
@@ -121,10 +253,25 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 _collect_org(br.get("bidder"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
                 for member in br.get("consortium_members") or []:
                     _collect_org(member, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+            for aitem in br.get("awarded_items") or []:
+                if isinstance(aitem, dict):
+                    _collect_item_fields(aitem, is_awarded=True)
 
     contract = fact.get("contract")
-    if isinstance(contract, dict) and fact.get("notice_type") == "contract":
-        _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+    if isinstance(contract, dict):
+        if fact.get("notice_type") == "contract":
+            _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+        _collect_conditions(contract.get("conditions"))
+        for citem in contract.get("items") or []:
+            if isinstance(citem, dict):
+                _collect_item_fields(citem, is_awarded=True)
+
+    acceptance = fact.get("acceptance")
+    if isinstance(acceptance, dict):
+        _add_bounded_unique(
+            scopes, seen_scopes, scopes_bytes, _text_value(acceptance.get("scope")),
+            max_item_bytes=MAX_SEARCH_SCOPE_ITEM_BYTES,
+        )
 
     for uscc in winner_usccs:
         _add_unique(extra_identifiers, seen_ids, _safe_code(uscc))
@@ -133,7 +280,13 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if extra_identifiers:
         out["extra_identifiers"] = extra_identifiers[:64]
 
-    for key in ("procurement_category", "method", "trading_system"):
+    proc_cat = fact.get("procurement_category")
+    if isinstance(proc_cat, str) and proc_cat.strip():
+        out["procurement_category"] = proc_cat.strip()
+    elif len(lot_proc_categories) == 1:
+        out["procurement_category"] = next(iter(lot_proc_categories))
+
+    for key in ("method", "trading_system"):
         val = fact.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
@@ -141,12 +294,39 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if categories:
         out["categories"] = categories[:64]
 
-    for key, org in (("buyer", buyer), ("agency", agency), ("project_owner", project_owner)):
+    for key, org in (
+        ("buyer", buyer),
+        ("agency", agency),
+        ("project_owner", project_owner),
+        ("single_source_supplier", single_source),
+    ):
         name = _safe_org_name(org)
         if name:
             out[key] = name
 
-    safe_winners = [w for w in winner_names if len(w.encode("utf-8")) <= MAX_BUYER_NAME_BYTES][:64]
+    # Enforce a shared per-notice rich-list UTF-8 byte ceiling (6144 B) across winners and all
+    # business-text lists so a 32-notice export page is mathematically guaranteed < 1 MiB even
+    # under ensure_ascii=True CJK escaping. Prioritize highest-signal fields first.
+    notice_rich_bytes = 0
+
+    def _fit_list(values: list[str], *, max_items: int, max_field_bytes: int, max_item_bytes: int) -> list[str]:
+        nonlocal notice_rich_bytes
+        fitted: list[str] = []
+        field_bytes = 0
+        for item in values:
+            if len(fitted) >= max_items:
+                break
+            size = len(item.encode("utf-8"))
+            if size > max_item_bytes:
+                continue
+            if field_bytes + size > max_field_bytes or notice_rich_bytes + size > MAX_NOTICE_RICH_LIST_BYTES:
+                continue
+            fitted.append(item)
+            field_bytes += size
+            notice_rich_bytes += size
+        return fitted
+
+    safe_winners = _fit_list(winner_names, max_items=64, max_field_bytes=2048, max_item_bytes=MAX_BUYER_NAME_BYTES)
     if safe_winners:
         out["winners"] = safe_winners
 
@@ -154,16 +334,44 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if funding and len(funding.encode("utf-8")) <= MAX_PROJECT_CODE_BYTES:
         out["funding_source"] = funding
 
-    for key, dec in (
-        ("budget_cny", _cny_decimal(fact.get("budget"))),
-        ("max_price_cny", _cny_decimal(fact.get("max_price"))),
-        ("award_amount_cny", _derive_award_amount_cny(fact)),
+    for key, values, f_cap, i_cap in (
+        ("brands", brands, 1024, 512),
+        ("item_names", item_names, 2048, MAX_SEARCH_TEXT_ITEM_BYTES),
+        ("lot_names", lot_names, 1024, MAX_SEARCH_TEXT_ITEM_BYTES),
+        ("requirements", requirements, 2048, MAX_SEARCH_TEXT_ITEM_BYTES),
+        ("scopes", scopes, 2048, MAX_SEARCH_SCOPE_ITEM_BYTES),
+        ("sme_policies", sme_policies, 1024, MAX_SEARCH_TEXT_ITEM_BYTES),
+        ("item_specs", item_specs, 1024, MAX_SEARCH_TEXT_ITEM_BYTES),
     ):
-        if dec is not None and Decimal(0) <= dec <= Decimal("1000000000000000"):
-            out[key] = float(dec.quantize(Decimal("0.01")))
+        fitted = _fit_list(values, max_items=MAX_SEARCH_LIST_ITEMS, max_field_bytes=f_cap, max_item_bytes=i_cap)
+        if fitted:
+            out[key] = fitted
+
+    if evaluation_methods:
+        out["evaluation_methods"] = evaluation_methods[:16]
+
+    if consortium_vals:
+        out["consortium_allowed"] = True if True in consortium_vals else False
+    if auth_vals:
+        out["authorization_required"] = True if True in auth_vals else False
+
+    budget_val = _quantize_cny(_derive_lot_sum_cny(fact, "budget"))
+    max_price_val = _quantize_cny(_derive_lot_sum_cny(fact, "max_price"))
+    award_val = _quantize_cny(_derive_award_amount_cny(fact))
+    if budget_val is not None:
+        out["budget_cny"] = budget_val
+    if max_price_val is not None:
+        out["max_price_cny"] = max_price_val
+    if award_val is not None:
+        out["award_amount_cny"] = award_val
+    effective_val = budget_val if budget_val is not None else (max_price_val if max_price_val is not None else award_val)
+    if effective_val is not None:
+        out["effective_amount_cny"] = effective_val
 
     if bid_submission_at is not None and bid_submission_at.tzinfo is not None:
         out["bid_submission_at"] = bid_submission_at
+    if doc_obtain_end_at is not None and doc_obtain_end_at.tzinfo is not None:
+        out["doc_obtain_end_at"] = doc_obtain_end_at
 
     return out
 

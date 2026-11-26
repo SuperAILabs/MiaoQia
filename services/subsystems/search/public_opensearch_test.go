@@ -242,32 +242,51 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 
 	budget := 1250000.5
 	award := 1180000.0
+	eff := 1250000.5
 	ddl := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	docEnd := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	consortium := false
+	authReq := true
 	m := PublicMutation{
-		Ref:                 api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000001", Version: "2"},
-		Revision:            2,
-		Identifiers:         []string{"ntc_01M89W00000000000000000001", "APP-2026-01", "91340100MA2ABCDEFG"},
-		Region:              "340104",
-		NoticeType:          "tender",
-		ProcurementCategory: "services",
-		Categories:          []string{"municipal_infrastructure", "security_weak_current"},
-		Method:              "open_tender",
-		TradingSystem:       "government_procurement",
-		Buyer:               "合肥市蜀山区测试医院",
-		Agency:              "安徽测试招标代理有限公司",
-		ProjectOwner:        "蜀山区建设中心",
-		Winners:             []string{"中标科技股份有限公司"},
-		FundingSource:       "财政资金",
-		BudgetCNY:           &budget,
-		AwardAmountCNY:      &award,
-		BidSubmissionAt:     &ddl,
-		Title:               "智慧医疗系统采购公告",
+		Ref:                   api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000001", Version: "2"},
+		Revision:              2,
+		Identifiers:           []string{"ntc_01M89W00000000000000000001", "APP-2026-01", "91340100MA2ABCDEFG"},
+		Region:                "340104",
+		NoticeType:            "tender",
+		ProcurementCategory:   "services",
+		Categories:            []string{"municipal_infrastructure", "security_weak_current"},
+		Method:                "open_tender",
+		TradingSystem:         "government_procurement",
+		Buyer:                 "合肥市蜀山区测试医院",
+		Agency:                "安徽测试招标代理有限公司",
+		ProjectOwner:          "蜀山区建设中心",
+		Winners:               []string{"中标科技股份有限公司"},
+		SingleSourceSupplier:  "迈瑞医疗国际有限公司",
+		FundingSource:         "财政资金",
+		LotNames:              []string{"标包一"},
+		ItemNames:             []string{"超声诊断仪"},
+		ItemSpecs:             []string{"Resona R9"},
+		Brands:                []string{"迈瑞"},
+		Requirements:          []string{"具备医疗器械经营许可证"},
+		Scopes:                []string{"全院设备供货与安装"},
+		SMEPolicies:           []string{"专门面向中小企业采购"},
+		EvaluationMethods:     []string{"comprehensive_scoring"},
+		ConsortiumAllowed:     &consortium,
+		AuthorizationRequired: &authReq,
+		BudgetCNY:             &budget,
+		AwardAmountCNY:        &award,
+		EffectiveAmountCNY:    &eff,
+		BidSubmissionAt:       &ddl,
+		DocObtainEndAt:        &docEnd,
+		Title:                 "智慧医疗系统采购公告",
 	}
 	doc, err := m.document()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget || doc.Digest == "" {
+	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget ||
+		len(doc.Brands) != 1 || doc.AuthorizationRequired == nil || !*doc.AuthorizationRequired ||
+		doc.EffectiveAmountCNY == nil || *doc.EffectiveAmountCNY != eff || doc.DocObtainEndAt == nil || doc.Digest == "" {
 		t.Fatalf("rich metadata missing from document: %+v", doc)
 	}
 	// Withdrawn tombstones must clear all metadata fields cleanly.
@@ -276,7 +295,10 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !tomb.Withdrawn || len(tomb.Region) != 0 || tomb.Buyer != "" || tomb.BudgetCNY != nil || tomb.BidSubmissionAt != nil || len(tomb.Winners) != 0 || tomb.Title != "" {
+	if !tomb.Withdrawn || len(tomb.Region) != 0 || tomb.Buyer != "" || tomb.BudgetCNY != nil ||
+		tomb.EffectiveAmountCNY != nil || tomb.BidSubmissionAt != nil || tomb.DocObtainEndAt != nil ||
+		len(tomb.Winners) != 0 || len(tomb.Brands) != 0 || len(tomb.Requirements) != 0 ||
+		tomb.ConsortiumAllowed != nil || tomb.AuthorizationRequired != nil || tomb.Title != "" {
 		t.Fatalf("withdrawn tombstone retained metadata: %+v", tomb)
 	}
 }

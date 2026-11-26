@@ -126,9 +126,11 @@ def test_exact_dto_for_notice_and_project(plane, export):
     allowed = {
         "ref", "revision", "withdrawn", "identifiers", "region", "notice_type",
         "procurement_category", "categories", "method", "trading_system",
-        "buyer", "agency", "project_owner", "winners", "funding_source",
-        "budget_cny", "max_price_cny", "award_amount_cny",
-        "published_at", "bid_submission_at", "title",
+        "buyer", "agency", "project_owner", "winners", "single_source_supplier", "funding_source",
+        "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies",
+        "evaluation_methods", "consortium_allowed", "authorization_required",
+        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny",
+        "published_at", "bid_submission_at", "doc_obtain_end_at", "title",
     }
     assert all(set(row) <= allowed and row["withdrawn"] is False for row in rows)
     if notice.get("buyer", {}).get("name_raw"):
@@ -590,3 +592,136 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     assert "budget_cny" not in extract_search_metadata_fields(usd_fact)
     pending_award = {**fact, "result_details_pending": True}
     assert "award_amount_cny" not in extract_search_metadata_fields(pending_award)
+
+    # Slice 2 rich lot/item/requirement/condition/awarded_item metadata & lot-sum budget/max_price fallback.
+    rich_fact = {
+        "id": "ntc_01M89W00000000000000000003",
+        "version": 1,
+        "notice_type": "award",
+        "single_source_supplier": {"name_raw": "迈瑞医疗国际有限公司", "uscc": "914403007084678371"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "超声影像核心包"},
+                "procurement_category": "goods",
+                "budget": {"value": "1500000.004", "currency": "CNY"},
+                "max_price": {"value": "1400000.00", "currency": "CNY"},
+                "evaluation_method": "comprehensive_scoring",
+                "consortium_allowed": False,
+                "authorization_required": True,
+                "items": [{
+                    "name": {"value": "便携式彩超"},
+                    "spec": {"value": "全身应用型"},
+                    "brand_required": {"value": "GE"},
+                    "model_required": {"value": "LOGIQ"},
+                }],
+                "requirements": [{
+                    "kind": "qualification",
+                    "text": {"value": "具备医疗器械经营许可证"},
+                    "grade_required": {"value": "二级及以上"},
+                }],
+                "conditions": {
+                    "scope": {"value": "全院超声主机供货安装调试"},
+                    "sme_policy": {"value": "专门面向中小企业采购"},
+                },
+                "deadlines": [{"type": "doc_obtain_end", "at": {"value": "2026-12-05T09:00:00Z"}}],
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "2800000.00", "currency": "CNY"},
+                    "bidder": {"name_raw": "迈瑞医疗国际有限公司"},
+                    "awarded_items": [{
+                        "name": {"value": "彩色多普勒超声诊断仪"},
+                        "brand": {"value": "迈瑞"},
+                        "model": {"value": "Resona R9"},
+                    }],
+                }],
+            },
+            {
+                "lot_key": "2",
+                "procurement_category": "goods",
+                "budget": {"value": "1500000.004", "currency": "CNY"},
+                "max_price": {"value": "1450000.00", "currency": "CNY"},
+                "consortium_allowed": False,
+            },
+        ],
+    }
+    rmeta = extract_search_metadata_fields(rich_fact)
+    assert rmeta["procurement_category"] == "goods"
+    assert rmeta["single_source_supplier"] == "迈瑞医疗国际有限公司"
+    assert "914403007084678371" in rmeta["extra_identifiers"]
+    assert rmeta["lot_names"] == ["超声影像核心包"]
+    assert rmeta["item_names"] == ["便携式彩超", "彩色多普勒超声诊断仪"]
+    assert rmeta["item_specs"] == ["全身应用型", "LOGIQ", "Resona R9"]
+    assert rmeta["brands"] == ["GE", "迈瑞"]
+    assert rmeta["requirements"] == ["具备医疗器械经营许可证", "二级及以上"]
+    assert rmeta["scopes"] == ["全院超声主机供货安装调试"]
+    assert rmeta["sme_policies"] == ["专门面向中小企业采购"]
+    assert rmeta["evaluation_methods"] == ["comprehensive_scoring"]
+    assert rmeta["consortium_allowed"] is False
+    assert rmeta["authorization_required"] is True
+    assert rmeta["budget_cny"] == 3000000.01
+    assert rmeta["max_price_cny"] == 2850000.0
+    assert rmeta["award_amount_cny"] == 2800000.0
+    assert rmeta["effective_amount_cny"] == 3000000.01
+    assert rmeta["doc_obtain_end_at"].isoformat() == "2026-12-05T09:00:00+00:00"
+
+    # Top-level non-CNY budget/max_price must NOT fall through to CNY lot sums (Go authority parity).
+    usd_top_cny_lot = {
+        "id": "ntc_01M89W00000000000000000004",
+        "notice_type": "tender",
+        "budget": {"value": "100000", "currency": "USD"},
+        "max_price": {"value": "95000", "currency": "USD"},
+        "lots": [{"lot_key": "1", "budget": {"value": "700000", "currency": "CNY"}, "max_price": {"value": "650000", "currency": "CNY"}}],
+    }
+    umeta = extract_search_metadata_fields(usd_top_cny_lot)
+    assert "budget_cny" not in umeta
+    assert "max_price_cny" not in umeta
+    assert "effective_amount_cny" not in umeta
+
+    # Worst-case 32-notice enriched CJK export page must stay strictly under SEARCH_EXPORT_MAX_BODY (1 MiB)
+    # under BOTH ensure_ascii=True (internal_http) and ensure_ascii=False (search_build) serialization.
+    from miaoqia.kernel.jsoncodec import loads as strict_loads
+    from miaoqia.runtime_data.search_projection import SEARCH_EXPORT_MAX_BODY
+
+    heavy_fact = {
+        "id": "ntc_01M89W00000000000000000005",
+        "version": 1,
+        "notice_type": "award",
+        "buyer": {"name_raw": "某市第一人民医院" * 20, "uscc": "12430400445339123X"},
+        "agency": {"name_raw": "某省招标代理公司" * 20, "uscc": "91430400MA4L00001A"},
+        "project_owner": {"name_raw": "某市卫健建设中心" * 20},
+        "single_source_supplier": {"name_raw": "某医疗科技公司" * 20},
+        "funding_source": {"value": "财政专项资金" * 15},
+        "lots": [
+            {
+                "lot_key": str(i),
+                "name": {"value": f"标包名称第{i}包" + "核心设备采购" * 15},
+                "items": [{"name": {"value": f"标的{i}_{j}" + "彩色多普勒超声" * 10}, "spec": {"value": f"参数{i}_{j}" + "高频探头" * 10}, "brand_required": {"value": f"品牌{i}_{j}" + "迈瑞" * 5}} for j in range(10)],
+                "requirements": [{"kind": "qualification", "text": {"value": f"资质要求{i}_{j}" + "医疗器械经营许可证" * 10}} for j in range(10)],
+                "conditions": {"scope": {"value": f"采购范围{i}" + "全院安装调试维保" * 30}, "sme_policy": {"value": f"政策{i}" + "专门面向中小企业" * 20}},
+                "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": f"中标供应商{i}_{j}" + "科技有限公司" * 10}} for j in range(10)],
+            }
+            for i in range(4)
+        ],
+    }
+    heavy_meta = extract_search_metadata_fields(heavy_fact)
+    page_32 = {
+        "mutations": [
+            {
+                "ref": {"kind": "notice", "domain": "INF-PROC", "id": f"ntc_01M89W000000000000000000{idx:02d}", "version": "1"},
+                "revision": 1,
+                "withdrawn": False,
+                "identifiers": [f"ntc_01M89W000000000000000000{idx:02d}", "PRJ-2026-888"],
+                "title": "某市三甲医院高端医疗设备采购中标结果公告" * 3,
+                **heavy_meta,
+            }
+            for idx in range(32)
+        ]
+    }
+    raw_ascii = json.dumps(page_32, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    raw_utf8 = json.dumps(page_32, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    assert len(raw_utf8) < SEARCH_EXPORT_MAX_BODY
+    assert len(raw_ascii) < SEARCH_EXPORT_MAX_BODY
+    assert strict_loads(raw_ascii, max_body=SEARCH_EXPORT_MAX_BODY)["mutations"][0]["brands"]

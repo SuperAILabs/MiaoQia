@@ -275,10 +275,13 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 32
 
     def __init__(
-        self, address, tls: TLS, delegations, identity, routes, *, timeout=5.0, certificate_services=None
+        self, address, tls: TLS, delegations, identity, routes, *, timeout=5.0, certificate_services=None,
+        max_response_body=MAX_BODY,
     ):
         if not 0 < timeout <= 5:
             raise ValueError("internal admission configuration required")
+        if type(max_response_body) is not int or not MAX_BODY <= max_response_body <= (1 << 20):
+            raise ValueError("invalid max_response_body")
         if certificate_services is None:
             if not delegations or identity is None:
                 raise ValueError("internal admission configuration required")
@@ -305,6 +308,7 @@ class Server(ThreadingHTTPServer):
             routes,
         )
         self.timeout_budget = timeout
+        self.max_response_body = max_response_body
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(address, Handler)
 
@@ -422,10 +426,11 @@ class Handler(BaseHTTPRequestHandler):
         # Serialize and validate exactly once before any header.  Re-parse with
         # the strict codec to reject NaN, duplicate keys, and excessive depth.
         try:
+            max_resp = self.server.max_response_body
             raw = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
-            if len(raw) > MAX_BODY:
+            if len(raw) > max_resp:
                 raise ValueError("JSON too large")
-            loads(raw)
+            loads(raw, max_body=max_resp)
             if status == 200 and finalizer is not None:
                 if context is None:
                     raise Problem(503)

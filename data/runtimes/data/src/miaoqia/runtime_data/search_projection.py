@@ -149,9 +149,13 @@ def route(projection):
     return handle
 
 
+SEARCH_EXPORT_MAX_BODY = 1 << 20
+
+
 def server(address, tls, projection):
     return Server(address, tls, (), None, {PATH: (OPERATION, route(projection))},
-                  certificate_services={(CLIENT_PEER, OPERATION)})
+                  certificate_services={(CLIENT_PEER, OPERATION)},
+                  max_response_body=SEARCH_EXPORT_MAX_BODY)
 
 
 @contextmanager
@@ -232,7 +236,7 @@ def main():
         with _assembly(os.environ) as projection, reqctx.use(SNAPSHOT_CALLER):
             prepared = projection.prepare_snapshot_page(handles, deadline=deadline)
             output = json.dumps({"mutations": prepared.mutations}, ensure_ascii=False, allow_nan=False)
-            if len(output.encode()) > MAX_BODY:
+            if len(output.encode()) > SEARCH_EXPORT_MAX_BODY:
                 raise ProjectionUnavailable("snapshot page response too large")
             prepared.confirm(deadline=deadline)
             print(output)

@@ -14,8 +14,8 @@ def _pairs(pairs):
     return result
 
 
-def loads(body):
-    if len(body) > MAX_BODY:
+def loads(body, *, max_body=MAX_BODY):
+    if len(body) > max_body:
         raise ValueError("JSON too large")
     value = json.loads(
         body,

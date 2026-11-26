@@ -40,7 +40,7 @@ from miaoqia.domain_intelligence.application.search_snapshot import (
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.jsoncodec import MAX_BODY
 
-from .search_projection import SNAPSHOT_CALLER, _assembly
+from .search_projection import SEARCH_EXPORT_MAX_BODY, SNAPSHOT_CALLER, _assembly
 from .search_snapshot import _capture
 
 DEFAULT_PAGE_TIMEOUT_SECONDS = 15.0
@@ -216,8 +216,8 @@ def run_build(
                     allow_nan=False,
                     separators=(",", ":"),
                 ).encode("utf-8")
-                if len(body) > MAX_BODY:
-                    raise ProjectionUnavailable(f"snapshot page {idx} exceeds MAX_BODY ({len(body)} bytes)")
+                if len(body) > SEARCH_EXPORT_MAX_BODY:
+                    raise ProjectionUnavailable(f"snapshot page {idx} exceeds SEARCH_EXPORT_MAX_BODY ({len(body)} bytes)")
                 prepared.confirm(deadline=deadline)
                 cmd = "seal" if idx == total_pages - 1 else "load"
                 run_platform([cmd, generation, snapshot_id], body, cmd_timeout_seconds)

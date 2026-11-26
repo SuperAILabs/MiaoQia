@@ -61,54 +61,80 @@ func NewPublicOpenSearch(endpoint, namespace string, client *http.Client) (*Publ
 // domain and stable ID. Version identifies the exact owner record; Revision is
 // its ordering token for the projection, including withdrawals and merges.
 type PublicMutation struct {
-	Ref                 api.PublicRef
-	Revision            int64
-	Withdrawn           bool
-	Identifiers         []string
-	Region              string
-	NoticeType          string
-	ProcurementCategory string
-	Categories          []string
-	Method              string
-	TradingSystem       string
-	Buyer               string
-	Agency              string
-	ProjectOwner        string
-	Winners             []string
-	FundingSource       string
-	BudgetCNY           *float64
-	MaxPriceCNY         *float64
-	AwardAmountCNY      *float64
-	PublishedAt         *time.Time
-	BidSubmissionAt     *time.Time
-	Title               string
-	Text                string
+	Ref                   api.PublicRef
+	Revision              int64
+	Withdrawn             bool
+	Identifiers           []string
+	Region                string
+	NoticeType            string
+	ProcurementCategory   string
+	Categories            []string
+	Method                string
+	TradingSystem         string
+	Buyer                 string
+	Agency                string
+	ProjectOwner          string
+	Winners               []string
+	SingleSourceSupplier  string
+	FundingSource         string
+	LotNames              []string
+	ItemNames             []string
+	ItemSpecs             []string
+	Brands                []string
+	Requirements          []string
+	Scopes                []string
+	SMEPolicies           []string
+	EvaluationMethods     []string
+	ConsortiumAllowed     *bool
+	AuthorizationRequired *bool
+	BudgetCNY             *float64
+	MaxPriceCNY           *float64
+	AwardAmountCNY        *float64
+	EffectiveAmountCNY    *float64
+	PublishedAt           *time.Time
+	BidSubmissionAt       *time.Time
+	DocObtainEndAt        *time.Time
+	Title                 string
+	Text                  string
 }
 
 type publicDocument struct {
-	Ref                 api.PublicRef `json:"ref"`
-	Key                 string        `json:"key"`
-	Withdrawn           bool          `json:"withdrawn"`
-	Identifiers         []string      `json:"identifiers,omitempty"`
-	Region              []string      `json:"region,omitempty"`
-	NoticeType          string        `json:"notice_type,omitempty"`
-	ProcurementCategory string        `json:"procurement_category,omitempty"`
-	Categories          []string      `json:"categories,omitempty"`
-	Method              string        `json:"method,omitempty"`
-	TradingSystem       string        `json:"trading_system,omitempty"`
-	Buyer               string        `json:"buyer,omitempty"`
-	Agency              string        `json:"agency,omitempty"`
-	ProjectOwner        string        `json:"project_owner,omitempty"`
-	Winners             []string      `json:"winners,omitempty"`
-	FundingSource       string        `json:"funding_source,omitempty"`
-	BudgetCNY           *float64      `json:"budget_cny,omitempty"`
-	MaxPriceCNY         *float64      `json:"max_price_cny,omitempty"`
-	AwardAmountCNY      *float64      `json:"award_amount_cny,omitempty"`
-	PublishedAt         *time.Time    `json:"published_at,omitempty"`
-	BidSubmissionAt     *time.Time    `json:"bid_submission_at,omitempty"`
-	Title               string        `json:"title,omitempty"`
-	Text                string        `json:"text,omitempty"`
-	Digest              string        `json:"digest,omitempty"`
+	Ref                   api.PublicRef `json:"ref"`
+	Key                   string        `json:"key"`
+	Withdrawn             bool          `json:"withdrawn"`
+	Identifiers           []string      `json:"identifiers,omitempty"`
+	Region                []string      `json:"region,omitempty"`
+	NoticeType            string        `json:"notice_type,omitempty"`
+	ProcurementCategory   string        `json:"procurement_category,omitempty"`
+	Categories            []string      `json:"categories,omitempty"`
+	Method                string        `json:"method,omitempty"`
+	TradingSystem         string        `json:"trading_system,omitempty"`
+	Buyer                 string        `json:"buyer,omitempty"`
+	Agency                string        `json:"agency,omitempty"`
+	ProjectOwner          string        `json:"project_owner,omitempty"`
+	Winners               []string      `json:"winners,omitempty"`
+	SingleSourceSupplier  string        `json:"single_source_supplier,omitempty"`
+	FundingSource         string        `json:"funding_source,omitempty"`
+	LotNames              []string      `json:"lot_names,omitempty"`
+	ItemNames             []string      `json:"item_names,omitempty"`
+	ItemSpecs             []string      `json:"item_specs,omitempty"`
+	Brands                []string      `json:"brands,omitempty"`
+	Requirements          []string      `json:"requirements,omitempty"`
+	Scopes                []string      `json:"scopes,omitempty"`
+	SMEPolicies           []string      `json:"sme_policies,omitempty"`
+	EvaluationMethods     []string      `json:"evaluation_methods,omitempty"`
+	ConsortiumAllowed     *bool         `json:"consortium_allowed,omitempty"`
+	AuthorizationRequired *bool         `json:"authorization_required,omitempty"`
+	BudgetCNY             *float64      `json:"budget_cny,omitempty"`
+	MaxPriceCNY           *float64      `json:"max_price_cny,omitempty"`
+	AwardAmountCNY        *float64      `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY    *float64      `json:"effective_amount_cny,omitempty"`
+	PublishedAt           *time.Time    `json:"published_at,omitempty"`
+	BidSubmissionAt       *time.Time    `json:"bid_submission_at,omitempty"`
+	DocObtainEndAt        *time.Time    `json:"doc_obtain_end_at,omitempty"`
+	Title                 string        `json:"title,omitempty"`
+	Text                  string        `json:"text,omitempty"`
+	Digest                string        `json:"digest,omitempty"`
 }
 
 func validPublicKind(kind api.PublicKind) bool {
@@ -168,7 +194,8 @@ func (m PublicMutation) document() (publicDocument, error) {
 	}
 	doc := publicDocument{Ref: m.Ref, Key: publicKey(m.Ref), Withdrawn: m.Withdrawn}
 	if !m.Withdrawn {
-		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) || !validPublicAmount(m.AwardAmountCNY) {
+		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) ||
+			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) {
 			return publicDocument{}, errors.New("search: projection amount out of bounds")
 		}
 		doc.Identifiers = m.Identifiers
@@ -182,12 +209,25 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.Agency = m.Agency
 		doc.ProjectOwner = m.ProjectOwner
 		doc.Winners = m.Winners
+		doc.SingleSourceSupplier = m.SingleSourceSupplier
 		doc.FundingSource = m.FundingSource
+		doc.LotNames = m.LotNames
+		doc.ItemNames = m.ItemNames
+		doc.ItemSpecs = m.ItemSpecs
+		doc.Brands = m.Brands
+		doc.Requirements = m.Requirements
+		doc.Scopes = m.Scopes
+		doc.SMEPolicies = m.SMEPolicies
+		doc.EvaluationMethods = m.EvaluationMethods
+		doc.ConsortiumAllowed = m.ConsortiumAllowed
+		doc.AuthorizationRequired = m.AuthorizationRequired
 		doc.BudgetCNY = m.BudgetCNY
 		doc.MaxPriceCNY = m.MaxPriceCNY
 		doc.AwardAmountCNY = m.AwardAmountCNY
+		doc.EffectiveAmountCNY = m.EffectiveAmountCNY
 		doc.PublishedAt = m.PublishedAt
 		doc.BidSubmissionAt = m.BidSubmissionAt
+		doc.DocObtainEndAt = m.DocObtainEndAt
 		doc.Title = m.Title
 		doc.Text = m.Text
 	}
@@ -225,12 +265,25 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "agency": {"type": "text", "analyzer": "cjk"},
 	      "project_owner": {"type": "text", "analyzer": "cjk"},
 	      "winners": {"type": "text", "analyzer": "cjk"},
+	      "single_source_supplier": {"type": "text", "analyzer": "cjk"},
 	      "funding_source": {"type": "text", "analyzer": "cjk"},
+	      "lot_names": {"type": "text", "analyzer": "cjk"},
+	      "item_names": {"type": "text", "analyzer": "cjk"},
+	      "item_specs": {"type": "text", "analyzer": "cjk"},
+	      "brands": {"type": "text", "analyzer": "cjk"},
+	      "requirements": {"type": "text", "analyzer": "cjk"},
+	      "scopes": {"type": "text", "analyzer": "cjk"},
+	      "sme_policies": {"type": "text", "analyzer": "cjk"},
+	      "evaluation_methods": {"type": "keyword"},
+	      "consortium_allowed": {"type": "boolean"},
+	      "authorization_required": {"type": "boolean"},
 	      "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "published_at": {"type": "date"},
 	      "bid_submission_at": {"type": "date"},
+	      "doc_obtain_end_at": {"type": "date"},
 	      "title": {"type": "text", "analyzer": "cjk"},
 	      "text": {"type": "text", "analyzer": "cjk"},
 	      "digest": {"type": "keyword", "index": false, "doc_values": false}

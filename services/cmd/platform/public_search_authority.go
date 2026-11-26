@@ -143,15 +143,26 @@ func publicOrganizationRequest(ref searchapi.PublicRef) (dataapi.PublicOrganizat
 }
 
 func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
-	return q.ProcurementCategory != "" || q.Category != "" || q.Method != "" ||
-		q.TradingSystem != "" || q.Buyer != "" || q.Agency != "" || q.ProjectOwner != "" ||
-		q.Winner != "" || q.FundingSource != "" || q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil ||
-		q.MinAwardCNY != nil || q.MaxAwardCNY != nil || q.DeadlineFrom != nil || q.DeadlineBefore != nil
+	return q.ProcurementCategory != "" || len(q.ProcurementCategories) != 0 ||
+		q.Category != "" || len(q.Categories) != 0 ||
+		q.Method != "" || len(q.Methods) != 0 ||
+		q.TradingSystem != "" || len(q.TradingSystems) != 0 ||
+		q.Buyer != "" || q.Agency != "" || q.ProjectOwner != "" ||
+		q.Winner != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
+		q.Brand != "" || q.Requirement != "" || q.SMEPolicy != "" ||
+		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil ||
+		q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil ||
+		q.MinMaxPriceCNY != nil || q.MaxMaxPriceCNY != nil ||
+		q.MinAwardCNY != nil || q.MaxAwardCNY != nil ||
+		q.MinAmountCNY != nil || q.MaxAmountCNY != nil ||
+		q.DeadlineFrom != nil || q.DeadlineBefore != nil ||
+		q.DocObtainFrom != nil || q.DocObtainBefore != nil
 }
 
 func (a publicSearchAuthority) confirmOrganization(ctx context.Context, q searchapi.PublicQuery, ref searchapi.PublicRef, request dataapi.PublicOrganizationRequest) (searchapi.PublicHit, error) {
 	var hit searchapi.PublicHit
-	if q.Region != "" || q.NoticeType != "" || q.From != nil || q.Before != nil || hasProcurementMetaFilter(q) {
+	if q.Region != "" || len(q.Regions) != 0 || q.NoticeType != "" || len(q.NoticeTypes) != 0 ||
+		q.From != nil || q.Before != nil || hasProcurementMetaFilter(q) {
 		return hit, nil
 	}
 	reader, ok := a.reader.(dataread.PublicOrganizationReader)
@@ -167,7 +178,7 @@ func (a publicSearchAuthority) confirmOrganization(ctx context.Context, q search
 	}
 	if !a.discoveryAllows(value.RightsTags) ||
 		(q.Identifier != "" && q.Identifier != ref.ID && q.Identifier != value.Uscc) ||
-		(q.Text != "" && !strings.Contains(strings.ToLower(value.Name), strings.ToLower(q.Text))) {
+		(q.Text != "" && !tokensMatchAny([]string{value.Name}, q.Text)) {
 		return hit, nil
 	}
 	return searchapi.PublicHit{Ref: ref, Title: value.Name}, nil
@@ -201,8 +212,10 @@ func (a publicSearchAuthority) confirmChunk(ctx context.Context, q searchapi.Pub
 	if !a.discoveryAllows(value.RightsTags) ||
 		(q.Identifier != "" && q.Identifier != ref.ID && !slices.Contains(value.Metadata.Identifiers, q.Identifier)) ||
 		(q.Region != "" && !regionMatches(value.Metadata.Region.Or(""), q.Region)) ||
+		(len(q.Regions) != 0 && !regionMatchesAny(value.Metadata.Region.Or(""), q.Regions)) ||
 		(q.NoticeType != "" && q.NoticeType != value.Metadata.NoticeType.Or("")) ||
-		(q.Text != "" && !strings.Contains(strings.ToLower(value.Text), strings.ToLower(q.Text))) {
+		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, value.Metadata.NoticeType.Or(""))) ||
+		(q.Text != "" && !tokensMatchAny([]string{value.Text}, q.Text)) {
 		return hit, nil
 	}
 	date, dated := value.Metadata.PublishedAt.Get()
@@ -288,6 +301,68 @@ type publicMoneyField struct {
 	Currency string `json:"currency"`
 }
 
+type publicCategoryCode struct {
+	Code string `json:"code"`
+}
+
+type publicItemFields struct {
+	Name          contracts.Text       `json:"name"`
+	Spec          contracts.Text       `json:"spec"`
+	BrandRequired contracts.Text       `json:"brand_required"`
+	ModelRequired contracts.Text       `json:"model_required"`
+	Categories    []publicCategoryCode `json:"categories"`
+}
+
+type publicAwardedItemFields struct {
+	Name       contracts.Text       `json:"name"`
+	Spec       contracts.Text       `json:"spec"`
+	Brand      contracts.Text       `json:"brand"`
+	Model      contracts.Text       `json:"model"`
+	Categories []publicCategoryCode `json:"categories"`
+}
+
+type publicRequirementFields struct {
+	Kind          string         `json:"kind"`
+	Text          contracts.Text `json:"text"`
+	GradeRequired contracts.Text `json:"grade_required"`
+}
+
+type publicConditionsFields struct {
+	Scope     contracts.Text `json:"scope"`
+	SMEPolicy contracts.Text `json:"sme_policy"`
+}
+
+type publicDeadlineFields struct {
+	Type string             `json:"type"`
+	At   *contracts.Instant `json:"at"`
+}
+
+type publicBidResultFields struct {
+	Stage             string                    `json:"stage"`
+	ResultKind        string                    `json:"result_kind"`
+	IsWinner          *bool                     `json:"is_winner"`
+	PriceKind         string                    `json:"price_kind"`
+	Price             *publicMoneyField         `json:"price"`
+	Bidder            *publicOrgField           `json:"bidder"`
+	ConsortiumMembers []publicOrgField          `json:"consortium_members"`
+	AwardedItems      []publicAwardedItemFields `json:"awarded_items"`
+}
+
+type publicLotFields struct {
+	Name                  contracts.Text            `json:"name"`
+	ProcurementCategory   string                    `json:"procurement_category"`
+	Budget                *publicMoneyField         `json:"budget"`
+	MaxPrice              *publicMoneyField         `json:"max_price"`
+	EvaluationMethod      string                    `json:"evaluation_method"`
+	ConsortiumAllowed     *bool                     `json:"consortium_allowed"`
+	AuthorizationRequired *bool                     `json:"authorization_required"`
+	Items                 []publicItemFields        `json:"items"`
+	Requirements          []publicRequirementFields `json:"requirements"`
+	Conditions            *publicConditionsFields   `json:"conditions"`
+	Deadlines             []publicDeadlineFields    `json:"deadlines"`
+	BidResults            []publicBidResultFields   `json:"bid_results"`
+}
+
 type publicFactFields struct {
 	Domain               string                                 `json:"info_domain"`
 	Classification       contracts.PublicFactMetaClassification `json:"classification"`
@@ -304,6 +379,7 @@ type publicFactFields struct {
 	Buyer                *publicOrgField                        `json:"buyer"`
 	Agency               *publicOrgField                        `json:"agency"`
 	ProjectOwner         *publicOrgField                        `json:"project_owner"`
+	SingleSourceSupplier *publicOrgField                        `json:"single_source_supplier"`
 	FundingSource        contracts.Text                         `json:"funding_source"`
 	Budget               *publicMoneyField                      `json:"budget"`
 	MaxPrice             *publicMoneyField                      `json:"max_price"`
@@ -311,35 +387,19 @@ type publicFactFields struct {
 	ResultDetailsPending bool                                   `json:"result_details_pending"`
 	PublishedAt          *contracts.Instant                     `json:"published_at"`
 	SubjectCategories    []struct {
-		Category struct {
-			Code string `json:"code"`
-		} `json:"category"`
+		Category publicCategoryCode `json:"category"`
 	} `json:"subject_categories"`
-	Lots []struct {
-		Items []struct {
-			Categories []struct {
-				Code string `json:"code"`
-			} `json:"categories"`
-		} `json:"items"`
-		Deadlines []struct {
-			Type string             `json:"type"`
-			At   *contracts.Instant `json:"at"`
-		} `json:"deadlines"`
-		BidResults []struct {
-			Stage             string            `json:"stage"`
-			ResultKind        string            `json:"result_kind"`
-			IsWinner          *bool             `json:"is_winner"`
-			PriceKind         string            `json:"price_kind"`
-			Price             *publicMoneyField `json:"price"`
-			Bidder            *publicOrgField   `json:"bidder"`
-			ConsortiumMembers []publicOrgField  `json:"consortium_members"`
-		} `json:"bid_results"`
-	} `json:"lots"`
+	Lots     []publicLotFields `json:"lots"`
 	Contract *struct {
-		AmountKind string            `json:"amount_kind"`
-		Amount     *publicMoneyField `json:"amount"`
-		Supplier   *publicOrgField   `json:"supplier"`
+		AmountKind string                    `json:"amount_kind"`
+		Amount     *publicMoneyField         `json:"amount"`
+		Supplier   *publicOrgField           `json:"supplier"`
+		Conditions *publicConditionsFields   `json:"conditions"`
+		Items      []publicAwardedItemFields `json:"items"`
 	} `json:"contract"`
+	Acceptance *struct {
+		Scope contracts.Text `json:"scope"`
+	} `json:"acceptance"`
 }
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
@@ -503,6 +563,102 @@ func (f publicFactFields) winners() (names []string, usccs []string) {
 	return names, usccs
 }
 
+func regionMatchesAny(factCode string, queryCodes []string) bool {
+	if len(queryCodes) == 0 {
+		return true
+	}
+	for _, qc := range queryCodes {
+		if regionMatches(factCode, qc) {
+			return true
+		}
+	}
+	return false
+}
+
+func tokensMatchAny(fields []string, query string) bool {
+	tokens := strings.Fields(strings.ToLower(query))
+	if len(tokens) == 0 {
+		return true
+	}
+	lowered := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if trimmed := strings.TrimSpace(f); trimmed != "" {
+			lowered = append(lowered, strings.ToLower(trimmed))
+		}
+	}
+	if len(lowered) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		matched := false
+		for _, hay := range lowered {
+			if strings.Contains(hay, tok) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func (f publicFactFields) deriveLotSumCNY(top *publicMoneyField, lotGetter func(publicLotFields) *publicMoneyField) (float64, bool) {
+	if top != nil {
+		return parseCNYAmount(top)
+	}
+	if len(f.Lots) == 0 {
+		return 0, false
+	}
+	total := new(big.Rat)
+	for _, lot := range f.Lots {
+		r, ok := parseCNYRat(lotGetter(lot))
+		if !ok {
+			return 0, false
+		}
+		total.Add(total, r)
+	}
+	return quantizeCNYRat(total)
+}
+
+func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
+	return f.deriveLotSumCNY(f.Budget, func(l publicLotFields) *publicMoneyField { return l.Budget })
+}
+
+func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
+	return f.deriveLotSumCNY(f.MaxPrice, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+}
+
+func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
+	if v, ok := f.deriveBudgetCNY(); ok {
+		return v, true
+	}
+	if v, ok := f.deriveMaxPriceCNY(); ok {
+		return v, true
+	}
+	return f.deriveAwardCNY()
+}
+
+func (f publicFactFields) effectiveProcurementCategory() string {
+	if c := strings.TrimSpace(f.ProcurementCategory); c != "" {
+		return c
+	}
+	var distinct string
+	for _, lot := range f.Lots {
+		c := strings.TrimSpace(lot.ProcurementCategory)
+		if c == "" {
+			continue
+		}
+		if distinct == "" {
+			distinct = c
+		} else if distinct != c {
+			return ""
+		}
+	}
+	return distinct
+}
+
 func (f publicFactFields) hasCategory(code string) bool {
 	for _, sc := range f.SubjectCategories {
 		if strings.TrimSpace(sc.Category.Code) == code {
@@ -517,16 +673,43 @@ func (f publicFactFields) hasCategory(code string) bool {
 				}
 			}
 		}
+		for _, br := range lot.BidResults {
+			for _, aitem := range br.AwardedItems {
+				for _, cat := range aitem.Categories {
+					if strings.TrimSpace(cat.Code) == code {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if f.Contract != nil {
+		for _, citem := range f.Contract.Items {
+			for _, cat := range citem.Categories {
+				if strings.TrimSpace(cat.Code) == code {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
 
-func (f publicFactFields) earliestBidSubmission() (time.Time, bool) {
+func (f publicFactFields) hasAnyCategory(codes []string) bool {
+	for _, c := range codes {
+		if f.hasCategory(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 	var earliest time.Time
 	found := false
 	for _, lot := range f.Lots {
 		for _, ddl := range lot.Deadlines {
-			if ddl.Type == "bid_submission" && ddl.At != nil && !ddl.At.Value.IsZero() {
+			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
 				if !found || ddl.At.Value.Before(earliest) {
 					earliest = ddl.At.Value
 					found = true
@@ -537,12 +720,133 @@ func (f publicFactFields) earliestBidSubmission() (time.Time, bool) {
 	return earliest, found
 }
 
+func (f publicFactFields) hasEvaluationMethod(method string) bool {
+	for _, lot := range f.Lots {
+		if strings.TrimSpace(lot.EvaluationMethod) == method {
+			return true
+		}
+	}
+	return false
+}
+
+func (f publicFactFields) lotBoolFlag(getter func(publicLotFields) *bool) (bool, bool) {
+	hasTrue, hasFalse := false, false
+	for _, lot := range f.Lots {
+		v := getter(lot)
+		if v == nil {
+			continue
+		}
+		if *v {
+			hasTrue = true
+		} else {
+			hasFalse = true
+		}
+	}
+	if hasTrue {
+		return true, true
+	}
+	if hasFalse {
+		return false, true
+	}
+	return false, false
+}
+
+func (f publicFactFields) brands() []string {
+	var out []string
+	for _, lot := range f.Lots {
+		for _, item := range lot.Items {
+			if b := strings.TrimSpace(item.BrandRequired.Value); b != "" {
+				out = append(out, b)
+			}
+		}
+		for _, br := range lot.BidResults {
+			for _, aitem := range br.AwardedItems {
+				if b := strings.TrimSpace(aitem.Brand.Value); b != "" {
+					out = append(out, b)
+				}
+			}
+		}
+	}
+	if f.Contract != nil {
+		for _, citem := range f.Contract.Items {
+			if b := strings.TrimSpace(citem.Brand.Value); b != "" {
+				out = append(out, b)
+			}
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) requirements() []string {
+	var out []string
+	for _, lot := range f.Lots {
+		for _, req := range lot.Requirements {
+			if t := strings.TrimSpace(req.Text.Value); t != "" {
+				out = append(out, t)
+			}
+			if g := strings.TrimSpace(req.GradeRequired.Value); g != "" {
+				out = append(out, g)
+			}
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) smePolicies() []string {
+	var out []string
+	for _, lot := range f.Lots {
+		if lot.Conditions != nil {
+			if s := strings.TrimSpace(lot.Conditions.SMEPolicy.Value); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	if f.Contract != nil && f.Contract.Conditions != nil {
+		if s := strings.TrimSpace(f.Contract.Conditions.SMEPolicy.Value); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) searchableTexts() []string {
+	out := []string{f.Title.Value}
+	for _, lot := range f.Lots {
+		if n := strings.TrimSpace(lot.Name.Value); n != "" {
+			out = append(out, n)
+		}
+		for _, item := range lot.Items {
+			out = append(out, item.Name.Value, item.Spec.Value, item.BrandRequired.Value, item.ModelRequired.Value)
+		}
+		if lot.Conditions != nil {
+			out = append(out, lot.Conditions.Scope.Value)
+		}
+		for _, br := range lot.BidResults {
+			for _, aitem := range br.AwardedItems {
+				out = append(out, aitem.Name.Value, aitem.Spec.Value, aitem.Brand.Value, aitem.Model.Value)
+			}
+		}
+	}
+	if f.Contract != nil {
+		if f.Contract.Conditions != nil {
+			out = append(out, f.Contract.Conditions.Scope.Value)
+		}
+		for _, citem := range f.Contract.Items {
+			out = append(out, citem.Name.Value, citem.Spec.Value, citem.Brand.Value, citem.Model.Value)
+		}
+	}
+	if f.Acceptance != nil {
+		out = append(out, f.Acceptance.Scope.Value)
+	}
+	return out
+}
+
 func (f publicFactFields) hasIdentifier(id string, refID string, winnerUSCCs []string) bool {
 	if id == refID || id == strings.TrimSpace(f.NoticeCode.Value) ||
 		id == strings.TrimSpace(f.ProjectCode.Value) || id == strings.TrimSpace(f.ApprovalCode.Value) {
 		return true
 	}
-	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner} {
+	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner, f.SingleSourceSupplier} {
 		if org != nil && id == strings.TrimSpace(org.USCC) {
 			return true
 		}
@@ -554,7 +858,7 @@ func orgNameMatches(org *publicOrgField, needle string) bool {
 	if needle == "" {
 		return true
 	}
-	return org != nil && strings.Contains(strings.ToLower(org.NameRaw), strings.ToLower(needle))
+	return org != nil && tokensMatchAny([]string{org.NameRaw}, needle)
 }
 
 func amountInRange(amount float64, ok bool, low, high *float64) bool {
@@ -587,43 +891,77 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	if q.Identifier != "" && !f.hasIdentifier(q.Identifier, ref.ID, winnerUSCCs) {
 		return false
 	}
+	procCat := f.effectiveProcurementCategory()
+	method := strings.TrimSpace(f.Method)
+	tradingSys := strings.TrimSpace(f.TradingSystem)
 	if !regionMatches(f.Region.Code, q.Region) ||
+		!regionMatchesAny(f.Region.Code, q.Regions) ||
 		(q.NoticeType != "" && q.NoticeType != string(f.NoticeType)) ||
-		(q.ProcurementCategory != "" && q.ProcurementCategory != strings.TrimSpace(f.ProcurementCategory)) ||
+		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, string(f.NoticeType))) ||
+		(q.ProcurementCategory != "" && q.ProcurementCategory != procCat) ||
+		(len(q.ProcurementCategories) != 0 && !slices.Contains(q.ProcurementCategories, procCat)) ||
 		(q.Category != "" && !f.hasCategory(q.Category)) ||
-		(q.Method != "" && q.Method != strings.TrimSpace(f.Method)) ||
-		(q.TradingSystem != "" && q.TradingSystem != strings.TrimSpace(f.TradingSystem)) {
+		(len(q.Categories) != 0 && !f.hasAnyCategory(q.Categories)) ||
+		(q.Method != "" && q.Method != method) ||
+		(len(q.Methods) != 0 && !slices.Contains(q.Methods, method)) ||
+		(q.TradingSystem != "" && q.TradingSystem != tradingSys) ||
+		(len(q.TradingSystems) != 0 && !slices.Contains(q.TradingSystems, tradingSys)) ||
+		(q.EvaluationMethod != "" && !f.hasEvaluationMethod(q.EvaluationMethod)) {
 		return false
 	}
-	if !orgNameMatches(f.Buyer, q.Buyer) || !orgNameMatches(f.Agency, q.Agency) ||
-		!orgNameMatches(f.ProjectOwner, q.ProjectOwner) {
-		return false
-	}
-	if q.Winner != "" {
-		needle := strings.ToLower(q.Winner)
-		matched := false
-		for _, w := range winnerNames {
-			if strings.Contains(strings.ToLower(w), needle) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+	if q.ConsortiumAllowed != nil {
+		val, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed })
+		if !ok || val != *q.ConsortiumAllowed {
 			return false
 		}
 	}
-	if q.FundingSource != "" && !strings.Contains(strings.ToLower(f.FundingSource.Value), strings.ToLower(q.FundingSource)) {
+	if q.AuthorizationRequired != nil {
+		val, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired })
+		if !ok || val != *q.AuthorizationRequired {
+			return false
+		}
+	}
+	if !orgNameMatches(f.Buyer, q.Buyer) || !orgNameMatches(f.Agency, q.Agency) ||
+		!orgNameMatches(f.ProjectOwner, q.ProjectOwner) ||
+		!orgNameMatches(f.SingleSourceSupplier, q.SingleSourceSupplier) {
+		return false
+	}
+	if q.Winner != "" && !tokensMatchAny(winnerNames, q.Winner) {
+		return false
+	}
+	if q.FundingSource != "" && !tokensMatchAny([]string{f.FundingSource.Value}, q.FundingSource) {
+		return false
+	}
+	if q.Brand != "" && !tokensMatchAny(f.brands(), q.Brand) {
+		return false
+	}
+	if q.Requirement != "" && !tokensMatchAny(f.requirements(), q.Requirement) {
+		return false
+	}
+	if q.SMEPolicy != "" && !tokensMatchAny(f.smePolicies(), q.SMEPolicy) {
 		return false
 	}
 	if q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil {
-		budget, ok := parseCNYAmount(f.Budget)
+		budget, ok := f.deriveBudgetCNY()
 		if !amountInRange(budget, ok, q.MinBudgetCNY, q.MaxBudgetCNY) {
+			return false
+		}
+	}
+	if q.MinMaxPriceCNY != nil || q.MaxMaxPriceCNY != nil {
+		maxPrice, ok := f.deriveMaxPriceCNY()
+		if !amountInRange(maxPrice, ok, q.MinMaxPriceCNY, q.MaxMaxPriceCNY) {
 			return false
 		}
 	}
 	if q.MinAwardCNY != nil || q.MaxAwardCNY != nil {
 		award, ok := f.deriveAwardCNY()
 		if !amountInRange(award, ok, q.MinAwardCNY, q.MaxAwardCNY) {
+			return false
+		}
+	}
+	if q.MinAmountCNY != nil || q.MaxAmountCNY != nil {
+		effective, ok := f.deriveEffectiveAmountCNY()
+		if !amountInRange(effective, ok, q.MinAmountCNY, q.MaxAmountCNY) {
 			return false
 		}
 	}
@@ -635,12 +973,20 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		}
 	}
 	if q.DeadlineFrom != nil || q.DeadlineBefore != nil {
-		ddl, ok := f.earliestBidSubmission()
+		ddl, ok := f.earliestDeadline("bid_submission")
 		if !ok ||
 			(q.DeadlineFrom != nil && ddl.Before(*q.DeadlineFrom)) ||
 			(q.DeadlineBefore != nil && !ddl.Before(*q.DeadlineBefore)) {
 			return false
 		}
 	}
-	return q.Text == "" || strings.Contains(strings.ToLower(f.Title.Value), strings.ToLower(q.Text))
+	if q.DocObtainFrom != nil || q.DocObtainBefore != nil {
+		ddl, ok := f.earliestDeadline("doc_obtain_end")
+		if !ok ||
+			(q.DocObtainFrom != nil && ddl.Before(*q.DocObtainFrom)) ||
+			(q.DocObtainBefore != nil && !ddl.Before(*q.DocObtainBefore)) {
+			return false
+		}
+	}
+	return q.Text == "" || tokensMatchAny(f.searchableTexts(), q.Text)
 }

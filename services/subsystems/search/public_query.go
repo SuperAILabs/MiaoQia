@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -11,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,11 +22,12 @@ import (
 )
 
 const (
-	publicQueryTimeout = 8 * time.Second
-	publicCursorTTL    = 55 * time.Second
-	maxPublicCursor    = 16384
-	minPublicAuthChunk = 8
-	maxPublicAmountCNY = 1e15
+	publicQueryTimeout   = 8 * time.Second
+	publicCursorTTL      = 55 * time.Second
+	maxPublicCursor      = 16384
+	minPublicAuthChunk   = 8
+	maxPublicAmountCNY   = 1e15
+	maxPublicFilterItems = 32
 )
 
 type publicCandidate struct {
@@ -32,18 +35,75 @@ type publicCandidate struct {
 	Sort []json.RawMessage
 }
 
+func validPublicSortMode(sort api.PublicSort) bool {
+	switch sort {
+	case "", api.PublicSortRelevance, api.PublicSortPublishedDesc, api.PublicSortBudgetDesc, api.PublicSortDeadlineAsc:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizePublicSort(sort api.PublicSort) api.PublicSort {
+	if sort == "" {
+		return api.PublicSortRelevance
+	}
+	return sort
+}
+
+func openSearchSort(sort api.PublicSort) []any {
+	switch normalizePublicSort(sort) {
+	case api.PublicSortPublishedDesc:
+		return []any{
+			map[string]any{"published_at": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]string{"key": "asc"},
+		}
+	case api.PublicSortBudgetDesc:
+		return []any{
+			map[string]any{"effective_amount_cny": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]string{"key": "asc"},
+		}
+	case api.PublicSortDeadlineAsc:
+		return []any{
+			map[string]any{"bid_submission_at": map[string]any{"order": "asc", "missing": "_last"}},
+			map[string]string{"key": "asc"},
+		}
+	default:
+		return []any{map[string]string{"_score": "desc"}, map[string]string{"key": "asc"}}
+	}
+}
+
 // The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, after []json.RawMessage) ([]publicCandidate, error) {
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, after []json.RawMessage) ([]publicCandidate, error) {
 	filters := []any{term("withdrawn", false)}
 	for _, field := range []struct{ name, value string }{
 		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
 		{"notice_type", q.NoticeType}, {"identifiers", q.Identifier},
 		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
 		{"method", q.Method}, {"trading_system", q.TradingSystem},
+		{"evaluation_methods", q.EvaluationMethod},
 	} {
 		if field.value != "" {
 			filters = append(filters, term(field.name, field.value))
 		}
+	}
+	for _, list := range []struct {
+		name   string
+		values []string
+	}{
+		{"region", q.Regions}, {"notice_type", q.NoticeTypes},
+		{"procurement_category", q.ProcurementCategories}, {"categories", q.Categories},
+		{"method", q.Methods}, {"trading_system", q.TradingSystems},
+	} {
+		if len(list.values) != 0 {
+			filters = append(filters, terms(list.name, list.values))
+		}
+	}
+	if q.ConsortiumAllowed != nil {
+		filters = append(filters, term("consortium_allowed", *q.ConsortiumAllowed))
+	}
+	if q.AuthorizationRequired != nil {
+		filters = append(filters, term("authorization_required", *q.AuthorizationRequired))
 	}
 	if dates := timeRange(q.From, q.Before); len(dates) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"published_at": dates}})
@@ -51,22 +111,36 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	if deadlines := timeRange(q.DeadlineFrom, q.DeadlineBefore); len(deadlines) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"bid_submission_at": deadlines}})
 	}
+	if docObtain := timeRange(q.DocObtainFrom, q.DocObtainBefore); len(docObtain) != 0 {
+		filters = append(filters, map[string]any{"range": map[string]any{"doc_obtain_end_at": docObtain}})
+	}
 	if budget := amountRange(q.MinBudgetCNY, q.MaxBudgetCNY); len(budget) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"budget_cny": budget}})
 	}
+	if maxPrice := amountRange(q.MinMaxPriceCNY, q.MaxMaxPriceCNY); len(maxPrice) != 0 {
+		filters = append(filters, map[string]any{"range": map[string]any{"max_price_cny": maxPrice}})
+	}
 	if award := amountRange(q.MinAwardCNY, q.MaxAwardCNY); len(award) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"award_amount_cny": award}})
+	}
+	if effective := amountRange(q.MinAmountCNY, q.MaxAmountCNY); len(effective) != 0 {
+		filters = append(filters, map[string]any{"range": map[string]any{"effective_amount_cny": effective}})
 	}
 	query := map[string]any{"filter": filters}
 	var must []any
 	if q.Text != "" {
 		must = append(must, map[string]any{"multi_match": map[string]any{
-			"query": q.Text, "fields": []string{"title^2", "text"}, "operator": "and",
+			"query":    q.Text,
+			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "scopes", "item_specs", "text"},
+			"type":     "cross_fields",
+			"operator": "and",
 		}})
 	}
 	for _, field := range []struct{ name, value string }{
 		{"buyer", q.Buyer}, {"agency", q.Agency}, {"project_owner", q.ProjectOwner},
-		{"winners", q.Winner}, {"funding_source", q.FundingSource},
+		{"winners", q.Winner}, {"single_source_supplier", q.SingleSourceSupplier},
+		{"funding_source", q.FundingSource}, {"brands", q.Brand},
+		{"requirements", q.Requirement}, {"sme_policies", q.SMEPolicy},
 	} {
 		if field.value != "" {
 			must = append(must, map[string]any{"match": map[string]any{
@@ -84,7 +158,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		"query": map[string]any{"bool": query},
 		"size":  maxPublicCandidates, "_source": []string{"ref"},
 		"track_total_hits": false,
-		"sort":             []any{map[string]string{"_score": "desc"}, map[string]string{"key": "asc"}},
+		"sort":             openSearchSort(sort),
 	}
 	if len(after) != 0 {
 		request["search_after"] = after
@@ -118,7 +192,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	for _, hit := range result.Hits.Hits {
 		ref := hit.Source.Ref
 		key := publicKey(ref)
-		if !validPublicRef(ref) || !validPublicSort(hit.Sort, key) || seen[key] {
+		if !validPublicRef(ref) || !validPublicSort(hit.Sort, sort, key) || seen[key] {
 			return nil, errors.New("search: invalid public candidate")
 		}
 		seen[key] = true
@@ -127,18 +201,45 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	return candidates, nil
 }
 
-func validPublicSort(sort []json.RawMessage, key string) bool {
+func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bool {
 	if len(sort) != 2 {
 		return false
 	}
-	var score *float64
 	var sortedKey string
-	return json.Unmarshal(sort[0], &score) == nil && score != nil &&
-		json.Unmarshal(sort[1], &sortedKey) == nil && sortedKey == key
+	if json.Unmarshal(sort[1], &sortedKey) != nil || sortedKey != key {
+		return false
+	}
+	if normalizePublicSort(mode) == api.PublicSortRelevance {
+		var score *float64
+		return json.Unmarshal(sort[0], &score) == nil && score != nil && !math.IsNaN(*score) && !math.IsInf(*score, 0)
+	}
+	raw := bytes.TrimSpace(sort[0])
+	if bytes.Equal(raw, []byte("null")) {
+		return true
+	}
+	var sentinel string
+	if json.Unmarshal(raw, &sentinel) == nil {
+		return sentinel == "-Infinity" || sentinel == "Infinity"
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var num json.Number
+	if err := dec.Decode(&num); err != nil {
+		return false
+	}
+	if _, err := strconv.ParseInt(num.String(), 10, 64); err == nil {
+		return true
+	}
+	f, err := strconv.ParseFloat(num.String(), 64)
+	return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 func term(field string, value any) map[string]any {
 	return map[string]any{"term": map[string]any{field: value}}
+}
+
+func terms(field string, values []string) map[string]any {
+	return map[string]any{"terms": map[string]any{field: values}}
 }
 
 func timeRange(from, before *time.Time) map[string]time.Time {
@@ -221,15 +322,21 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	request.Query.Agency = strings.TrimSpace(request.Query.Agency)
 	request.Query.ProjectOwner = strings.TrimSpace(request.Query.ProjectOwner)
 	request.Query.Winner = strings.TrimSpace(request.Query.Winner)
+	request.Query.SingleSourceSupplier = strings.TrimSpace(request.Query.SingleSourceSupplier)
 	request.Query.FundingSource = strings.TrimSpace(request.Query.FundingSource)
+	request.Query.Brand = strings.TrimSpace(request.Query.Brand)
+	request.Query.Requirement = strings.TrimSpace(request.Query.Requirement)
+	request.Query.SMEPolicy = strings.TrimSpace(request.Query.SMEPolicy)
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
+	effectiveSort := normalizePublicSort(request.Sort)
 	binding, err := json.Marshal(struct {
 		Query api.PublicQuery
+		Sort  api.PublicSort
 		Size  int
 		Scope reqctx.Context
-	}{request.Query, request.PageSize, scope})
+	}{request.Query, effectiveSort, request.PageSize, scope})
 	if err != nil {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
@@ -256,7 +363,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 			return api.PublicSearchPage{}, api.ErrPublicUnavailable
 		}
 	}
-	candidates, err := s.index.find(ctx, token.PIT, request.Query, token.After)
+	candidates, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, token.After)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		return api.PublicSearchPage{}, api.ErrPublicCursor
 	}
@@ -284,22 +391,42 @@ func validPublicAmount(v *float64) bool {
 func validPublicQuery(request api.PublicSearchRequest) bool {
 	q := request.Query
 	if request.PageSize < 1 || request.PageSize > 50 || len(request.Cursor) > maxPublicCursor ||
+		!validPublicSortMode(request.Sort) ||
 		(q.Kind != "" && !validPublicKind(q.Kind)) ||
 		(q.From != nil && q.Before != nil && !q.From.Before(*q.Before)) ||
 		(q.DeadlineFrom != nil && q.DeadlineBefore != nil && !q.DeadlineFrom.Before(*q.DeadlineBefore)) ||
+		(q.DocObtainFrom != nil && q.DocObtainBefore != nil && !q.DocObtainFrom.Before(*q.DocObtainBefore)) ||
 		!validPublicAmount(q.MinBudgetCNY) || !validPublicAmount(q.MaxBudgetCNY) ||
+		!validPublicAmount(q.MinMaxPriceCNY) || !validPublicAmount(q.MaxMaxPriceCNY) ||
 		!validPublicAmount(q.MinAwardCNY) || !validPublicAmount(q.MaxAwardCNY) ||
+		!validPublicAmount(q.MinAmountCNY) || !validPublicAmount(q.MaxAmountCNY) ||
 		(q.MinBudgetCNY != nil && q.MaxBudgetCNY != nil && *q.MinBudgetCNY > *q.MaxBudgetCNY) ||
-		(q.MinAwardCNY != nil && q.MaxAwardCNY != nil && *q.MinAwardCNY > *q.MaxAwardCNY) {
+		(q.MinMaxPriceCNY != nil && q.MaxMaxPriceCNY != nil && *q.MinMaxPriceCNY > *q.MaxMaxPriceCNY) ||
+		(q.MinAwardCNY != nil && q.MaxAwardCNY != nil && *q.MinAwardCNY > *q.MaxAwardCNY) ||
+		(q.MinAmountCNY != nil && q.MaxAmountCNY != nil && *q.MinAmountCNY > *q.MaxAmountCNY) {
 		return false
 	}
 	for _, value := range []string{
 		q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType,
 		q.ProcurementCategory, q.Category, q.Method, q.TradingSystem,
-		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.FundingSource,
+		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.SingleSourceSupplier,
+		q.FundingSource, q.Brand, q.Requirement, q.SMEPolicy, q.EvaluationMethod,
 	} {
 		if len(value) > 512 || !utf8.ValidString(value) {
 			return false
+		}
+	}
+	for _, list := range [][]string{
+		q.Regions, q.NoticeTypes, q.ProcurementCategories,
+		q.Categories, q.Methods, q.TradingSystems,
+	} {
+		if len(list) > maxPublicFilterItems {
+			return false
+		}
+		for _, item := range list {
+			if item == "" || len(item) > 512 || !utf8.ValidString(item) {
+				return false
+			}
 		}
 	}
 	return true

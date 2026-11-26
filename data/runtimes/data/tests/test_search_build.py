@@ -9,8 +9,8 @@ from dataclasses import dataclass
 import pytest
 
 from miaoqia.domain_intelligence.api.search_projection import ProjectionUnavailable
-from miaoqia.kernel.jsoncodec import MAX_BODY
 from miaoqia.runtime_data import search_build
+from miaoqia.runtime_data.search_projection import SEARCH_EXPORT_MAX_BODY
 
 
 def _signed_manifest(pages: list[list[dict]], *, as_of: str = "2026-11-25T08:00:00Z") -> dict:
@@ -53,7 +53,7 @@ class _FakeProjection:
                 "ref": {"kind": "notice", "domain": "INF-PROC", "id": h["id"], "version": str(h["version"])},
                 "revision": 1,
                 "withdrawn": False,
-                **({"title": "X" * (MAX_BODY + 16)} if self.oversize else {}),
+                **({"title": "X" * (SEARCH_EXPORT_MAX_BODY + 16)} if self.oversize else {}),
             }
             for h in handles
         ]

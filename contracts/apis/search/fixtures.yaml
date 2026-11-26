@@ -25,10 +25,35 @@ fixtures:
         funding_source: 财政资金
         min_budget_cny: 100000
         max_budget_cny: 5000000
+        min_max_price_cny: 80000
+        max_max_price_cny: 4800000
         min_award_cny: 50000
         max_award_cny: 4500000
+        min_amount_cny: 50000
+        max_amount_cny: 5000000
         deadline_from: '2026-11-26T00:00:00Z'
         deadline_before: '2026-12-31T00:00:00Z'
+        doc_obtain_from: '2026-11-20T00:00:00Z'
+        doc_obtain_before: '2026-12-10T00:00:00Z'
+        single_source_supplier: 独家供应商
+        brand: 迈瑞
+        requirement: 医疗器械经营许可证
+        sme_policy: 中小企业
+        evaluation_method: comprehensive_scoring
+        consortium_allowed: false
+        authorization_required: true
+        regions: ['340000', '430000']
+        notice_types: [tender, award]
+        procurement_categories: [goods, services]
+        categories: [medical_equipment, it_software]
+        methods: [open_tender, consultation]
+        trading_systems: [government_procurement, soe_procurement]
+    - op: add
+      path: /sort
+      value: deadline_asc
+  - name: 不支持的排序方式
+    valid: false
+    patch: [{op: add, path: /sort, value: invalid_sort}]
   - name: 金额不能为负
     valid: false
     patch: [{op: add, path: /query/min_budget_cny, value: -1}]

@@ -38,31 +38,54 @@ components:
         query:
           type: object
           additionalProperties: false
-          description: 文本及标识等字符串各最多 512 UTF-8 字节。from/deadline_from 含边界，before/deadline_before 排除边界。金额单位为人民币元（CNY）。
+          description: 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。
           properties:
             kind: &kind {type: string, enum: [notice, chunk, fact, entity]}
             text: &queryString {type: string, maxLength: 512}
             identifier: *queryString
             domain: *queryString
             region: *queryString
+            regions: &queryStringList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
             notice_type: *queryString
+            notice_types: *queryStringList
             procurement_category: *queryString
+            procurement_categories: *queryStringList
             category: *queryString
+            categories: *queryStringList
             method: *queryString
+            methods: *queryStringList
             trading_system: *queryString
+            trading_systems: *queryStringList
             buyer: *queryString
             agency: *queryString
             project_owner: *queryString
             winner: *queryString
+            single_source_supplier: *queryString
             funding_source: *queryString
+            brand: *queryString
+            requirement: *queryString
+            sme_policy: *queryString
+            evaluation_method: *queryString
+            consortium_allowed: {type: boolean}
+            authorization_required: {type: boolean}
             min_budget_cny: &amountCny {type: number, minimum: 0, maximum: 1000000000000000}
             max_budget_cny: *amountCny
+            min_max_price_cny: *amountCny
+            max_max_price_cny: *amountCny
             min_award_cny: *amountCny
             max_award_cny: *amountCny
+            min_amount_cny: *amountCny
+            max_amount_cny: *amountCny
             from: &instant {type: string, format: date-time}
             before: *instant
             deadline_from: *instant
             deadline_before: *instant
+            doc_obtain_from: *instant
+            doc_obtain_before: *instant
+        sort: {type: string, enum: [relevance, published_desc, budget_desc, deadline_asc]}
         page_size: {type: integer, minimum: 1, maximum: 50}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:

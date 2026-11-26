@@ -466,9 +466,159 @@ func TestPublicSearchRichMetadataQueryAndValidation(t *testing.T) {
 		"inverted budget":   {MinBudgetCNY: &maxB, MaxBudgetCNY: &minB},
 		"inverted award":    {MinAwardCNY: &maxA, MaxAwardCNY: &minA},
 		"inverted deadline": {DeadlineFrom: &ddlBefore, DeadlineBefore: &ddlFrom},
+		"inverted doc end":  {DocObtainFrom: &ddlBefore, DocObtainBefore: &ddlFrom},
+		"inverted amount":   {MinAmountCNY: &maxB, MaxAmountCNY: &minB},
+		"empty region item": {Regions: []string{""}},
+		"too many regions":  {Regions: make([]string, 33)},
 	} {
 		if _, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5, Query: bad}); !errors.Is(err, api.ErrPublicRequest) {
 			t.Fatalf("%s: expected ErrPublicRequest, got %v", name, err)
+		}
+	}
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5, Sort: "unsupported"}); !errors.Is(err, api.ErrPublicRequest) {
+		t.Fatalf("invalid sort: expected ErrPublicRequest, got %v", err)
+	}
+}
+
+func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-sort-"+generation, "mq-public-sort-current"
+	activation := generation + ":1795068000000"
+	ref1 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000001", Version: "1"}
+	ref2 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000002", Version: "1"}
+
+	var capturedBodies [][]byte
+	var sortVal any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]string{"pit_id": "sort-pit"})
+		case "/_search":
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			capturedBodies = append(capturedBodies, buf.Bytes())
+			putPublicJSON(t, w, map[string]any{"hits": map[string]any{"hits": []any{
+				map[string]any{"_source": map[string]any{"ref": ref1}, "sort": []any{sortVal, publicKey(ref1)}},
+				map[string]any{"_source": map[string]any{"ref": ref2}, "sort": []any{"-Infinity", publicKey(ref2)}},
+			}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "sort", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, batch []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(batch))
+		for _, r := range batch {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{6}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(t.Context(), publicUser())
+	consortiumFalse := false
+	authTrue := true
+	minAmt, maxAmt := 100000.0, 9000000.0
+	docFrom := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	docBefore := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+
+	// 1. budget_desc sort with multi-value OR filters, rich business filters, and PIT cursor continuation.
+	sortVal = 3500000.5
+	req := api.PublicSearchRequest{
+		PageSize: 1,
+		Sort:     api.PublicSortBudgetDesc,
+		Query: api.PublicQuery{
+			Text:                  "超声 迈瑞",
+			Regions:               []string{"340000", "430000"},
+			NoticeTypes:           []string{"tender", "award"},
+			ProcurementCategories: []string{"goods", "services"},
+			Categories:            []string{"medical_equipment", "it_software"},
+			Methods:               []string{"open_tender", "single_source"},
+			TradingSystems:        []string{"government_procurement", "soe_procurement"},
+			SingleSourceSupplier:  "迈瑞医疗",
+			Brand:                 "迈瑞",
+			Requirement:           "医疗器械经营许可证",
+			SMEPolicy:             "中小企业",
+			EvaluationMethod:      "comprehensive_scoring",
+			ConsortiumAllowed:     &consortiumFalse,
+			AuthorizationRequired: &authTrue,
+			MinAmountCNY:          &minAmt,
+			MaxAmountCNY:          &maxAmt,
+			DocObtainFrom:         &docFrom,
+			DocObtainBefore:       &docBefore,
+		},
+	}
+	page, err := searcher.Search(ctx, req)
+	if err != nil || len(page.Hits) != 1 || page.NextCursor == "" {
+		t.Fatalf("budget_desc search failed: page=%+v err=%v", page, err)
+	}
+	body := capturedBodies[0]
+	for _, needle := range []string{
+		`"terms":{"region":["340000","430000"]}`,
+		`"terms":{"notice_type":["tender","award"]}`,
+		`"terms":{"procurement_category":["goods","services"]}`,
+		`"terms":{"categories":["medical_equipment","it_software"]}`,
+		`"terms":{"method":["open_tender","single_source"]}`,
+		`"terms":{"trading_system":["government_procurement","soe_procurement"]}`,
+		`"term":{"evaluation_methods":"comprehensive_scoring"}`,
+		`"term":{"consortium_allowed":false}`,
+		`"term":{"authorization_required":true}`,
+		`"effective_amount_cny":{"gte":100000,"lte":9000000}`,
+		`"doc_obtain_end_at":{"gte":"2026-12-01T00:00:00Z","lt":"2026-12-20T00:00:00Z"}`,
+		`"type":"cross_fields"`,
+		`"lot_names^2"`,
+		`"item_names^2"`,
+		`"brands^2"`,
+		`"brands":{"operator":"and","query":"迈瑞"}`,
+		`"requirements":{"operator":"and","query":"医疗器械经营许可证"}`,
+		`"sme_policies":{"operator":"and","query":"中小企业"}`,
+		`"single_source_supplier":{"operator":"and","query":"迈瑞医疗"}`,
+		`"sort":[{"effective_amount_cny":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
+	} {
+		if !bytes.Contains(body, []byte(needle)) {
+			t.Fatalf("OpenSearch DSL missing %s in %s", needle, body)
+		}
+	}
+
+	// 2. Cursor is bound to sort mode: changing sort must fail with ErrPublicCursor!
+	reqChangedSort := req
+	reqChangedSort.Sort = api.PublicSortPublishedDesc
+	reqChangedSort.Cursor = page.NextCursor
+	if _, err := searcher.Search(ctx, reqChangedSort); !errors.Is(err, api.ErrPublicCursor) {
+		t.Fatalf("changing sort with cursor: want ErrPublicCursor, got %v", err)
+	}
+
+	// 3. Reusing cursor with same sort succeeds and sends search_after.
+	reqNext := req
+	reqNext.Cursor = page.NextCursor
+	if _, err := searcher.Search(ctx, reqNext); err != nil {
+		t.Fatalf("paginating budget_desc failed: %v", err)
+	}
+	if !bytes.Contains(capturedBodies[1], []byte(`"search_after":[3500000.5,"`+publicKey(ref1)+`"]`)) {
+		t.Fatalf("expected search_after in second request: %s", capturedBodies[1])
+	}
+
+	// 4. published_desc and deadline_asc accept epoch-millis and MinInt64 missing sentinels cleanly.
+	sortVal = int64(-9223372036854775808)
+	for mode, expectedSort := range map[api.PublicSort]string{
+		api.PublicSortPublishedDesc: `"sort":[{"published_at":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
+		api.PublicSortDeadlineAsc:   `"sort":[{"bid_submission_at":{"missing":"_last","order":"asc"}},{"key":"asc"}]`,
+	} {
+		p, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 1, Sort: mode, Query: api.PublicQuery{Kind: api.PublicNotice}})
+		if err != nil || len(p.Hits) != 1 {
+			t.Fatalf("sort mode %s failed: page=%+v err=%v", mode, p, err)
+		}
+		lastBody := capturedBodies[len(capturedBodies)-1]
+		if !bytes.Contains(lastBody, []byte(expectedSort)) {
+			t.Fatalf("sort mode %s missing %s in %s", mode, expectedSort, lastBody)
 		}
 	}
 }

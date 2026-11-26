@@ -129,9 +129,10 @@ def _metadata(fact):
         if value and value not in identifiers:
             identifiers.append(value)
     fields["identifiers"] = identifiers[:65]
-    bid_submission_at = extracted.pop("bid_submission_at", None)
-    if bid_submission_at is not None:
-        fields["bid_submission_at"] = bid_submission_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    for ts_key in ("bid_submission_at", "doc_obtain_end_at"):
+        ts_val = extracted.pop(ts_key, None)
+        if ts_val is not None:
+            fields[ts_key] = ts_val.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     fields.update(extracted)
     return fields
 

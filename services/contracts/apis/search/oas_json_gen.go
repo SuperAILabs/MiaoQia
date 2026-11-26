@@ -13,6 +13,41 @@ import (
 	"github.com/ogen-go/ogen/validate"
 )
 
+// Encode encodes bool as json.
+func (o OptBool) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Bool(bool(o.Value))
+}
+
+// Decode decodes bool from json.
+func (o *OptBool) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptBool to nil")
+	}
+	o.Set = true
+	v, err := d.Bool()
+	if err != nil {
+		return err
+	}
+	o.Value = bool(v)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptBool) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptBool) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes time.Time as json.
 func (o OptDateTime) Encode(e *jx.Encoder, format func(*jx.Encoder, time.Time)) {
 	if !o.Set {
@@ -180,6 +215,39 @@ func (s OptPublicSearchRequestQueryKind) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptPublicSearchRequestQueryKind) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicSearchRequestSort as json.
+func (o OptPublicSearchRequestSort) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicSearchRequestSort from json.
+func (o *OptPublicSearchRequestSort) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicSearchRequestSort to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicSearchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicSearchRequestSort) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -1069,6 +1137,12 @@ func (s *PublicSearchRequest) encodeFields(e *jx.Encoder) {
 		s.Query.Encode(e)
 	}
 	{
+		if s.Sort.Set {
+			e.FieldStart("sort")
+			s.Sort.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("page_size")
 		e.Int(s.PageSize)
 	}
@@ -1080,10 +1154,11 @@ func (s *PublicSearchRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequest = [3]string{
+var jsonFieldsNameOfPublicSearchRequest = [4]string{
 	0: "query",
-	1: "page_size",
-	2: "cursor",
+	1: "sort",
+	2: "page_size",
+	3: "cursor",
 }
 
 // Decode decodes PublicSearchRequest from json.
@@ -1105,8 +1180,18 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"query\"")
 			}
+		case "sort":
+			if err := func() error {
+				s.Sort.Reset()
+				if err := s.Sort.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sort\"")
+			}
 		case "page_size":
-			requiredBitSet[0] |= 1 << 1
+			requiredBitSet[0] |= 1 << 2
 			if err := func() error {
 				v, err := d.Int()
 				s.PageSize = int(v)
@@ -1137,7 +1222,7 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000011,
+		0b00000101,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -1223,9 +1308,29 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Regions != nil {
+			e.FieldStart("regions")
+			e.ArrStart()
+			for _, elem := range s.Regions {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.NoticeType.Set {
 			e.FieldStart("notice_type")
 			s.NoticeType.Encode(e)
+		}
+	}
+	{
+		if s.NoticeTypes != nil {
+			e.FieldStart("notice_types")
+			e.ArrStart()
+			for _, elem := range s.NoticeTypes {
+				e.Str(elem)
+			}
+			e.ArrEnd()
 		}
 	}
 	{
@@ -1235,9 +1340,29 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ProcurementCategories != nil {
+			e.FieldStart("procurement_categories")
+			e.ArrStart()
+			for _, elem := range s.ProcurementCategories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Category.Set {
 			e.FieldStart("category")
 			s.Category.Encode(e)
+		}
+	}
+	{
+		if s.Categories != nil {
+			e.FieldStart("categories")
+			e.ArrStart()
+			for _, elem := range s.Categories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
 		}
 	}
 	{
@@ -1247,9 +1372,29 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Methods != nil {
+			e.FieldStart("methods")
+			e.ArrStart()
+			for _, elem := range s.Methods {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.TradingSystem.Set {
 			e.FieldStart("trading_system")
 			s.TradingSystem.Encode(e)
+		}
+	}
+	{
+		if s.TradingSystems != nil {
+			e.FieldStart("trading_systems")
+			e.ArrStart()
+			for _, elem := range s.TradingSystems {
+				e.Str(elem)
+			}
+			e.ArrEnd()
 		}
 	}
 	{
@@ -1277,9 +1422,51 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.SingleSourceSupplier.Set {
+			e.FieldStart("single_source_supplier")
+			s.SingleSourceSupplier.Encode(e)
+		}
+	}
+	{
 		if s.FundingSource.Set {
 			e.FieldStart("funding_source")
 			s.FundingSource.Encode(e)
+		}
+	}
+	{
+		if s.Brand.Set {
+			e.FieldStart("brand")
+			s.Brand.Encode(e)
+		}
+	}
+	{
+		if s.Requirement.Set {
+			e.FieldStart("requirement")
+			s.Requirement.Encode(e)
+		}
+	}
+	{
+		if s.SmePolicy.Set {
+			e.FieldStart("sme_policy")
+			s.SmePolicy.Encode(e)
+		}
+	}
+	{
+		if s.EvaluationMethod.Set {
+			e.FieldStart("evaluation_method")
+			s.EvaluationMethod.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumAllowed.Set {
+			e.FieldStart("consortium_allowed")
+			s.ConsortiumAllowed.Encode(e)
+		}
+	}
+	{
+		if s.AuthorizationRequired.Set {
+			e.FieldStart("authorization_required")
+			s.AuthorizationRequired.Encode(e)
 		}
 	}
 	{
@@ -1295,6 +1482,18 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.MinMaxPriceCny.Set {
+			e.FieldStart("min_max_price_cny")
+			s.MinMaxPriceCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxMaxPriceCny.Set {
+			e.FieldStart("max_max_price_cny")
+			s.MaxMaxPriceCny.Encode(e)
+		}
+	}
+	{
 		if s.MinAwardCny.Set {
 			e.FieldStart("min_award_cny")
 			s.MinAwardCny.Encode(e)
@@ -1304,6 +1503,18 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		if s.MaxAwardCny.Set {
 			e.FieldStart("max_award_cny")
 			s.MaxAwardCny.Encode(e)
+		}
+	}
+	{
+		if s.MinAmountCny.Set {
+			e.FieldStart("min_amount_cny")
+			s.MinAmountCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxAmountCny.Set {
+			e.FieldStart("max_amount_cny")
+			s.MaxAmountCny.Encode(e)
 		}
 	}
 	{
@@ -1330,32 +1541,63 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 			s.DeadlineBefore.Encode(e, json.EncodeDateTime)
 		}
 	}
+	{
+		if s.DocObtainFrom.Set {
+			e.FieldStart("doc_obtain_from")
+			s.DocObtainFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainBefore.Set {
+			e.FieldStart("doc_obtain_before")
+			s.DocObtainBefore.Encode(e, json.EncodeDateTime)
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [23]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [42]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
 	3:  "domain",
 	4:  "region",
-	5:  "notice_type",
-	6:  "procurement_category",
-	7:  "category",
-	8:  "method",
-	9:  "trading_system",
-	10: "buyer",
-	11: "agency",
-	12: "project_owner",
-	13: "winner",
-	14: "funding_source",
-	15: "min_budget_cny",
-	16: "max_budget_cny",
-	17: "min_award_cny",
-	18: "max_award_cny",
-	19: "from",
-	20: "before",
-	21: "deadline_from",
-	22: "deadline_before",
+	5:  "regions",
+	6:  "notice_type",
+	7:  "notice_types",
+	8:  "procurement_category",
+	9:  "procurement_categories",
+	10: "category",
+	11: "categories",
+	12: "method",
+	13: "methods",
+	14: "trading_system",
+	15: "trading_systems",
+	16: "buyer",
+	17: "agency",
+	18: "project_owner",
+	19: "winner",
+	20: "single_source_supplier",
+	21: "funding_source",
+	22: "brand",
+	23: "requirement",
+	24: "sme_policy",
+	25: "evaluation_method",
+	26: "consortium_allowed",
+	27: "authorization_required",
+	28: "min_budget_cny",
+	29: "max_budget_cny",
+	30: "min_max_price_cny",
+	31: "max_max_price_cny",
+	32: "min_award_cny",
+	33: "max_award_cny",
+	34: "min_amount_cny",
+	35: "max_amount_cny",
+	36: "from",
+	37: "before",
+	38: "deadline_from",
+	39: "deadline_before",
+	40: "doc_obtain_from",
+	41: "doc_obtain_before",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -1416,6 +1658,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"region\"")
 			}
+		case "regions":
+			if err := func() error {
+				s.Regions = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Regions = append(s.Regions, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"regions\"")
+			}
 		case "notice_type":
 			if err := func() error {
 				s.NoticeType.Reset()
@@ -1425,6 +1686,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_type\"")
+			}
+		case "notice_types":
+			if err := func() error {
+				s.NoticeTypes = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.NoticeTypes = append(s.NoticeTypes, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_types\"")
 			}
 		case "procurement_category":
 			if err := func() error {
@@ -1436,6 +1716,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"procurement_category\"")
 			}
+		case "procurement_categories":
+			if err := func() error {
+				s.ProcurementCategories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ProcurementCategories = append(s.ProcurementCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"procurement_categories\"")
+			}
 		case "category":
 			if err := func() error {
 				s.Category.Reset()
@@ -1445,6 +1744,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"category\"")
+			}
+		case "categories":
+			if err := func() error {
+				s.Categories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
 			}
 		case "method":
 			if err := func() error {
@@ -1456,6 +1774,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"method\"")
 			}
+		case "methods":
+			if err := func() error {
+				s.Methods = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Methods = append(s.Methods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"methods\"")
+			}
 		case "trading_system":
 			if err := func() error {
 				s.TradingSystem.Reset()
@@ -1465,6 +1802,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"trading_system\"")
+			}
+		case "trading_systems":
+			if err := func() error {
+				s.TradingSystems = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.TradingSystems = append(s.TradingSystems, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"trading_systems\"")
 			}
 		case "buyer":
 			if err := func() error {
@@ -1506,6 +1862,16 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winner\"")
 			}
+		case "single_source_supplier":
+			if err := func() error {
+				s.SingleSourceSupplier.Reset()
+				if err := s.SingleSourceSupplier.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"single_source_supplier\"")
+			}
 		case "funding_source":
 			if err := func() error {
 				s.FundingSource.Reset()
@@ -1515,6 +1881,66 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"funding_source\"")
+			}
+		case "brand":
+			if err := func() error {
+				s.Brand.Reset()
+				if err := s.Brand.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "requirement":
+			if err := func() error {
+				s.Requirement.Reset()
+				if err := s.Requirement.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"requirement\"")
+			}
+		case "sme_policy":
+			if err := func() error {
+				s.SmePolicy.Reset()
+				if err := s.SmePolicy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sme_policy\"")
+			}
+		case "evaluation_method":
+			if err := func() error {
+				s.EvaluationMethod.Reset()
+				if err := s.EvaluationMethod.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evaluation_method\"")
+			}
+		case "consortium_allowed":
+			if err := func() error {
+				s.ConsortiumAllowed.Reset()
+				if err := s.ConsortiumAllowed.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_allowed\"")
+			}
+		case "authorization_required":
+			if err := func() error {
+				s.AuthorizationRequired.Reset()
+				if err := s.AuthorizationRequired.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"authorization_required\"")
 			}
 		case "min_budget_cny":
 			if err := func() error {
@@ -1536,6 +1962,26 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"max_budget_cny\"")
 			}
+		case "min_max_price_cny":
+			if err := func() error {
+				s.MinMaxPriceCny.Reset()
+				if err := s.MinMaxPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_max_price_cny\"")
+			}
+		case "max_max_price_cny":
+			if err := func() error {
+				s.MaxMaxPriceCny.Reset()
+				if err := s.MaxMaxPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_max_price_cny\"")
+			}
 		case "min_award_cny":
 			if err := func() error {
 				s.MinAwardCny.Reset()
@@ -1555,6 +2001,26 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"max_award_cny\"")
+			}
+		case "min_amount_cny":
+			if err := func() error {
+				s.MinAmountCny.Reset()
+				if err := s.MinAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_amount_cny\"")
+			}
+		case "max_amount_cny":
+			if err := func() error {
+				s.MaxAmountCny.Reset()
+				if err := s.MaxAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_amount_cny\"")
 			}
 		case "from":
 			if err := func() error {
@@ -1595,6 +2061,26 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"deadline_before\"")
+			}
+		case "doc_obtain_from":
+			if err := func() error {
+				s.DocObtainFrom.Reset()
+				if err := s.DocObtainFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_from\"")
+			}
+		case "doc_obtain_before":
+			if err := func() error {
+				s.DocObtainBefore.Reset()
+				if err := s.DocObtainBefore.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_before\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -1660,6 +2146,50 @@ func (s PublicSearchRequestQueryKind) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicSearchRequestQueryKind) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicSearchRequestSort as json.
+func (s PublicSearchRequestSort) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicSearchRequestSort from json.
+func (s *PublicSearchRequestSort) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicSearchRequestSort to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicSearchRequestSort(v) {
+	case PublicSearchRequestSortRelevance:
+		*s = PublicSearchRequestSortRelevance
+	case PublicSearchRequestSortPublishedDesc:
+		*s = PublicSearchRequestSortPublishedDesc
+	case PublicSearchRequestSortBudgetDesc:
+		*s = PublicSearchRequestSortBudgetDesc
+	case PublicSearchRequestSortDeadlineAsc:
+		*s = PublicSearchRequestSortDeadlineAsc
+	default:
+		*s = PublicSearchRequestSort(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicSearchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicSearchRequestSort) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

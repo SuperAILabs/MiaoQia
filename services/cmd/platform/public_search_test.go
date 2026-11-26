@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/superailabs/miaoqia/services/contracts"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
 	"github.com/superailabs/miaoqia/services/kernel/binding"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
@@ -622,35 +621,8 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	// Verify exact sum-before-round (100.004 + 100.004 = 200.01), cumulative 1e15 cap, and result_details_pending suppression.
 	sumBeforeRound := publicFactFields{
 		NoticeType: "award",
-		Lots: []struct {
-			Items []struct {
-				Categories []struct {
-					Code string `json:"code"`
-				} `json:"categories"`
-			} `json:"items"`
-			Deadlines []struct {
-				Type string             `json:"type"`
-				At   *contracts.Instant `json:"at"`
-			} `json:"deadlines"`
-			BidResults []struct {
-				Stage             string            `json:"stage"`
-				ResultKind        string            `json:"result_kind"`
-				IsWinner          *bool             `json:"is_winner"`
-				PriceKind         string            `json:"price_kind"`
-				Price             *publicMoneyField `json:"price"`
-				Bidder            *publicOrgField   `json:"bidder"`
-				ConsortiumMembers []publicOrgField  `json:"consortium_members"`
-			} `json:"bid_results"`
-		}{{
-			BidResults: []struct {
-				Stage             string            `json:"stage"`
-				ResultKind        string            `json:"result_kind"`
-				IsWinner          *bool             `json:"is_winner"`
-				PriceKind         string            `json:"price_kind"`
-				Price             *publicMoneyField `json:"price"`
-				Bidder            *publicOrgField   `json:"bidder"`
-				ConsortiumMembers []publicOrgField  `json:"consortium_members"`
-			}{
+		Lots: []publicLotFields{{
+			BidResults: []publicBidResultFields{
 				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "100.004", Currency: "CNY"}},
 				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "100.004", Currency: "CNY"}},
 			},
@@ -670,14 +642,151 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 		t.Fatal("derived award sum exceeding 1e15 was accepted")
 	}
 
+	// Verify Slice 2 rich fields: lot-sum budget/max_price fallback, effective amount, doc_obtain_end,
+	// brand/requirement/sme_policy/single_source/evaluation_method/booleans, multi-value OR, and cross-field q.Text.
+	slice2FactJSON := `{
+		"id": "` + testPublicNotice + `",
+		"version": 2,
+		"classification": "public",
+		"info_domain": "INF-PROC",
+		"rights_tags": ["public:synthetic"],
+		"title": {"value": "某市三甲医院高端超声设备采购中标公告"},
+		"location": {"code": "430406"},
+		"notice_type": "award",
+		"method": "single_source",
+		"trading_system": "government_procurement",
+		"single_source_supplier": {"name_raw": "迈瑞医疗国际有限公司", "uscc": "914403007084678371"},
+		"lots": [
+			{
+				"name": {"value": "超声影像核心包"},
+				"procurement_category": "goods",
+				"budget": {"value": "1500000.004", "currency": "CNY"},
+				"max_price": {"value": "1400000.00", "currency": "CNY"},
+				"evaluation_method": "comprehensive_scoring",
+				"consortium_allowed": false,
+				"authorization_required": true,
+				"items": [{"name": {"value": "便携式彩超"}, "spec": {"value": "全身应用型"}, "brand_required": {"value": "GE"}, "model_required": {"value": "LOGIQ"}}],
+				"requirements": [{"kind": "qualification", "text": {"value": "具备医疗器械经营许可证"}, "grade_required": {"value": "二级及以上"}}],
+				"conditions": {"scope": {"value": "全院超声主机供货安装调试"}, "sme_policy": {"value": "专门面向中小企业采购"}},
+				"deadlines": [{"type": "doc_obtain_end", "at": {"value": "2026-12-05T09:00:00Z"}}],
+				"bid_results": [{
+					"stage": "award",
+					"is_winner": true,
+					"price_kind": "total",
+					"price": {"value": "2800000.00", "currency": "CNY"},
+					"bidder": {"name_raw": "迈瑞医疗国际有限公司"},
+					"awarded_items": [{"name": {"value": "彩色多普勒超声诊断仪"}, "brand": {"value": "迈瑞"}, "model": {"value": "Resona R9"}}]
+				}]
+			},
+			{
+				"procurement_category": "goods",
+				"budget": {"value": "1500000.004", "currency": "CNY"},
+				"max_price": {"value": "1450000.00", "currency": "CNY"},
+				"consortium_allowed": false
+			}
+		]
+	}`
+	var s2 publicFactFields
+	if err := json.Unmarshal([]byte(slice2FactJSON), &s2); err != nil {
+		t.Fatal(err)
+	}
+	// Lot-sum fallback: 1500000.004 + 1500000.004 = 3000000.01; max_price sum = 2850000.00
+	if b, ok := s2.deriveBudgetCNY(); !ok || b != 3000000.01 {
+		t.Fatalf("lot-sum budget mismatch: got (%v, %v), want (3000000.01, true)", b, ok)
+	}
+	if mp, ok := s2.deriveMaxPriceCNY(); !ok || mp != 2850000.0 {
+		t.Fatalf("lot-sum max_price mismatch: got (%v, %v), want (2850000, true)", mp, ok)
+	}
+	if eff, ok := s2.deriveEffectiveAmountCNY(); !ok || eff != 3000000.01 {
+		t.Fatalf("effective amount mismatch: got (%v, %v), want (3000000.01, true)", eff, ok)
+	}
+	// Top-level non-CNY budget must NOT fall through to CNY lot budgets (Python parity).
+	usdTop := publicFactFields{
+		Budget: &publicMoneyField{Value: "100000", Currency: "USD"},
+		Lots:   []publicLotFields{{Budget: &publicMoneyField{Value: "700000", Currency: "CNY"}}},
+	}
+	if _, ok := usdTop.deriveBudgetCNY(); ok {
+		t.Fatal("top-level USD budget unexpectedly fell through to CNY lot budget")
+	}
+	minMP, maxMP := 2800000.0, 2900000.0
+	minAmt, maxAmt := 2900000.0, 3100000.0
+	docFrom := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	docBefore := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	consortiumFalse := false
+	authTrue := true
+	richS2Query := searchapi.PublicQuery{
+		Text:                  "超声 迈瑞 Resona", // cross-field: title + brand + model!
+		Identifier:            "914403007084678371",
+		Regions:               []string{"340000", "430000"},
+		NoticeTypes:           []string{"tender", "award"},
+		ProcurementCategories: []string{"goods", "services"},
+		Methods:               []string{"open_tender", "single_source"},
+		TradingSystems:        []string{"government_procurement", "soe_procurement"},
+		SingleSourceSupplier:  "迈瑞医疗",
+		Brand:                 "迈瑞",
+		Requirement:           "医疗器械经营许可证 二级及以上",
+		SMEPolicy:             "中小企业",
+		EvaluationMethod:      "comprehensive_scoring",
+		ConsortiumAllowed:     &consortiumFalse,
+		AuthorizationRequired: &authTrue,
+		MinMaxPriceCNY:        &minMP,
+		MaxMaxPriceCNY:        &maxMP,
+		MinAmountCNY:          &minAmt,
+		MaxAmountCNY:          &maxAmt,
+		DocObtainFrom:         &docFrom,
+		DocObtainBefore:       &docBefore,
+	}
+	if !s2.matches(richS2Query, ref, discovery) {
+		t.Fatal("expected Slice 2 rich query to match authoritative fact")
+	}
+	consortiumTrue := true
+	authFalse := false
+	for name, mismatch := range map[string]searchapi.PublicQuery{
+		"wrong regions OR":      {Regions: []string{"340000", "330000"}},
+		"wrong brand":           {Brand: "飞利浦"},
+		"wrong requirement":     {Requirement: "建筑工程施工总承包"},
+		"wrong sme":             {SMEPolicy: "大型企业"},
+		"wrong eval method":     {EvaluationMethod: "lowest_price"},
+		"wrong consortium bool": {ConsortiumAllowed: &consortiumTrue},
+		"wrong auth bool":       {AuthorizationRequired: &authFalse},
+		"wrong single_source":   {SingleSourceSupplier: "西门子"},
+		"wrong cross-field txt": {Text: "超声 不存在的关键词"},
+	} {
+		if s2.matches(mismatch, ref, discovery) {
+			t.Fatalf("%s unexpectedly matched Slice 2 fact", name)
+		}
+	}
+
+	// Verify decodePublicMutationPage accepts Slice 2 rich fields on notices and rejects them on tombstones/chunks/orgs.
+	s2Payload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"2"},"revision":2,"withdrawn":false,"identifiers":["` + testPublicNotice + `"],"single_source_supplier":"迈瑞医疗国际有限公司","lot_names":["超声影像核心包"],"item_names":["彩色多普勒超声诊断仪"],"item_specs":["Resona R9"],"brands":["迈瑞"],"requirements":["具备医疗器械经营许可证"],"scopes":["全院超声主机供货安装调试"],"sme_policies":["专门面向中小企业采购"],"evaluation_methods":["comprehensive_scoring"],"consortium_allowed":false,"authorization_required":true,"effective_amount_cny":3000000.01,"doc_obtain_end_at":"2026-12-05T09:00:00Z","title":"标题"}]}`
+	s2Page, err := decodePublicMutationPage(strings.NewReader(s2Payload), "")
+	if err != nil || len(s2Page.Mutations) != 1 || len(s2Page.Mutations[0].Brands) != 1 || s2Page.Mutations[0].AuthorizationRequired == nil || !*s2Page.Mutations[0].AuthorizationRequired {
+		t.Fatalf("decode Slice 2 mutation failed: page=%+v err=%v", s2Page, err)
+	}
+	for label, leaked := range map[string]string{
+		"tombstone brands": `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"2"},"revision":3,"withdrawn":true,"brands":["迈瑞"]}]}`,
+		"chunk brands":     `{"mutations":[{"ref":{"kind":"chunk","domain":"INF-PROC","id":"` + testPublicChunk + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicNotice + `","` + testPublicChunk + `"],"brands":["迈瑞"],"text":"正文片段"}]}`,
+		"org auth bool":    `{"mutations":[{"ref":{"kind":"entity","domain":"INF-ORG","id":"` + testPublicOrg + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicOrg + `","91340100MA2ABCDEFG"],"title":"合成企业","authorization_required":true}]}`,
+	} {
+		if _, err := decodePublicMutationPage(strings.NewReader(leaked), ""); err == nil {
+			t.Fatalf("%s unexpectedly accepted by decodePublicMutationPage", label)
+		}
+	}
+
 	// confirmOrganization and confirmChunk must reject procurement-only metadata filters cleanly.
 	auth := publicSearchAuthority{discovery: discovery}
 	orgRef := searchapi.PublicRef{Kind: searchapi.PublicEntity, Domain: "INF-ORG", ID: testPublicOrg, Version: "1"}
 	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{Buyer: "医院"}, orgRef); err != nil || hit.Ref.ID != "" {
 		t.Fatalf("confirmOrganization accepted procurement filter: %+v %v", hit, err)
 	}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{Regions: []string{"340000"}}, orgRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("confirmOrganization accepted regions filter: %+v %v", hit, err)
+	}
 	chunkRef := searchapi.PublicRef{Kind: searchapi.PublicChunk, Domain: "INF-PROC", ID: testPublicChunk, Version: "1"}
 	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{ProcurementCategory: "services"}, chunkRef); err != nil || hit.Ref.ID != "" {
 		t.Fatalf("confirmChunk accepted procurement filter: %+v %v", hit, err)
+	}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{Brand: "迈瑞"}, chunkRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("confirmChunk accepted brand filter: %+v %v", hit, err)
 	}
 }
