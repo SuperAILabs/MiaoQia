@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -366,5 +367,108 @@ func TestPublicSearchAuthorizesProgressively(t *testing.T) {
 	}
 	if denied, err := searcher3.Search(ctx, req); !errors.Is(err, api.ErrPublicDenied) || len(denied.Hits) != 0 {
 		t.Fatalf("subsequent chunk denial did not withhold page: %+v %v", denied, err)
+	}
+}
+
+func TestPublicSearchRichMetadataQueryAndValidation(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-meta-"+generation, "mq-public-meta-current"
+	activation := generation + ":1795068000000"
+	var capturedBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]string{"pit_id": "meta-pit"})
+		case "/_search":
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			capturedBody = buf.Bytes()
+			putPublicJSON(t, w, map[string]any{"hits": map[string]any{"hits": []any{}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	index, err := NewPublicOpenSearch(srv.URL, "meta", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, _ []api.PublicRef) ([]api.PublicHit, error) {
+		return nil, nil
+	}), bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(t.Context(), publicUser())
+	minB, maxB := 100000.0, 5000000.0
+	minA, maxA := 50000.0, 4500000.0
+	ddlFrom := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	ddlBefore := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	req := api.PublicSearchRequest{
+		PageSize: 5,
+		Query: api.PublicQuery{
+			Text:                "软件",
+			Region:              "340000",
+			NoticeType:          "tender",
+			ProcurementCategory: "services",
+			Category:            "security_weak_current",
+			Method:              "open_tender",
+			TradingSystem:       "government_procurement",
+			Buyer:               "中心医院",
+			Agency:              "招标代理",
+			ProjectOwner:        "建设中心",
+			Winner:              "科技公司",
+			FundingSource:       "财政资金",
+			MinBudgetCNY:        &minB,
+			MaxBudgetCNY:        &maxB,
+			MinAwardCNY:         &minA,
+			MaxAwardCNY:         &maxA,
+			DeadlineFrom:        &ddlFrom,
+			DeadlineBefore:      &ddlBefore,
+		},
+	}
+	if _, err := searcher.Search(ctx, req); err != nil {
+		t.Fatalf("rich metadata query failed: %v", err)
+	}
+	for _, needle := range []string{
+		`"procurement_category":"services"`,
+		`"categories":"security_weak_current"`,
+		`"method":"open_tender"`,
+		`"trading_system":"government_procurement"`,
+		`"budget_cny":{"gte":100000,"lte":5000000}`,
+		`"award_amount_cny":{"gte":50000,"lte":4500000}`,
+		`"bid_submission_at":{"gte":"2026-11-26T00:00:00Z","lt":"2026-12-31T00:00:00Z"}`,
+		`"buyer":{"operator":"and","query":"中心医院"}`,
+		`"agency":{"operator":"and","query":"招标代理"}`,
+		`"project_owner":{"operator":"and","query":"建设中心"}`,
+		`"winners":{"operator":"and","query":"科技公司"}`,
+		`"funding_source":{"operator":"and","query":"财政资金"}`,
+	} {
+		if !bytes.Contains(capturedBody, []byte(needle)) {
+			t.Fatalf("OpenSearch DSL missing %s in %s", needle, capturedBody)
+		}
+	}
+
+	// Validation rejects negative amounts, NaN/Inf/>1e15, >512B strings, inverted ranges, and inverted deadlines.
+	neg := -1.0
+	huge := 1e16
+	nan := math.NaN()
+	inf := math.Inf(1)
+	over512 := strings.Repeat("a", 513)
+	for name, bad := range map[string]api.PublicQuery{
+		"negative budget":   {MinBudgetCNY: &neg},
+		"huge budget":       {MaxBudgetCNY: &huge},
+		"nan award":         {MinAwardCNY: &nan},
+		"inf award":         {MaxAwardCNY: &inf},
+		"oversized buyer":   {Buyer: over512},
+		"inverted budget":   {MinBudgetCNY: &maxB, MaxBudgetCNY: &minB},
+		"inverted award":    {MinAwardCNY: &maxA, MaxAwardCNY: &minA},
+		"inverted deadline": {DeadlineFrom: &ddlBefore, DeadlineBefore: &ddlFrom},
+	} {
+		if _, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5, Query: bad}); !errors.Is(err, api.ErrPublicRequest) {
+			t.Fatalf("%s: expected ErrPublicRequest, got %v", name, err)
+		}
 	}
 }

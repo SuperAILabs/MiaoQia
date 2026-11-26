@@ -61,28 +61,54 @@ func NewPublicOpenSearch(endpoint, namespace string, client *http.Client) (*Publ
 // domain and stable ID. Version identifies the exact owner record; Revision is
 // its ordering token for the projection, including withdrawals and merges.
 type PublicMutation struct {
-	Ref         api.PublicRef
-	Revision    int64
-	Withdrawn   bool
-	Identifiers []string
-	Region      string
-	NoticeType  string
-	PublishedAt *time.Time
-	Title       string
-	Text        string
+	Ref                 api.PublicRef
+	Revision            int64
+	Withdrawn           bool
+	Identifiers         []string
+	Region              string
+	NoticeType          string
+	ProcurementCategory string
+	Categories          []string
+	Method              string
+	TradingSystem       string
+	Buyer               string
+	Agency              string
+	ProjectOwner        string
+	Winners             []string
+	FundingSource       string
+	BudgetCNY           *float64
+	MaxPriceCNY         *float64
+	AwardAmountCNY      *float64
+	PublishedAt         *time.Time
+	BidSubmissionAt     *time.Time
+	Title               string
+	Text                string
 }
 
 type publicDocument struct {
-	Ref         api.PublicRef `json:"ref"`
-	Key         string        `json:"key"`
-	Withdrawn   bool          `json:"withdrawn"`
-	Identifiers []string      `json:"identifiers,omitempty"`
-	Region      string        `json:"region,omitempty"`
-	NoticeType  string        `json:"notice_type,omitempty"`
-	PublishedAt *time.Time    `json:"published_at,omitempty"`
-	Title       string        `json:"title,omitempty"`
-	Text        string        `json:"text,omitempty"`
-	Digest      string        `json:"digest,omitempty"`
+	Ref                 api.PublicRef `json:"ref"`
+	Key                 string        `json:"key"`
+	Withdrawn           bool          `json:"withdrawn"`
+	Identifiers         []string      `json:"identifiers,omitempty"`
+	Region              []string      `json:"region,omitempty"`
+	NoticeType          string        `json:"notice_type,omitempty"`
+	ProcurementCategory string        `json:"procurement_category,omitempty"`
+	Categories          []string      `json:"categories,omitempty"`
+	Method              string        `json:"method,omitempty"`
+	TradingSystem       string        `json:"trading_system,omitempty"`
+	Buyer               string        `json:"buyer,omitempty"`
+	Agency              string        `json:"agency,omitempty"`
+	ProjectOwner        string        `json:"project_owner,omitempty"`
+	Winners             []string      `json:"winners,omitempty"`
+	FundingSource       string        `json:"funding_source,omitempty"`
+	BudgetCNY           *float64      `json:"budget_cny,omitempty"`
+	MaxPriceCNY         *float64      `json:"max_price_cny,omitempty"`
+	AwardAmountCNY      *float64      `json:"award_amount_cny,omitempty"`
+	PublishedAt         *time.Time    `json:"published_at,omitempty"`
+	BidSubmissionAt     *time.Time    `json:"bid_submission_at,omitempty"`
+	Title               string        `json:"title,omitempty"`
+	Text                string        `json:"text,omitempty"`
+	Digest              string        `json:"digest,omitempty"`
 }
 
 func validPublicKind(kind api.PublicKind) bool {
@@ -106,16 +132,62 @@ func publicKey(ref api.PublicRef) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func regionHierarchy(code string) []string {
+	if code == "" {
+		return nil
+	}
+	// Expand 6-digit GB/T 2260 administrative codes so province/city queries
+	// match nested district/city records cleanly with exact keyword terms.
+	if len(code) == 6 {
+		allDigits := true
+		for i := 0; i < 6; i++ {
+			if code[i] < '0' || code[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			out := []string{code}
+			city := code[:4] + "00"
+			if city != code {
+				out = append(out, city)
+			}
+			province := code[:2] + "0000"
+			if province != code && province != city {
+				out = append(out, province)
+			}
+			return out
+		}
+	}
+	return []string{code}
+}
+
 func (m PublicMutation) document() (publicDocument, error) {
 	if !validPublicRef(m.Ref) || m.Revision < 1 {
 		return publicDocument{}, errors.New("search: projection requires a fixed reference and positive revision")
 	}
 	doc := publicDocument{Ref: m.Ref, Key: publicKey(m.Ref), Withdrawn: m.Withdrawn}
 	if !m.Withdrawn {
+		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) || !validPublicAmount(m.AwardAmountCNY) {
+			return publicDocument{}, errors.New("search: projection amount out of bounds")
+		}
 		doc.Identifiers = m.Identifiers
-		doc.Region = m.Region
+		doc.Region = regionHierarchy(m.Region)
 		doc.NoticeType = m.NoticeType
+		doc.ProcurementCategory = m.ProcurementCategory
+		doc.Categories = m.Categories
+		doc.Method = m.Method
+		doc.TradingSystem = m.TradingSystem
+		doc.Buyer = m.Buyer
+		doc.Agency = m.Agency
+		doc.ProjectOwner = m.ProjectOwner
+		doc.Winners = m.Winners
+		doc.FundingSource = m.FundingSource
+		doc.BudgetCNY = m.BudgetCNY
+		doc.MaxPriceCNY = m.MaxPriceCNY
+		doc.AwardAmountCNY = m.AwardAmountCNY
 		doc.PublishedAt = m.PublishedAt
+		doc.BidSubmissionAt = m.BidSubmissionAt
 		doc.Title = m.Title
 		doc.Text = m.Text
 	}
@@ -145,7 +217,20 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "identifiers": {"type": "keyword"},
 	      "region": {"type": "keyword"},
 	      "notice_type": {"type": "keyword"},
+	      "procurement_category": {"type": "keyword"},
+	      "categories": {"type": "keyword"},
+	      "method": {"type": "keyword"},
+	      "trading_system": {"type": "keyword"},
+	      "buyer": {"type": "text", "analyzer": "cjk"},
+	      "agency": {"type": "text", "analyzer": "cjk"},
+	      "project_owner": {"type": "text", "analyzer": "cjk"},
+	      "winners": {"type": "text", "analyzer": "cjk"},
+	      "funding_source": {"type": "text", "analyzer": "cjk"},
+	      "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "published_at": {"type": "date"},
+	      "bid_submission_at": {"type": "date"},
 	      "title": {"type": "text", "analyzer": "cjk"},
 	      "text": {"type": "text", "analyzer": "cjk"},
 	      "digest": {"type": "keyword", "index": false, "doc_values": false}

@@ -18,7 +18,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/superailabs/miaoqia/services/contracts"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
 	"github.com/superailabs/miaoqia/services/kernel/binding"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
@@ -507,5 +509,175 @@ func assertSearchHits(t *testing.T, w *httptest.ResponseRecorder, ids ...string)
 	}
 	if strings.Contains(w.Body.String(), "index-") || strings.Contains(w.Body.String(), "合成安徽") {
 		t.Fatalf("search leaked index or owner text: %s", w.Body)
+	}
+}
+
+func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	discovery := map[string]bool{"public:synthetic": true}
+	rawFact := `{
+		"id": "` + testPublicNotice + `",
+		"version": 1,
+		"classification": "public",
+		"info_domain": "INF-PROC",
+		"rights_tags": ["public:synthetic"],
+		"title": {"value": "衡阳市中心医院智慧医疗项目招标公告"},
+		"notice_code": {"value": "HY-2026-001"},
+		"project_code": {"value": "PRJ-2026-888"},
+		"approval_code": {"value": "2601-430400-04-01-123456"},
+		"location": {"code": "430406"},
+		"notice_type": "award",
+		"procurement_category": "services",
+		"method": "open_tender",
+		"trading_system": "government_procurement",
+		"buyer": {"name_raw": "衡阳市中心医院", "uscc": "12430400445339123X"},
+		"agency": {"name_raw": "湖南测试招标代理有限公司", "uscc": "91430400MA4L00001A"},
+		"project_owner": {"name_raw": "衡阳市卫健建设中心"},
+		"funding_source": {"value": "市级财政资金"},
+		"budget": {"value": "2500000.00", "currency": "CNY"},
+		"subject_categories": [{"category": {"code": "education_research"}}],
+		"published_at": {"value": "2026-11-20T08:00:00Z"},
+		"lots": [{
+			"items": [{"categories": [{"code": "security_weak_current"}]}],
+			"deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-10T01:30:00Z"}}],
+			"bid_results": [{
+				"stage": "award",
+				"is_winner": true,
+				"price_kind": "total",
+				"price": {"value": "2380000.50", "currency": "CNY"},
+				"bidder": {"name_raw": "中软国际科技服务有限公司", "uscc": "91110108700000001B"}
+			}]
+		}]
+	}`
+	var fields publicFactFields
+	if err := json.Unmarshal([]byte(rawFact), &fields); err != nil {
+		t.Fatal(err)
+	}
+	minB, maxB := 2000000.0, 3000000.0
+	minA, maxA := 2300000.0, 2400000.0
+	ddlFrom := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	ddlBefore := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	fullQuery := searchapi.PublicQuery{
+		Text:                "智慧医疗",
+		Identifier:          "91110108700000001B",
+		Region:              "430000", // province matches district 430406
+		NoticeType:          "award",
+		ProcurementCategory: "services",
+		Category:            "security_weak_current",
+		Method:              "open_tender",
+		TradingSystem:       "government_procurement",
+		Buyer:               "中心医院",
+		Agency:              "测试招标代理",
+		ProjectOwner:        "卫健建设",
+		Winner:              "中软国际",
+		FundingSource:       "财政",
+		MinBudgetCNY:        &minB,
+		MaxBudgetCNY:        &maxB,
+		MinAwardCNY:         &minA,
+		MaxAwardCNY:         &maxA,
+		DeadlineFrom:        &ddlFrom,
+		DeadlineBefore:      &ddlBefore,
+	}
+	if !fields.matches(fullQuery, ref, discovery) {
+		t.Fatal("expected full cleaned metadata query to match authoritative fact")
+	}
+	// Approval code and city-level region must match; mismatched province/category/budget/winner must reject.
+	byApproval := searchapi.PublicQuery{Identifier: "2601-430400-04-01-123456", Region: "430400"}
+	if !fields.matches(byApproval, ref, discovery) {
+		t.Fatal("expected approval_code and city region to match")
+	}
+	tooHigh := 2600000.0
+	for name, mismatch := range map[string]searchapi.PublicQuery{
+		"wrong province":    {Region: "340000"},
+		"wrong category":    {Category: "vehicles_fuel"},
+		"wrong buyer":       {Buyer: "协和医院"},
+		"wrong winner":      {Winner: "华为"},
+		"budget above fact": {MinBudgetCNY: &tooHigh},
+		"award above fact":  {MinAwardCNY: &tooHigh},
+	} {
+		if fields.matches(mismatch, ref, discovery) {
+			t.Fatalf("%s unexpectedly matched authoritative fact", name)
+		}
+	}
+
+	// decodePublicMutationPage accepts rich metadata on active notices and rejects metadata on withdrawn tombstones.
+	goodPayload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicNotice + `"],"region":"430406","notice_type":"award","procurement_category":"services","categories":["security_weak_current"],"method":"open_tender","trading_system":"government_procurement","buyer":"衡阳市中心医院","winners":["中软国际科技服务有限公司"],"budget_cny":2500000,"award_amount_cny":2380000.5,"bid_submission_at":"2026-12-10T01:30:00Z","title":"标题"}]}`
+	page, err := decodePublicMutationPage(strings.NewReader(goodPayload), "")
+	if err != nil || len(page.Mutations) != 1 || page.Mutations[0].Buyer != "衡阳市中心医院" || page.Mutations[0].BudgetCNY == nil || *page.Mutations[0].BudgetCNY != 2500000 {
+		t.Fatalf("decode rich metadata mutation: page=%+v err=%v", page, err)
+	}
+	leakedTombstone := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":2,"withdrawn":true,"buyer":"leaked"}]}`
+	if _, err := decodePublicMutationPage(strings.NewReader(leakedTombstone), ""); err == nil {
+		t.Fatal("withdrawn tombstone with buyer metadata was accepted")
+	}
+	leakedChunk := `{"mutations":[{"ref":{"kind":"chunk","domain":"INF-PROC","id":"` + testPublicChunk + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicNotice + `","` + testPublicChunk + `"],"buyer":"leaked","text":"正文片段"}]}`
+	if _, err := decodePublicMutationPage(strings.NewReader(leakedChunk), ""); err == nil {
+		t.Fatal("chunk mutation with procurement metadata was accepted")
+	}
+	leakedOrg := `{"mutations":[{"ref":{"kind":"entity","domain":"INF-ORG","id":"` + testPublicOrg + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicOrg + `","91340100MA2ABCDEFG"],"title":"合成企业","buyer":"leaked"}]}`
+	if _, err := decodePublicMutationPage(strings.NewReader(leakedOrg), ""); err == nil {
+		t.Fatal("organization mutation with procurement metadata was accepted")
+	}
+
+	// Verify exact sum-before-round (100.004 + 100.004 = 200.01), cumulative 1e15 cap, and result_details_pending suppression.
+	sumBeforeRound := publicFactFields{
+		NoticeType: "award",
+		Lots: []struct {
+			Items []struct {
+				Categories []struct {
+					Code string `json:"code"`
+				} `json:"categories"`
+			} `json:"items"`
+			Deadlines []struct {
+				Type string             `json:"type"`
+				At   *contracts.Instant `json:"at"`
+			} `json:"deadlines"`
+			BidResults []struct {
+				Stage             string            `json:"stage"`
+				ResultKind        string            `json:"result_kind"`
+				IsWinner          *bool             `json:"is_winner"`
+				PriceKind         string            `json:"price_kind"`
+				Price             *publicMoneyField `json:"price"`
+				Bidder            *publicOrgField   `json:"bidder"`
+				ConsortiumMembers []publicOrgField  `json:"consortium_members"`
+			} `json:"bid_results"`
+		}{{
+			BidResults: []struct {
+				Stage             string            `json:"stage"`
+				ResultKind        string            `json:"result_kind"`
+				IsWinner          *bool             `json:"is_winner"`
+				PriceKind         string            `json:"price_kind"`
+				Price             *publicMoneyField `json:"price"`
+				Bidder            *publicOrgField   `json:"bidder"`
+				ConsortiumMembers []publicOrgField  `json:"consortium_members"`
+			}{
+				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "100.004", Currency: "CNY"}},
+				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "100.004", Currency: "CNY"}},
+			},
+		}},
+	}
+	if amt, ok := sumBeforeRound.deriveAwardCNY(); !ok || amt != 200.01 {
+		t.Fatalf("sum-before-round mismatch: got (%v, %v), want (200.01, true)", amt, ok)
+	}
+	sumBeforeRound.ResultDetailsPending = true
+	if _, ok := sumBeforeRound.deriveAwardCNY(); ok {
+		t.Fatal("result_details_pending did not suppress derived award amount")
+	}
+	sumBeforeRound.ResultDetailsPending = false
+	sumBeforeRound.Lots[0].BidResults[0].Price.Value = "900000000000000"
+	sumBeforeRound.Lots[0].BidResults[1].Price.Value = "900000000000000"
+	if _, ok := sumBeforeRound.deriveAwardCNY(); ok {
+		t.Fatal("derived award sum exceeding 1e15 was accepted")
+	}
+
+	// confirmOrganization and confirmChunk must reject procurement-only metadata filters cleanly.
+	auth := publicSearchAuthority{discovery: discovery}
+	orgRef := searchapi.PublicRef{Kind: searchapi.PublicEntity, Domain: "INF-ORG", ID: testPublicOrg, Version: "1"}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{Buyer: "医院"}, orgRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("confirmOrganization accepted procurement filter: %+v %v", hit, err)
+	}
+	chunkRef := searchapi.PublicRef{Kind: searchapi.PublicChunk, Domain: "INF-PROC", ID: testPublicChunk, Version: "1"}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{ProcurementCategory: "services"}, chunkRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("confirmChunk accepted procurement filter: %+v %v", hit, err)
 	}
 }

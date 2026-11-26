@@ -225,3 +225,58 @@ func TestPublicOpenSearchApplyBatchAndConflictResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
+	if got := regionHierarchy("340104"); len(got) != 3 || got[0] != "340104" || got[1] != "340100" || got[2] != "340000" {
+		t.Fatalf("unexpected district hierarchy: %v", got)
+	}
+	if got := regionHierarchy("340100"); len(got) != 2 || got[0] != "340100" || got[1] != "340000" {
+		t.Fatalf("unexpected city hierarchy: %v", got)
+	}
+	if got := regionHierarchy("340000"); len(got) != 1 || got[0] != "340000" {
+		t.Fatalf("unexpected province hierarchy: %v", got)
+	}
+	if got := regionHierarchy(""); got != nil {
+		t.Fatalf("expected nil for empty region: %v", got)
+	}
+
+	budget := 1250000.5
+	award := 1180000.0
+	ddl := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	m := PublicMutation{
+		Ref:                 api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000001", Version: "2"},
+		Revision:            2,
+		Identifiers:         []string{"ntc_01M89W00000000000000000001", "APP-2026-01", "91340100MA2ABCDEFG"},
+		Region:              "340104",
+		NoticeType:          "tender",
+		ProcurementCategory: "services",
+		Categories:          []string{"municipal_infrastructure", "security_weak_current"},
+		Method:              "open_tender",
+		TradingSystem:       "government_procurement",
+		Buyer:               "合肥市蜀山区测试医院",
+		Agency:              "安徽测试招标代理有限公司",
+		ProjectOwner:        "蜀山区建设中心",
+		Winners:             []string{"中标科技股份有限公司"},
+		FundingSource:       "财政资金",
+		BudgetCNY:           &budget,
+		AwardAmountCNY:      &award,
+		BidSubmissionAt:     &ddl,
+		Title:               "智慧医疗系统采购公告",
+	}
+	doc, err := m.document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget || doc.Digest == "" {
+		t.Fatalf("rich metadata missing from document: %+v", doc)
+	}
+	// Withdrawn tombstones must clear all metadata fields cleanly.
+	m.Withdrawn = true
+	tomb, err := m.document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tomb.Withdrawn || len(tomb.Region) != 0 || tomb.Buyer != "" || tomb.BudgetCNY != nil || tomb.BidSubmissionAt != nil || len(tomb.Winners) != 0 || tomb.Title != "" {
+		t.Fatalf("withdrawn tombstone retained metadata: %+v", tomb)
+	}
+}

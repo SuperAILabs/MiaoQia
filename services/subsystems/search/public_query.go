@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ const (
 	publicCursorTTL    = 55 * time.Second
 	maxPublicCursor    = 16384
 	minPublicAuthChunk = 8
+	maxPublicAmountCNY = 1e15
 )
 
 type publicCandidate struct {
@@ -36,26 +38,46 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	for _, field := range []struct{ name, value string }{
 		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
 		{"notice_type", q.NoticeType}, {"identifiers", q.Identifier},
+		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
+		{"method", q.Method}, {"trading_system", q.TradingSystem},
 	} {
 		if field.value != "" {
 			filters = append(filters, term(field.name, field.value))
 		}
 	}
-	dates := map[string]time.Time{}
-	if q.From != nil {
-		dates["gte"] = q.From.UTC()
-	}
-	if q.Before != nil {
-		dates["lt"] = q.Before.UTC()
-	}
-	if len(dates) != 0 {
+	if dates := timeRange(q.From, q.Before); len(dates) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"published_at": dates}})
 	}
+	if deadlines := timeRange(q.DeadlineFrom, q.DeadlineBefore); len(deadlines) != 0 {
+		filters = append(filters, map[string]any{"range": map[string]any{"bid_submission_at": deadlines}})
+	}
+	if budget := amountRange(q.MinBudgetCNY, q.MaxBudgetCNY); len(budget) != 0 {
+		filters = append(filters, map[string]any{"range": map[string]any{"budget_cny": budget}})
+	}
+	if award := amountRange(q.MinAwardCNY, q.MaxAwardCNY); len(award) != 0 {
+		filters = append(filters, map[string]any{"range": map[string]any{"award_amount_cny": award}})
+	}
 	query := map[string]any{"filter": filters}
+	var must []any
 	if q.Text != "" {
-		query["must"] = map[string]any{"multi_match": map[string]any{
+		must = append(must, map[string]any{"multi_match": map[string]any{
 			"query": q.Text, "fields": []string{"title^2", "text"}, "operator": "and",
-		}}
+		}})
+	}
+	for _, field := range []struct{ name, value string }{
+		{"buyer", q.Buyer}, {"agency", q.Agency}, {"project_owner", q.ProjectOwner},
+		{"winners", q.Winner}, {"funding_source", q.FundingSource},
+	} {
+		if field.value != "" {
+			must = append(must, map[string]any{"match": map[string]any{
+				field.name: map[string]any{"query": field.value, "operator": "and"},
+			}})
+		}
+	}
+	if len(must) == 1 {
+		query["must"] = must[0]
+	} else if len(must) > 1 {
+		query["must"] = must
 	}
 	request := map[string]any{
 		"pit":   map[string]string{"id": pit, "keep_alive": publicPITLifetime},
@@ -119,6 +141,28 @@ func term(field string, value any) map[string]any {
 	return map[string]any{"term": map[string]any{field: value}}
 }
 
+func timeRange(from, before *time.Time) map[string]time.Time {
+	r := map[string]time.Time{}
+	if from != nil {
+		r["gte"] = from.UTC()
+	}
+	if before != nil {
+		r["lt"] = before.UTC()
+	}
+	return r
+}
+
+func amountRange(low, high *float64) map[string]float64 {
+	r := map[string]float64{}
+	if low != nil {
+		r["gte"] = *low
+	}
+	if high != nil {
+		r["lte"] = *high
+	}
+	return r
+}
+
 func (s *PublicOpenSearch) openPIT(ctx context.Context, generation string) (string, error) {
 	var result struct {
 		PIT    string `json:"pit_id"`
@@ -173,6 +217,11 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		return api.PublicSearchPage{}, api.ErrPublicDenied
 	}
 	request.Query.Text = strings.TrimSpace(request.Query.Text)
+	request.Query.Buyer = strings.TrimSpace(request.Query.Buyer)
+	request.Query.Agency = strings.TrimSpace(request.Query.Agency)
+	request.Query.ProjectOwner = strings.TrimSpace(request.Query.ProjectOwner)
+	request.Query.Winner = strings.TrimSpace(request.Query.Winner)
+	request.Query.FundingSource = strings.TrimSpace(request.Query.FundingSource)
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
@@ -228,14 +277,27 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	return s.authorizedPage(ctx, request, token, current, candidates)
 }
 
+func validPublicAmount(v *float64) bool {
+	return v == nil || (!math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= maxPublicAmountCNY)
+}
+
 func validPublicQuery(request api.PublicSearchRequest) bool {
 	q := request.Query
 	if request.PageSize < 1 || request.PageSize > 50 || len(request.Cursor) > maxPublicCursor ||
 		(q.Kind != "" && !validPublicKind(q.Kind)) ||
-		(q.From != nil && q.Before != nil && !q.From.Before(*q.Before)) {
+		(q.From != nil && q.Before != nil && !q.From.Before(*q.Before)) ||
+		(q.DeadlineFrom != nil && q.DeadlineBefore != nil && !q.DeadlineFrom.Before(*q.DeadlineBefore)) ||
+		!validPublicAmount(q.MinBudgetCNY) || !validPublicAmount(q.MaxBudgetCNY) ||
+		!validPublicAmount(q.MinAwardCNY) || !validPublicAmount(q.MaxAwardCNY) ||
+		(q.MinBudgetCNY != nil && q.MaxBudgetCNY != nil && *q.MinBudgetCNY > *q.MaxBudgetCNY) ||
+		(q.MinAwardCNY != nil && q.MaxAwardCNY != nil && *q.MinAwardCNY > *q.MaxAwardCNY) {
 		return false
 	}
-	for _, value := range []string{q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType} {
+	for _, value := range []string{
+		q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType,
+		q.ProcurementCategory, q.Category, q.Method, q.TradingSystem,
+		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.FundingSource,
+	} {
 		if len(value) > 512 || !utf8.ValidString(value) {
 			return false
 		}

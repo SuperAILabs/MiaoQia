@@ -34,14 +34,138 @@ def _safe_project_code(obj: object) -> str | None:
     return cleaned
 
 
-def _safe_buyer_name(buyer: dict) -> str | None:
-    raw = buyer.get("name_raw")
+def _safe_org_name(org: object) -> str | None:
+    if not isinstance(org, dict):
+        return None
+    raw = org.get("name_raw")
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip()
     if not cleaned or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
         return None
     return cleaned
+
+
+def _safe_buyer_name(buyer: dict) -> str | None:
+    return _safe_org_name(buyer)
+
+
+def _safe_code(obj: object) -> str | None:
+    if isinstance(obj, dict):
+        return _safe_project_code(obj)
+    if isinstance(obj, str):
+        cleaned = obj.strip()
+        if (
+            cleaned
+            and "\n" not in cleaned
+            and "\r" not in cleaned
+            and len(cleaned) <= MAX_PROJECT_CODE_CHARS
+            and len(cleaned.encode("utf-8")) <= MAX_PROJECT_CODE_BYTES
+        ):
+            return cleaned
+    return None
+
+
+def extract_search_metadata_fields(fact: dict) -> dict:
+    """Extract cleaned structured search metadata from a notice or procurement_project fact.
+
+    Reuses the exact same CNY, winner, category, and deadline derivations as
+    ``extract_notice_current`` so OpenSearch and ``dom_proc_notices_current`` stay aligned.
+    """
+    extra_identifiers: list[str] = []
+    seen_ids: set[str] = set()
+    for candidate in (
+        _safe_code(fact.get("notice_code")),
+        _safe_code(fact.get("project_code")),
+        _safe_code(fact.get("approval_code")),
+    ):
+        _add_unique(extra_identifiers, seen_ids, candidate)
+
+    buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    agency = fact.get("agency") if isinstance(fact.get("agency"), dict) else {}
+    project_owner = fact.get("project_owner") if isinstance(fact.get("project_owner"), dict) else {}
+    for org in (buyer, agency, project_owner):
+        _add_unique(extra_identifiers, seen_ids, _safe_code(org.get("uscc")))
+
+    winner_names: list[str] = []
+    seen_winner_names: set[str] = set()
+    winner_usccs: list[str] = []
+    seen_winner_usccs: set[str] = set()
+    categories: list[str] = []
+    seen_categories: set[str] = set()
+    bid_submission_at: datetime | None = None
+
+    for sc in fact.get("subject_categories") or []:
+        if isinstance(sc, dict):
+            cat = sc.get("category")
+            if isinstance(cat, dict):
+                _add_unique(categories, seen_categories, cat.get("code"))
+
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        for item in lot.get("items") or []:
+            if isinstance(item, dict):
+                for cat in item.get("categories") or []:
+                    if isinstance(cat, dict):
+                        _add_unique(categories, seen_categories, cat.get("code"))
+        for ddl in lot.get("deadlines") or []:
+            if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
+                at = _instant_dt(ddl.get("at"))
+                if at is not None and (bid_submission_at is None or at < bid_submission_at):
+                    bid_submission_at = at
+        for br in lot.get("bid_results") or []:
+            if not isinstance(br, dict):
+                continue
+            if br.get("stage") == "award" or br.get("is_winner") is True:
+                _collect_org(br.get("bidder"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+                for member in br.get("consortium_members") or []:
+                    _collect_org(member, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+
+    contract = fact.get("contract")
+    if isinstance(contract, dict) and fact.get("notice_type") == "contract":
+        _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+
+    for uscc in winner_usccs:
+        _add_unique(extra_identifiers, seen_ids, _safe_code(uscc))
+
+    out: dict = {}
+    if extra_identifiers:
+        out["extra_identifiers"] = extra_identifiers[:64]
+
+    for key in ("procurement_category", "method", "trading_system"):
+        val = fact.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+
+    if categories:
+        out["categories"] = categories[:64]
+
+    for key, org in (("buyer", buyer), ("agency", agency), ("project_owner", project_owner)):
+        name = _safe_org_name(org)
+        if name:
+            out[key] = name
+
+    safe_winners = [w for w in winner_names if len(w.encode("utf-8")) <= MAX_BUYER_NAME_BYTES][:64]
+    if safe_winners:
+        out["winners"] = safe_winners
+
+    funding = _text_value(fact.get("funding_source"))
+    if funding and len(funding.encode("utf-8")) <= MAX_PROJECT_CODE_BYTES:
+        out["funding_source"] = funding
+
+    for key, dec in (
+        ("budget_cny", _cny_decimal(fact.get("budget"))),
+        ("max_price_cny", _cny_decimal(fact.get("max_price"))),
+        ("award_amount_cny", _derive_award_amount_cny(fact)),
+    ):
+        if dec is not None and Decimal(0) <= dec <= Decimal("1000000000000000"):
+            out[key] = float(dec.quantize(Decimal("0.01")))
+
+    if bid_submission_at is not None and bid_submission_at.tzinfo is not None:
+        out["bid_submission_at"] = bid_submission_at
+
+    return out
 
 
 def _cny_decimal(obj: object) -> Decimal | None:

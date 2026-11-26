@@ -123,8 +123,18 @@ def test_exact_dto_for_notice_and_project(plane, export):
     assert ("published_at" in notice_row) == ("published_at" in notice)
     assert project_row["ref"]["kind"] == "fact" and project_row["ref"]["id"].startswith("pp_")
     assert project_row["identifiers"][-1] == "XCXCG-2025-008"
-    allowed = {"ref", "revision", "withdrawn", "identifiers", "region", "notice_type", "published_at", "title"}
+    allowed = {
+        "ref", "revision", "withdrawn", "identifiers", "region", "notice_type",
+        "procurement_category", "categories", "method", "trading_system",
+        "buyer", "agency", "project_owner", "winners", "funding_source",
+        "budget_cny", "max_price_cny", "award_amount_cny",
+        "published_at", "bid_submission_at", "title",
+    }
     assert all(set(row) <= allowed and row["withdrawn"] is False for row in rows)
+    if notice.get("buyer", {}).get("name_raw"):
+        assert notice_row["buyer"] == notice["buyer"]["name_raw"].strip()
+    if project_row and notice.get("buyer", {}).get("name_raw"):
+        assert project_row["buyer"] == notice["buyer"]["name_raw"].strip()
     serialized = json.dumps(rows)
     assert "public:" not in serialized and "evidence_ref" not in serialized and "text" not in serialized
     assert [_mutations(handle, e)[0] for e in events] == rows
@@ -518,3 +528,65 @@ def test_distinct_facts_project_concurrently_without_global_lock_contention(plan
         r_fact = f_fact.result(timeout=5.0)
     assert r_rights.payload["mutations"] and r_fact.payload["mutations"]
     assert fact_entered_after_release["ok"] is True
+
+
+def test_extract_search_metadata_fields_full_cleaned_notice():
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    fact = {
+        "id": "ntc_01M89W00000000000000000001",
+        "version": 2,
+        "notice_type": "award",
+        "procurement_category": "services",
+        "method": "open_tender",
+        "trading_system": "government_procurement",
+        "notice_code": {"value": "HY-2026-001"},
+        "project_code": {"value": "PRJ-2026-888"},
+        "approval_code": {"value": "2601-430400-04-01-123456"},
+        "buyer": {"name_raw": "衡阳市中心医院", "uscc": "12430400445339123X"},
+        "agency": {"name_raw": "湖南测试招标代理有限公司", "uscc": "91430400MA4L00001A"},
+        "project_owner": {"name_raw": "衡阳市卫健建设中心"},
+        "funding_source": {"value": "市级财政资金"},
+        "budget": {"value": "2500000.00", "currency": "CNY"},
+        "max_price": {"value": "2450000.00", "currency": "CNY"},
+        "subject_categories": [{"category": {"code": "education_research"}}],
+        "lots": [
+            {
+                "items": [{"categories": [{"code": "security_weak_current"}]}],
+                "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-10T01:30:00Z"}}],
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "price_kind": "total",
+                        "price": {"value": "2380000.50", "currency": "CNY"},
+                        "bidder": {"name_raw": "中软国际科技服务有限公司", "uscc": "91110108700000001B"},
+                    }
+                ],
+            }
+        ],
+    }
+    meta = extract_search_metadata_fields(fact)
+    assert meta["procurement_category"] == "services"
+    assert meta["method"] == "open_tender"
+    assert meta["trading_system"] == "government_procurement"
+    assert meta["categories"] == ["education_research", "security_weak_current"]
+    assert meta["buyer"] == "衡阳市中心医院"
+    assert meta["agency"] == "湖南测试招标代理有限公司"
+    assert meta["project_owner"] == "衡阳市卫健建设中心"
+    assert meta["winners"] == ["中软国际科技服务有限公司"]
+    assert meta["funding_source"] == "市级财政资金"
+    assert meta["budget_cny"] == 2500000.0
+    assert meta["max_price_cny"] == 2450000.0
+    assert meta["award_amount_cny"] == 2380000.5
+    assert meta["bid_submission_at"].isoformat() == "2026-12-10T01:30:00+00:00"
+    assert set(meta["extra_identifiers"]) == {
+        "HY-2026-001", "PRJ-2026-888", "2601-430400-04-01-123456",
+        "12430400445339123X", "91430400MA4L00001A", "91110108700000001B",
+    }
+
+    # Non-CNY currency and result_details_pending must never produce *_cny fields.
+    usd_fact = {"id": "ntc_01M89W00000000000000000002", "notice_type": "tender", "budget": {"value": "1000", "currency": "USD"}}
+    assert "budget_cny" not in extract_search_metadata_fields(usd_fact)
+    pending_award = {**fact, "result_details_pending": True}
+    assert "award_amount_cny" not in extract_search_metadata_fields(pending_award)

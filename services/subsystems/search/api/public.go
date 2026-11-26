@@ -31,14 +31,29 @@ type PublicRef struct {
 }
 
 type PublicQuery struct {
-	Text       string     `json:"text,omitempty"`
-	Identifier string     `json:"identifier,omitempty"`
-	Kind       PublicKind `json:"kind,omitempty"`
-	Domain     string     `json:"domain,omitempty"`
-	Region     string     `json:"region,omitempty"`
-	NoticeType string     `json:"notice_type,omitempty"`
-	From       *time.Time `json:"from,omitempty"`
-	Before     *time.Time `json:"before,omitempty"`
+	Text                string     `json:"text,omitempty"`
+	Identifier          string     `json:"identifier,omitempty"`
+	Kind                PublicKind `json:"kind,omitempty"`
+	Domain              string     `json:"domain,omitempty"`
+	Region              string     `json:"region,omitempty"`
+	NoticeType          string     `json:"notice_type,omitempty"`
+	ProcurementCategory string     `json:"procurement_category,omitempty"`
+	Category            string     `json:"category,omitempty"`
+	Method              string     `json:"method,omitempty"`
+	TradingSystem       string     `json:"trading_system,omitempty"`
+	Buyer               string     `json:"buyer,omitempty"`
+	Agency              string     `json:"agency,omitempty"`
+	ProjectOwner        string     `json:"project_owner,omitempty"`
+	Winner              string     `json:"winner,omitempty"`
+	FundingSource       string     `json:"funding_source,omitempty"`
+	MinBudgetCNY        *float64   `json:"min_budget_cny,omitempty"`
+	MaxBudgetCNY        *float64   `json:"max_budget_cny,omitempty"`
+	MinAwardCNY         *float64   `json:"min_award_cny,omitempty"`
+	MaxAwardCNY         *float64   `json:"max_award_cny,omitempty"`
+	From                *time.Time `json:"from,omitempty"`
+	Before              *time.Time `json:"before,omitempty"`
+	DeadlineFrom        *time.Time `json:"deadline_from,omitempty"`
+	DeadlineBefore      *time.Time `json:"deadline_before,omitempty"`
 }
 
 type PublicSearchRequest struct {

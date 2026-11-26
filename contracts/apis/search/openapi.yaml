@@ -38,7 +38,7 @@ components:
         query:
           type: object
           additionalProperties: false
-          description: 文本及标识等字符串各最多 512 UTF-8 字节。from 含边界，before 排除边界。
+          description: 文本及标识等字符串各最多 512 UTF-8 字节。from/deadline_from 含边界，before/deadline_before 排除边界。金额单位为人民币元（CNY）。
           properties:
             kind: &kind {type: string, enum: [notice, chunk, fact, entity]}
             text: &queryString {type: string, maxLength: 512}
@@ -46,8 +46,23 @@ components:
             domain: *queryString
             region: *queryString
             notice_type: *queryString
+            procurement_category: *queryString
+            category: *queryString
+            method: *queryString
+            trading_system: *queryString
+            buyer: *queryString
+            agency: *queryString
+            project_owner: *queryString
+            winner: *queryString
+            funding_source: *queryString
+            min_budget_cny: &amountCny {type: number, minimum: 0, maximum: 1000000000000000}
+            max_budget_cny: *amountCny
+            min_award_cny: *amountCny
+            max_award_cny: *amountCny
             from: &instant {type: string, format: date-time}
             before: *instant
+            deadline_from: *instant
+            deadline_before: *instant
         page_size: {type: integer, minimum: 1, maximum: 50}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:

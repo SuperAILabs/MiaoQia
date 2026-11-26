@@ -271,7 +271,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             _admitted.reset(token)
 
     def chunk(body, deadline):
-        from .search_projection import _metadata
+        from .search_projection import _chunk_metadata
 
         operation = "data.get_notice_chunk"
         body = closed(body, {"fact_id", "version", "ordinal"})
@@ -320,7 +320,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             return PreparedResponse({
                 "fact_id": fact_id, "version": version, "ordinal": ordinal,
                 "snapshot_ref": result.snapshot, "locator": span.locator(), "text": span.text,
-                "rights_tags": fact["rights_tags"], "metadata": _metadata(fact),
+                "rights_tags": fact["rights_tags"], "metadata": _chunk_metadata(fact),
             }, confirm_current)
         except (ValueError, TypeError, KeyError, AttributeError):
             raise Problem(503) from None

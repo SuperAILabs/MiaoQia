@@ -277,7 +277,9 @@ class EventEnvelope(BaseModel):
         description="已验证的租户标识；新分配使用登记的tnt_ULID，不能从业务参数派生。",
     )
     miaoqiacell: constr(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$") | None = None
-    traceparent: constr(pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$") | None = None
+    traceparent: (
+        constr(pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$") | None
+    ) = None
     data: dict[str, Any] = Field(
         ..., description="由对应AsyncAPI消息Schema校验；信封Schema仅要求对象。"
     )

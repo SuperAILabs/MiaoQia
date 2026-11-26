@@ -84,6 +84,52 @@ func (o OptDateTime) Or(d time.Time) time.Time {
 	return d
 }
 
+// NewOptFloat64 returns new OptFloat64 with value set to v.
+func NewOptFloat64(v float64) OptFloat64 {
+	return OptFloat64{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFloat64 is optional float64.
+type OptFloat64 struct {
+	Value float64
+	Set   bool
+}
+
+// IsSet returns true if OptFloat64 was set.
+func (o OptFloat64) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFloat64) Reset() {
+	var v float64
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFloat64) SetTo(v float64) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFloat64) Get() (v float64, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFloat64) Or(d float64) float64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInt64 returns new OptInt64 with value set to v.
 func NewOptInt64(v int64) OptInt64 {
 	return OptInt64{
@@ -621,7 +667,8 @@ func (s *PublicSearchPageHitsItemRefKind) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/PublicSearchRequest
 type PublicSearchRequest struct {
-	// 文本及标识等字符串各最多 512 UTF-8 字节。from 含边界，before 排除边界。.
+	// 文本及标识等字符串各最多 512 UTF-8 字节。from/deadline_from
+	// 含边界，before/deadline_before 排除边界。金额单位为人民币元（CNY）。.
 	Query    PublicSearchRequestQuery `json:"query"`
 	PageSize int                      `json:"page_size"`
 	Cursor   OptString                `json:"cursor"`
@@ -657,16 +704,32 @@ func (s *PublicSearchRequest) SetCursor(val OptString) {
 	s.Cursor = val
 }
 
-// 文本及标识等字符串各最多 512 UTF-8 字节。from 含边界，before 排除边界。.
+// 文本及标识等字符串各最多 512 UTF-8 字节。from/deadline_from
+// 含边界，before/deadline_before 排除边界。金额单位为人民币元（CNY）。.
 type PublicSearchRequestQuery struct {
-	Kind       OptPublicSearchRequestQueryKind `json:"kind"`
-	Text       OptString                       `json:"text"`
-	Identifier OptString                       `json:"identifier"`
-	Domain     OptString                       `json:"domain"`
-	Region     OptString                       `json:"region"`
-	NoticeType OptString                       `json:"notice_type"`
-	From       OptDateTime                     `json:"from"`
-	Before     OptDateTime                     `json:"before"`
+	Kind                OptPublicSearchRequestQueryKind `json:"kind"`
+	Text                OptString                       `json:"text"`
+	Identifier          OptString                       `json:"identifier"`
+	Domain              OptString                       `json:"domain"`
+	Region              OptString                       `json:"region"`
+	NoticeType          OptString                       `json:"notice_type"`
+	ProcurementCategory OptString                       `json:"procurement_category"`
+	Category            OptString                       `json:"category"`
+	Method              OptString                       `json:"method"`
+	TradingSystem       OptString                       `json:"trading_system"`
+	Buyer               OptString                       `json:"buyer"`
+	Agency              OptString                       `json:"agency"`
+	ProjectOwner        OptString                       `json:"project_owner"`
+	Winner              OptString                       `json:"winner"`
+	FundingSource       OptString                       `json:"funding_source"`
+	MinBudgetCny        OptFloat64                      `json:"min_budget_cny"`
+	MaxBudgetCny        OptFloat64                      `json:"max_budget_cny"`
+	MinAwardCny         OptFloat64                      `json:"min_award_cny"`
+	MaxAwardCny         OptFloat64                      `json:"max_award_cny"`
+	From                OptDateTime                     `json:"from"`
+	Before              OptDateTime                     `json:"before"`
+	DeadlineFrom        OptDateTime                     `json:"deadline_from"`
+	DeadlineBefore      OptDateTime                     `json:"deadline_before"`
 }
 
 // GetKind returns the value of Kind.
@@ -699,6 +762,71 @@ func (s *PublicSearchRequestQuery) GetNoticeType() OptString {
 	return s.NoticeType
 }
 
+// GetProcurementCategory returns the value of ProcurementCategory.
+func (s *PublicSearchRequestQuery) GetProcurementCategory() OptString {
+	return s.ProcurementCategory
+}
+
+// GetCategory returns the value of Category.
+func (s *PublicSearchRequestQuery) GetCategory() OptString {
+	return s.Category
+}
+
+// GetMethod returns the value of Method.
+func (s *PublicSearchRequestQuery) GetMethod() OptString {
+	return s.Method
+}
+
+// GetTradingSystem returns the value of TradingSystem.
+func (s *PublicSearchRequestQuery) GetTradingSystem() OptString {
+	return s.TradingSystem
+}
+
+// GetBuyer returns the value of Buyer.
+func (s *PublicSearchRequestQuery) GetBuyer() OptString {
+	return s.Buyer
+}
+
+// GetAgency returns the value of Agency.
+func (s *PublicSearchRequestQuery) GetAgency() OptString {
+	return s.Agency
+}
+
+// GetProjectOwner returns the value of ProjectOwner.
+func (s *PublicSearchRequestQuery) GetProjectOwner() OptString {
+	return s.ProjectOwner
+}
+
+// GetWinner returns the value of Winner.
+func (s *PublicSearchRequestQuery) GetWinner() OptString {
+	return s.Winner
+}
+
+// GetFundingSource returns the value of FundingSource.
+func (s *PublicSearchRequestQuery) GetFundingSource() OptString {
+	return s.FundingSource
+}
+
+// GetMinBudgetCny returns the value of MinBudgetCny.
+func (s *PublicSearchRequestQuery) GetMinBudgetCny() OptFloat64 {
+	return s.MinBudgetCny
+}
+
+// GetMaxBudgetCny returns the value of MaxBudgetCny.
+func (s *PublicSearchRequestQuery) GetMaxBudgetCny() OptFloat64 {
+	return s.MaxBudgetCny
+}
+
+// GetMinAwardCny returns the value of MinAwardCny.
+func (s *PublicSearchRequestQuery) GetMinAwardCny() OptFloat64 {
+	return s.MinAwardCny
+}
+
+// GetMaxAwardCny returns the value of MaxAwardCny.
+func (s *PublicSearchRequestQuery) GetMaxAwardCny() OptFloat64 {
+	return s.MaxAwardCny
+}
+
 // GetFrom returns the value of From.
 func (s *PublicSearchRequestQuery) GetFrom() OptDateTime {
 	return s.From
@@ -707,6 +835,16 @@ func (s *PublicSearchRequestQuery) GetFrom() OptDateTime {
 // GetBefore returns the value of Before.
 func (s *PublicSearchRequestQuery) GetBefore() OptDateTime {
 	return s.Before
+}
+
+// GetDeadlineFrom returns the value of DeadlineFrom.
+func (s *PublicSearchRequestQuery) GetDeadlineFrom() OptDateTime {
+	return s.DeadlineFrom
+}
+
+// GetDeadlineBefore returns the value of DeadlineBefore.
+func (s *PublicSearchRequestQuery) GetDeadlineBefore() OptDateTime {
+	return s.DeadlineBefore
 }
 
 // SetKind sets the value of Kind.
@@ -739,6 +877,71 @@ func (s *PublicSearchRequestQuery) SetNoticeType(val OptString) {
 	s.NoticeType = val
 }
 
+// SetProcurementCategory sets the value of ProcurementCategory.
+func (s *PublicSearchRequestQuery) SetProcurementCategory(val OptString) {
+	s.ProcurementCategory = val
+}
+
+// SetCategory sets the value of Category.
+func (s *PublicSearchRequestQuery) SetCategory(val OptString) {
+	s.Category = val
+}
+
+// SetMethod sets the value of Method.
+func (s *PublicSearchRequestQuery) SetMethod(val OptString) {
+	s.Method = val
+}
+
+// SetTradingSystem sets the value of TradingSystem.
+func (s *PublicSearchRequestQuery) SetTradingSystem(val OptString) {
+	s.TradingSystem = val
+}
+
+// SetBuyer sets the value of Buyer.
+func (s *PublicSearchRequestQuery) SetBuyer(val OptString) {
+	s.Buyer = val
+}
+
+// SetAgency sets the value of Agency.
+func (s *PublicSearchRequestQuery) SetAgency(val OptString) {
+	s.Agency = val
+}
+
+// SetProjectOwner sets the value of ProjectOwner.
+func (s *PublicSearchRequestQuery) SetProjectOwner(val OptString) {
+	s.ProjectOwner = val
+}
+
+// SetWinner sets the value of Winner.
+func (s *PublicSearchRequestQuery) SetWinner(val OptString) {
+	s.Winner = val
+}
+
+// SetFundingSource sets the value of FundingSource.
+func (s *PublicSearchRequestQuery) SetFundingSource(val OptString) {
+	s.FundingSource = val
+}
+
+// SetMinBudgetCny sets the value of MinBudgetCny.
+func (s *PublicSearchRequestQuery) SetMinBudgetCny(val OptFloat64) {
+	s.MinBudgetCny = val
+}
+
+// SetMaxBudgetCny sets the value of MaxBudgetCny.
+func (s *PublicSearchRequestQuery) SetMaxBudgetCny(val OptFloat64) {
+	s.MaxBudgetCny = val
+}
+
+// SetMinAwardCny sets the value of MinAwardCny.
+func (s *PublicSearchRequestQuery) SetMinAwardCny(val OptFloat64) {
+	s.MinAwardCny = val
+}
+
+// SetMaxAwardCny sets the value of MaxAwardCny.
+func (s *PublicSearchRequestQuery) SetMaxAwardCny(val OptFloat64) {
+	s.MaxAwardCny = val
+}
+
 // SetFrom sets the value of From.
 func (s *PublicSearchRequestQuery) SetFrom(val OptDateTime) {
 	s.From = val
@@ -747,6 +950,16 @@ func (s *PublicSearchRequestQuery) SetFrom(val OptDateTime) {
 // SetBefore sets the value of Before.
 func (s *PublicSearchRequestQuery) SetBefore(val OptDateTime) {
 	s.Before = val
+}
+
+// SetDeadlineFrom sets the value of DeadlineFrom.
+func (s *PublicSearchRequestQuery) SetDeadlineFrom(val OptDateTime) {
+	s.DeadlineFrom = val
+}
+
+// SetDeadlineBefore sets the value of DeadlineBefore.
+func (s *PublicSearchRequestQuery) SetDeadlineBefore(val OptDateTime) {
+	s.DeadlineBefore = val
 }
 
 type PublicSearchRequestQueryKind string

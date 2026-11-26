@@ -15,6 +15,7 @@ from miaoqia.sdk.derivation import fingerprint
 
 from ..api import FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
+from ..domain.notice_projection import extract_search_metadata_fields
 from . import requirements
 
 DOMAIN = "INF-PROC"
@@ -95,7 +96,8 @@ def _wrapped(fact, field, key="value"):
     return fact.get(field, {}).get(key)
 
 
-def _metadata(fact):
+def _chunk_metadata(fact):
+    """Minimal metadata matching contracts/apis/data-api/openapi.yaml NoticeChunkReadMetadata."""
     fields = {}
     identifiers = [fact["id"]]
     for value in (_wrapped(fact, "notice_code"), _wrapped(fact, "project_code")):
@@ -116,6 +118,21 @@ def _metadata(fact):
         if dt.tzinfo is None:
             raise ProjectionUnavailable("stored publication time lacks timezone")
         fields["published_at"] = dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return fields
+
+
+def _metadata(fact):
+    fields = _chunk_metadata(fact)
+    extracted = extract_search_metadata_fields(fact)
+    identifiers = list(fields["identifiers"])
+    for value in extracted.pop("extra_identifiers", ()):
+        if value and value not in identifiers:
+            identifiers.append(value)
+    fields["identifiers"] = identifiers[:65]
+    bid_submission_at = extracted.pop("bid_submission_at", None)
+    if bid_submission_at is not None:
+        fields["bid_submission_at"] = bid_submission_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    fields.update(extracted)
     return fields
 
 
@@ -343,13 +360,14 @@ class Projection:
                 raise ProjectionUnavailable("approved notice chunk snapshot unavailable")
             texts = tuple(span.text for span in document.spans)
         chunk_slots = max(old["chunk_slots"] if old else 0, len(texts))
+        chunk_meta = _chunk_metadata(fact) if (live and texts) else None
         chunk_mutations = []
         for ordinal in range(chunk_slots):
             piece = {"ref": {**mutation["ref"], "kind": "chunk", "id": f"{fact_id}~{ordinal:02d}"},
                      "withdrawn": ordinal >= len(texts)}
             if not piece["withdrawn"]:
-                piece.update({k: mutation[k] for k in ("identifiers", "region", "notice_type", "published_at")
-                              if k in mutation})
+                piece.update({k: chunk_meta[k] for k in ("identifiers", "region", "notice_type", "published_at")
+                              if k in chunk_meta})
                 piece["identifiers"] = [*piece["identifiers"], piece["ref"]["id"]]
                 piece["text"] = texts[ordinal]
             chunk_mutations.append(piece)
