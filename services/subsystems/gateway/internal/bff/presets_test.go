@@ -1,0 +1,310 @@
+package bff
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	customercontextapi "github.com/superailabs/miaoqia/services/contracts/apis/customer-context"
+	gw "github.com/superailabs/miaoqia/services/contracts/apis/gateway"
+	"github.com/superailabs/miaoqia/services/kernel/authz"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	customercontext "github.com/superailabs/miaoqia/services/subsystems/customercontext/api"
+	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
+)
+
+type stubContextReader func(context.Context, string, int64) (*customercontext.Snapshot, error)
+
+func (stubContextReader) ContextVersion(context.Context) (*customercontext.Version, error) {
+	return nil, errors.New("unused")
+}
+
+func (f stubContextReader) ContextSnapshot(ctx context.Context, orgUnit string, version int64) (*customercontext.Snapshot, error) {
+	return f(ctx, orgUnit, version)
+}
+
+func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
+	packsDir := filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "packs"))
+	loaded, err := LoadSearchPresets(packsDir)
+	if err != nil {
+		t.Fatalf("LoadSearchPresets(%s): %v", packsDir, err)
+	}
+	if len(loaded) != 10 {
+		t.Fatalf("got %d presets, want 10", len(loaded))
+	}
+	for i, p := range loaded {
+		if p.Order != i+1 {
+			t.Fatalf("preset[%d].Order = %d, want %d", i, p.Order, i+1)
+		}
+	}
+
+	user := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
+	})
+	allow := decider(func(r authz.Request) (bool, error) {
+		if r.Relation != "can_search_public" || r.Object != "tenant:tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
+			t.Fatalf("unexpected authz request: %+v", r)
+		}
+		return true, nil
+	})
+	fixedNow := time.Date(2026, 11, 26, 6, 30, 0, 123456789, time.UTC)
+
+	// 1. Fail-closed checks run BEFORE any ContextReader access.
+	panickingCtx := stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
+		t.Fatal("ContextSnapshot must not be called when authz fails")
+		return nil, nil
+	})
+	for name, ctxReq := range map[string]struct {
+		ctx  context.Context
+		auth identityAuthorizerForTest
+		want int
+	}{
+		"missing context": {context.Background(), allow, 401},
+		"service account": {reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_1", Cell: "cell-01", Principal: reqctx.Principal{ID: "svc:x", Kind: "service"}}), allow, 403},
+		"denied":          {user, decider(func(authz.Request) (bool, error) { return false, nil }), 403},
+		"auth down":       {user, decider(func(authz.Request) (bool, error) { return false, errors.New("down") }), 503},
+	} {
+		svc := &Service{Authz: ctxReq.auth, Context: panickingCtx, Presets: loaded, Now: func() time.Time { return fixedNow }}
+		_, err := svc.ListSearchPresets(ctxReq.ctx, "", "", "", true)
+		if ctxReq.want == 401 {
+			if !errors.Is(err, reqctx.ErrMissing) {
+				t.Fatalf("%s: got %v, want reqctx.ErrMissing", name, err)
+			}
+			if got := (&Server{Service: svc}).NewError(ctxReq.ctx, err).StatusCode; got != 401 {
+				t.Fatalf("%s: NewError StatusCode = %d, want 401", name, got)
+			}
+			continue
+		}
+		var e *Error
+		if !errors.As(err, &e) || e.Status != ctxReq.want {
+			t.Fatalf("%s: got %v, want status %d", name, err, ctxReq.want)
+		}
+	}
+
+	// 2. Profile injection + relative time offsets + strict POST /v1/search parity + gw.Server convert check.
+	svc := &Service{
+		Authz:   allow,
+		Presets: loaded,
+		Now:     func() time.Time { return fixedNow },
+		Context: stubContextReader(func(_ context.Context, orgUnit string, ver int64) (*customercontext.Snapshot, error) {
+			if orgUnit != customercontext.RootUnit || ver != 0 {
+				t.Fatalf("unexpected ContextSnapshot args: %q %d", orgUnit, ver)
+			}
+			return &customercontext.Snapshot{
+				TenantID:       "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+				OrgUnitID:      customercontext.RootUnit,
+				ContextVersion: 7,
+				PolicyView: customercontextapi.ContextPolicyView{
+					ServiceRegions:     []string{" 340000 ", "430000", "340000"},
+					OfferingCategories: []string{"it_software", "security_weak_current"},
+					Brands:             []string{" 迈瑞 ", "飞利浦"},
+				},
+			}, nil
+		}),
+	}
+	res, err := svc.ListSearchPresets(user, "", "", "", true)
+	if err != nil {
+		t.Fatalf("ListSearchPresets failed: %v", err)
+	}
+	if !res.ProfileApplied || res.ProfileContextVersion == nil || *res.ProfileContextVersion != 7 || len(res.Presets) != 10 {
+		t.Fatalf("unexpected SearchPresetList metadata: %+v", res)
+	}
+	if got := res.GeneratedAt; !got.Equal(time.Date(2026, 11, 26, 6, 30, 0, 0, time.UTC)) {
+		t.Fatalf("GeneratedAt = %v", got)
+	}
+
+	// Verify open bid deadline_from=now, doc deadline [now, now+5d], competitor no profile injection, auth-brand gets brand.
+	byID := map[string]SearchPreset{}
+	for _, p := range res.Presets {
+		byID[p.ID] = p
+		raw, err := json.Marshal(p.Request)
+		if err != nil {
+			t.Fatalf("marshal %s request: %v", p.ID, err)
+		}
+		var searchReq searchapi.PublicSearchRequest
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&searchReq); err != nil {
+			t.Fatalf("%s request does not cleanly decode into searchapi.PublicSearchRequest: %v (raw=%s)", p.ID, err, raw)
+		}
+		if searchReq.PageSize < 1 || searchReq.PageSize > 50 || searchReq.Sort == "" {
+			t.Fatalf("%s invalid page_size/sort: %+v", p.ID, searchReq)
+		}
+	}
+	openBid := byID["SP-TENDER-OPEN-BID"]
+	if openBid.Request.Query.DeadlineFrom == nil || !openBid.Request.Query.DeadlineFrom.Equal(res.GeneratedAt) ||
+		len(openBid.Request.Query.Regions) != 2 || len(openBid.Request.Query.Categories) != 2 {
+		t.Fatalf("unexpected SP-TENDER-OPEN-BID: %+v", openBid)
+	}
+	docEnd := byID["SP-TENDER-DOC-DEADLINE"]
+	if docEnd.Request.Query.DocObtainBefore == nil || !docEnd.Request.Query.DocObtainBefore.Equal(res.GeneratedAt.AddDate(0, 0, 5)) {
+		t.Fatalf("unexpected SP-TENDER-DOC-DEADLINE: %+v", docEnd)
+	}
+	comp := byID["SP-TENDER-COMPETITOR-INTEL"]
+	if len(comp.AppliedProfileFields) != 0 || len(comp.Request.Query.Regions) != 0 || comp.Request.Query.From == nil ||
+		!comp.Request.Query.From.Equal(res.GeneratedAt.AddDate(0, 0, -90)) {
+		t.Fatalf("unexpected SP-TENDER-COMPETITOR-INTEL: %+v", comp)
+	}
+	authBrand := byID["SP-TENDER-AUTH-BRAND"]
+	if authBrand.Request.Query.Brand != "迈瑞" || len(authBrand.AppliedProfileFields) != 2 {
+		t.Fatalf("unexpected SP-TENDER-AUTH-BRAND: %+v", authBrand)
+	}
+
+	// Verify Server adapter (convert to generated gw.SearchPresetList) + filtering.
+	srv := &Server{Service: svc}
+	var params gw.ListSearchPresetsParams
+	params.Role.SetTo("ROLE-MFR")
+	params.Tier.SetTo(gw.SearchPresetTierEnriched)
+	params.ApplyProfile.SetTo(false)
+	gwRes, err := srv.ListSearchPresets(user, params)
+	if err != nil {
+		t.Fatalf("Server.ListSearchPresets failed: %v", err)
+	}
+	if gwRes.ProfileApplied || len(gwRes.Presets) != 2 {
+		t.Fatalf("filtered gwRes: profile_applied=%v len=%d", gwRes.ProfileApplied, len(gwRes.Presets))
+	}
+
+	// Verify ContextReader failure degrades profile injection cleanly instead of blocking presets.
+	svc.Context = stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
+		return nil, errors.New("customer-context timeout")
+	})
+	degraded, err := svc.ListSearchPresets(user, "", "APP-TENDER.A02", "", true)
+	if err != nil {
+		t.Fatalf("degraded ContextSnapshot should not fail: %v", err)
+	}
+	if degraded.ProfileApplied || len(degraded.Presets) != 1 || degraded.Presets[0].ID != "SP-TENDER-RECENT-WINNERS" {
+		t.Fatalf("unexpected degraded result: %+v", degraded)
+	}
+
+	// Verify oversized (>512 UTF-8 bytes) & invalid UTF-8 profile values are dropped cleanly so POST /v1/search and OpenAPI stay valid.
+	oversized := strings.Repeat("中", 200) // 600 UTF-8 bytes > 512
+	invalidUTF8 := string([]byte{0xff, 0xfe, 'a'})
+	svc.Context = stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
+		return &customercontext.Snapshot{
+			TenantID:       "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+			OrgUnitID:      customercontext.RootUnit,
+			ContextVersion: 8,
+			PolicyView: customercontextapi.ContextPolicyView{
+				ServiceRegions:     []string{oversized, invalidUTF8, "340000"},
+				OfferingCategories: []string{oversized, "it_software"},
+				Brands:             []string{oversized, invalidUTF8, "联影"},
+			},
+		}, nil
+	})
+	bounded, err := svc.ListSearchPresets(user, "", "", "", true)
+	if err != nil {
+		t.Fatalf("bounded ListSearchPresets failed: %v", err)
+	}
+	for _, p := range bounded.Presets {
+		raw, err := json.Marshal(p.Request)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", p.ID, err)
+		}
+		var searchReq searchapi.PublicSearchRequest
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&searchReq); err != nil {
+			t.Fatalf("%s invalid after oversized profile filter: %v", p.ID, err)
+		}
+		if p.ID == "SP-TENDER-AUTH-BRAND" && p.Request.Query.Brand != "联影" {
+			t.Fatalf("expected valid brand '联影', got %q", p.Request.Query.Brand)
+		}
+		for _, r := range p.Request.Query.Regions {
+			if len(r) > 512 {
+				t.Fatalf("%s leaked oversized region (%d bytes)", p.ID, len(r))
+			}
+		}
+	}
+}
+
+func TestLoadSearchPresetsRejectsInvalidDirsAndMalformedYAML(t *testing.T) {
+	// Missing dir fails.
+	if _, err := LoadSearchPresets(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+		t.Fatal("expected error for nonexistent packsDir")
+	}
+	// Regular file fails.
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSearchPresets(filePath); err == nil {
+		t.Fatal("expected error when packsDir is a file")
+	}
+	// Empty packs directory fails.
+	emptyPacks := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(emptyPacks, "application_domains"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSearchPresets(emptyPacks); err == nil {
+		t.Fatal("expected error when application_domains has no pack.yaml manifests")
+	}
+
+	makePack := func(manifest, presetYAML string) string {
+		root := t.TempDir()
+		packDir := filepath.Join(root, "application_domains", "tendering")
+		if err := os.MkdirAll(packDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(packDir, "pack.yaml"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if presetYAML != "" {
+			if err := os.WriteFile(filepath.Join(packDir, "search_presets.yaml"), []byte(presetYAML), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+
+	// Unknown field rejected by KnownFields(true).
+	unknownKeyPacks := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      page_size: 20\n      typo_field: 1\n",
+	)
+	if _, err := LoadSearchPresets(unknownKeyPacks); err == nil {
+		t.Fatal("expected error for unknown YAML field")
+	}
+
+	// Inverted time_windows rejected.
+	invertedWindowPacks := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      page_size: 20\n      time_windows: { from_offset_days: 1, before_offset_days: 0 }\n",
+	)
+	if _, err := LoadSearchPresets(invertedWindowPacks); err == nil {
+		t.Fatal("expected error for inverted time_windows")
+	}
+
+	// Path escaping pack directory rejected.
+	escapePacks := makePack("pack:\n  provides:\n    search_presets: [../../escape.yaml]\n", "")
+	if _, err := LoadSearchPresets(escapePacks); err == nil {
+		t.Fatal("expected error for path traversal in provides.search_presets")
+	}
+
+	// query.kind must match contract enum (notice|chunk|fact|entity); "project" rejected, "entity" accepted.
+	badKindPacks := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      page_size: 20\n      query: { kind: project }\n",
+	)
+	if _, err := LoadSearchPresets(badKindPacks); err == nil {
+		t.Fatal("expected error for invalid query.kind 'project'")
+	}
+	entityKindPacks := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      page_size: 20\n      query: { kind: entity }\n      required_slots: [text]\n",
+	)
+	if loaded, err := LoadSearchPresets(entityKindPacks); err != nil || len(loaded) != 1 || loaded[0].Query.Kind != "entity" {
+		t.Fatalf("expected valid query.kind 'entity', got len=%d err=%v", len(loaded), err)
+	}
+}
+
+type identityAuthorizerForTest interface {
+	Check(context.Context, authz.Request) (bool, error)
+}

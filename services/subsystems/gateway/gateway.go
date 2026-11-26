@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -105,6 +106,7 @@ var publicRoutes = []string{
 	"GET /v1/objects/{objectID}",
 	"GET /v1/objects/{objectID}/sections/{section}",
 	"GET /v1/evidence/{evidenceID}",
+	"GET /v1/search/presets",
 }
 
 // Adapters 是对象页的出站端口与业务时钟。零值字段使用缺省：数据平面与证据为未接入（api.NotWired），覆盖判断为 commerce 的
@@ -170,7 +172,11 @@ func ModuleWith(adapters Adapters) runtime.Module {
 			if err != nil {
 				return err
 			}
-			svc.DB, svc.Authz, svc.Meter, svc.Signals, svc.Context, svc.Log, svc.CursorKey = env.DB, a, meter, signals, reader, env.Log, key
+			presets, err := loadPresets(env)
+			if err != nil {
+				return err
+			}
+			svc.DB, svc.Authz, svc.Meter, svc.Signals, svc.Context, svc.Log, svc.CursorKey, svc.Presets = env.DB, a, meter, signals, reader, env.Log, key, presets
 			return nil
 		},
 		Routes: func(env *runtime.Env, public, internal *http.ServeMux) {
@@ -178,10 +184,21 @@ func ModuleWith(adapters Adapters) runtime.Module {
 			if err != nil {
 				panic(err)
 			}
-			for _, pattern := range publicRoutes {
-				public.Handle(pattern, pub)
-			}
+			mountPublicRoutes(public, pub)
 		},
+	}
+}
+
+func mountPublicRoutes(public *http.ServeMux, pub http.Handler) {
+	for _, pattern := range publicRoutes {
+		handler := pub
+		if pattern == "GET /v1/search/presets" {
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				pub.ServeHTTP(w, r)
+			})
+		}
+		public.Handle(pattern, handler)
 	}
 }
 
@@ -229,4 +246,25 @@ func cursorKey(env *runtime.Env) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("gateway：MIAOQIA_GATEWAY_CURSOR_KEY 须为 base64 编码、至少 %d 字节", bff.MinCursorKey)
+}
+
+// loadPresets 从 MIAOQIA_GATEWAY_PACKS_DIR（默认 packs）加载应用领域包预制检索快捷入口。
+// 显式配置时读取失败直接阻断启动；未配置且当前工作目录下不存在 packs 时记告警并降级为空列表。
+func loadPresets(env *runtime.Env) ([]bff.PresetTemplate, error) {
+	explicit := strings.TrimSpace(env.Config("PACKS_DIR"))
+	dir := explicit
+	if dir == "" {
+		dir = "packs"
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			if env.Log != nil {
+				env.Log.Warn("gateway：未配置 MIAOQIA_GATEWAY_PACKS_DIR 且默认 packs 目录不存在，检索预设为空")
+			}
+			return nil, nil
+		}
+	}
+	presets, err := bff.LoadSearchPresets(dir)
+	if err != nil {
+		return nil, fmt.Errorf("gateway：加载搜索预设 %s：%w", dir, err)
+	}
+	return presets, nil
 }

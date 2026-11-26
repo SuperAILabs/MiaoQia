@@ -145,6 +145,47 @@ paths:
               schema:
                 $ref: '#/components/schemas/EvidenceView'
         default: *problem
+  /v1/search/presets:
+    get:
+      operationId: listSearchPresets
+      summary: 业务组合式检索快捷入口预设
+      description: >-
+        读取当前应用领域包声明的组合式检索快捷入口，按租户 can_search_public 权限门禁并可选注入当前租户档案
+        （ContextPolicyView 中的区域、品类、品牌）与实时 UTC 时间窗，直接产出可提交给公共检索 POST /v1/search 的请求载体。
+      x-timeout-ms: 3000
+      x-idempotent: true
+      parameters:
+      - name: role
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^ROLE-[A-Z]+$
+      - name: objective
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^APP-[A-Z]+\.[A-Z][0-9]{2}$
+      - name: tier
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/SearchPresetTier'
+      - name: apply_profile
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+      responses:
+        '200':
+          description: 检索快捷入口列表（不含租户私密数据，响应 Cache-Control 为 no-store）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPresetList'
+        default: *problem
 components:
   schemas:
     Problem:
@@ -627,3 +668,152 @@ components:
                 $ref: '#/components/schemas/DisplayLevel'
         meter:
           $ref: '#/components/schemas/MeterReceipt'
+    SearchPresetTier:
+      type: string
+      enum:
+      - primary
+      - enriched
+    SearchPresetSort:
+      type: string
+      enum:
+      - relevance
+      - published_desc
+      - budget_desc
+      - deadline_asc
+    SearchPresetQuery:
+      type: object
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [notice, chunk, fact, entity]
+        domain:
+          type: string
+          maxLength: 512
+        regions:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
+        notice_types:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
+        procurement_categories:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
+        categories:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
+        methods:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
+        trading_systems:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
+        brand:
+          type: string
+          maxLength: 512
+        requirement:
+          type: string
+          maxLength: 512
+        sme_policy:
+          type: string
+          maxLength: 512
+        evaluation_method:
+          type: string
+          maxLength: 512
+        consortium_allowed:
+          type: boolean
+        authorization_required:
+          type: boolean
+        min_budget_cny: &presetAmount {type: number, minimum: 0, maximum: 1000000000000000}
+        max_budget_cny: *presetAmount
+        min_max_price_cny: *presetAmount
+        max_max_price_cny: *presetAmount
+        min_award_cny: *presetAmount
+        max_award_cny: *presetAmount
+        min_amount_cny: *presetAmount
+        max_amount_cny: *presetAmount
+        from: &presetInstant {type: string, format: date-time}
+        before: *presetInstant
+        deadline_from: *presetInstant
+        deadline_before: *presetInstant
+        doc_obtain_from: *presetInstant
+        doc_obtain_before: *presetInstant
+    SearchPresetRequest:
+      type: object
+      additionalProperties: false
+      required: [query, sort, page_size]
+      properties:
+        query:
+          $ref: '#/components/schemas/SearchPresetQuery'
+        sort:
+          $ref: '#/components/schemas/SearchPresetSort'
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 50
+    SearchPreset:
+      type: object
+      additionalProperties: false
+      required: [id, order, name, say, objective, roles, tier, request]
+      properties:
+        id:
+          type: string
+          pattern: ^SP-[A-Z0-9]+(-[A-Z0-9]+)+$
+        order:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        say:
+          type: string
+          minLength: 1
+          maxLength: 256
+        objective:
+          type: string
+          pattern: ^APP-[A-Z]+\.[A-Z][0-9]{2}$
+        roles:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string, pattern: '^ROLE-[A-Z]+$'}
+        tier:
+          $ref: '#/components/schemas/SearchPresetTier'
+        request:
+          $ref: '#/components/schemas/SearchPresetRequest'
+        profile_bindings:
+          type: array
+          maxItems: 8
+          items: {type: string, enum: [regions, categories, brand]}
+        applied_profile_fields:
+          type: array
+          maxItems: 8
+          items: {type: string, enum: [regions, categories, brand]}
+        required_slots:
+          type: array
+          maxItems: 8
+          items: {type: string, enum: [text, buyer, winner, single_source_supplier, brand, requirement, identifier]}
+    SearchPresetList:
+      type: object
+      additionalProperties: false
+      required: [generated_at, profile_applied, presets]
+      properties:
+        generated_at: *presetInstant
+        profile_applied:
+          type: boolean
+        profile_context_version:
+          type: integer
+          format: int64
+          minimum: 0
+        presets:
+          type: array
+          maxItems: 64
+          items:
+            $ref: '#/components/schemas/SearchPreset'

@@ -74,6 +74,7 @@ func TestEveryRoleResolvesBindings(t *testing.T) {
 	t.Setenv("MIAOQIA_DETECTION_PACKS_DIR", packs)
 	t.Setenv("MIAOQIA_CHANNELS_PACKS_DIR", packs)
 	t.Setenv("MIAOQIA_PURSUIT_PACKS_DIR", packs)
+	t.Setenv("MIAOQIA_GATEWAY_PACKS_DIR", packs)
 	t.Setenv("MIAOQIA_ENV", "development")
 	t.Setenv("MIAOQIA_IDENTITY_OPENFGA_URL", fga)
 	t.Setenv("MIAOQIA_IDENTITY_URL", "http://127.0.0.1:1/internal")

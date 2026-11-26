@@ -337,7 +337,7 @@ def check_application_pack(repo: Repo, pack_dir: Path) -> Report:
 DEF_KINDS = {"roles": "role", "objectives": "objective", "playbooks": "playbook",
              "frameworks": "framework", "research_templates": "research_template",
              "cards": "card", "briefing": "briefing", "feedback": "feedback", "outcomes": "outcome",
-             "metrics": "metrics"}
+             "metrics": "metrics", "search_presets": "search_presets"}
 STAGE_BASELINE = "docs/05-delivery/06-stage-baseline.md"
 STAGES = ("M2", "M3", "M4", "M5")
 MONEY_SEGMENTS = ("value_nature", "amount_type", "currency")  # PRD 第6段 F7.1：不同口径分列，不相加
@@ -746,6 +746,40 @@ def _check_delivery(repo: Repo, rel, cov_where: str, cov: dict, defined: dict, o
                 cell(f"指标 {m['id']} 的基线", m["baseline"], {}, set(), rel(f), "P10")
                 for x in m["baseline"].get("defined", []):
                     r.error(rel(f), f"P10 指标 {m['id']} 的基线 {x} 未登记")
+
+    # P10：搜索快捷入口预设（search_presets）校验：编号与顺序唯一、目标与角色已定义、时间与金额边界不倒置。
+    known_roles = set(defined["roles"])
+    sp_ids, sp_orders = set(), set()
+    for f, d in defined["search_presets"].values():
+        for item in d["items"]:
+            pid = item["id"]
+            if pid in sp_ids:
+                r.error(rel(f), f"P10 检索预设 {pid} 重复")
+            sp_ids.add(pid)
+            if item["order"] in sp_orders:
+                r.error(rel(f), f"P10 检索预设顺序 {item['order']} 重复")
+            sp_orders.add(item["order"])
+            need_objective(f, "检索预设", item, item["objective"])
+            for role_id in item["roles"]:
+                if role_id not in known_roles:
+                    r.error(rel(f), f"P10 检索预设 {pid} 引用未定义的角色 {role_id}")
+            tw = item.get("time_windows") or {}
+            for lo_k, hi_k in (
+                ("from_offset_days", "before_offset_days"),
+                ("deadline_from_offset_days", "deadline_before_offset_days"),
+                ("doc_obtain_from_offset_days", "doc_obtain_before_offset_days"),
+            ):
+                if lo_k in tw and hi_k in tw and tw[lo_k] >= tw[hi_k]:
+                    r.error(rel(f), f"P10 检索预设 {pid} 的时间窗 {lo_k}({tw[lo_k]}) 须小于 {hi_k}({tw[hi_k]})")
+            q = item.get("query") or {}
+            for lo_k, hi_k in (
+                ("min_budget_cny", "max_budget_cny"),
+                ("min_max_price_cny", "max_max_price_cny"),
+                ("min_award_cny", "max_award_cny"),
+                ("min_amount_cny", "max_amount_cny"),
+            ):
+                if lo_k in q and hi_k in q and q[lo_k] > q[hi_k]:
+                    r.error(rel(f), f"P10 检索预设 {pid} 的金额区间 {lo_k} 大于 {hi_k}")
 
     # 完整性：release 为 M2、由策略进入的目标，首次启用前须具备 M2-P2 的全部定义
     for pb, p in cov["paths"].items():

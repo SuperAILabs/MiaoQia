@@ -301,3 +301,55 @@ def test_industry_codes_unique_across_packs(sandbox, monkeypatch, capsys):
     (d / "categories.yaml").write_text(s + "    - { code: CAT-PIPE-PE-HOT, name: 热水管 }\n", encoding="utf-8")
     code, out = run_check(sandbox, monkeypatch, capsys)
     assert code == 1 and " I2 " in out.err
+
+
+def test_search_presets_p10_cross_file_uniqueness_and_bounds(sandbox, monkeypatch, capsys):
+    """P10 检索预设须在全包范围内检查编号/顺序唯一、合法目标与角色，以及时间/金额区间不倒置。"""
+    sp_path = sandbox / T / "search_presets.yaml"
+    if not sp_path.exists():
+        pytest.skip("search_presets.yaml absent from fixture")
+
+    base_text = sp_path.read_text(encoding="utf-8")
+    # 1. Duplicate ID across a second file under provides.search_presets must fail P10.
+    extra = sandbox / T / "search_presets_extra.yaml"
+    extra.write_text(
+        "search_presets:\n  id: SPR-EXTRA\n  version: 0.1.0\n  items:\n"
+        "    - id: SP-TENDER-OPEN-BID\n      order: 99\n      name: 重复编号\n"
+        "      say: 重复编号测试\n      objective: APP-TENDER.A01\n      roles: [ROLE-BIDDER]\n"
+        "      tier: primary\n      sort: relevance\n      page_size: 20\n"
+        "      query: { kind: notice, domain: INF-PROC }\n",
+        encoding="utf-8",
+    )
+    pack_p = sandbox / T / "pack.yaml"
+    pack_orig = pack_p.read_text(encoding="utf-8")
+    updated_pack = pack_orig.replace("      - search_presets.yaml", "      - search_presets.yaml\n      - search_presets_extra.yaml")
+    assert "search_presets_extra.yaml" in updated_pack
+    pack_p.write_text(updated_pack, encoding="utf-8")
+    code, out = run_check(sandbox, monkeypatch, capsys)
+    assert code == 1 and "P10 检索预设 SP-TENDER-OPEN-BID 重复" in out.err
+
+    # 2. Duplicate order across second file must also fail P10.
+    extra.write_text(
+        extra.read_text(encoding="utf-8").replace("SP-TENDER-OPEN-BID", "SP-TENDER-DUP-ORDER").replace("order: 99", "order: 1"),
+        encoding="utf-8",
+    )
+    code, out = run_check(sandbox, monkeypatch, capsys)
+    assert code == 1 and "P10 检索预设顺序 1 重复" in out.err
+
+    # 3. Unknown role, inverted time_windows, and inverted amounts fail P10.
+    pack_p.write_text(pack_orig, encoding="utf-8")
+    extra.unlink()
+    sp_path.write_text(
+        base_text
+        + "    - id: SP-TENDER-BAD-BOUNDS\n      order: 98\n      name: 越界测试\n"
+        "      say: 越界测试\n      objective: APP-TENDER.A01\n      roles: [ROLE-UNKNOWN]\n"
+        "      tier: primary\n      sort: relevance\n      page_size: 20\n"
+        "      query: { kind: notice, domain: INF-PROC, min_budget_cny: 500, max_budget_cny: 100 }\n"
+        "      time_windows: { from_offset_days: 0, before_offset_days: -1 }\n",
+        encoding="utf-8",
+    )
+    code, out = run_check(sandbox, monkeypatch, capsys)
+    assert code == 1
+    assert "ROLE-UNKNOWN" in out.err
+    assert "时间窗 from_offset_days(0)" in out.err
+    assert "金额区间 min_budget_cny" in out.err

@@ -1246,6 +1246,52 @@ func (o OptDateTime) Or(d time.Time) time.Time {
 	return d
 }
 
+// NewOptFloat64 returns new OptFloat64 with value set to v.
+func NewOptFloat64(v float64) OptFloat64 {
+	return OptFloat64{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFloat64 is optional float64.
+type OptFloat64 struct {
+	Value float64
+	Set   bool
+}
+
+// IsSet returns true if OptFloat64 was set.
+func (o OptFloat64) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFloat64) Reset() {
+	var v float64
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFloat64) SetTo(v float64) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFloat64) Get() (v float64, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFloat64) Or(d float64) float64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInt returns new OptInt with value set to v.
 func NewOptInt(v int) OptInt {
 	return OptInt{
@@ -1470,6 +1516,98 @@ func (o OptObjectName) Get() (v ObjectName, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptObjectName) Or(d ObjectName) ObjectName {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptSearchPresetQueryKind returns new OptSearchPresetQueryKind with value set to v.
+func NewOptSearchPresetQueryKind(v SearchPresetQueryKind) OptSearchPresetQueryKind {
+	return OptSearchPresetQueryKind{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSearchPresetQueryKind is optional SearchPresetQueryKind.
+type OptSearchPresetQueryKind struct {
+	Value SearchPresetQueryKind
+	Set   bool
+}
+
+// IsSet returns true if OptSearchPresetQueryKind was set.
+func (o OptSearchPresetQueryKind) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSearchPresetQueryKind) Reset() {
+	var v SearchPresetQueryKind
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSearchPresetQueryKind) SetTo(v SearchPresetQueryKind) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSearchPresetQueryKind) Get() (v SearchPresetQueryKind, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSearchPresetQueryKind) Or(d SearchPresetQueryKind) SearchPresetQueryKind {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptSearchPresetTier returns new OptSearchPresetTier with value set to v.
+func NewOptSearchPresetTier(v SearchPresetTier) OptSearchPresetTier {
+	return OptSearchPresetTier{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSearchPresetTier is optional SearchPresetTier.
+type OptSearchPresetTier struct {
+	Value SearchPresetTier
+	Set   bool
+}
+
+// IsSet returns true if OptSearchPresetTier was set.
+func (o OptSearchPresetTier) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSearchPresetTier) Reset() {
+	var v SearchPresetTier
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSearchPresetTier) SetTo(v SearchPresetTier) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSearchPresetTier) Get() (v SearchPresetTier, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSearchPresetTier) Or(d SearchPresetTier) SearchPresetTier {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -1826,6 +1964,853 @@ func (s *ProblemStatusCode) SetStatusCode(val int) {
 // SetResponse sets the value of Response.
 func (s *ProblemStatusCode) SetResponse(val Problem) {
 	s.Response = val
+}
+
+// Ref: #/components/schemas/SearchPreset
+type SearchPreset struct {
+	ID                   string                                 `json:"id"`
+	Order                int                                    `json:"order"`
+	Name                 string                                 `json:"name"`
+	Say                  string                                 `json:"say"`
+	Objective            string                                 `json:"objective"`
+	Roles                []string                               `json:"roles"`
+	Tier                 SearchPresetTier                       `json:"tier"`
+	Request              SearchPresetRequest                    `json:"request"`
+	ProfileBindings      []SearchPresetProfileBindingsItem      `json:"profile_bindings"`
+	AppliedProfileFields []SearchPresetAppliedProfileFieldsItem `json:"applied_profile_fields"`
+	RequiredSlots        []SearchPresetRequiredSlotsItem        `json:"required_slots"`
+}
+
+// GetID returns the value of ID.
+func (s *SearchPreset) GetID() string {
+	return s.ID
+}
+
+// GetOrder returns the value of Order.
+func (s *SearchPreset) GetOrder() int {
+	return s.Order
+}
+
+// GetName returns the value of Name.
+func (s *SearchPreset) GetName() string {
+	return s.Name
+}
+
+// GetSay returns the value of Say.
+func (s *SearchPreset) GetSay() string {
+	return s.Say
+}
+
+// GetObjective returns the value of Objective.
+func (s *SearchPreset) GetObjective() string {
+	return s.Objective
+}
+
+// GetRoles returns the value of Roles.
+func (s *SearchPreset) GetRoles() []string {
+	return s.Roles
+}
+
+// GetTier returns the value of Tier.
+func (s *SearchPreset) GetTier() SearchPresetTier {
+	return s.Tier
+}
+
+// GetRequest returns the value of Request.
+func (s *SearchPreset) GetRequest() SearchPresetRequest {
+	return s.Request
+}
+
+// GetProfileBindings returns the value of ProfileBindings.
+func (s *SearchPreset) GetProfileBindings() []SearchPresetProfileBindingsItem {
+	return s.ProfileBindings
+}
+
+// GetAppliedProfileFields returns the value of AppliedProfileFields.
+func (s *SearchPreset) GetAppliedProfileFields() []SearchPresetAppliedProfileFieldsItem {
+	return s.AppliedProfileFields
+}
+
+// GetRequiredSlots returns the value of RequiredSlots.
+func (s *SearchPreset) GetRequiredSlots() []SearchPresetRequiredSlotsItem {
+	return s.RequiredSlots
+}
+
+// SetID sets the value of ID.
+func (s *SearchPreset) SetID(val string) {
+	s.ID = val
+}
+
+// SetOrder sets the value of Order.
+func (s *SearchPreset) SetOrder(val int) {
+	s.Order = val
+}
+
+// SetName sets the value of Name.
+func (s *SearchPreset) SetName(val string) {
+	s.Name = val
+}
+
+// SetSay sets the value of Say.
+func (s *SearchPreset) SetSay(val string) {
+	s.Say = val
+}
+
+// SetObjective sets the value of Objective.
+func (s *SearchPreset) SetObjective(val string) {
+	s.Objective = val
+}
+
+// SetRoles sets the value of Roles.
+func (s *SearchPreset) SetRoles(val []string) {
+	s.Roles = val
+}
+
+// SetTier sets the value of Tier.
+func (s *SearchPreset) SetTier(val SearchPresetTier) {
+	s.Tier = val
+}
+
+// SetRequest sets the value of Request.
+func (s *SearchPreset) SetRequest(val SearchPresetRequest) {
+	s.Request = val
+}
+
+// SetProfileBindings sets the value of ProfileBindings.
+func (s *SearchPreset) SetProfileBindings(val []SearchPresetProfileBindingsItem) {
+	s.ProfileBindings = val
+}
+
+// SetAppliedProfileFields sets the value of AppliedProfileFields.
+func (s *SearchPreset) SetAppliedProfileFields(val []SearchPresetAppliedProfileFieldsItem) {
+	s.AppliedProfileFields = val
+}
+
+// SetRequiredSlots sets the value of RequiredSlots.
+func (s *SearchPreset) SetRequiredSlots(val []SearchPresetRequiredSlotsItem) {
+	s.RequiredSlots = val
+}
+
+type SearchPresetAppliedProfileFieldsItem string
+
+const (
+	SearchPresetAppliedProfileFieldsItemRegions    SearchPresetAppliedProfileFieldsItem = "regions"
+	SearchPresetAppliedProfileFieldsItemCategories SearchPresetAppliedProfileFieldsItem = "categories"
+	SearchPresetAppliedProfileFieldsItemBrand      SearchPresetAppliedProfileFieldsItem = "brand"
+)
+
+// AllValues returns all SearchPresetAppliedProfileFieldsItem values.
+func (SearchPresetAppliedProfileFieldsItem) AllValues() []SearchPresetAppliedProfileFieldsItem {
+	return []SearchPresetAppliedProfileFieldsItem{
+		SearchPresetAppliedProfileFieldsItemRegions,
+		SearchPresetAppliedProfileFieldsItemCategories,
+		SearchPresetAppliedProfileFieldsItemBrand,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetAppliedProfileFieldsItem) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetAppliedProfileFieldsItemRegions:
+		return []byte(s), nil
+	case SearchPresetAppliedProfileFieldsItemCategories:
+		return []byte(s), nil
+	case SearchPresetAppliedProfileFieldsItemBrand:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetAppliedProfileFieldsItem) UnmarshalText(data []byte) error {
+	switch SearchPresetAppliedProfileFieldsItem(data) {
+	case SearchPresetAppliedProfileFieldsItemRegions:
+		*s = SearchPresetAppliedProfileFieldsItemRegions
+		return nil
+	case SearchPresetAppliedProfileFieldsItemCategories:
+		*s = SearchPresetAppliedProfileFieldsItemCategories
+		return nil
+	case SearchPresetAppliedProfileFieldsItemBrand:
+		*s = SearchPresetAppliedProfileFieldsItemBrand
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SearchPresetList
+type SearchPresetList struct {
+	GeneratedAt           time.Time      `json:"generated_at"`
+	ProfileApplied        bool           `json:"profile_applied"`
+	ProfileContextVersion OptInt64       `json:"profile_context_version"`
+	Presets               []SearchPreset `json:"presets"`
+}
+
+// GetGeneratedAt returns the value of GeneratedAt.
+func (s *SearchPresetList) GetGeneratedAt() time.Time {
+	return s.GeneratedAt
+}
+
+// GetProfileApplied returns the value of ProfileApplied.
+func (s *SearchPresetList) GetProfileApplied() bool {
+	return s.ProfileApplied
+}
+
+// GetProfileContextVersion returns the value of ProfileContextVersion.
+func (s *SearchPresetList) GetProfileContextVersion() OptInt64 {
+	return s.ProfileContextVersion
+}
+
+// GetPresets returns the value of Presets.
+func (s *SearchPresetList) GetPresets() []SearchPreset {
+	return s.Presets
+}
+
+// SetGeneratedAt sets the value of GeneratedAt.
+func (s *SearchPresetList) SetGeneratedAt(val time.Time) {
+	s.GeneratedAt = val
+}
+
+// SetProfileApplied sets the value of ProfileApplied.
+func (s *SearchPresetList) SetProfileApplied(val bool) {
+	s.ProfileApplied = val
+}
+
+// SetProfileContextVersion sets the value of ProfileContextVersion.
+func (s *SearchPresetList) SetProfileContextVersion(val OptInt64) {
+	s.ProfileContextVersion = val
+}
+
+// SetPresets sets the value of Presets.
+func (s *SearchPresetList) SetPresets(val []SearchPreset) {
+	s.Presets = val
+}
+
+type SearchPresetProfileBindingsItem string
+
+const (
+	SearchPresetProfileBindingsItemRegions    SearchPresetProfileBindingsItem = "regions"
+	SearchPresetProfileBindingsItemCategories SearchPresetProfileBindingsItem = "categories"
+	SearchPresetProfileBindingsItemBrand      SearchPresetProfileBindingsItem = "brand"
+)
+
+// AllValues returns all SearchPresetProfileBindingsItem values.
+func (SearchPresetProfileBindingsItem) AllValues() []SearchPresetProfileBindingsItem {
+	return []SearchPresetProfileBindingsItem{
+		SearchPresetProfileBindingsItemRegions,
+		SearchPresetProfileBindingsItemCategories,
+		SearchPresetProfileBindingsItemBrand,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetProfileBindingsItem) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetProfileBindingsItemRegions:
+		return []byte(s), nil
+	case SearchPresetProfileBindingsItemCategories:
+		return []byte(s), nil
+	case SearchPresetProfileBindingsItemBrand:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetProfileBindingsItem) UnmarshalText(data []byte) error {
+	switch SearchPresetProfileBindingsItem(data) {
+	case SearchPresetProfileBindingsItemRegions:
+		*s = SearchPresetProfileBindingsItemRegions
+		return nil
+	case SearchPresetProfileBindingsItemCategories:
+		*s = SearchPresetProfileBindingsItemCategories
+		return nil
+	case SearchPresetProfileBindingsItemBrand:
+		*s = SearchPresetProfileBindingsItemBrand
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SearchPresetQuery
+type SearchPresetQuery struct {
+	Kind                  OptSearchPresetQueryKind `json:"kind"`
+	Domain                OptString                `json:"domain"`
+	Regions               []string                 `json:"regions"`
+	NoticeTypes           []string                 `json:"notice_types"`
+	ProcurementCategories []string                 `json:"procurement_categories"`
+	Categories            []string                 `json:"categories"`
+	Methods               []string                 `json:"methods"`
+	TradingSystems        []string                 `json:"trading_systems"`
+	Brand                 OptString                `json:"brand"`
+	Requirement           OptString                `json:"requirement"`
+	SmePolicy             OptString                `json:"sme_policy"`
+	EvaluationMethod      OptString                `json:"evaluation_method"`
+	ConsortiumAllowed     OptBool                  `json:"consortium_allowed"`
+	AuthorizationRequired OptBool                  `json:"authorization_required"`
+	MinBudgetCny          OptFloat64               `json:"min_budget_cny"`
+	MaxBudgetCny          OptFloat64               `json:"max_budget_cny"`
+	MinMaxPriceCny        OptFloat64               `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptFloat64               `json:"max_max_price_cny"`
+	MinAwardCny           OptFloat64               `json:"min_award_cny"`
+	MaxAwardCny           OptFloat64               `json:"max_award_cny"`
+	MinAmountCny          OptFloat64               `json:"min_amount_cny"`
+	MaxAmountCny          OptFloat64               `json:"max_amount_cny"`
+	From                  OptDateTime              `json:"from"`
+	Before                OptDateTime              `json:"before"`
+	DeadlineFrom          OptDateTime              `json:"deadline_from"`
+	DeadlineBefore        OptDateTime              `json:"deadline_before"`
+	DocObtainFrom         OptDateTime              `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime              `json:"doc_obtain_before"`
+}
+
+// GetKind returns the value of Kind.
+func (s *SearchPresetQuery) GetKind() OptSearchPresetQueryKind {
+	return s.Kind
+}
+
+// GetDomain returns the value of Domain.
+func (s *SearchPresetQuery) GetDomain() OptString {
+	return s.Domain
+}
+
+// GetRegions returns the value of Regions.
+func (s *SearchPresetQuery) GetRegions() []string {
+	return s.Regions
+}
+
+// GetNoticeTypes returns the value of NoticeTypes.
+func (s *SearchPresetQuery) GetNoticeTypes() []string {
+	return s.NoticeTypes
+}
+
+// GetProcurementCategories returns the value of ProcurementCategories.
+func (s *SearchPresetQuery) GetProcurementCategories() []string {
+	return s.ProcurementCategories
+}
+
+// GetCategories returns the value of Categories.
+func (s *SearchPresetQuery) GetCategories() []string {
+	return s.Categories
+}
+
+// GetMethods returns the value of Methods.
+func (s *SearchPresetQuery) GetMethods() []string {
+	return s.Methods
+}
+
+// GetTradingSystems returns the value of TradingSystems.
+func (s *SearchPresetQuery) GetTradingSystems() []string {
+	return s.TradingSystems
+}
+
+// GetBrand returns the value of Brand.
+func (s *SearchPresetQuery) GetBrand() OptString {
+	return s.Brand
+}
+
+// GetRequirement returns the value of Requirement.
+func (s *SearchPresetQuery) GetRequirement() OptString {
+	return s.Requirement
+}
+
+// GetSmePolicy returns the value of SmePolicy.
+func (s *SearchPresetQuery) GetSmePolicy() OptString {
+	return s.SmePolicy
+}
+
+// GetEvaluationMethod returns the value of EvaluationMethod.
+func (s *SearchPresetQuery) GetEvaluationMethod() OptString {
+	return s.EvaluationMethod
+}
+
+// GetConsortiumAllowed returns the value of ConsortiumAllowed.
+func (s *SearchPresetQuery) GetConsortiumAllowed() OptBool {
+	return s.ConsortiumAllowed
+}
+
+// GetAuthorizationRequired returns the value of AuthorizationRequired.
+func (s *SearchPresetQuery) GetAuthorizationRequired() OptBool {
+	return s.AuthorizationRequired
+}
+
+// GetMinBudgetCny returns the value of MinBudgetCny.
+func (s *SearchPresetQuery) GetMinBudgetCny() OptFloat64 {
+	return s.MinBudgetCny
+}
+
+// GetMaxBudgetCny returns the value of MaxBudgetCny.
+func (s *SearchPresetQuery) GetMaxBudgetCny() OptFloat64 {
+	return s.MaxBudgetCny
+}
+
+// GetMinMaxPriceCny returns the value of MinMaxPriceCny.
+func (s *SearchPresetQuery) GetMinMaxPriceCny() OptFloat64 {
+	return s.MinMaxPriceCny
+}
+
+// GetMaxMaxPriceCny returns the value of MaxMaxPriceCny.
+func (s *SearchPresetQuery) GetMaxMaxPriceCny() OptFloat64 {
+	return s.MaxMaxPriceCny
+}
+
+// GetMinAwardCny returns the value of MinAwardCny.
+func (s *SearchPresetQuery) GetMinAwardCny() OptFloat64 {
+	return s.MinAwardCny
+}
+
+// GetMaxAwardCny returns the value of MaxAwardCny.
+func (s *SearchPresetQuery) GetMaxAwardCny() OptFloat64 {
+	return s.MaxAwardCny
+}
+
+// GetMinAmountCny returns the value of MinAmountCny.
+func (s *SearchPresetQuery) GetMinAmountCny() OptFloat64 {
+	return s.MinAmountCny
+}
+
+// GetMaxAmountCny returns the value of MaxAmountCny.
+func (s *SearchPresetQuery) GetMaxAmountCny() OptFloat64 {
+	return s.MaxAmountCny
+}
+
+// GetFrom returns the value of From.
+func (s *SearchPresetQuery) GetFrom() OptDateTime {
+	return s.From
+}
+
+// GetBefore returns the value of Before.
+func (s *SearchPresetQuery) GetBefore() OptDateTime {
+	return s.Before
+}
+
+// GetDeadlineFrom returns the value of DeadlineFrom.
+func (s *SearchPresetQuery) GetDeadlineFrom() OptDateTime {
+	return s.DeadlineFrom
+}
+
+// GetDeadlineBefore returns the value of DeadlineBefore.
+func (s *SearchPresetQuery) GetDeadlineBefore() OptDateTime {
+	return s.DeadlineBefore
+}
+
+// GetDocObtainFrom returns the value of DocObtainFrom.
+func (s *SearchPresetQuery) GetDocObtainFrom() OptDateTime {
+	return s.DocObtainFrom
+}
+
+// GetDocObtainBefore returns the value of DocObtainBefore.
+func (s *SearchPresetQuery) GetDocObtainBefore() OptDateTime {
+	return s.DocObtainBefore
+}
+
+// SetKind sets the value of Kind.
+func (s *SearchPresetQuery) SetKind(val OptSearchPresetQueryKind) {
+	s.Kind = val
+}
+
+// SetDomain sets the value of Domain.
+func (s *SearchPresetQuery) SetDomain(val OptString) {
+	s.Domain = val
+}
+
+// SetRegions sets the value of Regions.
+func (s *SearchPresetQuery) SetRegions(val []string) {
+	s.Regions = val
+}
+
+// SetNoticeTypes sets the value of NoticeTypes.
+func (s *SearchPresetQuery) SetNoticeTypes(val []string) {
+	s.NoticeTypes = val
+}
+
+// SetProcurementCategories sets the value of ProcurementCategories.
+func (s *SearchPresetQuery) SetProcurementCategories(val []string) {
+	s.ProcurementCategories = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *SearchPresetQuery) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetMethods sets the value of Methods.
+func (s *SearchPresetQuery) SetMethods(val []string) {
+	s.Methods = val
+}
+
+// SetTradingSystems sets the value of TradingSystems.
+func (s *SearchPresetQuery) SetTradingSystems(val []string) {
+	s.TradingSystems = val
+}
+
+// SetBrand sets the value of Brand.
+func (s *SearchPresetQuery) SetBrand(val OptString) {
+	s.Brand = val
+}
+
+// SetRequirement sets the value of Requirement.
+func (s *SearchPresetQuery) SetRequirement(val OptString) {
+	s.Requirement = val
+}
+
+// SetSmePolicy sets the value of SmePolicy.
+func (s *SearchPresetQuery) SetSmePolicy(val OptString) {
+	s.SmePolicy = val
+}
+
+// SetEvaluationMethod sets the value of EvaluationMethod.
+func (s *SearchPresetQuery) SetEvaluationMethod(val OptString) {
+	s.EvaluationMethod = val
+}
+
+// SetConsortiumAllowed sets the value of ConsortiumAllowed.
+func (s *SearchPresetQuery) SetConsortiumAllowed(val OptBool) {
+	s.ConsortiumAllowed = val
+}
+
+// SetAuthorizationRequired sets the value of AuthorizationRequired.
+func (s *SearchPresetQuery) SetAuthorizationRequired(val OptBool) {
+	s.AuthorizationRequired = val
+}
+
+// SetMinBudgetCny sets the value of MinBudgetCny.
+func (s *SearchPresetQuery) SetMinBudgetCny(val OptFloat64) {
+	s.MinBudgetCny = val
+}
+
+// SetMaxBudgetCny sets the value of MaxBudgetCny.
+func (s *SearchPresetQuery) SetMaxBudgetCny(val OptFloat64) {
+	s.MaxBudgetCny = val
+}
+
+// SetMinMaxPriceCny sets the value of MinMaxPriceCny.
+func (s *SearchPresetQuery) SetMinMaxPriceCny(val OptFloat64) {
+	s.MinMaxPriceCny = val
+}
+
+// SetMaxMaxPriceCny sets the value of MaxMaxPriceCny.
+func (s *SearchPresetQuery) SetMaxMaxPriceCny(val OptFloat64) {
+	s.MaxMaxPriceCny = val
+}
+
+// SetMinAwardCny sets the value of MinAwardCny.
+func (s *SearchPresetQuery) SetMinAwardCny(val OptFloat64) {
+	s.MinAwardCny = val
+}
+
+// SetMaxAwardCny sets the value of MaxAwardCny.
+func (s *SearchPresetQuery) SetMaxAwardCny(val OptFloat64) {
+	s.MaxAwardCny = val
+}
+
+// SetMinAmountCny sets the value of MinAmountCny.
+func (s *SearchPresetQuery) SetMinAmountCny(val OptFloat64) {
+	s.MinAmountCny = val
+}
+
+// SetMaxAmountCny sets the value of MaxAmountCny.
+func (s *SearchPresetQuery) SetMaxAmountCny(val OptFloat64) {
+	s.MaxAmountCny = val
+}
+
+// SetFrom sets the value of From.
+func (s *SearchPresetQuery) SetFrom(val OptDateTime) {
+	s.From = val
+}
+
+// SetBefore sets the value of Before.
+func (s *SearchPresetQuery) SetBefore(val OptDateTime) {
+	s.Before = val
+}
+
+// SetDeadlineFrom sets the value of DeadlineFrom.
+func (s *SearchPresetQuery) SetDeadlineFrom(val OptDateTime) {
+	s.DeadlineFrom = val
+}
+
+// SetDeadlineBefore sets the value of DeadlineBefore.
+func (s *SearchPresetQuery) SetDeadlineBefore(val OptDateTime) {
+	s.DeadlineBefore = val
+}
+
+// SetDocObtainFrom sets the value of DocObtainFrom.
+func (s *SearchPresetQuery) SetDocObtainFrom(val OptDateTime) {
+	s.DocObtainFrom = val
+}
+
+// SetDocObtainBefore sets the value of DocObtainBefore.
+func (s *SearchPresetQuery) SetDocObtainBefore(val OptDateTime) {
+	s.DocObtainBefore = val
+}
+
+type SearchPresetQueryKind string
+
+const (
+	SearchPresetQueryKindNotice SearchPresetQueryKind = "notice"
+	SearchPresetQueryKindChunk  SearchPresetQueryKind = "chunk"
+	SearchPresetQueryKindFact   SearchPresetQueryKind = "fact"
+	SearchPresetQueryKindEntity SearchPresetQueryKind = "entity"
+)
+
+// AllValues returns all SearchPresetQueryKind values.
+func (SearchPresetQueryKind) AllValues() []SearchPresetQueryKind {
+	return []SearchPresetQueryKind{
+		SearchPresetQueryKindNotice,
+		SearchPresetQueryKindChunk,
+		SearchPresetQueryKindFact,
+		SearchPresetQueryKindEntity,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetQueryKind) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetQueryKindNotice:
+		return []byte(s), nil
+	case SearchPresetQueryKindChunk:
+		return []byte(s), nil
+	case SearchPresetQueryKindFact:
+		return []byte(s), nil
+	case SearchPresetQueryKindEntity:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetQueryKind) UnmarshalText(data []byte) error {
+	switch SearchPresetQueryKind(data) {
+	case SearchPresetQueryKindNotice:
+		*s = SearchPresetQueryKindNotice
+		return nil
+	case SearchPresetQueryKindChunk:
+		*s = SearchPresetQueryKindChunk
+		return nil
+	case SearchPresetQueryKindFact:
+		*s = SearchPresetQueryKindFact
+		return nil
+	case SearchPresetQueryKindEntity:
+		*s = SearchPresetQueryKindEntity
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SearchPresetRequest
+type SearchPresetRequest struct {
+	Query    SearchPresetQuery `json:"query"`
+	Sort     SearchPresetSort  `json:"sort"`
+	PageSize int               `json:"page_size"`
+}
+
+// GetQuery returns the value of Query.
+func (s *SearchPresetRequest) GetQuery() SearchPresetQuery {
+	return s.Query
+}
+
+// GetSort returns the value of Sort.
+func (s *SearchPresetRequest) GetSort() SearchPresetSort {
+	return s.Sort
+}
+
+// GetPageSize returns the value of PageSize.
+func (s *SearchPresetRequest) GetPageSize() int {
+	return s.PageSize
+}
+
+// SetQuery sets the value of Query.
+func (s *SearchPresetRequest) SetQuery(val SearchPresetQuery) {
+	s.Query = val
+}
+
+// SetSort sets the value of Sort.
+func (s *SearchPresetRequest) SetSort(val SearchPresetSort) {
+	s.Sort = val
+}
+
+// SetPageSize sets the value of PageSize.
+func (s *SearchPresetRequest) SetPageSize(val int) {
+	s.PageSize = val
+}
+
+type SearchPresetRequiredSlotsItem string
+
+const (
+	SearchPresetRequiredSlotsItemText                 SearchPresetRequiredSlotsItem = "text"
+	SearchPresetRequiredSlotsItemBuyer                SearchPresetRequiredSlotsItem = "buyer"
+	SearchPresetRequiredSlotsItemWinner               SearchPresetRequiredSlotsItem = "winner"
+	SearchPresetRequiredSlotsItemSingleSourceSupplier SearchPresetRequiredSlotsItem = "single_source_supplier"
+	SearchPresetRequiredSlotsItemBrand                SearchPresetRequiredSlotsItem = "brand"
+	SearchPresetRequiredSlotsItemRequirement          SearchPresetRequiredSlotsItem = "requirement"
+	SearchPresetRequiredSlotsItemIdentifier           SearchPresetRequiredSlotsItem = "identifier"
+)
+
+// AllValues returns all SearchPresetRequiredSlotsItem values.
+func (SearchPresetRequiredSlotsItem) AllValues() []SearchPresetRequiredSlotsItem {
+	return []SearchPresetRequiredSlotsItem{
+		SearchPresetRequiredSlotsItemText,
+		SearchPresetRequiredSlotsItemBuyer,
+		SearchPresetRequiredSlotsItemWinner,
+		SearchPresetRequiredSlotsItemSingleSourceSupplier,
+		SearchPresetRequiredSlotsItemBrand,
+		SearchPresetRequiredSlotsItemRequirement,
+		SearchPresetRequiredSlotsItemIdentifier,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetRequiredSlotsItem) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetRequiredSlotsItemText:
+		return []byte(s), nil
+	case SearchPresetRequiredSlotsItemBuyer:
+		return []byte(s), nil
+	case SearchPresetRequiredSlotsItemWinner:
+		return []byte(s), nil
+	case SearchPresetRequiredSlotsItemSingleSourceSupplier:
+		return []byte(s), nil
+	case SearchPresetRequiredSlotsItemBrand:
+		return []byte(s), nil
+	case SearchPresetRequiredSlotsItemRequirement:
+		return []byte(s), nil
+	case SearchPresetRequiredSlotsItemIdentifier:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetRequiredSlotsItem) UnmarshalText(data []byte) error {
+	switch SearchPresetRequiredSlotsItem(data) {
+	case SearchPresetRequiredSlotsItemText:
+		*s = SearchPresetRequiredSlotsItemText
+		return nil
+	case SearchPresetRequiredSlotsItemBuyer:
+		*s = SearchPresetRequiredSlotsItemBuyer
+		return nil
+	case SearchPresetRequiredSlotsItemWinner:
+		*s = SearchPresetRequiredSlotsItemWinner
+		return nil
+	case SearchPresetRequiredSlotsItemSingleSourceSupplier:
+		*s = SearchPresetRequiredSlotsItemSingleSourceSupplier
+		return nil
+	case SearchPresetRequiredSlotsItemBrand:
+		*s = SearchPresetRequiredSlotsItemBrand
+		return nil
+	case SearchPresetRequiredSlotsItemRequirement:
+		*s = SearchPresetRequiredSlotsItemRequirement
+		return nil
+	case SearchPresetRequiredSlotsItemIdentifier:
+		*s = SearchPresetRequiredSlotsItemIdentifier
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SearchPresetSort
+type SearchPresetSort string
+
+const (
+	SearchPresetSortRelevance     SearchPresetSort = "relevance"
+	SearchPresetSortPublishedDesc SearchPresetSort = "published_desc"
+	SearchPresetSortBudgetDesc    SearchPresetSort = "budget_desc"
+	SearchPresetSortDeadlineAsc   SearchPresetSort = "deadline_asc"
+)
+
+// AllValues returns all SearchPresetSort values.
+func (SearchPresetSort) AllValues() []SearchPresetSort {
+	return []SearchPresetSort{
+		SearchPresetSortRelevance,
+		SearchPresetSortPublishedDesc,
+		SearchPresetSortBudgetDesc,
+		SearchPresetSortDeadlineAsc,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetSort) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetSortRelevance:
+		return []byte(s), nil
+	case SearchPresetSortPublishedDesc:
+		return []byte(s), nil
+	case SearchPresetSortBudgetDesc:
+		return []byte(s), nil
+	case SearchPresetSortDeadlineAsc:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetSort) UnmarshalText(data []byte) error {
+	switch SearchPresetSort(data) {
+	case SearchPresetSortRelevance:
+		*s = SearchPresetSortRelevance
+		return nil
+	case SearchPresetSortPublishedDesc:
+		*s = SearchPresetSortPublishedDesc
+		return nil
+	case SearchPresetSortBudgetDesc:
+		*s = SearchPresetSortBudgetDesc
+		return nil
+	case SearchPresetSortDeadlineAsc:
+		*s = SearchPresetSortDeadlineAsc
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/SearchPresetTier
+type SearchPresetTier string
+
+const (
+	SearchPresetTierPrimary  SearchPresetTier = "primary"
+	SearchPresetTierEnriched SearchPresetTier = "enriched"
+)
+
+// AllValues returns all SearchPresetTier values.
+func (SearchPresetTier) AllValues() []SearchPresetTier {
+	return []SearchPresetTier{
+		SearchPresetTierPrimary,
+		SearchPresetTierEnriched,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetTier) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetTierPrimary:
+		return []byte(s), nil
+	case SearchPresetTierEnriched:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetTier) UnmarshalText(data []byte) error {
+	switch SearchPresetTier(data) {
+	case SearchPresetTierPrimary:
+		*s = SearchPresetTierPrimary
+		return nil
+	case SearchPresetTierEnriched:
+		*s = SearchPresetTierEnriched
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // 采购项目：summary 概要、lots 标包与中标结果、parent_projects

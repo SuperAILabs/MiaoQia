@@ -71,6 +71,8 @@ type Service struct {
 	Log          *slog.Logger
 	// CursorKey 是分区游标的签名密钥（至少 MinCursorKey 字节；同一部署的全部 api 实例共用）。
 	CursorKey []byte
+	// Presets 是应用领域包声明的预制业务检索快捷入口。
+	Presets []PresetTemplate
 }
 
 // Error 是可在传输边界暴露的错误。

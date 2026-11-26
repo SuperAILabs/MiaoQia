@@ -87,3 +87,21 @@ func (s *Server) ResolveEvidence(ctx context.Context, p gw.ResolveEvidenceParams
 	}
 	return convert[gw.EvidenceView](e)
 }
+
+func (s *Server) ListSearchPresets(ctx context.Context, p gw.ListSearchPresetsParams) (*gw.SearchPresetList, error) {
+	tier := ""
+	if v, ok := p.Tier.Get(); ok {
+		tier = string(v)
+	}
+	out, err := s.Service.ListSearchPresets(
+		ctx,
+		p.Role.Or(""),
+		p.Objective.Or(""),
+		tier,
+		p.ApplyProfile.Or(true),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.SearchPresetList](out)
+}

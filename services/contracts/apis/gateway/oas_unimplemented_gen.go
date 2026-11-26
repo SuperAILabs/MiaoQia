@@ -41,6 +41,18 @@ func (UnimplementedHandler) GetObjectSection(ctx context.Context, params GetObje
 	return r, ht.ErrNotImplemented
 }
 
+// ListSearchPresets implements listSearchPresets operation.
+//
+// 读取当前应用领域包声明的组合式检索快捷入口，按租户 can_search_public
+// 权限门禁并可选注入当前租户档案 （ContextPolicyView
+// 中的区域、品类、品牌）与实时 UTC 时间窗，直接产出可提交给公共检索 POST
+// /v1/search 的请求载体。.
+//
+// GET /v1/search/presets
+func (UnimplementedHandler) ListSearchPresets(ctx context.Context, params ListSearchPresetsParams) (r *SearchPresetList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ResolveEvidence implements resolveEvidence operation.
 //
 // 经 evidence

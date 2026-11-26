@@ -1,0 +1,184 @@
+# 招投标应用领域预制组合式检索快捷入口（格式：contracts/packs/application-domain.schema.json#/$defs/search_presets；mqc P10 校验）。
+# 运行时由 gateway BFF 结合租户档案（ContextPolicyView）与当前 UTC 时钟实例化为标准 POST /v1/search 请求，
+# 同时供前端工作台快捷入口、Agent 工具模板与检索相关性回归评测复用。
+search_presets:
+  id: SPR-TENDER
+  version: 0.1.0
+  items:
+    - id: SP-TENDER-OPEN-BID
+      order: 1
+      name: 本周可投机会
+      say: 正在招标且尚未截标的直投机会，按截标时间从近到远排序，避免错过投标窗口
+      objective: APP-TENDER.A01
+      roles: [ROLE-BIDDER, ROLE-MFR, ROLE-DEALER, ROLE-PRIME]
+      tier: primary
+      sort: deadline_asc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [tender, negotiation, consultation, inquiry]
+      time_windows:
+        deadline_from_offset_days: 0
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-LARGE-BID
+      order: 2
+      name: 百万级大额在招
+      say: 有效金额 100 万元以上、尚在投标期内的重点公开招标与资审项目，按金额从高到低排序
+      objective: APP-TENDER.A01
+      roles: [ROLE-BIDDER, ROLE-PRIME, ROLE-MFR]
+      tier: primary
+      sort: budget_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [tender, prequalification]
+        min_amount_cny: 1000000
+      time_windows:
+        deadline_from_offset_days: 0
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-INTENT-EARLY
+      order: 3
+      name: 采购意向提前卡位
+      say: 近 30 天发布的采购意向与采购计划，按预算规模降序排列，适合提前对接采购人与设计院
+      objective: APP-TENDER.A04
+      roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER]
+      tier: primary
+      sort: budget_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [intent, plan]
+      time_windows:
+        from_offset_days: -30
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-RECENT-WINNERS
+      order: 4
+      name: 刚中标总包（供货切入）
+      say: 近 14 天内中标或签约的百万级工程与货物项目，抢在总包二次材料采购前切入供货
+      objective: APP-TENDER.A02
+      roles: [ROLE-MFR, ROLE-DEALER]
+      tier: primary
+      sort: published_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [award, contract]
+        procurement_categories: [works, goods]
+        min_award_cny: 1000000
+      time_windows:
+        from_offset_days: -14
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-COMPETITOR-INTEL
+      order: 5
+      name: 竞对中标与单一来源
+      say: 追踪近 90 天指定竞争对手的中标结果、合同成交及单一来源独占项目（请填入竞对企业名）
+      objective: APP-TENDER.B03
+      roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
+      tier: primary
+      sort: published_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [award, contract, single_source]
+      time_windows:
+        from_offset_days: -90
+      required_slots: [winner]
+
+    - id: SP-TENDER-PRICE-BENCHMARK
+      order: 6
+      name: 历史限价与成交对标
+      say: 按品类与区域回溯历史最高限价与中标成交额，为投标报价提供区间基准
+      objective: APP-TENDER.B04
+      roles: [ROLE-BIDDER, ROLE-MFR, ROLE-PRIME]
+      tier: primary
+      sort: budget_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [award, contract]
+        min_amount_cny: 100000
+      profile_bindings: [regions, categories]
+      required_slots: [text]
+
+    - id: SP-TENDER-DOC-DEADLINE
+      order: 7
+      name: 拿标截止预警
+      say: 未来 5 天内即将截止获取招标文件的在招项目，提醒尽快报名下载标书
+      objective: APP-TENDER.A01
+      roles: [ROLE-BIDDER, ROLE-DEALER]
+      tier: enriched
+      sort: deadline_asc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        notice_types: [tender, prequalification, framework]
+      time_windows:
+        doc_obtain_from_offset_days: 0
+        doc_obtain_before_offset_days: 5
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-CONSORTIUM-LARGE
+      order: 8
+      name: 可联合体组队大标
+      say: 明确允许联合体投标且金额 200 万元以上的在招项目，适合补齐资质与业绩组队参投
+      objective: APP-TENDER.A05
+      roles: [ROLE-BIDDER, ROLE-PRIME]
+      tier: enriched
+      sort: budget_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        consortium_allowed: true
+        min_amount_cny: 2000000
+      time_windows:
+        deadline_from_offset_days: 0
+      profile_bindings: [regions, categories]
+      required_slots: [requirement]
+
+    - id: SP-TENDER-SME-RESERVED
+      order: 9
+      name: 中小企业预留专享
+      say: 政府采购中明确面向中小企业预留份额的在招项目，按截标时间从近到远排序
+      objective: APP-TENDER.A01
+      roles: [ROLE-BIDDER, ROLE-DEALER, ROLE-MFR]
+      tier: enriched
+      sort: deadline_asc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        trading_systems: [government_procurement]
+        sme_policy: 中小企业
+      time_windows:
+        deadline_from_offset_days: 0
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-AUTH-BRAND
+      order: 10
+      name: 原厂授权与品牌监控
+      say: 近 30 天要求提供原厂授权书（接入企业档案或填入品牌后按目标品牌进一步收窄）的招标与中标项目，用于渠道授权与控标跟踪
+      objective: APP-TENDER.A06
+      roles: [ROLE-MFR, ROLE-DEALER]
+      tier: enriched
+      sort: published_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        authorization_required: true
+      time_windows:
+        from_offset_days: -30
+      profile_bindings: [regions, brand]
+      required_slots: [brand]

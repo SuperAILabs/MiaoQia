@@ -319,3 +319,107 @@ fixtures:
     patch:
     - op: remove
       path: /meter
+- schema: SearchPresetTier
+  base: primary
+  cases:
+  - name: 未知预设层级
+    valid: false
+    instance: beta
+- schema: SearchPresetSort
+  base: deadline_asc
+  cases:
+  - name: 未知预设排序
+    valid: false
+    instance: random
+- schema: SearchPresetQuery
+  base:
+    kind: notice
+    domain: INF-PROC
+    notice_types: [tender, award]
+  cases:
+  - name: 未知查询字段禁止写入
+    valid: false
+    patch:
+    - op: add
+      path: /unknown_field
+      value: x
+- schema: SearchPresetRequest
+  base:
+    sort: budget_desc
+    page_size: 20
+    query:
+      kind: notice
+      domain: INF-PROC
+      min_amount_cny: 1000000
+  cases:
+  - name: 页大小超出公共检索上限
+    valid: false
+    patch:
+    - op: replace
+      path: /page_size
+      value: 51
+- schema: SearchPreset
+  base:
+    id: SP-TENDER-OPEN-BID
+    order: 1
+    name: 本周可投机会
+    say: 正在招标且尚未截标的直投机会
+    objective: APP-TENDER.A01
+    roles: [ROLE-BIDDER, ROLE-MFR]
+    tier: primary
+    request:
+      sort: deadline_asc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+  cases:
+  - name: 预设标识格式须为SP前缀
+    valid: false
+    patch:
+    - op: replace
+      path: /id
+      value: bad-id
+- schema: SearchPresetList
+  base:
+    generated_at: '2026-11-26T06:00:00Z'
+    profile_applied: true
+    profile_context_version: 3
+    presets:
+    - id: SP-TENDER-OPEN-BID
+      order: 1
+      name: 本周可投机会
+      say: 正在招标且尚未截标的直投机会
+      objective: APP-TENDER.A01
+      roles: [ROLE-BIDDER, ROLE-MFR]
+      tier: primary
+      profile_bindings: [regions, categories]
+      applied_profile_fields: [regions]
+      request:
+        sort: deadline_asc
+        page_size: 20
+        query:
+          kind: notice
+          domain: INF-PROC
+          regions: ['340000']
+          notice_types: [tender, consultation]
+          deadline_from: '2026-11-26T06:00:00Z'
+  cases:
+  - name: 未知层级枚举
+    valid: false
+    patch:
+    - op: replace
+      path: /presets/0/tier
+      value: unknown_tier
+  - name: 未知排序方式
+    valid: false
+    patch:
+    - op: replace
+      path: /presets/0/request/sort
+      value: random
+  - name: 金额不能为负
+    valid: false
+    patch:
+    - op: add
+      path: /presets/0/request/query/min_amount_cny
+      value: -1

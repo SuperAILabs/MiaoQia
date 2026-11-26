@@ -41,6 +41,9 @@
     },
     "metrics": {
       "$ref": "#/$defs/metrics"
+    },
+    "search_presets": {
+      "$ref": "#/$defs/search_presets"
     }
   },
   "$defs": {
@@ -1783,6 +1786,337 @@
         "submission_time"
       ],
       "description": "指标的分组与筛选维度。金额按取值性质、金额类型与币种分列，不相加（PRD 第6段 F7.1、第8节）。bid_evidence：已提交的依据，可同时具备多项，筛选按任一匹配（confirmed 为负责人确认，result 为结果可证：success 或 implies_bid 为 true 的 failure）；submission_time：提交时间 recorded 或 unknown"
+    },
+    "search_presets": {
+      "type": "object",
+      "description": "面向工作台快捷入口、Agent 工具与相关性评测的声明式组合检索模板集，运行时解析为标准 POST /v1/search 请求",
+      "required": [
+        "id",
+        "version",
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^SPR-[A-Z]+$"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/search_preset"
+          }
+        }
+      }
+    },
+    "search_preset": {
+      "type": "object",
+      "required": [
+        "id",
+        "order",
+        "name",
+        "say",
+        "objective",
+        "roles",
+        "tier",
+        "sort",
+        "page_size",
+        "query"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^SP-[A-Z0-9]+(-[A-Z0-9]+)+$"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "say": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "objective": {
+          "type": "string",
+          "pattern": "^APP-[A-Z]+\\.[A-Z][0-9]{2}$"
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^ROLE-[A-Z]+$"
+          }
+        },
+        "tier": {
+          "enum": [
+            "primary",
+            "enriched"
+          ],
+          "description": "primary 为核心高覆盖主推入口；enriched 依赖深度清洗增强字段"
+        },
+        "sort": {
+          "enum": [
+            "relevance",
+            "published_desc",
+            "budget_desc",
+            "deadline_asc"
+          ]
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "query": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "notice",
+                "chunk",
+                "fact",
+                "entity"
+              ]
+            },
+            "domain": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "notice_types": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "intent",
+                  "plan",
+                  "prequalification",
+                  "tender",
+                  "negotiation",
+                  "consultation",
+                  "inquiry",
+                  "single_source",
+                  "framework",
+                  "amendment",
+                  "clarification",
+                  "termination",
+                  "candidate",
+                  "award",
+                  "failure",
+                  "contract",
+                  "acceptance",
+                  "price_limit",
+                  "supplier_enrollment"
+                ]
+              }
+            },
+            "procurement_categories": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "goods",
+                  "works",
+                  "services"
+                ]
+              }
+            },
+            "categories": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "methods": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "open_tender",
+                  "invited_tender",
+                  "negotiation",
+                  "consultation",
+                  "inquiry",
+                  "single_source",
+                  "framework",
+                  "comparison",
+                  "direct",
+                  "e_mall",
+                  "other",
+                  "selection"
+                ]
+              }
+            },
+            "trading_systems": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "government_procurement",
+                  "construction_bidding",
+                  "soe_procurement"
+                ]
+              }
+            },
+            "evaluation_method": {
+              "enum": [
+                "lowest_price",
+                "comprehensive_scoring",
+                "other"
+              ]
+            },
+            "consortium_allowed": {
+              "type": "boolean"
+            },
+            "authorization_required": {
+              "type": "boolean"
+            },
+            "sme_policy": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "requirement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "min_budget_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "max_budget_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "min_max_price_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "max_max_price_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "min_award_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "max_award_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "min_amount_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            },
+            "max_amount_cny": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000000000
+            }
+          }
+        },
+        "time_windows": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "相对当前 UTC 时刻的偏移天数（0 表示 now，负数表示过去，正数表示未来）",
+          "properties": {
+            "from_offset_days": {
+              "type": "integer",
+              "minimum": -3650,
+              "maximum": 3650
+            },
+            "before_offset_days": {
+              "type": "integer",
+              "minimum": -3650,
+              "maximum": 3650
+            },
+            "deadline_from_offset_days": {
+              "type": "integer",
+              "minimum": -3650,
+              "maximum": 3650
+            },
+            "deadline_before_offset_days": {
+              "type": "integer",
+              "minimum": -3650,
+              "maximum": 3650
+            },
+            "doc_obtain_from_offset_days": {
+              "type": "integer",
+              "minimum": -3650,
+              "maximum": 3650
+            },
+            "doc_obtain_before_offset_days": {
+              "type": "integer",
+              "minimum": -3650,
+              "maximum": 3650
+            }
+          }
+        },
+        "profile_bindings": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "regions",
+              "categories",
+              "brand"
+            ]
+          },
+          "description": "自动从租户档案 ContextPolicyView 注入的默认条件"
+        },
+        "required_slots": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "text",
+              "buyer",
+              "winner",
+              "single_source_supplier",
+              "brand",
+              "requirement",
+              "identifier"
+            ]
+          },
+          "description": "交互入口建议用户补充或聚焦填写的槽位"
+        }
+      }
     }
   }
 }

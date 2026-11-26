@@ -50,6 +50,15 @@ type Invoker interface {
 	//
 	// GET /v1/objects/{objectID}/sections/{section}
 	GetObjectSection(ctx context.Context, params GetObjectSectionParams) (*ObjectSection, error)
+	// ListSearchPresets invokes listSearchPresets operation.
+	//
+	// 读取当前应用领域包声明的组合式检索快捷入口，按租户 can_search_public
+	// 权限门禁并可选注入当前租户档案 （ContextPolicyView
+	// 中的区域、品类、品牌）与实时 UTC 时间窗，直接产出可提交给公共检索 POST
+	// /v1/search 的请求载体。.
+	//
+	// GET /v1/search/presets
+	ListSearchPresets(ctx context.Context, params ListSearchPresetsParams) (*SearchPresetList, error)
 	// ResolveEvidence invokes resolveEvidence operation.
 	//
 	// 经 evidence
@@ -481,6 +490,161 @@ func (c *Client) sendGetObjectSection(ctx context.Context, params GetObjectSecti
 
 	stage = "DecodeResponse"
 	result, err := decodeGetObjectSectionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListSearchPresets invokes listSearchPresets operation.
+//
+// 读取当前应用领域包声明的组合式检索快捷入口，按租户 can_search_public
+// 权限门禁并可选注入当前租户档案 （ContextPolicyView
+// 中的区域、品类、品牌）与实时 UTC 时间窗，直接产出可提交给公共检索 POST
+// /v1/search 的请求载体。.
+//
+// GET /v1/search/presets
+func (c *Client) ListSearchPresets(ctx context.Context, params ListSearchPresetsParams) (*SearchPresetList, error) {
+	res, err := c.sendListSearchPresets(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListSearchPresets(ctx context.Context, params ListSearchPresetsParams) (res *SearchPresetList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listSearchPresets"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/v1/search/presets"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListSearchPresetsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/search/presets"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "role" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "role",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Role.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "objective" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "objective",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Objective.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "tier" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "tier",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Tier.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "apply_profile" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "apply_profile",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ApplyProfile.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListSearchPresetsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

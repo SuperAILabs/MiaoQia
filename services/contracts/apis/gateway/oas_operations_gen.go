@@ -6,7 +6,8 @@ package gatewayapi
 type OperationName = string
 
 const (
-	GetObjectPageOperation    OperationName = "GetObjectPage"
-	GetObjectSectionOperation OperationName = "GetObjectSection"
-	ResolveEvidenceOperation  OperationName = "ResolveEvidence"
+	GetObjectPageOperation     OperationName = "GetObjectPage"
+	GetObjectSectionOperation  OperationName = "GetObjectSection"
+	ListSearchPresetsOperation OperationName = "ListSearchPresets"
+	ResolveEvidenceOperation   OperationName = "ResolveEvidence"
 )

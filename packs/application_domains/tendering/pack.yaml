@@ -64,3 +64,5 @@ pack:
       - outcomes/a02.yaml
     metrics:
       - metrics.yaml
+    search_presets:
+      - search_presets.yaml

@@ -2343,6 +2343,41 @@ func (s *OptDateTime) UnmarshalJSON(data []byte) error {
 	return s.Decode(d, json.DecodeDateTime)
 }
 
+// Encode encodes float64 as json.
+func (o OptFloat64) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Float64(float64(o.Value))
+}
+
+// Decode decodes float64 from json.
+func (o *OptFloat64) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptFloat64 to nil")
+	}
+	o.Set = true
+	v, err := d.Float64()
+	if err != nil {
+		return err
+	}
+	o.Value = float64(v)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptFloat64) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptFloat64) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes int as json.
 func (o OptInt) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -2508,6 +2543,39 @@ func (s OptObjectName) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptObjectName) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetQueryKind as json.
+func (o OptSearchPresetQueryKind) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes SearchPresetQueryKind from json.
+func (o *OptSearchPresetQueryKind) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptSearchPresetQueryKind to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptSearchPresetQueryKind) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptSearchPresetQueryKind) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -3007,6 +3075,1459 @@ func (s *Problem) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *Problem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *SearchPreset) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *SearchPreset) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("id")
+		e.Str(s.ID)
+	}
+	{
+		e.FieldStart("order")
+		e.Int(s.Order)
+	}
+	{
+		e.FieldStart("name")
+		e.Str(s.Name)
+	}
+	{
+		e.FieldStart("say")
+		e.Str(s.Say)
+	}
+	{
+		e.FieldStart("objective")
+		e.Str(s.Objective)
+	}
+	{
+		e.FieldStart("roles")
+		e.ArrStart()
+		for _, elem := range s.Roles {
+			e.Str(elem)
+		}
+		e.ArrEnd()
+	}
+	{
+		e.FieldStart("tier")
+		s.Tier.Encode(e)
+	}
+	{
+		e.FieldStart("request")
+		s.Request.Encode(e)
+	}
+	{
+		if s.ProfileBindings != nil {
+			e.FieldStart("profile_bindings")
+			e.ArrStart()
+			for _, elem := range s.ProfileBindings {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.AppliedProfileFields != nil {
+			e.FieldStart("applied_profile_fields")
+			e.ArrStart()
+			for _, elem := range s.AppliedProfileFields {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.RequiredSlots != nil {
+			e.FieldStart("required_slots")
+			e.ArrStart()
+			for _, elem := range s.RequiredSlots {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+}
+
+var jsonFieldsNameOfSearchPreset = [11]string{
+	0:  "id",
+	1:  "order",
+	2:  "name",
+	3:  "say",
+	4:  "objective",
+	5:  "roles",
+	6:  "tier",
+	7:  "request",
+	8:  "profile_bindings",
+	9:  "applied_profile_fields",
+	10: "required_slots",
+}
+
+// Decode decodes SearchPreset from json.
+func (s *SearchPreset) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPreset to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "id":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.ID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"id\"")
+			}
+		case "order":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int()
+				s.Order = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"order\"")
+			}
+		case "name":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.Name = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"name\"")
+			}
+		case "say":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Str()
+				s.Say = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"say\"")
+			}
+		case "objective":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Str()
+				s.Objective = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"objective\"")
+			}
+		case "roles":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				s.Roles = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Roles = append(s.Roles, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"roles\"")
+			}
+		case "tier":
+			requiredBitSet[0] |= 1 << 6
+			if err := func() error {
+				if err := s.Tier.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tier\"")
+			}
+		case "request":
+			requiredBitSet[0] |= 1 << 7
+			if err := func() error {
+				if err := s.Request.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"request\"")
+			}
+		case "profile_bindings":
+			if err := func() error {
+				s.ProfileBindings = make([]SearchPresetProfileBindingsItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem SearchPresetProfileBindingsItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ProfileBindings = append(s.ProfileBindings, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"profile_bindings\"")
+			}
+		case "applied_profile_fields":
+			if err := func() error {
+				s.AppliedProfileFields = make([]SearchPresetAppliedProfileFieldsItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem SearchPresetAppliedProfileFieldsItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.AppliedProfileFields = append(s.AppliedProfileFields, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"applied_profile_fields\"")
+			}
+		case "required_slots":
+			if err := func() error {
+				s.RequiredSlots = make([]SearchPresetRequiredSlotsItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem SearchPresetRequiredSlotsItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.RequiredSlots = append(s.RequiredSlots, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"required_slots\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode SearchPreset")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b11111111,
+		0b00000000,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfSearchPreset) {
+					name = jsonFieldsNameOfSearchPreset[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *SearchPreset) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPreset) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetAppliedProfileFieldsItem as json.
+func (s SearchPresetAppliedProfileFieldsItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetAppliedProfileFieldsItem from json.
+func (s *SearchPresetAppliedProfileFieldsItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetAppliedProfileFieldsItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetAppliedProfileFieldsItem(v) {
+	case SearchPresetAppliedProfileFieldsItemRegions:
+		*s = SearchPresetAppliedProfileFieldsItemRegions
+	case SearchPresetAppliedProfileFieldsItemCategories:
+		*s = SearchPresetAppliedProfileFieldsItemCategories
+	case SearchPresetAppliedProfileFieldsItemBrand:
+		*s = SearchPresetAppliedProfileFieldsItemBrand
+	default:
+		*s = SearchPresetAppliedProfileFieldsItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetAppliedProfileFieldsItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetAppliedProfileFieldsItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *SearchPresetList) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *SearchPresetList) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("generated_at")
+		json.EncodeDateTime(e, s.GeneratedAt)
+	}
+	{
+		e.FieldStart("profile_applied")
+		e.Bool(s.ProfileApplied)
+	}
+	{
+		if s.ProfileContextVersion.Set {
+			e.FieldStart("profile_context_version")
+			s.ProfileContextVersion.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("presets")
+		e.ArrStart()
+		for _, elem := range s.Presets {
+			elem.Encode(e)
+		}
+		e.ArrEnd()
+	}
+}
+
+var jsonFieldsNameOfSearchPresetList = [4]string{
+	0: "generated_at",
+	1: "profile_applied",
+	2: "profile_context_version",
+	3: "presets",
+}
+
+// Decode decodes SearchPresetList from json.
+func (s *SearchPresetList) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetList to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "generated_at":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := json.DecodeDateTime(d)
+				s.GeneratedAt = v
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"generated_at\"")
+			}
+		case "profile_applied":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Bool()
+				s.ProfileApplied = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"profile_applied\"")
+			}
+		case "profile_context_version":
+			if err := func() error {
+				s.ProfileContextVersion.Reset()
+				if err := s.ProfileContextVersion.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"profile_context_version\"")
+			}
+		case "presets":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				s.Presets = make([]SearchPreset, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem SearchPreset
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.Presets = append(s.Presets, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"presets\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode SearchPresetList")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00001011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfSearchPresetList) {
+					name = jsonFieldsNameOfSearchPresetList[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *SearchPresetList) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetList) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetProfileBindingsItem as json.
+func (s SearchPresetProfileBindingsItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetProfileBindingsItem from json.
+func (s *SearchPresetProfileBindingsItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetProfileBindingsItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetProfileBindingsItem(v) {
+	case SearchPresetProfileBindingsItemRegions:
+		*s = SearchPresetProfileBindingsItemRegions
+	case SearchPresetProfileBindingsItemCategories:
+		*s = SearchPresetProfileBindingsItemCategories
+	case SearchPresetProfileBindingsItemBrand:
+		*s = SearchPresetProfileBindingsItemBrand
+	default:
+		*s = SearchPresetProfileBindingsItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetProfileBindingsItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetProfileBindingsItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *SearchPresetQuery) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
+	{
+		if s.Kind.Set {
+			e.FieldStart("kind")
+			s.Kind.Encode(e)
+		}
+	}
+	{
+		if s.Domain.Set {
+			e.FieldStart("domain")
+			s.Domain.Encode(e)
+		}
+	}
+	{
+		if s.Regions != nil {
+			e.FieldStart("regions")
+			e.ArrStart()
+			for _, elem := range s.Regions {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.NoticeTypes != nil {
+			e.FieldStart("notice_types")
+			e.ArrStart()
+			for _, elem := range s.NoticeTypes {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ProcurementCategories != nil {
+			e.FieldStart("procurement_categories")
+			e.ArrStart()
+			for _, elem := range s.ProcurementCategories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Categories != nil {
+			e.FieldStart("categories")
+			e.ArrStart()
+			for _, elem := range s.Categories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Methods != nil {
+			e.FieldStart("methods")
+			e.ArrStart()
+			for _, elem := range s.Methods {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.TradingSystems != nil {
+			e.FieldStart("trading_systems")
+			e.ArrStart()
+			for _, elem := range s.TradingSystems {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Brand.Set {
+			e.FieldStart("brand")
+			s.Brand.Encode(e)
+		}
+	}
+	{
+		if s.Requirement.Set {
+			e.FieldStart("requirement")
+			s.Requirement.Encode(e)
+		}
+	}
+	{
+		if s.SmePolicy.Set {
+			e.FieldStart("sme_policy")
+			s.SmePolicy.Encode(e)
+		}
+	}
+	{
+		if s.EvaluationMethod.Set {
+			e.FieldStart("evaluation_method")
+			s.EvaluationMethod.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumAllowed.Set {
+			e.FieldStart("consortium_allowed")
+			s.ConsortiumAllowed.Encode(e)
+		}
+	}
+	{
+		if s.AuthorizationRequired.Set {
+			e.FieldStart("authorization_required")
+			s.AuthorizationRequired.Encode(e)
+		}
+	}
+	{
+		if s.MinBudgetCny.Set {
+			e.FieldStart("min_budget_cny")
+			s.MinBudgetCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxBudgetCny.Set {
+			e.FieldStart("max_budget_cny")
+			s.MaxBudgetCny.Encode(e)
+		}
+	}
+	{
+		if s.MinMaxPriceCny.Set {
+			e.FieldStart("min_max_price_cny")
+			s.MinMaxPriceCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxMaxPriceCny.Set {
+			e.FieldStart("max_max_price_cny")
+			s.MaxMaxPriceCny.Encode(e)
+		}
+	}
+	{
+		if s.MinAwardCny.Set {
+			e.FieldStart("min_award_cny")
+			s.MinAwardCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxAwardCny.Set {
+			e.FieldStart("max_award_cny")
+			s.MaxAwardCny.Encode(e)
+		}
+	}
+	{
+		if s.MinAmountCny.Set {
+			e.FieldStart("min_amount_cny")
+			s.MinAmountCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxAmountCny.Set {
+			e.FieldStart("max_amount_cny")
+			s.MaxAmountCny.Encode(e)
+		}
+	}
+	{
+		if s.From.Set {
+			e.FieldStart("from")
+			s.From.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.Before.Set {
+			e.FieldStart("before")
+			s.Before.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DeadlineFrom.Set {
+			e.FieldStart("deadline_from")
+			s.DeadlineFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DeadlineBefore.Set {
+			e.FieldStart("deadline_before")
+			s.DeadlineBefore.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainFrom.Set {
+			e.FieldStart("doc_obtain_from")
+			s.DocObtainFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainBefore.Set {
+			e.FieldStart("doc_obtain_before")
+			s.DocObtainBefore.Encode(e, json.EncodeDateTime)
+		}
+	}
+}
+
+var jsonFieldsNameOfSearchPresetQuery = [28]string{
+	0:  "kind",
+	1:  "domain",
+	2:  "regions",
+	3:  "notice_types",
+	4:  "procurement_categories",
+	5:  "categories",
+	6:  "methods",
+	7:  "trading_systems",
+	8:  "brand",
+	9:  "requirement",
+	10: "sme_policy",
+	11: "evaluation_method",
+	12: "consortium_allowed",
+	13: "authorization_required",
+	14: "min_budget_cny",
+	15: "max_budget_cny",
+	16: "min_max_price_cny",
+	17: "max_max_price_cny",
+	18: "min_award_cny",
+	19: "max_award_cny",
+	20: "min_amount_cny",
+	21: "max_amount_cny",
+	22: "from",
+	23: "before",
+	24: "deadline_from",
+	25: "deadline_before",
+	26: "doc_obtain_from",
+	27: "doc_obtain_before",
+}
+
+// Decode decodes SearchPresetQuery from json.
+func (s *SearchPresetQuery) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetQuery to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "kind":
+			if err := func() error {
+				s.Kind.Reset()
+				if err := s.Kind.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"kind\"")
+			}
+		case "domain":
+			if err := func() error {
+				s.Domain.Reset()
+				if err := s.Domain.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"domain\"")
+			}
+		case "regions":
+			if err := func() error {
+				s.Regions = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Regions = append(s.Regions, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"regions\"")
+			}
+		case "notice_types":
+			if err := func() error {
+				s.NoticeTypes = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.NoticeTypes = append(s.NoticeTypes, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_types\"")
+			}
+		case "procurement_categories":
+			if err := func() error {
+				s.ProcurementCategories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ProcurementCategories = append(s.ProcurementCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"procurement_categories\"")
+			}
+		case "categories":
+			if err := func() error {
+				s.Categories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "methods":
+			if err := func() error {
+				s.Methods = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Methods = append(s.Methods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"methods\"")
+			}
+		case "trading_systems":
+			if err := func() error {
+				s.TradingSystems = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.TradingSystems = append(s.TradingSystems, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"trading_systems\"")
+			}
+		case "brand":
+			if err := func() error {
+				s.Brand.Reset()
+				if err := s.Brand.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "requirement":
+			if err := func() error {
+				s.Requirement.Reset()
+				if err := s.Requirement.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"requirement\"")
+			}
+		case "sme_policy":
+			if err := func() error {
+				s.SmePolicy.Reset()
+				if err := s.SmePolicy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sme_policy\"")
+			}
+		case "evaluation_method":
+			if err := func() error {
+				s.EvaluationMethod.Reset()
+				if err := s.EvaluationMethod.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evaluation_method\"")
+			}
+		case "consortium_allowed":
+			if err := func() error {
+				s.ConsortiumAllowed.Reset()
+				if err := s.ConsortiumAllowed.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_allowed\"")
+			}
+		case "authorization_required":
+			if err := func() error {
+				s.AuthorizationRequired.Reset()
+				if err := s.AuthorizationRequired.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"authorization_required\"")
+			}
+		case "min_budget_cny":
+			if err := func() error {
+				s.MinBudgetCny.Reset()
+				if err := s.MinBudgetCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_budget_cny\"")
+			}
+		case "max_budget_cny":
+			if err := func() error {
+				s.MaxBudgetCny.Reset()
+				if err := s.MaxBudgetCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_budget_cny\"")
+			}
+		case "min_max_price_cny":
+			if err := func() error {
+				s.MinMaxPriceCny.Reset()
+				if err := s.MinMaxPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_max_price_cny\"")
+			}
+		case "max_max_price_cny":
+			if err := func() error {
+				s.MaxMaxPriceCny.Reset()
+				if err := s.MaxMaxPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_max_price_cny\"")
+			}
+		case "min_award_cny":
+			if err := func() error {
+				s.MinAwardCny.Reset()
+				if err := s.MinAwardCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_award_cny\"")
+			}
+		case "max_award_cny":
+			if err := func() error {
+				s.MaxAwardCny.Reset()
+				if err := s.MaxAwardCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_award_cny\"")
+			}
+		case "min_amount_cny":
+			if err := func() error {
+				s.MinAmountCny.Reset()
+				if err := s.MinAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_amount_cny\"")
+			}
+		case "max_amount_cny":
+			if err := func() error {
+				s.MaxAmountCny.Reset()
+				if err := s.MaxAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_amount_cny\"")
+			}
+		case "from":
+			if err := func() error {
+				s.From.Reset()
+				if err := s.From.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"from\"")
+			}
+		case "before":
+			if err := func() error {
+				s.Before.Reset()
+				if err := s.Before.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"before\"")
+			}
+		case "deadline_from":
+			if err := func() error {
+				s.DeadlineFrom.Reset()
+				if err := s.DeadlineFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deadline_from\"")
+			}
+		case "deadline_before":
+			if err := func() error {
+				s.DeadlineBefore.Reset()
+				if err := s.DeadlineBefore.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deadline_before\"")
+			}
+		case "doc_obtain_from":
+			if err := func() error {
+				s.DocObtainFrom.Reset()
+				if err := s.DocObtainFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_from\"")
+			}
+		case "doc_obtain_before":
+			if err := func() error {
+				s.DocObtainBefore.Reset()
+				if err := s.DocObtainBefore.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_before\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode SearchPresetQuery")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *SearchPresetQuery) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetQuery) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetQueryKind as json.
+func (s SearchPresetQueryKind) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetQueryKind from json.
+func (s *SearchPresetQueryKind) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetQueryKind to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetQueryKind(v) {
+	case SearchPresetQueryKindNotice:
+		*s = SearchPresetQueryKindNotice
+	case SearchPresetQueryKindChunk:
+		*s = SearchPresetQueryKindChunk
+	case SearchPresetQueryKindFact:
+		*s = SearchPresetQueryKindFact
+	case SearchPresetQueryKindEntity:
+		*s = SearchPresetQueryKindEntity
+	default:
+		*s = SearchPresetQueryKind(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetQueryKind) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetQueryKind) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *SearchPresetRequest) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *SearchPresetRequest) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("query")
+		s.Query.Encode(e)
+	}
+	{
+		e.FieldStart("sort")
+		s.Sort.Encode(e)
+	}
+	{
+		e.FieldStart("page_size")
+		e.Int(s.PageSize)
+	}
+}
+
+var jsonFieldsNameOfSearchPresetRequest = [3]string{
+	0: "query",
+	1: "sort",
+	2: "page_size",
+}
+
+// Decode decodes SearchPresetRequest from json.
+func (s *SearchPresetRequest) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetRequest to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "query":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.Query.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"query\"")
+			}
+		case "sort":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.Sort.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sort\"")
+			}
+		case "page_size":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int()
+				s.PageSize = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"page_size\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode SearchPresetRequest")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfSearchPresetRequest) {
+					name = jsonFieldsNameOfSearchPresetRequest[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *SearchPresetRequest) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetRequiredSlotsItem as json.
+func (s SearchPresetRequiredSlotsItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetRequiredSlotsItem from json.
+func (s *SearchPresetRequiredSlotsItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetRequiredSlotsItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetRequiredSlotsItem(v) {
+	case SearchPresetRequiredSlotsItemText:
+		*s = SearchPresetRequiredSlotsItemText
+	case SearchPresetRequiredSlotsItemBuyer:
+		*s = SearchPresetRequiredSlotsItemBuyer
+	case SearchPresetRequiredSlotsItemWinner:
+		*s = SearchPresetRequiredSlotsItemWinner
+	case SearchPresetRequiredSlotsItemSingleSourceSupplier:
+		*s = SearchPresetRequiredSlotsItemSingleSourceSupplier
+	case SearchPresetRequiredSlotsItemBrand:
+		*s = SearchPresetRequiredSlotsItemBrand
+	case SearchPresetRequiredSlotsItemRequirement:
+		*s = SearchPresetRequiredSlotsItemRequirement
+	case SearchPresetRequiredSlotsItemIdentifier:
+		*s = SearchPresetRequiredSlotsItemIdentifier
+	default:
+		*s = SearchPresetRequiredSlotsItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetRequiredSlotsItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetRequiredSlotsItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetSort as json.
+func (s SearchPresetSort) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetSort from json.
+func (s *SearchPresetSort) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetSort to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetSort(v) {
+	case SearchPresetSortRelevance:
+		*s = SearchPresetSortRelevance
+	case SearchPresetSortPublishedDesc:
+		*s = SearchPresetSortPublishedDesc
+	case SearchPresetSortBudgetDesc:
+		*s = SearchPresetSortBudgetDesc
+	case SearchPresetSortDeadlineAsc:
+		*s = SearchPresetSortDeadlineAsc
+	default:
+		*s = SearchPresetSort(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetSort) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetTier as json.
+func (s SearchPresetTier) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetTier from json.
+func (s *SearchPresetTier) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetTier to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetTier(v) {
+	case SearchPresetTierPrimary:
+		*s = SearchPresetTierPrimary
+	case SearchPresetTierEnriched:
+		*s = SearchPresetTierEnriched
+	default:
+		*s = SearchPresetTier(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetTier) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetTier) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
