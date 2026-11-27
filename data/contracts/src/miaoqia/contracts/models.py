@@ -1126,6 +1126,31 @@ class SubjectCategory(BaseModel):
     )
 
 
+class FlexibleAttribute(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: constr(min_length=1, max_length=64)
+    value: constr(min_length=1, max_length=256)
+    prov: Provenance
+
+
+class SemanticTag(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    tag: constr(min_length=1, max_length=64)
+    prov: Provenance
+
+
+class DecisionBrief(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    summary: constr(min_length=1, max_length=512)
+    prov: Provenance
+
+
 class OrgRef(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1651,6 +1676,22 @@ class Notice(PublicFactMeta):
         None,
         description="公告采购主题；不表示中标人实际供货，不代替真实items或标包品类。固定字段证据及独立范围复核由recipe验证。",
         min_length=1,
+    )
+    flexible_attributes: list[FlexibleAttribute] | None = Field(
+        None,
+        description="Level 2 宽松核验的灵活业务属性键值对（如维保期、质保期、交付周期、核心参数、行业门槛），由原文逐字定位锚定证据",
+        max_length=12,
+        min_length=1,
+    )
+    semantic_tags: list[SemanticTag] | None = Field(
+        None,
+        description="Level 3 LLM提炼的业务语义检索标签（如三甲医院、智慧园区、信创替代、维保服务），须附锚定原文证据",
+        max_length=10,
+        min_length=1,
+    )
+    decision_brief: DecisionBrief | None = Field(
+        None,
+        description="Level 3 LLM生成的招采决策摘要，禁止幻觉编造数字，须附锚定原文证据",
     )
 
 

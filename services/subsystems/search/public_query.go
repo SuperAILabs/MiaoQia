@@ -134,7 +134,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	if q.Text != "" {
 		multiMatch := map[string]any{"multi_match": map[string]any{
 			"query":    q.Text,
-			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "scopes", "item_specs", "text"},
+			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "semantic_tags^2", "flexible_attributes^1.5", "decision_brief", "scopes", "item_specs", "text"},
 			"type":     "cross_fields",
 			"operator": "and",
 		}}
@@ -152,12 +152,25 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		{"winners", q.Winner}, {"single_source_supplier", q.SingleSourceSupplier},
 		{"funding_source", q.FundingSource}, {"brands", q.Brand},
 		{"requirements", q.Requirement}, {"sme_policies", q.SMEPolicy},
+		{"semantic_tags", q.Tag},
 	} {
 		if field.value != "" {
 			must = append(must, map[string]any{"match": map[string]any{
 				field.name: map[string]any{"query": field.value, "operator": "and"},
 			}})
 		}
+	}
+	if len(q.Tags) != 0 {
+		shouldTags := make([]any, 0, len(q.Tags))
+		for _, tag := range q.Tags {
+			shouldTags = append(shouldTags, map[string]any{"match": map[string]any{
+				"semantic_tags": map[string]any{"query": tag, "operator": "and"},
+			}})
+		}
+		must = append(must, map[string]any{"bool": map[string]any{
+			"should":               shouldTags,
+			"minimum_should_match": 1,
+		}})
 	}
 	if len(must) == 1 {
 		query["must"] = must[0]
@@ -345,6 +358,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	request.Query.Brand = strings.TrimSpace(request.Query.Brand)
 	request.Query.Requirement = strings.TrimSpace(request.Query.Requirement)
 	request.Query.SMEPolicy = strings.TrimSpace(request.Query.SMEPolicy)
+	request.Query.Tag = strings.TrimSpace(request.Query.Tag)
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
@@ -428,7 +442,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 		q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType,
 		q.ProcurementCategory, q.Category, q.Method, q.TradingSystem,
 		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.SingleSourceSupplier,
-		q.FundingSource, q.Brand, q.Requirement, q.SMEPolicy, q.EvaluationMethod,
+		q.FundingSource, q.Brand, q.Requirement, q.SMEPolicy, q.Tag, q.EvaluationMethod,
 	} {
 		if len(value) > 512 || !utf8.ValidString(value) {
 			return false
@@ -436,7 +450,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	}
 	for _, list := range [][]string{
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
-		q.Categories, q.Methods, q.TradingSystems,
+		q.Categories, q.Methods, q.TradingSystems, q.Tags,
 	} {
 		if len(list) > maxPublicFilterItems {
 			return false

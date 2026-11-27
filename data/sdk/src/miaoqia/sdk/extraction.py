@@ -50,6 +50,53 @@ def verify_quote_span(doc: Document, quote: str, *, hint_block: int | None = Non
     return _find_in(all_units)
 
 
+def _lenient_norm_with_map(text: str) -> tuple[str, list[int]]:
+    """Normalize width/case/whitespace while preserving exact original character indices."""
+    norm_chars: list[str] = []
+    idx_map: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch.isspace() or ch == "\u3000":
+            continue
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            ch = chr(code - 0xFEE0)
+        elif ch in ("—", "–", "―"):
+            ch = "-"
+        for lc in ch.lower():
+            norm_chars.append(lc)
+            idx_map.append(idx)
+    return "".join(norm_chars), idx_map
+
+
+def verify_quote_span_lenient(doc: Document, quote: str, *, hint_block: int | None = None) -> Span | None:
+    """Level 2/3 宽松原文锚定：先走严格逐字匹配，未中再做全半角/空格/大小写对齐，仍返回逐字 Span。"""
+    if (strict := verify_quote_span(doc, quote, hint_block=hint_block)) is not None:
+        return strict
+    if not isinstance(quote, str) or not quote.strip():
+        return None
+    norm_quote, _ = _lenient_norm_with_map(quote)
+    if not norm_quote:
+        return None
+
+    def _find_lenient(units) -> Span | None:
+        for unit in units:
+            norm_unit, idx_map = _lenient_norm_with_map(unit.text)
+            pos = norm_unit.find(norm_quote)
+            if pos >= 0:
+                orig_start = idx_map[pos]
+                orig_end = idx_map[pos + len(norm_quote) - 1] + 1
+                span = unit.span(orig_start, orig_end)
+                if span.text == unit.text[orig_start:orig_end] and doc.quote(span.locator()) == span.text:
+                    return span
+        return None
+
+    all_units = list(doc.units())
+    if isinstance(hint_block, int) and not isinstance(hint_block, bool):
+        if (found := _find_lenient(u for u in all_units if u.block == hint_block)) is not None:
+            return found
+    return _find_lenient(all_units)
+
+
 def _ulid_like(prefix: str, seed: str) -> str:
     """确定性的 26 位 Crockford 标识（用于本地与测试；生产环境由 evidence 分配 ULID）。"""
     n = int.from_bytes(hashlib.sha256(seed.encode()).digest()[:17], "big")

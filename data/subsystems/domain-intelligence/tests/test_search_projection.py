@@ -764,3 +764,26 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     assert "buyer" not in junk_meta
     assert "agency" not in junk_meta
     assert junk_meta["winners"] == ["安徽康健医疗科技有限公司", "合肥联创信息股份有限公司"]
+
+    # Slice 2B flexible_attributes, semantic_tags, and decision_brief fit under 1 MiB across 32 worst-case notices.
+    heavy_fact["semantic_tags"] = [{"tag": f"语义标签{i}_智慧医疗"} for i in range(10)]
+    heavy_fact["flexible_attributes"] = [{"key": f"属性{i}", "value": f"三年原厂全免费质保服务条款_{i}"} for i in range(12)]
+    heavy_fact["decision_brief"] = {"summary": "某市三甲医院高端超声设备采购中标结果，核心产品为迈瑞彩超，要求三年全免费质保与原厂授权。"}
+    heavy_meta_2b = extract_search_metadata_fields(heavy_fact)
+    assert heavy_meta_2b["semantic_tags"] and heavy_meta_2b["flexible_attributes"]
+    assert heavy_meta_2b["decision_brief"].startswith("某市三甲医院")
+    page_32_2b = {
+        "mutations": [
+            {
+                "ref": {"kind": "notice", "domain": "INF-PROC", "id": f"ntc_01M89W000000000000000000{idx:02d}", "version": "1"},
+                "revision": 1,
+                "withdrawn": False,
+                "identifiers": [f"ntc_01M89W000000000000000000{idx:02d}", "PRJ-2026-888"],
+                "title": "某市三甲医院高端医疗设备采购中标结果公告" * 3,
+                **heavy_meta_2b,
+            }
+            for idx in range(32)
+        ]
+    }
+    raw_ascii_2b = json.dumps(page_32_2b, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    assert len(raw_ascii_2b) < SEARCH_EXPORT_MAX_BODY

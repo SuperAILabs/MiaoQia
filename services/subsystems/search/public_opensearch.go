@@ -85,6 +85,9 @@ type PublicMutation struct {
 	Scopes                []string
 	SMEPolicies           []string
 	EvaluationMethods     []string
+	SemanticTags          []string
+	FlexibleAttributes    []string
+	DecisionBrief         string
 	ConsortiumAllowed     *bool
 	AuthorizationRequired *bool
 	BudgetCNY             *float64
@@ -123,6 +126,9 @@ type publicDocument struct {
 	Scopes                []string      `json:"scopes,omitempty"`
 	SMEPolicies           []string      `json:"sme_policies,omitempty"`
 	EvaluationMethods     []string      `json:"evaluation_methods,omitempty"`
+	SemanticTags          []string      `json:"semantic_tags,omitempty"`
+	FlexibleAttributes    []string      `json:"flexible_attributes,omitempty"`
+	DecisionBrief         string        `json:"decision_brief,omitempty"`
 	ConsortiumAllowed     *bool         `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool         `json:"authorization_required,omitempty"`
 	BudgetCNY             *float64      `json:"budget_cny,omitempty"`
@@ -219,6 +225,9 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.Scopes = m.Scopes
 		doc.SMEPolicies = m.SMEPolicies
 		doc.EvaluationMethods = m.EvaluationMethods
+		doc.SemanticTags = m.SemanticTags
+		doc.FlexibleAttributes = m.FlexibleAttributes
+		doc.DecisionBrief = m.DecisionBrief
 		doc.ConsortiumAllowed = m.ConsortiumAllowed
 		doc.AuthorizationRequired = m.AuthorizationRequired
 		doc.BudgetCNY = m.BudgetCNY
@@ -275,6 +284,9 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "scopes": {"type": "text", "analyzer": "cjk"},
 	      "sme_policies": {"type": "text", "analyzer": "cjk"},
 	      "evaluation_methods": {"type": "keyword"},
+	      "semantic_tags": {"type": "text", "analyzer": "cjk"},
+	      "flexible_attributes": {"type": "text", "analyzer": "cjk"},
+	      "decision_brief": {"type": "text", "analyzer": "cjk"},
 	      "consortium_allowed": {"type": "boolean"},
 	      "authorization_required": {"type": "boolean"},
 	      "budget_cny": {"type": "scaled_float", "scaling_factor": 100},

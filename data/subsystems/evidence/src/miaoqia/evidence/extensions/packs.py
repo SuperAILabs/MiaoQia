@@ -87,6 +87,8 @@ class PackCleaner:
     merge: Callable
     is_complete: Callable
     semantic_validator: Callable
+    diff: Callable | None = None
+    tier_stats: Callable | None = None
 
 
 def load_llm_cleaner(packs_dir: str | Path) -> PackCleaner | None:
@@ -106,6 +108,8 @@ def load_llm_cleaner(packs_dir: str | Path) -> PackCleaner | None:
         verify_fn = getattr(mod, "verify_model_extraction", None)
         merge_fn = getattr(mod, "merge_verified_fact", None)
         complete_fn = getattr(mod, "is_complete_notice_fact", None)
+        diff_fn = getattr(mod, "compute_rule_llm_diff", None)
+        tier_stats_fn = getattr(mod, "summarize_verification_tiers", None)
         if callable(verify_fn) and callable(merge_fn) and callable(complete_fn):
             return PackCleaner(
                 pack_id=pack["id"],
@@ -114,6 +118,8 @@ def load_llm_cleaner(packs_dir: str | Path) -> PackCleaner | None:
                 merge=merge_fn,
                 is_complete=complete_fn,
                 semantic_validator=validator,
+                diff=diff_fn if callable(diff_fn) else None,
+                tier_stats=tier_stats_fn if callable(tier_stats_fn) else None,
             )
     return None
 

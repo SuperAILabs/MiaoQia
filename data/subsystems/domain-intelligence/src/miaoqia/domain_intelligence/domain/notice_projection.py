@@ -404,6 +404,16 @@ def extract_search_metadata_fields(fact: dict) -> dict:
 
     for key, values, f_cap, i_cap in (
         ("brands", brands, 1024, 512),
+        ("semantic_tags", [
+            st["tag"].strip() for st in (fact.get("semantic_tags") or [])
+            if isinstance(st, dict) and isinstance(st.get("tag"), str) and st["tag"].strip()
+        ], 512, 128),
+        ("flexible_attributes", [
+            f"{fa['key'].strip()}: {fa['value'].strip()}"
+            for fa in (fact.get("flexible_attributes") or [])
+            if isinstance(fa, dict) and isinstance(fa.get("key"), str) and isinstance(fa.get("value"), str)
+            and fa["key"].strip() and fa["value"].strip()
+        ], 1024, 256),
         ("item_names", item_names, 2048, MAX_SEARCH_TEXT_ITEM_BYTES),
         ("lot_names", lot_names, 1024, MAX_SEARCH_TEXT_ITEM_BYTES),
         ("requirements", requirements, 2048, MAX_SEARCH_TEXT_ITEM_BYTES),
@@ -414,6 +424,15 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         fitted = _fit_list(values, max_items=MAX_SEARCH_LIST_ITEMS, max_field_bytes=f_cap, max_item_bytes=i_cap)
         if fitted:
             out[key] = fitted
+
+    brief = fact.get("decision_brief")
+    if isinstance(brief, dict) and isinstance(brief.get("summary"), str) and brief["summary"].strip():
+        btext = " ".join(brief["summary"].split()).strip()
+        encoded_b = btext.encode("utf-8")
+        if len(encoded_b) > 512:
+            btext = encoded_b[:512].decode("utf-8", errors="ignore").strip()
+        if btext:
+            out["decision_brief"] = btext
 
     if evaluation_methods:
         out["evaluation_methods"] = evaluation_methods[:16]

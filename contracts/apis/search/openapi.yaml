@@ -68,6 +68,8 @@ components:
             brand: *queryString
             requirement: *queryString
             sme_policy: *queryString
+            tag: *queryString
+            tags: *queryStringList
             evaluation_method: *queryString
             consortium_allowed: {type: boolean}
             authorization_required: {type: boolean}
@@ -159,6 +161,21 @@ components:
           type: array
           maxItems: 8
           items: {type: string, minLength: 1, maxLength: 512}
+        semantic_tags:
+          type: array
+          maxItems: 10
+          items: {type: string, minLength: 1, maxLength: 64}
+        decision_brief: {type: string, minLength: 1, maxLength: 512}
+        flexible_attributes:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, value]
+            properties:
+              key: {type: string, minLength: 1, maxLength: 64}
+              value: {type: string, minLength: 1, maxLength: 256}
     Problem:
       type: object
       required: [title, status]

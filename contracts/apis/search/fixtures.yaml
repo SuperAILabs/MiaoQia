@@ -39,6 +39,8 @@ fixtures:
         brand: 迈瑞
         requirement: 医疗器械经营许可证
         sme_policy: 中小企业
+        tag: 三甲医院
+        tags: [智慧医疗, 维保服务]
         evaluation_method: comprehensive_scoring
         consortium_allowed: false
         authorization_required: true
@@ -92,6 +94,10 @@ fixtures:
     buyer: 合肥市第一人民医院
     categories: [medical_equipment]
     consortium_allowed: false
+    semantic_tags: [三甲医院, 医学影像]
+    decision_brief: 合肥市第一人民医院采购高端超声设备，预算120万元，专门面向中小企业。
+    flexible_attributes:
+    - {key: 质保期, value: 3年原厂全保}
   cases:
   - name: 命中摘要拒收未知字段
     valid: false
@@ -99,6 +105,9 @@ fixtures:
   - name: 金额不能为负
     valid: false
     patch: [{op: replace, path: /budget_cny, value: -10}]
+  - name: 灵活属性缺少值拒绝
+    valid: false
+    patch: [{op: replace, path: /flexible_attributes, value: [{key: 质保期}]}]
 - schema: Problem
   base: {title: search_denied, status: 403, code: search_denied, detail: 未获公开检索授权}
   cases:

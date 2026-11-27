@@ -30,6 +30,12 @@ def validate(doc: Document, facts: list[dict], evidence: dict[str, dict]) -> lis
         codes = [(c["scheme"], c["scheme_version"], c["code"]) for c in categories]
         if len(codes) != len(set(codes)):
             errors.append(f"facts/{i}: 公告主题品类重复")
+        flex_pairs = [(fa.get("key"), fa.get("value")) for fa in fact.get("flexible_attributes", []) if isinstance(fa, dict)]
+        if len(flex_pairs) != len(set(flex_pairs)):
+            errors.append(f"facts/{i}: 灵活属性键值重复")
+        sem_tags = [st.get("tag") for st in fact.get("semantic_tags", []) if isinstance(st, dict)]
+        if len(sem_tags) != len(set(sem_tags)):
+            errors.append(f"facts/{i}: 语义标签重复")
         lots = fact.get("lots", [])
         keys = [lot.get("lot_key") for lot in lots]
         if len(keys) != len(set(keys)):

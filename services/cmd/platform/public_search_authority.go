@@ -277,6 +277,7 @@ func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 		q.Buyer != "" || q.Agency != "" || q.ProjectOwner != "" ||
 		q.Winner != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
 		q.Brand != "" || q.Requirement != "" || q.SMEPolicy != "" ||
+		q.Tag != "" || len(q.Tags) != 0 ||
 		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil ||
 		q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil ||
 		q.MinMaxPriceCNY != nil || q.MaxMaxPriceCNY != nil ||
@@ -550,6 +551,16 @@ type publicFactFields struct {
 	SubjectCategories    []struct {
 		Category publicCategoryCode `json:"category"`
 	} `json:"subject_categories"`
+	FlexibleAttributes []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	} `json:"flexible_attributes"`
+	SemanticTags []struct {
+		Tag string `json:"tag"`
+	} `json:"semantic_tags"`
+	DecisionBrief *struct {
+		Summary string `json:"summary"`
+	} `json:"decision_brief"`
 	Lots     []publicLotFields `json:"lots"`
 	Contract *struct {
 		AmountKind string                    `json:"amount_kind"`
@@ -1142,6 +1153,48 @@ func (f publicFactFields) categoryCodes() []string {
 	return uniqueCappedStrings(codes, 8, 128)
 }
 
+func (f publicFactFields) semanticTags() []string {
+	var tags []string
+	for _, st := range f.SemanticTags {
+		if t := strings.TrimSpace(st.Tag); t != "" {
+			tags = append(tags, t)
+		}
+	}
+	return uniqueCappedStrings(tags, 10, 64)
+}
+
+func (f publicFactFields) flexibleAttributes() []searchapi.PublicFlexibleAttribute {
+	if len(f.FlexibleAttributes) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(f.FlexibleAttributes))
+	out := make([]searchapi.PublicFlexibleAttribute, 0, min(len(f.FlexibleAttributes), 8))
+	for _, fa := range f.FlexibleAttributes {
+		k := truncateUTF8Bytes(fa.Key, 64)
+		v := truncateUTF8Bytes(fa.Value, 256)
+		if k == "" || v == "" {
+			continue
+		}
+		dk := k + "\x00" + v
+		if seen[dk] {
+			continue
+		}
+		seen[dk] = true
+		out = append(out, searchapi.PublicFlexibleAttribute{Key: k, Value: v})
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) decisionBriefSummary() string {
+	if f.DecisionBrief == nil {
+		return ""
+	}
+	return truncateUTF8Bytes(f.DecisionBrief.Summary, 512)
+}
+
 func (f publicFactFields) firstEvaluationMethod() string {
 	for _, lot := range f.Lots {
 		if m := truncateUTF8Bytes(lot.EvaluationMethod, 64); m != "" {
@@ -1202,24 +1255,31 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	if smes := f.smePolicies(); len(smes) > 0 {
 		summary.SMEPolicy = truncateUTF8Bytes(smes[0], 512)
 	}
+	summary.SemanticTags = f.semanticTags()
+	summary.DecisionBrief = f.decisionBriefSummary()
+	summary.FlexibleAttributes = f.flexibleAttributes()
 
-	var parts []string
-	if summary.Buyer != "" {
-		parts = append(parts, "采购人: "+summary.Buyer)
-	}
-	if len(summary.Winners) > 0 {
-		parts = append(parts, "中标: "+strings.Join(summary.Winners, "、"))
-	}
-	for _, lot := range f.Lots {
-		if lot.Conditions != nil {
-			if sc := truncateUTF8Bytes(lot.Conditions.Scope.Value, 120); sc != "" {
-				parts = append(parts, sc)
-				break
+	if summary.DecisionBrief != "" {
+		hit.Excerpt = summary.DecisionBrief
+	} else {
+		var parts []string
+		if summary.Buyer != "" {
+			parts = append(parts, "采购人: "+summary.Buyer)
+		}
+		if len(summary.Winners) > 0 {
+			parts = append(parts, "中标: "+strings.Join(summary.Winners, "、"))
+		}
+		for _, lot := range f.Lots {
+			if lot.Conditions != nil {
+				if sc := truncateUTF8Bytes(lot.Conditions.Scope.Value, 120); sc != "" {
+					parts = append(parts, sc)
+					break
+				}
 			}
 		}
-	}
-	if len(parts) > 0 {
-		hit.Excerpt = truncateUTF8Bytes(strings.Join(parts, " | "), 512)
+		if len(parts) > 0 {
+			hit.Excerpt = truncateUTF8Bytes(strings.Join(parts, " | "), 512)
+		}
 	}
 	if hasSummaryContent(summary) {
 		hit.Summary = summary
@@ -1235,7 +1295,8 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.PublishedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
 		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
-		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0
+		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
+		len(s.SemanticTags) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0
 }
 
 func (f publicFactFields) searchableTexts(refID string, winnerUSCCs []string) []string {
@@ -1278,6 +1339,17 @@ func (f publicFactFields) searchableTexts(refID string, winnerUSCCs []string) []
 	}
 	if f.Acceptance != nil {
 		out = append(out, f.Acceptance.Scope.Value)
+	}
+	out = append(out, f.semanticTags()...)
+	for _, fa := range f.FlexibleAttributes {
+		k := truncateUTF8Bytes(fa.Key, 64)
+		v := truncateUTF8Bytes(fa.Value, 256)
+		if k != "" && v != "" {
+			out = append(out, k+": "+v, k, v)
+		}
+	}
+	if brief := f.decisionBriefSummary(); brief != "" {
+		out = append(out, brief)
 	}
 	return out
 }
@@ -1392,6 +1464,22 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	}
 	if q.SMEPolicy != "" && !tokensMatchAny(f.smePolicies(), q.SMEPolicy) {
 		return false
+	}
+	if q.Tag != "" && !tokensMatchAny(f.semanticTags(), q.Tag) {
+		return false
+	}
+	if len(q.Tags) != 0 {
+		semTags := f.semanticTags()
+		matchedTag := false
+		for _, tag := range q.Tags {
+			if tokensMatchAny(semTags, tag) {
+				matchedTag = true
+				break
+			}
+		}
+		if !matchedTag {
+			return false
+		}
 	}
 	if q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil {
 		budget, ok := f.deriveBudgetCNY()

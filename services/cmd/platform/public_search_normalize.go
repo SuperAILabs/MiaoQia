@@ -320,6 +320,8 @@ func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.
 	q.TradingSystem = mapScalarAlias(q.TradingSystem, tradingSystemAliases)
 	q.TradingSystems = mapSliceAliases(q.TradingSystems, tradingSystemAliases)
 	q.EvaluationMethod = mapScalarAlias(q.EvaluationMethod, evaluationMethodAliases)
+	q.Tag = strings.TrimSpace(q.Tag)
+	q.Tags = mapSliceAliases(q.Tags, nil)
 	req.Query = q
 	return req, conflictDetail
 }
@@ -397,7 +399,7 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		{"query.winner", q.Winner}, {"query.single_source_supplier", q.SingleSourceSupplier},
 		{"query.funding_source", q.FundingSource}, {"query.brand", q.Brand},
 		{"query.requirement", q.Requirement}, {"query.sme_policy", q.SMEPolicy},
-		{"query.evaluation_method", q.EvaluationMethod},
+		{"query.tag", q.Tag}, {"query.evaluation_method", q.EvaluationMethod},
 	} {
 		if len(f.val) > 512 || !utf8.ValidString(f.val) {
 			return fmt.Sprintf("%s 必须为有效 UTF-8 字符串且长度不超过 512 字节", f.name)
@@ -410,6 +412,7 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		{"query.regions", q.Regions}, {"query.notice_types", q.NoticeTypes},
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
 		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},
+		{"query.tags", q.Tags},
 	} {
 		if len(l.vals) > normMaxPublicFilterItems {
 			return fmt.Sprintf("%s 元素数量（%d）超过上限 %d", l.name, len(l.vals), normMaxPublicFilterItems)

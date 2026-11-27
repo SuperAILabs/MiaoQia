@@ -152,6 +152,9 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         "result_details_pending_quote": None,
         "contacts": [],
         "subject_categories": [],
+        "flexible_attributes": [],
+        "semantic_tags": [],
+        "decision_brief": None,
         "contract": None,
         "lots": [],
     }
@@ -1298,3 +1301,77 @@ def test_priority4_enriches_sparse_metadata_on_rule_complete_tender(cleaning_env
         assert fact["lots"][0]["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
     finally:
         extractions.close()
+
+
+def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatch):
+    from miaoqia.evidence.clean import _env_clean_mode, _env_daily_budget, _env_workers
+
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_MODE", "dev")
+    monkeypatch.delenv("MIAOQIA_LLM_CLEAN_DAILY_TOKEN_BUDGET", raising=False)
+    monkeypatch.delenv("MIAOQIA_LLM_CLEAN_WORKERS", raising=False)
+    assert _env_clean_mode() == "dev" and _env_daily_budget("dev") == 2_000_000 and _env_workers("dev") == 4
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_MODE", "prod")
+    assert _env_clean_mode() == "prod" and _env_daily_budget("prod") is None and _env_workers("prod") == 8
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_DAILY_TOKEN_BUDGET", "0")
+    assert _env_daily_budget("prod") == 0
+
+    database, store, pipeline, dsns = cleaning_env
+    now = datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc)
+    snap = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:prio5-audit-1",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某三甲医院手术室信息化系统公开招标公告</h1>
+              <p>采购人：某三甲医院</p>
+              <p>预算金额：350万元</p>
+              <p>质保期：原厂3年全免费质保</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/prio5-1",
+        ),
+    )
+    assert len(snap.revisions) == 1
+
+    class TieredProposer:
+        model = "gpt-6-luna"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": doc.blocks[0]["text"],
+                    "buyer_quote": "某三甲医院",
+                    "budget_quote": "350万元",
+                    "procurement_category": "services",
+                    "subject_categories": [{"code": "it_software", "evidence_quote": "信息化系统"}],
+                    "flexible_attributes": [{"key": "质保期", "value": "3年全免费质保", "evidence_quote": "原厂3年全免费质保"}],
+                    "semantic_tags": [{"tag": "三甲医院", "evidence_quote": "某三甲医院"}, {"tag": "智慧医疗", "evidence_quote": "信息化系统"}],
+                    "decision_brief": {"summary": "某三甲医院招标手术室信息化系统，预算350万元，含3年全保。", "evidence_quote": "预算金额：350万元"},
+                    "lots": [{"lot_key": "1", "items": [], "requirements": [], "deadlines": [], "bid_results": []}],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=200,
+                completion_tokens=90,
+                reasoning_tokens=30,
+                latency_ms=320,
+            )
+
+    summary = clean_snapshots_with_llm(database, store, PACKS, TieredProposer(), limit=5, mode="prod")
+    assert summary.cleaned == 1
+    assert summary.reasoning_tokens == 30
+    assert set(summary.fields_added) >= {"flexible_attributes", "semantic_tags", "decision_brief"}
+
+    stats = cleaning_stats(database)
+    assert stats["total_reasoning_tokens"] == 30
+    assert stats["by_mode"]["prod"]["count"] == 1
+    assert stats["rule_llm_audit"]["agree"] >= 2
+    assert stats["rule_llm_audit"]["llm_fill"] >= 1
+    assert stats["verification_tiers"]["l2"]["accepted"] == 1
+    assert stats["verification_tiers"]["l3"]["accepted"] == 3

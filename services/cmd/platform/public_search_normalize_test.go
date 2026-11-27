@@ -122,6 +122,7 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 		{`{"query":{"min_budget_cny":500,"max_budget_cny":100},"page_size":10}`, "min_budget_cny"},
 		{`{"query":{},"sort":"bad_sort","page_size":10}`, `sort="bad_sort"`},
 		{`{"query":{"notice_types":[""]},"page_size":10}`, "query.notice_types[0]"},
+		{`{"query":{"tags":["  "]},"page_size":10}`, "query.tags[0]"},
 		{`{"query":{"regions":["  "]},"page_size":10}`, "query.regions[0]"},
 		{`{"query":{"region":"华东","regions":["430100"]},"page_size":10}`, "无交集"},
 		{`{"query":{"unknown_slot":1},"page_size":10}`, "unknown field"},

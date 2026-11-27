@@ -1214,8 +1214,14 @@ type Notice struct {
 	// Contract corresponds to the JSON schema field "contract".
 	Contract *ContractSection `json:"contract,omitempty,omitzero"`
 
+	// Level 3 LLM生成的招采决策摘要，禁止幻觉编造数字，须附锚定原文证据
+	DecisionBrief *NoticeDecisionBrief `json:"decision_brief,omitempty,omitzero"`
+
 	// Ending corresponds to the JSON schema field "ending".
 	Ending *EndingSection `json:"ending,omitempty,omitzero"`
+
+	// Level 2 宽松核验的灵活业务属性键值对（如维保期、质保期、交付周期、核心参数、行业门槛），由原文逐字定位锚定证据
+	FlexibleAttributes []NoticeFlexibleAttributesElem `json:"flexible_attributes,omitempty,omitzero"`
 
 	// FundingSource corresponds to the JSON schema field "funding_source".
 	FundingSource *Text `json:"funding_source,omitempty,omitzero"`
@@ -1284,6 +1290,9 @@ type Notice struct {
 	// SchemaVersion corresponds to the JSON schema field "schema_version".
 	SchemaVersion string `json:"schema_version"`
 
+	// Level 3 LLM提炼的业务语义检索标签（如三甲医院、智慧园区、信创替代、维保服务），须附锚定原文证据
+	SemanticTags []NoticeSemanticTagsElem `json:"semantic_tags,omitempty,omitzero"`
+
 	// SingleSourceSupplier corresponds to the JSON schema field
 	// "single_source_supplier".
 	SingleSourceSupplier *OrgRef `json:"single_source_supplier,omitempty,omitzero"`
@@ -1302,6 +1311,34 @@ type Notice struct {
 
 	// 领域事实版本号
 	Version int `json:"version"`
+}
+
+// Level 3 LLM生成的招采决策摘要，禁止幻觉编造数字，须附锚定原文证据
+type NoticeDecisionBrief struct {
+	// Prov corresponds to the JSON schema field "prov".
+	Prov Provenance `json:"prov"`
+
+	// Summary corresponds to the JSON schema field "summary".
+	Summary string `json:"summary"`
+}
+
+type NoticeFlexibleAttributesElem struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `json:"key"`
+
+	// Prov corresponds to the JSON schema field "prov".
+	Prov Provenance `json:"prov"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `json:"value"`
+}
+
+type NoticeSemanticTagsElem struct {
+	// Prov corresponds to the JSON schema field "prov".
+	Prov Provenance `json:"prov"`
+
+	// Tag corresponds to the JSON schema field "tag".
+	Tag string `json:"tag"`
 }
 
 type NoticeSubjectCategoriesElem struct {

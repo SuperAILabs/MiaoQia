@@ -565,3 +565,39 @@ cases:
       prov: *id001
       scope: notice_subject
       source_field: /title/~bad
+- name: 灵活属性语义标签与决策摘要带证据通过
+  valid: true
+  patch:
+  - op: add
+    path: /flexible_attributes
+    value:
+    - key: 维保期
+      value: 3年原厂全保
+      prov: *id001
+  - op: add
+    path: /semantic_tags
+    value:
+    - tag: 智慧医疗
+      prov: *id001
+  - op: add
+    path: /decision_brief
+    value:
+      summary: 某市医院采购球墨铸铁管及相关施工服务，需关注维保条款。
+      prov: *id001
+- name: 灵活属性缺少证据拒绝
+  valid: false
+  patch:
+  - op: add
+    path: /flexible_attributes
+    value:
+    - key: 维保期
+      value: 3年原厂全保
+- name: 决策摘要禁止未知字段
+  valid: false
+  patch:
+  - op: add
+    path: /decision_brief
+    value:
+      summary: 摘要
+      prov: *id001
+      extra: 1

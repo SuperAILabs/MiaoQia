@@ -49,9 +49,14 @@ from .pipeline import (
 log = logging.getLogger("miaoqia.evidence.cleaning")
 
 LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
-DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.3.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.4.0"
+VALID_CLEAN_MODES = ("dev", "prod")
 DEFAULT_DAILY_TOKEN_BUDGET = 2_000_000
+DEFAULT_DEV_LIMIT = 25
+DEFAULT_PROD_LIMIT = 100
 DEFAULT_CLEANER_WORKERS = 1
+DEFAULT_DEV_WORKERS = 4
+DEFAULT_PROD_WORKERS = 8
 MAX_CLEANER_WORKERS = 16
 DEFAULT_LEASE_TTL_SECONDS = 300
 MIN_LEASE_TTL_SECONDS = 30
@@ -442,34 +447,44 @@ def _record_cleaning_run(
     snapshot_id: str,
     cleaner_version: str,
     status: str,
+    run_mode: str = "dev",
     revision_id: str | None = None,
     model: str | None = None,
     fields_added: list[str] | None = None,
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
+    reasoning_tokens: int = 0,
     latency_ms: int = 0,
     error: str | None = None,
+    rule_llm_diff: dict[str, Any] | None = None,
+    verification_stats: dict[str, Any] | None = None,
     owner_id: str | None = None,
 ) -> None:
     conn.execute(
         text("""
             INSERT INTO evd_cleaning_runs (
-                snapshot_id, cleaner_version, status, revision_id, model,
-                fields_added, prompt_tokens, completion_tokens, latency_ms, error, cleaned_at
+                snapshot_id, cleaner_version, status, run_mode, revision_id, model,
+                fields_added, prompt_tokens, completion_tokens, reasoning_tokens, latency_ms, error,
+                rule_llm_diff, verification_stats, cleaned_at
             )
             VALUES (
-                :sid, :ver, :status, :rev_id, :model,
-                CAST(:fields AS jsonb), :pt, :ct, :lat, :err, now()
+                :sid, :ver, :status, :mode, :rev_id, :model,
+                CAST(:fields AS jsonb), :pt, :ct, :rt, :lat, :err,
+                CAST(:diff AS jsonb), CAST(:vstats AS jsonb), now()
             )
             ON CONFLICT (snapshot_id, cleaner_version) DO UPDATE SET
                 status = EXCLUDED.status,
+                run_mode = EXCLUDED.run_mode,
                 revision_id = EXCLUDED.revision_id,
                 model = EXCLUDED.model,
                 fields_added = EXCLUDED.fields_added,
                 prompt_tokens = EXCLUDED.prompt_tokens,
                 completion_tokens = EXCLUDED.completion_tokens,
+                reasoning_tokens = EXCLUDED.reasoning_tokens,
                 latency_ms = EXCLUDED.latency_ms,
                 error = EXCLUDED.error,
+                rule_llm_diff = EXCLUDED.rule_llm_diff,
+                verification_stats = EXCLUDED.verification_stats,
                 cleaned_at = now()
             WHERE evd_cleaning_runs.status = 'error'
         """),
@@ -477,13 +492,17 @@ def _record_cleaning_run(
             "sid": snapshot_id,
             "ver": cleaner_version,
             "status": status,
+            "mode": run_mode if run_mode in VALID_CLEAN_MODES else "dev",
             "rev_id": revision_id,
             "model": model,
             "fields": json.dumps(fields_added or [], ensure_ascii=False),
             "pt": max(0, int(prompt_tokens)),
             "ct": max(0, int(completion_tokens)),
+            "rt": max(0, int(reasoning_tokens)),
             "lat": max(0, int(latency_ms)),
             "err": error[:300] if error else None,
+            "diff": json.dumps(rule_llm_diff or {}, ensure_ascii=False),
+            "vstats": json.dumps(verification_stats or {}, ensure_ascii=False),
         },
     )
     if owner_id is not None:
@@ -498,6 +517,7 @@ def _persist_cleaned_revision(
     source_key: str,
     rights_tags: list[str],
     cleaner_version: str,
+    run_mode: str,
     cleaner: packs.PackCleaner,
     final_fact: dict,
     final_evidence: dict[str, dict],
@@ -505,6 +525,8 @@ def _persist_cleaned_revision(
     rev_warnings: list[dict],
     fields_added: list[str],
     outcome: ProposalOutcome,
+    rule_llm_diff: dict[str, Any] | None = None,
+    verification_stats: dict[str, Any] | None = None,
     owner_id: str | None = None,
 ) -> str | None:
     existing = conn.execute(
@@ -517,12 +539,16 @@ def _persist_cleaned_revision(
             snapshot_id=snapshot_id,
             cleaner_version=cleaner_version,
             status="skipped",
+            run_mode=run_mode,
             revision_id=existing,
             model=outcome.model,
             prompt_tokens=outcome.prompt_tokens,
             completion_tokens=outcome.completion_tokens,
+            reasoning_tokens=outcome.reasoning_tokens,
             latency_ms=outcome.latency_ms,
             error="revision_already_exists",
+            rule_llm_diff=rule_llm_diff,
+            verification_stats=verification_stats,
             owner_id=owner_id,
         )
         return None
@@ -604,12 +630,16 @@ def _persist_cleaned_revision(
         snapshot_id=snapshot_id,
         cleaner_version=cleaner_version,
         status="cleaned",
+        run_mode=run_mode,
         revision_id=revision_id,
         model=outcome.model,
         fields_added=fields_added,
         prompt_tokens=outcome.prompt_tokens,
         completion_tokens=outcome.completion_tokens,
+        reasoning_tokens=outcome.reasoning_tokens,
         latency_ms=outcome.latency_ms,
+        rule_llm_diff=rule_llm_diff,
+        verification_stats=verification_stats,
         owner_id=owner_id,
     )
     return revision_id
@@ -703,6 +733,9 @@ def _claim_candidates(
                                          )
                                      )
                                      THEN 4
+                                WHEN lr.facts->0->'decision_brief' IS NULL
+                                     OR lr.facts->0->'semantic_tags' IS NULL
+                                     THEN 5
                                 ELSE 9
                             END AS priority
                         FROM latest_snapshots ls
@@ -761,6 +794,8 @@ def _claim_candidates(
                                          OR (jsonb_typeof(lot->'conditions') = 'object' AND lot->'conditions' <> '{}'::jsonb)
                                   )
                               )
+                              OR lr.facts->0->'decision_brief' IS NULL
+                              OR lr.facts->0->'semantic_tags' IS NULL
                           )
                         ORDER BY priority ASC, ls.observed_at DESC, ls.id DESC
                         LIMIT :need
@@ -864,6 +899,7 @@ def _process_candidate(
     cleaner: packs.PackCleaner,
     proposer: Callable[[Document], dict | None] | Any,
     cleaner_version: str,
+    run_mode: str,
     owner_id: str,
     daily_token_budget: int | None,
     budget_lock: threading.Lock,
@@ -894,6 +930,7 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="error",
+                    run_mode=run_mode,
                     error=f"document_read_failed: {type(exc).__name__}",
                     owner_id=owner_id,
                 )
@@ -909,6 +946,7 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="skipped",
+                    run_mode=run_mode,
                     error="multi_fact_snapshot",
                     owner_id=owner_id,
                 )
@@ -951,9 +989,11 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="error",
+                    run_mode=run_mode,
                     model=outcome.model,
                     prompt_tokens=outcome.prompt_tokens,
                     completion_tokens=outcome.completion_tokens,
+                    reasoning_tokens=outcome.reasoning_tokens,
                     latency_ms=outcome.latency_ms,
                     error=outcome.error or "proposer_failed",
                     owner_id=owner_id,
@@ -971,9 +1011,11 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="non_procurement",
+                    run_mode=run_mode,
                     model=outcome.model,
                     prompt_tokens=outcome.prompt_tokens,
                     completion_tokens=outcome.completion_tokens,
+                    reasoning_tokens=outcome.reasoning_tokens,
                     latency_ms=outcome.latency_ms,
                     owner_id=owner_id,
                 )
@@ -996,13 +1038,26 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="unchanged",
+                    run_mode=run_mode,
                     model=outcome.model,
                     prompt_tokens=outcome.prompt_tokens,
                     completion_tokens=outcome.completion_tokens,
+                    reasoning_tokens=outcome.reasoning_tokens,
                     latency_ms=outcome.latency_ms,
                     owner_id=owner_id,
                 )
             return _ItemOutcome(status="unchanged", **usage_kwargs)
+
+        rule_llm_diff = (
+            cleaner.diff(base_fact, result.facts[0], raw_candidate=outcome.candidate)
+            if callable(getattr(cleaner, "diff", None))
+            else {}
+        )
+        tier_stats = (
+            cleaner.tier_stats(result.facts[0], result.warnings)
+            if callable(getattr(cleaner, "tier_stats", None))
+            else {}
+        )
 
         if base_fact is None:
             final_fact = result.facts[0]
@@ -1028,10 +1083,14 @@ def _process_candidate(
                         snapshot_id=snap_id,
                         cleaner_version=cleaner_version,
                         status="unchanged",
+                        run_mode=run_mode,
                         model=outcome.model,
                         prompt_tokens=outcome.prompt_tokens,
                         completion_tokens=outcome.completion_tokens,
+                        reasoning_tokens=outcome.reasoning_tokens,
                         latency_ms=outcome.latency_ms,
+                        rule_llm_diff=rule_llm_diff,
+                        verification_stats=tier_stats,
                         owner_id=owner_id,
                     )
                 return _ItemOutcome(status="unchanged", **usage_kwargs)
@@ -1044,11 +1103,15 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="unchanged",
+                    run_mode=run_mode,
                     model=outcome.model,
                     prompt_tokens=outcome.prompt_tokens,
                     completion_tokens=outcome.completion_tokens,
+                    reasoning_tokens=outcome.reasoning_tokens,
                     latency_ms=outcome.latency_ms,
                     error="incomplete_notice_fact",
+                    rule_llm_diff=rule_llm_diff,
+                    verification_stats=tier_stats,
                     owner_id=owner_id,
                 )
             return _ItemOutcome(status="unchanged", **usage_kwargs)
@@ -1068,11 +1131,15 @@ def _process_candidate(
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
                     status="error",
+                    run_mode=run_mode,
                     model=outcome.model,
                     prompt_tokens=outcome.prompt_tokens,
                     completion_tokens=outcome.completion_tokens,
+                    reasoning_tokens=outcome.reasoning_tokens,
                     latency_ms=outcome.latency_ms,
                     error="validation_failed: " + "; ".join(errors[:3]),
+                    rule_llm_diff=rule_llm_diff,
+                    verification_stats=tier_stats,
                     owner_id=owner_id,
                 )
             return _ItemOutcome(status="error", **usage_kwargs)
@@ -1088,6 +1155,7 @@ def _process_candidate(
                     source_key=src_key,
                     rights_tags=list(rights_tags or []),
                     cleaner_version=cleaner_version,
+                    run_mode=run_mode,
                     cleaner=cleaner,
                     final_fact=final_fact,
                     final_evidence=final_evidence,
@@ -1095,6 +1163,8 @@ def _process_candidate(
                     rev_warnings=rev_warnings,
                     fields_added=fields_added,
                     outcome=outcome,
+                    rule_llm_diff=rule_llm_diff,
+                    verification_stats=tier_stats,
                     owner_id=owner_id,
                 )
             if new_rev is None:
@@ -1114,11 +1184,15 @@ def _process_candidate(
                         snapshot_id=snap_id,
                         cleaner_version=cleaner_version,
                         status="error",
+                        run_mode=run_mode,
                         model=outcome.model,
                         prompt_tokens=outcome.prompt_tokens,
                         completion_tokens=outcome.completion_tokens,
+                        reasoning_tokens=outcome.reasoning_tokens,
                         latency_ms=outcome.latency_ms,
                         error=f"persist_failed: {type(exc).__name__}",
+                        rule_llm_diff=rule_llm_diff,
+                        verification_stats=tier_stats,
                         owner_id=owner_id,
                     )
             except Exception as rec_exc:  # noqa: BLE001
@@ -1161,6 +1235,7 @@ def clean_snapshots_with_llm(
     *,
     limit: int = 25,
     cleaner_version: str = DEFAULT_CLEANER_VERSION,
+    mode: str = "dev",
     retry_errors: bool = False,
     source_id: str | None = None,
     daily_token_budget: int | None = None,
@@ -1169,6 +1244,8 @@ def clean_snapshots_with_llm(
     owner_id: str | None = None,
 ) -> CleaningSummary:
     """阶段 B：分布式租约抢占待清洗快照 → 单次全量 LLM 提取 → 逐字核验 → 安全合并 → 落库修订与计量日志。"""
+    if mode not in VALID_CLEAN_MODES:
+        raise ValueError(f"mode must be one of {VALID_CLEAN_MODES}, got {mode!r}")
     if type(workers) is not int or not (1 <= workers <= MAX_CLEANER_WORKERS):
         raise ValueError(f"workers must be an integer in 1..{MAX_CLEANER_WORKERS}")
     if type(lease_ttl_seconds) is not int or not (MIN_LEASE_TTL_SECONDS <= lease_ttl_seconds <= MAX_LEASE_TTL_SECONDS):
@@ -1218,6 +1295,7 @@ def clean_snapshots_with_llm(
                         cleaner=cleaner,
                         proposer=proposer,
                         cleaner_version=cleaner_version,
+                        run_mode=mode,
                         owner_id=lease_owner,
                         daily_token_budget=daily_token_budget,
                         budget_lock=budget_lock,
@@ -1244,6 +1322,7 @@ def clean_snapshots_with_llm(
                             cleaner=cleaner,
                             proposer=proposer,
                             cleaner_version=cleaner_version,
+                            run_mode=mode,
                             owner_id=lease_owner,
                             daily_token_budget=daily_token_budget,
                             budget_lock=budget_lock,
@@ -1277,10 +1356,26 @@ def cleaning_stats(database: db.Database, *, legacy_pipeline: str = LEGACY_PIPEL
         by_status_rows = conn.execute(
             text("""
                 SELECT status, count(*), coalesce(sum(prompt_tokens), 0),
-                       coalesce(sum(completion_tokens), 0), coalesce(round(avg(latency_ms))::int, 0)
+                       coalesce(sum(completion_tokens), 0), coalesce(sum(reasoning_tokens), 0),
+                       coalesce(round(avg(latency_ms))::int, 0)
                 FROM evd_cleaning_runs
                 GROUP BY status
                 ORDER BY status
+            """)
+        ).all()
+        by_mode_rows = conn.execute(
+            text("""
+                SELECT run_mode, count(*), coalesce(sum(prompt_tokens + completion_tokens), 0)
+                FROM evd_cleaning_runs
+                GROUP BY run_mode
+                ORDER BY run_mode
+            """)
+        ).all()
+        audit_rows = conn.execute(
+            text("""
+                SELECT rule_llm_diff, verification_stats
+                FROM evd_cleaning_runs
+                WHERE rule_llm_diff <> '{}'::jsonb OR verification_stats <> '{}'::jsonb
             """)
         ).all()
         top_fields_rows = conn.execute(
@@ -1312,21 +1407,65 @@ def cleaning_stats(database: db.Database, *, legacy_pipeline: str = LEGACY_PIPEL
     by_status = {}
     total_prompt = 0
     total_completion = 0
-    for status, cnt, pt, ct, avg_lat in by_status_rows:
+    total_reasoning = 0
+    for status, cnt, pt, ct, rt, avg_lat in by_status_rows:
         by_status[status] = {
             "count": int(cnt),
             "prompt_tokens": int(pt),
             "completion_tokens": int(ct),
+            "reasoning_tokens": int(rt),
             "avg_latency_ms": int(avg_lat),
         }
         total_prompt += int(pt)
         total_completion += int(ct)
+        total_reasoning += int(rt)
+
+    audit_totals: Counter[str] = Counter()
+    llm_fill_fields: Counter[str] = Counter()
+    conflict_fields: Counter[str] = Counter()
+    tier_totals = {
+        "l1": {"accepted": 0, "rejected": 0},
+        "l2": {"accepted": 0, "rejected": 0},
+        "l3": {"accepted": 0, "rejected": 0},
+    }
+    for diff_obj, vstats_obj in audit_rows:
+        if isinstance(diff_obj, dict):
+            s = diff_obj.get("summary") or {}
+            for k in ("agree", "conflict", "llm_fill", "rule_only"):
+                audit_totals[k] += int(s.get(k, 0) or 0)
+            for fname, fmeta in (diff_obj.get("fields") or {}).items():
+                if not isinstance(fmeta, dict):
+                    continue
+                if fmeta.get("status") == "llm_fill":
+                    llm_fill_fields[fname] += 1
+                elif fmeta.get("status") == "conflict":
+                    conflict_fields[fname] += 1
+        if isinstance(vstats_obj, dict):
+            for tier in ("l1", "l2", "l3"):
+                tobj = vstats_obj.get(tier) or {}
+                tier_totals[tier]["accepted"] += int(tobj.get("accepted", 0) or 0)
+                tier_totals[tier]["rejected"] += int(tobj.get("rejected", 0) or 0)
+
+    compared = audit_totals["agree"] + audit_totals["conflict"]
+    agreement_rate = round(audit_totals["agree"] / compared, 4) if compared > 0 else None
 
     return {
         "by_status": by_status,
+        "by_mode": {m: {"count": int(c), "total_tokens": int(tok)} for m, c, tok in by_mode_rows},
         "total_prompt_tokens": total_prompt,
         "total_completion_tokens": total_completion,
+        "total_reasoning_tokens": total_reasoning,
         "fields_added": {field: int(cnt) for field, cnt in top_fields_rows},
+        "rule_llm_audit": {
+            "agree": audit_totals["agree"],
+            "conflict": audit_totals["conflict"],
+            "llm_fill": audit_totals["llm_fill"],
+            "rule_only": audit_totals["rule_only"],
+            "agreement_rate": agreement_rate,
+            "top_llm_fill_fields": dict(llm_fill_fields.most_common(12)),
+            "top_conflict_fields": dict(conflict_fields.most_common(12)),
+        },
+        "verification_tiers": tier_totals,
         "legacy_snapshots_remaining": int(legacy_remaining),
         "active_leases": int(active_leases),
     }

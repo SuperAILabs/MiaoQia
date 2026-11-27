@@ -14,6 +14,7 @@
   MIAOQIA_LLM_CLEAN_BASE_URL            OpenAI Responses API 地址（如 https://relay.example.invalid/v1）
   MIAOQIA_LLM_CLEAN_API_KEY             API Key
   MIAOQIA_LLM_CLEAN_MODEL               模型名（默认 gpt-6-luna）
+  MIAOQIA_LLM_CLEAN_MODE                运行模式：dev（控制预算抽样）或 prod（全量正式清洗）
   MIAOQIA_LLM_CLEAN_REASONING_EFFORT    推理档位（默认 medium）
   MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS     单次请求超时秒数（默认 60）
   MIAOQIA_LLM_CLEAN_MAX_RETRIES         过载/限流重试次数（默认 3）
@@ -34,10 +35,15 @@ from miaoqia.kernel.objectstore import open_object_store
 from .application.cleaning import (
     DEFAULT_CLEANER_VERSION,
     DEFAULT_DAILY_TOKEN_BUDGET,
+    DEFAULT_DEV_LIMIT,
+    DEFAULT_DEV_WORKERS,
     DEFAULT_LEASE_TTL_SECONDS,
+    DEFAULT_PROD_LIMIT,
+    DEFAULT_PROD_WORKERS,
     MAX_CLEANER_WORKERS,
     MAX_LEASE_TTL_SECONDS,
     MIN_LEASE_TTL_SECONDS,
+    VALID_CLEAN_MODES,
     clean_snapshots_with_llm,
     cleaning_stats,
     reextract_legacy_snapshots,
@@ -47,29 +53,35 @@ from .application.pipeline import Pipeline
 from .extensions import packs
 from .infrastructure.llm_proposer import build_cleaner_proposer_from_env
 
-DEFAULT_CLI_WORKERS = 4
+DEFAULT_CLI_WORKERS = DEFAULT_DEV_WORKERS
 
 
-def _env_daily_budget() -> int:
+def _env_clean_mode() -> str:
+    raw = os.environ.get("MIAOQIA_LLM_CLEAN_MODE", "").strip().lower()
+    return raw if raw in VALID_CLEAN_MODES else "dev"
+
+
+def _env_daily_budget(mode: str) -> int | None:
     raw = os.environ.get("MIAOQIA_LLM_CLEAN_DAILY_TOKEN_BUDGET", "").strip()
-    if not raw:
-        return DEFAULT_DAILY_TOKEN_BUDGET
-    try:
-        val = int(raw)
-        return val if val >= 0 else DEFAULT_DAILY_TOKEN_BUDGET
-    except ValueError:
-        return DEFAULT_DAILY_TOKEN_BUDGET
+    if raw:
+        try:
+            val = int(raw)
+            return val if val >= 0 else (DEFAULT_DAILY_TOKEN_BUDGET if mode == "dev" else None)
+        except ValueError:
+            pass
+    return DEFAULT_DAILY_TOKEN_BUDGET if mode == "dev" else None
 
 
-def _env_workers() -> int:
+def _env_workers(mode: str) -> int:
+    fallback = DEFAULT_PROD_WORKERS if mode == "prod" else DEFAULT_DEV_WORKERS
     raw = os.environ.get("MIAOQIA_LLM_CLEAN_WORKERS", "").strip()
     if not raw:
-        return DEFAULT_CLI_WORKERS
+        return fallback
     try:
         val = int(raw)
-        return val if 1 <= val <= MAX_CLEANER_WORKERS else DEFAULT_CLI_WORKERS
+        return val if 1 <= val <= MAX_CLEANER_WORKERS else fallback
     except ValueError:
-        return DEFAULT_CLI_WORKERS
+        return fallback
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,10 +100,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="With --clean-llm, also retry snapshots previously recorded with status='error'")
     ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
                     help=f"Extractor version tag for LLM cleaning revisions (default: {DEFAULT_CLEANER_VERSION})")
+    ap.add_argument("--mode", choices=VALID_CLEAN_MODES, default=_env_clean_mode(),
+                    help="LLM cleaning routing mode: dev (budget-capped sampling) or prod (full coverage)")
     ap.add_argument("--daily-token-budget", type=int, default=None,
-                    help=f"Hard daily token budget cap (default: env or {DEFAULT_DAILY_TOKEN_BUDGET})")
+                    help=f"Hard daily token budget cap (default: dev={DEFAULT_DAILY_TOKEN_BUDGET}, prod=unlimited)")
     ap.add_argument("--workers", type=int, default=None,
-                    help=f"Concurrent LLM cleaning worker threads (1..{MAX_CLEANER_WORKERS}, default: env or {DEFAULT_CLI_WORKERS})")
+                    help=f"Concurrent LLM cleaning worker threads (1..{MAX_CLEANER_WORKERS}, default: dev={DEFAULT_DEV_WORKERS}, prod={DEFAULT_PROD_WORKERS})")
     ap.add_argument("--lease-ttl-seconds", type=int, default=DEFAULT_LEASE_TTL_SECONDS,
                     help=f"Distributed lease TTL per claimed snapshot in seconds ({MIN_LEASE_TTL_SECONDS}..{MAX_LEASE_TTL_SECONDS}, default: {DEFAULT_LEASE_TTL_SECONDS})")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
@@ -153,16 +167,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # --clean-llm
-    limit = args.limit if args.limit is not None else 25
+    mode = args.mode
+    default_limit = DEFAULT_PROD_LIMIT if mode == "prod" else DEFAULT_DEV_LIMIT
+    limit = args.limit if args.limit is not None else default_limit
     if not 1 <= limit <= 500:
         ap.error("--limit for --clean-llm must be between 1 and 500")
-    workers = args.workers if args.workers is not None else _env_workers()
+    workers = args.workers if args.workers is not None else _env_workers(mode)
     if not 1 <= workers <= MAX_CLEANER_WORKERS:
         ap.error(f"--workers must be between 1 and {MAX_CLEANER_WORKERS}")
     if not MIN_LEASE_TTL_SECONDS <= args.lease_ttl_seconds <= MAX_LEASE_TTL_SECONDS:
         ap.error(f"--lease-ttl-seconds must be between {MIN_LEASE_TTL_SECONDS} and {MAX_LEASE_TTL_SECONDS}")
-    budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget()
-    if budget < 0:
+    budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget(mode)
+    if budget is not None and budget < 0:
         ap.error("--daily-token-budget must be non-negative")
     proposer = build_cleaner_proposer_from_env()
     if proposer is None:
@@ -182,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             proposer,
             limit=limit,
             cleaner_version=args.cleaner_version,
+            mode=mode,
             retry_errors=args.retry_errors,
             source_id=args.source_id,
             daily_token_budget=budget,

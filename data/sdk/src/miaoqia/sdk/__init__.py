@@ -4,7 +4,7 @@
 从而满足“每个解析字段都可回到原文”。
 """
 from .document import Document, Span
-from .extraction import ExtractionContext, ExtractionResult, Extractor, verify_quote_span
+from .extraction import ExtractionContext, ExtractionResult, Extractor, verify_quote_span, verify_quote_span_lenient
 from .normalize import (
     decode_html_bytes,
     docx_to_document,
@@ -22,6 +22,7 @@ __all__ = [
     "ExtractionResult",
     "Extractor",
     "verify_quote_span",
+    "verify_quote_span_lenient",
     "decode_html_bytes",
     "docx_to_document",
     "html_to_document",

@@ -271,6 +271,9 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 		Scopes:                []string{"全院设备供货与安装"},
 		SMEPolicies:           []string{"专门面向中小企业采购"},
 		EvaluationMethods:     []string{"comprehensive_scoring"},
+		SemanticTags:          []string{"三甲医院", "智慧医疗"},
+		FlexibleAttributes:    []string{"质保期: 3年全保"},
+		DecisionBrief:         "合肥市蜀山区测试医院采购超声诊断仪，预算125万元。",
 		ConsortiumAllowed:     &consortium,
 		AuthorizationRequired: &authReq,
 		BudgetCNY:             &budget,
@@ -286,6 +289,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	}
 	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget ||
 		len(doc.Brands) != 1 || doc.AuthorizationRequired == nil || !*doc.AuthorizationRequired ||
+		len(doc.SemanticTags) != 2 || len(doc.FlexibleAttributes) != 1 || doc.DecisionBrief == "" ||
 		doc.EffectiveAmountCNY == nil || *doc.EffectiveAmountCNY != eff || doc.DocObtainEndAt == nil || doc.Digest == "" {
 		t.Fatalf("rich metadata missing from document: %+v", doc)
 	}
@@ -298,6 +302,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	if !tomb.Withdrawn || len(tomb.Region) != 0 || tomb.Buyer != "" || tomb.BudgetCNY != nil ||
 		tomb.EffectiveAmountCNY != nil || tomb.BidSubmissionAt != nil || tomb.DocObtainEndAt != nil ||
 		len(tomb.Winners) != 0 || len(tomb.Brands) != 0 || len(tomb.Requirements) != 0 ||
+		len(tomb.SemanticTags) != 0 || len(tomb.FlexibleAttributes) != 0 || tomb.DecisionBrief != "" ||
 		tomb.ConsortiumAllowed != nil || tomb.AuthorizationRequired != nil || tomb.Title != "" {
 		t.Fatalf("withdrawn tombstone retained metadata: %+v", tomb)
 	}

@@ -244,6 +244,681 @@ export type Notice = PublicFactMeta & {
       source_field: string;
     }[]
   ];
+  /**
+   * Level 2 宽松核验的灵活业务属性键值对（如维保期、质保期、交付周期、核心参数、行业门槛），由原文逐字定位锚定证据
+   *
+   * @minItems 1
+   * @maxItems 12
+   */
+  flexible_attributes?:
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        },
+        {
+          key: string;
+          value: string;
+          prov: Provenance;
+        }
+      ];
+  /**
+   * Level 3 LLM提炼的业务语义检索标签（如三甲医院、智慧园区、信创替代、维保服务），须附锚定原文证据
+   *
+   * @minItems 1
+   * @maxItems 10
+   */
+  semantic_tags?:
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ]
+    | [
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        },
+        {
+          tag: string;
+          prov: Provenance;
+        }
+      ];
+  /**
+   * Level 3 LLM生成的招采决策摘要，禁止幻觉编造数字，须附锚定原文证据
+   */
+  decision_brief?: {
+    summary: string;
+    prov: Provenance;
+  };
   [k: string]: unknown;
 };
 /**

@@ -292,6 +292,47 @@
           }
         }
       }
+    },
+    "flexible_attributes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "description": "Level 2 宽松核验的灵活业务属性键值对（如维保期、质保期、交付周期、核心参数、行业门槛），由原文逐字定位锚定证据",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "prov"],
+        "properties": {
+          "key": {"type": "string", "minLength": 1, "maxLength": 64},
+          "value": {"type": "string", "minLength": 1, "maxLength": 256},
+          "prov": {"$ref": "../../common/types.schema.json#/$defs/provenance"}
+        }
+      }
+    },
+    "semantic_tags": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "description": "Level 3 LLM提炼的业务语义检索标签（如三甲医院、智慧园区、信创替代、维保服务），须附锚定原文证据",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tag", "prov"],
+        "properties": {
+          "tag": {"type": "string", "minLength": 1, "maxLength": 64},
+          "prov": {"$ref": "../../common/types.schema.json#/$defs/provenance"}
+        }
+      }
+    },
+    "decision_brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "prov"],
+      "description": "Level 3 LLM生成的招采决策摘要，禁止幻觉编造数字，须附锚定原文证据",
+      "properties": {
+        "summary": {"type": "string", "minLength": 1, "maxLength": 512},
+        "prov": {"$ref": "../../common/types.schema.json#/$defs/provenance"}
+      }
     }
   },
   "unevaluatedProperties": false,

@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from miaoqia.sdk import Document, ExtractionContext
+from miaoqia.sdk import Document, ExtractionContext, verify_quote_span
 from miaoqia.sdk.corpus import _validator
-from miaoqia.sdk.validation import validate_extraction as validate_integrity, validate_field_quotes
+from miaoqia.sdk.validation import evidence_links, validate_extraction as validate_integrity, validate_field_quotes
 from miaoqia_pack_procurement.extractors.llm_verified import (
     ModelVerifiedNoticeExtractor,
     verify_model_extraction,
@@ -1024,3 +1024,135 @@ def test_requirements_awarded_items_authorization_and_deep_lot_merge(monkeypatch
     assert set(pruned_ev) == {ref for _, ref in evidence_links([merged])}
     assert not validate_extraction(doc, [merged], pruned_ev)
     assert list(validator.iter_errors(_with_public_meta(merged, doc))) == []
+
+
+def test_tiered_verification_lenient_grounding_and_rule_llm_diff():
+    from miaoqia_pack_procurement.extractors.llm_verified import (
+        compute_rule_llm_diff,
+        summarize_verification_tiers,
+    )
+
+    doc = Document({
+        "snapshot_ref": "snp_" + "K" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "安徽省某三甲医院（东区）超高端CT采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：安徽省立医院；预算金额：480万元"},
+            {"index": 2, "kind": "paragraph", "text": "质保要求：原厂整机全保 3 年；不接受进口产品；合同签订后30日内交货。"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.4.0")
+    res = verify_model_extraction(
+        doc,
+        ctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "安徽省某三甲医院（东区）超高端CT采购招标公告",
+            "buyer_quote": "安徽省立医院",
+            "budget_quote": "480万元",
+            "flexible_attributes": [
+                # Uses half-width parens/stripped spaces vs doc -> passes Level 2 lenient grounding!
+                {"key": "质保期", "value": "原厂整机全保3年", "evidence_quote": "原厂整机全保3年"},
+                {"key": "是否允许进口", "value": "否", "evidence_quote": "不接受进口产品"},
+                {"key": "交付周期", "value": "合同签订后30日内", "evidence_quote": "完全编造的原文依据"},  # rejected
+            ],
+            "semantic_tags": [
+                {"tag": "三甲医院", "evidence_quote": "安徽省某三甲医院(东区)"},  # half-width -> lenient match!
+                {"tag": "国产优先", "evidence_quote": "不接受进口产品"},
+                {"tag": "虚假标签", "evidence_quote": "原文不存在的话"},  # rejected
+            ],
+            "decision_brief": {
+                # Valid brief citing 480万元 matching doc & budget
+                "summary": "安徽省立医院拟采购超高端CT，预算480万元，不接受进口且要求3年全保。",
+                "evidence_quote": "质保要求：原厂整机全保3年",
+            },
+            "lots": [],
+        },
+    )
+    assert len(res.facts) == 1
+    f = res.facts[0]
+    assert [(a["key"], a["value"]) for a in f["flexible_attributes"]] == [
+        ("质保期", "原厂整机全保3年"),
+        ("是否允许进口", "否"),
+    ]
+    assert [t["tag"] for t in f["semantic_tags"]] == ["三甲医院", "国产优先"]
+    assert "480万元" in f["decision_brief"]["summary"]
+    assert not validate_extraction(doc, [f], ctx.evidence)
+    validator, _ = _validator("domains/procurement/notice.schema.json")
+    assert list(validator.iter_errors(_with_public_meta(f, doc))) == []
+
+    tiers = summarize_verification_tiers(f, res.warnings)
+    assert tiers["l2"] == {"accepted": 2, "rejected": 1}
+    assert tiers["l3"] == {"accepted": 3, "rejected": 1}
+
+    # Hallucinated money figure (both "999万元" and shorthand "500万") must be blocked cleanly with zero orphan ev_!
+    for bad_summary in (
+        "安徽省立医院拟采购超高端CT，预算999万元，工期极短。",
+        "安徽省立医院拟采购超高端CT，预算500万，质保3年。",
+        "超出字节限制" * 40,
+    ):
+        bad_ctx = ExtractionContext(doc, "proc.llm-cleaner@0.4.0")
+        bad_res = verify_model_extraction(
+            doc,
+            bad_ctx,
+            {
+                "is_procurement_notice": True,
+                "notice_type": "tender",
+                "title_quote": "安徽省某三甲医院（东区）超高端CT采购招标公告",
+                "decision_brief": {
+                    "summary": bad_summary,
+                    "evidence_quote": "安徽省立医院",
+                },
+                "lots": [],
+            },
+        )
+        assert "decision_brief" not in bad_res.facts[0]
+        assert any(w["code"] == "UNVERIFIED_MODEL_DECISION_BRIEF" for w in bad_res.warnings)
+        used = {ref for _, ref in evidence_links(bad_res.facts)}
+        assert set(bad_ctx.evidence) == used
+
+    # Base contract.amount & lot.bid_results[].price CNY values allow valid decision_brief summaries.
+    b_doc = Document({
+        "snapshot_ref": "snp_" + "L" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [{"index": 0, "kind": "heading", "text": "某医疗设备采购合同公告"}],
+    })
+    b_ctx = ExtractionContext(b_doc, "proc.contract-notice@0.1.0")
+    bt = verify_quote_span(b_doc, "某医疗设备采购合同公告")
+    base_contract_fact = {
+        "notice_type": "contract",
+        "title": b_ctx.text(bt, method="rule"),
+        "lots": [{"lot_key": "1", "bid_results": [{"id": "br_1", "stage": "award", "price": {"value": "2150000", "currency": "CNY"}}]}],
+        "contract": {"amount": {"value": "2150000", "currency": "CNY"}},
+    }
+    b_res = verify_model_extraction(
+        b_doc,
+        ExtractionContext(b_doc, "proc.llm-cleaner@0.4.0"),
+        {
+            "is_procurement_notice": True,
+            "notice_type": "contract",
+            "decision_brief": {"summary": "本项目签约合同金额215万元。", "evidence_quote": "某医疗设备采购合同公告"},
+        },
+        base_fact=base_contract_fact,
+        base_evidence=b_ctx.evidence,
+    )
+    assert b_res.facts[0]["decision_brief"]["summary"] == "本项目签约合同金额215万元。"
+
+    # Dual rule vs LLM audit diff captures agree, conflict, and llm_fill accurately.
+    r_ctx = ExtractionContext(doc, "proc.tender-notice@0.1.0")
+    t_span = verify_quote_span(doc, "安徽省某三甲医院（东区）超高端CT采购招标公告")
+    wrong_buyer_span = verify_quote_span(doc, "3 年")
+    base_fact = {
+        "notice_type": "tender",
+        "title": r_ctx.text(t_span, method="rule"),
+        "buyer": r_ctx.org(wrong_buyer_span, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    diff = compute_rule_llm_diff(base_fact, f, raw_candidate={"notice_type": "tender"})
+    assert diff["fields"]["notice_type"]["status"] == "agree"
+    assert diff["fields"]["buyer"]["status"] == "conflict"
+    assert diff["fields"]["budget"]["status"] == "llm_fill"
+    assert diff["summary"] == {"agree": 1, "conflict": 1, "llm_fill": 1, "rule_only": 0}

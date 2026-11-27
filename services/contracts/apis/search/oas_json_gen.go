@@ -613,9 +613,35 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.SemanticTags != nil {
+			e.FieldStart("semantic_tags")
+			e.ArrStart()
+			for _, elem := range s.SemanticTags {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.DecisionBrief.Set {
+			e.FieldStart("decision_brief")
+			s.DecisionBrief.Encode(e)
+		}
+	}
+	{
+		if s.FlexibleAttributes != nil {
+			e.FieldStart("flexible_attributes")
+			e.ArrStart()
+			for _, elem := range s.FlexibleAttributes {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [18]string{
+var jsonFieldsNameOfPublicHitSummary = [21]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
@@ -634,6 +660,9 @@ var jsonFieldsNameOfPublicHitSummary = [18]string{
 	15: "authorization_required",
 	16: "sme_policy",
 	17: "brands",
+	18: "semantic_tags",
+	19: "decision_brief",
+	20: "flexible_attributes",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -851,6 +880,52 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"brands\"")
 			}
+		case "semantic_tags":
+			if err := func() error {
+				s.SemanticTags = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.SemanticTags = append(s.SemanticTags, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"semantic_tags\"")
+			}
+		case "decision_brief":
+			if err := func() error {
+				s.DecisionBrief.Reset()
+				if err := s.DecisionBrief.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"decision_brief\"")
+			}
+		case "flexible_attributes":
+			if err := func() error {
+				s.FlexibleAttributes = make([]PublicHitSummaryFlexibleAttributesItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicHitSummaryFlexibleAttributesItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.FlexibleAttributes = append(s.FlexibleAttributes, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"flexible_attributes\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -871,6 +946,119 @@ func (s *PublicHitSummary) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicHitSummary) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *PublicHitSummaryFlexibleAttributesItem) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *PublicHitSummaryFlexibleAttributesItem) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("key")
+		e.Str(s.Key)
+	}
+	{
+		e.FieldStart("value")
+		e.Str(s.Value)
+	}
+}
+
+var jsonFieldsNameOfPublicHitSummaryFlexibleAttributesItem = [2]string{
+	0: "key",
+	1: "value",
+}
+
+// Decode decodes PublicHitSummaryFlexibleAttributesItem from json.
+func (s *PublicHitSummaryFlexibleAttributesItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicHitSummaryFlexibleAttributesItem to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "key":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.Key = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"key\"")
+			}
+		case "value":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.Value = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"value\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicHitSummaryFlexibleAttributesItem")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfPublicHitSummaryFlexibleAttributesItem) {
+					name = jsonFieldsNameOfPublicHitSummaryFlexibleAttributesItem[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *PublicHitSummaryFlexibleAttributesItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicHitSummaryFlexibleAttributesItem) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -1910,6 +2098,22 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Tag.Set {
+			e.FieldStart("tag")
+			s.Tag.Encode(e)
+		}
+	}
+	{
+		if s.Tags != nil {
+			e.FieldStart("tags")
+			e.ArrStart()
+			for _, elem := range s.Tags {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.EvaluationMethod.Set {
 			e.FieldStart("evaluation_method")
 			s.EvaluationMethod.Encode(e)
@@ -2013,7 +2217,7 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [42]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [44]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -2039,23 +2243,25 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [42]string{
 	22: "brand",
 	23: "requirement",
 	24: "sme_policy",
-	25: "evaluation_method",
-	26: "consortium_allowed",
-	27: "authorization_required",
-	28: "min_budget_cny",
-	29: "max_budget_cny",
-	30: "min_max_price_cny",
-	31: "max_max_price_cny",
-	32: "min_award_cny",
-	33: "max_award_cny",
-	34: "min_amount_cny",
-	35: "max_amount_cny",
-	36: "from",
-	37: "before",
-	38: "deadline_from",
-	39: "deadline_before",
-	40: "doc_obtain_from",
-	41: "doc_obtain_before",
+	25: "tag",
+	26: "tags",
+	27: "evaluation_method",
+	28: "consortium_allowed",
+	29: "authorization_required",
+	30: "min_budget_cny",
+	31: "max_budget_cny",
+	32: "min_max_price_cny",
+	33: "max_max_price_cny",
+	34: "min_award_cny",
+	35: "max_award_cny",
+	36: "min_amount_cny",
+	37: "max_amount_cny",
+	38: "from",
+	39: "before",
+	40: "deadline_from",
+	41: "deadline_before",
+	42: "doc_obtain_from",
+	43: "doc_obtain_before",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -2369,6 +2575,35 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"sme_policy\"")
+			}
+		case "tag":
+			if err := func() error {
+				s.Tag.Reset()
+				if err := s.Tag.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tag\"")
+			}
+		case "tags":
+			if err := func() error {
+				s.Tags = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Tags = append(s.Tags, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tags\"")
 			}
 		case "evaluation_method":
 			if err := func() error {

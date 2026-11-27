@@ -65,6 +65,8 @@ type PublicQuery struct {
 	Brand                 string     `json:"brand,omitempty"`
 	Requirement           string     `json:"requirement,omitempty"`
 	SMEPolicy             string     `json:"sme_policy,omitempty"`
+	Tag                   string     `json:"tag,omitempty"`
+	Tags                  []string   `json:"tags,omitempty"`
 	EvaluationMethod      string     `json:"evaluation_method,omitempty"`
 	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
@@ -91,26 +93,35 @@ type PublicSearchRequest struct {
 	Cursor   string      `json:"cursor,omitempty"`
 }
 
+// PublicFlexibleAttribute represents a key/value normalized metadata highlight on a search hit.
+type PublicFlexibleAttribute struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
 // PublicHitSummary contains owner-confirmed metadata for list rendering.
 type PublicHitSummary struct {
-	NoticeType            string     `json:"notice_type,omitempty"`
-	ProcurementCategory   string     `json:"procurement_category,omitempty"`
-	Region                string     `json:"region,omitempty"`
-	PublishedAt           *time.Time `json:"published_at,omitempty"`
-	DeadlineAt            *time.Time `json:"deadline_at,omitempty"`
-	DocObtainEndAt        *time.Time `json:"doc_obtain_end_at,omitempty"`
-	BudgetCNY             *float64   `json:"budget_cny,omitempty"`
-	MaxPriceCNY           *float64   `json:"max_price_cny,omitempty"`
-	AwardAmountCNY        *float64   `json:"award_amount_cny,omitempty"`
-	EffectiveAmountCNY    *float64   `json:"effective_amount_cny,omitempty"`
-	Buyer                 string     `json:"buyer,omitempty"`
-	Winners               []string   `json:"winners,omitempty"`
-	Categories            []string   `json:"categories,omitempty"`
-	EvaluationMethod      string     `json:"evaluation_method,omitempty"`
-	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
-	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
-	SMEPolicy             string     `json:"sme_policy,omitempty"`
-	Brands                []string   `json:"brands,omitempty"`
+	NoticeType            string                    `json:"notice_type,omitempty"`
+	ProcurementCategory   string                    `json:"procurement_category,omitempty"`
+	Region                string                    `json:"region,omitempty"`
+	PublishedAt           *time.Time                `json:"published_at,omitempty"`
+	DeadlineAt            *time.Time                `json:"deadline_at,omitempty"`
+	DocObtainEndAt        *time.Time                `json:"doc_obtain_end_at,omitempty"`
+	BudgetCNY             *float64                  `json:"budget_cny,omitempty"`
+	MaxPriceCNY           *float64                  `json:"max_price_cny,omitempty"`
+	AwardAmountCNY        *float64                  `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY    *float64                  `json:"effective_amount_cny,omitempty"`
+	Buyer                 string                    `json:"buyer,omitempty"`
+	Winners               []string                  `json:"winners,omitempty"`
+	Categories            []string                  `json:"categories,omitempty"`
+	EvaluationMethod      string                    `json:"evaluation_method,omitempty"`
+	ConsortiumAllowed     *bool                     `json:"consortium_allowed,omitempty"`
+	AuthorizationRequired *bool                     `json:"authorization_required,omitempty"`
+	SMEPolicy             string                    `json:"sme_policy,omitempty"`
+	Brands                []string                  `json:"brands,omitempty"`
+	SemanticTags          []string                  `json:"semantic_tags,omitempty"`
+	DecisionBrief         string                    `json:"decision_brief,omitempty"`
+	FlexibleAttributes    []PublicFlexibleAttribute `json:"flexible_attributes,omitempty"`
 }
 
 // PublicHit contains only fields produced by the authority for this request.

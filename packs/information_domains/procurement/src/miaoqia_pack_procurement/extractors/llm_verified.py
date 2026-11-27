@@ -19,9 +19,11 @@ import math
 import re
 from collections.abc import Callable
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, verify_quote_span
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, verify_quote_span, verify_quote_span_lenient
 from miaoqia.sdk.validation import evidence_links
+from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
 from ._common import MAX_ORG_NAME_BYTES
 
@@ -724,6 +726,181 @@ def _verify_lot_conditions(
     return cond or None
 
 
+_MONEY_MENTION_RE = re.compile(
+    r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
+)
+_BRIEF_MONEY_UNITS = {**MONEY_UNITS, "亿": Decimal("100000000"), "万": Decimal("10000")}
+_LEVEL2_WARN_CODES = frozenset({"UNVERIFIED_MODEL_FLEX_ATTR"})
+_LEVEL3_WARN_CODES = frozenset({"UNVERIFIED_MODEL_SEMANTIC_TAG", "UNVERIFIED_MODEL_DECISION_BRIEF"})
+_BRIEF_NUMERIC_TOLERANCE = Decimal("1")
+_MAX_DECISION_BRIEF_BYTES = 512
+
+
+def _clean_single_line(value: object, *, min_len: int, max_len: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    if len(cleaned) < min_len or len(cleaned) > max_len:
+        return None
+    return cleaned
+
+
+def _verify_flexible_attributes(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_items: object,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    """Level 2 灵活属性键值对：键值规范化 + 原文宽松锚定（含逐字 EvidenceRef）。"""
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, item in enumerate(raw_items):
+        if len(out) >= 12:
+            break
+        path = f"/flexible_attributes/{idx}"
+        if not isinstance(item, dict):
+            _warn(warnings, "UNVERIFIED_MODEL_FLEX_ATTR", path, "灵活属性条目格式无效")
+            continue
+        key = _clean_single_line(item.get("key"), min_len=2, max_len=32)
+        val = _clean_single_line(item.get("value"), min_len=1, max_len=128)
+        ev_quote, hint_block = _unwrap_quote(item.get("evidence_quote"), _hint_block(item, "evidence"))
+        if key is None or val is None or ev_quote is None:
+            _warn(warnings, "UNVERIFIED_MODEL_FLEX_ATTR", path, "灵活属性缺少有效键值或原文依据")
+            continue
+        if (key, val) in seen:
+            continue
+        span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block)
+        if span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_FLEX_ATTR", path, f"灵活属性 {key!r} 无法在原文锚定证据：{ev_quote!r}")
+            continue
+        seen.add((key, val))
+        out.append({"key": key, "value": val, "prov": ctx.prov(span, confidence, method="model")})
+    return out
+
+
+def _verify_semantic_tags(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_items: object,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    """Level 3 业务语义标签：标签去重清洗 + 宽松原文依据锚定。"""
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw_items):
+        if len(out) >= 10:
+            break
+        path = f"/semantic_tags/{idx}"
+        if not isinstance(item, dict):
+            _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, "语义标签条目格式无效")
+            continue
+        tag = _clean_single_line(item.get("tag"), min_len=2, max_len=24)
+        ev_quote, hint_block = _unwrap_quote(item.get("evidence_quote"), _hint_block(item, "evidence"))
+        if tag is None or ev_quote is None:
+            _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, "语义标签为空、超长或缺少依据")
+            continue
+        if tag in seen:
+            continue
+        span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block)
+        if span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, f"语义标签 {tag!r} 无法在原文锚定：{ev_quote!r}")
+            continue
+        seen.add(tag)
+        out.append({"tag": tag, "prov": ctx.prov(span, confidence, method="model")})
+    return out
+
+
+def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> list[Decimal]:
+    amounts: list[Decimal] = []
+
+    def _add_cny(m: object) -> None:
+        if isinstance(m, dict) and m.get("currency") == "CNY" and isinstance(m.get("value"), str):
+            try:
+                amounts.append(Decimal(m["value"]))
+            except InvalidOperation:
+                pass
+
+    for fact in facts:
+        if not isinstance(fact, dict):
+            continue
+        for k in ("budget", "max_price", "award_amount"):
+            _add_cny(fact.get(k))
+        contract = fact.get("contract")
+        if isinstance(contract, dict):
+            _add_cny(contract.get("amount"))
+        for lot in fact.get("lots") or []:
+            if isinstance(lot, dict):
+                for k in ("budget", "max_price"):
+                    _add_cny(lot.get(k))
+                for br in lot.get("bid_results") or []:
+                    if isinstance(br, dict):
+                        _add_cny(br.get("price"))
+    for unit in doc.units():
+        for m in _MONEY_MENTION_RE.finditer(unit.text):
+            try:
+                amounts.append(Decimal(m.group(1).replace(",", "")) * _BRIEF_MONEY_UNITS[m.group(2)])
+            except (InvalidOperation, KeyError):
+                pass
+    return amounts
+
+
+def _verify_decision_brief(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_brief: object,
+    verified_fact: dict,
+    base_fact: dict | None,
+    anchor_title_text: str | None,
+    anchor_title_locator: dict | None,
+    confidence: float,
+    warnings: list[dict],
+) -> dict | None:
+    """Level 3 招采决策摘要：宽松原文锚定（或回落至标题锚点）+ 金额防幻觉护栏。"""
+    if raw_brief is None:
+        return None
+    if not isinstance(raw_brief, dict):
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要必须为对象")
+        return None
+    summary = _clean_single_line(raw_brief.get("summary"), min_len=10, max_len=240)
+    if summary is None or len(summary.encode("utf-8")) > _MAX_DECISION_BRIEF_BYTES:
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要长度须在 10 到 512 字节之间")
+        return None
+
+    # Anti-hallucination guardrail: every explicit money amount mentioned in the brief
+    # must match an explicit money mention in the document or verified fact amounts.
+    mentioned = list(_MONEY_MENTION_RE.finditer(summary))
+    if mentioned:
+        known_amounts = _collect_doc_and_fact_amounts(doc, [verified_fact, base_fact])
+        for m in mentioned:
+            try:
+                val = Decimal(m.group(1).replace(",", "")) * _BRIEF_MONEY_UNITS[m.group(2)]
+            except (InvalidOperation, KeyError):
+                _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要包含不可解析金额：{m.group(0)!r}")
+                return None
+            if not any(abs(val - k) <= _BRIEF_NUMERIC_TOLERANCE for k in known_amounts):
+                _warn(
+                    warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief",
+                    f"决策摘要出现原文未核验的金额数字：{m.group(0)!r}，已拦截",
+                )
+                return None
+
+    ev_quote, hint_block = _unwrap_quote(raw_brief.get("evidence_quote"), _hint_block(raw_brief, "evidence"))
+    span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block) if ev_quote else None
+    if span is None and isinstance(anchor_title_text, str) and anchor_title_text:
+        title_hb = anchor_title_locator.get("block") if isinstance(anchor_title_locator, dict) else None
+        span = verify_quote_span(doc, anchor_title_text, hint_block=title_hb)
+    if span is None:
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要未在原文或已核验标题处锚定证据")
+        return None
+    return {"summary": summary, "prov": ctx.prov(span, confidence, method="model")}
+
+
 def verify_model_extraction(
     doc: Document,
     ctx: ExtractionContext,
@@ -1100,6 +1277,22 @@ def verify_model_extraction(
 
     fact["lots"] = lots or [{"lot_key": "1"}]
 
+    if (flex_attrs := _verify_flexible_attributes(
+        doc, staged, candidate.get("flexible_attributes"), confidence, warnings
+    )):
+        fact["flexible_attributes"] = flex_attrs
+
+    if (sem_tags := _verify_semantic_tags(
+        doc, staged, candidate.get("semantic_tags"), confidence, warnings
+    )):
+        fact["semantic_tags"] = sem_tags
+
+    if (dec_brief := _verify_decision_brief(
+        doc, staged, candidate.get("decision_brief"), fact, base_fact,
+        anchor_title_text, anchor_title_locator, confidence, warnings,
+    )) is not None:
+        fact["decision_brief"] = dec_brief
+
     if not enrichment_mode:
         missing_required = False
         if "title" not in fact:
@@ -1179,6 +1372,18 @@ def merge_verified_fact(
     if not merged.get("contacts") and llm_fact.get("contacts"):
         merged["contacts"] = copy.deepcopy(llm_fact["contacts"])
         fields_added.append("contacts")
+
+    if not merged.get("flexible_attributes") and llm_fact.get("flexible_attributes"):
+        merged["flexible_attributes"] = copy.deepcopy(llm_fact["flexible_attributes"])
+        fields_added.append("flexible_attributes")
+
+    if not merged.get("semantic_tags") and llm_fact.get("semantic_tags"):
+        merged["semantic_tags"] = copy.deepcopy(llm_fact["semantic_tags"])
+        fields_added.append("semantic_tags")
+
+    if "decision_brief" not in merged and isinstance(llm_fact.get("decision_brief"), dict):
+        merged["decision_brief"] = copy.deepcopy(llm_fact["decision_brief"])
+        fields_added.append("decision_brief")
 
     # Enrich missing contract metadata sub-fields without overwriting deterministic contract fields.
     if (
@@ -1492,3 +1697,142 @@ class ModelVerifiedNoticeExtractor:
         return verify_model_extraction(
             doc, ctx, candidate, default_confidence=self._default_confidence
         )
+
+
+def _norm_compare_scalar(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    s = "".join(value.split()).strip().lower()
+    return s or None
+
+
+def _norm_compare_money(obj: object) -> str | None:
+    if not isinstance(obj, dict) or obj.get("currency") != "CNY":
+        return None
+    raw = obj.get("value")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dec = Decimal(raw.strip()).normalize()
+        return str(dec)
+    except InvalidOperation:
+        return raw.strip()
+
+
+def _fact_field_snapshot(fact: dict | None, *, raw_candidate: dict | None = None) -> dict[str, object]:
+    if not isinstance(fact, dict):
+        return {}
+    out: dict[str, object] = {}
+    nt = (raw_candidate.get("notice_type") if isinstance(raw_candidate, dict) else None) or fact.get("notice_type")
+    if isinstance(nt, str) and nt.strip():
+        out["notice_type"] = nt.strip()
+    for org_key in ("buyer", "agency", "project_owner", "single_source_supplier"):
+        org = fact.get(org_key)
+        if isinstance(org, dict) and (n := _norm_compare_scalar(org.get("name_raw"))):
+            out[org_key] = n
+    for code_key in ("project_code", "notice_code"):
+        obj = fact.get(code_key)
+        if isinstance(obj, dict) and (v := _norm_compare_scalar(obj.get("value"))):
+            out[code_key] = v
+    loc = fact.get("location")
+    if isinstance(loc, dict) and isinstance(loc.get("code"), str) and loc["code"].strip():
+        out["location"] = loc["code"].strip()
+    for money_key in ("budget", "max_price", "award_amount"):
+        if (m := _norm_compare_money(fact.get(money_key))):
+            out[money_key] = m
+    for enum_key in ("procurement_category", "method", "trading_system"):
+        val = fact.get(enum_key)
+        if isinstance(val, str) and val.strip():
+            out[enum_key] = val.strip()
+    winners: set[str] = set()
+    eval_method: str | None = None
+    bid_ddl: str | None = None
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        if eval_method is None and isinstance(lot.get("evaluation_method"), str) and lot["evaluation_method"].strip():
+            eval_method = lot["evaluation_method"].strip()
+        for ddl in lot.get("deadlines") or []:
+            if isinstance(ddl, dict) and ddl.get("type") == "bid_submission" and isinstance(ddl.get("at"), dict):
+                at_v = ddl["at"].get("value")
+                if isinstance(at_v, str) and at_v.strip():
+                    if bid_ddl is None or at_v.strip() < bid_ddl:
+                        bid_ddl = at_v.strip()
+        for br in lot.get("bid_results") or []:
+            if not isinstance(br, dict):
+                continue
+            if br.get("stage") == "award" or br.get("is_winner") is True:
+                bidder = br.get("bidder")
+                if isinstance(bidder, dict) and (bn := _norm_compare_scalar(bidder.get("name_raw"))):
+                    winners.add(bn)
+    if winners:
+        out["winners"] = sorted(winners)
+    if eval_method:
+        out["evaluation_method"] = eval_method
+    if bid_ddl:
+        out["deadline_bid_submission"] = bid_ddl
+    return out
+
+
+def compute_rule_llm_diff(
+    base_fact: dict | None,
+    llm_fact: dict,
+    *,
+    raw_candidate: dict | None = None,
+) -> dict:
+    """保留规则层与 LLM 提取字段的双轨对比矩阵，用于持续评估幻觉率/一致率与反哺确定性规则。"""
+    rule_snap = _fact_field_snapshot(base_fact)
+    llm_snap = _fact_field_snapshot(llm_fact, raw_candidate=raw_candidate)
+    fields: dict[str, dict] = {}
+    counts = {"agree": 0, "conflict": 0, "llm_fill": 0, "rule_only": 0}
+    for key in sorted(set(rule_snap) | set(llm_snap)):
+        in_r = key in rule_snap
+        in_l = key in llm_snap
+        if in_r and in_l:
+            status = "agree" if rule_snap[key] == llm_snap[key] else "conflict"
+            fields[key] = {"rule": rule_snap[key], "llm": llm_snap[key], "status": status}
+        elif in_l:
+            status = "llm_fill"
+            fields[key] = {"rule": None, "llm": llm_snap[key], "status": status}
+        else:
+            status = "rule_only"
+            fields[key] = {"rule": rule_snap[key], "llm": None, "status": status}
+        counts[status] += 1
+    return {"fields": fields, "summary": counts}
+
+
+def summarize_verification_tiers(llm_fact: dict, warnings: list[dict]) -> dict:
+    """按 Level 1 (硬事实) / Level 2 (灵活属性) / Level 3 (语义标签与摘要) 统计核验通过与拦截数。"""
+    l1_acc = sum(
+        1 for k in (
+            "title", "notice_code", "project_code", "approval_code", "funding_source",
+            "buyer", "agency", "project_owner", "single_source_supplier",
+            "budget", "max_price", "award_amount", "published_at", "location",
+            "procurement_category", "trading_system", "method", "contract",
+        )
+        if k in llm_fact
+    )
+    l1_acc += len(llm_fact.get("contacts") or []) + len(llm_fact.get("subject_categories") or [])
+    for lot in llm_fact.get("lots") or []:
+        if isinstance(lot, dict):
+            l1_acc += len(lot.get("items") or []) + len(lot.get("requirements") or [])
+            l1_acc += len(lot.get("deadlines") or []) + len(lot.get("bid_results") or [])
+    l2_acc = len(llm_fact.get("flexible_attributes") or [])
+    l3_acc = len(llm_fact.get("semantic_tags") or []) + (1 if isinstance(llm_fact.get("decision_brief"), dict) else 0)
+
+    l1_rej = l2_rej = l3_rej = 0
+    for w in warnings:
+        if not isinstance(w, dict):
+            continue
+        code = w.get("code", "")
+        if code in _LEVEL2_WARN_CODES:
+            l2_rej += 1
+        elif code in _LEVEL3_WARN_CODES:
+            l3_rej += 1
+        elif isinstance(code, str) and code.startswith("UNVERIFIED_MODEL_"):
+            l1_rej += 1
+    return {
+        "l1": {"accepted": l1_acc, "rejected": l1_rej},
+        "l2": {"accepted": l2_acc, "rejected": l2_rej},
+        "l3": {"accepted": l3_acc, "rejected": l3_rej},
+    }

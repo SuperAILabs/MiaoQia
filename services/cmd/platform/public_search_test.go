@@ -952,6 +952,20 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 		"title": {"value": "华东理工大学(徐汇校区)智慧实验室采购中标公告"},
 		"project_code": {"value": "AHCG-2026-0099"},
 		"buyer": {"name_raw": "名称"},
+		"flexible_attributes": [
+			{"key": "质保期", "value": "3年原厂全保"},
+			{"key": "属性2", "value": "值2"},
+			{"key": "属性3", "value": "值3"},
+			{"key": "属性4", "value": "值4"},
+			{"key": "属性5", "value": "值5"},
+			{"key": "属性6", "value": "值6"},
+			{"key": "属性7", "value": "值7"},
+			{"key": "属性8", "value": "值8"},
+			{"key": "第9条交付周期", "value": "合同签订后45日内"},
+			{"key": "第10条驻场人数", "value": "不少于5名工程师"}
+		],
+		"semantic_tags": [{"tag": "三甲医院"}, {"tag": "智慧医疗"}],
+		"decision_brief": {"summary": "华东理工大学采购智慧实验室，要求3年原厂全保。"},
 		"lots": [{
 			"lot_key": "1",
 			"bid_results": [{
@@ -988,5 +1002,24 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 	}
 	if len(hit.Summary.Winners) != 2 || hit.Summary.Winners[0] != "安徽康健医疗科技有限公司" || hit.Summary.Winners[1] != "合肥联创信息有限公司" {
 		t.Fatalf("expected split clean winners, got %#v", hit.Summary.Winners)
+	}
+	// 4. Slice 2B tag/tags filtering, flexible_attributes text search, and decision_brief summary/excerpt.
+	if !fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Tag: "三甲医院", Tags: []string{"智慧医疗", "其他"}}, ref, nil) {
+		t.Fatal("expected Tag & Tags query to match semantic_tags")
+	}
+	if fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Tag: "不存在标签"}, ref, nil) {
+		t.Fatal("expected unknown Tag not to match")
+	}
+	if !fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "3年原厂全保"}, ref, nil) {
+		t.Fatal("expected Text query to match flexible_attributes")
+	}
+	if !fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "合同签订后45日内"}, ref, nil) {
+		t.Fatal("expected Text query to match flexible_attributes item #9 beyond 8-item summary cap")
+	}
+	if hit.Excerpt != "华东理工大学采购智慧实验室，要求3年原厂全保。" ||
+		hit.Summary.DecisionBrief != "华东理工大学采购智慧实验室，要求3年原厂全保。" ||
+		len(hit.Summary.SemanticTags) != 2 || len(hit.Summary.FlexibleAttributes) != 8 ||
+		hit.Summary.FlexibleAttributes[0].Key != "质保期" {
+		t.Fatalf("unexpected Slice 2B summary/excerpt fields: %+v %+v", hit.Excerpt, hit.Summary)
 	}
 }

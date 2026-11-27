@@ -539,24 +539,27 @@ func (s *ProblemStatusCode) SetResponse(val Problem) {
 
 // Ref: #/components/schemas/PublicHitSummary
 type PublicHitSummary struct {
-	NoticeType            OptString   `json:"notice_type"`
-	ProcurementCategory   OptString   `json:"procurement_category"`
-	Region                OptString   `json:"region"`
-	PublishedAt           OptDateTime `json:"published_at"`
-	DeadlineAt            OptDateTime `json:"deadline_at"`
-	DocObtainEndAt        OptDateTime `json:"doc_obtain_end_at"`
-	BudgetCny             OptFloat64  `json:"budget_cny"`
-	MaxPriceCny           OptFloat64  `json:"max_price_cny"`
-	AwardAmountCny        OptFloat64  `json:"award_amount_cny"`
-	EffectiveAmountCny    OptFloat64  `json:"effective_amount_cny"`
-	Buyer                 OptString   `json:"buyer"`
-	Winners               []string    `json:"winners"`
-	Categories            []string    `json:"categories"`
-	EvaluationMethod      OptString   `json:"evaluation_method"`
-	ConsortiumAllowed     OptBool     `json:"consortium_allowed"`
-	AuthorizationRequired OptBool     `json:"authorization_required"`
-	SmePolicy             OptString   `json:"sme_policy"`
-	Brands                []string    `json:"brands"`
+	NoticeType            OptString                                `json:"notice_type"`
+	ProcurementCategory   OptString                                `json:"procurement_category"`
+	Region                OptString                                `json:"region"`
+	PublishedAt           OptDateTime                              `json:"published_at"`
+	DeadlineAt            OptDateTime                              `json:"deadline_at"`
+	DocObtainEndAt        OptDateTime                              `json:"doc_obtain_end_at"`
+	BudgetCny             OptFloat64                               `json:"budget_cny"`
+	MaxPriceCny           OptFloat64                               `json:"max_price_cny"`
+	AwardAmountCny        OptFloat64                               `json:"award_amount_cny"`
+	EffectiveAmountCny    OptFloat64                               `json:"effective_amount_cny"`
+	Buyer                 OptString                                `json:"buyer"`
+	Winners               []string                                 `json:"winners"`
+	Categories            []string                                 `json:"categories"`
+	EvaluationMethod      OptString                                `json:"evaluation_method"`
+	ConsortiumAllowed     OptBool                                  `json:"consortium_allowed"`
+	AuthorizationRequired OptBool                                  `json:"authorization_required"`
+	SmePolicy             OptString                                `json:"sme_policy"`
+	Brands                []string                                 `json:"brands"`
+	SemanticTags          []string                                 `json:"semantic_tags"`
+	DecisionBrief         OptString                                `json:"decision_brief"`
+	FlexibleAttributes    []PublicHitSummaryFlexibleAttributesItem `json:"flexible_attributes"`
 }
 
 // GetNoticeType returns the value of NoticeType.
@@ -649,6 +652,21 @@ func (s *PublicHitSummary) GetBrands() []string {
 	return s.Brands
 }
 
+// GetSemanticTags returns the value of SemanticTags.
+func (s *PublicHitSummary) GetSemanticTags() []string {
+	return s.SemanticTags
+}
+
+// GetDecisionBrief returns the value of DecisionBrief.
+func (s *PublicHitSummary) GetDecisionBrief() OptString {
+	return s.DecisionBrief
+}
+
+// GetFlexibleAttributes returns the value of FlexibleAttributes.
+func (s *PublicHitSummary) GetFlexibleAttributes() []PublicHitSummaryFlexibleAttributesItem {
+	return s.FlexibleAttributes
+}
+
 // SetNoticeType sets the value of NoticeType.
 func (s *PublicHitSummary) SetNoticeType(val OptString) {
 	s.NoticeType = val
@@ -737,6 +755,46 @@ func (s *PublicHitSummary) SetSmePolicy(val OptString) {
 // SetBrands sets the value of Brands.
 func (s *PublicHitSummary) SetBrands(val []string) {
 	s.Brands = val
+}
+
+// SetSemanticTags sets the value of SemanticTags.
+func (s *PublicHitSummary) SetSemanticTags(val []string) {
+	s.SemanticTags = val
+}
+
+// SetDecisionBrief sets the value of DecisionBrief.
+func (s *PublicHitSummary) SetDecisionBrief(val OptString) {
+	s.DecisionBrief = val
+}
+
+// SetFlexibleAttributes sets the value of FlexibleAttributes.
+func (s *PublicHitSummary) SetFlexibleAttributes(val []PublicHitSummaryFlexibleAttributesItem) {
+	s.FlexibleAttributes = val
+}
+
+type PublicHitSummaryFlexibleAttributesItem struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// GetKey returns the value of Key.
+func (s *PublicHitSummaryFlexibleAttributesItem) GetKey() string {
+	return s.Key
+}
+
+// GetValue returns the value of Value.
+func (s *PublicHitSummaryFlexibleAttributesItem) GetValue() string {
+	return s.Value
+}
+
+// SetKey sets the value of Key.
+func (s *PublicHitSummaryFlexibleAttributesItem) SetKey(val string) {
+	s.Key = val
+}
+
+// SetValue sets the value of Value.
+func (s *PublicHitSummaryFlexibleAttributesItem) SetValue(val string) {
+	s.Value = val
 }
 
 // Ref: #/components/schemas/PublicSearchPage
@@ -1109,6 +1167,8 @@ type PublicSearchRequestQuery struct {
 	Brand                 OptString                       `json:"brand"`
 	Requirement           OptString                       `json:"requirement"`
 	SmePolicy             OptString                       `json:"sme_policy"`
+	Tag                   OptString                       `json:"tag"`
+	Tags                  []string                        `json:"tags"`
 	EvaluationMethod      OptString                       `json:"evaluation_method"`
 	ConsortiumAllowed     OptBool                         `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                         `json:"authorization_required"`
@@ -1251,6 +1311,16 @@ func (s *PublicSearchRequestQuery) GetRequirement() OptString {
 // GetSmePolicy returns the value of SmePolicy.
 func (s *PublicSearchRequestQuery) GetSmePolicy() OptString {
 	return s.SmePolicy
+}
+
+// GetTag returns the value of Tag.
+func (s *PublicSearchRequestQuery) GetTag() OptString {
+	return s.Tag
+}
+
+// GetTags returns the value of Tags.
+func (s *PublicSearchRequestQuery) GetTags() []string {
+	return s.Tags
 }
 
 // GetEvaluationMethod returns the value of EvaluationMethod.
@@ -1461,6 +1531,16 @@ func (s *PublicSearchRequestQuery) SetRequirement(val OptString) {
 // SetSmePolicy sets the value of SmePolicy.
 func (s *PublicSearchRequestQuery) SetSmePolicy(val OptString) {
 	s.SmePolicy = val
+}
+
+// SetTag sets the value of Tag.
+func (s *PublicSearchRequestQuery) SetTag(val OptString) {
+	s.Tag = val
+}
+
+// SetTags sets the value of Tags.
+func (s *PublicSearchRequestQuery) SetTags(val []string) {
+	s.Tags = val
 }
 
 // SetEvaluationMethod sets the value of EvaluationMethod.

@@ -1,6 +1,6 @@
 import pytest
 
-from miaoqia.sdk import verify_quote_span
+from miaoqia.sdk import verify_quote_span, verify_quote_span_lenient
 from miaoqia.sdk.document import Document, Span
 from miaoqia.sdk.extraction import ExtractionContext
 
@@ -131,3 +131,29 @@ def test_extraction_context_model_and_manual_methods():
         ctx.region(span, method="llm")
     with pytest.raises(ValueError):
         ctx.prov(span, 0.9, method="llm")
+
+
+def test_verify_quote_span_lenient_width_case_whitespace():
+    # Strictly different width/whitespace/case fails strict verify_quote_span,
+    # succeeds via verify_quote_span_lenient, and STILL returns exact verbatim doc text!
+    s1 = verify_quote_span_lenient(MULTI_DOC, "华东水务(集团)有限公司", hint_block=0)
+    assert s1 is not None and s1.text == "华东水务（集团）有限公司"
+    assert MULTI_DOC.quote(s1.locator()) == s1.text
+
+    s2 = verify_quote_span_lenient(MULTI_DOC, "118.5万元", hint_block=2)
+    assert s2 is not None and s2.text == "118.5 万元"
+    assert MULTI_DOC.quote(s2.locator()) == s2.text
+
+    assert verify_quote_span_lenient(MULTI_DOC, "完全不存在的文本") is None
+    assert verify_quote_span_lenient(MULTI_DOC, "   ") is None
+
+    # Multi-codepoint .lower() characters ("\u0130" -> "i\u0307") must keep idx_map aligned cleanly.
+    dotted_doc = Document({
+        "snapshot_ref": "snp_" + "3" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [{"index": 0, "kind": "paragraph", "text": "型号：A\u0130B-9000（旗舰）"}],
+    })
+    s3 = verify_quote_span_lenient(dotted_doc, "a\u0130b-9000(旗舰)")
+    assert s3 is not None and s3.text == "A\u0130B-9000（旗舰）"
+    assert dotted_doc.quote(s3.locator()) == s3.text
