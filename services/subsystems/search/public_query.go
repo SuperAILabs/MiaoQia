@@ -35,6 +35,13 @@ type publicCandidate struct {
 	Sort []json.RawMessage
 }
 
+type publicFindResult struct {
+	Candidates    []publicCandidate
+	TotalHits     *int64
+	TotalRelation string
+	Facets        *api.PublicSearchFacets
+}
+
 func validPublicSortMode(sort api.PublicSort) bool {
 	switch sort {
 	case "", api.PublicSortRelevance, api.PublicSortPublishedDesc, api.PublicSortBudgetDesc, api.PublicSortDeadlineAsc:
@@ -74,7 +81,7 @@ func openSearchSort(sort api.PublicSort) []any {
 }
 
 // The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, after []json.RawMessage) ([]publicCandidate, error) {
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, after []json.RawMessage) (publicFindResult, error) {
 	filters := []any{term("withdrawn", false)}
 	for _, field := range []struct{ name, value string }{
 		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
@@ -97,6 +104,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		{"region", q.Regions}, {"notice_type", q.NoticeTypes},
 		{"procurement_category", q.ProcurementCategories}, {"categories", q.Categories},
 		{"method", q.Methods}, {"trading_system", q.TradingSystems},
+		{"evaluation_methods", q.EvaluationMethods},
 	} {
 		if len(list.values) != 0 {
 			filters = append(filters, terms(list.name, list.values))
@@ -134,7 +142,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	if q.Text != "" {
 		multiMatch := map[string]any{"multi_match": map[string]any{
 			"query":    q.Text,
-			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "semantic_tags^2", "flexible_attributes^1.5", "decision_brief", "scopes", "item_specs", "text"},
+			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "decision_brief", "scopes", "item_specs", "text"},
 			"type":     "cross_fields",
 			"operator": "and",
 		}}
@@ -178,14 +186,29 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		query["must"] = must
 	}
 	request := map[string]any{
-		"pit":   map[string]string{"id": pit, "keep_alive": publicPITLifetime},
-		"query": map[string]any{"bool": query},
-		"size":  maxPublicCandidates, "_source": []string{"ref"},
-		"track_total_hits": false,
+		"pit":              map[string]string{"id": pit, "keep_alive": publicPITLifetime},
+		"query":            map[string]any{"bool": query},
+		"size":             maxPublicCandidates,
+		"_source":          []string{"ref"},
+		"track_total_hits": 10000,
 		"sort":             openSearchSort(sort),
 	}
 	if len(after) != 0 {
 		request["search_after"] = after
+	} else {
+		request["aggs"] = map[string]any{
+			"regions":                map[string]any{"terms": map[string]any{"field": "region", "size": 32}},
+			"notice_types":           map[string]any{"terms": map[string]any{"field": "notice_type", "size": 16}},
+			"procurement_categories": map[string]any{"terms": map[string]any{"field": "procurement_category", "size": 8}},
+			"categories":             map[string]any{"terms": map[string]any{"field": "categories", "size": 24}},
+			"semantic_tags":          map[string]any{"terms": map[string]any{"field": "semantic_tags.raw", "size": 20}},
+		}
+	}
+	type rawAggBuckets struct {
+		Buckets []struct {
+			Key      string `json:"key"`
+			DocCount int64  `json:"doc_count"`
+		} `json:"buckets"`
 	}
 	var result struct {
 		TimedOut bool `json:"timed_out"`
@@ -193,23 +216,31 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			Failed int `json:"failed"`
 		} `json:"_shards"`
 		Hits *struct {
-			Hits []struct {
+			Total json.RawMessage `json:"total"`
+			Hits  []struct {
 				Source struct {
 					Ref api.PublicRef `json:"ref"`
 				} `json:"_source"`
 				Sort []json.RawMessage `json:"sort"`
 			} `json:"hits"`
 		} `json:"hits"`
+		Aggregations *struct {
+			Regions               *rawAggBuckets `json:"regions"`
+			NoticeTypes           *rawAggBuckets `json:"notice_types"`
+			ProcurementCategories *rawAggBuckets `json:"procurement_categories"`
+			Categories            *rawAggBuckets `json:"categories"`
+			SemanticTags          *rawAggBuckets `json:"semantic_tags"`
+		} `json:"aggregations"`
 	}
 	status, err := s.call(ctx, http.MethodPost, "/_search", url.Values{"allow_partial_search_results": {"false"}}, request, &result)
 	if status == http.StatusNotFound {
-		return nil, errPublicPIT
+		return publicFindResult{}, errPublicPIT
 	}
 	if err != nil {
-		return nil, err
+		return publicFindResult{}, err
 	}
 	if result.TimedOut || result.Shards.Failed != 0 || result.Hits == nil || result.Hits.Hits == nil || len(result.Hits.Hits) > maxPublicCandidates {
-		return nil, errors.New("search: incomplete public candidate response")
+		return publicFindResult{}, errors.New("search: incomplete public candidate response")
 	}
 	candidates := make([]publicCandidate, 0, len(result.Hits.Hits))
 	seen := make(map[string]bool, len(result.Hits.Hits))
@@ -217,12 +248,51 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		ref := hit.Source.Ref
 		key := publicKey(ref)
 		if !validPublicRef(ref) || !validPublicSort(hit.Sort, sort, key) || seen[key] {
-			return nil, errors.New("search: invalid public candidate")
+			return publicFindResult{}, errors.New("search: invalid public candidate")
 		}
 		seen[key] = true
 		candidates = append(candidates, publicCandidate{Ref: ref, Sort: hit.Sort})
 	}
-	return candidates, nil
+	out := publicFindResult{Candidates: candidates}
+	if len(result.Hits.Total) != 0 {
+		var totalObj struct {
+			Value    int64  `json:"value"`
+			Relation string `json:"relation"`
+		}
+		if json.Unmarshal(result.Hits.Total, &totalObj) == nil && totalObj.Value >= 0 &&
+			(totalObj.Relation == "eq" || totalObj.Relation == "gte") {
+			total := totalObj.Value
+			out.TotalHits = &total
+			out.TotalRelation = totalObj.Relation
+		}
+	}
+	if aggs := result.Aggregations; aggs != nil {
+		convertBuckets := func(raw *rawAggBuckets) []api.PublicFacetBucket {
+			if raw == nil || len(raw.Buckets) == 0 {
+				return nil
+			}
+			buckets := make([]api.PublicFacetBucket, 0, len(raw.Buckets))
+			for _, b := range raw.Buckets {
+				if strings.TrimSpace(b.Key) == "" || b.DocCount < 0 {
+					continue
+				}
+				buckets = append(buckets, api.PublicFacetBucket{Value: b.Key, Count: b.DocCount})
+			}
+			return buckets
+		}
+		facets := &api.PublicSearchFacets{
+			Regions:               convertBuckets(aggs.Regions),
+			NoticeTypes:           convertBuckets(aggs.NoticeTypes),
+			ProcurementCategories: convertBuckets(aggs.ProcurementCategories),
+			Categories:            convertBuckets(aggs.Categories),
+			SemanticTags:          convertBuckets(aggs.SemanticTags),
+		}
+		if len(facets.Regions) > 0 || len(facets.NoticeTypes) > 0 || len(facets.ProcurementCategories) > 0 ||
+			len(facets.Categories) > 0 || len(facets.SemanticTags) > 0 {
+			out.Facets = facets
+		}
+	}
+	return out, nil
 }
 
 func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bool {
@@ -395,7 +465,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 			return api.PublicSearchPage{}, api.ErrPublicUnavailable
 		}
 	}
-	candidates, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, token.After)
+	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, token.After)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		return api.PublicSearchPage{}, api.ErrPublicCursor
 	}
@@ -413,7 +483,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		}
 		return api.PublicSearchPage{}, api.ErrPublicUnavailable
 	}
-	return s.authorizedPage(ctx, request, token, current, candidates)
+	return s.authorizedPage(ctx, request, token, current, found)
 }
 
 func validPublicAmount(v *float64) bool {
@@ -450,7 +520,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	}
 	for _, list := range [][]string{
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
-		q.Categories, q.Methods, q.TradingSystems, q.Tags,
+		q.Categories, q.Methods, q.TradingSystems, q.Tags, q.EvaluationMethods,
 	} {
 		if len(list) > maxPublicFilterItems {
 			return false
@@ -464,8 +534,15 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	return true
 }
 
-func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, candidates []publicCandidate) (api.PublicSearchPage, error) {
-	page := api.PublicSearchPage{Hits: make([]api.PublicHit, 0, request.PageSize), IndexedAt: current.IndexedAt}
+func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, found publicFindResult) (api.PublicSearchPage, error) {
+	candidates := found.Candidates
+	page := api.PublicSearchPage{
+		Hits:          make([]api.PublicHit, 0, request.PageSize),
+		IndexedAt:     current.IndexedAt,
+		TotalHits:     found.TotalHits,
+		TotalRelation: found.TotalRelation,
+		Facets:        found.Facets,
+	}
 	if len(candidates) == 0 {
 		// Preserve single-call authority check even when OpenSearch returns zero candidates.
 		verified, err := s.authority.AuthorizePublicSearch(ctx, request.Query, []api.PublicRef{})
@@ -478,6 +555,10 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		if !time.Now().Before(token.Expires) {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
+		zero := int64(0)
+		page.TotalHits = &zero
+		page.TotalRelation = "eq"
+		page.Facets = nil
 		return page, nil
 	}
 	for offset := 0; offset < len(candidates); {
@@ -529,6 +610,13 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 			token.After = candidate.Sort
 		}
 		offset = end
+	}
+	if len(page.Hits) == 0 {
+		// Every raw candidate was withheld by authority; do not leak filtered-out index totals/facets.
+		zero := int64(0)
+		page.TotalHits = &zero
+		page.TotalRelation = "eq"
+		page.Facets = nil
 	}
 	return page, nil
 }

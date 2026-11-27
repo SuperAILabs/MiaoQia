@@ -48,11 +48,12 @@ PROVINCES: dict[str, str] = {
 # (exact GB/T 2260 codes). Including municipalities here ensures leftmost city-tier matching
 # resolves e.g. "上海市南京东路100号" to 310000 rather than 320100.
 CITIES: dict[str, str] = {
-    # 4 direct-administered municipalities
+    # Direct-administered municipalities & districts
     "北京市": "110000", "北京": "110000",
     "天津市": "120000", "天津": "120000",
     "上海市": "310000", "上海": "310000",
     "重庆市": "500000", "重庆": "500000",
+    "万州区": "500101", "万州": "500101",
     # All 16 Anhui prefecture-level cities
     "合肥市": "340100", "合肥": "340100",
     "芜湖市": "340200", "芜湖": "340200",
@@ -197,6 +198,21 @@ LOCATION_LABELS = [
 ]
 
 
+_ROAD_LANDMARK_SUFFIX = re.compile(
+    r"^(?:[东南西北中])?(?:路|街|大道|大街|巷|胡同|弄|道|门|桥|广场|公园|花园|大厦|大楼|小区|新村)"
+)
+_ADMIN_UNIT_SUFFIXES = ("市", "省", "区", "县", "自治州", "盟", "旗", "自治区")
+
+
+def _first_non_road_match(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    for m in pattern.finditer(text):
+        key = m.group(0)
+        if not key.endswith(_ADMIN_UNIT_SUFFIXES) and _ROAD_LANDMARK_SUFFIX.match(text[m.end():]):
+            continue
+        return m
+    return None
+
+
 def _match_region_span(text: str) -> tuple[str, int, int] | None:
     pos = 0
     last_host: tuple[str, int, int] | None = None
@@ -207,9 +223,9 @@ def _match_region_span(text: str) -> tuple[str, int, int] | None:
         pos = m.start() + 1
     if last_host is not None:
         return last_host
-    if m := _CITY_PATTERN.search(text):
+    if m := _first_non_road_match(_CITY_PATTERN, text):
         return CITIES[m.group(0)], m.start(), m.end()
-    if m := _PROVINCE_PATTERN.search(text):
+    if m := _first_non_road_match(_PROVINCE_PATTERN, text):
         return PROVINCES[m.group(0)], m.start(), m.end()
     return None
 

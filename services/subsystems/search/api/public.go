@@ -68,6 +68,7 @@ type PublicQuery struct {
 	Tag                   string     `json:"tag,omitempty"`
 	Tags                  []string   `json:"tags,omitempty"`
 	EvaluationMethod      string     `json:"evaluation_method,omitempty"`
+	EvaluationMethods     []string   `json:"evaluation_methods,omitempty"`
 	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
 	MinBudgetCNY          *float64   `json:"min_budget_cny,omitempty"`
@@ -104,6 +105,7 @@ type PublicHitSummary struct {
 	NoticeType            string                    `json:"notice_type,omitempty"`
 	ProcurementCategory   string                    `json:"procurement_category,omitempty"`
 	Region                string                    `json:"region,omitempty"`
+	RegionName            string                    `json:"region_name,omitempty"`
 	PublishedAt           *time.Time                `json:"published_at,omitempty"`
 	DeadlineAt            *time.Time                `json:"deadline_at,omitempty"`
 	DocObtainEndAt        *time.Time                `json:"doc_obtain_end_at,omitempty"`
@@ -113,6 +115,7 @@ type PublicHitSummary struct {
 	EffectiveAmountCNY    *float64                  `json:"effective_amount_cny,omitempty"`
 	Buyer                 string                    `json:"buyer,omitempty"`
 	Winners               []string                  `json:"winners,omitempty"`
+	Candidates            []string                  `json:"candidates,omitempty"`
 	Categories            []string                  `json:"categories,omitempty"`
 	EvaluationMethod      string                    `json:"evaluation_method,omitempty"`
 	ConsortiumAllowed     *bool                     `json:"consortium_allowed,omitempty"`
@@ -145,9 +148,26 @@ type ChunkLocator struct {
 	CharEnd   int64  `json:"char_end"`
 }
 
+type PublicFacetBucket struct {
+	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
+	Count int64  `json:"count"`
+}
+
+type PublicSearchFacets struct {
+	Regions               []PublicFacetBucket `json:"regions,omitempty"`
+	NoticeTypes           []PublicFacetBucket `json:"notice_types,omitempty"`
+	ProcurementCategories []PublicFacetBucket `json:"procurement_categories,omitempty"`
+	Categories            []PublicFacetBucket `json:"categories,omitempty"`
+	SemanticTags          []PublicFacetBucket `json:"semantic_tags,omitempty"`
+}
+
 type PublicSearchPage struct {
-	Hits      []PublicHit `json:"hits"`
-	IndexedAt time.Time   `json:"indexed_as_of"`
+	Hits          []PublicHit         `json:"hits"`
+	IndexedAt     time.Time           `json:"indexed_as_of"`
+	TotalHits     *int64              `json:"total_hits,omitempty"`
+	TotalRelation string              `json:"total_relation,omitempty"`
+	Facets        *PublicSearchFacets `json:"facets,omitempty"`
 	// A cursor requires an authorized lookahead within the candidate window.
 	// An absent cursor does not establish exhaustive coverage of the index.
 	NextCursor string `json:"next_cursor,omitempty"`

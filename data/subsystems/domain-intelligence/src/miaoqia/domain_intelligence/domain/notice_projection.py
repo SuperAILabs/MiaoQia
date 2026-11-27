@@ -86,6 +86,13 @@ _JUNK_ORG_CLAUSE_RE = re.compile(
     r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
 )
 _WINNER_SPLIT_RE = re.compile(r"[；;]+")
+_BRAND_SPLIT_RE = re.compile(r"[、，,；;/／]+")
+_WINNER_PREFIX_RE = re.compile(
+    r"^\s*(?:联合体牵头人|牵头人|联合体成员|第[一二三四五六七八九十\d]+中标候选人|中标候选人|中标人|成交人)\s*[：:]\s*"
+)
+_WINNER_CREDIT_SUFFIX_RE = re.compile(
+    r"\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$"
+)
 
 
 def _is_junk_org_name(name: str | None) -> bool:
@@ -258,11 +265,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         _add_bounded_unique(item_names, seen_item_names, item_names_bytes, _text_value(item.get("name")))
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
         if is_awarded:
-            _add_bounded_unique(brands, seen_brands, brands_bytes, _text_value(item.get("brand")), max_item_bytes=512)
+            brand_val = _text_value(item.get("brand"))
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model")))
         else:
-            _add_bounded_unique(brands, seen_brands, brands_bytes, _text_value(item.get("brand_required")), max_item_bytes=512)
+            brand_val = _text_value(item.get("brand_required"))
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
+        if brand_val:
+            for part in _BRAND_SPLIT_RE.split(brand_val):
+                _add_bounded_unique(brands, seen_brands, brands_bytes, part, max_item_bytes=512)
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -536,13 +546,19 @@ def _add_unique(target: list[str], seen: set[str], value: object) -> None:
             target.append(cleaned)
 
 
+def _clean_winner_name(name: str) -> str:
+    cleaned = _WINNER_PREFIX_RE.sub("", name.strip())
+    cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _collect_org(org: object, names: list[str], seen_names: set[str], usccs: list[str], seen_usccs: set[str]) -> None:
     if not isinstance(org, dict):
         return
     raw_name = org.get("name_raw")
     if isinstance(raw_name, str):
         for part in _WINNER_SPLIT_RE.split(raw_name):
-            cleaned = part.strip()
+            cleaned = _clean_winner_name(part)
             if cleaned and not _is_junk_org_name(cleaned):
                 _add_unique(names, seen_names, cleaned)
     _add_unique(usccs, seen_usccs, org.get("uscc"))

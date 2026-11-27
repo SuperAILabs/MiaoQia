@@ -33,6 +33,8 @@ SUPPORTED_NOTICE_TYPES = (
     "candidate",
     "contract",
     "intent",
+    "amendment",
+    "clarification",
     "inquiry",
     "consultation",
     "negotiation",
@@ -406,6 +408,14 @@ def _verify_subject_categories(
             continue
         if code in seen_codes:
             continue
+        if (
+            code == "medical_equipment"
+            and _EMPLOYEE_CHECKUP_TITLE_RE.search(title_text)
+            and not _MEDICAL_DEVICE_TITLE_RE.search(title_text)
+        ):
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  "职工体检服务类公告不归类为 medical_equipment")
+            continue
         quote, _ = _unwrap_quote(item.get("evidence_quote"), None)
         if not quote or not quote.strip():
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
@@ -736,6 +746,27 @@ _BRIEF_NUMERIC_TOLERANCE = Decimal("1")
 _MAX_DECISION_BRIEF_BYTES = 512
 
 
+_AMENDMENT_TITLE_RE = re.compile(r"(?:更正|变更|延期|补充|修正)公告")
+_CLARIFICATION_TITLE_RE = re.compile(r"(?:澄清|答疑)公告")
+_TERMINATION_OR_FAILURE_TITLE_RE = re.compile(r"(?:终止|废标|流标)")
+_OEM_AUTH_POSITIVE_RE = re.compile(
+    r"(?:原厂|制造商|生产厂家|生产商|厂商|品牌)(?:[^。；\n]{0,18})(?:授权|质保承诺|售后服务承诺|保修承诺)"
+    r"|品牌授权|产品授权|经销授权|代理授权"
+)
+_EMPLOYEE_CHECKUP_TITLE_RE = re.compile(r"(?:员工|职工|干部|人员|全员|劳模|离退休).{0,8}体检|健康体检")
+_MEDICAL_DEVICE_TITLE_RE = re.compile(
+    r"医疗设备|医疗器械|彩超|超声|磁共振|核磁|CT|DR|X射线|监护仪|呼吸机|麻醉机|内镜|分析仪|检验设备|医用"
+)
+_SOE_ORG_TITLE_RE = re.compile(
+    r"(?:中国铁塔|铁塔能源|中国电信|中国移动|中国联通|南方电网|国家电网|中国石油|中国石化|中海油|中国邮政|光大环保|中国中铁|中国铁建|中国建筑|中国交建)"
+)
+_GOV_PROC_CUE_RE = re.compile(r"政府采购|采购意向|政采")
+
+
+def _doc_full_text(doc: Document) -> str:
+    return "\n".join(u.text for u in doc.units() if getattr(u, "text", None))
+
+
 def _clean_single_line(value: object, *, min_len: int, max_len: int) -> str | None:
     if not isinstance(value, str):
         return None
@@ -944,6 +975,17 @@ def verify_model_extraction(
     if (title := _verify_text(doc, staged, candidate.get("title_quote"), _hint_block(candidate, "title"),
                               "/title", confidence, warnings)) is not None:
         fact["title"] = title
+        if not enrichment_mode and notice_type == "tender":
+            tval = title["value"]
+            if not _TERMINATION_OR_FAILURE_TITLE_RE.search(tval):
+                if _CLARIFICATION_TITLE_RE.search(tval) and not _AMENDMENT_TITLE_RE.search(tval):
+                    notice_type = "clarification"
+                    fact["notice_type"] = notice_type
+                elif _AMENDMENT_TITLE_RE.search(tval):
+                    notice_type = "amendment"
+                    fact["notice_type"] = notice_type
+
+    doc_full_text = _doc_full_text(doc)
 
     for field_name, quote_key in (
         ("notice_code", "notice_code_quote"),
@@ -994,7 +1036,32 @@ def verify_model_extraction(
 
     trading_sys = candidate.get("trading_system")
     if isinstance(trading_sys, str) and trading_sys in VALID_TRADING_SYSTEMS:
+        if trading_sys == "government_procurement":
+            title_txt = (fact.get("title") or {}).get("value", "")
+            buyer_txt = (fact.get("buyer") or {}).get("name_raw", "")
+            if (
+                (_SOE_ORG_TITLE_RE.search(title_txt) or _SOE_ORG_TITLE_RE.search(buyer_txt))
+                and not _GOV_PROC_CUE_RE.search(doc_full_text)
+            ):
+                trading_sys = "soe_procurement"
         fact["trading_system"] = trading_sys
+
+    if notice_type in ("amendment", "clarification"):
+        orig_ref = fact.get("title") or fact.get("project_code") or fact.get("notice_code")
+        amend_summary = _verify_text(
+            doc, staged, candidate.get("amendment_summary_quote"),
+            _hint_block(candidate, "amendment_summary"),
+            "/amendment/summary", confidence, warnings,
+        )
+        if orig_ref is not None:
+            amend_sec: dict = {
+                "amends_notice_ids": [],
+                "original_reference": copy.deepcopy(orig_ref),
+                "changes": [],
+            }
+            if amend_summary is not None:
+                amend_sec["summary"] = amend_summary
+            fact["amendment"] = amend_sec
 
     method = candidate.get("method")
     if isinstance(method, str) and method in VALID_METHODS:
@@ -1138,7 +1205,12 @@ def verify_model_extraction(
                 lot_obj["consortium_allowed"] = raw_lot["consortium_allowed"]
 
             if isinstance(raw_lot.get("authorization_required"), bool):
-                lot_obj["authorization_required"] = raw_lot["authorization_required"]
+                auth_val = raw_lot["authorization_required"]
+                if auth_val and not _OEM_AUTH_POSITIVE_RE.search(doc_full_text):
+                    _warn(warnings, "UNVERIFIED_MODEL_AUTH_FLAG", f"{lot_path}/authorization_required",
+                          "未检出明确的原厂/制造商授权或原厂质保承诺依据，已重置 authorization_required=false")
+                    auth_val = False
+                lot_obj["authorization_required"] = auth_val
 
             if (deadlines := _verify_lot_deadlines(
                 doc, staged, lot_key, raw_lot.get("deadlines"), lot_path, confidence, warnings
@@ -1301,6 +1373,9 @@ def verify_model_extraction(
         if notice_type == "contract" and "contract" not in fact:
             missing_required = True
             _warn(warnings, "MISSING_REQUIRED_FIELD", "/contract", "合同公告缺少完整的已核验合同主体与金额，已丢弃该候选事实")
+        if notice_type in ("amendment", "clarification") and "amendment" not in fact:
+            missing_required = True
+            _warn(warnings, "MISSING_REQUIRED_FIELD", "/amendment", "更正或澄清公告缺少关联原文参照，已丢弃该候选事实")
         if notice_type in ("award", "candidate"):
             has_bid_results = any(lot.get("bid_results") for lot in fact["lots"])
             if not has_bid_results and fact.get("result_details_pending") is not True:

@@ -268,6 +268,52 @@ func (o OptPublicHitSummary) Or(d PublicHitSummary) PublicHitSummary {
 	return d
 }
 
+// NewOptPublicSearchFacets returns new OptPublicSearchFacets with value set to v.
+func NewOptPublicSearchFacets(v PublicSearchFacets) OptPublicSearchFacets {
+	return OptPublicSearchFacets{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicSearchFacets is optional PublicSearchFacets.
+type OptPublicSearchFacets struct {
+	Value PublicSearchFacets
+	Set   bool
+}
+
+// IsSet returns true if OptPublicSearchFacets was set.
+func (o OptPublicSearchFacets) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicSearchFacets) Reset() {
+	var v PublicSearchFacets
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicSearchFacets) SetTo(v PublicSearchFacets) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicSearchFacets) Get() (v PublicSearchFacets, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicSearchFacets) Or(d PublicSearchFacets) PublicSearchFacets {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicSearchPageHitsItemLocator returns new OptPublicSearchPageHitsItemLocator with value set to v.
 func NewOptPublicSearchPageHitsItemLocator(v PublicSearchPageHitsItemLocator) OptPublicSearchPageHitsItemLocator {
 	return OptPublicSearchPageHitsItemLocator{
@@ -308,6 +354,52 @@ func (o OptPublicSearchPageHitsItemLocator) Get() (v PublicSearchPageHitsItemLoc
 
 // Or returns value if set, or given parameter if does not.
 func (o OptPublicSearchPageHitsItemLocator) Or(d PublicSearchPageHitsItemLocator) PublicSearchPageHitsItemLocator {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicSearchPageTotalRelation returns new OptPublicSearchPageTotalRelation with value set to v.
+func NewOptPublicSearchPageTotalRelation(v PublicSearchPageTotalRelation) OptPublicSearchPageTotalRelation {
+	return OptPublicSearchPageTotalRelation{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicSearchPageTotalRelation is optional PublicSearchPageTotalRelation.
+type OptPublicSearchPageTotalRelation struct {
+	Value PublicSearchPageTotalRelation
+	Set   bool
+}
+
+// IsSet returns true if OptPublicSearchPageTotalRelation was set.
+func (o OptPublicSearchPageTotalRelation) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicSearchPageTotalRelation) Reset() {
+	var v PublicSearchPageTotalRelation
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicSearchPageTotalRelation) SetTo(v PublicSearchPageTotalRelation) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicSearchPageTotalRelation) Get() (v PublicSearchPageTotalRelation, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicSearchPageTotalRelation) Or(d PublicSearchPageTotalRelation) PublicSearchPageTotalRelation {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -537,11 +629,49 @@ func (s *ProblemStatusCode) SetResponse(val Problem) {
 	s.Response = val
 }
 
+// Ref: #/components/schemas/PublicFacetBucket
+type PublicFacetBucket struct {
+	Value string    `json:"value"`
+	Label OptString `json:"label"`
+	Count int64     `json:"count"`
+}
+
+// GetValue returns the value of Value.
+func (s *PublicFacetBucket) GetValue() string {
+	return s.Value
+}
+
+// GetLabel returns the value of Label.
+func (s *PublicFacetBucket) GetLabel() OptString {
+	return s.Label
+}
+
+// GetCount returns the value of Count.
+func (s *PublicFacetBucket) GetCount() int64 {
+	return s.Count
+}
+
+// SetValue sets the value of Value.
+func (s *PublicFacetBucket) SetValue(val string) {
+	s.Value = val
+}
+
+// SetLabel sets the value of Label.
+func (s *PublicFacetBucket) SetLabel(val OptString) {
+	s.Label = val
+}
+
+// SetCount sets the value of Count.
+func (s *PublicFacetBucket) SetCount(val int64) {
+	s.Count = val
+}
+
 // Ref: #/components/schemas/PublicHitSummary
 type PublicHitSummary struct {
 	NoticeType            OptString                                `json:"notice_type"`
 	ProcurementCategory   OptString                                `json:"procurement_category"`
 	Region                OptString                                `json:"region"`
+	RegionName            OptString                                `json:"region_name"`
 	PublishedAt           OptDateTime                              `json:"published_at"`
 	DeadlineAt            OptDateTime                              `json:"deadline_at"`
 	DocObtainEndAt        OptDateTime                              `json:"doc_obtain_end_at"`
@@ -551,6 +681,7 @@ type PublicHitSummary struct {
 	EffectiveAmountCny    OptFloat64                               `json:"effective_amount_cny"`
 	Buyer                 OptString                                `json:"buyer"`
 	Winners               []string                                 `json:"winners"`
+	Candidates            []string                                 `json:"candidates"`
 	Categories            []string                                 `json:"categories"`
 	EvaluationMethod      OptString                                `json:"evaluation_method"`
 	ConsortiumAllowed     OptBool                                  `json:"consortium_allowed"`
@@ -575,6 +706,11 @@ func (s *PublicHitSummary) GetProcurementCategory() OptString {
 // GetRegion returns the value of Region.
 func (s *PublicHitSummary) GetRegion() OptString {
 	return s.Region
+}
+
+// GetRegionName returns the value of RegionName.
+func (s *PublicHitSummary) GetRegionName() OptString {
+	return s.RegionName
 }
 
 // GetPublishedAt returns the value of PublishedAt.
@@ -620,6 +756,11 @@ func (s *PublicHitSummary) GetBuyer() OptString {
 // GetWinners returns the value of Winners.
 func (s *PublicHitSummary) GetWinners() []string {
 	return s.Winners
+}
+
+// GetCandidates returns the value of Candidates.
+func (s *PublicHitSummary) GetCandidates() []string {
+	return s.Candidates
 }
 
 // GetCategories returns the value of Categories.
@@ -682,6 +823,11 @@ func (s *PublicHitSummary) SetRegion(val OptString) {
 	s.Region = val
 }
 
+// SetRegionName sets the value of RegionName.
+func (s *PublicHitSummary) SetRegionName(val OptString) {
+	s.RegionName = val
+}
+
 // SetPublishedAt sets the value of PublishedAt.
 func (s *PublicHitSummary) SetPublishedAt(val OptDateTime) {
 	s.PublishedAt = val
@@ -725,6 +871,11 @@ func (s *PublicHitSummary) SetBuyer(val OptString) {
 // SetWinners sets the value of Winners.
 func (s *PublicHitSummary) SetWinners(val []string) {
 	s.Winners = val
+}
+
+// SetCandidates sets the value of Candidates.
+func (s *PublicHitSummary) SetCandidates(val []string) {
+	s.Candidates = val
 }
 
 // SetCategories sets the value of Categories.
@@ -797,11 +948,73 @@ func (s *PublicHitSummaryFlexibleAttributesItem) SetValue(val string) {
 	s.Value = val
 }
 
+// Ref: #/components/schemas/PublicSearchFacets
+type PublicSearchFacets struct {
+	Regions               []PublicFacetBucket `json:"regions"`
+	NoticeTypes           []PublicFacetBucket `json:"notice_types"`
+	ProcurementCategories []PublicFacetBucket `json:"procurement_categories"`
+	Categories            []PublicFacetBucket `json:"categories"`
+	SemanticTags          []PublicFacetBucket `json:"semantic_tags"`
+}
+
+// GetRegions returns the value of Regions.
+func (s *PublicSearchFacets) GetRegions() []PublicFacetBucket {
+	return s.Regions
+}
+
+// GetNoticeTypes returns the value of NoticeTypes.
+func (s *PublicSearchFacets) GetNoticeTypes() []PublicFacetBucket {
+	return s.NoticeTypes
+}
+
+// GetProcurementCategories returns the value of ProcurementCategories.
+func (s *PublicSearchFacets) GetProcurementCategories() []PublicFacetBucket {
+	return s.ProcurementCategories
+}
+
+// GetCategories returns the value of Categories.
+func (s *PublicSearchFacets) GetCategories() []PublicFacetBucket {
+	return s.Categories
+}
+
+// GetSemanticTags returns the value of SemanticTags.
+func (s *PublicSearchFacets) GetSemanticTags() []PublicFacetBucket {
+	return s.SemanticTags
+}
+
+// SetRegions sets the value of Regions.
+func (s *PublicSearchFacets) SetRegions(val []PublicFacetBucket) {
+	s.Regions = val
+}
+
+// SetNoticeTypes sets the value of NoticeTypes.
+func (s *PublicSearchFacets) SetNoticeTypes(val []PublicFacetBucket) {
+	s.NoticeTypes = val
+}
+
+// SetProcurementCategories sets the value of ProcurementCategories.
+func (s *PublicSearchFacets) SetProcurementCategories(val []PublicFacetBucket) {
+	s.ProcurementCategories = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *PublicSearchFacets) SetCategories(val []PublicFacetBucket) {
+	s.Categories = val
+}
+
+// SetSemanticTags sets the value of SemanticTags.
+func (s *PublicSearchFacets) SetSemanticTags(val []PublicFacetBucket) {
+	s.SemanticTags = val
+}
+
 // Ref: #/components/schemas/PublicSearchPage
 type PublicSearchPage struct {
-	IndexedAsOf time.Time                  `json:"indexed_as_of"`
-	NextCursor  OptString                  `json:"next_cursor"`
-	Hits        []PublicSearchPageHitsItem `json:"hits"`
+	IndexedAsOf   time.Time                        `json:"indexed_as_of"`
+	NextCursor    OptString                        `json:"next_cursor"`
+	TotalHits     OptInt64                         `json:"total_hits"`
+	TotalRelation OptPublicSearchPageTotalRelation `json:"total_relation"`
+	Facets        OptPublicSearchFacets            `json:"facets"`
+	Hits          []PublicSearchPageHitsItem       `json:"hits"`
 }
 
 // GetIndexedAsOf returns the value of IndexedAsOf.
@@ -812,6 +1025,21 @@ func (s *PublicSearchPage) GetIndexedAsOf() time.Time {
 // GetNextCursor returns the value of NextCursor.
 func (s *PublicSearchPage) GetNextCursor() OptString {
 	return s.NextCursor
+}
+
+// GetTotalHits returns the value of TotalHits.
+func (s *PublicSearchPage) GetTotalHits() OptInt64 {
+	return s.TotalHits
+}
+
+// GetTotalRelation returns the value of TotalRelation.
+func (s *PublicSearchPage) GetTotalRelation() OptPublicSearchPageTotalRelation {
+	return s.TotalRelation
+}
+
+// GetFacets returns the value of Facets.
+func (s *PublicSearchPage) GetFacets() OptPublicSearchFacets {
+	return s.Facets
 }
 
 // GetHits returns the value of Hits.
@@ -827,6 +1055,21 @@ func (s *PublicSearchPage) SetIndexedAsOf(val time.Time) {
 // SetNextCursor sets the value of NextCursor.
 func (s *PublicSearchPage) SetNextCursor(val OptString) {
 	s.NextCursor = val
+}
+
+// SetTotalHits sets the value of TotalHits.
+func (s *PublicSearchPage) SetTotalHits(val OptInt64) {
+	s.TotalHits = val
+}
+
+// SetTotalRelation sets the value of TotalRelation.
+func (s *PublicSearchPage) SetTotalRelation(val OptPublicSearchPageTotalRelation) {
+	s.TotalRelation = val
+}
+
+// SetFacets sets the value of Facets.
+func (s *PublicSearchPage) SetFacets(val OptPublicSearchFacets) {
+	s.Facets = val
 }
 
 // SetHits sets the value of Hits.
@@ -1085,6 +1328,47 @@ func (s *PublicSearchPageHitsItemRefKind) UnmarshalText(data []byte) error {
 	}
 }
 
+type PublicSearchPageTotalRelation string
+
+const (
+	PublicSearchPageTotalRelationEq  PublicSearchPageTotalRelation = "eq"
+	PublicSearchPageTotalRelationGte PublicSearchPageTotalRelation = "gte"
+)
+
+// AllValues returns all PublicSearchPageTotalRelation values.
+func (PublicSearchPageTotalRelation) AllValues() []PublicSearchPageTotalRelation {
+	return []PublicSearchPageTotalRelation{
+		PublicSearchPageTotalRelationEq,
+		PublicSearchPageTotalRelationGte,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicSearchPageTotalRelation) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicSearchPageTotalRelationEq:
+		return []byte(s), nil
+	case PublicSearchPageTotalRelationGte:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicSearchPageTotalRelation) UnmarshalText(data []byte) error {
+	switch PublicSearchPageTotalRelation(data) {
+	case PublicSearchPageTotalRelationEq:
+		*s = PublicSearchPageTotalRelationEq
+		return nil
+	case PublicSearchPageTotalRelationGte:
+		*s = PublicSearchPageTotalRelationGte
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/PublicSearchRequest
 type PublicSearchRequest struct {
 	// 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
@@ -1170,6 +1454,7 @@ type PublicSearchRequestQuery struct {
 	Tag                   OptString                       `json:"tag"`
 	Tags                  []string                        `json:"tags"`
 	EvaluationMethod      OptString                       `json:"evaluation_method"`
+	EvaluationMethods     []string                        `json:"evaluation_methods"`
 	ConsortiumAllowed     OptBool                         `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                         `json:"authorization_required"`
 	MinBudgetCny          OptFloat64                      `json:"min_budget_cny"`
@@ -1326,6 +1611,11 @@ func (s *PublicSearchRequestQuery) GetTags() []string {
 // GetEvaluationMethod returns the value of EvaluationMethod.
 func (s *PublicSearchRequestQuery) GetEvaluationMethod() OptString {
 	return s.EvaluationMethod
+}
+
+// GetEvaluationMethods returns the value of EvaluationMethods.
+func (s *PublicSearchRequestQuery) GetEvaluationMethods() []string {
+	return s.EvaluationMethods
 }
 
 // GetConsortiumAllowed returns the value of ConsortiumAllowed.
@@ -1546,6 +1836,11 @@ func (s *PublicSearchRequestQuery) SetTags(val []string) {
 // SetEvaluationMethod sets the value of EvaluationMethod.
 func (s *PublicSearchRequestQuery) SetEvaluationMethod(val OptString) {
 	s.EvaluationMethod = val
+}
+
+// SetEvaluationMethods sets the value of EvaluationMethods.
+func (s *PublicSearchRequestQuery) SetEvaluationMethods(val []string) {
+	s.EvaluationMethods = val
 }
 
 // SetConsortiumAllowed sets the value of ConsortiumAllowed.

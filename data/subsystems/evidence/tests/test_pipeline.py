@@ -686,11 +686,15 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
         "award_amount_quote": None,
         "published_at_quote": None,
         "location_quote": None,
+        "amendment_summary_quote": None,
         "result_details_pending_quote": None,
         "contacts": [],
         "subject_categories": [],
         "contract": None,
         "lots": [],
+        "flexible_attributes": [],
+        "semantic_tags": [],
+        "decision_brief": None,
     })
 
     class StubLLM(BaseHTTPRequestHandler):

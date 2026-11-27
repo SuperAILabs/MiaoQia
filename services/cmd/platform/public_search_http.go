@@ -82,6 +82,7 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 		case err != nil:
 			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
 		default:
+			enrichPublicSearchPageLabels(&page)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(page)
 		}

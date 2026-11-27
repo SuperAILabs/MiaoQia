@@ -42,6 +42,7 @@ fixtures:
         tag: 三甲医院
         tags: [智慧医疗, 维保服务]
         evaluation_method: comprehensive_scoring
+        evaluation_methods: [comprehensive_scoring, lowest_price]
         consortium_allowed: false
         authorization_required: true
         regions: ['340000', '430000']
@@ -76,6 +77,21 @@ fixtures:
     - ref: {kind: entity, domain: INF-ORG, id: org_00000000000000000000000000, version: '3'}
       title: 合成登记企业
   cases:
+  - name: 搜索结果含总数与分面聚合
+    valid: true
+    patch:
+    - op: add
+      path: /total_hits
+      value: 128
+    - op: add
+      path: /total_relation
+      value: eq
+    - op: add
+      path: /facets
+      value:
+        regions: [{value: '340100', label: 合肥市, count: 42}]
+        notice_types: [{value: tender, label: 招标公告, count: 90}]
+        semantic_tags: [{value: 三甲医院, count: 12}]
   - name: 固定版本不能为空
     valid: false
     patch: [{op: replace, path: /hits/0/ref/version, value: ''}]
@@ -87,6 +103,7 @@ fixtures:
     notice_type: tender
     procurement_category: goods
     region: '340100'
+    region_name: 合肥市
     published_at: '2026-11-19T00:00:00Z'
     deadline_at: '2026-12-01T09:00:00Z'
     budget_cny: 1200000
@@ -99,6 +116,15 @@ fixtures:
     flexible_attributes:
     - {key: 质保期, value: 3年原厂全保}
   cases:
+  - name: 候选人列表可用于候选人公示
+    valid: true
+    patch:
+    - op: replace
+      path: /notice_type
+      value: candidate
+    - op: add
+      path: /candidates
+      value: [第一中标候选人有限公司, 第二中标候选人有限公司]
   - name: 命中摘要拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]
@@ -108,6 +134,21 @@ fixtures:
   - name: 灵活属性缺少值拒绝
     valid: false
     patch: [{op: replace, path: /flexible_attributes, value: [{key: 质保期}]}]
+- schema: PublicFacetBucket
+  base: {value: '340100', label: 合肥市, count: 42}
+  cases:
+  - name: 分面计数不能为负
+    valid: false
+    patch: [{op: replace, path: /count, value: -1}]
+- schema: PublicSearchFacets
+  base:
+    regions: [{value: '340100', label: 合肥市, count: 42}]
+    notice_types: [{value: tender, label: 招标公告, count: 90}]
+    semantic_tags: [{value: 三甲医院, count: 12}]
+  cases:
+  - name: 分面对象拒收未知维度
+    valid: false
+    patch: [{op: add, path: /unknown_facet, value: []}]
 - schema: Problem
   base: {title: search_denied, status: 403, code: search_denied, detail: 未获公开检索授权}
   cases:

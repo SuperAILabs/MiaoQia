@@ -284,7 +284,7 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "scopes": {"type": "text", "analyzer": "cjk"},
 	      "sme_policies": {"type": "text", "analyzer": "cjk"},
 	      "evaluation_methods": {"type": "keyword"},
-	      "semantic_tags": {"type": "text", "analyzer": "cjk"},
+	      "semantic_tags": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "flexible_attributes": {"type": "text", "analyzer": "cjk"},
 	      "decision_brief": {"type": "text", "analyzer": "cjk"},
 	      "consortium_allowed": {"type": "boolean"},

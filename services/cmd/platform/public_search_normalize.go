@@ -28,8 +28,16 @@ var macroRegionProvinces = map[string][]string{
 	"西南地区": {"500000", "510000", "520000", "530000", "540000"},
 	"西北": {"610000", "620000", "630000", "640000", "650000"},
 	"西北地区": {"610000", "620000", "630000", "640000", "650000"},
-	"东北": {"210000", "220000", "230000"},
-	"东北地区": {"210000", "220000", "230000"},
+	"东北":    {"210000", "220000", "230000"},
+	"东北地区":  {"210000", "220000", "230000"},
+	"长三角":   {"310000", "320000", "330000", "340000"},
+	"长三角地区": {"310000", "320000", "330000", "340000"},
+	"珠三角":   {"440000"},
+	"大湾区":   {"440000"},
+	"粤港澳大湾区": {"440000"},
+	"京津冀":   {"110000", "120000", "130000"},
+	"成渝":    {"500000", "510000"},
+	"成渝地区":  {"500000", "510000"},
 }
 
 var regionNameToCode = map[string]string{
@@ -121,6 +129,43 @@ var regionNameToCode = map[string]string{
 	"呼和浩特市": "150100", "呼和浩特": "150100", "兰州市": "620100", "兰州": "620100",
 	"银川市": "640100", "银川": "640100", "西宁市": "630100", "西宁": "630100",
 	"乌鲁木齐市": "650100", "乌鲁木齐": "650100", "拉萨市": "540100", "拉萨": "540100",
+	"万州区": "500101", "万州": "500101",
+}
+
+var codeToRegionName = func() map[string]string {
+	m := map[string]string{
+		"110000": "北京市", "120000": "天津市", "310000": "上海市", "500000": "重庆市",
+		"500101": "重庆市万州区", "320281": "江阴市", "320581": "常熟市",
+		"320582": "张家港市", "320583": "昆山市", "320585": "太仓市",
+		"360429": "湖口县", "360828": "万安县", "361021": "南城县", "361025": "乐安县", "361123": "玉山县",
+		"510726": "北川羌族自治县", "659010": "胡杨河市", "653227": "民丰县",
+	}
+	for name, code := range regionNameToCode {
+		cur, exists := m[code]
+		if !exists || (strings.HasSuffix(name, "市") || strings.HasSuffix(name, "省") || strings.HasSuffix(name, "自治区")) && len(name) >= len(cur) {
+			m[code] = name
+		}
+	}
+	return m
+}()
+
+func regionCodeToName(code string) string {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return ""
+	}
+	if name, ok := codeToRegionName[trimmed]; ok {
+		return name
+	}
+	if len(trimmed) == 6 {
+		if name, ok := codeToRegionName[trimmed[:4]+"00"]; ok {
+			return name
+		}
+		if name, ok := codeToRegionName[trimmed[:2]+"0000"]; ok {
+			return name
+		}
+	}
+	return ""
 }
 
 var noticeTypeAliases = map[string]string{
@@ -162,7 +207,8 @@ var subjectCategoryAliases = map[string]string{
 	"交通运输": "transport_logistics", "物流": "transport_logistics", "轨道交通": "transport_logistics", "快递运输": "transport_logistics",
 	"金融": "financial_legal_admin", "保险": "financial_legal_admin", "法律": "financial_legal_admin", "审计": "financial_legal_admin", "财务": "financial_legal_admin",
 	"信息化": "it_software", "软件": "it_software", "软件开发": "it_software", "信息系统": "it_software", "云计算": "it_software", "大数据": "it_software", "it": "it_software", "网络": "it_software",
-	"安防": "security_weak_current", "弱电": "security_weak_current", "智能化": "security_weak_current", "智慧安防": "security_weak_current", "系统集成": "security_weak_current",
+	"安防": "security_weak_current", "弱电": "security_weak_current", "智能化": "security_weak_current", "智慧安防": "security_weak_current", "系统集成": "security_weak_current", "安防运维": "security_weak_current",
+	"IT运维": "it_software", "信息系统运维": "it_software", "系统运维": "it_software",
 	"医疗": "medical_equipment", "医疗设备": "medical_equipment", "医疗器械": "medical_equipment", "医用耗材": "medical_equipment", "药品": "medical_equipment", "医疗卫生": "medical_equipment",
 	"工业设备": "industrial_equipment", "机械设备": "industrial_equipment", "通用设备": "industrial_equipment", "机电设备": "industrial_equipment", "特种设备": "industrial_equipment",
 	"教育": "education_research", "科研": "education_research", "教学设备": "education_research", "实验室": "education_research", "科研仪器": "education_research",
@@ -181,7 +227,8 @@ var methodAliases = map[string]string{
 	"询价":            "inquiry",
 	"单一来源":          "single_source",
 	"框架协议":          "framework",
-	"比选":            "comparison",
+	"比选":            "comparison", "公开比选": "comparison",
+	"询比":            "comparison", "询比采购": "comparison", "公开询比": "comparison", "邀请询比": "comparison",
 	"直接采购":          "direct",
 	"电商采购":          "e_mall", "电子卖场": "e_mall", "网上超市": "e_mall",
 	"公开遴选":          "selection", "遴选": "selection",
@@ -301,11 +348,27 @@ func normalizeRegionsSlice(single string, list []string) (string, []string, stri
 	return normSingle, normList, ""
 }
 
+func toHalfwidthASCII(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= 0xFF01 && r <= 0xFF5E:
+			b.WriteRune(r - 0xFEE0)
+		case r == 0x3000:
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // normalizePublicSearchRequest translates friendly Chinese region names, macro-regions, and
 // procurement domain enums/aliases into canonical query codes before handing off to search/authority.
 func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.PublicSearchRequest, string) {
 	q := req.Query
-	q.Identifier = strings.TrimSpace(q.Identifier)
+	q.Identifier = strings.TrimSpace(toHalfwidthASCII(q.Identifier))
 	q.Domain = strings.TrimSpace(q.Domain)
 	var conflictDetail string
 	q.Region, q.Regions, conflictDetail = normalizeRegionsSlice(q.Region, q.Regions)
@@ -320,6 +383,7 @@ func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.
 	q.TradingSystem = mapScalarAlias(q.TradingSystem, tradingSystemAliases)
 	q.TradingSystems = mapSliceAliases(q.TradingSystems, tradingSystemAliases)
 	q.EvaluationMethod = mapScalarAlias(q.EvaluationMethod, evaluationMethodAliases)
+	q.EvaluationMethods = mapSliceAliases(q.EvaluationMethods, evaluationMethodAliases)
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.Tags = mapSliceAliases(q.Tags, nil)
 	req.Query = q
@@ -412,7 +476,7 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		{"query.regions", q.Regions}, {"query.notice_types", q.NoticeTypes},
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
 		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},
-		{"query.tags", q.Tags},
+		{"query.tags", q.Tags}, {"query.evaluation_methods", q.EvaluationMethods},
 	} {
 		if len(l.vals) > normMaxPublicFilterItems {
 			return fmt.Sprintf("%s 元素数量（%d）超过上限 %d", l.name, len(l.vals), normMaxPublicFilterItems)
@@ -424,4 +488,51 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		}
 	}
 	return ""
+}
+
+var (
+	noticeTypeCodeLabels = map[string]string{
+		"intent": "采购意向", "plan": "招标计划", "prequalification": "资格预审",
+		"tender": "招标公告", "negotiation": "竞争性谈判", "consultation": "竞争性磋商",
+		"inquiry": "询价公告", "single_source": "单一来源", "framework": "框架协议",
+		"amendment": "更正公告", "clarification": "澄清公告", "termination": "终止公告",
+		"candidate": "中标候选人公示", "award": "中标公告", "failure": "流标/废标",
+		"contract": "合同公告", "acceptance": "验收公告", "price_limit": "最高限价",
+		"supplier_enrollment": "供应商征集",
+	}
+	procurementCategoryCodeLabels = map[string]string{
+		"goods": "货物", "works": "工程", "services": "服务",
+	}
+	subjectCategoryCodeLabels = map[string]string{
+		"construction_engineering": "房屋建筑工程", "municipal_infrastructure": "市政基础设施",
+		"water_conservancy_agriculture": "水利农林", "electrical_power": "电力电气",
+		"consulting_design": "勘察设计监理", "property_service": "物业管理服务",
+		"environmental_protection": "环保环卫水务", "transport_logistics": "交通运输物流",
+		"financial_legal_admin": "金融法律审计", "it_software": "信息化软件",
+		"security_weak_current": "安防弱电集成", "medical_equipment": "医疗器械设备",
+		"industrial_equipment": "工业机电设备", "education_research": "教育科研仪器",
+		"building_materials": "建筑材料", "office_supplies": "办公设备家具",
+		"food_catering": "食堂食材餐饮", "vehicles_fuel": "车辆燃油",
+		"other": "其他",
+	}
+)
+
+func labelFacetBuckets(buckets []searchapi.PublicFacetBucket, lookup func(string) string) {
+	for i := range buckets {
+		if buckets[i].Label == "" {
+			if label := lookup(buckets[i].Value); label != "" {
+				buckets[i].Label = label
+			}
+		}
+	}
+}
+
+func enrichPublicSearchPageLabels(page *searchapi.PublicSearchPage) {
+	if page == nil || page.Facets == nil {
+		return
+	}
+	labelFacetBuckets(page.Facets.Regions, regionCodeToName)
+	labelFacetBuckets(page.Facets.NoticeTypes, func(v string) string { return noticeTypeCodeLabels[v] })
+	labelFacetBuckets(page.Facets.ProcurementCategories, func(v string) string { return procurementCategoryCodeLabels[v] })
+	labelFacetBuckets(page.Facets.Categories, func(v string) string { return subjectCategoryCodeLabels[v] })
 }

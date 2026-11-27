@@ -9,6 +9,7 @@ from miaoqia.sdk.corpus import _validator
 from miaoqia.sdk.validation import evidence_links, validate_extraction as validate_integrity, validate_field_quotes
 from miaoqia_pack_procurement.extractors.llm_verified import (
     ModelVerifiedNoticeExtractor,
+    is_complete_notice_fact,
     verify_model_extraction,
 )
 from miaoqia_pack_procurement.validation import validate
@@ -1156,3 +1157,96 @@ def test_tiered_verification_lenient_grounding_and_rule_llm_diff():
     assert diff["fields"]["buyer"]["status"] == "conflict"
     assert diff["fields"]["budget"]["status"] == "llm_fill"
     assert diff["summary"] == {"agree": 1, "conflict": 1, "llm_fill": 1, "rule_only": 0}
+
+
+def test_slice2c_precision_guardrails_amendment_auth_medical_and_soe():
+    def _doc(snp: str, title: str, body: list[str]) -> Document:
+        blocks = [{"index": 0, "kind": "heading", "text": title}]
+        for idx, line in enumerate(body, start=1):
+            blocks.append({"index": idx, "kind": "paragraph", "text": line})
+        return Document({
+            "snapshot_ref": snp,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": blocks,
+        })
+
+    # 1. Amendment title coerced from tender -> amendment with valid amendment section;
+    #    false authorization_required on commuter shuttle reset to False; SOE trading_system fixed.
+    amend_doc = _doc(
+        "snp_" + "B" * 26,
+        "中国邮政丹东职工通勤服务采购更正公告3",
+        [
+            "采购人：中国邮政集团有限公司丹东市分公司",
+            "更正内容：调整通勤班车线路并须提交法定代表人授权委托书及道路运输经营许可证。",
+        ],
+    )
+    ctx1 = ExtractionContext(amend_doc, "proc.llm-verified@0.1.0")
+    res1 = verify_model_extraction(
+        amend_doc,
+        ctx1,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "trading_system": "government_procurement",
+            "title_quote": "中国邮政丹东职工通勤服务采购更正公告3",
+            "amendment_summary_quote": "调整通勤班车线路并须提交法定代表人授权委托书及道路运输经营许可证。",
+            "buyer_quote": "中国邮政集团有限公司丹东市分公司",
+            "lots": [{"lot_key": "1", "authorization_required": True}],
+        },
+    )
+    assert res1.facts
+    f1 = res1.facts[0]
+    assert f1["notice_type"] == "amendment"
+    assert f1["trading_system"] == "soe_procurement"
+    assert f1["amendment"]["summary"]["value"].startswith("调整通勤班车线路")
+    assert f1["lots"][0]["authorization_required"] is False
+    assert is_complete_notice_fact(f1)
+    assert not validate_extraction(amend_doc, res1.facts, ctx1.evidence)
+
+    # 2. Employee physical exam decouples medical_equipment; genuine manufacturer warranty keeps authorization_required=True.
+    exam_doc = _doc(
+        "snp_" + "C" * 26,
+        "中国铁塔江西分公司2026年员工体检服务采购项目招标公告",
+        [
+            "采购人：中国铁塔股份有限公司江西省分公司",
+            "投标人须提供法定代表人授权书。",
+        ],
+    )
+    ctx2 = ExtractionContext(exam_doc, "proc.llm-verified@0.1.0")
+    res2 = verify_model_extraction(
+        exam_doc,
+        ctx2,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "trading_system": "government_procurement",
+            "title_quote": "中国铁塔江西分公司2026年员工体检服务采购项目招标公告",
+            "buyer_quote": "中国铁塔股份有限公司江西省分公司",
+            "subject_categories": [{"code": "medical_equipment", "evidence_quote": "员工体检"}],
+            "lots": [{"lot_key": "1", "authorization_required": True}],
+        },
+    )
+    assert res2.facts
+    f2 = res2.facts[0]
+    assert f2["trading_system"] == "soe_procurement"
+    assert not f2.get("subject_categories")
+    assert f2["lots"][0]["authorization_required"] is False
+
+    mri_doc = _doc(
+        "snp_" + "D" * 26,
+        "阜阳市第二人民医院3.0T磁共振设备采购公告",
+        ["须提供制造商5年质保承诺。"],
+    )
+    ctx3 = ExtractionContext(mri_doc, "proc.llm-verified@0.1.0")
+    res3 = verify_model_extraction(
+        mri_doc,
+        ctx3,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "阜阳市第二人民医院3.0T磁共振设备采购公告",
+            "lots": [{"lot_key": "1", "authorization_required": True}],
+        },
+    )
+    assert res3.facts[0]["lots"][0]["authorization_required"] is True

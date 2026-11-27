@@ -141,4 +141,39 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 			t.Fatalf("body=%s: detail=%q missing %q", tc.body, detail, tc.wantSubstr)
 		}
 	}
+
+	// 3. Slice 2C fixes: fullwidth identifier, 询比采购/公开比选, 长三角 macro region, evaluation_methods plural, and facet Chinese labels.
+	slice2cReq, slice2cConflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query: searchapi.PublicQuery{
+			Identifier:        "ＺＷＫ２６００８３",
+			Regions:           []string{"长三角"},
+			Methods:           []string{"询比采购", "询比", "公开比选"},
+			EvaluationMethods: []string{"综合评分法", "最低评标价法"},
+		},
+	})
+	if slice2cConflict != "" || slice2cReq.Query.Identifier != "ZWK260083" ||
+		!slices.Equal(slice2cReq.Query.Regions, []string{"310000", "320000", "330000", "340000"}) ||
+		!slices.Equal(slice2cReq.Query.Methods, []string{"comparison"}) ||
+		!slices.Equal(slice2cReq.Query.EvaluationMethods, []string{"comprehensive_scoring", "lowest_price"}) {
+		t.Fatalf("unexpected slice2c normalization: conflict=%q query=%+v", slice2cConflict, slice2cReq.Query)
+	}
+	if got := regionCodeToName("340100"); got != "合肥市" {
+		t.Fatalf("regionCodeToName(340100) = %q, want 合肥市", got)
+	}
+	page := searchapi.PublicSearchPage{
+		Facets: &searchapi.PublicSearchFacets{
+			Regions:               []searchapi.PublicFacetBucket{{Value: "340100", Count: 5}},
+			NoticeTypes:           []searchapi.PublicFacetBucket{{Value: "candidate", Count: 3}},
+			ProcurementCategories: []searchapi.PublicFacetBucket{{Value: "goods", Count: 2}},
+			Categories:            []searchapi.PublicFacetBucket{{Value: "medical_equipment", Count: 4}},
+		},
+	}
+	enrichPublicSearchPageLabels(&page)
+	if page.Facets.Regions[0].Label != "合肥市" ||
+		page.Facets.NoticeTypes[0].Label != "中标候选人公示" ||
+		page.Facets.ProcurementCategories[0].Label != "货物" ||
+		page.Facets.Categories[0].Label != "医疗器械设备" {
+		t.Fatalf("unexpected enriched facet labels: %+v", page.Facets)
+	}
 }

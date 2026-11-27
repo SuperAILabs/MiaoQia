@@ -89,14 +89,14 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 				Source []string            `json:"_source"`
 				Query  json.RawMessage     `json:"query"`
 				PIT    struct{ ID string } `json:"pit"`
-				Total  bool                `json:"track_total_hits"`
+				Total  int                 `json:"track_total_hits"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
 				t.Error(err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if r.URL.Query().Get("allow_partial_search_results") != "false" || query.Total || query.PIT.ID != pit ||
+			if r.URL.Query().Get("allow_partial_search_results") != "false" || query.Total != 10000 || query.PIT.ID != pit ||
 				len(query.Source) != 1 || query.Source[0] != "ref" {
 				t.Error("search requested unnecessary or incomplete candidate data")
 			}
@@ -176,7 +176,7 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{deniedFixtureText, "hidden-before", "hidden-end", "revoke-next", pit, `"total"`, "sensitive_bucket"} {
+	for _, private := range []string{deniedFixtureText, "hidden-before", "hidden-end", "revoke-next", pit, `"total":937`, "937", "sensitive_bucket"} {
 		if strings.Contains(string(encoded), private) {
 			t.Fatalf("page leaked %q", private)
 		}
@@ -499,10 +499,18 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 			buf := new(bytes.Buffer)
 			_, _ = buf.ReadFrom(r.Body)
 			capturedBodies = append(capturedBodies, buf.Bytes())
-			putPublicJSON(t, w, map[string]any{"hits": map[string]any{"hits": []any{
-				map[string]any{"_source": map[string]any{"ref": ref1}, "sort": []any{sortVal, publicKey(ref1)}},
-				map[string]any{"_source": map[string]any{"ref": ref2}, "sort": []any{"-Infinity", publicKey(ref2)}},
-			}}})
+			putPublicJSON(t, w, map[string]any{
+				"hits": map[string]any{
+					"total": map[string]any{"value": 42, "relation": "eq"},
+					"hits": []any{
+						map[string]any{"_source": map[string]any{"ref": ref1}, "sort": []any{sortVal, publicKey(ref1)}},
+						map[string]any{"_source": map[string]any{"ref": ref2}, "sort": []any{"-Infinity", publicKey(ref2)}},
+					},
+				},
+				"aggregations": map[string]any{
+					"regions": map[string]any{"buckets": []map[string]any{{"key": "340100", "doc_count": 12}}},
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -646,5 +654,114 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 	multiBody := capturedBodies[len(capturedBodies)-1]
 	if bytes.Contains(multiBody, []byte(`"minimum_should_match":1`)) {
 		t.Fatalf("multi-token text should not use identifier should fallback: %s", multiBody)
+	}
+
+	// 6. Verify requirements in multi_match, track_total_hits, aggregations, and evaluation_methods filter.
+	for _, needle := range []string{
+		`"requirements^1.5"`,
+		`"track_total_hits":10000`,
+		`"semantic_tags.raw"`,
+	} {
+		if !bytes.Contains(body, []byte(needle)) {
+			t.Fatalf("OpenSearch DSL missing %s in %s", needle, body)
+		}
+	}
+	if pEval, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 1,
+		Sort:     api.PublicSortPublishedDesc,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, EvaluationMethods: []string{"comprehensive_scoring"}},
+	}); err != nil || len(pEval.Hits) != 1 || pEval.TotalHits == nil || *pEval.TotalHits != 42 || pEval.TotalRelation != "eq" ||
+		pEval.Facets == nil || len(pEval.Facets.Regions) != 1 || pEval.Facets.Regions[0].Value != "340100" || pEval.Facets.Regions[0].Count != 12 {
+		t.Fatalf("evaluation_methods/total/facets search failed: page=%+v err=%v", pEval, err)
+	}
+	evalBody := capturedBodies[len(capturedBodies)-1]
+	if !bytes.Contains(evalBody, []byte(`{"terms":{"evaluation_methods":["comprehensive_scoring"]}}`)) {
+		t.Fatalf("expected evaluation_methods terms filter in %s", evalBody)
+	}
+}
+
+func TestPublicSearchZeroAuthorizedHitsSuppressesTotalHitsAndFacets(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-mask-"+generation, "mq-public-mask-current"
+	activation := generation + ":1795068000000"
+	ref := api.PublicRef{Kind: api.PublicNotice, Domain: "procurement", ID: "ntc_01TEST00000000000000000001", Version: "1"}
+	var returnDocs, authorizeDocs bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]string{"pit_id": "pit-mask-1"})
+		case "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]any{"succeeded": true})
+		case "/_search":
+			hits := []map[string]any{}
+			if returnDocs {
+				hits = append(hits, map[string]any{
+					"_source": map[string]any{"ref": ref},
+					"sort":    []any{1795068000000, publicKey(ref)},
+				})
+			}
+			putPublicJSON(t, w, map[string]any{
+				"hits": map[string]any{
+					"hits":  hits,
+					"total": map[string]any{"value": 937, "relation": "eq"},
+				},
+				"aggregations": map[string]any{
+					"regions": map[string]any{
+						"buckets": []map[string]any{{"key": "330100", "doc_count": 937}},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "mask", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(index, publicAuthorityFunc(func(ctx context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		if !authorizeDocs {
+			return []api.PublicHit{}, nil
+		}
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r, Excerpt: "ok"})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := reqctx.With(t.Context(), publicUser())
+	req := api.PublicSearchRequest{PageSize: 10, Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}}
+
+	// 1. Authorized hits preserve real OpenSearch totals & facets.
+	returnDocs, authorizeDocs = true, true
+	okPage, err := searcher.Search(ctx, req)
+	if err != nil || len(okPage.Hits) != 1 || okPage.TotalHits == nil || *okPage.TotalHits != 937 || okPage.TotalRelation != "eq" ||
+		okPage.Facets == nil || len(okPage.Facets.Regions) != 1 || okPage.Facets.Regions[0].Value != "330100" {
+		t.Fatalf("authorized page mismatch: %+v err=%v", okPage, err)
+	}
+
+	// 2. Non-empty candidates withheld by authority must zero total_hits and strip facets.
+	returnDocs, authorizeDocs = true, false
+	maskedPage, err := searcher.Search(ctx, req)
+	if err != nil || len(maskedPage.Hits) != 0 || maskedPage.TotalHits == nil || *maskedPage.TotalHits != 0 ||
+		maskedPage.TotalRelation != "eq" || maskedPage.Facets != nil {
+		t.Fatalf("authority-withheld zero hits leaked total/facets: %+v err=%v", maskedPage, err)
+	}
+
+	// 3. Empty OpenSearch candidates must also zero total_hits and strip facets.
+	returnDocs, authorizeDocs = false, false
+	emptyPage, err := searcher.Search(ctx, req)
+	if err != nil || len(emptyPage.Hits) != 0 || emptyPage.TotalHits == nil || *emptyPage.TotalHits != 0 ||
+		emptyPage.TotalRelation != "eq" || emptyPage.Facets != nil {
+		t.Fatalf("zero-candidate page leaked total/facets: %+v err=%v", emptyPage, err)
 	}
 }

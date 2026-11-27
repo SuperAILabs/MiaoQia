@@ -186,6 +186,39 @@ func (s *OptPublicHitSummary) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes PublicSearchFacets as json.
+func (o OptPublicSearchFacets) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes PublicSearchFacets from json.
+func (o *OptPublicSearchFacets) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicSearchFacets to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicSearchFacets) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicSearchFacets) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes PublicSearchPageHitsItemLocator as json.
 func (o OptPublicSearchPageHitsItemLocator) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -215,6 +248,39 @@ func (s OptPublicSearchPageHitsItemLocator) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptPublicSearchPageHitsItemLocator) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicSearchPageTotalRelation as json.
+func (o OptPublicSearchPageTotalRelation) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicSearchPageTotalRelation from json.
+func (o *OptPublicSearchPageTotalRelation) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicSearchPageTotalRelation to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicSearchPageTotalRelation) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicSearchPageTotalRelation) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -485,6 +551,136 @@ func (s *Problem) UnmarshalJSON(data []byte) error {
 }
 
 // Encode implements json.Marshaler.
+func (s *PublicFacetBucket) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *PublicFacetBucket) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("value")
+		e.Str(s.Value)
+	}
+	{
+		if s.Label.Set {
+			e.FieldStart("label")
+			s.Label.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("count")
+		e.Int64(s.Count)
+	}
+}
+
+var jsonFieldsNameOfPublicFacetBucket = [3]string{
+	0: "value",
+	1: "label",
+	2: "count",
+}
+
+// Decode decodes PublicFacetBucket from json.
+func (s *PublicFacetBucket) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicFacetBucket to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "value":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.Value = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"value\"")
+			}
+		case "label":
+			if err := func() error {
+				s.Label.Reset()
+				if err := s.Label.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"label\"")
+			}
+		case "count":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int64()
+				s.Count = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"count\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicFacetBucket")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000101,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfPublicFacetBucket) {
+					name = jsonFieldsNameOfPublicFacetBucket[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *PublicFacetBucket) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicFacetBucket) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *PublicHitSummary) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -509,6 +705,12 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		if s.Region.Set {
 			e.FieldStart("region")
 			s.Region.Encode(e)
+		}
+	}
+	{
+		if s.RegionName.Set {
+			e.FieldStart("region_name")
+			s.RegionName.Encode(e)
 		}
 	}
 	{
@@ -564,6 +766,16 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 			e.FieldStart("winners")
 			e.ArrStart()
 			for _, elem := range s.Winners {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Candidates != nil {
+			e.FieldStart("candidates")
+			e.ArrStart()
+			for _, elem := range s.Candidates {
 				e.Str(elem)
 			}
 			e.ArrEnd()
@@ -641,28 +853,30 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [21]string{
+var jsonFieldsNameOfPublicHitSummary = [23]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
-	3:  "published_at",
-	4:  "deadline_at",
-	5:  "doc_obtain_end_at",
-	6:  "budget_cny",
-	7:  "max_price_cny",
-	8:  "award_amount_cny",
-	9:  "effective_amount_cny",
-	10: "buyer",
-	11: "winners",
-	12: "categories",
-	13: "evaluation_method",
-	14: "consortium_allowed",
-	15: "authorization_required",
-	16: "sme_policy",
-	17: "brands",
-	18: "semantic_tags",
-	19: "decision_brief",
-	20: "flexible_attributes",
+	3:  "region_name",
+	4:  "published_at",
+	5:  "deadline_at",
+	6:  "doc_obtain_end_at",
+	7:  "budget_cny",
+	8:  "max_price_cny",
+	9:  "award_amount_cny",
+	10: "effective_amount_cny",
+	11: "buyer",
+	12: "winners",
+	13: "candidates",
+	14: "categories",
+	15: "evaluation_method",
+	16: "consortium_allowed",
+	17: "authorization_required",
+	18: "sme_policy",
+	19: "brands",
+	20: "semantic_tags",
+	21: "decision_brief",
+	22: "flexible_attributes",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -702,6 +916,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"region\"")
+			}
+		case "region_name":
+			if err := func() error {
+				s.RegionName.Reset()
+				if err := s.RegionName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"region_name\"")
 			}
 		case "published_at":
 			if err := func() error {
@@ -801,6 +1025,25 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winners\"")
+			}
+		case "candidates":
+			if err := func() error {
+				s.Candidates = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Candidates = append(s.Candidates, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"candidates\"")
 			}
 		case "categories":
 			if err := func() error {
@@ -1064,6 +1307,192 @@ func (s *PublicHitSummaryFlexibleAttributesItem) UnmarshalJSON(data []byte) erro
 }
 
 // Encode implements json.Marshaler.
+func (s *PublicSearchFacets) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *PublicSearchFacets) encodeFields(e *jx.Encoder) {
+	{
+		if s.Regions != nil {
+			e.FieldStart("regions")
+			e.ArrStart()
+			for _, elem := range s.Regions {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.NoticeTypes != nil {
+			e.FieldStart("notice_types")
+			e.ArrStart()
+			for _, elem := range s.NoticeTypes {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ProcurementCategories != nil {
+			e.FieldStart("procurement_categories")
+			e.ArrStart()
+			for _, elem := range s.ProcurementCategories {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Categories != nil {
+			e.FieldStart("categories")
+			e.ArrStart()
+			for _, elem := range s.Categories {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.SemanticTags != nil {
+			e.FieldStart("semantic_tags")
+			e.ArrStart()
+			for _, elem := range s.SemanticTags {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+}
+
+var jsonFieldsNameOfPublicSearchFacets = [5]string{
+	0: "regions",
+	1: "notice_types",
+	2: "procurement_categories",
+	3: "categories",
+	4: "semantic_tags",
+}
+
+// Decode decodes PublicSearchFacets from json.
+func (s *PublicSearchFacets) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicSearchFacets to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "regions":
+			if err := func() error {
+				s.Regions = make([]PublicFacetBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicFacetBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.Regions = append(s.Regions, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"regions\"")
+			}
+		case "notice_types":
+			if err := func() error {
+				s.NoticeTypes = make([]PublicFacetBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicFacetBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.NoticeTypes = append(s.NoticeTypes, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_types\"")
+			}
+		case "procurement_categories":
+			if err := func() error {
+				s.ProcurementCategories = make([]PublicFacetBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicFacetBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ProcurementCategories = append(s.ProcurementCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"procurement_categories\"")
+			}
+		case "categories":
+			if err := func() error {
+				s.Categories = make([]PublicFacetBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicFacetBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "semantic_tags":
+			if err := func() error {
+				s.SemanticTags = make([]PublicFacetBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicFacetBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.SemanticTags = append(s.SemanticTags, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"semantic_tags\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicSearchFacets")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *PublicSearchFacets) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicSearchFacets) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *PublicSearchPage) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -1083,6 +1512,24 @@ func (s *PublicSearchPage) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.TotalHits.Set {
+			e.FieldStart("total_hits")
+			s.TotalHits.Encode(e)
+		}
+	}
+	{
+		if s.TotalRelation.Set {
+			e.FieldStart("total_relation")
+			s.TotalRelation.Encode(e)
+		}
+	}
+	{
+		if s.Facets.Set {
+			e.FieldStart("facets")
+			s.Facets.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("hits")
 		e.ArrStart()
 		for _, elem := range s.Hits {
@@ -1092,10 +1539,13 @@ func (s *PublicSearchPage) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchPage = [3]string{
+var jsonFieldsNameOfPublicSearchPage = [6]string{
 	0: "indexed_as_of",
 	1: "next_cursor",
-	2: "hits",
+	2: "total_hits",
+	3: "total_relation",
+	4: "facets",
+	5: "hits",
 }
 
 // Decode decodes PublicSearchPage from json.
@@ -1129,8 +1579,38 @@ func (s *PublicSearchPage) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"next_cursor\"")
 			}
+		case "total_hits":
+			if err := func() error {
+				s.TotalHits.Reset()
+				if err := s.TotalHits.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_hits\"")
+			}
+		case "total_relation":
+			if err := func() error {
+				s.TotalRelation.Reset()
+				if err := s.TotalRelation.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_relation\"")
+			}
+		case "facets":
+			if err := func() error {
+				s.Facets.Reset()
+				if err := s.Facets.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"facets\"")
+			}
 		case "hits":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
 				s.Hits = make([]PublicSearchPageHitsItem, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -1157,7 +1637,7 @@ func (s *PublicSearchPage) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000101,
+		0b00100001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -1769,6 +2249,46 @@ func (s *PublicSearchPageHitsItemRefKind) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes PublicSearchPageTotalRelation as json.
+func (s PublicSearchPageTotalRelation) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicSearchPageTotalRelation from json.
+func (s *PublicSearchPageTotalRelation) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicSearchPageTotalRelation to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicSearchPageTotalRelation(v) {
+	case PublicSearchPageTotalRelationEq:
+		*s = PublicSearchPageTotalRelationEq
+	case PublicSearchPageTotalRelationGte:
+		*s = PublicSearchPageTotalRelationGte
+	default:
+		*s = PublicSearchPageTotalRelation(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicSearchPageTotalRelation) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicSearchPageTotalRelation) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode implements json.Marshaler.
 func (s *PublicSearchRequest) Encode(e *jx.Encoder) {
 	e.ObjStart()
@@ -2120,6 +2640,16 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.EvaluationMethods != nil {
+			e.FieldStart("evaluation_methods")
+			e.ArrStart()
+			for _, elem := range s.EvaluationMethods {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.ConsortiumAllowed.Set {
 			e.FieldStart("consortium_allowed")
 			s.ConsortiumAllowed.Encode(e)
@@ -2217,7 +2747,7 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [44]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [45]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -2246,22 +2776,23 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [44]string{
 	25: "tag",
 	26: "tags",
 	27: "evaluation_method",
-	28: "consortium_allowed",
-	29: "authorization_required",
-	30: "min_budget_cny",
-	31: "max_budget_cny",
-	32: "min_max_price_cny",
-	33: "max_max_price_cny",
-	34: "min_award_cny",
-	35: "max_award_cny",
-	36: "min_amount_cny",
-	37: "max_amount_cny",
-	38: "from",
-	39: "before",
-	40: "deadline_from",
-	41: "deadline_before",
-	42: "doc_obtain_from",
-	43: "doc_obtain_before",
+	28: "evaluation_methods",
+	29: "consortium_allowed",
+	30: "authorization_required",
+	31: "min_budget_cny",
+	32: "max_budget_cny",
+	33: "min_max_price_cny",
+	34: "max_max_price_cny",
+	35: "min_award_cny",
+	36: "max_award_cny",
+	37: "min_amount_cny",
+	38: "max_amount_cny",
+	39: "from",
+	40: "before",
+	41: "deadline_from",
+	42: "deadline_before",
+	43: "doc_obtain_from",
+	44: "doc_obtain_before",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -2614,6 +3145,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"evaluation_method\"")
+			}
+		case "evaluation_methods":
+			if err := func() error {
+				s.EvaluationMethods = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.EvaluationMethods = append(s.EvaluationMethods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evaluation_methods\"")
 			}
 		case "consortium_allowed":
 			if err := func() error {

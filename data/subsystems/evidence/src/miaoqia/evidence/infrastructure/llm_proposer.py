@@ -244,6 +244,8 @@ class ProcurementExtractionCandidate(BaseModel):
         "candidate",
         "contract",
         "intent",
+        "amendment",
+        "clarification",
         "inquiry",
         "consultation",
         "negotiation",
@@ -268,6 +270,7 @@ class ProcurementExtractionCandidate(BaseModel):
         "other",
     ] | None
     title_quote: str | None
+    amendment_summary_quote: str | None
     notice_code_quote: str | None
     project_code_quote: str | None
     approval_code_quote: str | None
@@ -304,15 +307,18 @@ TIERED EXTRACTION RULES:
 1. First decide `is_procurement_notice`: set false ONLY when the page is clearly NOT a procurement/bidding/contract/intent notice (e.g., holiday notice, website maintenance, policy news, blank/error page).
 2. Extract as many explicitly stated fields as possible in this single pass; set absent/uncertain scalar fields to null (or [] for lists). NEVER guess or fabricate values.
 3. LEVEL 1 (STRICT VERBATIM HARD FACTS): Every `*_quote` value and `subject_categories[].evidence_quote` MUST appear VERBATIM inside the numbered document blocks (exact characters, no paraphrasing, no punctuation changes).
-4. ORGANIZATION PURITY: For `buyer_quote`, `agency_quote`, `project_owner_quote`, `supplier_quote`, `single_source_supplier_quote`, and `bidder_quote`, quote ONLY the pure organization name without leading labels such as "采购人：" or "招标人：". Never put "详见附件" or table column headers ("名称", "包件号") as an organization name.
-5. MONEY SAFETY: Quote exact money text with its unit (e.g. "350万元" or "1280000.00元"). NEVER put percentages/discounts/rates (e.g. "92.5%") or agency service fees into budget/max_price/award_amount/price fields.
-6. RESULT SEMANTICS: For `stage="candidate"` or `result_kind="framework_shortlist"`, NEVER set `is_winner=true`. If winners/results are explicitly deferred to an attachment (e.g. "详见附件"), populate `result_details_pending_quote` verbatim.
-7. SUBJECT CATEGORIES: Output 1 to 3 items in `subject_categories` choosing from the schema's 18 allowed codes. Each `evidence_quote` MUST be an exact verbatim substring of `title_quote`.
-8. LOTS & RICH DETAILS: Use `lot_key: "1"` when the notice is not split into multiple lots. Extract lot-level `name_quote`, `procurement_category`, `budget_quote`/`max_price_quote`, `evaluation_method`, `consortium_allowed`, `authorization_required`, `deadlines`, core procurement `items` (name, spec, quantity/unit, `brand_required_quote`, `model_required_quote`, unit_price), `requirements`, `conditions`, `contacts`, and `bid_results` (including `awarded_items`).
-9. LEVEL 2 (`flexible_attributes`, up to 10 items): Extract important non-fixed commercial/technical highlights normalized cleanly for search & comparison (e.g., key="质保期", value="3年原厂全保"; key="交付周期", value="合同签订后30日内"; key="是否接受进口", value="否"; key="核心参数", value="64排128层"; key="付款方式", value="验收合格后付95%"). Each item MUST carry a verbatim/near-verbatim `evidence_quote` from the document.
-10. LEVEL 3 (`semantic_tags` up to 8 items + `decision_brief`):
-   - `semantic_tags`: concise high-signal business tags useful for B2B buyers/bidders (e.g., "三甲医院", "智慧园区", "信创替代", "维保服务", "专门面向中小企业", "集采框架"), each anchored with an `evidence_quote`.
-   - `decision_brief`: a concise 1-2 sentence (20-160 Chinese chars) bid-decision summary stating who is procuring what, key budget/limit if explicitly stated, and top qualification/commercial takeaways. NEVER invent or extrapolate numbers; anchor `evidence_quote` to a supporting passage or the notice title.
+4. NOTICE_TYPE & AMENDMENTS: Notices whose title/content clearly indicates a correction/modification/postponement (`更正公告`/`变更公告`/`修改公告`/`延期公告`/`补充公告`) MUST set `notice_type="amendment"` (and pure `澄清`/`答疑` sets `"clarification"`), NEVER `"tender"`. Quote the core amendment clause verbatim in `amendment_summary_quote` (or set null if unavailable).
+5. ORGANIZATION PURITY: For `buyer_quote`, `agency_quote`, `project_owner_quote`, `supplier_quote`, `single_source_supplier_quote`, and `bidder_quote`, quote ONLY the pure organization name without leading labels (`采购人：` / `招标人：` / `联合体牵头人：`) or trailing credit codes (`（统一社会信用代码：...）`). Never put `详见附件` or table column headers (`名称`, `包件号`).
+6. LOCATION & TRADING_SYSTEM ACCURACY:
+   - For `location_quote`, quote the project implementation site or local buyer city/province; for co-brand hospitals (e.g., `北京天坛医院安徽医院` located in Anhui), quote ONLY the local host region (`安徽` or the local city), NEVER `北京`/`上海`; NEVER quote street/road names (`亳州路`, `北京路`).
+   - SOE/central-enterprise procurement (`中国铁塔`/`中国电信`/`中国移动`/`光大环保`/`中铁` etc.) without statutory `政府采购` must set `trading_system="soe_procurement"`, NOT `"government_procurement"`.
+7. AUTHORIZATION & SUBJECT_CATEGORIES PRECISION:
+   - Set `authorization_required=true` ONLY when the notice explicitly requires manufacturer/OEM/brand/distributor authorization or manufacturer product warranty commitment (e.g. `原厂授权书`, `制造商授权`, `制造商...质保承诺`, `品牌授权`). NEVER set `true` for legal-representative PoA (`法定代表人授权委托书`), road transport/business/security/cleaning permits, or routine employee checkup clinics.
+   - Output 1 to 3 items in `subject_categories` from the 18 allowed codes (each `evidence_quote` MUST be an exact verbatim substring of `title_quote`). Use `medical_equipment` ONLY for medical devices/instruments/reagents/device maintenance; NEVER tag employee physical checkup services (`员工体检`/`职工体检`) as `medical_equipment`.
+8. MONEY SAFETY & RESULT SEMANTICS: Quote exact money text with its unit (e.g. `350万元`, `1280000.00元`); NEVER put percentages or agency service fees into budget/max_price/award_amount/price fields. For `stage="candidate"` or `result_kind="framework_shortlist"`, NEVER set `is_winner=true`. For `详见附件`, populate `result_details_pending_quote` verbatim.
+9. LOTS & BRANDS: Use `lot_key: "1"` when not split into multiple lots. Extract lot-level `name_quote`, `procurement_category`, `budget_quote`/`max_price_quote`, `evaluation_method`, `consortium_allowed`, `authorization_required`, `deadlines`, `items` (output ONE brand per item in `brand_required_quote`/`brand_quote` rather than joining multiple brands with `、` when avoidable), `requirements`, `conditions`, `contacts`, and `bid_results`.
+10. LEVEL 2 (`flexible_attributes`, up to 10 items): Use concise canonical keys where applicable (`联合体要求`, `是否接受进口`, `质保期`, `服务期`, `业绩要求`, `人员资质`, `投标保证金`, `中小企业政策`, `核心参数`, `资金来源`, `建设规模`). Each item MUST carry an `evidence_quote`.
+11. LEVEL 3 (`semantic_tags` up to 8 items + `decision_brief`): Concise high-signal business tags (each with `evidence_quote`) and a 1-2 sentence (20-160 Chinese chars) bid-decision brief anchored to a passage or title, without inventing numbers.
 """
 
 

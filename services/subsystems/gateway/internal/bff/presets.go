@@ -364,6 +364,16 @@ func offsetTime(base time.Time, days *int) *time.Time {
 	return &t
 }
 
+func canonicalPresetRole(role string) string {
+	trimmed := strings.TrimSpace(role)
+	switch strings.ToUpper(trimmed) {
+	case "ROLE-INTEGRATOR":
+		return "ROLE-BIDDER"
+	default:
+		return trimmed
+	}
+}
+
 // ListSearchPresets enforces tenant search membership first, optionally reads the tenant's
 // PolicyView from customer-context, and resolves matching presets into executable POST /v1/search requests.
 func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier string, applyProfile bool) (*SearchPresetList, error) {
@@ -371,6 +381,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 		return nil, err
 	}
 	now := s.now().Truncate(time.Second)
+	effectiveRole := canonicalPresetRole(role)
 
 	var (
 		profileApplied bool
@@ -395,7 +406,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 
 	presets := make([]SearchPreset, 0, len(s.Presets))
 	for _, tpl := range s.Presets {
-		if role != "" && !slices.Contains(tpl.Roles, role) {
+		if effectiveRole != "" && !slices.Contains(tpl.Roles, effectiveRole) {
 			continue
 		}
 		if objective != "" && tpl.Objective != objective {

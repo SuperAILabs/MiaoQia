@@ -30,11 +30,15 @@ def test_resolve_region_provinces_cities_and_composite_addresses():
     # Composite address resolves to more specific prefecture city over province.
     assert resolve_region("安徽省合肥市高新区创新大道100号") == "340100"
     assert resolve_region("江苏省苏州市工业园区") == "320500"
-    # Direct-administered municipalities must NOT be overridden by street names containing another city.
+    # Direct-administered municipalities & districts must NOT be overridden by street names containing another city.
     assert resolve_region("上海市南京东路100号") == "310000"
     assert resolve_region("北京市西安门大街1号") == "110000"
     assert resolve_region("天津市南京路88号") == "120000"
     assert resolve_region("重庆市渝中区西安路12号") == "500000"
+    assert resolve_region("合肥市庐阳区亳州路街道社区卫生服务中心") == "340100"
+    assert resolve_region("庐阳区亳州路街道社区卫生服务中心") is None
+    assert resolve_region("亳州路街道") is None
+    assert resolve_region("中国电信股份有限公司万州分公司") == "500101"
     assert resolve_region("未知地点") is None
     assert resolve_region("") is None
 

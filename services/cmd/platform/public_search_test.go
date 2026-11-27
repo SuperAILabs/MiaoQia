@@ -1022,4 +1022,43 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 		hit.Summary.FlexibleAttributes[0].Key != "质保期" {
 		t.Fatalf("unexpected Slice 2B summary/excerpt fields: %+v %+v", hit.Excerpt, hit.Summary)
 	}
+
+	// 5. Slice 2C: requirements in searchableTexts (ISO9001), evaluation_methods plural,
+	//    multi-brand splitting, region_name population, and ranked candidate extraction.
+	candRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "candidate",
+		"title": {"value": "某市智能安防项目候选人公示"},
+		"location": {"code": "340100", "name_raw": "合肥市"},
+		"lots": [{
+			"lot_key": "1",
+			"evaluation_method": "comprehensive_scoring",
+			"items": [{"name": {"value": "管材"}, "brand_required": {"value": "联塑、中财管道、顾地"}}],
+			"requirements": [{"text": {"value": "须具备ISO9001质量管理体系认证"}}],
+			"bid_results": [
+				{"stage": "candidate", "rank": 2, "bidder": {"name_raw": "第二候选公司（统一社会信用代码：91340100MA2U00002B）"}},
+				{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "联合体牵头人：第一候选公司"}}
+			]
+		}]
+	}`
+	var candFields publicFactFields
+	if err := json.Unmarshal([]byte(candRaw), &candFields); err != nil {
+		t.Fatal(err)
+	}
+	disc := map[string]bool{"public:anhui": true}
+	if !candFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "ISO9001"}, ref, disc) {
+		t.Fatal("expected Text query 'ISO9001' to match lot requirements")
+	}
+	if !candFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, EvaluationMethods: []string{"comprehensive_scoring"}}, ref, disc) {
+		t.Fatal("expected plural EvaluationMethods query to match")
+	}
+	candHit := buildNoticeHit(ref, candFields)
+	if candHit.Summary == nil || candHit.Summary.RegionName != "合肥市" ||
+		len(candHit.Summary.Brands) != 3 || candHit.Summary.Brands[0] != "联塑" ||
+		len(candHit.Summary.Winners) != 0 ||
+		len(candHit.Summary.Candidates) != 2 || candHit.Summary.Candidates[0] != "第一候选公司" || candHit.Summary.Candidates[1] != "第二候选公司" {
+		t.Fatalf("unexpected Slice 2C candidate hit: %+v", candHit.Summary)
+	}
 }

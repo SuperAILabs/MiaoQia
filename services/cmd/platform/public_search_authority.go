@@ -19,6 +19,7 @@ import (
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
+	"sort"
 )
 
 type publicSearchAuthority struct {
@@ -503,6 +504,7 @@ type publicBidResultFields struct {
 	Stage             string                    `json:"stage"`
 	ResultKind        string                    `json:"result_kind"`
 	IsWinner          *bool                     `json:"is_winner"`
+	Rank              *int                      `json:"rank"`
 	PriceKind         string                    `json:"price_kind"`
 	Price             *publicMoneyField         `json:"price"`
 	Bidder            *publicOrgField           `json:"bidder"`
@@ -716,9 +718,12 @@ var junkOrgHeaders = map[string]bool{
 }
 
 var (
-	junkOrgInvalidRe = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$`)
-	junkOrgClauseRe  = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]`)
-	winnerSplitRe    = regexp.MustCompile(`[；;]+`)
+	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$`)
+	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]`)
+	winnerSplitRe        = regexp.MustCompile(`[；;]+`)
+	brandSplitRe         = regexp.MustCompile(`[、，,；;/／]+`)
+	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:联合体牵头人|牵头人|联合体成员|第[一二三四五六七八九十\d]+中标候选人|中标候选人|中标人|成交人)\s*[：:]\s*`)
+	winnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
 )
 
 func isJunkOrgName(raw string) bool {
@@ -747,9 +752,15 @@ func isJunkOrgName(raw string) bool {
 	return false
 }
 
+func cleanSplitOrgPart(raw string) string {
+	cleaned := winnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
+	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
+	return strings.TrimSpace(cleaned)
+}
+
 func appendSplitOrgNames(dst []string, raw string) []string {
 	for _, part := range winnerSplitRe.Split(raw, -1) {
-		cleaned := strings.TrimSpace(part)
+		cleaned := cleanSplitOrgPart(part)
 		if !isJunkOrgName(cleaned) {
 			dst = append(dst, cleaned)
 		}
@@ -967,6 +978,50 @@ func (f publicFactFields) hasEvaluationMethod(method string) bool {
 	return false
 }
 
+func (f publicFactFields) hasAnyEvaluationMethod(methods []string) bool {
+	for _, m := range methods {
+		if f.hasEvaluationMethod(m) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f publicFactFields) candidates() []string {
+	if f.NoticeType != "candidate" {
+		return nil
+	}
+	type rankedCandidate struct {
+		rank  int
+		names []string
+	}
+	var items []rankedCandidate
+	for _, lot := range f.Lots {
+		for _, br := range lot.BidResults {
+			if br.Stage != "candidate" || br.Bidder == nil {
+				continue
+			}
+			names := appendSplitOrgNames(nil, br.Bidder.NameRaw)
+			if len(names) == 0 {
+				continue
+			}
+			rank := 1 << 30
+			if br.Rank != nil && *br.Rank > 0 {
+				rank = *br.Rank
+			}
+			items = append(items, rankedCandidate{rank: rank, names: names})
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].rank < items[j].rank
+	})
+	var flat []string
+	for _, it := range items {
+		flat = append(flat, it.names...)
+	}
+	return uniqueCappedStrings(flat, 10, 512)
+}
+
 func (f publicFactFields) lotBoolFlag(getter func(publicLotFields) *bool) (bool, bool) {
 	hasTrue, hasFalse := false, false
 	for _, lot := range f.Lots {
@@ -989,18 +1044,27 @@ func (f publicFactFields) lotBoolFlag(getter func(publicLotFields) *bool) (bool,
 	return false, false
 }
 
+func appendSplitBrands(dst []string, raw string) []string {
+	for _, part := range brandSplitRe.Split(raw, -1) {
+		if b := strings.TrimSpace(part); b != "" {
+			dst = append(dst, b)
+		}
+	}
+	return dst
+}
+
 func (f publicFactFields) brands() []string {
 	var out []string
 	for _, lot := range f.Lots {
 		for _, item := range lot.Items {
 			if b := strings.TrimSpace(item.BrandRequired.Value); b != "" {
-				out = append(out, b)
+				out = appendSplitBrands(out, b)
 			}
 		}
 		for _, br := range lot.BidResults {
 			for _, aitem := range br.AwardedItems {
 				if b := strings.TrimSpace(aitem.Brand.Value); b != "" {
-					out = append(out, b)
+					out = appendSplitBrands(out, b)
 				}
 			}
 		}
@@ -1008,7 +1072,7 @@ func (f publicFactFields) brands() []string {
 	if f.Contract != nil {
 		for _, citem := range f.Contract.Items {
 			if b := strings.TrimSpace(citem.Brand.Value); b != "" {
-				out = append(out, b)
+				out = appendSplitBrands(out, b)
 			}
 		}
 	}
@@ -1213,6 +1277,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		NoticeType:          truncateUTF8Bytes(string(f.NoticeType), 64),
 		ProcurementCategory: truncateUTF8Bytes(f.effectiveProcurementCategory(), 64),
 		Region:              truncateUTF8Bytes(f.Region.Code, 64),
+		RegionName:          regionCodeToName(f.Region.Code),
 		Categories:          f.categoryCodes(),
 		EvaluationMethod:    f.firstEvaluationMethod(),
 		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
@@ -1222,6 +1287,9 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	}
 	winnerNames, _ := f.winners()
 	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
+	if f.NoticeType == "candidate" {
+		summary.Candidates = f.candidates()
+	}
 	if f.PublishedAt != nil && !f.PublishedAt.Value.IsZero() {
 		t := f.PublishedAt.Value.UTC()
 		summary.PublishedAt = &t
@@ -1268,6 +1336,8 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		}
 		if len(summary.Winners) > 0 {
 			parts = append(parts, "中标: "+strings.Join(summary.Winners, "、"))
+		} else if len(summary.Candidates) > 0 {
+			parts = append(parts, "候选人: "+strings.Join(summary.Candidates, "、"))
 		}
 		for _, lot := range f.Lots {
 			if lot.Conditions != nil {
@@ -1291,15 +1361,15 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 	if s == nil {
 		return false
 	}
-	return s.NoticeType != "" || s.ProcurementCategory != "" || s.Region != "" ||
+	return s.NoticeType != "" || s.ProcurementCategory != "" || s.Region != "" || s.RegionName != "" ||
 		s.PublishedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
 		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
-		s.Buyer != "" || len(s.Winners) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
+		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
 		len(s.SemanticTags) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0
 }
 
-func (f publicFactFields) searchableTexts(refID string, winnerUSCCs []string) []string {
+func (f publicFactFields) searchableTexts(refID string, winnerNames []string, winnerUSCCs []string) []string {
 	out := []string{
 		f.Title.Value,
 		refID,
@@ -1312,7 +1382,13 @@ func (f publicFactFields) searchableTexts(refID string, winnerUSCCs []string) []
 			out = append(out, org.USCC)
 		}
 	}
+	if f.Buyer != nil && !isJunkOrgName(f.Buyer.NameRaw) {
+		out = append(out, f.Buyer.NameRaw)
+	}
+	out = append(out, winnerNames...)
+	out = append(out, f.candidates()...)
 	out = append(out, winnerUSCCs...)
+	out = append(out, f.requirements()...)
 	for _, lot := range f.Lots {
 		if n := strings.TrimSpace(lot.Name.Value); n != "" {
 			out = append(out, n)
@@ -1355,23 +1431,23 @@ func (f publicFactFields) searchableTexts(refID string, winnerUSCCs []string) []
 }
 
 func (f publicFactFields) hasIdentifier(id string, refID string, winnerUSCCs []string) bool {
-	target := strings.TrimSpace(id)
+	target := strings.TrimSpace(normalizeSearchText(id))
 	if target == "" {
 		return true
 	}
-	if strings.EqualFold(target, strings.TrimSpace(refID)) ||
-		strings.EqualFold(target, strings.TrimSpace(f.NoticeCode.Value)) ||
-		strings.EqualFold(target, strings.TrimSpace(f.ProjectCode.Value)) ||
-		strings.EqualFold(target, strings.TrimSpace(f.ApprovalCode.Value)) {
+	eqCode := func(candidate string) bool {
+		return target == strings.TrimSpace(normalizeSearchText(candidate))
+	}
+	if eqCode(refID) || eqCode(f.NoticeCode.Value) || eqCode(f.ProjectCode.Value) || eqCode(f.ApprovalCode.Value) {
 		return true
 	}
 	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner, f.SingleSourceSupplier} {
-		if org != nil && strings.EqualFold(target, strings.TrimSpace(org.USCC)) {
+		if org != nil && eqCode(org.USCC) {
 			return true
 		}
 	}
 	for _, u := range winnerUSCCs {
-		if strings.EqualFold(target, strings.TrimSpace(u)) {
+		if eqCode(u) {
 			return true
 		}
 	}
@@ -1430,7 +1506,8 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		(len(q.Methods) != 0 && !slices.Contains(q.Methods, method)) ||
 		(q.TradingSystem != "" && q.TradingSystem != tradingSys) ||
 		(len(q.TradingSystems) != 0 && !slices.Contains(q.TradingSystems, tradingSys)) ||
-		(q.EvaluationMethod != "" && !f.hasEvaluationMethod(q.EvaluationMethod)) {
+		(q.EvaluationMethod != "" && !f.hasEvaluationMethod(q.EvaluationMethod)) ||
+		(len(q.EvaluationMethods) != 0 && !f.hasAnyEvaluationMethod(q.EvaluationMethods)) {
 		return false
 	}
 	if q.ConsortiumAllowed != nil {
@@ -1528,5 +1605,5 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 			return false
 		}
 	}
-	return q.Text == "" || tokensMatchAny(f.searchableTexts(ref.ID, winnerUSCCs), q.Text)
+	return q.Text == "" || tokensMatchAny(f.searchableTexts(ref.ID, winnerNames, winnerUSCCs), q.Text)
 }

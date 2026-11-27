@@ -223,6 +223,16 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 			}
 		}
 	}
+
+	// ROLE-INTEGRATOR maps cleanly to ROLE-BIDDER preset suite.
+	resInt, err := svc.ListSearchPresets(user, "ROLE-INTEGRATOR", "", "", false)
+	if err != nil || len(resInt.Presets) == 0 {
+		t.Fatalf("expected ROLE-INTEGRATOR to resolve bidder presets, got len=%d err=%v", len(resInt.Presets), err)
+	}
+	resBid, err := svc.ListSearchPresets(user, "ROLE-BIDDER", "", "", false)
+	if err != nil || len(resInt.Presets) != len(resBid.Presets) {
+		t.Fatalf("ROLE-INTEGRATOR len=%d != ROLE-BIDDER len=%d (err=%v)", len(resInt.Presets), len(resBid.Presets), err)
+	}
 }
 
 func TestLoadSearchPresetsRejectsInvalidDirsAndMalformedYAML(t *testing.T) {

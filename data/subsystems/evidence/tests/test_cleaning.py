@@ -132,6 +132,7 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         "trading_system": None,
         "method": None,
         "title_quote": "测试标题",
+        "amendment_summary_quote": None,
         "notice_code_quote": None,
         "project_code_quote": None,
         "approval_code_quote": None,

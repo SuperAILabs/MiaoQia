@@ -765,6 +765,29 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     assert "agency" not in junk_meta
     assert junk_meta["winners"] == ["安徽康健医疗科技有限公司", "合肥联创信息股份有限公司"]
 
+    # Slice 2C: split multi-brand strings and strip credit-code suffixes / consortium role prefixes from winners.
+    split_fact = {
+        "id": "ntc_01M89W00000000000000000007",
+        "version": 1,
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "items": [{"name": {"value": "管材"}, "brand_required": {"value": "联塑、中财管道、顾地、金牛管业"}}],
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "联合体牵头人：铜陵明川建设有限公司（统一社会信用代码：91340700MA2U12345X）"},
+                    }
+                ],
+            }
+        ],
+    }
+    split_meta = extract_search_metadata_fields(split_fact)
+    assert split_meta["brands"] == ["联塑", "中财管道", "顾地", "金牛管业"]
+    assert split_meta["winners"] == ["铜陵明川建设有限公司"]
+
     # Slice 2B flexible_attributes, semantic_tags, and decision_brief fit under 1 MiB across 32 worst-case notices.
     heavy_fact["semantic_tags"] = [{"tag": f"语义标签{i}_智慧医疗"} for i in range(10)]
     heavy_fact["flexible_attributes"] = [{"key": f"属性{i}", "value": f"三年原厂全免费质保服务条款_{i}"} for i in range(12)]
