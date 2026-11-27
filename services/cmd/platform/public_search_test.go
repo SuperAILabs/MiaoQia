@@ -1061,4 +1061,54 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 		len(candHit.Summary.Candidates) != 2 || candHit.Summary.Candidates[0] != "第一候选公司" || candHit.Summary.Candidates[1] != "第二候选公司" {
 		t.Fatalf("unexpected Slice 2C candidate hit: %+v", candHit.Summary)
 	}
+
+	// 6. Slice 2D: exact q.Tags match prevents 不接受联合体 from matching 接受联合体,
+	//    junk brand/candidate placeholders stripped, consortium winners split cleanly, SME noise filtered.
+	d2Raw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "award",
+		"title": {"value": "某工程联合体中标结果公告"},
+		"semantic_tags": [{"tag": "不接受联合体"}],
+		"lots": [{
+			"lot_key": "1",
+			"items": [{"name": {"value": "管材"}, "brand_required": {"value": "详见清单、联塑、国产品牌、油品需与中国石油提供油品相同"}}],
+			"conditions": {"sme_policy": {"value": "£ 专门面向中小企业采购"}},
+			"bid_results": [{
+				"stage": "award",
+				"bidder": {"name_raw": "中国建筑第八工程局有限公司，联合体成员：合肥建工集团有限公司"}
+			}]
+		}]
+	}`
+	var d2Fields publicFactFields
+	if err := json.Unmarshal([]byte(d2Raw), &d2Fields); err != nil {
+		t.Fatal(err)
+	}
+	if d2Fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Tags: []string{"接受联合体"}}, ref, disc) {
+		t.Fatal("exact q.Tags='接受联合体' unexpectedly matched '不接受联合体'")
+	}
+	if !d2Fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Tags: []string{"不接受联合体"}}, ref, disc) {
+		t.Fatal("exact q.Tags='不接受联合体' failed to match")
+	}
+	d2Hit := buildNoticeHit(ref, d2Fields)
+	if len(d2Hit.Summary.Brands) != 1 || d2Hit.Summary.Brands[0] != "联塑" {
+		t.Fatalf("expected junk brands filtered leaving only '联塑', got %+v", d2Hit.Summary.Brands)
+	}
+	if len(d2Hit.Summary.Winners) != 2 || d2Hit.Summary.Winners[0] != "中国建筑第八工程局有限公司" || d2Hit.Summary.Winners[1] != "合肥建工集团有限公司" {
+		t.Fatalf("expected consortium winners split cleanly, got %+v", d2Hit.Summary.Winners)
+	}
+	nonReservedSME := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "tender",
+		"title": {"value": "某货物采购项目"},
+		"lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "预留采购份额或价格折扣"}}}]
+	}`
+	var nonResFields publicFactFields
+	_ = json.Unmarshal([]byte(nonReservedSME), &nonResFields)
+	if nonResFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, SMEPolicy: "中小企业"}, ref, disc) {
+		t.Fatal("price-discount SME policy unexpectedly matched strictly reserved SME query")
+	}
 }

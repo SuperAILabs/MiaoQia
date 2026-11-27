@@ -19,11 +19,70 @@ import (
 )
 
 const (
-	maxPresetFilterItems = 32
-	maxPresetStringBytes = 512
-	maxPresetItems       = 64
-	maxPresetAmountCNY   = 1e15
+	maxPresetFilterItems   = 32
+	maxPresetStringBytes   = 512
+	maxPresetItems         = 64
+	maxPresetAmountCNY     = 1e15
+	presetProfileCacheTTL  = 30 * time.Second
+	maxProfileCacheEntries = 256
 )
+
+type presetProfileEntry struct {
+	expiresAt      time.Time
+	profileApplied bool
+	ctxVersion     *int64
+	regions        []string
+	categories     []string
+	brands         []string
+}
+
+type presetProfileCache struct {
+	entries map[string]presetProfileEntry
+	order   []string
+}
+
+func removeCacheOrderKey(order []string, key string) []string {
+	if idx := slices.Index(order, key); idx >= 0 {
+		return append(order[:idx], order[idx+1:]...)
+	}
+	return order
+}
+
+func (s *Service) cachedProfile(key string, now time.Time) (presetProfileEntry, bool) {
+	s.profileCacheMu.Lock()
+	defer s.profileCacheMu.Unlock()
+	if s.profileCache == nil {
+		return presetProfileEntry{}, false
+	}
+	ent, ok := s.profileCache.entries[key]
+	if !ok || !now.Before(ent.expiresAt) {
+		if ok {
+			delete(s.profileCache.entries, key)
+			s.profileCache.order = removeCacheOrderKey(s.profileCache.order, key)
+		}
+		return presetProfileEntry{}, false
+	}
+	return ent, true
+}
+
+func (s *Service) storeProfile(key string, ent presetProfileEntry) {
+	s.profileCacheMu.Lock()
+	defer s.profileCacheMu.Unlock()
+	if s.profileCache == nil {
+		s.profileCache = &presetProfileCache{entries: make(map[string]presetProfileEntry, 16)}
+	}
+	if _, exists := s.profileCache.entries[key]; exists {
+		s.profileCache.order = removeCacheOrderKey(s.profileCache.order, key)
+	} else {
+		for len(s.profileCache.order) >= maxProfileCacheEntries {
+			evict := s.profileCache.order[0]
+			s.profileCache.order = s.profileCache.order[1:]
+			delete(s.profileCache.entries, evict)
+		}
+	}
+	s.profileCache.order = append(s.profileCache.order, key)
+	s.profileCache.entries[key] = ent
+}
 
 // PresetTimeWindows defines relative UTC day offsets resolved at request time.
 type PresetTimeWindows struct {
@@ -377,7 +436,8 @@ func canonicalPresetRole(role string) string {
 // ListSearchPresets enforces tenant search membership first, optionally reads the tenant's
 // PolicyView from customer-context, and resolves matching presets into executable POST /v1/search requests.
 func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier string, applyProfile bool) (*SearchPresetList, error) {
-	if _, err := s.member(ctx); err != nil {
+	rc, err := s.member(ctx)
+	if err != nil {
 		return nil, err
 	}
 	now := s.now().Truncate(time.Second)
@@ -391,16 +451,38 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 		brands         []string
 	)
 	if applyProfile && s.Context != nil {
-		snap, err := s.Context.ContextSnapshot(ctx, customercontext.RootUnit, 0)
-		if err != nil {
-			s.logger().Warn("gateway: failed to read customer context for search presets", "error", err)
-		} else if snap != nil {
-			profileApplied = true
-			v := snap.ContextVersion
-			ctxVersion = &v
-			regions = uniqueBoundedStrings(snap.PolicyView.ServiceRegions)
-			categories = uniqueBoundedStrings(snap.PolicyView.OfferingCategories)
-			brands = uniqueBoundedStrings(snap.PolicyView.Brands)
+		cacheKey := fmt.Sprintf("%s\x00%s\x00%s", rc.Tenant, rc.Cell, rc.Principal.ID)
+		if ent, ok := s.cachedProfile(cacheKey, now); ok {
+			profileApplied = ent.profileApplied
+			ctxVersion = ent.ctxVersion
+			regions = ent.regions
+			categories = ent.categories
+			brands = ent.brands
+		} else {
+			snap, err := s.Context.ContextSnapshot(ctx, customercontext.RootUnit, 0)
+			if err != nil {
+				if strings.Contains(err.Error(), "context_not_initialized") {
+					s.logger().Debug("gateway: customer context not initialized for search presets", "error", err)
+					s.storeProfile(cacheKey, presetProfileEntry{expiresAt: now.Add(presetProfileCacheTTL)})
+				} else {
+					s.logger().Warn("gateway: failed to read customer context for search presets", "error", err)
+				}
+			} else if snap != nil {
+				profileApplied = true
+				v := snap.ContextVersion
+				ctxVersion = &v
+				regions = uniqueBoundedStrings(snap.PolicyView.ServiceRegions)
+				categories = uniqueBoundedStrings(snap.PolicyView.OfferingCategories)
+				brands = uniqueBoundedStrings(snap.PolicyView.Brands)
+				s.storeProfile(cacheKey, presetProfileEntry{
+					expiresAt:      now.Add(presetProfileCacheTTL),
+					profileApplied: true,
+					ctxVersion:     ctxVersion,
+					regions:        regions,
+					categories:     categories,
+					brands:         brands,
+				})
+			}
 		}
 	}
 

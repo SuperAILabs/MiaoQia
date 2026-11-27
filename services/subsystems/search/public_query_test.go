@@ -591,7 +591,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		`"requirements":{"operator":"and","query":"医疗器械经营许可证"}`,
 		`"sme_policies":{"operator":"and","query":"中小企业"}`,
 		`"semantic_tags":{"operator":"and","query":"三甲医院"}`,
-		`"semantic_tags":{"operator":"and","query":"智慧医疗"}`,
+		`"terms":{"semantic_tags.raw":["智慧医疗","维保服务"]}`,
 		`"semantic_tags^2"`,
 		`"flexible_attributes^1.5"`,
 		`"decision_brief"`,

@@ -104,7 +104,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		{"region", q.Regions}, {"notice_type", q.NoticeTypes},
 		{"procurement_category", q.ProcurementCategories}, {"categories", q.Categories},
 		{"method", q.Methods}, {"trading_system", q.TradingSystems},
-		{"evaluation_methods", q.EvaluationMethods},
+		{"evaluation_methods", q.EvaluationMethods}, {"semantic_tags.raw", q.Tags},
 	} {
 		if len(list.values) != 0 {
 			filters = append(filters, terms(list.name, list.values))
@@ -167,18 +167,6 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 				field.name: map[string]any{"query": field.value, "operator": "and"},
 			}})
 		}
-	}
-	if len(q.Tags) != 0 {
-		shouldTags := make([]any, 0, len(q.Tags))
-		for _, tag := range q.Tags {
-			shouldTags = append(shouldTags, map[string]any{"match": map[string]any{
-				"semantic_tags": map[string]any{"query": tag, "operator": "and"},
-			}})
-		}
-		must = append(must, map[string]any{"bool": map[string]any{
-			"should":               shouldTags,
-			"minimum_should_match": 1,
-		}})
 	}
 	if len(must) == 1 {
 		query["must"] = must[0]

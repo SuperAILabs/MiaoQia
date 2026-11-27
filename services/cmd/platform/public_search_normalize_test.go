@@ -114,8 +114,8 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 
 	// 2. Invalid requests return 400 with field-specific Problem.detail.
 	cases := []struct {
-		body        string
-		wantSubstr  string
+		body       string
+		wantSubstr string
 	}{
 		{`{"query":{},"page_size":99}`, "page_size=99"},
 		{`{"query":{"from":"2026-11-20T00:00:00Z","before":"2026-11-19T00:00:00Z"},"page_size":10}`, "query.from"},
@@ -154,7 +154,7 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 	})
 	if slice2cConflict != "" || slice2cReq.Query.Identifier != "ZWK260083" ||
 		!slices.Equal(slice2cReq.Query.Regions, []string{"310000", "320000", "330000", "340000"}) ||
-		!slices.Equal(slice2cReq.Query.Methods, []string{"comparison"}) ||
+		!slices.Equal(slice2cReq.Query.Methods, []string{"inquiry", "comparison"}) ||
 		!slices.Equal(slice2cReq.Query.EvaluationMethods, []string{"comprehensive_scoring", "lowest_price"}) {
 		t.Fatalf("unexpected slice2c normalization: conflict=%q query=%+v", slice2cConflict, slice2cReq.Query)
 	}
@@ -175,5 +175,67 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 		page.Facets.ProcurementCategories[0].Label != "货物" ||
 		page.Facets.Categories[0].Label != "医疗器械设备" {
 		t.Fatalf("unexpected enriched facet labels: %+v", page.Facets)
+	}
+
+	// Every UI facet label must round-trip cleanly back into canonical query codes.
+	for code, label := range subjectCategoryCodeLabels {
+		norm, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+			PageSize: 10,
+			Query:    searchapi.PublicQuery{Categories: []string{label}},
+		})
+		if conflict != "" || len(norm.Query.Categories) != 1 || norm.Query.Categories[0] != code {
+			t.Fatalf("subject category label %q did not round-trip to %q: %+v (%s)", label, code, norm.Query.Categories, conflict)
+		}
+	}
+	for code, label := range noticeTypeCodeLabels {
+		norm, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+			PageSize: 10,
+			Query:    searchapi.PublicQuery{NoticeTypes: []string{label}},
+		})
+		if len(norm.Query.NoticeTypes) != 1 || norm.Query.NoticeTypes[0] != code {
+			t.Fatalf("notice type label %q did not round-trip to %q: %+v", label, code, norm.Query.NoticeTypes)
+		}
+	}
+	// 询比 / 询比采购 expand to both inquiry and comparison.
+	normXunbi, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Methods: []string{"询比采购"}},
+	})
+	if len(normXunbi.Query.Methods) != 2 || normXunbi.Query.Methods[0] != "inquiry" || normXunbi.Query.Methods[1] != "comparison" {
+		t.Fatalf("expected 询比采购 to expand to [inquiry, comparison], got %+v", normXunbi.Query.Methods)
+	}
+	normXunbiScalar, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Method: "询比"},
+	})
+	if normXunbiScalar.Query.Method != "" || len(normXunbiScalar.Query.Methods) != 2 || normXunbiScalar.Query.Methods[0] != "inquiry" {
+		t.Fatalf("expected scalar Method=询比 to expand to Methods=[inquiry, comparison], got Method=%q Methods=%+v",
+			normXunbiScalar.Query.Method, normXunbiScalar.Query.Methods)
+	}
+	normXunbiOverlap, xunbiOverlapConflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Method: "询比", Methods: []string{"inquiry", "open_tender"}},
+	})
+	if xunbiOverlapConflict != "" || normXunbiOverlap.Query.Method != "" || !slices.Equal(normXunbiOverlap.Query.Methods, []string{"inquiry"}) {
+		t.Fatalf("expected scalar Method=询比 + Methods=[inquiry, open_tender] intersection [inquiry], got Method=%q Methods=%+v conflict=%q",
+			normXunbiOverlap.Query.Method, normXunbiOverlap.Query.Methods, xunbiOverlapConflict)
+	}
+	_, xunbiDisjointConflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Method: "询比", Methods: []string{"open_tender"}},
+	})
+	if !strings.Contains(xunbiDisjointConflict, "无交集") {
+		t.Fatalf("expected disjoint Method=询比 + Methods=[open_tender] conflict, got %q", xunbiDisjointConflict)
+	}
+	// Newly added cities & counties resolve to canonical codes and display names.
+	for code, wantName := range map[string]string{
+		"511000": "内江市",
+		"440700": "江门市",
+		"433127": "永顺县",
+		"430529": "城步苗族自治县",
+	} {
+		if got := regionCodeToName(code); got != wantName {
+			t.Fatalf("regionCodeToName(%q) = %q, want %q", code, got, wantName)
+		}
 	}
 }

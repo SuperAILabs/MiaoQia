@@ -49,7 +49,7 @@ from .pipeline import (
 log = logging.getLogger("miaoqia.evidence.cleaning")
 
 LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
-DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.5.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.6.0"
 VALID_CLEAN_MODES = ("dev", "prod")
 DEFAULT_DAILY_TOKEN_BUDGET = 2_000_000
 DEFAULT_DEV_LIMIT = 25
@@ -715,6 +715,21 @@ def _claim_candidates(
                                          WHERE jsonb_typeof(lot->'bid_results') = 'array'
                                            AND jsonb_array_length(lot->'bid_results') > 0
                                      ) THEN 2
+                                WHEN EXISTS (
+                                    SELECT 1 FROM jsonb_array_elements(
+                                        CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                    ) lot
+                                    WHERE (lot->>'authorization_required') = 'true'
+                                ) THEN 2
+                                WHEN EXISTS (
+                                    SELECT 1 FROM jsonb_array_elements(
+                                        CASE WHEN jsonb_typeof(lr.facts->0->'subject_categories') = 'array' THEN lr.facts->0->'subject_categories' ELSE '[]'::jsonb END
+                                    ) sc
+                                    WHERE sc->'category'->>'code' = 'medical_equipment'
+                                ) THEN 2
+                                WHEN lr.facts->0->>'notice_type' = 'tender'
+                                     AND (lr.facts->0->'title'->>'value') ~ '(更正|变更|延期|补充|修正|澄清|答疑)公告'
+                                     THEN 2
                                 WHEN lr.facts->0->'buyer' IS NULL
                                      OR lr.facts->0->'subject_categories' IS NULL
                                      OR (lr.facts->0->>'notice_type' IN ('tender', 'intent') AND lr.facts->0->'budget' IS NULL)
@@ -726,7 +741,7 @@ def _claim_candidates(
                                      AND ls.observed_at >= now() - interval '30 days'
                                      AND (lr.facts->0->'decision_brief' IS NULL OR lr.facts->0->'semantic_tags' IS NULL)
                                      THEN 4
-                                WHEN (lr.facts->0->'title'->>'value') ~ '(医疗|医院|磁共振|监护仪|呼吸机|实验室|信息化|安防|弱电|智能化|系统集成|运维)'
+                                WHEN (lr.facts->0->'title'->>'value') ~ '(医疗|医院|磁共振|监护仪|呼吸机|实验室|信息化|安防|弱电|智能化|系统集成|运维|CT|超声|品牌|授权|华为|海康|迈瑞|西门子)'
                                      AND (lr.facts->0->'decision_brief' IS NULL OR lr.facts->0->'semantic_tags' IS NULL)
                                      THEN 4
                                 WHEN lr.facts->0->'procurement_category' IS NULL
@@ -803,6 +818,22 @@ def _claim_candidates(
                                          OR (jsonb_typeof(lot->'requirements') = 'array' AND jsonb_array_length(lot->'requirements') > 0)
                                          OR (jsonb_typeof(lot->'conditions') = 'object' AND lot->'conditions' <> '{}'::jsonb)
                                   )
+                              )
+                              OR EXISTS (
+                                  SELECT 1 FROM jsonb_array_elements(
+                                      CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                  ) lot
+                                  WHERE (lot->>'authorization_required') = 'true'
+                              )
+                              OR EXISTS (
+                                  SELECT 1 FROM jsonb_array_elements(
+                                      CASE WHEN jsonb_typeof(lr.facts->0->'subject_categories') = 'array' THEN lr.facts->0->'subject_categories' ELSE '[]'::jsonb END
+                                  ) sc
+                                  WHERE sc->'category'->>'code' = 'medical_equipment'
+                              )
+                              OR (
+                                  lr.facts->0->>'notice_type' = 'tender'
+                                  AND (lr.facts->0->'title'->>'value') ~ '(更正|变更|延期|补充|修正|澄清|答疑)公告'
                               )
                               OR lr.facts->0->'decision_brief' IS NULL
                               OR lr.facts->0->'semantic_tags' IS NULL

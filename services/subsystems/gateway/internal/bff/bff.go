@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -73,6 +74,9 @@ type Service struct {
 	CursorKey []byte
 	// Presets 是应用领域包声明的预制业务检索快捷入口。
 	Presets []PresetTemplate
+
+	profileCacheMu sync.Mutex
+	profileCache   *presetProfileCache
 }
 
 // Error 是可在传输边界暴露的错误。

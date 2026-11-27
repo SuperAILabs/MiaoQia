@@ -16,28 +16,28 @@ const (
 )
 
 var macroRegionProvinces = map[string][]string{
-	"华东": {"310000", "320000", "330000", "340000", "350000", "360000", "370000"},
-	"华东地区": {"310000", "320000", "330000", "340000", "350000", "360000", "370000"},
-	"华中": {"410000", "420000", "430000"},
-	"华中地区": {"410000", "420000", "430000"},
-	"华南": {"440000", "450000", "460000"},
-	"华南地区": {"440000", "450000", "460000"},
-	"华北": {"110000", "120000", "130000", "140000", "150000"},
-	"华北地区": {"110000", "120000", "130000", "140000", "150000"},
-	"西南": {"500000", "510000", "520000", "530000", "540000"},
-	"西南地区": {"500000", "510000", "520000", "530000", "540000"},
-	"西北": {"610000", "620000", "630000", "640000", "650000"},
-	"西北地区": {"610000", "620000", "630000", "640000", "650000"},
-	"东北":    {"210000", "220000", "230000"},
-	"东北地区":  {"210000", "220000", "230000"},
-	"长三角":   {"310000", "320000", "330000", "340000"},
-	"长三角地区": {"310000", "320000", "330000", "340000"},
-	"珠三角":   {"440000"},
-	"大湾区":   {"440000"},
+	"华东":     {"310000", "320000", "330000", "340000", "350000", "360000", "370000"},
+	"华东地区":   {"310000", "320000", "330000", "340000", "350000", "360000", "370000"},
+	"华中":     {"410000", "420000", "430000"},
+	"华中地区":   {"410000", "420000", "430000"},
+	"华南":     {"440000", "450000", "460000"},
+	"华南地区":   {"440000", "450000", "460000"},
+	"华北":     {"110000", "120000", "130000", "140000", "150000"},
+	"华北地区":   {"110000", "120000", "130000", "140000", "150000"},
+	"西南":     {"500000", "510000", "520000", "530000", "540000"},
+	"西南地区":   {"500000", "510000", "520000", "530000", "540000"},
+	"西北":     {"610000", "620000", "630000", "640000", "650000"},
+	"西北地区":   {"610000", "620000", "630000", "640000", "650000"},
+	"东北":     {"210000", "220000", "230000"},
+	"东北地区":   {"210000", "220000", "230000"},
+	"长三角":    {"310000", "320000", "330000", "340000"},
+	"长三角地区":  {"310000", "320000", "330000", "340000"},
+	"珠三角":    {"440000"},
+	"大湾区":    {"440000"},
 	"粤港澳大湾区": {"440000"},
-	"京津冀":   {"110000", "120000", "130000"},
-	"成渝":    {"500000", "510000"},
-	"成渝地区":  {"500000", "510000"},
+	"京津冀":    {"110000", "120000", "130000"},
+	"成渝":     {"500000", "510000"},
+	"成渝地区":   {"500000", "510000"},
 }
 
 var regionNameToCode = map[string]string{
@@ -130,6 +130,42 @@ var regionNameToCode = map[string]string{
 	"银川市": "640100", "银川": "640100", "西宁市": "630100", "西宁": "630100",
 	"乌鲁木齐市": "650100", "乌鲁木齐": "650100", "拉萨市": "540100", "拉萨": "540100",
 	"万州区": "500101", "万州": "500101",
+	// Additional prefecture-level cities, autonomous prefectures & counties matched in business intel
+	"内江市": "511000", "内江": "511000", "乐山市": "511100", "乐山": "511100",
+	"眉山市": "511400", "眉山": "511400", "广安市": "511600", "广安": "511600",
+	"达州市": "511700", "达州": "511700", "自贡市": "510300", "自贡": "510300",
+	"攀枝花市": "510400", "攀枝花": "510400", "遂宁市": "510900", "遂宁": "510900",
+	"广元市": "510800", "广元": "510800", "资阳市": "512000", "资阳": "512000",
+	"凉山彝族自治州": "513400", "金堂县": "510121",
+	"江门市": "440700", "江门": "440700", "韶关市": "440200", "韶关": "440200",
+	"中山市": "442000", "中山": "442000", "汕头市": "440500", "汕头": "440500",
+	"茂名市": "440900", "茂名": "440900", "化州市": "440982",
+	"肇庆市": "441200", "肇庆": "441200", "梅州市": "441400", "梅州": "441400",
+	"清远市": "441800", "清远": "441800", "揭阳市": "445200", "揭阳": "445200",
+	"湘西土家族苗族自治州": "433100", "永顺县": "433127",
+	"邵阳市": "430500", "邵阳": "430500", "城步苗族自治县": "430529",
+	"常德市": "430700", "常德": "430700", "益阳市": "430900", "益阳": "430900",
+	"郴州市": "431000", "郴州": "431000", "永州市": "431100", "永州": "431100",
+	"怀化市": "431200", "怀化": "431200", "娄底市": "431300", "娄底": "431300",
+	"开封市": "410200", "开封": "410200", "焦作市": "410800", "焦作": "410800",
+	"新乡市": "410700", "新乡": "410700", "安阳市": "410500", "安阳": "410500",
+	"平顶山市": "410400", "平顶山": "410400", "许昌市": "411000", "许昌": "411000",
+	"南阳市": "411300", "南阳": "411300", "商丘市": "411400", "商丘": "411400",
+	"信阳市": "411500", "信阳": "411500", "周口市": "411600", "周口": "411600",
+	"驻马店市": "411700", "驻马店": "411700", "濮阳市": "410900", "濮阳": "410900",
+	"漯河市": "411100", "漯河": "411100", "三门峡市": "411200", "三门峡": "411200",
+	"鹤壁市": "410600", "鹤壁": "410600",
+	"长治市": "140400", "长治": "140400", "营口市": "210800", "营口": "210800",
+	"潜山市": "340882", "庐江县": "340124", "柯桥区": "330603",
+	"湖州市": "330500", "湖州": "330500", "舟山市": "330900", "舟山": "330900",
+	"台州市": "331000", "台州": "331000", "丽水市": "331100", "丽水": "331100",
+	"荆州市": "421000", "荆州": "421000", "黄冈市": "421100", "黄冈": "421100",
+	"孝感市": "420900", "孝感": "420900", "十堰市": "420300", "十堰": "420300",
+	"黄石市": "420200", "黄石": "420200", "荆门市": "420800", "荆门": "420800",
+	"咸宁市": "421200", "咸宁": "421200", "随州市": "421300", "随州": "421300",
+	"恩施土家族苗族自治州": "422800",
+	"遵义市":        "520300", "遵义": "520300", "安顺市": "520400", "安顺": "520400",
+	"毕节市": "520500", "毕节": "520500", "铜仁市": "520600", "铜仁": "520600",
 }
 
 var codeToRegionName = func() map[string]string {
@@ -142,7 +178,7 @@ var codeToRegionName = func() map[string]string {
 	}
 	for name, code := range regionNameToCode {
 		cur, exists := m[code]
-		if !exists || (strings.HasSuffix(name, "市") || strings.HasSuffix(name, "省") || strings.HasSuffix(name, "自治区")) && len(name) >= len(cur) {
+		if !exists || (strings.HasSuffix(name, "市") || strings.HasSuffix(name, "省") || strings.HasSuffix(name, "自治区") || strings.HasSuffix(name, "自治州") || strings.HasSuffix(name, "县")) && len(name) >= len(cur) {
 			m[code] = name
 		}
 	}
@@ -207,9 +243,9 @@ var subjectCategoryAliases = map[string]string{
 	"交通运输": "transport_logistics", "物流": "transport_logistics", "轨道交通": "transport_logistics", "快递运输": "transport_logistics",
 	"金融": "financial_legal_admin", "保险": "financial_legal_admin", "法律": "financial_legal_admin", "审计": "financial_legal_admin", "财务": "financial_legal_admin",
 	"信息化": "it_software", "软件": "it_software", "软件开发": "it_software", "信息系统": "it_software", "云计算": "it_software", "大数据": "it_software", "it": "it_software", "网络": "it_software",
-	"安防": "security_weak_current", "弱电": "security_weak_current", "智能化": "security_weak_current", "智慧安防": "security_weak_current", "系统集成": "security_weak_current", "安防运维": "security_weak_current",
+	"安防": "security_weak_current", "弱电": "security_weak_current", "智能化": "security_weak_current", "智慧安防": "security_weak_current", "系统集成": "security_weak_current", "安防运维": "security_weak_current", "安防弱电": "security_weak_current",
 	"IT运维": "it_software", "信息系统运维": "it_software", "系统运维": "it_software",
-	"医疗": "medical_equipment", "医疗设备": "medical_equipment", "医疗器械": "medical_equipment", "医用耗材": "medical_equipment", "药品": "medical_equipment", "医疗卫生": "medical_equipment",
+	"医疗": "medical_equipment", "医疗设备": "medical_equipment", "医疗器械": "medical_equipment", "医用耗材": "medical_equipment", "药品": "medical_equipment", "医疗卫生": "medical_equipment", "医疗设备器械": "medical_equipment",
 	"工业设备": "industrial_equipment", "机械设备": "industrial_equipment", "通用设备": "industrial_equipment", "机电设备": "industrial_equipment", "特种设备": "industrial_equipment",
 	"教育": "education_research", "科研": "education_research", "教学设备": "education_research", "实验室": "education_research", "科研仪器": "education_research",
 	"建材": "building_materials", "建筑材料": "building_materials", "材料采购": "building_materials",
@@ -228,23 +264,88 @@ var methodAliases = map[string]string{
 	"单一来源":          "single_source",
 	"框架协议":          "framework",
 	"比选":            "comparison", "公开比选": "comparison",
-	"询比":            "comparison", "询比采购": "comparison", "公开询比": "comparison", "邀请询比": "comparison",
-	"直接采购":          "direct",
-	"电商采购":          "e_mall", "电子卖场": "e_mall", "网上超市": "e_mall",
-	"公开遴选":          "selection", "遴选": "selection",
-	"其他":            "other",
+	"直接采购": "direct",
+	"电商采购": "e_mall", "电子卖场": "e_mall", "网上超市": "e_mall",
+	"公开遴选": "selection", "遴选": "selection",
+	"其他": "other",
 }
 
 var tradingSystemAliases = map[string]string{
-	"政府采购":   "government_procurement", "政采": "government_procurement",
-	"工程招标":   "construction_bidding", "工程建设": "construction_bidding", "建设工程": "construction_bidding", "工程建设项目": "construction_bidding",
-	"国企采购":   "soe_procurement", "国企自主采购": "soe_procurement", "国企招采": "soe_procurement", "企业采购": "soe_procurement",
+	"政府采购": "government_procurement", "政采": "government_procurement",
+	"工程招标": "construction_bidding", "工程建设": "construction_bidding", "建设工程": "construction_bidding", "工程建设项目": "construction_bidding",
+	"国企采购": "soe_procurement", "国企自主采购": "soe_procurement", "国企招采": "soe_procurement", "企业采购": "soe_procurement",
 }
 
 var evaluationMethodAliases = map[string]string{
-	"综合评分法":  "comprehensive_scoring", "综合评分": "comprehensive_scoring", "综合评估法": "comprehensive_scoring",
+	"综合评分法": "comprehensive_scoring", "综合评分": "comprehensive_scoring", "综合评估法": "comprehensive_scoring",
 	"最低评标价法": "lowest_price", "最低价法": "lowest_price", "最低评标价": "lowest_price",
-	"其他评标法":  "other", "其他": "other",
+	"其他评标法": "other", "其他": "other",
+}
+
+var multiMethodAliases = map[string][]string{
+	"询比":   {"inquiry", "comparison"},
+	"询比采购": {"inquiry", "comparison"},
+	"公开询比": {"inquiry", "comparison"},
+	"邀请询比": {"inquiry", "comparison"},
+}
+
+func normalizeMethodsSlice(single string, list []string) (string, []string, string) {
+	trimmedSingle := strings.TrimSpace(single)
+	expandedSingle, isMultiSingle := multiMethodAliases[trimmedSingle]
+	normSingle := single
+	if !isMultiSingle {
+		normSingle = mapScalarAlias(single, methodAliases)
+	}
+	if len(list) == 0 {
+		if isMultiSingle {
+			return "", append([]string(nil), expandedSingle...), ""
+		}
+		return normSingle, nil, ""
+	}
+	seen := make(map[string]bool, len(list)+2)
+	out := make([]string, 0, len(list)+2)
+	hasEmptyItem := false
+	appendUnique := func(v string) {
+		if v == "" {
+			hasEmptyItem = true
+			out = append(out, "")
+			return
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	for _, raw := range list {
+		trimmed := strings.TrimSpace(raw)
+		if expanded, ok := multiMethodAliases[trimmed]; ok {
+			for _, m := range expanded {
+				appendUnique(m)
+			}
+			continue
+		}
+		appendUnique(mapScalarAlias(raw, methodAliases))
+	}
+	if isMultiSingle {
+		if hasEmptyItem {
+			return "", out, ""
+		}
+		allowed := make(map[string]bool, len(expandedSingle))
+		for _, m := range expandedSingle {
+			allowed[m] = true
+		}
+		intersected := make([]string, 0, len(out))
+		for _, m := range out {
+			if allowed[m] {
+				intersected = append(intersected, m)
+			}
+		}
+		if len(intersected) == 0 {
+			return "", nil, fmt.Sprintf("query.method (%q) 与 query.methods 采购方式无交集", trimmedSingle)
+		}
+		return "", intersected, ""
+	}
+	return normSingle, out, ""
 }
 
 func mapScalarAlias(value string, aliases map[string]string) string {
@@ -378,8 +479,11 @@ func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.
 	q.ProcurementCategories = mapSliceAliases(q.ProcurementCategories, procurementCategoryAliases)
 	q.Category = mapScalarAlias(q.Category, subjectCategoryAliases)
 	q.Categories = mapSliceAliases(q.Categories, subjectCategoryAliases)
-	q.Method = mapScalarAlias(q.Method, methodAliases)
-	q.Methods = mapSliceAliases(q.Methods, methodAliases)
+	var methodConflict string
+	q.Method, q.Methods, methodConflict = normalizeMethodsSlice(q.Method, q.Methods)
+	if conflictDetail == "" {
+		conflictDetail = methodConflict
+	}
 	q.TradingSystem = mapScalarAlias(q.TradingSystem, tradingSystemAliases)
 	q.TradingSystems = mapSliceAliases(q.TradingSystems, tradingSystemAliases)
 	q.EvaluationMethod = mapScalarAlias(q.EvaluationMethod, evaluationMethodAliases)
@@ -516,6 +620,25 @@ var (
 		"other": "其他",
 	}
 )
+
+func init() {
+	for _, pair := range []struct {
+		labels  map[string]string
+		aliases map[string]string
+	}{
+		{noticeTypeCodeLabels, noticeTypeAliases},
+		{procurementCategoryCodeLabels, procurementCategoryAliases},
+		{subjectCategoryCodeLabels, subjectCategoryAliases},
+	} {
+		for code, label := range pair.labels {
+			if label != "" {
+				if _, exists := pair.aliases[label]; !exists {
+					pair.aliases[label] = code
+				}
+			}
+		}
+	}
+}
 
 func labelFacetBuckets(buckets []searchapi.PublicFacetBucket, lookup func(string) string) {
 	for i := range buckets {

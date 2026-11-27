@@ -810,3 +810,36 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     }
     raw_ascii_2b = json.dumps(page_32_2b, separators=(",", ":"), allow_nan=False).encode("utf-8")
     assert len(raw_ascii_2b) < SEARCH_EXPORT_MAX_BODY
+
+    # Slice 2D: junk brand filtering, consortium winner splitting, and SME artifact/price-discount hygiene.
+    d2_fact = {
+        "id": "ntc_01M89W00000000000000000008",
+        "version": 1,
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "items": [{"name": {"value": "管材"}, "brand_required": {"value": "详见清单、联塑、国产品牌、油品需与中国石油提供油品相同"}}],
+                "conditions": {"sme_policy": {"value": "£ 专门面向中小企业采购"}},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "中国建筑第八工程局有限公司，联合体成员：合肥建工集团有限公司"},
+                    }
+                ],
+            }
+        ],
+    }
+    d2_meta = extract_search_metadata_fields(d2_fact)
+    assert d2_meta["brands"] == ["联塑"]
+    assert d2_meta["winners"] == ["中国建筑第八工程局有限公司", "合肥建工集团有限公司"]
+    assert d2_meta["sme_policies"] == ["专门面向中小企业采购"]
+
+    non_reserved_sme_fact = {
+        "id": "ntc_01M89W00000000000000000009",
+        "version": 1,
+        "notice_type": "tender",
+        "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "预留采购份额或价格折扣"}}}],
+    }
+    assert "sme_policies" not in extract_search_metadata_fields(non_reserved_sme_fact)

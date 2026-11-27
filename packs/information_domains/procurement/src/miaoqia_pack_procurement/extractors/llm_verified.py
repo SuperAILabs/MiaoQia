@@ -21,7 +21,14 @@ from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, verify_quote_span, verify_quote_span_lenient
+from miaoqia.sdk import (
+    Document,
+    ExtractionContext,
+    ExtractionResult,
+    find_region_span,
+    verify_quote_span,
+    verify_quote_span_lenient,
+)
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
@@ -521,6 +528,41 @@ def _verify_lot_deadlines(
     return out
 
 
+_JUNK_BRAND_VALUES = frozenset({
+    "详见清单", "详见附件", "见附件", "见清单",
+    "国产品牌", "国产", "进口品牌", "进口",
+    "同等档次", "同档次", "参考品牌", "指定品牌",
+    "无", "暂无", "不限", "-", "/", "—",
+})
+_SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪· \t　"
+_SEMANTIC_TAG_CANONICAL = {
+    "允许联合体": "接受联合体",
+    "联合体": "接受联合体",
+    "拒绝进口产品": "不接受进口产品",
+    "禁止进口产品": "不接受进口产品",
+    "不接受进口": "不接受进口产品",
+    "不接受进口设备": "不接受进口产品",
+    "允许进口": "允许进口产品",
+    "接受进口": "允许进口产品",
+    "接受进口产品": "允许进口产品",
+    "综合评估法": "综合评分法",
+    "原厂授权书": "原厂授权",
+}
+
+
+def _is_junk_brand(value: str | None) -> bool:
+    if not isinstance(value, str):
+        return True
+    cleaned = value.strip()
+    if not cleaned or cleaned in _JUNK_BRAND_VALUES or len(cleaned) > 40:
+        return True
+    if any(ch in cleaned for ch in ("。", "；")):
+        return True
+    if "需与" in cleaned and "相同" in cleaned:
+        return True
+    return False
+
+
 def _verify_lot_items(
     doc: Document,
     ctx: ExtractionContext,
@@ -555,10 +597,21 @@ def _verify_lot_items(
             ("model_required", "model_required_quote"),
             ("unit_price_unit", "unit_price_unit_quote"),
         ):
+            raw_val = item.get(quote_key)
+            if field_name == "brand_required":
+                brand_q, _ = _unwrap_quote(raw_val)
+                if brand_q is not None and _is_junk_brand(brand_q):
+                    _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
+                          f"模型候选品牌为占位词或无效描述：{brand_q!r}")
+                    continue
             if (val := _verify_text(
-                doc, ctx, item.get(quote_key), _hint_block(item, field_name),
+                doc, ctx, raw_val, _hint_block(item, field_name),
                 f"{item_path}/{field_name}", confidence, warnings,
             )) is not None:
+                if field_name == "brand_required" and _is_junk_brand(val["value"]):
+                    _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
+                          f"模型候选品牌为占位词或无效描述：{val['value']!r}")
+                    continue
                 entry[field_name] = val
 
         qty_q, qty_hb = _unwrap_quote(item.get("quantity_quote"), _hint_block(item, "quantity"))
@@ -661,10 +714,21 @@ def _verify_awarded_items(
             ("brand", "brand_quote"),
             ("model", "model_quote"),
         ):
+            raw_val = item.get(quote_key)
+            if field_name == "brand":
+                brand_q, _ = _unwrap_quote(raw_val)
+                if brand_q is not None and _is_junk_brand(brand_q):
+                    _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
+                          f"模型候选品牌为占位词或无效描述：{brand_q!r}")
+                    continue
             if (val := _verify_text(
-                doc, item_staged, item.get(quote_key), _hint_block(item, field_name),
+                doc, item_staged, raw_val, _hint_block(item, field_name),
                 f"{item_path}/{field_name}", confidence, warnings,
             )) is not None:
+                if field_name == "brand" and _is_junk_brand(val["value"]):
+                    _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
+                          f"模型候选品牌为占位词或无效描述：{val['value']!r}")
+                    continue
                 entry[field_name] = val
 
         dedup_key = (
@@ -728,6 +792,14 @@ def _verify_lot_conditions(
         raw_val = raw_cond.get(f"{field_name}_quote")
         if raw_val is None:
             continue
+        if field_name == "sme_policy":
+            sme_q, sme_hb = _unwrap_quote(raw_val, _hint_block(raw_cond, field_name))
+            if sme_q is None:
+                continue
+            cleaned_sme = sme_q.lstrip(_SME_PREFIX_STRIP_CHARS)
+            if not cleaned_sme:
+                continue
+            raw_val = {"quote": cleaned_sme, "hint_block": sme_hb} if sme_hb is not None else cleaned_sme
         if (val := _verify_text(
             doc, ctx, raw_val, _hint_block(raw_cond, field_name),
             f"{lot_path}/conditions/{field_name}", confidence, warnings,
@@ -832,6 +904,8 @@ def _verify_semantic_tags(
             _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, "语义标签条目格式无效")
             continue
         tag = _clean_single_line(item.get("tag"), min_len=2, max_len=24)
+        if tag is not None:
+            tag = _SEMANTIC_TAG_CANONICAL.get(tag, tag)
         ev_quote, hint_block = _unwrap_quote(item.get("evidence_quote"), _hint_block(item, "evidence"))
         if tag is None or ev_quote is None:
             _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, "语义标签为空、超长或缺少依据")
@@ -1029,6 +1103,15 @@ def verify_model_extraction(
                 fact["location"] = parsed_loc
             else:
                 _warn(warnings, "UNVERIFIED_MODEL_REGION", "/location", "模型提供的项目地点无法映射国标区划码，已省略")
+    if loc_quote is None and "location" not in fact and not enrichment_mode:
+        buyer_loc_span = None
+        if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("name_raw"), str):
+            buyer_loc_span = verify_quote_span(doc, fact["buyer"]["name_raw"])
+        fallback_span = find_region_span(doc, buyer_span=buyer_loc_span, allow_title_or_buyer=True)
+        if fallback_span is not None:
+            fallback_loc = staged.region(fallback_span, confidence=confidence, method="model")
+            if fallback_loc is not None:
+                fact["location"] = fallback_loc
 
     proc_cat = candidate.get("procurement_category")
     if isinstance(proc_cat, str) and proc_cat in VALID_PROCUREMENT_CATEGORIES:

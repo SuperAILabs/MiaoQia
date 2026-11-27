@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,9 +174,14 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	}
 
 	// Verify ContextReader failure degrades profile injection cleanly instead of blocking presets.
-	svc.Context = stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
-		return nil, errors.New("customer-context timeout")
-	})
+	svc = &Service{
+		Authz:   allow,
+		Presets: loaded,
+		Now:     func() time.Time { return fixedNow },
+		Context: stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
+			return nil, errors.New("customer-context timeout")
+		}),
+	}
 	degraded, err := svc.ListSearchPresets(user, "", "APP-TENDER.A02", "", true)
 	if err != nil {
 		t.Fatalf("degraded ContextSnapshot should not fail: %v", err)
@@ -187,18 +193,23 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	// Verify oversized (>512 UTF-8 bytes) & invalid UTF-8 profile values are dropped cleanly so POST /v1/search and OpenAPI stay valid.
 	oversized := strings.Repeat("中", 200) // 600 UTF-8 bytes > 512
 	invalidUTF8 := string([]byte{0xff, 0xfe, 'a'})
-	svc.Context = stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
-		return &customercontext.Snapshot{
-			TenantID:       "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
-			OrgUnitID:      customercontext.RootUnit,
-			ContextVersion: 8,
-			PolicyView: customercontextapi.ContextPolicyView{
-				ServiceRegions:     []string{oversized, invalidUTF8, "340000"},
-				OfferingCategories: []string{oversized, "it_software"},
-				Brands:             []string{oversized, invalidUTF8, "联影"},
-			},
-		}, nil
-	})
+	svc = &Service{
+		Authz:   allow,
+		Presets: loaded,
+		Now:     func() time.Time { return fixedNow },
+		Context: stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
+			return &customercontext.Snapshot{
+				TenantID:       "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+				OrgUnitID:      customercontext.RootUnit,
+				ContextVersion: 8,
+				PolicyView: customercontextapi.ContextPolicyView{
+					ServiceRegions:     []string{oversized, invalidUTF8, "340000"},
+					OfferingCategories: []string{oversized, "it_software"},
+					Brands:             []string{oversized, invalidUTF8, "联影"},
+				},
+			}, nil
+		}),
+	}
 	bounded, err := svc.ListSearchPresets(user, "", "", "", true)
 	if err != nil {
 		t.Fatalf("bounded ListSearchPresets failed: %v", err)
@@ -224,14 +235,127 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 		}
 	}
 
-	// ROLE-INTEGRATOR maps cleanly to ROLE-BIDDER preset suite.
+	// Reset cache on fresh Service instance and verify cache hit + role preset assignments.
+	svc = &Service{
+		Authz:   allow,
+		Now:     func() time.Time { return fixedNow },
+		Presets: loaded,
+	}
+	contextCalls := 0
+	svc.Context = stubContextReader(func(context.Context, string, int64) (*customercontext.Snapshot, error) {
+		contextCalls++
+		return nil, errors.New("context_not_initialized")
+	})
+	if _, err := svc.ListSearchPresets(user, "ROLE-DEALER", "", "", true); err != nil {
+		t.Fatalf("first uninitialized context presets call failed: %v", err)
+	}
+	if _, err := svc.ListSearchPresets(user, "ROLE-DEALER", "", "", true); err != nil {
+		t.Fatalf("second uninitialized context presets call failed: %v", err)
+	}
+	if contextCalls != 1 {
+		t.Fatalf("expected context_not_initialized to be cached for 30s, got %d calls", contextCalls)
+	}
+
+	// Verify ROLE-DEALER includes SP-TENDER-PRICE-BENCHMARK, and ROLE-INTEGRATOR includes SP-TENDER-AUTH-BRAND without required brand slot.
+	resDealer, err := svc.ListSearchPresets(user, "ROLE-DEALER", "", "", false)
+	if err != nil || len(resDealer.Presets) != 8 {
+		t.Fatalf("expected 8 presets for ROLE-DEALER, got len=%d err=%v", len(resDealer.Presets), err)
+	}
+	foundBench := false
+	for _, p := range resDealer.Presets {
+		if p.ID == "SP-TENDER-PRICE-BENCHMARK" {
+			foundBench = true
+		}
+	}
+	if !foundBench {
+		t.Fatal("expected ROLE-DEALER presets to include SP-TENDER-PRICE-BENCHMARK")
+	}
+
 	resInt, err := svc.ListSearchPresets(user, "ROLE-INTEGRATOR", "", "", false)
-	if err != nil || len(resInt.Presets) == 0 {
-		t.Fatalf("expected ROLE-INTEGRATOR to resolve bidder presets, got len=%d err=%v", len(resInt.Presets), err)
+	if err != nil || len(resInt.Presets) != 9 {
+		t.Fatalf("expected ROLE-INTEGRATOR to resolve 9 bidder presets, got len=%d err=%v", len(resInt.Presets), err)
+	}
+	foundAuth := false
+	for _, p := range resInt.Presets {
+		if p.ID == "SP-TENDER-AUTH-BRAND" {
+			foundAuth = true
+			if len(p.RequiredSlots) != 0 {
+				t.Fatalf("expected SP-TENDER-AUTH-BRAND to omit required brand slot, got %+v", p.RequiredSlots)
+			}
+		}
+	}
+	if !foundAuth {
+		t.Fatal("expected ROLE-INTEGRATOR presets to include SP-TENDER-AUTH-BRAND")
 	}
 	resBid, err := svc.ListSearchPresets(user, "ROLE-BIDDER", "", "", false)
 	if err != nil || len(resInt.Presets) != len(resBid.Presets) {
 		t.Fatalf("ROLE-INTEGRATOR len=%d != ROLE-BIDDER len=%d (err=%v)", len(resInt.Presets), len(resBid.Presets), err)
+	}
+
+	// Verify positive profile caching + 30s TTL expiry refresh + tenant isolation + RBAC enforcement + bounded eviction without stale queue leaks.
+	clk := fixedNow
+	allowFlag := true
+	posCalls := 0
+	posSvc := &Service{
+		Authz:   decider(func(authz.Request) (bool, error) { return allowFlag, nil }),
+		Now:     func() time.Time { return clk },
+		Presets: loaded,
+		Context: stubContextReader(func(ctx context.Context, _ string, _ int64) (*customercontext.Snapshot, error) {
+			posCalls++
+			rc, _ := reqctx.From(ctx)
+			return &customercontext.Snapshot{
+				TenantID:       rc.Tenant,
+				OrgUnitID:      customercontext.RootUnit,
+				ContextVersion: int64(posCalls),
+				PolicyView: customercontextapi.ContextPolicyView{
+					ServiceRegions: []string{rc.Tenant + "-region"},
+				},
+			}, nil
+		}),
+	}
+	p1, err := posSvc.ListSearchPresets(user, "", "", "", true)
+	if err != nil || !p1.ProfileApplied || *p1.ProfileContextVersion != 1 {
+		t.Fatalf("initial positive cached call failed: %+v err=%v", p1, err)
+	}
+	p2, err := posSvc.ListSearchPresets(user, "", "", "", true)
+	if err != nil || !p2.ProfileApplied || *p2.ProfileContextVersion != 1 || posCalls != 1 {
+		t.Fatalf("expected cache hit with ContextSnapshot calls=1, got calls=%d res=%+v err=%v", posCalls, p2, err)
+	}
+	// Cross-tenant isolation: different tenant does not reuse tenant-a's cached profile.
+	otherUser := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2", Cell: "cell-01", Principal: reqctx.Principal{ID: "usr_2", Kind: "user"}})
+	pOther, err := posSvc.ListSearchPresets(otherUser, "", "", "", true)
+	if err != nil || !pOther.ProfileApplied || *pOther.ProfileContextVersion != 2 || posCalls != 2 || pOther.Presets[0].Request.Query.Regions[0] != "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2-region" {
+		t.Fatalf("cross-tenant cache leaked: calls=%d res=%+v err=%v", posCalls, pOther, err)
+	}
+	// RBAC denial is still enforced even when cache is primed.
+	allowFlag = false
+	if _, err := posSvc.ListSearchPresets(user, "", "", "", true); err == nil {
+		t.Fatal("expected RBAC denial even when profile cache is primed")
+	}
+	allowFlag = true
+	// TTL expiry triggers fresh ContextSnapshot read and clean FIFO queue replacement.
+	clk = clk.Add(31 * time.Second)
+	p3, err := posSvc.ListSearchPresets(user, "", "", "", true)
+	if err != nil || *p3.ProfileContextVersion != 3 || posCalls != 3 {
+		t.Fatalf("expected TTL expiry refresh calls=3, got calls=%d res=%+v err=%v", posCalls, p3, err)
+	}
+	// Re-inserting expired key then filling cache to 256 other entries must not prematurely evict the refreshed key.
+	for i := range maxProfileCacheEntries - 1 {
+		uCtx := reqctx.With(context.Background(), reqctx.Context{
+			Tenant: fmt.Sprintf("tnt_fill_%03d", i), Cell: "cell-01",
+			Principal: reqctx.Principal{ID: fmt.Sprintf("usr_%03d", i), Kind: "user"},
+		})
+		if _, err := posSvc.ListSearchPresets(uCtx, "", "", "", true); err != nil {
+			t.Fatalf("fill cache entry %d failed: %v", i, err)
+		}
+	}
+	if gotCallsBefore := posCalls; true {
+		if _, err := posSvc.ListSearchPresets(user, "", "", "", true); err != nil {
+			t.Fatalf("refreshed user lookup failed: %v", err)
+		}
+		if posCalls != gotCallsBefore {
+			t.Fatalf("refreshed live key was prematurely evicted after TTL re-insertion: calls jumped %d -> %d", gotCallsBefore, posCalls)
+		}
 	}
 }
 

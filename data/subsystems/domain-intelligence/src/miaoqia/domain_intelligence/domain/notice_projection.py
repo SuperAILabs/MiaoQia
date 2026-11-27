@@ -41,11 +41,51 @@ _NEGATED_SME_MARKERS = (
 )
 
 
+_NON_RESERVED_SME_MARKERS = (
+    "预留采购份额或价格折扣",
+    "或价格折扣",
+    "价格评审优惠",
+    "评审价格扣除",
+    "享受价格扣除",
+)
+_SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪· \t　"
+_JUNK_BRAND_VALUES = frozenset({
+    "详见清单", "详见附件", "见附件", "见清单",
+    "国产品牌", "国产", "进口品牌", "进口",
+    "同等档次", "同档次", "参考品牌", "指定品牌",
+    "无", "暂无", "不限", "-", "/", "—",
+})
+
+
+def _clean_sme_policy(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lstrip(_SME_PREFIX_STRIP_CHARS).strip()
+    return cleaned or None
+
+
 def _is_negated_sme_policy(value: str | None) -> bool:
     if not value:
         return False
     compact = "".join(value.split())
-    return any(marker in compact for marker in _NEGATED_SME_MARKERS)
+    if any(marker in compact for marker in _NEGATED_SME_MARKERS):
+        return True
+    if "专门面向" not in compact and any(marker in compact for marker in _NON_RESERVED_SME_MARKERS):
+        return True
+    return False
+
+
+def _is_junk_brand(value: str | None) -> bool:
+    if not isinstance(value, str):
+        return True
+    cleaned = value.strip()
+    if not cleaned or cleaned in _JUNK_BRAND_VALUES or len(cleaned) > 40:
+        return True
+    if any(ch in cleaned for ch in ("。", "；")):
+        return True
+    if "需与" in cleaned and "相同" in cleaned:
+        return True
+    return False
 
 
 def _text_value(obj: object) -> str | None:
@@ -80,19 +120,27 @@ _JUNK_ORG_HEADERS = frozenset({
     "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
     "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
 })
-_JUNK_ORG_INVALID_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
+_JUNK_ORG_INVALID_RE = re.compile(
+    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$"
+    r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
+    r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方)?$"
+)
 _JUNK_ORG_CLAUSE_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
     r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
 )
-_WINNER_SPLIT_RE = re.compile(r"[；;]+")
+_WINNER_SPLIT_RE = re.compile(
+    r"[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)[）)]?)\s*[：:]\s*"
+)
 _BRAND_SPLIT_RE = re.compile(r"[、，,；;/／]+")
 _WINNER_PREFIX_RE = re.compile(
-    r"^\s*(?:联合体牵头人|牵头人|联合体成员|第[一二三四五六七八九十\d]+中标候选人|中标候选人|中标人|成交人)\s*[：:]\s*"
+    r"^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*"
 )
 _WINNER_CREDIT_SUFFIX_RE = re.compile(
     r"\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$"
 )
+_ORG_SUFFIX_SPLIT_RE = re.compile(r"[、/／]+")
+_ORG_ENTITY_END_RE = re.compile(r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院)[）)]?$")
 
 
 def _is_junk_org_name(name: str | None) -> bool:
@@ -272,7 +320,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
         if brand_val:
             for part in _BRAND_SPLIT_RE.split(brand_val):
-                _add_bounded_unique(brands, seen_brands, brands_bytes, part, max_item_bytes=512)
+                cleaned_brand = part.strip()
+                if not _is_junk_brand(cleaned_brand):
+                    _add_bounded_unique(brands, seen_brands, brands_bytes, cleaned_brand, max_item_bytes=512)
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -284,8 +334,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             scopes, seen_scopes, scopes_bytes, _text_value(cond.get("scope")),
             max_item_bytes=MAX_SEARCH_SCOPE_ITEM_BYTES,
         )
-        sme_val = _text_value(cond.get("sme_policy"))
-        if not _is_negated_sme_policy(sme_val):
+        sme_val = _clean_sme_policy(_text_value(cond.get("sme_policy")))
+        if sme_val and not _is_negated_sme_policy(sme_val):
             _add_bounded_unique(sme_policies, seen_sme_policies, sme_policies_bytes, sme_val)
 
     for lot in fact.get("lots") or []:
@@ -559,7 +609,19 @@ def _collect_org(org: object, names: list[str], seen_names: set[str], usccs: lis
     if isinstance(raw_name, str):
         for part in _WINNER_SPLIT_RE.split(raw_name):
             cleaned = _clean_winner_name(part)
-            if cleaned and not _is_junk_org_name(cleaned):
+            if not cleaned:
+                continue
+            if _ORG_SUFFIX_SPLIT_RE.search(cleaned):
+                sub_parts = _ORG_SUFFIX_SPLIT_RE.split(cleaned)
+                clean_subs = [_clean_winner_name(sp) for sp in sub_parts]
+                if len(clean_subs) > 1 and all(
+                    sc and _ORG_ENTITY_END_RE.search(sc) and not _is_junk_org_name(sc)
+                    for sc in clean_subs
+                ):
+                    for sc in clean_subs:
+                        _add_unique(names, seen_names, sc)
+                    continue
+            if not _is_junk_org_name(cleaned):
                 _add_unique(names, seen_names, cleaned)
     _add_unique(usccs, seen_usccs, org.get("uscc"))
 

@@ -1376,3 +1376,87 @@ def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatc
     assert stats["rule_llm_audit"]["llm_fill"] >= 1
     assert stats["verification_tiers"]["l2"]["accepted"] == 1
     assert stats["verification_tiers"]["l3"]["accepted"] == 3
+    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.6.0"
+
+
+def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleaning_env):
+    """Dirty 0.4.0 auth_required rows get Priority 2 ahead of CT/Huawei Priority 4 and Priority 6."""
+    from datetime import timedelta
+
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.kernel import ids, reqctx
+
+    database, store, pipeline, _ = cleaning_env
+    base_time = datetime.now(timezone.utc) - timedelta(days=45)
+
+    def _seed(key: str, title: str, *, obs_offset_h: int = 0) -> str:
+        s = _ingest(
+            database,
+            pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=key,
+                media_type="text/html",
+                raw=f"<html><body><h1>{title}</h1><p>采购人：某测试医院</p></body></html>".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=base_time + timedelta(hours=obs_offset_h),
+                source_url=f"https://example.gov.cn/{key}",
+            ),
+        )
+        return s.snapshot_ref
+
+    s_p6 = _seed("p6-backfill", "普通办公桌椅采购结果公告", obs_offset_h=5)
+    s_p4 = _seed("p4-ct", "高端CT及华为交换机采购项目中标结果公告", obs_offset_h=1)
+    s_p2_auth = _seed("p2-auth", "某通勤班车采购项目招标公告", obs_offset_h=2)
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        for sid, fact in (
+            (s_p6, {
+                "id": "ntc_p6", "version": 1, "notice_type": "award",
+                "title": {"value": "普通办公桌椅采购结果公告"},
+                "buyer": {"name_raw": "某测试医院"},
+                "procurement_category": "goods", "trading_system": "government_procurement",
+                "subject_categories": [{"category": {"code": "office_supplies"}}],
+                "lots": [{"lot_key": "1", "bid_results": [{"id": "b1", "stage": "award", "bidder": {"name_raw": "甲公司"}}]}],
+            }),
+            (s_p4, {
+                "id": "ntc_p4", "version": 1, "notice_type": "award",
+                "title": {"value": "高端CT及华为交换机采购项目中标结果公告"},
+                "buyer": {"name_raw": "某测试医院"},
+                "procurement_category": "goods", "trading_system": "government_procurement",
+                "subject_categories": [{"category": {"code": "it_software"}}],
+                "lots": [{"lot_key": "1", "bid_results": [{"id": "b2", "stage": "award", "bidder": {"name_raw": "乙公司"}}]}],
+            }),
+            (s_p2_auth, {
+                "id": "ntc_p2", "version": 1, "notice_type": "tender",
+                "title": {"value": "某通勤班车采购项目招标公告"},
+                "buyer": {"name_raw": "某测试医院"},
+                "budget": {"value": "100000", "currency": "CNY"},
+                "procurement_category": "services", "trading_system": "soe_procurement",
+                "subject_categories": [{"category": {"code": "vehicles_fuel"}}],
+                "decision_brief": {"summary": "旧版通勤班车误标授权摘要"},
+                "semantic_tags": [{"tag": "班车"}],
+                "lots": [{"lot_key": "1", "authorization_required": True, "items": [{"id": "i1", "name": {"value": "班车"}}]}],
+            }),
+        ):
+            conn.execute(
+                text("""
+                    INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                    VALUES (:id, :sid, 'proc.llm-cleaner@0.4.0', 'INF-PROC', '0.1.0', CAST(:f AS jsonb), 'ok', '[]'::jsonb)
+                """),
+                {"id": ids.new("exr"), "sid": sid, "f": json.dumps([fact], ensure_ascii=False)},
+            )
+
+    with reqctx.use(reqctx.service(cleaning_mod.NAME)):
+        claimed = cleaning_mod._claim_candidates(
+            database,
+            limit=3,
+            cleaner_version=DEFAULT_CLEANER_VERSION,
+            retry_errors=False,
+            source_id=None,
+            owner_id="test-owner",
+            lease_ttl_seconds=60,
+        )
+    order = [(row[0], row[9]) for row in claimed]
+    assert [sid for sid, _ in order] == [s_p2_auth, s_p4, s_p6], order
+    assert [prio for _, prio in order] == [2, 4, 6], order

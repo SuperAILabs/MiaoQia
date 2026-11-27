@@ -97,7 +97,7 @@ search_presets:
       name: 历史限价与成交对标
       say: 按品类与区域回溯历史最高限价与中标成交额，为投标报价提供区间基准
       objective: APP-TENDER.B04
-      roles: [ROLE-BIDDER, ROLE-MFR, ROLE-PRIME]
+      roles: [ROLE-BIDDER, ROLE-MFR, ROLE-DEALER, ROLE-PRIME]
       tier: primary
       sort: budget_desc
       page_size: 20
@@ -167,9 +167,9 @@ search_presets:
     - id: SP-TENDER-AUTH-BRAND
       order: 10
       name: 原厂授权与品牌监控
-      say: 近 30 天要求提供原厂授权书（接入企业档案或填入品牌后按目标品牌进一步收窄）的招标与中标项目，用于渠道授权与控标跟踪
+      say: 近 30 天要求提供原厂/品牌授权书的招标与中标项目（可选填品牌进一步收窄），用于渠道授权与控标跟踪
       objective: APP-TENDER.A06
-      roles: [ROLE-MFR, ROLE-DEALER]
+      roles: [ROLE-MFR, ROLE-DEALER, ROLE-BIDDER]
       tier: enriched
       sort: published_desc
       page_size: 20
@@ -180,4 +180,3 @@ search_presets:
       time_windows:
         from_offset_days: -30
       profile_bindings: [regions, brand]
-      required_slots: [brand]

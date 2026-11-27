@@ -1156,7 +1156,8 @@ def test_tiered_verification_lenient_grounding_and_rule_llm_diff():
     assert diff["fields"]["notice_type"]["status"] == "agree"
     assert diff["fields"]["buyer"]["status"] == "conflict"
     assert diff["fields"]["budget"]["status"] == "llm_fill"
-    assert diff["summary"] == {"agree": 1, "conflict": 1, "llm_fill": 1, "rule_only": 0}
+    assert diff["fields"]["location"]["status"] == "llm_fill"
+    assert diff["summary"] == {"agree": 1, "conflict": 1, "llm_fill": 2, "rule_only": 0}
 
 
 def test_slice2c_precision_guardrails_amendment_auth_medical_and_soe():
@@ -1250,3 +1251,98 @@ def test_slice2c_precision_guardrails_amendment_auth_medical_and_soe():
         },
     )
     assert res3.facts[0]["lots"][0]["authorization_required"] is True
+
+
+def test_slice2d_brand_tag_sme_and_buyer_location_fallback():
+    doc = Document({
+        "snapshot_ref": "snp_" + "E" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "医用超声设备采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：内江市第一人民医院"},
+            {"index": 2, "kind": "paragraph", "text": "彩超设备清单品牌：详见清单、迈瑞、国产品牌"},
+            {"index": 3, "kind": "paragraph", "text": "中小企业政策：￡ 专门面向中小企业采购；联合体要求：允许联合体；进口：禁止进口产品"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-verified@0.1.0")
+    res = verify_model_extraction(
+        doc,
+        ctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "医用超声设备采购招标公告",
+            "buyer_quote": "内江市第一人民医院",
+            "location_quote": None,
+            "semantic_tags": [
+                {"tag": "允许联合体", "evidence_quote": "允许联合体"},
+                {"tag": "禁止进口产品", "evidence_quote": "禁止进口产品"},
+            ],
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "items": [
+                        {"name_quote": "医用超声设备", "brand_required_quote": "详见清单"},
+                        {"name_quote": "彩超设备", "brand_required_quote": "迈瑞"},
+                    ],
+                    "conditions": {"sme_policy_quote": "￡ 专门面向中小企业采购"},
+                }
+            ],
+        },
+    )
+    assert res.facts
+    fact = res.facts[0]
+    assert fact["location"]["code"] == "511000"
+    assert fact["location"]["name_raw"] == "内江市"
+    assert [t["tag"] for t in fact["semantic_tags"]] == ["接受联合体", "不接受进口产品"]
+    assert "brand_required" not in fact["lots"][0]["items"][0]
+    assert fact["lots"][0]["items"][1]["brand_required"]["value"] == "迈瑞"
+    assert fact["lots"][0]["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
+    assert not evidence_links(fact) or all(ref in ctx.evidence for _, ref in evidence_links(fact))
+
+    # Explicit invalid location_quote (e.g., "火星" / "中山路") fails closed instead of falling back to buyer city;
+    # awarded_items junk brand placeholder is rejected with zero orphan ev_ refs.
+    doc_award = Document({
+        "snapshot_ref": "snp_" + "F" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "内江市超声设备采购中标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：内江市第一人民医院"},
+            {"index": 2, "kind": "paragraph", "text": "地点：火星路1号；中标人：某某医疗有限公司；品牌：国产品牌、迈瑞"},
+        ],
+    })
+    ctx_award = ExtractionContext(doc_award, "proc.llm-verified@0.1.0")
+    res_award = verify_model_extraction(
+        doc_award,
+        ctx_award,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "内江市超声设备采购中标公告",
+            "buyer_quote": "内江市第一人民医院",
+            "location_quote": "火星",
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "bid_results": [
+                        {
+                            "stage": "award",
+                            "bidder_quote": "某某医疗有限公司",
+                            "awarded_items": [
+                                {"name_quote": "内江市超声设备", "brand_quote": "国产品牌"},
+                                {"name_quote": "超声设备", "brand_quote": "迈瑞"},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    assert res_award.facts
+    f_aw = res_award.facts[0]
+    assert "location" not in f_aw
+    aitems = f_aw["lots"][0]["bid_results"][0]["awarded_items"]
+    assert "brand" not in aitems[0] and aitems[1]["brand"]["value"] == "迈瑞"
+    assert set(ctx_award.evidence) == {ref for _, ref in evidence_links(f_aw)}
