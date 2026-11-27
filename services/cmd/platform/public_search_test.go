@@ -443,6 +443,22 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 		orgPage.Hits[0] != (searchapi.PublicHit{Ref: refs[3], Title: "合成登记企业"}) || strings.Contains(org.Body.String(), "index-") {
 		t.Fatalf("unexpected organization response (%d): %s", org.Code, org.Body)
 	}
+	// Case-insensitive identifier & single-token text parity on entity and chunk.
+	for _, tc := range []struct {
+		payload string
+		wantID  string
+	}{
+		{`{"query":{"identifier":"` + strings.ToLower(testPublicUSCC) + `","kind":"entity","domain":"INF-ORG"},"page_size":10}`, testPublicOrg},
+		{`{"query":{"text":"` + strings.ToLower(testPublicUSCC) + `","kind":"entity","domain":"INF-ORG"},"page_size":10}`, testPublicOrg},
+		{`{"query":{"text":"ah-001","kind":"chunk","region":"340000"},"page_size":10}`, testPublicChunk},
+		{`{"query":{"identifier":"ah-001","kind":"chunk","region":"340000"},"page_size":10}`, testPublicChunk},
+	} {
+		resp := call(handler, token, tc.payload)
+		var p searchapi.PublicSearchPage
+		if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil || resp.Code != http.StatusOK || len(p.Hits) != 1 || p.Hits[0].Ref.ID != tc.wantID {
+			t.Fatalf("parity query %s failed (%d): %s", tc.payload, resp.Code, resp.Body)
+		}
+	}
 	ownerMode.Store("stale")
 	assertSearchHits(t, call(handler, token, valid), testPublicFact)
 	assertSearchHits(t, call(handler, token, chunkQuery))
@@ -924,5 +940,53 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 	})
 	if _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicDenied on 403, got err=%v calls=%d", err, calls)
+	}
+}
+
+func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000021"}
+	raw := `{
+		"classification": "public",
+		"info_domain": "INF-PROC",
+		"notice_type": "award",
+		"title": {"value": "华东理工大学(徐汇校区)智慧实验室采购中标公告"},
+		"project_code": {"value": "AHCG-2026-0099"},
+		"buyer": {"name_raw": "名称"},
+		"lots": [{
+			"lot_key": "1",
+			"bid_results": [{
+				"stage": "award",
+				"bidder": {"name_raw": "包件号；安徽康健医疗科技有限公司;合肥联创信息有限公司"}
+			}]
+		}]
+	}`
+	var fields publicFactFields
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fullwidth parentheses/ASCII in query match halfwidth stored text (and vice versa).
+	if !fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "华东理工大学（徐汇校区）"}, ref, nil) {
+		t.Fatal("expected fullwidth parentheses query to match halfwidth stored title")
+	}
+
+	// 2. Lowercase identifier & single-token text query match uppercase ProjectCode.
+	if !fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Identifier: "ahcg-2026-0099"}, ref, nil) {
+		t.Fatal("expected lowercase identifier to match uppercase project_code")
+	}
+	if !fields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "ahcg-2026-0099"}, ref, nil) {
+		t.Fatal("expected single-token lowercase text query to match uppercase project_code")
+	}
+
+	// 3. Junk header labels rejected by buyer filter and omitted from summary; semicolon-joined winners split cleanly.
+	if fields.matches(searchapi.PublicQuery{Buyer: "名称"}, ref, nil) {
+		t.Fatal("expected junk buyer '名称' not to match Buyer query")
+	}
+	hit := buildNoticeHit(ref, fields)
+	if hit.Summary == nil || hit.Summary.Buyer != "" {
+		t.Fatalf("expected junk buyer '名称' to be omitted, got %+v", hit.Summary)
+	}
+	if len(hit.Summary.Winners) != 2 || hit.Summary.Winners[0] != "安徽康健医疗科技有限公司" || hit.Summary.Winners[1] != "合肥联创信息有限公司" {
+		t.Fatalf("expected split clean winners, got %#v", hit.Summary.Winners)
 	}
 }

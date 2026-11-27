@@ -39,6 +39,34 @@ def test_resolve_region_provinces_cities_and_composite_addresses():
     assert resolve_region("") is None
 
 
+def test_resolve_region_cobrand_hospitals_and_sub_span_verbatim():
+    assert resolve_region("北京天坛医院安徽医院") == "340000"
+    assert resolve_region("首都医科大学附属北京天坛医院安徽医院医疗设备采购项目") == "340000"
+    assert resolve_region("上海市第六人民医院安徽医院项目") == "340000"
+    assert resolve_region("安徽医科大学第一附属医院") == "340000"
+    assert resolve_region("安徽省合肥市安徽医科大学第一附属医院") == "340100"
+    assert resolve_region("浙江大学医学院附属第一医院江西医院") == "360000"
+    # Multi-hop National Regional Medical Centers must resolve to the trailing host region, not Beijing.
+    assert resolve_region("首都医科大学附属北京儿童医院新疆医院") == "650000"
+    assert resolve_region("首都医科大学附属北京儿童医院安徽医院") == "340000"
+    assert resolve_region("首都医科大学附属北京中医医院内蒙古医院") == "150000"
+
+    html_xj = "<h1>首都医科大学附属北京儿童医院新疆医院核磁共振采购公告</h1>"
+    doc_xj = Document(html_to_document(html_xj, SNP))
+    span_xj = find_region_span(doc_xj, allow_title_or_buyer=True)
+    assert span_xj is not None and span_xj.text == "新疆" and doc_xj.quote(span_xj.locator()) == "新疆"
+
+    html = "<h1>北京天坛医院安徽医院影像设备采购招标公告</h1><p>采购人：北京天坛医院安徽医院</p>"
+    doc = Document(html_to_document(html, SNP))
+    ctx = ExtractionContext(doc, "proc.test@0.1.0")
+    span = find_region_span(doc, allow_title_or_buyer=True)
+    assert span is not None and span.text == "安徽"
+    loc = ctx.region(span)
+    assert loc is not None and loc["code"] == "340000" and loc["name_raw"] == "安徽"
+    assert doc.quote(span.locator()) == "安徽"
+    assert not validate_extraction(doc, [{"location": loc}], ctx.evidence)
+
+
 def test_find_region_span_priority_and_verbatim_provenance():
     # 1. Explicit labeled location wins over title and buyer.
     html1 = (

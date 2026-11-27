@@ -182,11 +182,36 @@ REGION_CODES: dict[str, str] = {**PROVINCES, **CITIES}
 
 _CITY_PATTERN = re.compile("|".join(re.escape(k) for k in sorted(CITIES, key=len, reverse=True)))
 _PROVINCE_PATTERN = re.compile("|".join(re.escape(k) for k in sorted(PROVINCES, key=len, reverse=True)))
+_REGION_ANY = "|".join(re.escape(k) for k in sorted(REGION_CODES, key=len, reverse=True))
+# Cross-province co-brand / branch institutions (e.g. "北京天坛医院安徽医院", "上海市第六人民医院安徽医院"):
+# extract the local host region before the trailing campus/branch institution noun instead of the parent brand city.
+_COBRAND_HOST_PATTERN = re.compile(
+    r"(?:大学|学院|医院|医学院|研究院|总院|医学中心|中心)[^\n，,。；;]{0,16}?"
+    rf"({_REGION_ANY})"
+    r"(?:(?:总|分|第一|第二|第三|第四|附属|妇女儿童|儿童|肿瘤|中医|口腔|康复|精神|传染|眼科|骨科|人民医院|中心)?医院|分院|院区|医疗中心|医学中心|中心|校区)"
+)
 
 LOCATION_LABELS = [
     "项目地点", "建设地点", "实施地点", "工程地点",
     "行政区划", "所在地区", "项目所在地区", "项目所在地",
 ]
+
+
+def _match_region_span(text: str) -> tuple[str, int, int] | None:
+    pos = 0
+    last_host: tuple[str, int, int] | None = None
+    while m := _COBRAND_HOST_PATTERN.search(text, pos):
+        key = m.group(1)
+        last_host = (REGION_CODES[key], m.start(1), m.end(1))
+        # Advance by 1 so overlapping chains like "...北京儿童医院新疆医院" still evaluate "医院新疆医院".
+        pos = m.start() + 1
+    if last_host is not None:
+        return last_host
+    if m := _CITY_PATTERN.search(text):
+        return CITIES[m.group(0)], m.start(), m.end()
+    if m := _PROVINCE_PATTERN.search(text):
+        return PROVINCES[m.group(0)], m.start(), m.end()
+    return None
 
 
 def resolve_region(name: str) -> str | None:
@@ -198,11 +223,8 @@ def resolve_region(name: str) -> str | None:
         return None
     if cleaned in REGION_CODES:
         return REGION_CODES[cleaned]
-    if m := _CITY_PATTERN.search(cleaned):
-        return CITIES[m.group(0)]
-    if m := _PROVINCE_PATTERN.search(cleaned):
-        return PROVINCES[m.group(0)]
-    return None
+    matched = _match_region_span(cleaned)
+    return matched[0] if matched is not None else None
 
 
 def _sub_span_match(doc: Document, span: Span) -> Span | None:
@@ -210,14 +232,15 @@ def _sub_span_match(doc: Document, span: Span) -> Span | None:
         return None
     if span.text in REGION_CODES:
         return span if doc.quote(span.locator()) == span.text else None
-    match = _CITY_PATTERN.search(span.text) or _PROVINCE_PATTERN.search(span.text)
-    if match is None:
+    matched = _match_region_span(span.text)
+    if matched is None:
         return None
+    _, start_off, end_off = matched
     sub = Span(
-        text=match.group(0),
+        text=span.text[start_off:end_off],
         block=span.block,
-        char_start=span.char_start + match.start(),
-        char_end=span.char_start + match.end(),
+        char_start=span.char_start + start_off,
+        char_end=span.char_start + end_off,
         row=span.row,
         col=span.col,
     )

@@ -100,7 +100,7 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 				len(query.Source) != 1 || query.Source[0] != "ref" {
 				t.Error("search requested unnecessary or incomplete candidate data")
 			}
-			for _, field := range []string{`"领航项目"`, `"identifiers":"P-01"`, `"ref.kind":"fact"`,
+			for _, field := range []string{`"领航项目"`, `"identifiers":{"case_insensitive":true,"value":"P-01"}`, `"ref.kind":"fact"`,
 				`"ref.domain":"procurement"`, `"region":"340000"`, `"notice_type":"award"`,
 				`"withdrawn":false`, `"published_at":{"gte":"2026-11-01T00:00:00Z"}`} {
 				if !bytes.Contains(query.Query, []byte(field)) {
@@ -620,5 +620,24 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		if !bytes.Contains(lastBody, []byte(expectedSort)) {
 			t.Fatalf("sort mode %s missing %s in %s", mode, expectedSort, lastBody)
 		}
+	}
+
+	// 5. Single-token text query includes case-insensitive identifiers fallback; multi-token text does not.
+	sortVal = 1.0
+	pSingle, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 1, Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice, Text: "ahcg-2026-001"}})
+	if err != nil || len(pSingle.Hits) != 1 {
+		t.Fatalf("single-token text query failed: page=%+v err=%v", pSingle, err)
+	}
+	singleBody := capturedBodies[len(capturedBodies)-1]
+	if !bytes.Contains(singleBody, []byte(`"identifiers":{"case_insensitive":true,"value":"ahcg-2026-001"}`)) ||
+		!bytes.Contains(singleBody, []byte(`"minimum_should_match":1`)) {
+		t.Fatalf("single-token text missing case-insensitive identifiers fallback: %s", singleBody)
+	}
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 1, Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice, Text: "ahcg 2026"}}); err != nil {
+		t.Fatalf("multi-token text query failed: %v", err)
+	}
+	multiBody := capturedBodies[len(capturedBodies)-1]
+	if bytes.Contains(multiBody, []byte(`"minimum_should_match":1`)) {
+		t.Fatalf("multi-token text should not use identifier should fallback: %s", multiBody)
 	}
 }

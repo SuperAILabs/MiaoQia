@@ -9,6 +9,23 @@ from miaoqia.sdk.document import Span, TextUnit
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
 
 INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
+JUNK_ORG_HEADERS = frozenset({
+    "名称", "单位名称", "机构名称", "企业名称", "公司名称",
+    "采购人", "采购人名称", "采购单位", "采购单位名称",
+    "招标人", "招标人名称", "招标单位", "招标单位名称",
+    "发包人", "发包人名称", "建设单位", "建设单位名称", "甲方", "甲方名称",
+    "代理机构", "代理机构名称", "采购代理机构", "采购代理机构名称", "招标代理机构",
+    "供应商", "供应商名称", "中标人", "中标人名称", "中标单位", "中标单位名称",
+    "中标供应商", "中标供应商名称", "成交供应商", "成交供应商名称", "成交人",
+    "投标人", "投标人名称", "报价人", "报价人名称", "候选人", "候选人名称",
+    "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
+    "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
+    "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
+})
+JUNK_ORG_CLAUSE_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
+    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
+)
 MAX_ORG_NAME_BYTES = 1024
 PLACEHOLDER_TEXT = re.compile(r"^[-—/\\无暂无空]+$")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
@@ -74,13 +91,29 @@ def valid_code(span: Span | None) -> bool:
     return len(cleaned) <= 128 and len(cleaned.encode("utf-8")) <= 512
 
 
+def is_junk_org_name(name: str) -> bool:
+    """Return True if an extracted organization string is a placeholder, header label, or glued notice clause."""
+    cleaned = name.strip()
+    if not cleaned or INVALID_ORG.search(cleaned):
+        return True
+    if len(cleaned.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+        return True
+    compact = re.sub(r"[\s：:]+", "", cleaned)
+    if compact in JUNK_ORG_HEADERS:
+        return True
+    if JUNK_ORG_CLAUSE_RE.search(cleaned):
+        return True
+    if "\n" in cleaned or "\r" in cleaned:
+        return True
+    if len(cleaned) > 120 and any(p in cleaned for p in ("。", "；", "：")):
+        return True
+    return False
+
+
 def clean_org_span(span: Span | None) -> Span | None:
     if span is None:
         return None
-    cleaned = span.text.strip()
-    if not cleaned or INVALID_ORG.search(cleaned):
-        return None
-    if len(cleaned.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+    if is_junk_org_name(span.text):
         return None
     return span
 

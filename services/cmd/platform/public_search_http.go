@@ -48,22 +48,35 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 			Cursor   string                 `json:"cursor"`
 		}
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
-		if err := decodeStrictJSON(body, &input); err != nil || input.Query == nil {
-			writePlatformProblem(w, http.StatusBadRequest, "invalid_search_request")
+		if err := decodeStrictJSON(body, &input); err != nil {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "请求 JSON 无效: "+err.Error())
+			return
+		}
+		if input.Query == nil {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "缺少必填字段 query")
 			return
 		}
 		if searcher == nil {
 			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
 			return
 		}
-		page, err := searcher.Search(r.Context(), searchapi.PublicSearchRequest{
+		req, conflictDetail := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
 			Query: *input.Query, Sort: input.Sort, PageSize: input.PageSize, Cursor: input.Cursor,
 		})
+		if detail := validatePublicSearchRequestDetail(req); detail != "" {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", detail)
+			return
+		}
+		if conflictDetail != "" {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", conflictDetail)
+			return
+		}
+		page, err := searcher.Search(r.Context(), req)
 		switch {
 		case errors.Is(err, searchapi.ErrPublicRequest):
-			writePlatformProblem(w, http.StatusBadRequest, "invalid_search_request")
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "检索请求参数校验未通过")
 		case errors.Is(err, searchapi.ErrPublicCursor):
-			writePlatformProblem(w, http.StatusBadRequest, "invalid_search_cursor")
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_cursor", "分页游标 cursor 无效、已过期或与当前查询条件不匹配")
 		case errors.Is(err, searchapi.ErrPublicDenied):
 			writePlatformProblem(w, http.StatusForbidden, "search_denied")
 		case err != nil:
@@ -76,11 +89,19 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 }
 
 func writePlatformProblem(w http.ResponseWriter, status int, code string) {
+	writePlatformProblemDetail(w, status, code, "")
+}
+
+func writePlatformProblemDetail(w http.ResponseWriter, status int, code, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	body := map[string]any{
 		"type": "https://errors.miaoqia.com/" + code, "title": code, "status": status, "code": code,
-	})
+	}
+	if detail != "" {
+		body["detail"] = detail
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func decodeStrictJSON(body io.Reader, target any) error {

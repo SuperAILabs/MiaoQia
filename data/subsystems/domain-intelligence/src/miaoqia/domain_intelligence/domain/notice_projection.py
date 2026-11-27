@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import re
 
 MAX_PROJECT_CODE_CHARS = 128
 MAX_PROJECT_CODE_BYTES = 512
@@ -66,6 +67,45 @@ def _safe_project_code(obj: object) -> str | None:
     return cleaned
 
 
+_JUNK_ORG_HEADERS = frozenset({
+    "名称", "单位名称", "机构名称", "企业名称", "公司名称",
+    "采购人", "采购人名称", "采购单位", "采购单位名称",
+    "招标人", "招标人名称", "招标单位", "招标单位名称",
+    "发包人", "发包人名称", "建设单位", "建设单位名称", "甲方", "甲方名称",
+    "代理机构", "代理机构名称", "采购代理机构", "采购代理机构名称", "招标代理机构",
+    "供应商", "供应商名称", "中标人", "中标人名称", "中标单位", "中标单位名称",
+    "中标供应商", "中标供应商名称", "成交供应商", "成交供应商名称", "成交人",
+    "投标人", "投标人名称", "报价人", "报价人名称", "候选人", "候选人名称",
+    "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
+    "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
+    "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
+})
+_JUNK_ORG_INVALID_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
+_JUNK_ORG_CLAUSE_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
+    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
+)
+_WINNER_SPLIT_RE = re.compile(r"[；;]+")
+
+
+def _is_junk_org_name(name: str | None) -> bool:
+    if not isinstance(name, str):
+        return True
+    cleaned = name.strip()
+    if not cleaned or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+        return True
+    if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
+        return True
+    compact = re.sub(r"[\s：:]+", "", cleaned)
+    if compact in _JUNK_ORG_HEADERS:
+        return True
+    if "\n" in cleaned or "\r" in cleaned:
+        return True
+    if len(cleaned) > 120 and any(p in cleaned for p in ("。", "；", "：")):
+        return True
+    return False
+
+
 def _safe_org_name(org: object) -> str | None:
     if not isinstance(org, dict):
         return None
@@ -73,7 +113,7 @@ def _safe_org_name(org: object) -> str | None:
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip()
-    if not cleaned or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+    if _is_junk_org_name(cleaned):
         return None
     return cleaned
 
@@ -480,7 +520,12 @@ def _add_unique(target: list[str], seen: set[str], value: object) -> None:
 def _collect_org(org: object, names: list[str], seen_names: set[str], usccs: list[str], seen_usccs: set[str]) -> None:
     if not isinstance(org, dict):
         return
-    _add_unique(names, seen_names, org.get("name_raw"))
+    raw_name = org.get("name_raw")
+    if isinstance(raw_name, str):
+        for part in _WINNER_SPLIT_RE.split(raw_name):
+            cleaned = part.strip()
+            if cleaned and not _is_junk_org_name(cleaned):
+                _add_unique(names, seen_names, cleaned)
     _add_unique(usccs, seen_usccs, org.get("uscc"))
 
 

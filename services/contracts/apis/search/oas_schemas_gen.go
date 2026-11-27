@@ -458,6 +458,7 @@ type Problem struct {
 	Title  string    `json:"title"`
 	Status int       `json:"status"`
 	Code   OptString `json:"code"`
+	Detail OptString `json:"detail"`
 }
 
 // GetType returns the value of Type.
@@ -480,6 +481,11 @@ func (s *Problem) GetCode() OptString {
 	return s.Code
 }
 
+// GetDetail returns the value of Detail.
+func (s *Problem) GetDetail() OptString {
+	return s.Detail
+}
+
 // SetType sets the value of Type.
 func (s *Problem) SetType(val OptString) {
 	s.Type = val
@@ -498,6 +504,11 @@ func (s *Problem) SetStatus(val int) {
 // SetCode sets the value of Code.
 func (s *Problem) SetCode(val OptString) {
 	s.Code = val
+}
+
+// SetDetail sets the value of Detail.
+func (s *Problem) SetDetail(val OptString) {
+	s.Detail = val
 }
 
 // ProblemStatusCode wraps Problem with StatusCode.

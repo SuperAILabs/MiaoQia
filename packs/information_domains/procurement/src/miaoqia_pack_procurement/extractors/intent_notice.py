@@ -5,10 +5,12 @@
 """
 from __future__ import annotations
 
+from decimal import Decimal
 import re
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
 from miaoqia.sdk.document import Span
+from miaoqia.sdk.zh import parse_money
 
 from ._common import (
     PLACEHOLDER_TEXT,
@@ -31,9 +33,13 @@ _ORG_SUFFIX_RE = re.compile(
 )
 
 
+_EXPLICIT_MONEY_UNIT_RE = re.compile(r"亿元?|万元?|元")
+_SUSPECT_UNIT_THRESHOLD_CNY = Decimal("500000000")
+
+
 class IntentNoticeExtractor:
     id = "proc.intent-notice"
-    version = "0.2.0"
+    version = "0.3.0"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -62,8 +68,27 @@ class IntentNoticeExtractor:
         items, single_row_budget = self._intent_table(doc, ctx)
         if "budget" not in fact and single_row_budget is not None:
             span, unit = single_row_budget
-            if (money := ctx.money(span, default_unit=unit)) is not None:
-                fact["budget"] = money
+            if (parsed := parse_money(span.text, default_unit=unit)) is not None:
+                amount_str, _ = parsed
+                # Circuit-break probable 万元/元 header-cell unit confusion (>= 5亿元 without explicit cell unit)
+                # BEFORE calling ctx.money(...) so no orphan ev_ entry enters ctx.evidence.
+                if (
+                    unit in ("万元", "亿元")
+                    and not _EXPLICIT_MONEY_UNIT_RE.search(span.text)
+                    and Decimal(amount_str) >= _SUSPECT_UNIT_THRESHOLD_CNY
+                ):
+                    warn = {
+                        "code": "SUSPECT_MONEY_UNIT",
+                        "field_path": "/budget",
+                        "message": (
+                            f"表格单元格 {span.text!r} 无显式单位，按表头单位 {unit!r} "
+                            f"解析达 {amount_str} 元，疑似万元/元混淆，已跳过写入"
+                        ),
+                    }
+                    fact["quality"] = {"status": "warning", "warnings": [warn]}
+                    res.warnings.append(warn)
+                elif (money := ctx.money(span, default_unit=unit)) is not None:
+                    fact["budget"] = money
 
         lot: dict = {"lot_key": "1"}
         if items:

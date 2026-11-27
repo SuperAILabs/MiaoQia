@@ -19,7 +19,7 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_regi
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
-from ._common import MAX_ORG_NAME_BYTES
+from ._common import MAX_ORG_NAME_BYTES, clean_org_span
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
@@ -219,8 +219,8 @@ class ResultNoticeExtractor:
                 cand = u.span(m.start(1), m.end(1))
                 if _within_org_bytes(cand):
                     return cand
-        found = doc.find_labeled(["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位", "发包人", "公示单位"])
-        if found is not None and _within_org_bytes(found) and not PENDING.search(found.text) and not PLACEHOLDER_ORG.fullmatch(found.text):
+        found = clean_org_span(doc.find_labeled(["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位", "发包人", "公示单位"]))
+        if found is not None and _within_org_bytes(found):
             return found
         return None
 

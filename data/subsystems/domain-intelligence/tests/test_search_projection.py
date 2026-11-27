@@ -739,3 +739,28 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     assert len(raw_utf8) < SEARCH_EXPORT_MAX_BODY
     assert len(raw_ascii) < SEARCH_EXPORT_MAX_BODY
     assert strict_loads(raw_ascii, max_body=SEARCH_EXPORT_MAX_BODY)["mutations"][0]["brands"]
+
+    # Junk table header labels / clauses in buyer or winner are filtered, and semicolon-joined winners split cleanly.
+    junk_fact = {
+        "id": "ntc_01M89W00000000000000000006",
+        "version": 1,
+        "notice_type": "award",
+        "buyer": {"name_raw": "名称"},
+        "agency": {"name_raw": "一、项目基本情况\n名称：某某机构"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "包件号；安徽康健医疗科技有限公司; 合肥联创信息股份有限公司; 名称"},
+                    }
+                ],
+            }
+        ],
+    }
+    junk_meta = extract_search_metadata_fields(junk_fact)
+    assert "buyer" not in junk_meta
+    assert "agency" not in junk_meta
+    assert junk_meta["winners"] == ["安徽康健医疗科技有限公司", "合肥联创信息股份有限公司"]

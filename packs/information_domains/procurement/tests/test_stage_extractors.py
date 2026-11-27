@@ -300,3 +300,61 @@ def test_contract_label_side_ceiling_amount_kind():
     assert c["amount"]["value"] == "350000"
     assert c["amount_kind"] == "ceiling"
     assert "amount_kind_prov" in c
+
+
+def test_intent_extractor_suspect_money_unit_circuit_breaker_and_junk_org_filter():
+    # Header says "万元", cell says bare "730000" (probable 元/万元 confusion -> 73亿元) => omitted + warning + zero orphan ev_
+    suspect_doc = _doc(
+        "<h1>某医院2026年11月政府采购意向公开</h1>"
+        "<p>采购人：某医院</p>"
+        "<table>"
+        "<tr><th>序号</th><th>采购项目名称</th><th>预算金额（万元）</th></tr>"
+        "<tr><td>1</td><td>检验科设备购置</td><td>730000</td></tr>"
+        "</table>"
+    )
+    res_s, ctx_s = _run_and_validate(IntentNoticeExtractor(), suspect_doc)
+    f_s = res_s.facts[0]
+    assert "budget" not in f_s
+    assert any(w.get("code") == "SUSPECT_MONEY_UNIT" for w in (f_s.get("quality") or {}).get("warnings", []))
+    assert any(w.get("code") == "SUSPECT_MONEY_UNIT" for w in res_s.warnings)
+    # _run_and_validate already checks validate_extraction; also explicitly assert zero orphan ev_ refs in ctx_s.evidence.
+    import json
+    dumped = json.dumps(f_s)
+    for ev_id in ctx_s.evidence:
+        assert ev_id in dumped, f"orphan ev_ ref leaked into evidence: {ev_id}"
+
+    # Explicit unit in cell ("6亿元", "50000万元") still writes budget cleanly; shorthand "6亿" returns None cleanly without multiplying header unit.
+    for raw_cell, want_val in (("6亿元", "600000000"), ("50000万元", "500000000")):
+        explicit_doc = _doc(
+            "<h1>某地铁2026年11月政府采购意向公开</h1>"
+            "<p>采购人：某地铁集团</p>"
+            "<table>"
+            "<tr><th>采购项目名称</th><th>预算金额（万元）</th></tr>"
+            f"<tr><td>车辆及信号系统采购</td><td>{raw_cell}</td></tr>"
+            "</table>"
+        )
+        res_e, _ = _run_and_validate(IntentNoticeExtractor(), explicit_doc)
+        assert res_e.facts[0]["budget"]["value"] == want_val
+
+    shorthand_doc = _doc(
+        "<h1>某地铁2026年11月政府采购意向公开</h1>"
+        "<p>采购人：某地铁集团</p>"
+        "<table>"
+        "<tr><th>采购项目名称</th><th>预算金额（万元）</th></tr>"
+        "<tr><td>车辆及信号系统采购</td><td>6亿</td></tr>"
+        "</table>"
+    )
+    res_sh, ctx_sh = _run_and_validate(IntentNoticeExtractor(), shorthand_doc)
+    assert "budget" not in res_sh.facts[0]
+    assert not ctx_sh.evidence or all(ev in json.dumps(res_sh.facts[0]) for ev in ctx_sh.evidence)
+
+    # Junk org headers and clause-glued strings must be filtered from buyer extraction.
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    junk_doc = _doc(
+        "<h1>某设备采购中标结果公告</h1>"
+        "<p>采购人：名称</p>"
+        "<p>中标供应商：合肥医疗器械有限公司</p>"
+        "<p>中标金额：120万元</p>"
+    )
+    res_r = ResultNoticeExtractor().extract(junk_doc, ExtractionContext(junk_doc, "proc.result-notice@0.2.1"))
+    assert "buyer" not in res_r.facts[0]

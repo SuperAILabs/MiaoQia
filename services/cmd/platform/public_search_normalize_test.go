@@ -1,0 +1,143 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
+)
+
+func TestNormalizePublicSearchRequestChineseAliasesAndMacroRegions(t *testing.T) {
+	req := searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query: searchapi.PublicQuery{
+			Regions:               []string{"华东", "合肥"},
+			NoticeType:            "中标结果",
+			ProcurementCategory:   "货物",
+			Category:              "信息化",
+			Method:                "public_tender",
+			TradingSystem:         "政府采购",
+			EvaluationMethod:      "综合评分法",
+			Methods:               []string{"竞争性磋商", "单一来源"},
+			TradingSystems:        []string{"工程建设", "国企采购"},
+			ProcurementCategories: []string{"服务类"},
+		},
+	}
+	got, conflict := normalizePublicSearchRequest(req)
+	if conflict != "" {
+		t.Fatalf("unexpected conflict: %s", conflict)
+	}
+	q := got.Query
+	wantRegions := []string{"310000", "320000", "330000", "340000", "350000", "360000", "370000", "340100"}
+	if !slices.Equal(q.Regions, wantRegions) {
+		t.Fatalf("Regions: want %v, got %v", wantRegions, q.Regions)
+	}
+	if q.NoticeType != "award" || q.ProcurementCategory != "goods" || q.Category != "it_software" ||
+		q.Method != "open_tender" || q.TradingSystem != "government_procurement" || q.EvaluationMethod != "comprehensive_scoring" {
+		t.Fatalf("unexpected normalized scalar enums: %+v", q)
+	}
+	if !slices.Equal(q.Methods, []string{"consultation", "single_source"}) ||
+		!slices.Equal(q.TradingSystems, []string{"construction_bidding", "soe_procurement"}) ||
+		!slices.Equal(q.ProcurementCategories, []string{"services"}) {
+		t.Fatalf("unexpected normalized list enums: %+v", q)
+	}
+
+	huazhong, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Region: "华中"},
+	})
+	if conflict != "" || huazhong.Query.Region != "" || !slices.Equal(huazhong.Query.Regions, []string{"410000", "420000", "430000"}) {
+		t.Fatalf("macro-region expansion failed: conflict=%q %+v", conflict, huazhong.Query)
+	}
+
+	// Macro-region + regions intersection preserves AND semantics.
+	intersected, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Region: "华东", Regions: []string{"合肥", "430100"}},
+	})
+	if conflict != "" || intersected.Query.Region != "" || !slices.Equal(intersected.Query.Regions, []string{"340100"}) {
+		t.Fatalf("macro-region intersection failed: conflict=%q %+v", conflict, intersected.Query)
+	}
+
+	// Disjoint macro-region + regions reports actionable conflict detail.
+	_, disjointDetail := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Region: "华东", Regions: []string{"430100"}},
+	})
+	if !strings.Contains(disjointDetail, "无交集") {
+		t.Fatalf("expected disjoint region detail, got %q", disjointDetail)
+	}
+}
+
+type stubPublicSearcher func(context.Context, searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error)
+
+func (f stubPublicSearcher) Search(ctx context.Context, req searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
+	return f(ctx, req)
+}
+
+func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.T) {
+	var captured searchapi.PublicSearchRequest
+	handler := publicSearchHandler(stubPublicSearcher(func(_ context.Context, req searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
+		captured = req
+		return searchapi.PublicSearchPage{Hits: []searchapi.PublicHit{}}, nil
+	}))
+	userCtx := reqctx.With(t.Context(), reqctx.Context{
+		Tenant:    "t1",
+		Cell:      "cell-1",
+		Purpose:   "interactive",
+		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
+	})
+	send := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(payload)).WithContext(userCtx)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Friendly Chinese query translates cleanly before reaching searcher.
+	okResp := send(`{"query":{"region":"华东","category":"医疗","method":"public_tender","trading_system":"政府采购","evaluation_method":"综合评分法"},"page_size":10}`)
+	if okResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", okResp.Code, okResp.Body.String())
+	}
+	if captured.Query.Region != "" || !slices.Equal(captured.Query.Regions, []string{"310000", "320000", "330000", "340000", "350000", "360000", "370000"}) ||
+		captured.Query.Category != "medical_equipment" || captured.Query.Method != "open_tender" ||
+		captured.Query.TradingSystem != "government_procurement" || captured.Query.EvaluationMethod != "comprehensive_scoring" {
+		t.Fatalf("unexpected captured normalized request: %+v", captured.Query)
+	}
+
+	// 2. Invalid requests return 400 with field-specific Problem.detail.
+	cases := []struct {
+		body        string
+		wantSubstr  string
+	}{
+		{`{"query":{},"page_size":99}`, "page_size=99"},
+		{`{"query":{"from":"2026-11-20T00:00:00Z","before":"2026-11-19T00:00:00Z"},"page_size":10}`, "query.from"},
+		{`{"query":{"min_budget_cny":500,"max_budget_cny":100},"page_size":10}`, "min_budget_cny"},
+		{`{"query":{},"sort":"bad_sort","page_size":10}`, `sort="bad_sort"`},
+		{`{"query":{"notice_types":[""]},"page_size":10}`, "query.notice_types[0]"},
+		{`{"query":{"regions":["  "]},"page_size":10}`, "query.regions[0]"},
+		{`{"query":{"region":"华东","regions":["430100"]},"page_size":10}`, "无交集"},
+		{`{"query":{"unknown_slot":1},"page_size":10}`, "unknown field"},
+	}
+	for _, tc := range cases {
+		w := send(tc.body)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("body=%s: want 400, got %d (%s)", tc.body, w.Code, w.Body.String())
+		}
+		var prob map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &prob); err != nil {
+			t.Fatalf("decode problem JSON: %v", err)
+		}
+		detail, _ := prob["detail"].(string)
+		if !strings.Contains(detail, tc.wantSubstr) {
+			t.Fatalf("body=%s: detail=%q missing %q", tc.body, detail, tc.wantSubstr)
+		}
+	}
+}

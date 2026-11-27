@@ -286,6 +286,19 @@ func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 		q.DocObtainFrom != nil || q.DocObtainBefore != nil
 }
 
+func containsFoldTrimmed(values []string, target string) bool {
+	needle := strings.TrimSpace(target)
+	if needle == "" {
+		return false
+	}
+	for _, v := range values {
+		if strings.EqualFold(needle, strings.TrimSpace(v)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a publicSearchAuthority) confirmOrganization(ctx context.Context, q searchapi.PublicQuery, ref searchapi.PublicRef, request dataapi.PublicOrganizationRequest) (searchapi.PublicHit, error) {
 	var hit searchapi.PublicHit
 	if q.Region != "" || len(q.Regions) != 0 || q.NoticeType != "" || len(q.NoticeTypes) != 0 ||
@@ -304,9 +317,17 @@ func (a publicSearchAuthority) confirmOrganization(ctx context.Context, q search
 		return hit, searchapi.ErrPublicUnavailable
 	}
 	if !a.discoveryAllows(value.RightsTags) ||
-		(q.Identifier != "" && q.Identifier != ref.ID && q.Identifier != value.Uscc) ||
-		(q.Text != "" && !tokensMatchAny([]string{value.Name}, q.Text)) {
+		(q.Identifier != "" && !containsFoldTrimmed([]string{ref.ID, value.Uscc}, q.Identifier)) {
 		return hit, nil
+	}
+	if q.Text != "" {
+		fields := []string{value.Name}
+		if len(strings.Fields(q.Text)) == 1 {
+			fields = append(fields, ref.ID, value.Uscc)
+		}
+		if !tokensMatchAny(fields, q.Text) {
+			return hit, nil
+		}
 	}
 	return searchapi.PublicHit{Ref: ref, Title: value.Name}, nil
 }
@@ -337,13 +358,22 @@ func (a publicSearchAuthority) confirmChunk(ctx context.Context, q searchapi.Pub
 		return hit, searchapi.ErrPublicUnavailable
 	}
 	if !a.discoveryAllows(value.RightsTags) ||
-		(q.Identifier != "" && q.Identifier != ref.ID && !slices.Contains(value.Metadata.Identifiers, q.Identifier)) ||
+		(q.Identifier != "" && !strings.EqualFold(strings.TrimSpace(q.Identifier), strings.TrimSpace(ref.ID)) && !containsFoldTrimmed(value.Metadata.Identifiers, q.Identifier)) ||
 		(q.Region != "" && !regionMatches(value.Metadata.Region.Or(""), q.Region)) ||
 		(len(q.Regions) != 0 && !regionMatchesAny(value.Metadata.Region.Or(""), q.Regions)) ||
 		(q.NoticeType != "" && q.NoticeType != value.Metadata.NoticeType.Or("")) ||
-		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, value.Metadata.NoticeType.Or(""))) ||
-		(q.Text != "" && !tokensMatchAny([]string{value.Text}, q.Text)) {
+		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, value.Metadata.NoticeType.Or(""))) {
 		return hit, nil
+	}
+	if q.Text != "" {
+		fields := []string{value.Text}
+		if len(strings.Fields(q.Text)) == 1 {
+			fields = append(fields, ref.ID)
+			fields = append(fields, value.Metadata.Identifiers...)
+		}
+		if !tokensMatchAny(fields, q.Text) {
+			return hit, nil
+		}
 	}
 	date, dated := value.Metadata.PublishedAt.Get()
 	if (q.From != nil && (!dated || date.Before(*q.From))) || (q.Before != nil && (!dated || !date.Before(*q.Before))) {
@@ -660,22 +690,90 @@ func (f publicFactFields) deriveAwardCNY() (float64, bool) {
 	return quantizeCNYRat(total)
 }
 
+var junkOrgHeaders = map[string]bool{
+	"名称": true, "单位名称": true, "机构名称": true, "企业名称": true, "公司名称": true,
+	"采购人": true, "采购人名称": true, "采购单位": true, "采购单位名称": true,
+	"招标人": true, "招标人名称": true, "招标单位": true, "招标单位名称": true,
+	"发包人": true, "发包人名称": true, "建设单位": true, "建设单位名称": true, "甲方": true, "甲方名称": true,
+	"代理机构": true, "代理机构名称": true, "采购代理机构": true, "采购代理机构名称": true, "招标代理机构": true,
+	"供应商": true, "供应商名称": true, "中标人": true, "中标人名称": true, "中标单位": true, "中标单位名称": true,
+	"中标供应商": true, "中标供应商名称": true, "成交供应商": true, "成交供应商名称": true, "成交人": true,
+	"投标人": true, "投标人名称": true, "报价人": true, "报价人名称": true, "候选人": true, "候选人名称": true,
+	"包号": true, "包件号": true, "标段": true, "标段号": true, "标段名称": true, "分包号": true,
+	"项目名称": true, "物资名称": true, "货物名称": true, "设备名称": true, "产品名称": true, "标的名称": true, "服务名称": true,
+	"联系地址": true, "联系方式": true, "联系人": true, "地址": true, "电话": true, "邮编": true, "备注": true, "序号": true, "合计": true, "小计": true,
+}
+
+var (
+	junkOrgInvalidRe = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$`)
+	junkOrgClauseRe  = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]`)
+	winnerSplitRe    = regexp.MustCompile(`[；;]+`)
+)
+
+func isJunkOrgName(raw string) bool {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" || len(cleaned) > 1024 {
+		return true
+	}
+	if junkOrgInvalidRe.MatchString(cleaned) || junkOrgClauseRe.MatchString(cleaned) {
+		return true
+	}
+	if strings.ContainsAny(cleaned, "\r\n") {
+		return true
+	}
+	compact := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '　' || r == '：' || r == ':' {
+			return -1
+		}
+		return r
+	}, cleaned)
+	if junkOrgHeaders[compact] {
+		return true
+	}
+	if utf8.RuneCountInString(cleaned) > 120 && strings.ContainsAny(cleaned, "。；：") {
+		return true
+	}
+	return false
+}
+
+func appendSplitOrgNames(dst []string, raw string) []string {
+	for _, part := range winnerSplitRe.Split(raw, -1) {
+		cleaned := strings.TrimSpace(part)
+		if !isJunkOrgName(cleaned) {
+			dst = append(dst, cleaned)
+		}
+	}
+	return dst
+}
+
+func normalizeSearchText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= 0xFF01 && r <= 0xFF5E:
+			b.WriteRune(r - 0xFEE0)
+		case r == 0x3000:
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.ToLower(b.String())
+}
+
 func (f publicFactFields) winners() (names []string, usccs []string) {
 	for _, lot := range f.Lots {
 		for _, br := range lot.BidResults {
 			if br.Stage == "award" || (br.IsWinner != nil && *br.IsWinner) {
 				if br.Bidder != nil {
-					if n := strings.TrimSpace(br.Bidder.NameRaw); n != "" {
-						names = append(names, n)
-					}
+					names = appendSplitOrgNames(names, br.Bidder.NameRaw)
 					if u := strings.TrimSpace(br.Bidder.USCC); u != "" {
 						usccs = append(usccs, u)
 					}
 				}
 				for _, m := range br.ConsortiumMembers {
-					if n := strings.TrimSpace(m.NameRaw); n != "" {
-						names = append(names, n)
-					}
+					names = appendSplitOrgNames(names, m.NameRaw)
 					if u := strings.TrimSpace(m.USCC); u != "" {
 						usccs = append(usccs, u)
 					}
@@ -684,9 +782,7 @@ func (f publicFactFields) winners() (names []string, usccs []string) {
 		}
 	}
 	if f.NoticeType == "contract" && f.Contract != nil && f.Contract.Supplier != nil {
-		if n := strings.TrimSpace(f.Contract.Supplier.NameRaw); n != "" {
-			names = append(names, n)
-		}
+		names = appendSplitOrgNames(names, f.Contract.Supplier.NameRaw)
 		if u := strings.TrimSpace(f.Contract.Supplier.USCC); u != "" {
 			usccs = append(usccs, u)
 		}
@@ -707,22 +803,22 @@ func regionMatchesAny(factCode string, queryCodes []string) bool {
 }
 
 func tokensMatchAny(fields []string, query string) bool {
-	tokens := strings.Fields(strings.ToLower(query))
+	tokens := strings.Fields(normalizeSearchText(query))
 	if len(tokens) == 0 {
 		return true
 	}
-	lowered := make([]string, 0, len(fields))
+	normalized := make([]string, 0, len(fields))
 	for _, f := range fields {
 		if trimmed := strings.TrimSpace(f); trimmed != "" {
-			lowered = append(lowered, strings.ToLower(trimmed))
+			normalized = append(normalized, normalizeSearchText(trimmed))
 		}
 	}
-	if len(lowered) == 0 {
+	if len(normalized) == 0 {
 		return false
 	}
 	for _, tok := range tokens {
 		matched := false
-		for _, hay := range lowered {
+		for _, hay := range normalized {
 			if strings.Contains(hay, tok) {
 				matched = true
 				break
@@ -1068,7 +1164,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		EvaluationMethod:    f.firstEvaluationMethod(),
 		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
 	}
-	if f.Buyer != nil {
+	if f.Buyer != nil && !isJunkOrgName(f.Buyer.NameRaw) {
 		summary.Buyer = truncateUTF8Bytes(f.Buyer.NameRaw, 512)
 	}
 	winnerNames, _ := f.winners()
@@ -1142,8 +1238,20 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0
 }
 
-func (f publicFactFields) searchableTexts() []string {
-	out := []string{f.Title.Value}
+func (f publicFactFields) searchableTexts(refID string, winnerUSCCs []string) []string {
+	out := []string{
+		f.Title.Value,
+		refID,
+		f.NoticeCode.Value,
+		f.ProjectCode.Value,
+		f.ApprovalCode.Value,
+	}
+	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner, f.SingleSourceSupplier} {
+		if org != nil && strings.TrimSpace(org.USCC) != "" {
+			out = append(out, org.USCC)
+		}
+	}
+	out = append(out, winnerUSCCs...)
 	for _, lot := range f.Lots {
 		if n := strings.TrimSpace(lot.Name.Value); n != "" {
 			out = append(out, n)
@@ -1175,23 +1283,34 @@ func (f publicFactFields) searchableTexts() []string {
 }
 
 func (f publicFactFields) hasIdentifier(id string, refID string, winnerUSCCs []string) bool {
-	if id == refID || id == strings.TrimSpace(f.NoticeCode.Value) ||
-		id == strings.TrimSpace(f.ProjectCode.Value) || id == strings.TrimSpace(f.ApprovalCode.Value) {
+	target := strings.TrimSpace(id)
+	if target == "" {
+		return true
+	}
+	if strings.EqualFold(target, strings.TrimSpace(refID)) ||
+		strings.EqualFold(target, strings.TrimSpace(f.NoticeCode.Value)) ||
+		strings.EqualFold(target, strings.TrimSpace(f.ProjectCode.Value)) ||
+		strings.EqualFold(target, strings.TrimSpace(f.ApprovalCode.Value)) {
 		return true
 	}
 	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner, f.SingleSourceSupplier} {
-		if org != nil && id == strings.TrimSpace(org.USCC) {
+		if org != nil && strings.EqualFold(target, strings.TrimSpace(org.USCC)) {
 			return true
 		}
 	}
-	return slices.Contains(winnerUSCCs, id)
+	for _, u := range winnerUSCCs {
+		if strings.EqualFold(target, strings.TrimSpace(u)) {
+			return true
+		}
+	}
+	return false
 }
 
 func orgNameMatches(org *publicOrgField, needle string) bool {
 	if needle == "" {
 		return true
 	}
-	return org != nil && tokensMatchAny([]string{org.NameRaw}, needle)
+	return org != nil && !isJunkOrgName(org.NameRaw) && tokensMatchAny([]string{org.NameRaw}, needle)
 }
 
 func amountInRange(amount float64, ok bool, low, high *float64) bool {
@@ -1321,5 +1440,5 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 			return false
 		}
 	}
-	return q.Text == "" || tokensMatchAny(f.searchableTexts(), q.Text)
+	return q.Text == "" || tokensMatchAny(f.searchableTexts(ref.ID, winnerUSCCs), q.Text)
 }

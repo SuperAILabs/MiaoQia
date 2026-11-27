@@ -78,7 +78,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	filters := []any{term("withdrawn", false)}
 	for _, field := range []struct{ name, value string }{
 		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
-		{"notice_type", q.NoticeType}, {"identifiers", q.Identifier},
+		{"notice_type", q.NoticeType},
 		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
 		{"method", q.Method}, {"trading_system", q.TradingSystem},
 		{"evaluation_methods", q.EvaluationMethod},
@@ -86,6 +86,9 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		if field.value != "" {
 			filters = append(filters, term(field.name, field.value))
 		}
+	}
+	if q.Identifier != "" {
+		filters = append(filters, termCaseInsensitive("identifiers", q.Identifier))
 	}
 	for _, list := range []struct {
 		name   string
@@ -129,12 +132,20 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	query := map[string]any{"filter": filters}
 	var must []any
 	if q.Text != "" {
-		must = append(must, map[string]any{"multi_match": map[string]any{
+		multiMatch := map[string]any{"multi_match": map[string]any{
 			"query":    q.Text,
 			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "scopes", "item_specs", "text"},
 			"type":     "cross_fields",
 			"operator": "and",
-		}})
+		}}
+		if fields := strings.Fields(q.Text); len(fields) == 1 {
+			must = append(must, map[string]any{"bool": map[string]any{
+				"should":               []any{multiMatch, termCaseInsensitive("identifiers", fields[0])},
+				"minimum_should_match": 1,
+			}})
+		} else {
+			must = append(must, multiMatch)
+		}
 	}
 	for _, field := range []struct{ name, value string }{
 		{"buyer", q.Buyer}, {"agency", q.Agency}, {"project_owner", q.ProjectOwner},
@@ -236,6 +247,13 @@ func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bo
 
 func term(field string, value any) map[string]any {
 	return map[string]any{"term": map[string]any{field: value}}
+}
+
+func termCaseInsensitive(field, value string) map[string]any {
+	return map[string]any{"term": map[string]any{field: map[string]any{
+		"value":            value,
+		"case_insensitive": true,
+	}}}
 }
 
 func terms(field string, values []string) map[string]any {
