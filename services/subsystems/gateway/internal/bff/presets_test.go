@@ -155,7 +155,7 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 		t.Fatalf("unexpected SP-TENDER-COMPETITOR-INTEL: %+v", comp)
 	}
 	authBrand := byID["SP-TENDER-AUTH-BRAND"]
-	if authBrand.Request.Query.Brand != "迈瑞" || len(authBrand.AppliedProfileFields) != 2 {
+	if authBrand.Request.Query.Brand != "迈瑞" || len(authBrand.AppliedProfileFields) != 3 || len(authBrand.Request.Query.Categories) != 2 {
 		t.Fatalf("unexpected SP-TENDER-AUTH-BRAND: %+v", authBrand)
 	}
 
@@ -276,16 +276,32 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 		t.Fatalf("expected ROLE-INTEGRATOR to resolve 9 bidder presets, got len=%d err=%v", len(resInt.Presets), err)
 	}
 	foundAuth := false
+	foundDocDeadline := false
 	for _, p := range resInt.Presets {
+		if p.ID == "SP-TENDER-DOC-DEADLINE" {
+			foundDocDeadline = true
+			if p.Request.Query.DeadlineFrom == nil || p.Request.Query.DocObtainFrom == nil || p.Request.Query.DocObtainBefore == nil {
+				t.Fatalf("expected SP-TENDER-DOC-DEADLINE to require both doc_obtain and deadline_from, got %+v", p.Request.Query)
+			}
+		}
 		if p.ID == "SP-TENDER-AUTH-BRAND" {
 			foundAuth = true
 			if len(p.RequiredSlots) != 0 {
 				t.Fatalf("expected SP-TENDER-AUTH-BRAND to omit required brand slot, got %+v", p.RequiredSlots)
 			}
+			hasCatsBinding := false
+			for _, b := range p.ProfileBindings {
+				if b == "categories" {
+					hasCatsBinding = true
+				}
+			}
+			if !hasCatsBinding {
+				t.Fatalf("expected SP-TENDER-AUTH-BRAND to bind categories, got %+v", p.ProfileBindings)
+			}
 		}
 	}
-	if !foundAuth {
-		t.Fatal("expected ROLE-INTEGRATOR presets to include SP-TENDER-AUTH-BRAND")
+	if !foundAuth || !foundDocDeadline {
+		t.Fatalf("expected ROLE-INTEGRATOR presets to include SP-TENDER-AUTH-BRAND & SP-TENDER-DOC-DEADLINE (auth=%v doc=%v)", foundAuth, foundDocDeadline)
 	}
 	resBid, err := svc.ListSearchPresets(user, "ROLE-BIDDER", "", "", false)
 	if err != nil || len(resInt.Presets) != len(resBid.Presets) {

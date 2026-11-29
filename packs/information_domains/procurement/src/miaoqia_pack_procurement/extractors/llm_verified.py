@@ -233,6 +233,26 @@ def _verify_text(
     return ctx.text(span, confidence=confidence, method="model")
 
 
+def _span_followed_by_unit_price(doc: Document, span) -> bool:
+    if getattr(span, "block_end", None) is not None:
+        return False
+    if _UNIT_PRICE_TRAILING_RE.search(span.text.strip()):
+        return True
+    block = doc.blocks[span.block] if 0 <= span.block < len(doc.blocks) else None
+    if not isinstance(block, dict):
+        return False
+    text = block.get("text")
+    if not isinstance(text, str) and block.get("kind") == "table":
+        row, col = getattr(span, "row", None), getattr(span, "col", None)
+        rows = block.get("rows") or []
+        if row is not None and col is not None and 0 <= row < len(rows) and 0 <= col < len(rows[row]):
+            text = rows[row][col].get("text")
+    if not isinstance(text, str):
+        return False
+    tail = text[span.char_end : span.char_end + 12]
+    return bool(_UNIT_PRICE_TRAILING_RE.match(tail))
+
+
 def _verify_money(
     doc: Document,
     ctx: ExtractionContext,
@@ -241,6 +261,8 @@ def _verify_money(
     field_path: str,
     confidence: float,
     warnings: list[dict],
+    *,
+    allow_unit_price: bool = True,
 ) -> dict | None:
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
@@ -252,11 +274,23 @@ def _verify_money(
     if "%" in span.text or "％" in span.text:
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"百分比或费率不可写入金额字段：{span.text!r}")
         return None
+    if not allow_unit_price and _span_followed_by_unit_price(doc, span):
+        _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", field_path, f"单价限价不可写入总价限价字段：{span.text!r}")
+        return None
     money_obj = ctx.money(span, confidence=confidence, method="model")
     if money_obj is None:
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"模型候选金额无法确定性解析：{span.text!r}")
         return None
     return money_obj
+
+
+def _is_implausible_unit_max_price(max_price: dict, budget: dict | None) -> bool:
+    if not isinstance(budget, dict) or max_price.get("currency") != "CNY" or budget.get("currency") != "CNY":
+        return False
+    try:
+        return Decimal(str(budget["value"])) > 0 and Decimal(str(max_price["value"])) < Decimal(str(budget["value"])) * Decimal("0.05")
+    except (InvalidOperation, KeyError, TypeError):
+        return False
 
 
 def _verify_instant(
@@ -532,9 +566,14 @@ _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
     "国产品牌", "国产", "进口品牌", "进口",
     "同等档次", "同档次", "参考品牌", "指定品牌",
+    "按附件要求", "详见招标文件", "详见采购文件",
     "无", "暂无", "不限", "-", "/", "—",
 })
-_SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪· \t　"
+_JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
+_SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪·þ¨▇ \t　"
+_SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
+_SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
+_UNIT_PRICE_TRAILING_RE = re.compile(r"^\s*/\s*(?:台|件|套|项|次|米|千克|kg|吨|人|天|月|年|㎡|平方米)")
 _SEMANTIC_TAG_CANONICAL = {
     "允许联合体": "接受联合体",
     "联合体": "接受联合体",
@@ -560,7 +599,14 @@ def _is_junk_brand(value: str | None) -> bool:
         return True
     if "需与" in cleaned and "相同" in cleaned:
         return True
+    if any(noise in cleaned for noise in _JUNK_BRAND_NOISE):
+        return True
     return False
+
+
+def _is_title_leak_sme(value: str) -> bool:
+    compact = "".join(value.split())
+    return bool(_SME_TITLE_SUFFIX_RE.search(compact) and not _SME_POLICY_CUE_RE.search(compact))
 
 
 def _verify_lot_items(
@@ -797,13 +843,20 @@ def _verify_lot_conditions(
             if sme_q is None:
                 continue
             cleaned_sme = sme_q.lstrip(_SME_PREFIX_STRIP_CHARS)
-            if not cleaned_sme:
+            if not cleaned_sme or _is_title_leak_sme(cleaned_sme):
+                if cleaned_sme:
+                    _warn(warnings, "UNVERIFIED_MODEL_SME_POLICY", f"{lot_path}/conditions/{field_name}",
+                          f"模型候选 sme_policy 疑似误抓项目标题：{cleaned_sme!r}")
                 continue
             raw_val = {"quote": cleaned_sme, "hint_block": sme_hb} if sme_hb is not None else cleaned_sme
         if (val := _verify_text(
             doc, ctx, raw_val, _hint_block(raw_cond, field_name),
             f"{lot_path}/conditions/{field_name}", confidence, warnings,
         )) is not None:
+            if field_name == "sme_policy" and _is_title_leak_sme(val["value"]):
+                _warn(warnings, "UNVERIFIED_MODEL_SME_POLICY", f"{lot_path}/conditions/{field_name}",
+                      f"模型候选 sme_policy 疑似误抓项目标题：{val['value']!r}")
+                continue
             cond[field_name] = val
     return cond or None
 
@@ -1080,11 +1133,27 @@ def verify_model_extraction(
         )) is not None:
             fact[field_name] = org
 
-    for field_name in ("budget", "max_price", "award_amount"):
-        if (money := _verify_money(doc, staged, candidate.get(f"{field_name}_quote"),
-                                   _hint_block(candidate, field_name),
-                                   f"/{field_name}", confidence, warnings)) is not None:
+    for field_name in ("budget", "award_amount"):
+        if (money := _verify_money(
+            doc, staged, candidate.get(f"{field_name}_quote"),
+            _hint_block(candidate, field_name),
+            f"/{field_name}", confidence, warnings,
+        )) is not None:
             fact[field_name] = money
+
+    max_price_scratch = _scratch_ctx(staged)
+    if (mp_money := _verify_money(
+        doc, max_price_scratch, candidate.get("max_price_quote"),
+        _hint_block(candidate, "max_price"),
+        "/max_price", confidence, warnings, allow_unit_price=False,
+    )) is not None:
+        if _is_implausible_unit_max_price(mp_money, fact.get("budget")):
+            _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", "/max_price",
+                  f"最高限价 {mp_money.get('value')} 远低于预算 {fact['budget'].get('value')}，疑似单价限价已忽略")
+        else:
+            used_mp = {ref for _, ref in evidence_links([mp_money])}
+            staged.evidence.update({k: v for k, v in max_price_scratch.evidence.items() if k in used_mp})
+            fact["max_price"] = mp_money
 
     if (parsed_pub := _verify_instant(
         doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
@@ -1273,12 +1342,25 @@ def verify_model_extraction(
             if isinstance(lot_cat, str) and lot_cat in VALID_PROCUREMENT_CATEGORIES:
                 lot_obj["procurement_category"] = lot_cat
 
-            for mf in ("budget", "max_price", "bid_bond", "document_fee"):
+            for mf in ("budget", "bid_bond", "document_fee"):
                 if (mv := _verify_money(
                     doc, staged, raw_lot.get(f"{mf}_quote"), _hint_block(raw_lot, mf),
                     f"{lot_path}/{mf}", confidence, warnings,
                 )) is not None:
                     lot_obj[mf] = mv
+
+            lot_mp_scratch = _scratch_ctx(staged)
+            if (lot_mp := _verify_money(
+                doc, lot_mp_scratch, raw_lot.get("max_price_quote"), _hint_block(raw_lot, "max_price"),
+                f"{lot_path}/max_price", confidence, warnings, allow_unit_price=False,
+            )) is not None:
+                if _is_implausible_unit_max_price(lot_mp, lot_obj.get("budget") or fact.get("budget")):
+                    _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", f"{lot_path}/max_price",
+                          f"标段最高限价 {lot_mp.get('value')} 远低于预算，疑似单价限价已忽略")
+                else:
+                    used_lmp = {ref for _, ref in evidence_links([lot_mp])}
+                    staged.evidence.update({k: v for k, v in lot_mp_scratch.evidence.items() if k in used_lmp})
+                    lot_obj["max_price"] = lot_mp
 
             eval_m = raw_lot.get("evaluation_method")
             if isinstance(eval_m, str) and eval_m in VALID_EVALUATION_METHODS:

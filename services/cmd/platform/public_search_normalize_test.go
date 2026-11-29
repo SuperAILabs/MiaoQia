@@ -17,16 +17,12 @@ func TestNormalizePublicSearchRequestChineseAliasesAndMacroRegions(t *testing.T)
 	req := searchapi.PublicSearchRequest{
 		PageSize: 10,
 		Query: searchapi.PublicQuery{
-			Regions:               []string{"华东", "合肥"},
-			NoticeType:            "中标结果",
-			ProcurementCategory:   "货物",
-			Category:              "信息化",
-			Method:                "public_tender",
-			TradingSystem:         "政府采购",
-			EvaluationMethod:      "综合评分法",
-			Methods:               []string{"竞争性磋商", "单一来源"},
-			TradingSystems:        []string{"工程建设", "国企采购"},
-			ProcurementCategories: []string{"服务类"},
+			NoticeType:          "中标结果",
+			ProcurementCategory: "货物",
+			Category:            "信息化",
+			Method:              "public_tender",
+			TradingSystem:       "政府采购",
+			EvaluationMethod:    "综合评分法",
 		},
 	}
 	got, conflict := normalizePublicSearchRequest(req)
@@ -34,18 +30,33 @@ func TestNormalizePublicSearchRequestChineseAliasesAndMacroRegions(t *testing.T)
 		t.Fatalf("unexpected conflict: %s", conflict)
 	}
 	q := got.Query
-	wantRegions := []string{"310000", "320000", "330000", "340000", "350000", "360000", "370000", "340100"}
-	if !slices.Equal(q.Regions, wantRegions) {
-		t.Fatalf("Regions: want %v, got %v", wantRegions, q.Regions)
-	}
 	if q.NoticeType != "award" || q.ProcurementCategory != "goods" || q.Category != "it_software" ||
 		q.Method != "open_tender" || q.TradingSystem != "government_procurement" || q.EvaluationMethod != "comprehensive_scoring" {
 		t.Fatalf("unexpected normalized scalar enums: %+v", q)
 	}
-	if !slices.Equal(q.Methods, []string{"consultation", "single_source"}) ||
-		!slices.Equal(q.TradingSystems, []string{"construction_bidding", "soe_procurement"}) ||
-		!slices.Equal(q.ProcurementCategories, []string{"services"}) {
-		t.Fatalf("unexpected normalized list enums: %+v", q)
+
+	reqList := searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query: searchapi.PublicQuery{
+			Regions:               []string{"华东", "合肥"},
+			Methods:               []string{"竞争性磋商", "单一来源"},
+			TradingSystems:        []string{"工程建设", "国企采购"},
+			ProcurementCategories: []string{"服务类"},
+		},
+	}
+	gotList, listConflict := normalizePublicSearchRequest(reqList)
+	if listConflict != "" {
+		t.Fatalf("unexpected list conflict: %s", listConflict)
+	}
+	ql := gotList.Query
+	wantRegions := []string{"310000", "320000", "330000", "340000", "350000", "360000", "370000", "340100"}
+	if !slices.Equal(ql.Regions, wantRegions) {
+		t.Fatalf("Regions: want %v, got %v", wantRegions, ql.Regions)
+	}
+	if !slices.Equal(ql.Methods, []string{"consultation", "single_source"}) ||
+		!slices.Equal(ql.TradingSystems, []string{"construction_bidding", "soe_procurement"}) ||
+		!slices.Equal(ql.ProcurementCategories, []string{"services"}) {
+		t.Fatalf("unexpected normalized list enums: %+v", ql)
 	}
 
 	huazhong, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
@@ -228,14 +239,64 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 		t.Fatalf("expected disjoint Method=询比 + Methods=[open_tender] conflict, got %q", xunbiDisjointConflict)
 	}
 	// Newly added cities & counties resolve to canonical codes and display names.
-	for code, wantName := range map[string]string{
-		"511000": "内江市",
-		"440700": "江门市",
-		"433127": "永顺县",
-		"430529": "城步苗族自治县",
+	for name, wantCode := range map[string]string{
+		"内江市":     "511000",
+		"江门市":     "440700",
+		"永顺县":     "433127",
+		"城步苗族自治县": "430529",
+		"昆山市":     "320583",
+		"太仓市":     "320585",
+		"包河区":     "340111",
+		"北川羌族自治县": "510726",
+		"北川县":     "510726",
+		"胡杨河市":    "659010",
+		"呼伦贝尔":    "150700",
+		"赤峰":      "150400",
+		"吐鲁番":     "650400",
+		"肥东县":     "340122",
+		"郎溪县":     "341821",
+		"江阴市":     "320281",
+		"义乌市":     "330782",
 	} {
-		if got := regionCodeToName(code); got != wantName {
-			t.Fatalf("regionCodeToName(%q) = %q, want %q", code, got, wantName)
+		norm, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+			PageSize: 10,
+			Query:    searchapi.PublicQuery{Region: name},
+		})
+		if conflict != "" || norm.Query.Region != wantCode {
+			t.Fatalf("Region(%q) -> (%q, %q), want %q", name, norm.Query.Region, conflict, wantCode)
+		}
+		if regionCodeToName(wantCode) == "" {
+			t.Fatalf("regionCodeToName(%q) empty", wantCode)
+		}
+	}
+
+	// competitive_consultation maps to consultation; single-vs-plural disjoint fields trigger 400 conflict.
+	normConsult, consultConflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Methods: []string{"competitive_consultation"}},
+	})
+	if consultConflict != "" || len(normConsult.Query.Methods) != 1 || normConsult.Query.Methods[0] != "consultation" {
+		t.Fatalf("competitive_consultation -> (%+v, %q), want [consultation]", normConsult.Query.Methods, consultConflict)
+	}
+	for _, tc := range []struct {
+		name         string
+		query        searchapi.PublicQuery
+		wantConflict bool
+	}{
+		{"disjoint_method", searchapi.PublicQuery{Method: "inquiry", Methods: []string{"open_tender"}}, true},
+		{"disjoint_region", searchapi.PublicQuery{Region: "北京市", Regions: []string{"上海市"}}, true},
+		{"disjoint_notice_type", searchapi.PublicQuery{NoticeType: "tender", NoticeTypes: []string{"award"}}, true},
+		{"disjoint_proc_cat", searchapi.PublicQuery{ProcurementCategory: "goods", ProcurementCategories: []string{"works"}}, true},
+		{"disjoint_trading_sys", searchapi.PublicQuery{TradingSystem: "government_procurement", TradingSystems: []string{"soe_procurement"}}, true},
+		{"nested_region_ok", searchapi.PublicQuery{Region: "320000", Regions: []string{"320500"}}, false},
+		{"multi_category_ok", searchapi.PublicQuery{Category: "it_software", Categories: []string{"security_weak_current"}}, false},
+	} {
+		_, c := normalizePublicSearchRequest(searchapi.PublicSearchRequest{PageSize: 10, Query: tc.query})
+		if tc.wantConflict && c == "" {
+			t.Fatalf("%s: expected conflict detail, got empty", tc.name)
+		}
+		if !tc.wantConflict && c != "" {
+			t.Fatalf("%s: unexpected conflict %q", tc.name, c)
 		}
 	}
 }

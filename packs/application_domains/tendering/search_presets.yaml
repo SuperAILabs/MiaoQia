@@ -125,6 +125,7 @@ search_presets:
       time_windows:
         doc_obtain_from_offset_days: 0
         doc_obtain_before_offset_days: 5
+        deadline_from_offset_days: 0
       profile_bindings: [regions, categories]
 
     - id: SP-TENDER-CONSORTIUM-LARGE
@@ -179,4 +180,4 @@ search_presets:
         authorization_required: true
       time_windows:
         from_offset_days: -30
-      profile_bindings: [regions, brand]
+      profile_bindings: [regions, categories, brand]

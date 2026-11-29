@@ -718,19 +718,35 @@ var junkOrgHeaders = map[string]bool{
 }
 
 var (
-	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方)?$`)
+	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$`)
 	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]`)
-	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)[）)]?)\s*[：:]\s*`)
-	brandSplitRe         = regexp.MustCompile(`[、，,；;/／]+`)
-	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
+	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?)\s*[：:]\s*`)
+	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
 	winnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
-	orgSuffixSplitRe     = regexp.MustCompile(`[、/／]+`)
+	orgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／]+|\s*(?:和|与|及)\s*)`)
 	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院)[）)]?$`)
 )
 
+func trimUnbalancedBrackets(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimLeft(s, "【")
+	s = strings.TrimRight(s, "】")
+	s = strings.TrimSpace(s)
+	for _, pair := range [][2]rune{{'（', '）'}, {'(', ')'}} {
+		openCh, closeCh := string(pair[0]), string(pair[1])
+		for strings.HasSuffix(s, closeCh) && strings.Count(s, closeCh) > strings.Count(s, openCh) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, closeCh))
+		}
+		for strings.HasPrefix(s, openCh) && strings.Count(s, openCh) > strings.Count(s, closeCh) {
+			s = strings.TrimSpace(strings.TrimPrefix(s, openCh))
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
 func isJunkOrgName(raw string) bool {
-	cleaned := strings.TrimSpace(raw)
-	if cleaned == "" || len(cleaned) > 1024 {
+	cleaned := trimUnbalancedBrackets(raw)
+	if cleaned == "" || len(cleaned) > 1024 || utf8.RuneCountInString(cleaned) < 2 {
 		return true
 	}
 	if junkOrgInvalidRe.MatchString(cleaned) || junkOrgClauseRe.MatchString(cleaned) {
@@ -757,7 +773,11 @@ func isJunkOrgName(raw string) bool {
 func cleanSplitOrgPart(raw string) string {
 	cleaned := winnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
 	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
-	return strings.TrimSpace(cleaned)
+	cleaned = trimUnbalancedBrackets(cleaned)
+	// Strip stray wrapper words around consortium member delimiters like "... （"
+	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
+	cleaned = trimUnbalancedBrackets(cleaned)
+	return cleaned
 }
 
 func appendSplitOrgNames(dst []string, raw string) []string {
@@ -772,7 +792,7 @@ func appendSplitOrgNames(dst []string, raw string) []string {
 			allLookOrg := len(subParts) > 1
 			for _, sp := range subParts {
 				subClean := cleanSplitOrgPart(sp)
-				if subClean == "" || !orgEntityEndRe.MatchString(subClean) || isJunkOrgName(subClean) {
+				if utf8.RuneCountInString(subClean) < 4 || !orgEntityEndRe.MatchString(subClean) || isJunkOrgName(subClean) {
 					allLookOrg = false
 					break
 				}
@@ -810,18 +830,36 @@ func (f publicFactFields) winners() (names []string, usccs []string) {
 	for _, lot := range f.Lots {
 		for _, br := range lot.BidResults {
 			if br.Stage == "award" || (br.IsWinner != nil && *br.IsWinner) {
-				if br.Bidder != nil {
-					names = appendSplitOrgNames(names, br.Bidder.NameRaw)
-					if u := strings.TrimSpace(br.Bidder.USCC); u != "" {
-						usccs = append(usccs, u)
-					}
-				}
+				var memberNames []string
 				for _, m := range br.ConsortiumMembers {
-					names = appendSplitOrgNames(names, m.NameRaw)
+					memberNames = appendSplitOrgNames(memberNames, m.NameRaw)
 					if u := strings.TrimSpace(m.USCC); u != "" {
 						usccs = append(usccs, u)
 					}
 				}
+				skipBidderWrapper := false
+				if br.Bidder != nil && len(memberNames) > 0 {
+					rawBidder := strings.TrimSpace(br.Bidder.NameRaw)
+					if strings.Contains(rawBidder, "联合体") || len(appendSplitOrgNames(nil, rawBidder)) > 1 {
+						skipBidderWrapper = true
+					} else {
+						for _, mn := range memberNames {
+							if rawBidder != mn && strings.Contains(rawBidder, mn) {
+								skipBidderWrapper = true
+								break
+							}
+						}
+					}
+				}
+				if br.Bidder != nil {
+					if !skipBidderWrapper {
+						names = appendSplitOrgNames(names, br.Bidder.NameRaw)
+					}
+					if u := strings.TrimSpace(br.Bidder.USCC); u != "" {
+						usccs = append(usccs, u)
+					}
+				}
+				names = append(names, memberNames...)
 			}
 		}
 	}
@@ -841,6 +879,21 @@ func regionMatchesAny(factCode string, queryCodes []string) bool {
 	for _, qc := range queryCodes {
 		if regionMatches(factCode, qc) {
 			return true
+		}
+	}
+	return false
+}
+
+func tagMatchesAny(semTags, wants []string) bool {
+	for _, want := range wants {
+		wt := strings.TrimSpace(normalizeSearchText(want))
+		if wt == "" {
+			continue
+		}
+		for _, st := range semTags {
+			if strings.TrimSpace(normalizeSearchText(st)) == wt {
+				return true
+			}
 		}
 	}
 	return false
@@ -898,7 +951,14 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 }
 
 func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
-	return f.deriveLotSumCNY(f.MaxPrice, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	mp, ok := f.deriveLotSumCNY(f.MaxPrice, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	if !ok {
+		return 0, false
+	}
+	if budget, hasBudget := f.deriveBudgetCNY(); hasBudget && budget > 0 && mp < budget*0.05 {
+		return 0, false
+	}
+	return mp, true
 }
 
 func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
@@ -1070,6 +1130,7 @@ var junkBrands = map[string]bool{
 	"详见清单": true, "详见附件": true, "见附件": true, "见清单": true,
 	"国产品牌": true, "国产": true, "进口品牌": true, "进口": true,
 	"同等档次": true, "同档次": true, "参考品牌": true, "指定品牌": true,
+	"按附件要求": true, "详见招标文件": true, "详见采购文件": true,
 	"无": true, "暂无": true, "不限": true, "-": true, "/": true, "—": true,
 }
 
@@ -1084,11 +1145,50 @@ func isJunkBrand(raw string) bool {
 	if strings.Contains(b, "需与") && strings.Contains(b, "相同") {
 		return true
 	}
+	for _, noise := range []string{"按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购"} {
+		if strings.Contains(b, noise) {
+			return true
+		}
+	}
 	return false
 }
 
+func splitBrandsSafe(raw string) []string {
+	var parts []string
+	var cur strings.Builder
+	depth := 0
+	for _, r := range raw {
+		switch r {
+		case '(', '（':
+			depth++
+			cur.WriteRune(r)
+		case ')', '）':
+			if depth > 0 {
+				depth--
+			}
+			cur.WriteRune(r)
+		case '、', '，', ',', '；', ';':
+			parts = append(parts, cur.String())
+			cur.Reset()
+		case '/', '／':
+			if depth == 0 {
+				parts = append(parts, cur.String())
+				cur.Reset()
+			} else {
+				cur.WriteRune(r)
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
+	return parts
+}
+
 func appendSplitBrands(dst []string, raw string) []string {
-	for _, part := range brandSplitRe.Split(raw, -1) {
+	for _, part := range splitBrandsSafe(raw) {
 		if b := strings.TrimSpace(part); !isJunkBrand(b) {
 			dst = append(dst, b)
 		}
@@ -1165,12 +1265,47 @@ var nonReservedSMEMarkers = []string{
 	"享受价格扣除",
 }
 
+var (
+	smeHasCheckedRe      = regexp.MustCompile(`[■☑✓√þ]|(?:^|[\s：:，,])R(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利)`)
+	smeHasUncheckedRe    = regexp.MustCompile(`[□¨£￡]`)
+	smeUncheckedClauseRe = regexp.MustCompile(`[□¨£￡]\s*[^■☑✓√þ□¨£￡。；;，,\n]+`)
+	smeStandaloneRRe     = regexp.MustCompile(`(^|[\s：:，,])R((?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))`)
+	smeSpaceRe           = regexp.MustCompile(`\s+`)
+	smeTitleSuffixRe     = regexp.MustCompile(`(?:项目|公告|公示)[。；，,！!]*$`)
+	smePolicyCueRe       = regexp.MustCompile(`专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函`)
+)
+
 func cleanSMEPolicy(s string) string {
-	return strings.TrimSpace(strings.TrimLeft(s, "￡£R■□☑√✓●◆▪· \t　"))
+	cleaned := strings.TrimSpace(s)
+	if cleaned == "" {
+		return ""
+	}
+	if smeHasCheckedRe.MatchString(cleaned) && smeHasUncheckedRe.MatchString(cleaned) {
+		cleaned = smeUncheckedClauseRe.ReplaceAllString(cleaned, " ")
+	}
+	cleaned = strings.Map(func(r rune) rune {
+		if strings.ContainsRune("￡£■□☑√✓●◆▪·þ¨▇", r) {
+			return ' '
+		}
+		return r
+	}, cleaned)
+	cleaned = smeStandaloneRRe.ReplaceAllString(cleaned, "${1} ${2}")
+	cleaned = strings.TrimLeft(cleaned, "R ")
+	cleaned = smeSpaceRe.ReplaceAllString(cleaned, " ")
+	cleaned = strings.ReplaceAll(cleaned, " ：", "：")
+	cleaned = strings.ReplaceAll(cleaned, "： ", "：")
+	cleaned = strings.ReplaceAll(cleaned, " 。", "。")
+	return strings.TrimSpace(cleaned)
 }
 
 func isNegatedSMEPolicy(s string) bool {
 	compact := strings.Join(strings.Fields(s), "")
+	if compact == "" {
+		return true
+	}
+	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
+		return true
+	}
 	for _, marker := range negatedSMEMarkers {
 		if strings.Contains(compact, marker) {
 			return true
@@ -1604,30 +1739,11 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	if q.SMEPolicy != "" && !tokensMatchAny(f.smePolicies(), q.SMEPolicy) {
 		return false
 	}
-	if q.Tag != "" && !tokensMatchAny(f.semanticTags(), q.Tag) {
+	if q.Tag != "" && !tagMatchesAny(f.semanticTags(), []string{q.Tag}) {
 		return false
 	}
-	if len(q.Tags) != 0 {
-		semTags := f.semanticTags()
-		matchedTag := false
-		for _, want := range q.Tags {
-			wt := strings.TrimSpace(normalizeSearchText(want))
-			if wt == "" {
-				continue
-			}
-			for _, st := range semTags {
-				if strings.TrimSpace(normalizeSearchText(st)) == wt {
-					matchedTag = true
-					break
-				}
-			}
-			if matchedTag {
-				break
-			}
-		}
-		if !matchedTag {
-			return false
-		}
+	if len(q.Tags) != 0 && !tagMatchesAny(f.semanticTags(), q.Tags) {
+		return false
 	}
 	if q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil {
 		budget, ok := f.deriveBudgetCNY()

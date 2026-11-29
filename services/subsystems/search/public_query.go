@@ -88,7 +88,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		{"notice_type", q.NoticeType},
 		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
 		{"method", q.Method}, {"trading_system", q.TradingSystem},
-		{"evaluation_methods", q.EvaluationMethod},
+		{"evaluation_methods", q.EvaluationMethod}, {"semantic_tags.raw", q.Tag},
 	} {
 		if field.value != "" {
 			filters = append(filters, term(field.name, field.value))
@@ -160,7 +160,6 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		{"winners", q.Winner}, {"single_source_supplier", q.SingleSourceSupplier},
 		{"funding_source", q.FundingSource}, {"brands", q.Brand},
 		{"requirements", q.Requirement}, {"sme_policies", q.SMEPolicy},
-		{"semantic_tags", q.Tag},
 	} {
 		if field.value != "" {
 			must = append(must, map[string]any{"match": map[string]any{

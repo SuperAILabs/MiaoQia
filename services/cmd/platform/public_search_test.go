@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1110,5 +1111,71 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 	_ = json.Unmarshal([]byte(nonReservedSME), &nonResFields)
 	if nonResFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, SMEPolicy: "中小企业"}, ref, disc) {
 		t.Fatal("price-discount SME policy unexpectedly matched strictly reserved SME query")
+	}
+
+	// 7. Slice 2E: singular q.Tag exact match, unit-price max_price guard, Wingdings/unchecked SME cleanup,
+	//    title-leak SME rejection, consortium wrapper dedup + bracket trim, paren-safe brand split + junk brand rejection.
+	eRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "award",
+		"title": {"value": "某智慧实验室设备采购中标公告"},
+		"budget": {"value": "1119800", "currency": "CNY"},
+		"max_price": {"value": "6193.8", "currency": "CNY"},
+		"semantic_tags": [{"tag": "不接受联合体"}],
+		"lots": [{
+			"lot_key": "1",
+			"items": [{"name": {"value": "试剂"}, "brand_required": {"value": "英潍捷基（Invitrogen/Thermo Fisher）、按附件要求、华为"}}],
+			"conditions": {"sme_policy": {"value": "þ专门面向：þ中小企业 ¨小微企业 ¨监狱企业 ¨福利性单位。"}},
+			"bid_results": [{
+				"stage": "award",
+				"bidder": {"name_raw": "龙邦建设股份有限公司和合肥工业大学设计院（集团）有限公司联合体"},
+				"consortium_members": [
+					{"name_raw": "龙邦建设股份有限公司"},
+					{"name_raw": "合肥工业大学设计院（集团）有限公司"}
+				]
+			}, {
+				"stage": "award",
+				"bidder": {"name_raw": "【润建股份有限公司（联合体单位：河南华兴勘测设计有限公司）"}
+			}]
+		}]
+	}`
+	var eFields publicFactFields
+	if err := json.Unmarshal([]byte(eRaw), &eFields); err != nil {
+		t.Fatal(err)
+	}
+	if eFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Tag: "接受联合体"}, ref, disc) {
+		t.Fatal("singular exact q.Tag='接受联合体' unexpectedly matched '不接受联合体'")
+	}
+	if !eFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Tag: "不接受联合体"}, ref, disc) {
+		t.Fatal("singular exact q.Tag='不接受联合体' failed to match")
+	}
+	eHit := buildNoticeHit(ref, eFields)
+	if eHit.Summary.MaxPriceCNY != nil {
+		t.Fatalf("expected unit-price max_price=6193.8 vs budget=1119800 to be suppressed, got %v", *eHit.Summary.MaxPriceCNY)
+	}
+	if eHit.Summary.SMEPolicy != "专门面向：中小企业。" {
+		t.Fatalf("expected cleaned SMEPolicy '专门面向：中小企业。', got %q", eHit.Summary.SMEPolicy)
+	}
+	if len(eHit.Summary.Brands) != 2 || eHit.Summary.Brands[0] != "英潍捷基（Invitrogen/Thermo Fisher）" || eHit.Summary.Brands[1] != "华为" {
+		t.Fatalf("unexpected paren-safe brands: %+v", eHit.Summary.Brands)
+	}
+	wantWinners := []string{"龙邦建设股份有限公司", "合肥工业大学设计院（集团）有限公司", "润建股份有限公司", "河南华兴勘测设计有限公司"}
+	if !slices.Equal(eHit.Summary.Winners, wantWinners) {
+		t.Fatalf("unexpected deduped/split winners: got %+v, want %+v", eHit.Summary.Winners, wantWinners)
+	}
+	titleLeakRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "tender",
+		"title": {"value": "西宁神鹰复合材料科技有限公司2026年度中小企业数字化转型项目询比公告"},
+		"lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "西宁神鹰复合材料科技有限公司2026年度中小企业数字化转型项目询比公告"}}}]
+	}`
+	var tlFields publicFactFields
+	_ = json.Unmarshal([]byte(titleLeakRaw), &tlFields)
+	if len(tlFields.smePolicies()) != 0 {
+		t.Fatalf("expected title-leak sme_policy to be rejected, got %+v", tlFields.smePolicies())
 	}
 }

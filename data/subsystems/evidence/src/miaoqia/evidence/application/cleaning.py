@@ -737,9 +737,12 @@ def _claim_candidates(
                                 WHEN lr.facts->0->>'notice_type' IN ('tender', 'negotiation', 'consultation', 'inquiry', 'framework', 'prequalification')
                                      AND (lr.facts->0->'decision_brief' IS NULL OR lr.facts->0->'semantic_tags' IS NULL)
                                      THEN 4
-                                WHEN lr.facts->0->>'notice_type' IN ('award', 'candidate', 'contract', 'single_source')
-                                     AND ls.observed_at >= now() - interval '30 days'
-                                     AND (lr.facts->0->'decision_brief' IS NULL OR lr.facts->0->'semantic_tags' IS NULL)
+                                WHEN lr.facts->0->>'notice_type' IN ('award', 'candidate', 'intent', 'contract', 'single_source')
+                                     AND (
+                                         lr.facts->0->'decision_brief' IS NULL
+                                         OR lr.facts->0->'semantic_tags' IS NULL
+                                         OR lr.facts->0->'subject_categories' IS NULL
+                                     )
                                      THEN 4
                                 WHEN (lr.facts->0->'title'->>'value') ~ '(医疗|医院|磁共振|监护仪|呼吸机|实验室|信息化|安防|弱电|智能化|系统集成|运维|CT|超声|品牌|授权|华为|海康|迈瑞|西门子)'
                                      AND (lr.facts->0->'decision_brief' IS NULL OR lr.facts->0->'semantic_tags' IS NULL)

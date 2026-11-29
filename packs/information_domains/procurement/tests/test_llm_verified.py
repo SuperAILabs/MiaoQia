@@ -1346,3 +1346,50 @@ def test_slice2d_brand_tag_sme_and_buyer_location_fallback():
     aitems = f_aw["lots"][0]["bid_results"][0]["awarded_items"]
     assert "brand" not in aitems[0] and aitems[1]["brand"]["value"] == "迈瑞"
     assert set(ctx_award.evidence) == {ref for _, ref in evidence_links(f_aw)}
+
+    # Slice 2E: unit-price max_price (trailing /台 or <5% of budget), instructional brand, and title-leak sme_policy rejected cleanly.
+    doc_2e = Document({
+        "snapshot_ref": "snp_" + "E" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某单位2026年度中小企业数字化转型项目询比公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：太仓市第一人民医院 预算金额：1119800元 最高限价：6193.8元/台"},
+            {"index": 2, "kind": "paragraph", "text": "台式电脑 品牌要求：按附件要求，监护仪 推荐品牌：迈瑞；标段最高限价：5000元。"},
+        ],
+    })
+    ctx_2e = ExtractionContext(doc_2e, "proc.llm-verified@0.1.0")
+    res_2e = verify_model_extraction(
+        doc_2e,
+        ctx_2e,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "某单位2026年度中小企业数字化转型项目询比公告",
+            "buyer_quote": "太仓市第一人民医院",
+            "budget_quote": "1119800元",
+            "max_price_quote": "6193.8元",
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "max_price_quote": "5000元",
+                    "items": [
+                        {"name_quote": "台式电脑", "brand_required_quote": "按附件要求"},
+                        {"name_quote": "监护仪", "brand_required_quote": "迈瑞"},
+                    ],
+                    "conditions": {
+                        "sme_policy_quote": "某单位2026年度中小企业数字化转型项目询比公告",
+                    },
+                }
+            ],
+        },
+    )
+    assert res_2e.facts
+    f_2e = res_2e.facts[0]
+    assert f_2e["location"]["code"] == "320585"
+    assert "max_price" not in f_2e
+    assert "max_price" not in f_2e["lots"][0]
+    assert "brand_required" not in f_2e["lots"][0]["items"][0]
+    assert f_2e["lots"][0]["items"][1]["brand_required"]["value"] == "迈瑞"
+    assert "sme_policy" not in f_2e["lots"][0].get("conditions", {})
+    assert set(ctx_2e.evidence) == {ref for _, ref in evidence_links(f_2e)}

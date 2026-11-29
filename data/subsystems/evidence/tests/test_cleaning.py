@@ -1405,19 +1405,27 @@ def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleanin
         )
         return s.snapshot_ref
 
-    s_p6 = _seed("p6-backfill", "普通办公桌椅采购结果公告", obs_offset_h=5)
+    s_p6 = _seed("p6-backfill", "普通办公桌椅采购澄清公告", obs_offset_h=5)
     s_p4 = _seed("p4-ct", "高端CT及华为交换机采购项目中标结果公告", obs_offset_h=1)
+    s_p4_old_award = _seed("p4-old-award", "普通物业服务中标结果公告", obs_offset_h=3)
     s_p2_auth = _seed("p2-auth", "某通勤班车采购项目招标公告", obs_offset_h=2)
 
     with reqctx.use(reqctx.service("test")), database.tx() as conn:
         for sid, fact in (
             (s_p6, {
-                "id": "ntc_p6", "version": 1, "notice_type": "award",
-                "title": {"value": "普通办公桌椅采购结果公告"},
+                "id": "ntc_p6", "version": 1, "notice_type": "clarification",
+                "title": {"value": "普通办公桌椅采购澄清公告"},
                 "buyer": {"name_raw": "某测试医院"},
                 "procurement_category": "goods", "trading_system": "government_procurement",
                 "subject_categories": [{"category": {"code": "office_supplies"}}],
-                "lots": [{"lot_key": "1", "bid_results": [{"id": "b1", "stage": "award", "bidder": {"name_raw": "甲公司"}}]}],
+            }),
+            (s_p4_old_award, {
+                "id": "ntc_p4_old", "version": 1, "notice_type": "award",
+                "title": {"value": "普通物业服务中标结果公告"},
+                "buyer": {"name_raw": "某测试单位"},
+                "procurement_category": "services", "trading_system": "government_procurement",
+                "subject_categories": [{"category": {"code": "property_service"}}],
+                "lots": [{"lot_key": "1", "bid_results": [{"id": "b0", "stage": "award", "bidder": {"name_raw": "丙公司"}}]}],
             }),
             (s_p4, {
                 "id": "ntc_p4", "version": 1, "notice_type": "award",
@@ -1450,7 +1458,7 @@ def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleanin
     with reqctx.use(reqctx.service(cleaning_mod.NAME)):
         claimed = cleaning_mod._claim_candidates(
             database,
-            limit=3,
+            limit=4,
             cleaner_version=DEFAULT_CLEANER_VERSION,
             retry_errors=False,
             source_id=None,
@@ -1458,5 +1466,5 @@ def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleanin
             lease_ttl_seconds=60,
         )
     order = [(row[0], row[9]) for row in claimed]
-    assert [sid for sid, _ in order] == [s_p2_auth, s_p4, s_p6], order
-    assert [prio for _, prio in order] == [2, 4, 6], order
+    assert [sid for sid, _ in order] == [s_p2_auth, s_p4_old_award, s_p4, s_p6], order
+    assert [prio for _, prio in order] == [2, 4, 4, 6], order

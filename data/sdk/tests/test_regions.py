@@ -111,9 +111,17 @@ def test_find_region_span_priority_and_verbatim_provenance():
     doc4 = Document(html_to_document(html4, SNP))
     assert find_region_span(doc4, buyer_span=doc4.find_labeled(["招标人"]), allow_title_or_buyer=True) is None
 
-    # 5. Slice 2D: expanded prefecture cities & counties resolve cleanly while road guard holds.
+    # 5. Slice 2D & 2E: expanded prefecture cities & counties resolve cleanly while road guard holds.
     assert resolve_region("内江市第一人民医院医疗设备采购") == "511000"
     assert resolve_region("永顺县中医院医学影像设备采购") == "433127"
     assert resolve_region("城步苗族自治县卫健局信息化项目") == "430529"
     assert resolve_region("中国电信江门分公司监控项目") == "440700"
     assert resolve_region("中山路社区卫生服务中心采购项目") is None
+    assert resolve_region("呼伦贝尔电信2026年一体化应急仓采购项目") == "150700"
+    assert resolve_region("赤峰电信2026年低空飞行起降站服务保障设施采购项目") == "150400"
+    assert resolve_region("江苏省太仓市港区浮桥镇") == "320585"
+    assert resolve_region("新疆维吾尔自治区·吐鲁番市·托克逊县") == "650422"
+    assert resolve_region("北川羌族自治县卫生健康局设备采购") == "510726"
+    assert resolve_region("胡杨河市基础设施建设项目") == "659010"
+    assert resolve_region("昆山市第一人民医院医疗设备项目") == "320583"
+    assert resolve_region("包河区智慧校园项目") == "340111"

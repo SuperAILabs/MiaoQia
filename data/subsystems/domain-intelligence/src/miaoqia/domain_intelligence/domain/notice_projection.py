@@ -48,26 +48,43 @@ _NON_RESERVED_SME_MARKERS = (
     "评审价格扣除",
     "享受价格扣除",
 )
-_SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪· \t　"
+_SME_HAS_CHECKED_RE = re.compile(r"[■☑✓√þ]|(?:^|[\s：:，,])R(?=(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))")
+_SME_HAS_UNCHECKED_RE = re.compile(r"[□¨£￡]")
+_SME_UNCHECKED_CLAUSE_RE = re.compile(r"[□¨£￡]\s*[^■☑✓√þ□¨£￡。；;，,\n]+")
+_SME_STANDALONE_R_RE = re.compile(r"(^|[\s：:，,])R(?=(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))")
+_SME_GLYPH_TRANS = str.maketrans({ch: " " for ch in "￡£■□☑√✓●◆▪·þ¨▇"})
+_SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
+_SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
 _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
     "国产品牌", "国产", "进口品牌", "进口",
     "同等档次", "同档次", "参考品牌", "指定品牌",
+    "按附件要求", "详见招标文件", "详见采购文件",
     "无", "暂无", "不限", "-", "/", "—",
 })
+_JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
 
 
 def _clean_sme_policy(value: str | None) -> str | None:
     if not isinstance(value, str):
         return None
-    cleaned = value.strip().lstrip(_SME_PREFIX_STRIP_CHARS).strip()
-    return cleaned or None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if _SME_HAS_CHECKED_RE.search(cleaned) and _SME_HAS_UNCHECKED_RE.search(cleaned):
+        cleaned = _SME_UNCHECKED_CLAUSE_RE.sub(" ", cleaned)
+    cleaned = cleaned.translate(_SME_GLYPH_TRANS)
+    cleaned = _SME_STANDALONE_R_RE.sub(r"\1 ", cleaned).lstrip("R ")
+    cleaned = " ".join(cleaned.split()).replace(" ：", "：").replace("： ", "：").replace(" 。", "。")
+    return cleaned.strip() or None
 
 
 def _is_negated_sme_policy(value: str | None) -> bool:
     if not value:
         return False
     compact = "".join(value.split())
+    if _SME_TITLE_SUFFIX_RE.search(compact) and not _SME_POLICY_CUE_RE.search(compact):
+        return True
     if any(marker in compact for marker in _NEGATED_SME_MARKERS):
         return True
     if "专门面向" not in compact and any(marker in compact for marker in _NON_RESERVED_SME_MARKERS):
@@ -85,7 +102,31 @@ def _is_junk_brand(value: str | None) -> bool:
         return True
     if "需与" in cleaned and "相同" in cleaned:
         return True
+    if any(noise in cleaned for noise in _JUNK_BRAND_NOISE):
+        return True
     return False
+
+
+def _split_brands_safe(raw: str) -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    for ch in raw:
+        if ch in ("(", "（"):
+            depth += 1
+            cur.append(ch)
+        elif ch in (")", "）"):
+            if depth > 0:
+                depth -= 1
+            cur.append(ch)
+        elif ch in ("、", "，", ",", "；", ";") or (ch in ("/", "／") and depth == 0):
+            parts.append("".join(cur))
+            cur.clear()
+        else:
+            cur.append(ch)
+    if cur:
+        parts.append("".join(cur))
+    return parts
 
 
 def _text_value(obj: object) -> str | None:
@@ -121,33 +162,42 @@ _JUNK_ORG_HEADERS = frozenset({
     "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
 })
 _JUNK_ORG_INVALID_RE = re.compile(
-    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$"
+    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$"
     r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
-    r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方)?$"
+    r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$"
 )
 _JUNK_ORG_CLAUSE_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
     r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
 )
 _WINNER_SPLIT_RE = re.compile(
-    r"[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)[）)]?)\s*[：:]\s*"
+    r"[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?)\s*[：:]\s*"
 )
-_BRAND_SPLIT_RE = re.compile(r"[、，,；;/／]+")
 _WINNER_PREFIX_RE = re.compile(
-    r"^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*"
+    r"^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*"
 )
 _WINNER_CREDIT_SUFFIX_RE = re.compile(
     r"\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$"
 )
-_ORG_SUFFIX_SPLIT_RE = re.compile(r"[、/／]+")
+_ORG_SUFFIX_SPLIT_RE = re.compile(r"(?:[、/／]+|\s*(?:和|与|及)\s*)")
 _ORG_ENTITY_END_RE = re.compile(r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院)[）)]?$")
+
+
+def _trim_unbalanced_brackets(text: str) -> str:
+    s = text.strip().lstrip("【").rstrip("】").strip()
+    for open_ch, close_ch in (("（", "）"), ("(", ")")):
+        while s.endswith(close_ch) and s.count(close_ch) > s.count(open_ch):
+            s = s[: -len(close_ch)].strip()
+        while s.startswith(open_ch) and s.count(open_ch) > s.count(close_ch):
+            s = s[len(open_ch) :].strip()
+    return s.strip()
 
 
 def _is_junk_org_name(name: str | None) -> bool:
     if not isinstance(name, str):
         return True
-    cleaned = name.strip()
-    if not cleaned or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+    cleaned = _trim_unbalanced_brackets(name)
+    if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
         return True
     if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
         return True
@@ -167,7 +217,7 @@ def _safe_org_name(org: object) -> str | None:
     raw = org.get("name_raw")
     if not isinstance(raw, str):
         return None
-    cleaned = raw.strip()
+    cleaned = _trim_unbalanced_brackets(raw)
     if _is_junk_org_name(cleaned):
         return None
     return cleaned
@@ -319,7 +369,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             brand_val = _text_value(item.get("brand_required"))
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
         if brand_val:
-            for part in _BRAND_SPLIT_RE.split(brand_val):
+            for part in _split_brands_safe(brand_val):
                 cleaned_brand = part.strip()
                 if not _is_junk_brand(cleaned_brand):
                     _add_bounded_unique(brands, seen_brands, brands_bytes, cleaned_brand, max_item_bytes=512)
@@ -378,9 +428,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if not isinstance(br, dict):
                 continue
             if br.get("stage") == "award" or br.get("is_winner") is True:
-                _collect_org(br.get("bidder"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
-                for member in br.get("consortium_members") or []:
-                    _collect_org(member, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+                _collect_bid_result_orgs(br, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
             for aitem in br.get("awarded_items") or []:
                 if isinstance(aitem, dict):
                     _collect_item_fields(aitem, is_awarded=True)
@@ -504,6 +552,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
 
     budget_val = _quantize_cny(_derive_lot_sum_cny(fact, "budget"))
     max_price_val = _quantize_cny(_derive_lot_sum_cny(fact, "max_price"))
+    if budget_val is not None and budget_val > 0 and max_price_val is not None and max_price_val < budget_val * 0.05:
+        max_price_val = None
     award_val = _quantize_cny(_derive_award_amount_cny(fact))
     if budget_val is not None:
         out["budget_cny"] = budget_val
@@ -599,31 +649,77 @@ def _add_unique(target: list[str], seen: set[str], value: object) -> None:
 def _clean_winner_name(name: str) -> str:
     cleaned = _WINNER_PREFIX_RE.sub("", name.strip())
     cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
-    return cleaned.strip()
+    cleaned = _trim_unbalanced_brackets(cleaned)
+    if cleaned.endswith("联合体"):
+        cleaned = cleaned[: -len("联合体")].strip()
+    return _trim_unbalanced_brackets(cleaned)
+
+
+def _split_org_list(raw_name: object) -> list[str]:
+    if not isinstance(raw_name, str):
+        return []
+    out: list[str] = []
+    for part in _WINNER_SPLIT_RE.split(raw_name):
+        cleaned = _clean_winner_name(part)
+        if not cleaned:
+            continue
+        if _ORG_SUFFIX_SPLIT_RE.search(cleaned):
+            sub_parts = _ORG_SUFFIX_SPLIT_RE.split(cleaned)
+            clean_subs = [_clean_winner_name(sp) for sp in sub_parts]
+            if len(clean_subs) > 1 and all(
+                len(sc) >= 4 and _ORG_ENTITY_END_RE.search(sc) and not _is_junk_org_name(sc)
+                for sc in clean_subs
+            ):
+                out.extend(clean_subs)
+                continue
+        if not _is_junk_org_name(cleaned):
+            out.append(cleaned)
+    return out
 
 
 def _collect_org(org: object, names: list[str], seen_names: set[str], usccs: list[str], seen_usccs: set[str]) -> None:
     if not isinstance(org, dict):
         return
-    raw_name = org.get("name_raw")
-    if isinstance(raw_name, str):
-        for part in _WINNER_SPLIT_RE.split(raw_name):
-            cleaned = _clean_winner_name(part)
-            if not cleaned:
-                continue
-            if _ORG_SUFFIX_SPLIT_RE.search(cleaned):
-                sub_parts = _ORG_SUFFIX_SPLIT_RE.split(cleaned)
-                clean_subs = [_clean_winner_name(sp) for sp in sub_parts]
-                if len(clean_subs) > 1 and all(
-                    sc and _ORG_ENTITY_END_RE.search(sc) and not _is_junk_org_name(sc)
-                    for sc in clean_subs
-                ):
-                    for sc in clean_subs:
-                        _add_unique(names, seen_names, sc)
-                    continue
-            if not _is_junk_org_name(cleaned):
-                _add_unique(names, seen_names, cleaned)
+    for cleaned in _split_org_list(org.get("name_raw")):
+        _add_unique(names, seen_names, cleaned)
     _add_unique(usccs, seen_usccs, org.get("uscc"))
+
+
+def _collect_bid_result_orgs(br: dict, names: list[str], seen_names: set[str], usccs: list[str], seen_usccs: set[str]) -> None:
+    bidder = br.get("bidder") if isinstance(br.get("bidder"), dict) else None
+    members = [m for m in (br.get("consortium_members") or []) if isinstance(m, dict)]
+    member_names: list[str] = []
+    seen_local: set[str] = set()
+    member_usccs: list[str] = []
+    for m in members:
+        for cleaned in _split_org_list(m.get("name_raw")):
+            if cleaned not in seen_local:
+                seen_local.add(cleaned)
+                member_names.append(cleaned)
+        if isinstance(m.get("uscc"), str) and m["uscc"].strip():
+            member_usccs.append(m["uscc"].strip())
+
+    skip_bidder_wrapper = False
+    if bidder is not None and member_names:
+        raw_bidder = bidder.get("name_raw")
+        if isinstance(raw_bidder, str):
+            raw_stripped = raw_bidder.strip()
+            if (
+                "联合体" in raw_stripped
+                or len(_split_org_list(raw_stripped)) > 1
+                or any(raw_stripped != mn and mn in raw_stripped for mn in member_names)
+            ):
+                skip_bidder_wrapper = True
+
+    if bidder is not None:
+        if not skip_bidder_wrapper:
+            for cleaned in _split_org_list(bidder.get("name_raw")):
+                _add_unique(names, seen_names, cleaned)
+        _add_unique(usccs, seen_usccs, bidder.get("uscc"))
+    for mn in member_names:
+        _add_unique(names, seen_names, mn)
+    for mu in member_usccs:
+        _add_unique(usccs, seen_usccs, mu)
 
 
 def extract_notice_current(fact: dict, *, source_id: str) -> dict:
@@ -662,9 +758,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
             if not isinstance(br, dict):
                 continue
             if br.get("stage") == "award" or br.get("is_winner") is True:
-                _collect_org(br.get("bidder"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
-                for member in br.get("consortium_members") or []:
-                    _collect_org(member, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+                _collect_bid_result_orgs(br, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
     # Contract notices also carry an explicit awarded supplier.
     contract = fact.get("contract")

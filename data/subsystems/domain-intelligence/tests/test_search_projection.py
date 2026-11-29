@@ -843,3 +843,53 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
         "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "预留采购份额或价格折扣"}}}],
     }
     assert "sme_policies" not in extract_search_metadata_fields(non_reserved_sme_fact)
+
+    # Slice 2E: unit-price max_price guard, Wingdings/unchecked SME cleanup, title-leak SME rejection,
+    # consortium wrapper dedup + bracket trim, paren-safe brand splitting + instructional brand rejection.
+    e_fact = {
+        "id": "ntc_01M89W00000000000000000010",
+        "version": 1,
+        "notice_type": "award",
+        "budget": {"value": "1119800", "currency": "CNY"},
+        "max_price": {"value": "6193.8", "currency": "CNY"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "items": [{"name": {"value": "试剂"}, "brand_required": {"value": "英潍捷基（Invitrogen/Thermo Fisher）、按附件要求、华为"}}],
+                "conditions": {"sme_policy": {"value": "þ专门面向：þ中小企业 ¨小微企业 ¨监狱企业 ¨福利性单位。"}},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "龙邦建设股份有限公司和合肥工业大学设计院（集团）有限公司联合体"},
+                        "consortium_members": [
+                            {"name_raw": "龙邦建设股份有限公司"},
+                            {"name_raw": "合肥工业大学设计院（集团）有限公司"},
+                        ],
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "【润建股份有限公司（联合体单位：河南华兴勘测设计有限公司）"},
+                    },
+                ],
+            }
+        ],
+    }
+    e_meta = extract_search_metadata_fields(e_fact)
+    assert "max_price_cny" not in e_meta
+    assert e_meta["sme_policies"] == ["专门面向：中小企业。"]
+    assert e_meta["brands"] == ["英潍捷基（Invitrogen/Thermo Fisher）", "华为"]
+    assert e_meta["winners"] == [
+        "龙邦建设股份有限公司",
+        "合肥工业大学设计院（集团）有限公司",
+        "润建股份有限公司",
+        "河南华兴勘测设计有限公司",
+    ]
+    title_leak_sme = {
+        "id": "ntc_01M89W00000000000000000011",
+        "version": 1,
+        "notice_type": "tender",
+        "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "西宁神鹰复合材料科技有限公司2026年度中小企业数字化转型项目询比公告"}}}],
+    }
+    assert "sme_policies" not in extract_search_metadata_fields(title_leak_sme)
