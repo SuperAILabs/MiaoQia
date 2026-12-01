@@ -155,6 +155,7 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
         "subject_categories": [],
         "flexible_attributes": [],
         "semantic_tags": [],
+        "search_keywords": [],
         "decision_brief": None,
         "contract": None,
         "lots": [],
@@ -1376,7 +1377,7 @@ def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatc
     assert stats["rule_llm_audit"]["llm_fill"] >= 1
     assert stats["verification_tiers"]["l2"]["accepted"] == 1
     assert stats["verification_tiers"]["l3"]["accepted"] == 3
-    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.6.0"
+    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.7.0"
 
 
 def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleaning_env):
@@ -1468,3 +1469,77 @@ def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleanin
     order = [(row[0], row[9]) for row in claimed]
     assert [sid for sid, _ in order] == [s_p2_auth, s_p4_old_award, s_p4, s_p6], order
     assert [prio for _, prio in order] == [2, 4, 4, 6], order
+
+
+def test_slice3b_junk_winner_priority2_and_missing_search_keywords_claim(cleaning_env):
+    from datetime import timedelta
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.kernel import ids, reqctx
+
+    database, store, pipeline, _ = cleaning_env
+    base_time = datetime.now(timezone.utc) - timedelta(days=20)
+
+    def _seed(key: str, title: str, offset_h: int) -> str:
+        s = _ingest(
+            database,
+            pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=key,
+                media_type="text/html",
+                raw=f"<html><body><h1>{title}</h1></body></html>".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=base_time + timedelta(hours=offset_h),
+                source_url=f"https://example.gov.cn/{key}",
+            ),
+        )
+        return s.snapshot_ref
+
+    s_junk = _seed("junk-award", "某工程施工中标结果公示", 1)
+    s_060 = _seed("missing-kw-060", "某办公软件采购招标公告", 2)
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        for sid, ext, fact in (
+            (s_junk, "proc.result-notice@0.1.0", {
+                "id": "ntc_junk", "version": 1, "notice_type": "award",
+                "title": {"value": "某工程施工中标结果公示"},
+                "buyer": {"name_raw": "全椒县住建局"},
+                "procurement_category": "works", "trading_system": "construction_bidding",
+                "subject_categories": [{"category": {"code": "construction_engineering"}}],
+                "decision_brief": {"summary": "摘要有中标公司"},
+                "semantic_tags": [{"tag": "公开招标"}],
+                "search_keywords": [{"keyword": "施工"}],
+                "lots": [{"lot_key": "1", "bid_results": [{"id": "b1", "stage": "award", "bidder": {"name_raw": "名称"}}]}],
+            }),
+            (s_060, "proc.llm-cleaner@0.6.0", {
+                "id": "ntc_060", "version": 1, "notice_type": "tender",
+                "title": {"value": "某办公软件采购招标公告"},
+                "buyer": {"name_raw": "某测试局"},
+                "budget": {"value": "500000", "currency": "CNY"},
+                "procurement_category": "goods", "trading_system": "government_procurement",
+                "subject_categories": [{"category": {"code": "it_software"}}],
+                "decision_brief": {"summary": "旧版0.6.0摘要"},
+                "semantic_tags": [{"tag": "软件采购"}],
+                "lots": [{"lot_key": "1", "items": [{"id": "i1", "name": {"value": "软件"}}]}],
+            }),
+        ):
+            conn.execute(
+                text("""
+                    INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                    VALUES (:id, :sid, :ext, 'INF-PROC', '0.1.0', CAST(:f AS jsonb), 'ok', '[]'::jsonb)
+                """),
+                {"id": ids.new("exr"), "sid": sid, "ext": ext, "f": json.dumps([fact], ensure_ascii=False)},
+            )
+
+    with reqctx.use(reqctx.service(cleaning_mod.NAME)):
+        claimed = cleaning_mod._claim_candidates(
+            database,
+            limit=5,
+            cleaner_version=DEFAULT_CLEANER_VERSION,
+            retry_errors=False,
+            source_id=None,
+            owner_id="test-owner",
+            lease_ttl_seconds=60,
+        )
+    by_sid = {row[0]: row[9] for row in claimed}
+    assert by_sid[s_junk] == 2
+    assert by_sid[s_060] == 4

@@ -1104,9 +1104,13 @@ func (f publicFactFields) hasAnyCategory(codes []string) bool {
 func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 	var earliest time.Time
 	found := false
+	hasPublished := f.PublishedAt != nil && !f.PublishedAt.Value.IsZero()
 	for _, lot := range f.Lots {
 		for _, ddl := range lot.Deadlines {
 			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
+				if hasPublished && ddl.At.Value.Before(f.PublishedAt.Value.Add(-180*24*time.Hour)) {
+					continue
+				}
 				if !found || ddl.At.Value.Before(earliest) {
 					earliest = ddl.At.Value
 					found = true

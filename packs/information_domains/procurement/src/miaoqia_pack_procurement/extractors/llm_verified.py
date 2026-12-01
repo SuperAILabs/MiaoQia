@@ -18,7 +18,7 @@ import copy
 import math
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from miaoqia.sdk import (
@@ -253,6 +253,151 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
     return bool(_UNIT_PRICE_TRAILING_RE.match(tail))
 
 
+_BARE_NUMBER_RE = re.compile(r"^\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*$")
+_JUNK_ORG_HEADERS = frozenset({
+    "名称", "单位名称", "机构名称", "企业名称", "公司名称",
+    "采购人", "采购人名称", "采购单位", "采购单位名称",
+    "招标人", "招标人名称", "招标单位", "招标单位名称",
+    "发包人", "发包人名称", "建设单位", "建设单位名称", "甲方", "甲方名称",
+    "代理机构", "代理机构名称", "采购代理机构", "采购代理机构名称", "招标代理机构",
+    "供应商", "供应商名称", "中标人", "中标人名称", "中标单位", "中标单位名称",
+    "中标供应商", "中标供应商名称", "成交供应商", "成交供应商名称", "成交人",
+    "投标人", "投标人名称", "报价人", "报价人名称", "候选人", "候选人名称",
+    "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
+    "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
+    "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
+})
+_JUNK_ORG_INVALID_RE = re.compile(
+    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$"
+    r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
+    r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$"
+)
+_JUNK_ORG_CLAUSE_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
+    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
+)
+_FORWARD_DEADLINE_TYPES = frozenset({
+    "registration_end",
+    "doc_obtain_end",
+    "clarification_end",
+    "bid_submission",
+    "bid_opening",
+    "bid_bond_end",
+    "site_visit",
+    "clarification_meeting",
+})
+
+
+def _is_junk_org_placeholder(name: object) -> bool:
+    if not isinstance(name, str):
+        return True
+    cleaned = name.strip().lstrip("【").rstrip("】").strip()
+    if len(cleaned) < 2:
+        return True
+    if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
+        return True
+    compact = re.sub(r"[\s：:]+", "", cleaned)
+    return compact in _JUNK_ORG_HEADERS
+
+
+def _parse_iso_dt(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+_FOREIGN_CURRENCY_RE = re.compile(
+    r"美元|欧元|日元|英镑|港元|港币|澳元|加元|韩元|新台币|瑞郎|卢布"
+    r"|\b(?:USD|EUR|JPY|GBP|HKD|AUD|CAD|KRW|CHF|SGD)\b",
+    re.I,
+)
+_HEADER_UNIT_RE = re.compile(
+    r"[（(]\s*(?:人民币\s*)?(亿元|万元|(?<![万亿])元)\s*[)）]"
+    r"|(?:单位|计价|货币|币种)\s*[：:]\s*(?:人民币\s*)?(亿元|万元|(?<![万亿])元)"
+    r"|(?:金额|总价|预算|限价|单价|报价|保证金|工本费)\s*(?:[（(]\s*人民币\s*[)）])?\s*(亿元|万元|(?<![万亿])元)(?:\s*$|[)）\s：:])"
+)
+_NON_MONEY_COL_HEADER_RE = re.compile(
+    r"^(?:序号|编号|数量|单位|品目|品目名称|品目编码|规格|型号|品牌|名称|备注|比例|占比|税率|折扣|费率|工期|交货期)$"
+)
+
+
+def _extract_header_money_unit(text: str) -> str | None:
+    if _FOREIGN_CURRENCY_RE.search(text):
+        return None
+    m = _HEADER_UNIT_RE.search(text)
+    if not m:
+        return None
+    return m.group(1) or m.group(2) or m.group(3)
+
+
+def _infer_table_money_unit(doc: Document, span) -> str | None:
+    """When a cell quotes a bare decimal in a table, infer CNY currency unit strictly from unambiguous headers."""
+    stripped = (span.text or "").strip()
+    if not _BARE_NUMBER_RE.fullmatch(stripped):
+        return None
+    block_idx = getattr(span, "block", None)
+    row_idx = getattr(span, "row", None)
+    col_idx = getattr(span, "col", None)
+    if block_idx is None or row_idx is None or col_idx is None:
+        return None
+    if not (0 <= block_idx < len(doc.blocks)):
+        return None
+    block = doc.blocks[block_idx]
+    if not isinstance(block, dict) or block.get("kind") != "table":
+        return None
+    rows = block.get("rows") or []
+    if not (0 <= row_idx < len(rows)):
+        return None
+
+    def _unit_at(r_i: int, c_i: int) -> str | None:
+        has_non_money_col_header = False
+        for r in range(r_i - 1, max(-1, r_i - 5), -1):
+            row_cells = rows[r]
+            if 0 <= c_i < len(row_cells):
+                t = row_cells[c_i].get("text")
+                if isinstance(t, str) and t.strip():
+                    clean_h = t.strip()
+                    if _FOREIGN_CURRENCY_RE.search(clean_h):
+                        return None
+                    if (u := _extract_header_money_unit(clean_h)) is not None:
+                        return u
+                    if _NON_MONEY_COL_HEADER_RE.search(re.sub(r"\s+", "", clean_h)):
+                        has_non_money_col_header = True
+        if has_non_money_col_header:
+            return None
+        for c in range(c_i - 1, max(-1, c_i - 3), -1):
+            if 0 <= c < len(rows[r_i]):
+                t = rows[r_i][c].get("text")
+                if not isinstance(t, str):
+                    continue
+                clean_l = t.strip()
+                if not clean_l or len(clean_l) > 32 or re.search(r"\d", clean_l):
+                    continue
+                if _FOREIGN_CURRENCY_RE.search(clean_l):
+                    return None
+                if (u := _extract_header_money_unit(clean_l)) is not None:
+                    return u
+        return None
+
+    direct = _unit_at(row_idx, col_idx)
+    if direct is not None:
+        return direct
+
+    # When identical bare numbers appear in adjacent table columns (e.g., 最高限价 | 合计预算总价（元）),
+    # verify_quote_span selects the first cell; accept an unambiguous header unit from matching cells.
+    matched_units: set[str] = set()
+    for r_i, row_cells in enumerate(rows):
+        for c_i, cell in enumerate(row_cells):
+            if isinstance(cell, dict) and (cell.get("text") or "").strip() == stripped:
+                u = _unit_at(r_i, c_i)
+                if u is not None:
+                    matched_units.add(u)
+    return next(iter(matched_units)) if len(matched_units) == 1 else None
+
+
 def _verify_money(
     doc: Document,
     ctx: ExtractionContext,
@@ -278,6 +423,10 @@ def _verify_money(
         _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", field_path, f"单价限价不可写入总价限价字段：{span.text!r}")
         return None
     money_obj = ctx.money(span, confidence=confidence, method="model")
+    if money_obj is None:
+        table_unit = _infer_table_money_unit(doc, span)
+        if table_unit is not None:
+            money_obj = ctx.money(span, confidence=confidence, default_unit=table_unit, method="model")
     if money_obj is None:
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"模型候选金额无法确定性解析：{span.text!r}")
         return None
@@ -341,6 +490,9 @@ def _verify_org(
         span = verify_quote_span(doc, quote, hint_block=hb)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选组织名未在原文逐字命中：{quote!r}")
+        return None
+    if _is_junk_org_placeholder(span.text):
+        _warn(warnings, "UNVERIFIED_MODEL_ORG", field_path, f"模型候选组织名为表头或无效占位，已忽略：{span.text!r}")
         return None
     if len(span.text.strip().encode("utf-8")) > MAX_ORG_NAME_BYTES:
         _warn(
@@ -425,6 +577,14 @@ def _locator_within_title(locator: dict, title_locator: dict | None) -> bool:
     return True
 
 
+_PURE_GUARD_ESCORT_TITLE_RE = re.compile(
+    r"(?:保安(?:人员)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点)|安保服务|武装押运|警服|制服|被装|劳务外包"
+)
+_IT_WEAK_CURRENT_CUE_RE = re.compile(
+    r"监控|摄像|门禁|弱电|系统|软件|网络|信息化|服务器|交换机|智能化|安防设备|指挥中心|机房|等保|信创|大数据|云平台"
+)
+
+
 def _verify_subject_categories(
     doc: Document,
     ctx: ExtractionContext,
@@ -434,9 +594,10 @@ def _verify_subject_categories(
     confidence: float,
     warnings: list[dict],
 ) -> list[dict]:
-    """核验公告主题品类：类目编码须在白名单内，且证据定位必须严格落于标题原文区间内。"""
-    if not isinstance(raw_categories, list) or not title_text:
+    """核验公告主题品类：优先定位在标题原文区间内，标题泛化时允许在正文采购标的/范围处逐字核验。"""
+    if not isinstance(raw_categories, list):
         return []
+    safe_title = title_text if isinstance(title_text, str) else ""
     verified: list[dict] = []
     seen_codes: set[str] = set()
     for idx, item in enumerate(raw_categories):
@@ -451,25 +612,38 @@ def _verify_subject_categories(
             continue
         if (
             code == "medical_equipment"
-            and _EMPLOYEE_CHECKUP_TITLE_RE.search(title_text)
-            and not _MEDICAL_DEVICE_TITLE_RE.search(title_text)
+            and safe_title
+            and _EMPLOYEE_CHECKUP_TITLE_RE.search(safe_title)
+            and not _MEDICAL_DEVICE_TITLE_RE.search(safe_title)
         ):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
                   "职工体检服务类公告不归类为 medical_equipment")
             continue
-        quote, _ = _unwrap_quote(item.get("evidence_quote"), None)
+        quote, hint_block = _unwrap_quote(item.get("evidence_quote"), _hint_block(item, "evidence"))
         if not quote or not quote.strip():
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
-                  "模型候选主题品类缺少标题原文依据")
+                  "模型候选主题品类缺少原文依据")
             continue
-        if quote not in title_text:
-            _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
-                  f"模型候选主题品类依据不在公告标题内：{quote!r}")
+        if (
+            code in ("security_weak_current", "it_software")
+            and safe_title
+            and _PURE_GUARD_ESCORT_TITLE_RE.search(safe_title)
+            and not (_IT_WEAK_CURRENT_CUE_RE.search(safe_title) or _IT_WEAK_CURRENT_CUE_RE.search(quote))
+        ):
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  f"纯保安/押运/制服/劳务外包类公告不归类为 {code}")
             continue
-        span = _locate_quote_in_title(doc, quote, title_text, title_locator)
+        source_field = "/title/value"
+        span = None
+        if safe_title and quote in safe_title:
+            span = _locate_quote_in_title(doc, quote, safe_title, title_locator)
+        if span is None:
+            span = verify_quote_span(doc, quote, hint_block=hint_block)
+            if span is not None:
+                source_field = "/body"
         if span is None:
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
-                  f"模型候选主题品类依据未在标题区间逐字命中：{quote!r}")
+                  f"模型候选主题品类依据未在标题或正文逐字命中：{quote!r}")
             continue
         seen_codes.add(code)
         verified.append({
@@ -481,7 +655,7 @@ def _verify_subject_categories(
             },
             "prov": ctx.prov(span, confidence=confidence, method="model"),
             "scope": "notice_subject",
-            "source_field": "/title/value",
+            "source_field": source_field,
         })
     return verified
 
@@ -533,6 +707,8 @@ def _verify_lot_deadlines(
     lot_path: str,
     confidence: float,
     warnings: list[dict],
+    *,
+    published_at_dt: datetime | None = None,
 ) -> list[dict]:
     if not isinstance(raw_deadlines, list):
         return []
@@ -550,6 +726,14 @@ def _verify_lot_deadlines(
         )
         if at is None:
             continue
+        if published_at_dt is not None and published_at_dt.tzinfo is not None and dtype in _FORWARD_DEADLINE_TYPES:
+            at_dt = _parse_iso_dt(at.get("value"))
+            if at_dt is not None and at_dt.tzinfo is not None and at_dt < published_at_dt - timedelta(days=180):
+                _warn(
+                    warnings, "UNVERIFIED_MODEL_DATE", f"{lot_path}/deadlines/{idx}/at",
+                    f"模型候选截止时间 {at.get('value')} 早于发布时间 {published_at_dt.isoformat()} 超过 180 天，疑似跨年误解析已忽略",
+                )
+                continue
         key = (dtype, at["value"])
         if key in seen:
             continue
@@ -866,9 +1050,20 @@ _MONEY_MENTION_RE = re.compile(
 )
 _BRIEF_MONEY_UNITS = {**MONEY_UNITS, "亿": Decimal("100000000"), "万": Decimal("10000")}
 _LEVEL2_WARN_CODES = frozenset({"UNVERIFIED_MODEL_FLEX_ATTR"})
-_LEVEL3_WARN_CODES = frozenset({"UNVERIFIED_MODEL_SEMANTIC_TAG", "UNVERIFIED_MODEL_DECISION_BRIEF"})
+_LEVEL3_WARN_CODES = frozenset({
+    "UNVERIFIED_MODEL_SEMANTIC_TAG",
+    "UNVERIFIED_MODEL_SEARCH_KEYWORD",
+    "UNVERIFIED_MODEL_DECISION_BRIEF",
+})
 _BRIEF_NUMERIC_TOLERANCE = Decimal("1")
-_MAX_DECISION_BRIEF_BYTES = 512
+_MAX_DECISION_BRIEF_BYTES = 1536
+_SEARCH_KEYWORD_STOPWORDS = frozenset({
+    "招标公告", "采购公告", "中标公告", "成交公告", "中标结果公示", "结果公示",
+    "采购项目", "招标项目", "本项目", "项目", "采购", "招标", "投标",
+    "供应商", "投标人", "采购人", "招标人", "代理机构", "有限公司",
+    "政府采购", "公开招标", "竞争性磋商", "竞争性谈判", "询价", "单一来源",
+    "服务", "货物", "工程",
+})
 
 
 _AMENDMENT_TITLE_RE = re.compile(r"(?:更正|变更|延期|补充|修正)公告")
@@ -899,6 +1094,19 @@ def _clean_single_line(value: object, *, min_len: int, max_len: int) -> str | No
     if len(cleaned) < min_len or len(cleaned) > max_len:
         return None
     return cleaned
+
+
+def _to_halfwidth_ascii(s: str) -> str:
+    out: list[str] = []
+    for ch in s:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            out.append(chr(code - 0xFEE0))
+        elif code == 0x3000:
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _verify_flexible_attributes(
@@ -974,6 +1182,45 @@ def _verify_semantic_tags(
     return out
 
 
+def _verify_search_keywords(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_items: object,
+    confidence: float,
+    warnings: list[dict],
+) -> list[dict]:
+    """Level 3 业务检索词表：半角/空白归一、去噪停用词过滤、大小写不敏感去重与原文依据宽松锚定。"""
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    seen_lower: set[str] = set()
+    for idx, item in enumerate(raw_items):
+        if len(out) >= 32:
+            break
+        path = f"/search_keywords/{idx}"
+        if not isinstance(item, dict):
+            _warn(warnings, "UNVERIFIED_MODEL_SEARCH_KEYWORD", path, "检索词条目格式无效")
+            continue
+        raw_kw = item.get("keyword")
+        kw = _clean_single_line(_to_halfwidth_ascii(raw_kw) if isinstance(raw_kw, str) else None, min_len=2, max_len=64)
+        ev_quote, hint_block = _unwrap_quote(item.get("evidence_quote"), _hint_block(item, "evidence"))
+        if kw is None or len(kw.encode("utf-8")) > 128 or ev_quote is None:
+            _warn(warnings, "UNVERIFIED_MODEL_SEARCH_KEYWORD", path, "检索词为空、超长或缺少依据")
+            continue
+        if kw in _SEARCH_KEYWORD_STOPWORDS:
+            continue
+        dedup_key = kw.lower()
+        if dedup_key in seen_lower:
+            continue
+        span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block)
+        if span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_SEARCH_KEYWORD", path, f"检索词 {kw!r} 无法在原文锚定：{ev_quote!r}")
+            continue
+        seen_lower.add(dedup_key)
+        out.append({"keyword": kw, "prov": ctx.prov(span, confidence, method="model")})
+    return out
+
+
 def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> list[Decimal]:
     amounts: list[Decimal] = []
 
@@ -1025,9 +1272,9 @@ def _verify_decision_brief(
     if not isinstance(raw_brief, dict):
         _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要必须为对象")
         return None
-    summary = _clean_single_line(raw_brief.get("summary"), min_len=10, max_len=240)
+    summary = _clean_single_line(raw_brief.get("summary"), min_len=10, max_len=480)
     if summary is None or len(summary.encode("utf-8")) > _MAX_DECISION_BRIEF_BYTES:
-        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要长度须在 10 到 512 字节之间")
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要长度须在 10 到 1536 字节之间")
         return None
 
     # Anti-hallucination guardrail: every explicit money amount mentioned in the brief
@@ -1377,8 +1624,10 @@ def verify_model_extraction(
                     auth_val = False
                 lot_obj["authorization_required"] = auth_val
 
+            published_at_dt = _parse_iso_dt((fact.get("published_at") or (base_fact or {}).get("published_at") or {}).get("value"))
             if (deadlines := _verify_lot_deadlines(
-                doc, staged, lot_key, raw_lot.get("deadlines"), lot_path, confidence, warnings
+                doc, staged, lot_key, raw_lot.get("deadlines"), lot_path, confidence, warnings,
+                published_at_dt=published_at_dt,
             )):
                 lot_obj["deadlines"] = deadlines
 
@@ -1524,6 +1773,11 @@ def verify_model_extraction(
     )):
         fact["semantic_tags"] = sem_tags
 
+    if (search_kws := _verify_search_keywords(
+        doc, staged, candidate.get("search_keywords"), confidence, warnings
+    )):
+        fact["search_keywords"] = search_kws
+
     if (dec_brief := _verify_decision_brief(
         doc, staged, candidate.get("decision_brief"), fact, base_fact,
         anchor_title_text, anchor_title_locator, confidence, warnings,
@@ -1600,6 +1854,16 @@ def merge_verified_fact(
             and org_field in llm_fact
             and isinstance(merged[org_field], dict)
             and isinstance(llm_fact[org_field], dict)
+            and _is_junk_org_placeholder(merged[org_field].get("name_raw"))
+            and not _is_junk_org_placeholder(llm_fact[org_field].get("name_raw"))
+        ):
+            merged[org_field] = copy.deepcopy(llm_fact[org_field])
+            fields_added.append(org_field)
+        elif (
+            org_field in merged
+            and org_field in llm_fact
+            and isinstance(merged[org_field], dict)
+            and isinstance(llm_fact[org_field], dict)
             and "uscc" not in merged[org_field]
             and "uscc" in llm_fact[org_field]
             and "uscc_prov" in llm_fact[org_field]
@@ -1621,9 +1885,27 @@ def merge_verified_fact(
         merged["semantic_tags"] = copy.deepcopy(llm_fact["semantic_tags"])
         fields_added.append("semantic_tags")
 
-    if "decision_brief" not in merged and isinstance(llm_fact.get("decision_brief"), dict):
-        merged["decision_brief"] = copy.deepcopy(llm_fact["decision_brief"])
-        fields_added.append("decision_brief")
+    if llm_fact.get("search_keywords"):
+        existing_kws = merged.get("search_keywords")
+        all_model_kws = isinstance(existing_kws, list) and all(
+            isinstance(x, dict) and (x.get("prov") or {}).get("method") == "model" for x in existing_kws
+        )
+        if not existing_kws or (all_model_kws and len(llm_fact["search_keywords"]) > len(existing_kws)):
+            merged["search_keywords"] = copy.deepcopy(llm_fact["search_keywords"])
+            fields_added.append("search_keywords")
+
+    if isinstance(llm_fact.get("decision_brief"), dict):
+        existing_brief = merged.get("decision_brief")
+        is_model_brief = (
+            isinstance(existing_brief, dict)
+            and (existing_brief.get("prov") or {}).get("method") == "model"
+        )
+        if "decision_brief" not in merged or (
+            is_model_brief
+            and len(llm_fact["decision_brief"].get("summary", "")) > len(existing_brief.get("summary", ""))
+        ):
+            merged["decision_brief"] = copy.deepcopy(llm_fact["decision_brief"])
+            fields_added.append("decision_brief")
 
     # Enrich missing contract metadata sub-fields without overwriting deterministic contract fields.
     if (
@@ -1652,7 +1934,8 @@ def merge_verified_fact(
                 base_ctr["term_end"] = copy.deepcopy(llm_ctr["term_end"])
                 fields_added.append("contract.term_end")
 
-    # Subject categories must anchor verbatim inside merged["title"]["value"] & its title locator.
+    # Subject categories anchor verbatim inside merged["title"]["value"] (/title/value)
+    # or verbatim in body (/body) when titles are generic.
     if not merged.get("subject_categories") and llm_fact.get("subject_categories"):
         title_obj = merged.get("title") if isinstance(merged.get("title"), dict) else None
         title_val = title_obj.get("value") if title_obj else None
@@ -1662,22 +1945,33 @@ def merge_verified_fact(
             if isinstance(title_ev_id, str) and title_ev_id in base_evidence
             else None
         )
-        if isinstance(title_val, str) and title_val:
-            valid_cats: list[dict] = []
-            seen_codes: set[tuple[str, str, str]] = set()
-            for item in llm_fact["subject_categories"]:
-                if not isinstance(item, dict):
-                    continue
-                cat = item.get("category")
-                prov = item.get("prov")
-                if not isinstance(cat, dict) or not isinstance(prov, dict):
-                    continue
-                key = (cat.get("scheme", ""), cat.get("scheme_version", ""), cat.get("code", ""))
-                if key in seen_codes or cat.get("code") not in SUBJECT_CATEGORY_CODES:
-                    continue
-                ev_ref = prov.get("evidence_ref")
-                ev_obj = llm_evidence.get(ev_ref) if isinstance(ev_ref, str) else None
-                if ev_obj is None:
+        valid_cats: list[dict] = []
+        seen_codes: set[tuple[str, str, str]] = set()
+        for item in llm_fact["subject_categories"]:
+            if not isinstance(item, dict):
+                continue
+            cat = item.get("category")
+            prov = item.get("prov")
+            if not isinstance(cat, dict) or not isinstance(prov, dict):
+                continue
+            key = (cat.get("scheme", ""), cat.get("scheme_version", ""), cat.get("code", ""))
+            if key in seen_codes or cat.get("code") not in SUBJECT_CATEGORY_CODES:
+                continue
+            ev_ref = prov.get("evidence_ref")
+            ev_obj = llm_evidence.get(ev_ref) if isinstance(ev_ref, str) else None
+            if ev_obj is None:
+                continue
+            source_field = item.get("source_field")
+            if source_field == "/body":
+                if doc is not None:
+                    try:
+                        quoted = doc.quote(ev_obj["locator"])
+                    except Exception:
+                        continue
+                    if not isinstance(quoted, str) or not quoted.strip():
+                        continue
+            else:
+                if not isinstance(title_val, str) or not title_val:
                     continue
                 if not _locator_within_title(ev_obj.get("locator") or {}, title_locator):
                     continue
@@ -1690,11 +1984,11 @@ def merge_verified_fact(
                         continue
                 elif llm_fact.get("title", {}).get("value") != title_val:
                     continue
-                seen_codes.add(key)
-                valid_cats.append(copy.deepcopy(item))
-            if valid_cats:
-                merged["subject_categories"] = valid_cats
-                fields_added.append("subject_categories")
+            seen_codes.add(key)
+            valid_cats.append(copy.deepcopy(item))
+        if valid_cats:
+            merged["subject_categories"] = valid_cats
+            fields_added.append("subject_categories")
 
     # Merge missing lot-level metadata (deadlines, items, requirements, conditions, lot budgets, etc.)
     # onto matching lot_key without overwriting any deterministic lot field or sub-field.
@@ -1781,12 +2075,21 @@ def merge_verified_fact(
     for lf in sorted(lot_meta_added):
         fields_added.append(lf)
 
-    # Fill bid_results / result_details_pending ONLY when base_fact lacks results on award/candidate notices,
-    # while NEVER overwriting deterministic lot-level fields (ending, conditions, budget, deadlines, etc.).
+    # Fill bid_results / result_details_pending ONLY when base_fact lacks valid results
+    # (missing OR only junk table-header placeholders like "名称"/"投标人名称") on award/candidate notices,
+    # while NEVER overwriting valid deterministic lot-level fields (ending, conditions, budget, deadlines, etc.).
     if notice_type in ("award", "candidate"):
-        base_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in base_lots)
+        base_has_valid_results = any(
+            isinstance(lot, dict)
+            and any(
+                isinstance(br, dict)
+                and not _is_junk_org_placeholder((br.get("bidder") or {}).get("name_raw"))
+                for br in (lot.get("bid_results") or [])
+            )
+            for lot in base_lots
+        )
         llm_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in llm_lots)
-        if not base_has_results:
+        if not base_has_valid_results:
             if llm_has_results and llm_fact.get("notice_type") == notice_type:
                 cleaned_lots = copy.deepcopy(llm_lots)
                 valid_lots = True
@@ -2058,7 +2361,11 @@ def summarize_verification_tiers(llm_fact: dict, warnings: list[dict]) -> dict:
             l1_acc += len(lot.get("items") or []) + len(lot.get("requirements") or [])
             l1_acc += len(lot.get("deadlines") or []) + len(lot.get("bid_results") or [])
     l2_acc = len(llm_fact.get("flexible_attributes") or [])
-    l3_acc = len(llm_fact.get("semantic_tags") or []) + (1 if isinstance(llm_fact.get("decision_brief"), dict) else 0)
+    l3_acc = (
+        len(llm_fact.get("semantic_tags") or [])
+        + len(llm_fact.get("search_keywords") or [])
+        + (1 if isinstance(llm_fact.get("decision_brief"), dict) else 0)
+    )
 
     l1_rej = l2_rej = l3_rej = 0
     for w in warnings:

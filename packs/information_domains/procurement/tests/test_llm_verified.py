@@ -413,7 +413,7 @@ def test_subject_categories_intent_and_taxonomy_schema_valid(monkeypatch):
             {"code": "medical_equipment", "evidence_quote": "医疗设备"},
             {"code": "it_software", "evidence_quote": "智慧医疗软件"},  # duplicate code deduplicated
             {"code": "unknown_code", "evidence_quote": "智慧医疗软件"},  # rejected
-            {"code": "office_supplies", "evidence_quote": "某市人民医院"},  # not in title -> rejected
+            {"code": "office_supplies", "evidence_quote": "不存在的办公用品采购"},  # ungrounded -> rejected
         ],
     })
     assert len(res.facts) == 1
@@ -1092,7 +1092,7 @@ def test_tiered_verification_lenient_grounding_and_rule_llm_diff():
     for bad_summary in (
         "安徽省立医院拟采购超高端CT，预算999万元，工期极短。",
         "安徽省立医院拟采购超高端CT，预算500万，质保3年。",
-        "超出字节限制" * 40,
+        "超出字节限制" * 90,
     ):
         bad_ctx = ExtractionContext(doc, "proc.llm-cleaner@0.4.0")
         bad_res = verify_model_extraction(
@@ -1393,3 +1393,230 @@ def test_slice2d_brand_tag_sme_and_buyer_location_fallback():
     assert f_2e["lots"][0]["items"][1]["brand_required"]["value"] == "迈瑞"
     assert "sme_policy" not in f_2e["lots"][0].get("conditions", {})
     assert set(ctx_2e.evidence) == {ref for _, ref in evidence_links(f_2e)}
+
+
+def test_slice3b_table_money_junk_org_replace_body_category_deadline_and_search_keywords(monkeypatch):
+    import copy
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.llm_verified import (
+        merge_verified_fact,
+        summarize_verification_tiers,
+    )
+
+    monkeypatch.chdir(ROOT)
+    validator, _ = _validator("domains/procurement/notice.schema.json")
+
+    # 1. Table bare decimal money under header unit, body-grounded subject_categories, inverted deadline rejection,
+    #    pure guard/escort anti-pollution, search_keywords stopword/dedup/grounding, expanded >512B decision_brief.
+    doc = Document({
+        "snapshot_ref": "snp_" + "3" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市2026年度重大专项医疗设备采购公开招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：郴州市第一人民医院；发布日期：2026年12月01日；投标截止时间：2026年1月4日09:00"},
+            {
+                "index": 2,
+                "kind": "table",
+                "rows": [
+                    [{"text": "品目名称"}, {"text": "数量"}, {"text": "最高限价"}, {"text": "合计预算总价（元）"}, {"text": "单价估算（万元）"}],
+                    [{"text": "医用磁共振设备"}, {"text": "3台"}, {"text": "35850000.0"}, {"text": "35850000.0"}, {"text": "3585"}],
+                    [{"text": "未知数字"}, {"text": "1"}, {"text": "100"}, {"text": "12345"}, {"text": "99"}],
+                ],
+            },
+            {"index": 3, "kind": "paragraph", "text": "采购内容：3.0T磁共振成像系统及彩超设备，推荐品牌联影、迈瑞；要求提供原厂授权书，不接受进口产品。"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.7.0")
+    long_brief = "郴州市第一人民医院采购医用磁共振设备3台及彩超设备，预算与最高限价均为35850000元。" + "重点关注核心影像参数、原厂授权承诺、质保售后响应与不接受进口产品约束。" * 6
+    assert 512 < len(long_brief.encode("utf-8")) <= 1536
+
+    res = verify_model_extraction(
+        doc,
+        ctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "某市2026年度重大专项医疗设备采购公开招标公告",
+            "buyer_quote": "名称",  # junk header must be rejected!
+            "published_at_quote": "2026年12月01日",
+            "budget_quote": "35850000.0",  # under column 合计预算总价（元） -> 35850000 CNY
+            "subject_categories": [{"code": "medical_equipment", "evidence_quote": "3.0T磁共振成像系统"}],  # body grounded!
+            "search_keywords": [
+                {"keyword": "ＭＲＩ", "evidence_quote": "3.0T磁共振成像系统"},
+                {"keyword": "mri", "evidence_quote": "3.0T磁共振成像系统"},  # duplicate case-insensitively
+                {"keyword": "核磁共振", "evidence_quote": "3.0T磁共振成像系统"},
+                {"keyword": "招标公告", "evidence_quote": "某市2026年度重大专项医疗设备采购公开招标公告"},  # stopword dropped
+                {"keyword": "联影", "evidence_quote": "推荐品牌联影、迈瑞"},
+                {"keyword": "原厂授权", "evidence_quote": "要求提供原厂授权书"},
+                {"keyword": "不存在幻觉词", "evidence_quote": "完全不存在的句子"},  # ungrounded dropped
+            ],
+            "decision_brief": {"summary": long_brief, "evidence_quote": "采购内容：3.0T磁共振成像系统"},
+            "lots": [{
+                "lot_key": "1",
+                "budget_quote": "3585",  # under column 单价估算（万元） -> 35850000 CNY
+                "deadlines": [{"type": "bid_submission", "at_quote": "2026年1月4日09:00"}],  # inverted >180d before pub -> rejected!
+            }],
+        },
+    )
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert "buyer" not in fact  # junk "名称" rejected
+    assert fact["budget"] == {"value": "35850000", "currency": "CNY", "raw": "35850000.0", "prov": fact["budget"]["prov"]}
+    assert fact["lots"][0]["budget"]["value"] == "35850000"
+    assert "deadlines" not in fact["lots"][0]
+    assert fact["subject_categories"][0]["category"]["code"] == "medical_equipment"
+    assert fact["subject_categories"][0]["source_field"] == "/body"
+    assert [x["keyword"] for x in fact["search_keywords"]] == ["MRI", "核磁共振", "联影", "原厂授权"]
+    assert fact["decision_brief"]["summary"] == long_brief
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+    tiers = summarize_verification_tiers(fact, res.warnings)
+    assert tiers["l3"]["accepted"] == 5 and tiers["l3"]["rejected"] == 1
+
+    # Pure bare number with no currency header is still rejected.
+    plain_doc = Document({
+        "snapshot_ref": "snp_" + "4" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "测试招标公告"},
+            {"index": 1, "kind": "table", "rows": [[{"text": "编号"}, {"text": "数值"}], [{"text": "A1"}, {"text": "12345"}]]},
+        ],
+    })
+    p_ctx = ExtractionContext(plain_doc, "proc.llm-cleaner@0.7.0")
+    p_res = verify_model_extraction(plain_doc, p_ctx, {
+        "is_procurement_notice": True, "notice_type": "tender", "title_quote": "测试招标公告", "budget_quote": "12345",
+    })
+    assert "budget" not in p_res.facts[0]
+
+    # Foreign currency headers (美元/USD), non-currency "元" substrings (电子元器件/单元),
+    # and adjacent data-cell unit bleed (["服务器", "5000元", "10"]) must NEVER fabricate CNY money!
+    neg_table_doc = Document({
+        "snapshot_ref": "snp_" + "7" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "负例表格单位隔离测试公告"},
+            {
+                "index": 1,
+                "kind": "table",
+                "rows": [
+                    [{"text": "品目名称"}, {"text": "数量"}, {"text": "第一单元"}, {"text": "预算（美元）"}],
+                    [{"text": "电子元器件"}, {"text": "100"}, {"text": "200"}, {"text": "50000"}],
+                    [{"text": "服务器"}, {"text": "5000元"}, {"text": "10"}, {"text": "80000"}],
+                ],
+            },
+        ],
+    })
+    n_ctx = ExtractionContext(neg_table_doc, "proc.llm-cleaner@0.7.0")
+    n_res = verify_model_extraction(neg_table_doc, n_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "负例表格单位隔离测试公告",
+        "budget_quote": "50000",   # under 预算（美元） -> rejected
+        "max_price_quote": "200",  # under 第一单元 -> rejected
+        "lots": [
+            {"lot_key": "1", "bid_bond_quote": "100", "document_fee_quote": "10"},  # under 数量 / 电子元器件 / 5000元 bleed -> rejected
+        ],
+    })
+    nf = n_res.facts[0]
+    assert "budget" not in nf and "max_price" not in nf
+    assert "bid_bond" not in nf["lots"][0] and "document_fee" not in nf["lots"][0]
+
+    # Pure security-guard / armed-escort title must NOT pollute security_weak_current or it_software.
+    guard_doc = Document({
+        "snapshot_ref": "snp_" + "5" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市人民医院保安服务及武装押运采购项目招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购保安驻点巡逻服务和现金武装押运服务，需具备保安服务许可证。"},
+        ],
+    })
+    g_ctx = ExtractionContext(guard_doc, "proc.llm-cleaner@0.7.0")
+    g_res = verify_model_extraction(guard_doc, g_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某市人民医院保安服务及武装押运采购项目招标公告",
+        "subject_categories": [
+            {"code": "security_weak_current", "evidence_quote": "保安服务及武装押运"},
+            {"code": "property_service", "evidence_quote": "保安服务"},
+        ],
+    })
+    assert [sc["category"]["code"] for sc in g_res.facts[0]["subject_categories"]] == ["property_service"]
+
+    # 2. merge_verified_fact replaces junk rule header placeholders ("名称" / "投标人名称"), accepts /body categories,
+    #    upgrades old 0.6.0 model decision_brief & search_keywords, and leaves ZERO orphan ev_ refs.
+    aw_doc = Document({
+        "snapshot_ref": "snp_" + "6" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "全椒县专项项目中标结果公示"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：全椒县住房和城乡建设局；中标人：名称"},
+            {"index": 2, "kind": "paragraph", "text": "中标单位：中禹园林建设集团有限公司，中标金额10597866.91元。"},
+        ],
+    })
+    b_ctx = ExtractionContext(aw_doc, "proc.result-notice@0.2.1")
+    u0 = [u for u in aw_doc.units() if u.block == 0][0]
+    u1 = [u for u in aw_doc.units() if u.block == 1][0]
+    p_idx = u1.text.index("全椒县住房和城乡建设局")
+    j_idx = u1.text.index("名称")
+    base_aw = {
+        "notice_type": "award",
+        "title": b_ctx.text(u0.span(0, len(u0.text)), method="rule"),
+        "buyer": b_ctx.org(u1.span(j_idx, j_idx + 2), method="rule"),  # junk rule buyer!
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": b_ctx.new_id("bdr", "1", "0", "名称"),
+                "stage": "award",
+                "is_winner": True,
+                "bidder": b_ctx.org(u1.span(j_idx, j_idx + 2), method="rule"),  # junk rule winner!
+            }],
+        }],
+        "decision_brief": {
+            "summary": "旧版0.6.0摘要占位",
+            "prov": b_ctx.prov(u0.span(0, 6), confidence=0.85, method="model"),
+        },
+    }
+    l_ctx = ExtractionContext(aw_doc, "proc.llm-cleaner@0.7.0")
+    l_res = verify_model_extraction(aw_doc, l_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": u0.text,
+        "buyer_quote": "全椒县住房和城乡建设局",
+        "subject_categories": [{"code": "municipal_infrastructure", "evidence_quote": "中禹园林建设集团有限公司"}],
+        "search_keywords": [
+            {"keyword": "排水管网", "evidence_quote": "中标单位：中禹园林建设集团有限公司"},
+            {"keyword": "市政工程", "evidence_quote": "全椒县住房和城乡建设局"},
+        ],
+        "decision_brief": {
+            "summary": "全椒县住房和城乡建设局专项项目中标单位为中禹园林建设集团有限公司，中标金额为10597866.91元。",
+            "evidence_quote": "中标单位：中禹园林建设集团有限公司，中标金额10597866.91元。",
+        },
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder_quote": "中禹园林建设集团有限公司"}],
+        }],
+    })
+    merged_aw, merged_ev, added = merge_verified_fact(
+        base_aw, b_ctx.evidence, l_res.facts[0], l_ctx.evidence, doc=aw_doc
+    )
+    assert merged_aw["buyer"]["name_raw"] == "全椒县住房和城乡建设局"
+    assert merged_aw["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "中禹园林建设集团有限公司"
+    assert "search_keywords" in added and "decision_brief" in added and "lots.bid_results" in added
+    assert "旧版0.6.0" not in merged_aw["decision_brief"]["summary"]
+    assert set(merged_ev) == {ref for _, ref in evidence_links([merged_aw])}
+    assert not validate_extraction(aw_doc, [merged_aw], merged_ev)
+    # Schema validation also succeeds!
+    _schema_ok = _with_public_meta(merged_aw, aw_doc)
+    _schema_ok["schema_version"] = "1.3.0"
+    assert list(validator.iter_errors(_schema_ok)) == []
+
+    # Valid rule buyer must NEVER be overwritten!
+    valid_base = copy.deepcopy(base_aw)
+    valid_base["buyer"] = b_ctx.org(u1.span(p_idx, p_idx + len("全椒县住房和城乡建设局")), method="rule")
+    merged_kept, _, kept_added = merge_verified_fact(valid_base, b_ctx.evidence, l_res.facts[0], l_ctx.evidence, doc=aw_doc)
+    assert "buyer" not in kept_added and merged_kept["buyer"]["prov"]["method"] == "rule"

@@ -227,6 +227,13 @@ class SemanticTagCandidate(BaseModel):
     evidence_quote: str
 
 
+class SearchKeywordCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keyword: str
+    evidence_quote: str
+
+
 class DecisionBriefCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -293,6 +300,7 @@ class ProcurementExtractionCandidate(BaseModel):
     subject_categories: list[SubjectCategoryCandidate]
     flexible_attributes: list[FlexibleAttributeCandidate]
     semantic_tags: list[SemanticTagCandidate]
+    search_keywords: list[SearchKeywordCandidate]
     decision_brief: DecisionBriefCandidate | None
     contract: ContractCandidate | None
     lots: list[LotCandidate]
@@ -314,11 +322,14 @@ TIERED EXTRACTION RULES:
    - SOE/central-enterprise procurement (`中国铁塔`/`中国电信`/`中国移动`/`光大环保`/`中铁` etc.) without statutory `政府采购` must set `trading_system="soe_procurement"`, NOT `"government_procurement"`.
 7. AUTHORIZATION & SUBJECT_CATEGORIES PRECISION:
    - Set `authorization_required=true` ONLY when the notice explicitly requires manufacturer/OEM/brand/distributor authorization or manufacturer product warranty commitment (e.g. `原厂授权书`, `制造商授权`, `制造商...质保承诺`, `品牌授权`). NEVER set `true` for legal-representative PoA (`法定代表人授权委托书`), road transport/business/security/cleaning permits, or routine employee checkup clinics.
-   - Output 1 to 3 items in `subject_categories` from the 18 allowed codes (each `evidence_quote` MUST be an exact verbatim substring of `title_quote`). Use `medical_equipment` ONLY for medical devices/instruments/reagents/device maintenance; NEVER tag employee physical checkup services (`员工体检`/`职工体检`) as `medical_equipment`.
+   - Output 1 to 3 items in `subject_categories` from the 18 allowed codes: prefer an exact verbatim substring of `title_quote` when the title clearly expresses the category; when the title is generic, quote a verbatim procurement item or scope phrase from the notice body. Use `medical_equipment` ONLY for medical devices/instruments/reagents/device maintenance (NEVER employee checkups `员工体检`/`职工体检`). NEVER tag pure security-guard / armed-escort / police-uniform / labor-outsourcing notices (`保安服务`/`安保服务`/`武装押运`/`警服`/`制服`/`劳务外包` without IT/weak-current equipment) as `it_software` or `security_weak_current`.
 8. MONEY SAFETY & CANDIDATE RESULTS SEMANTICS: Quote exact total money text with its unit (e.g. `350万元`, `1280000.00元`); NEVER put percentages, agency service fees, or per-unit price ceilings (e.g. `6193.8元/台`, `50元/次`) into top-level or lot `budget_quote`/`max_price_quote` (put unit prices on item specs instead). For `notice_type="candidate"`, extract ALL ranked candidates (`stage="candidate"`, `rank: 1, 2, 3`, `is_winner=false`) along with each candidate's quoted `price_quote` when stated, and NEVER output table headers (`第一中标候选人`, `第二中标候选人`). For `framework_shortlist`, NEVER set `is_winner=true`. For `详见附件`, populate `result_details_pending_quote` verbatim.
 9. LOTS, BRANDS & SME POLICY: Use `lot_key: "1"` when not split into multiple lots. Extract lot-level `name_quote`, `procurement_category`, `budget_quote`/`max_price_quote`, `evaluation_method`, `consortium_allowed`, `authorization_required`, `deadlines`, `items`, `requirements`, `conditions`, `contacts`, and `bid_results`. Actively extract concrete manufacturer/product brands in `items[].brand_required_quote` and `bid_results[].awarded_items[].brand_quote` (e.g. `迈瑞`, `联影`, `GE`, `西门子`, `华为`, `海康威视`, `大华`, `施耐德`, `联塑`), output ONE brand per item when avoidable, and NEVER put generic placeholders or instructional text (`详见清单`, `国产品牌`, `按附件要求`, `投标人提供授权`, `注明品牌或制造商名称`, `无`). For `conditions.sme_policy_quote`, quote ONLY explicit SME reservation/price-deduction policy clauses (excluding unchecked boxes and NEVER quoting a project title merely containing `中小企业`).
 10. LEVEL 2 (`flexible_attributes`, up to 10 items): Use concise canonical keys where applicable (`联合体要求`, `是否接受进口`, `质保期`, `服务期`, `业绩要求`, `人员资质`, `投标保证金`, `中小企业政策`, `核心参数`, `资金来源`, `建设规模`). Each item MUST carry an `evidence_quote`.
-11. LEVEL 3 (`semantic_tags` up to 8 items + `decision_brief`): Standardize binary tags when applicable (`不接受联合体`, `接受联合体`, `允许进口产品`, `不接受进口产品`, `专门面向中小企业`, `综合评分法`, `原厂授权`; each with `evidence_quote`) and a 1-2 sentence (20-160 Chinese chars) bid-decision brief anchored to a passage or title, without inventing numbers.
+11. LEVEL 3 (`semantic_tags`, `search_keywords`, `decision_brief`):
+   - `semantic_tags` (up to 8 canonical binary/policy tags): e.g. `不接受联合体`, `接受联合体`, `允许进口产品`, `不接受进口产品`, `专门面向中小企业`, `综合评分法`, `原厂授权` (each with `evidence_quote`).
+   - `search_keywords` (10 to 25 high-signal atomic business keywords, each anchored with a short verbatim `evidence_quote` from the notice): optimize for downstream keyword-list retrieval by covering (a) concrete equipment/product/system names plus standard industry aliases and abbreviations mentioned or implied by those items (e.g., `磁共振`/`核磁共振`/`MRI`, `超声`/`彩超`, `内窥镜`/`内镜`, `视频监控`/`安防监控`, `信创`/`国产化`), (b) concrete brands with standard Chinese/English aliases (`海康威视`/`海康`/`HIKVISION`, `迈瑞`, `华为`, `新华三`/`H3C`, `联影`), (c) key specs/grades (`3.0T`, `等保三级`, `三甲医院`), and (d) commercial/qualification terms (`原厂授权`, `允许进口`, `不接受进口`, `维保服务`). NEVER output generic template stopwords (`招标公告`, `采购项目`, `供应商`, `有限公司`, `政府采购`, `公开招标`, `竞争性磋商`, `中标公示`, `项目`, `采购`, `服务`).
+   - `decision_brief`: 80-350 Chinese chars (max 1536 UTF-8 bytes) business-dense summary anchored to a body passage or title, covering buyer & region, core items/lots, brands & key specs, budget/max_price/award amount/winners, and key authorization/import/delivery terms without inventing numbers.
 """
 
 

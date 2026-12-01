@@ -7,7 +7,7 @@ Strictly preserves MiaoQia's semantic invariants:
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import re
 
@@ -16,7 +16,7 @@ MAX_PROJECT_CODE_BYTES = 512
 MAX_BUYER_NAME_BYTES = 1024
 MAX_SEARCH_LIST_ITEMS = 32
 MAX_SEARCH_LIST_BYTES = 2048
-MAX_NOTICE_RICH_LIST_BYTES = 6144
+MAX_NOTICE_RICH_LIST_BYTES = 8192
 MAX_SEARCH_TEXT_ITEM_BYTES = 1024
 MAX_SEARCH_SCOPE_ITEM_BYTES = 2048
 MAX_CNY_AMOUNT = Decimal("1000000000000000")
@@ -323,6 +323,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     seen_winner_usccs: set[str] = set()
     categories: list[str] = []
     seen_categories: set[str] = set()
+    published_at_dt = _instant_dt(fact.get("published_at"))
     bid_submission_at: datetime | None = None
     doc_obtain_end_at: datetime | None = None
 
@@ -418,7 +419,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 continue
             dtype = ddl.get("type")
             at = _instant_dt(ddl.get("at"))
-            if at is None:
+            if at is None or _is_inverted_deadline(at, published_at_dt):
                 continue
             if dtype == "bid_submission" and (bid_submission_at is None or at < bid_submission_at):
                 bid_submission_at = at
@@ -480,8 +481,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         if name:
             out[key] = name
 
-    # Enforce a shared per-notice rich-list UTF-8 byte ceiling (6144 B) across winners and all
-    # business-text lists so a 32-notice export page is mathematically guaranteed < 1 MiB even
+    # Enforce a shared per-notice rich-list UTF-8 byte ceiling (8192 B) across winners and all
+    # business-text lists so a 32-notice export page stays safely within the 1 MiB transport budget
     # under ensure_ascii=True CJK escaping. Prioritize highest-signal fields first.
     notice_rich_bytes = 0
 
@@ -512,6 +513,10 @@ def extract_search_metadata_fields(fact: dict) -> dict:
 
     for key, values, f_cap, i_cap in (
         ("brands", brands, 1024, 512),
+        ("search_keywords", [
+            sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
+            if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
+        ], 1536, 128),
         ("semantic_tags", [
             st["tag"].strip() for st in (fact.get("semantic_tags") or [])
             if isinstance(st, dict) and isinstance(st.get("tag"), str) and st["tag"].strip()
@@ -537,8 +542,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if isinstance(brief, dict) and isinstance(brief.get("summary"), str) and brief["summary"].strip():
         btext = " ".join(brief["summary"].split()).strip()
         encoded_b = btext.encode("utf-8")
-        if len(encoded_b) > 512:
-            btext = encoded_b[:512].decode("utf-8", errors="ignore").strip()
+        if len(encoded_b) > 1536:
+            btext = encoded_b[:1536].decode("utf-8", errors="ignore").strip()
         if btext:
             out["decision_brief"] = btext
 
@@ -638,6 +643,15 @@ def _instant_dt(obj: object) -> datetime | None:
     return None
 
 
+def _is_inverted_deadline(at: datetime, published_at: datetime | None) -> bool:
+    return (
+        published_at is not None
+        and at.tzinfo is not None
+        and published_at.tzinfo is not None
+        and at < published_at - timedelta(days=180)
+    )
+
+
 def _add_unique(target: list[str], seen: set[str], value: object) -> None:
     if isinstance(value, str):
         cleaned = value.strip()
@@ -733,6 +747,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
     seen_winner_usccs: set[str] = set()
     categories: list[str] = []
     seen_categories: set[str] = set()
+    published_at_dt = _instant_dt(fact.get("published_at"))
     bid_submission_at: datetime | None = None
 
     for sc in fact.get("subject_categories") or []:
@@ -752,7 +767,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         for ddl in lot.get("deadlines") or []:
             if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
                 at = _instant_dt(ddl.get("at"))
-                if at is not None and (bid_submission_at is None or at < bid_submission_at):
+                if at is not None and not _is_inverted_deadline(at, published_at_dt) and (bid_submission_at is None or at < bid_submission_at):
                     bid_submission_at = at
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):

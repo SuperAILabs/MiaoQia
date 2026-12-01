@@ -118,7 +118,7 @@ def apply(database, extractions, enrichments, run_key, *, expected_parent):
             parent["prov"] = copy.deepcopy(output["value"])
         lock_identities(conn, revision)
         full = write_version(conn, revision, fact, fact_id=source_id, version=current["version"], prev=current,
-                             object_type="tendering.notice", model=models.Notice, schema_version="1.2.0" if topic else current["schema_version"],
+                             object_type="tendering.notice", model=models.Notice, schema_version="1.3.0" if topic else current["schema_version"],
                              source_id=row.source_id, source_key=row.source_key, ordinal=row.ordinal,
                              derivation_key="enhance:" + run_key, rights_tags=sorted(set(current["rights_tags"]) | set(result["rights_tags"])), compare_evidence=True, source_closure=source_closure, defer_closure=source_closure is None)
         output_version = full["version"] if full else current["version"]

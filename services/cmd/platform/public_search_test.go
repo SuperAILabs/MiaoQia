@@ -1226,6 +1226,27 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 	if fields3A.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, KeywordsAll: []string{"核磁共振", "不存在的词"}}, ref, disc) {
 		t.Fatal("keywords_all matched despite missing required term")
 	}
+
+	// Inverted cross-year deadline (>180d before published_at) must be ignored in summary and DeadlineFrom filtering.
+	invRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "tender",
+		"title": {"value": "跨年日期测试公告"},
+		"published_at": {"value": "2026-12-01T00:00:00Z"},
+		"lots": [{"lot_key": "1", "deadlines": [
+			{"type": "bid_submission", "at": {"value": "2026-01-04T01:00:00Z"}}
+		]}]
+	}`
+	var invFields publicFactFields
+	if err := json.Unmarshal([]byte(invRaw), &invFields); err != nil {
+		t.Fatal(err)
+	}
+	invHit := buildNoticeHit(ref, invFields)
+	if invHit.Summary != nil && invHit.Summary.DeadlineAt != nil {
+		t.Fatalf("expected inverted deadline_at (>180d before published_at) suppressed, got %+v", *invHit.Summary.DeadlineAt)
+	}
 }
 
 func TestDecodePublicMutationPageSlice3A(t *testing.T) {

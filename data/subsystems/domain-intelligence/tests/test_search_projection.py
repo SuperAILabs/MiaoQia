@@ -893,3 +893,30 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
         "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "西宁神鹰复合材料科技有限公司2026年度中小企业数字化转型项目询比公告"}}}],
     }
     assert "sme_policies" not in extract_search_metadata_fields(title_leak_sme)
+
+    # Slice 3B: search_keywords projection, expanded 1536B decision_brief, and inverted deadline suppression.
+    long_brief_3b = "核心设备磁共振MRI支持原厂授权及三年质保。" * 25  # ~1275 UTF-8 bytes (>512, <1536)
+    fact_3b = {
+        "id": "ntc_01M89W00000000000000000012",
+        "version": 1,
+        "notice_type": "tender",
+        "published_at": {"value": "2026-12-01T00:00:00Z"},
+        "search_keywords": [{"keyword": "磁共振"}, {"keyword": "MRI"}, {"keyword": "原厂授权"}],
+        "decision_brief": {"summary": long_brief_3b},
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [
+                {"type": "bid_submission", "at": {"value": "2026-01-04T01:00:00Z"}},  # inverted >180d before pub -> suppressed!
+                {"type": "doc_obtain_end", "at": {"value": "2025-12-15T09:00:00Z"}},  # inverted >180d before pub -> suppressed!
+            ],
+        }],
+    }
+    meta_3b = extract_search_metadata_fields(fact_3b)
+    assert meta_3b["search_keywords"] == ["磁共振", "MRI", "原厂授权"]
+    assert 512 < len(meta_3b["decision_brief"].encode("utf-8")) <= 1536
+    assert "bid_submission_at" not in meta_3b and "doc_obtain_end_at" not in meta_3b
+
+    # Non-inverted valid deadline (30d after pub) is retained cleanly.
+    fact_3b["lots"][0]["deadlines"] = [{"type": "bid_submission", "at": {"value": "2027-01-04T01:00:00Z"}}]
+    meta_3b_ok = extract_search_metadata_fields(fact_3b)
+    assert meta_3b_ok["bid_submission_at"].year == 2027

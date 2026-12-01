@@ -230,7 +230,7 @@ export type Notice = PublicFactMeta & {
       prov: Provenance;
       scope: "notice_subject";
       /**
-       * 固定源字段JSON Pointer；首版recipe只允许/title/value
+       * 固定源字段JSON Pointer（常用 /title/value 或 /body）
        */
       source_field: string;
     },
@@ -239,7 +239,7 @@ export type Notice = PublicFactMeta & {
       prov: Provenance;
       scope: "notice_subject";
       /**
-       * 固定源字段JSON Pointer；首版recipe只允许/title/value
+       * 固定源字段JSON Pointer（常用 /title/value 或 /body）
        */
       source_field: string;
     }[]
@@ -912,6 +912,22 @@ export type Notice = PublicFactMeta & {
           prov: Provenance;
         }
       ];
+  /**
+   * Level 3 LLM提炼的高信噪比业务检索词表（设备/品目/行业别名/品牌中英简称/核心资质与场景），须附锚定原文证据
+   *
+   * @minItems 1
+   * @maxItems 32
+   */
+  search_keywords?: [
+    {
+      keyword: string;
+      prov: Provenance;
+    },
+    ...{
+      keyword: string;
+      prov: Provenance;
+    }[]
+  ];
   /**
    * Level 3 LLM生成的招采决策摘要，禁止幻觉编造数字，须附锚定原文证据
    */

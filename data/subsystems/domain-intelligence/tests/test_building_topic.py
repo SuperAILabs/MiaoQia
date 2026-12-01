@@ -72,7 +72,7 @@ def test_actual_pair_cli_fixed_evidence_history_rights_and_retry(plane):
     with reqctx.use(CTX):
         query = domain_intelligence.queries(plane[1], allowed=lambda tags, purpose: True)
         for full in _facts(plane[1]):
-            assert full["schema_version"] == "1.2.0" and full["version"] == 2
+            assert full["schema_version"] == "1.3.0" and full["version"] == 2
             assert [x["category"]["code"] for x in full["subject_categories"]] == ["CAT-PIPE-DI"]
             assert full["subject_categories"][0]["category"]["confidence"] == 0.95
             assert full["subject_categories"][0]["prov"]["confidence"] == 0.95

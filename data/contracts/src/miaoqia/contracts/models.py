@@ -1122,7 +1122,7 @@ class SubjectCategory(BaseModel):
     prov: Provenance
     scope: Literal["notice_subject"]
     source_field: constr(pattern=r"^(/([^~/]|~[01])*)+$") = Field(
-        ..., description="固定源字段JSON Pointer；首版recipe只允许/title/value"
+        ..., description="固定源字段JSON Pointer（常用 /title/value 或 /body）"
     )
 
 
@@ -1143,11 +1143,19 @@ class SemanticTag(BaseModel):
     prov: Provenance
 
 
+class SearchKeyword(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    keyword: constr(min_length=1, max_length=128)
+    prov: Provenance
+
+
 class DecisionBrief(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    summary: constr(min_length=1, max_length=512)
+    summary: constr(min_length=1, max_length=1536)
     prov: Provenance
 
 
@@ -1687,6 +1695,12 @@ class Notice(PublicFactMeta):
         None,
         description="Level 3 LLM提炼的业务语义检索标签（如三甲医院、智慧园区、信创替代、维保服务），须附锚定原文证据",
         max_length=10,
+        min_length=1,
+    )
+    search_keywords: list[SearchKeyword] | None = Field(
+        None,
+        description="Level 3 LLM提炼的高信噪比业务检索词表（设备/品目/行业别名/品牌中英简称/核心资质与场景），须附锚定原文证据",
+        max_length=32,
         min_length=1,
     )
     decision_brief: DecisionBrief | None = Field(

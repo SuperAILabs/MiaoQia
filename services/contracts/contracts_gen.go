@@ -1290,6 +1290,9 @@ type Notice struct {
 	// SchemaVersion corresponds to the JSON schema field "schema_version".
 	SchemaVersion string `json:"schema_version"`
 
+	// Level 3 LLM提炼的高信噪比业务检索词表（设备/品目/行业别名/品牌中英简称/核心资质与场景），须附锚定原文证据
+	SearchKeywords []NoticeSearchKeywordsElem `json:"search_keywords,omitempty,omitzero"`
+
 	// Level 3 LLM提炼的业务语义检索标签（如三甲医院、智慧园区、信创替代、维保服务），须附锚定原文证据
 	SemanticTags []NoticeSemanticTagsElem `json:"semantic_tags,omitempty,omitzero"`
 
@@ -1333,6 +1336,14 @@ type NoticeFlexibleAttributesElem struct {
 	Value string `json:"value"`
 }
 
+type NoticeSearchKeywordsElem struct {
+	// Keyword corresponds to the JSON schema field "keyword".
+	Keyword string `json:"keyword"`
+
+	// Prov corresponds to the JSON schema field "prov".
+	Prov Provenance `json:"prov"`
+}
+
 type NoticeSemanticTagsElem struct {
 	// Prov corresponds to the JSON schema field "prov".
 	Prov Provenance `json:"prov"`
@@ -1351,7 +1362,7 @@ type NoticeSubjectCategoriesElem struct {
 	// Scope corresponds to the JSON schema field "scope".
 	Scope interface{} `json:"scope"`
 
-	// 固定源字段JSON Pointer；首版recipe只允许/title/value
+	// 固定源字段JSON Pointer（常用 /title/value 或 /body）
 	SourceField string `json:"source_field"`
 }
 
