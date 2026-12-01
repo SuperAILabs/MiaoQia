@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -763,5 +764,190 @@ func TestPublicSearchZeroAuthorizedHitsSuppressesTotalHitsAndFacets(t *testing.T
 	if err != nil || len(emptyPage.Hits) != 0 || emptyPage.TotalHits == nil || *emptyPage.TotalHits != 0 ||
 		emptyPage.TotalRelation != "eq" || emptyPage.Facets != nil {
 		t.Fatalf("zero-candidate page leaked total/facets: %+v err=%v", emptyPage, err)
+	}
+}
+
+func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-kw-"+generation, "mq-public-kw-current"
+	activation := generation + ":1795068000000"
+	ref1 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01TEST00000000000000000011", Version: "1"}
+	ref2 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01TEST00000000000000000012", Version: "1"}
+
+	var capturedBodies [][]byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]string{"pit_id": "kw-pit-1"})
+		case "/_search":
+			raw, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, raw)
+			putPublicJSON(t, w, map[string]any{
+				"hits": map[string]any{
+					"hits": []map[string]any{
+						{"_source": map[string]any{"ref": ref1}, "sort": []any{12.5, publicKey(ref1)}},
+						{"_source": map[string]any{"ref": ref2}, "sort": []any{9.25, publicKey(ref2)}},
+					},
+					"total": map[string]any{"value": 2, "relation": "eq"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "kw", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(index, publicAuthorityFunc(func(ctx context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r, Excerpt: "ok"})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := reqctx.With(t.Context(), publicUser())
+
+	// 1. Validate keyword list clauses (exact .raw + phrase + title + must_not) and opportunity ranking + AnchoredAt stability.
+	req := api.PublicSearchRequest{
+		PageSize: 1,
+		Sort:     api.PublicSortOpportunity,
+		Query: api.PublicQuery{
+			Kind:            api.PublicNotice,
+			KeywordsAny:     []string{"磁共振", "MRI"},
+			KeywordsAll:     []string{"医院"},
+			TitleKeywords:   []string{"设备采购"},
+			ExcludeKeywords: []string{"维保"},
+		},
+	}
+	p1, err := searcher.Search(ctx, req)
+	if err != nil || len(p1.Hits) != 1 || p1.NextCursor == "" {
+		t.Fatalf("opportunity keyword search page 1 failed: page=%+v err=%v", p1, err)
+	}
+	oppBody := capturedBodies[0]
+	for _, needle := range []string{
+		`"function_score":`,
+		`"boost_mode":"multiply"`,
+		`"score_mode":"multiply"`,
+		`"search_keywords.raw":{"boost":3.5,"case_insensitive":true,"value":"磁共振"}`,
+		`"brands.raw":{"boost":3,"case_insensitive":true,"value":"MRI"}`,
+		`"semantic_tags.raw":{"boost":2.5,"case_insensitive":true,"value":"磁共振"}`,
+		`"identifiers":{"boost":4,"case_insensitive":true,"value":"磁共振"}`,
+		`"type":"phrase"`,
+		`"search_keywords^2.5"`,
+		`"match_phrase":{"title":{"query":"设备采购"}}`,
+		`"must_not":[`,
+		`"offset":"2d","origin":"`,
+		`"scale":"10d"`,
+		`"weight":0.3`,
+		`"weight":1.35`,
+		`"weight":0.55`,
+		`"sort":[{"_score":"desc"},{"key":"asc"}]`,
+	} {
+		if !bytes.Contains(oppBody, []byte(needle)) {
+			t.Fatalf("opportunity DSL missing %s in %s", needle, oppBody)
+		}
+	}
+
+	// Extract origin from page 1 and confirm page 2 cursor freezes the exact same AnchoredAt origin!
+	extractOrigin := func(body []byte) string {
+		marker := []byte(`"origin":"`)
+		idx := bytes.Index(body, marker)
+		if idx < 0 {
+			return ""
+		}
+		rest := body[idx+len(marker):]
+		end := bytes.IndexByte(rest, '"')
+		if end < 0 {
+			return ""
+		}
+		return string(rest[:end])
+	}
+	origin1 := extractOrigin(oppBody)
+	if origin1 == "" {
+		t.Fatalf("missing origin timestamp in %s", oppBody)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	req2 := req
+	req2.Cursor = p1.NextCursor
+	if _, err := searcher.Search(ctx, req2); err != nil {
+		t.Fatalf("opportunity cursor page 2 failed: %v", err)
+	}
+	origin2 := extractOrigin(capturedBodies[1])
+	if origin2 != origin1 {
+		t.Fatalf("expected PIT cursor to freeze anchored_at origin (%s), got %s", origin1, origin2)
+	}
+
+	// 2. Verify research, urgent, high_value, and relevance ranking payloads.
+	cases := []struct {
+		sort    api.PublicSort
+		needles []string
+		absent  []string
+	}{
+		{
+			sort:    api.PublicSortResearch,
+			needles: []string{`"function_score":`, `"offset":"30d"`, `"scale":"180d"`, `"exists":{"field":"winners"}`, `"exists":{"field":"award_amount_cny"}`},
+		},
+		{
+			sort:    api.PublicSortUrgent,
+			needles: []string{`"function_score":`, `"bid_submission_at":{"decay":0.5,"offset":"1d"`, `"weight":2`, `"weight":0.15`},
+		},
+		{
+			sort:    api.PublicSortHighValue,
+			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":0,"modifier":"log2p"}`, `"offset":"3d"`, `"scale":"14d"`},
+		},
+		{
+			sort:    api.PublicSortRelevance,
+			needles: []string{`"bool":{`},
+			absent:  []string{`"function_score":`},
+		},
+	}
+	for _, tc := range cases {
+		beforeLen := len(capturedBodies)
+		p, err := searcher.Search(ctx, api.PublicSearchRequest{
+			PageSize: 2,
+			Sort:     tc.sort,
+			Query:    api.PublicQuery{Kind: api.PublicNotice, KeywordsAny: []string{"超声"}},
+		})
+		if err != nil || len(p.Hits) != 2 {
+			t.Fatalf("sort %s failed: page=%+v err=%v", tc.sort, p, err)
+		}
+		dsl := capturedBodies[beforeLen]
+		for _, needle := range tc.needles {
+			if !bytes.Contains(dsl, []byte(needle)) {
+				t.Fatalf("sort %s DSL missing %s in %s", tc.sort, needle, dsl)
+			}
+		}
+		for _, abs := range tc.absent {
+			if bytes.Contains(dsl, []byte(abs)) {
+				t.Fatalf("sort %s DSL unexpectedly contained %s in %s", tc.sort, abs, dsl)
+			}
+		}
+	}
+
+	// 3. Reject empty keyword element and >32 keyword list items cleanly.
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 10,
+		Query:    api.PublicQuery{KeywordsAny: []string{"超声", ""}},
+	}); !errors.Is(err, api.ErrPublicRequest) {
+		t.Fatalf("empty keyword element: want ErrPublicRequest, got %v", err)
+	}
+	tooMany := make([]string, 33)
+	for i := range tooMany {
+		tooMany[i] = "kw"
+	}
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 10,
+		Query:    api.PublicQuery{KeywordsAll: tooMany},
+	}); !errors.Is(err, api.ErrPublicRequest) {
+		t.Fatalf(">32 keyword items: want ErrPublicRequest, got %v", err)
 	}
 }

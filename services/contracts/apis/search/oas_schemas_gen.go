@@ -689,6 +689,7 @@ type PublicHitSummary struct {
 	SmePolicy             OptString                                `json:"sme_policy"`
 	Brands                []string                                 `json:"brands"`
 	SemanticTags          []string                                 `json:"semantic_tags"`
+	SearchKeywords        []string                                 `json:"search_keywords"`
 	DecisionBrief         OptString                                `json:"decision_brief"`
 	FlexibleAttributes    []PublicHitSummaryFlexibleAttributesItem `json:"flexible_attributes"`
 }
@@ -796,6 +797,11 @@ func (s *PublicHitSummary) GetBrands() []string {
 // GetSemanticTags returns the value of SemanticTags.
 func (s *PublicHitSummary) GetSemanticTags() []string {
 	return s.SemanticTags
+}
+
+// GetSearchKeywords returns the value of SearchKeywords.
+func (s *PublicHitSummary) GetSearchKeywords() []string {
+	return s.SearchKeywords
 }
 
 // GetDecisionBrief returns the value of DecisionBrief.
@@ -911,6 +917,11 @@ func (s *PublicHitSummary) SetBrands(val []string) {
 // SetSemanticTags sets the value of SemanticTags.
 func (s *PublicHitSummary) SetSemanticTags(val []string) {
 	s.SemanticTags = val
+}
+
+// SetSearchKeywords sets the value of SearchKeywords.
+func (s *PublicHitSummary) SetSearchKeywords(val []string) {
+	s.SearchKeywords = val
 }
 
 // SetDecisionBrief sets the value of DecisionBrief.
@@ -1372,7 +1383,10 @@ func (s *PublicSearchPageTotalRelation) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/PublicSearchRequest
 type PublicSearchRequest struct {
 	// 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
-	// 语义）。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before
+	// 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
+	// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+	// 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
+	// 含边界，before/deadline_before/doc_obtain_before
 	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 	// 按有效金额（预算→最高限价→中标/合同额）筛选。.
 	Query    PublicSearchRequestQuery   `json:"query"`
@@ -1422,7 +1436,10 @@ func (s *PublicSearchRequest) SetCursor(val OptString) {
 }
 
 // 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
-// 语义）。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before
+// 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
+// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+// 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
+// 含边界，before/deadline_before/doc_obtain_before
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 // 按有效金额（预算→最高限价→中标/合同额）筛选。.
 type PublicSearchRequestQuery struct {
@@ -1430,6 +1447,10 @@ type PublicSearchRequestQuery struct {
 	Text                  OptString                       `json:"text"`
 	Identifier            OptString                       `json:"identifier"`
 	Domain                OptString                       `json:"domain"`
+	KeywordsAny           []string                        `json:"keywords_any"`
+	KeywordsAll           []string                        `json:"keywords_all"`
+	ExcludeKeywords       []string                        `json:"exclude_keywords"`
+	TitleKeywords         []string                        `json:"title_keywords"`
 	Region                OptString                       `json:"region"`
 	Regions               []string                        `json:"regions"`
 	NoticeType            OptString                       `json:"notice_type"`
@@ -1491,6 +1512,26 @@ func (s *PublicSearchRequestQuery) GetIdentifier() OptString {
 // GetDomain returns the value of Domain.
 func (s *PublicSearchRequestQuery) GetDomain() OptString {
 	return s.Domain
+}
+
+// GetKeywordsAny returns the value of KeywordsAny.
+func (s *PublicSearchRequestQuery) GetKeywordsAny() []string {
+	return s.KeywordsAny
+}
+
+// GetKeywordsAll returns the value of KeywordsAll.
+func (s *PublicSearchRequestQuery) GetKeywordsAll() []string {
+	return s.KeywordsAll
+}
+
+// GetExcludeKeywords returns the value of ExcludeKeywords.
+func (s *PublicSearchRequestQuery) GetExcludeKeywords() []string {
+	return s.ExcludeKeywords
+}
+
+// GetTitleKeywords returns the value of TitleKeywords.
+func (s *PublicSearchRequestQuery) GetTitleKeywords() []string {
+	return s.TitleKeywords
 }
 
 // GetRegion returns the value of Region.
@@ -1716,6 +1757,26 @@ func (s *PublicSearchRequestQuery) SetIdentifier(val OptString) {
 // SetDomain sets the value of Domain.
 func (s *PublicSearchRequestQuery) SetDomain(val OptString) {
 	s.Domain = val
+}
+
+// SetKeywordsAny sets the value of KeywordsAny.
+func (s *PublicSearchRequestQuery) SetKeywordsAny(val []string) {
+	s.KeywordsAny = val
+}
+
+// SetKeywordsAll sets the value of KeywordsAll.
+func (s *PublicSearchRequestQuery) SetKeywordsAll(val []string) {
+	s.KeywordsAll = val
+}
+
+// SetExcludeKeywords sets the value of ExcludeKeywords.
+func (s *PublicSearchRequestQuery) SetExcludeKeywords(val []string) {
+	s.ExcludeKeywords = val
+}
+
+// SetTitleKeywords sets the value of TitleKeywords.
+func (s *PublicSearchRequestQuery) SetTitleKeywords(val []string) {
+	s.TitleKeywords = val
 }
 
 // SetRegion sets the value of Region.
@@ -1982,6 +2043,10 @@ type PublicSearchRequestSort string
 
 const (
 	PublicSearchRequestSortRelevance     PublicSearchRequestSort = "relevance"
+	PublicSearchRequestSortOpportunity   PublicSearchRequestSort = "opportunity"
+	PublicSearchRequestSortResearch      PublicSearchRequestSort = "research"
+	PublicSearchRequestSortUrgent        PublicSearchRequestSort = "urgent"
+	PublicSearchRequestSortHighValue     PublicSearchRequestSort = "high_value"
 	PublicSearchRequestSortPublishedDesc PublicSearchRequestSort = "published_desc"
 	PublicSearchRequestSortBudgetDesc    PublicSearchRequestSort = "budget_desc"
 	PublicSearchRequestSortDeadlineAsc   PublicSearchRequestSort = "deadline_asc"
@@ -1991,6 +2056,10 @@ const (
 func (PublicSearchRequestSort) AllValues() []PublicSearchRequestSort {
 	return []PublicSearchRequestSort{
 		PublicSearchRequestSortRelevance,
+		PublicSearchRequestSortOpportunity,
+		PublicSearchRequestSortResearch,
+		PublicSearchRequestSortUrgent,
+		PublicSearchRequestSortHighValue,
 		PublicSearchRequestSortPublishedDesc,
 		PublicSearchRequestSortBudgetDesc,
 		PublicSearchRequestSortDeadlineAsc,
@@ -2001,6 +2070,14 @@ func (PublicSearchRequestSort) AllValues() []PublicSearchRequestSort {
 func (s PublicSearchRequestSort) MarshalText() ([]byte, error) {
 	switch s {
 	case PublicSearchRequestSortRelevance:
+		return []byte(s), nil
+	case PublicSearchRequestSortOpportunity:
+		return []byte(s), nil
+	case PublicSearchRequestSortResearch:
+		return []byte(s), nil
+	case PublicSearchRequestSortUrgent:
+		return []byte(s), nil
+	case PublicSearchRequestSortHighValue:
 		return []byte(s), nil
 	case PublicSearchRequestSortPublishedDesc:
 		return []byte(s), nil
@@ -2018,6 +2095,18 @@ func (s *PublicSearchRequestSort) UnmarshalText(data []byte) error {
 	switch PublicSearchRequestSort(data) {
 	case PublicSearchRequestSortRelevance:
 		*s = PublicSearchRequestSortRelevance
+		return nil
+	case PublicSearchRequestSortOpportunity:
+		*s = PublicSearchRequestSortOpportunity
+		return nil
+	case PublicSearchRequestSortResearch:
+		*s = PublicSearchRequestSortResearch
+		return nil
+	case PublicSearchRequestSortUrgent:
+		*s = PublicSearchRequestSortUrgent
+		return nil
+	case PublicSearchRequestSortHighValue:
+		*s = PublicSearchRequestSortHighValue
 		return nil
 	case PublicSearchRequestSortPublishedDesc:
 		*s = PublicSearchRequestSortPublishedDesc

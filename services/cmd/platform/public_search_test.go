@@ -1178,4 +1178,170 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 	if len(tlFields.smePolicies()) != 0 {
 		t.Fatalf("expected title-leak sme_policy to be rejected, got %+v", tlFields.smePolicies())
 	}
+
+	// 8. Slice 3A: keyword list primitives parity (keywords_any, keywords_all, exclude_keywords, title_keywords),
+	//    search_keywords projection & matching, and expanded 1536-byte decision_brief.
+	longBrief := strings.Repeat("核心设备磁共振MRI支持原厂授权及三年质保。", 20) // ~1000+ UTF-8 bytes (>512, <1536)
+	raw3A := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "tender",
+		"title": {"value": "某三甲医院医疗影像设备公开招标公告"},
+		"search_keywords": [
+			{"keyword": "核磁共振"},
+			{"keyword": "MRI"},
+			{"keyword": "磁共振成像"},
+			{"keyword": "MRI"}
+		],
+		"decision_brief": {"summary": "` + longBrief + `"},
+		"lots": [{"lot_key": "1"}]
+	}`
+	var fields3A publicFactFields
+	if err := json.Unmarshal([]byte(raw3A), &fields3A); err != nil {
+		t.Fatal(err)
+	}
+	hit3A := buildNoticeHit(ref, fields3A)
+	if len(hit3A.Summary.SearchKeywords) != 3 || hit3A.Summary.SearchKeywords[0] != "核磁共振" || hit3A.Summary.SearchKeywords[1] != "MRI" {
+		t.Fatalf("unexpected deduped search_keywords summary: %+v", hit3A.Summary.SearchKeywords)
+	}
+	if len(hit3A.Summary.DecisionBrief) <= 512 || len(hit3A.Summary.DecisionBrief) > 1536 {
+		t.Fatalf("expected decision_brief preserved up to 1536 bytes (>512), got %d bytes", len(hit3A.Summary.DecisionBrief))
+	}
+	if !fields3A.matches(searchapi.PublicQuery{
+		Kind:            searchapi.PublicNotice,
+		KeywordsAny:     []string{"CT", "ｍｒｉ"},
+		KeywordsAll:     []string{"核磁共振", "医疗影像"},
+		TitleKeywords:   []string{"医疗影像设备"},
+		ExcludeKeywords: []string{"物业保洁"},
+	}, ref, disc) {
+		t.Fatal("Slice 3A keyword list query failed to match valid notice")
+	}
+	if fields3A.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ExcludeKeywords: []string{"核磁共振"}}, ref, disc) {
+		t.Fatal("exclude_keywords matched in search_keywords should reject notice")
+	}
+	if fields3A.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TitleKeywords: []string{"核磁共振"}}, ref, disc) {
+		t.Fatal("title_keywords unexpectedly matched search_keywords outside title")
+	}
+	if fields3A.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, KeywordsAll: []string{"核磁共振", "不存在的词"}}, ref, disc) {
+		t.Fatal("keywords_all matched despite missing required term")
+	}
+}
+
+func TestDecodePublicMutationPageSlice3A(t *testing.T) {
+	brief1000 := strings.Repeat("甲", 350) // 1050 bytes (<1536, >512)
+	okJSON := `{
+		"mutations": [{
+			"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01M89W00000000000000000001", "version": "1"},
+			"revision": 1,
+			"withdrawn": false,
+			"search_keywords": ["MRI", "核磁共振"],
+			"decision_brief": "` + brief1000 + `"
+		}]
+	}`
+	page, err := decodePublicMutationPage(strings.NewReader(okJSON), "")
+	if err != nil || len(page.Mutations) != 1 || len(page.Mutations[0].SearchKeywords) != 2 || len(page.Mutations[0].DecisionBrief) != len(brief1000) {
+		t.Fatalf("decodePublicMutationPage valid 3A failed: page=%+v err=%v", page, err)
+	}
+	tooLongBrief := strings.Repeat("甲", 513) // 1539 bytes (>1536)
+	badBriefJSON := strings.ReplaceAll(okJSON, brief1000, tooLongBrief)
+	if _, err := decodePublicMutationPage(strings.NewReader(badBriefJSON), ""); err == nil {
+		t.Fatal("expected decision_brief > 1536 bytes to be rejected")
+	}
+	tooManyKWs := make([]string, 33)
+	for i := range tooManyKWs {
+		tooManyKWs[i] = `"kw"`
+	}
+	badKWJSON := `{
+		"mutations": [{
+			"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01M89W00000000000000000001", "version": "1"},
+			"revision": 1,
+			"withdrawn": false,
+			"search_keywords": [` + strings.Join(tooManyKWs, ",") + `]
+		}]
+	}`
+	if _, err := decodePublicMutationPage(strings.NewReader(badKWJSON), ""); err == nil {
+		t.Fatal("expected >32 search_keywords to be rejected")
+	}
+}
+
+type stubOrgChunkReader struct {
+	dataread.Reader
+	org   *dataapi.PublicOrganizationRead
+	chunk *dataapi.NoticeChunkRead
+}
+
+func (s stubOrgChunkReader) ReadPublicOrganization(context.Context, dataapi.PublicOrganizationRequest) (*dataapi.PublicOrganizationRead, error) {
+	return s.org, nil
+}
+
+func (s stubOrgChunkReader) ReadNoticeChunk(context.Context, dataapi.NoticeChunkRequest) (*dataapi.NoticeChunkRead, error) {
+	return s.chunk, nil
+}
+
+func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
+	pubTime := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	orgRef := searchapi.PublicRef{Kind: searchapi.PublicEntity, Domain: "INF-ORG", ID: testPublicOrg, Version: "1"}
+	chunkRef := searchapi.PublicRef{Kind: searchapi.PublicChunk, Domain: "INF-PROC", ID: testPublicChunk, Version: "1"}
+	reader := stubOrgChunkReader{
+		org: &dataapi.PublicOrganizationRead{
+			OrgID:      testPublicOrg,
+			Version:    1,
+			Name:       "深圳迈瑞生物医疗电子股份有限公司",
+			Uscc:       "91440300618900000X",
+			RightsTags: []string{"public:anhui"},
+		},
+		chunk: &dataapi.NoticeChunkRead{
+			FactID:      testPublicNotice,
+			Version:     1,
+			Ordinal:     0,
+			SnapshotRef: "snp_01M89W00000000000000000001",
+			RightsTags:  []string{"public:anhui"},
+			Text:        "本项目采购3.0T磁共振设备，支持原厂授权。",
+			Metadata: dataapi.NoticeChunkReadMetadata{
+				Identifiers: []string{testPublicNotice},
+				Title:       dataapi.NewOptString("某三甲医院医疗影像采购"),
+				PublishedAt: dataapi.NewOptDateTime(pubTime),
+			},
+		},
+	}
+	auth := publicSearchAuthority{
+		reader:    reader,
+		discovery: map[string]bool{"public:anhui": true},
+	}
+
+	// Entity parity: matches keywords_any/all/title_keywords, rejects exclude_keywords.
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{
+		KeywordsAny:   []string{"联影", "迈瑞"},
+		KeywordsAll:   []string{"医疗电子"},
+		TitleKeywords: []string{"深圳迈瑞"},
+	}, orgRef); err != nil || hit.Ref.ID != testPublicOrg {
+		t.Fatalf("org keyword parity positive failed: hit=%+v err=%v", hit, err)
+	}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{
+		KeywordsAny:     []string{"迈瑞"},
+		ExcludeKeywords: []string{"生物医疗"},
+	}, orgRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("org keyword exclude parity failed: hit=%+v err=%v", hit, err)
+	}
+
+	// Chunk parity: matches keywords_any on text + title_keywords on metadata.title, rejects title_keywords only in body and exclude_keywords.
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{
+		KeywordsAny:   []string{"MRI", "磁共振"},
+		KeywordsAll:   []string{"原厂授权"},
+		TitleKeywords: []string{"医疗影像"},
+	}, chunkRef); err != nil || hit.Ref.ID != testPublicChunk {
+		t.Fatalf("chunk keyword parity positive failed: hit=%+v err=%v", hit, err)
+	}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{
+		TitleKeywords: []string{"磁共振"},
+	}, chunkRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("chunk title_keywords unexpectedly matched body text: hit=%+v err=%v", hit, err)
+	}
+	if hit, err := auth.confirmRef(t.Context(), searchapi.PublicQuery{
+		KeywordsAny:     []string{"磁共振"},
+		ExcludeKeywords: []string{"原厂授权"},
+	}, chunkRef); err != nil || hit.Ref.ID != "" {
+		t.Fatalf("chunk keyword exclude parity failed: hit=%+v err=%v", hit, err)
+	}
 }

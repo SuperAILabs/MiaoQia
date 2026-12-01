@@ -299,4 +299,46 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 			t.Fatalf("%s: unexpected conflict %q", tc.name, c)
 		}
 	}
+
+	// Keyword lists trim + fullwidth ASCII -> halfwidth + deduplicate, while keeping empty item for 400 validation,
+	// and all 4 intent sort modes pass validation cleanly.
+	kwReq := searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Sort:     searchapi.PublicSortOpportunity,
+		Query: searchapi.PublicQuery{
+			KeywordsAny:     []string{" ＭＲＩ ", "MRI", "磁共振"},
+			KeywordsAll:     []string{" 医院 "},
+			ExcludeKeywords: []string{" 保安 ", "保洁"},
+			TitleKeywords:   []string{"　设备采购　"},
+		},
+	}
+	normKW, conflictKW := normalizePublicSearchRequest(kwReq)
+	if conflictKW != "" {
+		t.Fatalf("unexpected conflict normalizing keyword lists: %q", conflictKW)
+	}
+	if len(normKW.Query.KeywordsAny) != 2 || normKW.Query.KeywordsAny[0] != "MRI" || normKW.Query.KeywordsAny[1] != "磁共振" ||
+		len(normKW.Query.KeywordsAll) != 1 || normKW.Query.KeywordsAll[0] != "医院" ||
+		len(normKW.Query.TitleKeywords) != 1 || normKW.Query.TitleKeywords[0] != "设备采购" {
+		t.Fatalf("unexpected normalized keyword lists: %+v", normKW.Query)
+	}
+	if detail := validatePublicSearchRequestDetail(normKW); detail != "" {
+		t.Fatalf("unexpected validation failure for normalized keyword request: %s", detail)
+	}
+	for _, s := range []searchapi.PublicSort{
+		searchapi.PublicSortOpportunity,
+		searchapi.PublicSortResearch,
+		searchapi.PublicSortUrgent,
+		searchapi.PublicSortHighValue,
+	} {
+		if d := validatePublicSearchRequestDetail(searchapi.PublicSearchRequest{PageSize: 10, Sort: s}); d != "" {
+			t.Fatalf("valid sort %s failed validation: %s", s, d)
+		}
+	}
+	blankKW, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{KeywordsAny: []string{"超声", "   "}},
+	})
+	if detail := validatePublicSearchRequestDetail(blankKW); detail == "" {
+		t.Fatal("expected blank element in keywords_any to fail detail validation")
+	}
 }

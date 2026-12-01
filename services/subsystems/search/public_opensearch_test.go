@@ -272,6 +272,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 		SMEPolicies:           []string{"专门面向中小企业采购"},
 		EvaluationMethods:     []string{"comprehensive_scoring"},
 		SemanticTags:          []string{"三甲医院", "智慧医疗"},
+		SearchKeywords:        []string{"超声", "彩超", "迈瑞"},
 		FlexibleAttributes:    []string{"质保期: 3年全保"},
 		DecisionBrief:         "合肥市蜀山区测试医院采购超声诊断仪，预算125万元。",
 		ConsortiumAllowed:     &consortium,
@@ -289,7 +290,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	}
 	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget ||
 		len(doc.Brands) != 1 || doc.AuthorizationRequired == nil || !*doc.AuthorizationRequired ||
-		len(doc.SemanticTags) != 2 || len(doc.FlexibleAttributes) != 1 || doc.DecisionBrief == "" ||
+		len(doc.SemanticTags) != 2 || len(doc.SearchKeywords) != 3 || len(doc.FlexibleAttributes) != 1 || doc.DecisionBrief == "" ||
 		doc.EffectiveAmountCNY == nil || *doc.EffectiveAmountCNY != eff || doc.DocObtainEndAt == nil || doc.Digest == "" {
 		t.Fatalf("rich metadata missing from document: %+v", doc)
 	}
@@ -302,8 +303,42 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	if !tomb.Withdrawn || len(tomb.Region) != 0 || tomb.Buyer != "" || tomb.BudgetCNY != nil ||
 		tomb.EffectiveAmountCNY != nil || tomb.BidSubmissionAt != nil || tomb.DocObtainEndAt != nil ||
 		len(tomb.Winners) != 0 || len(tomb.Brands) != 0 || len(tomb.Requirements) != 0 ||
-		len(tomb.SemanticTags) != 0 || len(tomb.FlexibleAttributes) != 0 || tomb.DecisionBrief != "" ||
+		len(tomb.SemanticTags) != 0 || len(tomb.SearchKeywords) != 0 || len(tomb.FlexibleAttributes) != 0 || tomb.DecisionBrief != "" ||
 		tomb.ConsortiumAllowed != nil || tomb.AuthorizationRequired != nil || tomb.Title != "" {
 		t.Fatalf("withdrawn tombstone retained metadata: %+v", tomb)
+	}
+}
+
+func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *testing.T) {
+	var createdBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+			return
+		}
+		buf := new(strings.Builder)
+		_, _ = bufio.NewReader(r.Body).WriteTo(buf)
+		createdBody = buf.String()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"acknowledged":true}`))
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "mapping", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.create(context.Background(), "0123456789abcdef0123456789abcdef"); err != nil {
+		t.Fatalf("create() failed: %v", err)
+	}
+	for _, needle := range []string{
+		`"brands":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"search_keywords":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"dynamic":"strict"`,
+	} {
+		compact := strings.NewReplacer("\n", "", "\t", "", " ", "").Replace(createdBody)
+		if !strings.Contains(compact, needle) {
+			t.Fatalf("mapping missing %s in %s", needle, compact)
+		}
 	}
 }

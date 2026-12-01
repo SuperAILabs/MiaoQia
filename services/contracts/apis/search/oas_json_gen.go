@@ -836,6 +836,16 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.SearchKeywords != nil {
+			e.FieldStart("search_keywords")
+			e.ArrStart()
+			for _, elem := range s.SearchKeywords {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.DecisionBrief.Set {
 			e.FieldStart("decision_brief")
 			s.DecisionBrief.Encode(e)
@@ -853,7 +863,7 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [23]string{
+var jsonFieldsNameOfPublicHitSummary = [24]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
@@ -875,8 +885,9 @@ var jsonFieldsNameOfPublicHitSummary = [23]string{
 	18: "sme_policy",
 	19: "brands",
 	20: "semantic_tags",
-	21: "decision_brief",
-	22: "flexible_attributes",
+	21: "search_keywords",
+	22: "decision_brief",
+	23: "flexible_attributes",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -1141,6 +1152,25 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"semantic_tags\"")
+			}
+		case "search_keywords":
+			if err := func() error {
+				s.SearchKeywords = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.SearchKeywords = append(s.SearchKeywords, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"search_keywords\"")
 			}
 		case "decision_brief":
 			if err := func() error {
@@ -2468,6 +2498,46 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.KeywordsAny != nil {
+			e.FieldStart("keywords_any")
+			e.ArrStart()
+			for _, elem := range s.KeywordsAny {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.KeywordsAll != nil {
+			e.FieldStart("keywords_all")
+			e.ArrStart()
+			for _, elem := range s.KeywordsAll {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ExcludeKeywords != nil {
+			e.FieldStart("exclude_keywords")
+			e.ArrStart()
+			for _, elem := range s.ExcludeKeywords {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.TitleKeywords != nil {
+			e.FieldStart("title_keywords")
+			e.ArrStart()
+			for _, elem := range s.TitleKeywords {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Region.Set {
 			e.FieldStart("region")
 			s.Region.Encode(e)
@@ -2747,52 +2817,56 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [45]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [49]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
 	3:  "domain",
-	4:  "region",
-	5:  "regions",
-	6:  "notice_type",
-	7:  "notice_types",
-	8:  "procurement_category",
-	9:  "procurement_categories",
-	10: "category",
-	11: "categories",
-	12: "method",
-	13: "methods",
-	14: "trading_system",
-	15: "trading_systems",
-	16: "buyer",
-	17: "agency",
-	18: "project_owner",
-	19: "winner",
-	20: "single_source_supplier",
-	21: "funding_source",
-	22: "brand",
-	23: "requirement",
-	24: "sme_policy",
-	25: "tag",
-	26: "tags",
-	27: "evaluation_method",
-	28: "evaluation_methods",
-	29: "consortium_allowed",
-	30: "authorization_required",
-	31: "min_budget_cny",
-	32: "max_budget_cny",
-	33: "min_max_price_cny",
-	34: "max_max_price_cny",
-	35: "min_award_cny",
-	36: "max_award_cny",
-	37: "min_amount_cny",
-	38: "max_amount_cny",
-	39: "from",
-	40: "before",
-	41: "deadline_from",
-	42: "deadline_before",
-	43: "doc_obtain_from",
-	44: "doc_obtain_before",
+	4:  "keywords_any",
+	5:  "keywords_all",
+	6:  "exclude_keywords",
+	7:  "title_keywords",
+	8:  "region",
+	9:  "regions",
+	10: "notice_type",
+	11: "notice_types",
+	12: "procurement_category",
+	13: "procurement_categories",
+	14: "category",
+	15: "categories",
+	16: "method",
+	17: "methods",
+	18: "trading_system",
+	19: "trading_systems",
+	20: "buyer",
+	21: "agency",
+	22: "project_owner",
+	23: "winner",
+	24: "single_source_supplier",
+	25: "funding_source",
+	26: "brand",
+	27: "requirement",
+	28: "sme_policy",
+	29: "tag",
+	30: "tags",
+	31: "evaluation_method",
+	32: "evaluation_methods",
+	33: "consortium_allowed",
+	34: "authorization_required",
+	35: "min_budget_cny",
+	36: "max_budget_cny",
+	37: "min_max_price_cny",
+	38: "max_max_price_cny",
+	39: "min_award_cny",
+	40: "max_award_cny",
+	41: "min_amount_cny",
+	42: "max_amount_cny",
+	43: "from",
+	44: "before",
+	45: "deadline_from",
+	46: "deadline_before",
+	47: "doc_obtain_from",
+	48: "doc_obtain_before",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -2842,6 +2916,82 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"domain\"")
+			}
+		case "keywords_any":
+			if err := func() error {
+				s.KeywordsAny = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.KeywordsAny = append(s.KeywordsAny, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"keywords_any\"")
+			}
+		case "keywords_all":
+			if err := func() error {
+				s.KeywordsAll = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.KeywordsAll = append(s.KeywordsAll, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"keywords_all\"")
+			}
+		case "exclude_keywords":
+			if err := func() error {
+				s.ExcludeKeywords = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeKeywords = append(s.ExcludeKeywords, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_keywords\"")
+			}
+		case "title_keywords":
+			if err := func() error {
+				s.TitleKeywords = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.TitleKeywords = append(s.TitleKeywords, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"title_keywords\"")
 			}
 		case "region":
 			if err := func() error {
@@ -3411,6 +3561,14 @@ func (s *PublicSearchRequestSort) Decode(d *jx.Decoder) error {
 	switch PublicSearchRequestSort(v) {
 	case PublicSearchRequestSortRelevance:
 		*s = PublicSearchRequestSortRelevance
+	case PublicSearchRequestSortOpportunity:
+		*s = PublicSearchRequestSortOpportunity
+	case PublicSearchRequestSortResearch:
+		*s = PublicSearchRequestSortResearch
+	case PublicSearchRequestSortUrgent:
+		*s = PublicSearchRequestSortUrgent
+	case PublicSearchRequestSortHighValue:
+		*s = PublicSearchRequestSortHighValue
 	case PublicSearchRequestSortPublishedDesc:
 		*s = PublicSearchRequestSortPublishedDesc
 	case PublicSearchRequestSortBudgetDesc:

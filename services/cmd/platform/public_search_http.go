@@ -203,6 +203,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			SMEPolicies           []string            `json:"sme_policies"`
 			EvaluationMethods     []string            `json:"evaluation_methods"`
 			SemanticTags          []string            `json:"semantic_tags"`
+			SearchKeywords        []string            `json:"search_keywords"`
 			FlexibleAttributes    []string            `json:"flexible_attributes"`
 			DecisionBrief         string              `json:"decision_brief"`
 			ConsortiumAllowed     *bool               `json:"consortium_allowed"`
@@ -246,7 +247,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			len(row.LotNames) != 0 || len(row.ItemNames) != 0 || len(row.ItemSpecs) != 0 ||
 			len(row.Brands) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
 			len(row.SMEPolicies) != 0 || len(row.EvaluationMethods) != 0 ||
-			len(row.SemanticTags) != 0 || len(row.FlexibleAttributes) != 0 || row.DecisionBrief != "" ||
+			len(row.SemanticTags) != 0 || len(row.SearchKeywords) != 0 || len(row.FlexibleAttributes) != 0 || row.DecisionBrief != "" ||
 			row.ConsortiumAllowed != nil || row.AuthorizationRequired != nil ||
 			row.BudgetCNY != nil || row.MaxPriceCNY != nil || row.AwardAmountCNY != nil ||
 			row.EffectiveAmountCNY != nil || row.BidSubmissionAt != nil || row.DocObtainEndAt != nil
@@ -257,7 +258,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			len(row.LotNames) > 32 || len(row.ItemNames) > 32 || len(row.ItemSpecs) > 32 ||
 			len(row.Brands) > 32 || len(row.Requirements) > 32 || len(row.Scopes) > 32 ||
 			len(row.SMEPolicies) > 32 || len(row.EvaluationMethods) > 16 ||
-			len(row.SemanticTags) > 16 || len(row.FlexibleAttributes) > 16 || len(row.DecisionBrief) > 512 ||
+			len(row.SemanticTags) > 16 || len(row.SearchKeywords) > 32 || len(row.FlexibleAttributes) > 16 || len(row.DecisionBrief) > 1536 ||
 			!validMutationAmount(row.BudgetCNY) || !validMutationAmount(row.MaxPriceCNY) ||
 			!validMutationAmount(row.AwardAmountCNY) || !validMutationAmount(row.EffectiveAmountCNY) ||
 			(!isChunk && row.Text != "") ||
@@ -299,6 +300,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			SMEPolicies:           row.SMEPolicies,
 			EvaluationMethods:     row.EvaluationMethods,
 			SemanticTags:          row.SemanticTags,
+			SearchKeywords:        row.SearchKeywords,
 			FlexibleAttributes:    row.FlexibleAttributes,
 			DecisionBrief:         row.DecisionBrief,
 			ConsortiumAllowed:     row.ConsortiumAllowed,

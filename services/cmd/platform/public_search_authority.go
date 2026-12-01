@@ -322,6 +322,10 @@ func (a publicSearchAuthority) confirmOrganization(ctx context.Context, q search
 		(q.Identifier != "" && !containsFoldTrimmed([]string{ref.ID, value.Uscc}, q.Identifier)) {
 		return hit, nil
 	}
+	orgFields := []string{value.Name, ref.ID, value.Uscc}
+	if !keywordFiltersMatch(orgFields, []string{value.Name}, q) {
+		return hit, nil
+	}
 	if q.Text != "" {
 		fields := []string{value.Name}
 		if len(strings.Fields(q.Text)) == 1 {
@@ -365,6 +369,12 @@ func (a publicSearchAuthority) confirmChunk(ctx context.Context, q searchapi.Pub
 		(len(q.Regions) != 0 && !regionMatchesAny(value.Metadata.Region.Or(""), q.Regions)) ||
 		(q.NoticeType != "" && q.NoticeType != value.Metadata.NoticeType.Or("")) ||
 		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, value.Metadata.NoticeType.Or(""))) {
+		return hit, nil
+	}
+	chunkFields := make([]string, 0, 3+len(value.Metadata.Identifiers))
+	chunkFields = append(chunkFields, value.Text, value.Metadata.Title.Or(""), ref.ID)
+	chunkFields = append(chunkFields, value.Metadata.Identifiers...)
+	if !keywordFiltersMatch(chunkFields, []string{value.Metadata.Title.Or("")}, q) {
 		return hit, nil
 	}
 	if q.Text != "" {
@@ -560,6 +570,9 @@ type publicFactFields struct {
 	SemanticTags []struct {
 		Tag string `json:"tag"`
 	} `json:"semantic_tags"`
+	SearchKeywords []struct {
+		Keyword string `json:"keyword"`
+	} `json:"search_keywords"`
 	DecisionBrief *struct {
 		Summary string `json:"summary"`
 	} `json:"decision_brief"`
@@ -922,6 +935,59 @@ func tokensMatchAny(fields []string, query string) bool {
 			}
 		}
 		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func phraseMatchesAny(fields []string, phrase string) bool {
+	target := strings.TrimSpace(normalizeSearchText(phrase))
+	if target == "" {
+		return true
+	}
+	for _, f := range fields {
+		if trimmed := strings.TrimSpace(f); trimmed != "" {
+			if strings.Contains(normalizeSearchText(trimmed), target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func keywordFiltersMatch(fields, titleFields []string, q searchapi.PublicQuery) bool {
+	if len(q.TitleKeywords) > 0 {
+		matched := false
+		for _, kw := range q.TitleKeywords {
+			if phraseMatchesAny(titleFields, kw) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(q.KeywordsAny) > 0 {
+		matched := false
+		for _, kw := range q.KeywordsAny {
+			if phraseMatchesAny(fields, kw) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	for _, kw := range q.KeywordsAll {
+		if !phraseMatchesAny(fields, kw) {
+			return false
+		}
+	}
+	for _, kw := range q.ExcludeKeywords {
+		if strings.TrimSpace(kw) != "" && phraseMatchesAny(fields, kw) {
 			return false
 		}
 	}
@@ -1424,6 +1490,16 @@ func (f publicFactFields) semanticTags() []string {
 	return uniqueCappedStrings(tags, 10, 64)
 }
 
+func (f publicFactFields) searchKeywords() []string {
+	var kws []string
+	for _, sk := range f.SearchKeywords {
+		if kw := strings.TrimSpace(sk.Keyword); kw != "" {
+			kws = append(kws, kw)
+		}
+	}
+	return uniqueCappedStrings(kws, 32, 128)
+}
+
 func (f publicFactFields) flexibleAttributes() []searchapi.PublicFlexibleAttribute {
 	if len(f.FlexibleAttributes) == 0 {
 		return nil
@@ -1453,7 +1529,7 @@ func (f publicFactFields) decisionBriefSummary() string {
 	if f.DecisionBrief == nil {
 		return ""
 	}
-	return truncateUTF8Bytes(f.DecisionBrief.Summary, 512)
+	return truncateUTF8Bytes(f.DecisionBrief.Summary, 1536)
 }
 
 func (f publicFactFields) firstEvaluationMethod() string {
@@ -1521,6 +1597,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		summary.SMEPolicy = truncateUTF8Bytes(smes[0], 512)
 	}
 	summary.SemanticTags = f.semanticTags()
+	summary.SearchKeywords = f.searchKeywords()
 	summary.DecisionBrief = f.decisionBriefSummary()
 	summary.FlexibleAttributes = f.flexibleAttributes()
 
@@ -1563,7 +1640,7 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
-		len(s.SemanticTags) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0
+		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0
 }
 
 func (f publicFactFields) searchableTexts(refID string, winnerNames []string, winnerUSCCs []string) []string {
@@ -1614,6 +1691,7 @@ func (f publicFactFields) searchableTexts(refID string, winnerNames []string, wi
 		out = append(out, f.Acceptance.Scope.Value)
 	}
 	out = append(out, f.semanticTags()...)
+	out = append(out, f.searchKeywords()...)
 	for _, fa := range f.FlexibleAttributes {
 		k := truncateUTF8Bytes(fa.Key, 64)
 		v := truncateUTF8Bytes(fa.Value, 256)
@@ -1792,5 +1870,9 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 			return false
 		}
 	}
-	return q.Text == "" || tokensMatchAny(f.searchableTexts(ref.ID, winnerNames, winnerUSCCs), q.Text)
+	searchable := f.searchableTexts(ref.ID, winnerNames, winnerUSCCs)
+	if !keywordFiltersMatch(searchable, []string{f.Title.Value}, q) {
+		return false
+	}
+	return q.Text == "" || tokensMatchAny(searchable, q.Text)
 }

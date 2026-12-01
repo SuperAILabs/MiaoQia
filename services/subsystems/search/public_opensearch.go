@@ -86,6 +86,7 @@ type PublicMutation struct {
 	SMEPolicies           []string
 	EvaluationMethods     []string
 	SemanticTags          []string
+	SearchKeywords        []string
 	FlexibleAttributes    []string
 	DecisionBrief         string
 	ConsortiumAllowed     *bool
@@ -127,6 +128,7 @@ type publicDocument struct {
 	SMEPolicies           []string      `json:"sme_policies,omitempty"`
 	EvaluationMethods     []string      `json:"evaluation_methods,omitempty"`
 	SemanticTags          []string      `json:"semantic_tags,omitempty"`
+	SearchKeywords        []string      `json:"search_keywords,omitempty"`
 	FlexibleAttributes    []string      `json:"flexible_attributes,omitempty"`
 	DecisionBrief         string        `json:"decision_brief,omitempty"`
 	ConsortiumAllowed     *bool         `json:"consortium_allowed,omitempty"`
@@ -226,6 +228,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.SMEPolicies = m.SMEPolicies
 		doc.EvaluationMethods = m.EvaluationMethods
 		doc.SemanticTags = m.SemanticTags
+		doc.SearchKeywords = m.SearchKeywords
 		doc.FlexibleAttributes = m.FlexibleAttributes
 		doc.DecisionBrief = m.DecisionBrief
 		doc.ConsortiumAllowed = m.ConsortiumAllowed
@@ -279,12 +282,13 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "lot_names": {"type": "text", "analyzer": "cjk"},
 	      "item_names": {"type": "text", "analyzer": "cjk"},
 	      "item_specs": {"type": "text", "analyzer": "cjk"},
-	      "brands": {"type": "text", "analyzer": "cjk"},
+	      "brands": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "requirements": {"type": "text", "analyzer": "cjk"},
 	      "scopes": {"type": "text", "analyzer": "cjk"},
 	      "sme_policies": {"type": "text", "analyzer": "cjk"},
 	      "evaluation_methods": {"type": "keyword"},
 	      "semantic_tags": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
+	      "search_keywords": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "flexible_attributes": {"type": "text", "analyzer": "cjk"},
 	      "decision_brief": {"type": "text", "analyzer": "cjk"},
 	      "consortium_allowed": {"type": "boolean"},

@@ -51,9 +51,29 @@ fixtures:
         categories: [medical_equipment, it_software]
         methods: [open_tender, consultation]
         trading_systems: [government_procurement, soe_procurement]
+        keywords_any: [磁共振, 核磁, MRI]
+        keywords_all: [医院]
+        title_keywords: [设备采购]
+        exclude_keywords: [物业, 保洁]
     - op: add
       path: /sort
       value: deadline_asc
+  - name: 意图排序与关键词列表组合校验
+    valid: true
+    patch:
+    - op: replace
+      path: /query
+      value:
+        kind: notice
+        domain: INF-PROC
+        keywords_any: [超声, 彩超]
+        exclude_keywords: [耗材]
+    - op: add
+      path: /sort
+      value: opportunity
+  - name: 关键词列表不能为空字符串
+    valid: false
+    patch: [{op: add, path: /query/keywords_any, value: ['']}]
   - name: 不支持的排序方式
     valid: false
     patch: [{op: add, path: /sort, value: invalid_sort}]
@@ -112,10 +132,17 @@ fixtures:
     categories: [medical_equipment]
     consortium_allowed: false
     semantic_tags: [三甲医院, 医学影像]
+    search_keywords: [高端超声, 彩超, 迈瑞, 三甲医院]
     decision_brief: 合肥市第一人民医院采购高端超声设备，预算120万元，专门面向中小企业。
     flexible_attributes:
     - {key: 质保期, value: 3年原厂全保}
   cases:
+  - name: 富摘要支持512到1536字节与检索词表
+    valid: true
+    patch:
+    - op: replace
+      path: /decision_brief
+      value: 本项目由合肥市第一人民医院发起，采购高端彩色多普勒超声诊断仪两套（核心配置包含心脏与腹部探头，预算人民币壹佰贰拾万元整，最高限价120万元）。项目采用综合评分法，明确专门面向中小企业采购、不接受联合体投标、支持三年原厂全保及现场装机培训。项目要求具备医疗器械经营许可证及制造商原厂售后服务承诺，开标及投标截止时间为2026年12月1日09时00分，旨在提升医院超声影像临床诊断能力与区域医疗服务保障水平，覆盖全部关键业务要点与核心品目规格。
   - name: 候选人列表可用于候选人公示
     valid: true
     patch:

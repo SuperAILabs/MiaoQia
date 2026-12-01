@@ -611,12 +611,36 @@ func toHalfwidthASCII(s string) string {
 	return b.String()
 }
 
+func normalizeKeywordSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		norm := strings.TrimSpace(toHalfwidthASCII(raw))
+		if norm == "" {
+			out = append(out, "")
+			continue
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
 // normalizePublicSearchRequest translates friendly Chinese region names, macro-regions, and
 // procurement domain enums/aliases into canonical query codes before handing off to search/authority.
 func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.PublicSearchRequest, string) {
 	q := req.Query
 	q.Identifier = strings.TrimSpace(toHalfwidthASCII(q.Identifier))
 	q.Domain = strings.TrimSpace(q.Domain)
+	q.KeywordsAny = normalizeKeywordSlice(q.KeywordsAny)
+	q.KeywordsAll = normalizeKeywordSlice(q.KeywordsAll)
+	q.ExcludeKeywords = normalizeKeywordSlice(q.ExcludeKeywords)
+	q.TitleKeywords = normalizeKeywordSlice(q.TitleKeywords)
 	var conflictDetail string
 	q.Region, q.Regions, conflictDetail = normalizeRegionsSlice(q.Region, q.Regions)
 	q.NoticeType = mapScalarAlias(q.NoticeType, noticeTypeAliases)
@@ -671,9 +695,11 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		return fmt.Sprintf("cursor 长度不能超过 %d 字节", normMaxPublicCursor)
 	}
 	switch req.Sort {
-	case "", searchapi.PublicSortRelevance, searchapi.PublicSortPublishedDesc, searchapi.PublicSortBudgetDesc, searchapi.PublicSortDeadlineAsc:
+	case "", searchapi.PublicSortRelevance, searchapi.PublicSortOpportunity, searchapi.PublicSortResearch,
+		searchapi.PublicSortUrgent, searchapi.PublicSortHighValue,
+		searchapi.PublicSortPublishedDesc, searchapi.PublicSortBudgetDesc, searchapi.PublicSortDeadlineAsc:
 	default:
-		return fmt.Sprintf("sort=%q 无效，支持: relevance, published_desc, budget_desc, deadline_asc", req.Sort)
+		return fmt.Sprintf("sort=%q 无效，支持: relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc", req.Sort)
 	}
 	q := req.Query
 	if q.Kind != "" && q.Kind != searchapi.PublicNotice && q.Kind != searchapi.PublicFact && q.Kind != searchapi.PublicEntity && q.Kind != searchapi.PublicChunk {
@@ -735,6 +761,8 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		name string
 		vals []string
 	}{
+		{"query.keywords_any", q.KeywordsAny}, {"query.keywords_all", q.KeywordsAll},
+		{"query.exclude_keywords", q.ExcludeKeywords}, {"query.title_keywords", q.TitleKeywords},
 		{"query.regions", q.Regions}, {"query.notice_types", q.NoticeTypes},
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
 		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},

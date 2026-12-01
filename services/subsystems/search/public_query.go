@@ -44,7 +44,19 @@ type publicFindResult struct {
 
 func validPublicSortMode(sort api.PublicSort) bool {
 	switch sort {
-	case "", api.PublicSortRelevance, api.PublicSortPublishedDesc, api.PublicSortBudgetDesc, api.PublicSortDeadlineAsc:
+	case "", api.PublicSortRelevance, api.PublicSortOpportunity, api.PublicSortResearch,
+		api.PublicSortUrgent, api.PublicSortHighValue,
+		api.PublicSortPublishedDesc, api.PublicSortBudgetDesc, api.PublicSortDeadlineAsc:
+		return true
+	default:
+		return false
+	}
+}
+
+func isScoreBasedSort(sort api.PublicSort) bool {
+	switch normalizePublicSort(sort) {
+	case api.PublicSortRelevance, api.PublicSortOpportunity, api.PublicSortResearch,
+		api.PublicSortUrgent, api.PublicSortHighValue:
 		return true
 	default:
 		return false
@@ -81,7 +93,7 @@ func openSearchSort(sort api.PublicSort) []any {
 }
 
 // The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, after []json.RawMessage) (publicFindResult, error) {
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, anchoredAt time.Time, after []json.RawMessage) (publicFindResult, error) {
 	filters := []any{term("withdrawn", false)}
 	for _, field := range []struct{ name, value string }{
 		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
@@ -139,10 +151,37 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	}
 	query := map[string]any{"filter": filters}
 	var must []any
+	if len(q.KeywordsAny) > 0 {
+		should := make([]any, 0, len(q.KeywordsAny))
+		for _, kw := range q.KeywordsAny {
+			should = append(should, keywordMatchClause(kw))
+		}
+		must = append(must, map[string]any{"bool": map[string]any{
+			"should":               should,
+			"minimum_should_match": 1,
+		}})
+	}
+	if len(q.KeywordsAll) > 0 {
+		for _, kw := range q.KeywordsAll {
+			must = append(must, keywordMatchClause(kw))
+		}
+	}
+	if len(q.TitleKeywords) > 0 {
+		should := make([]any, 0, len(q.TitleKeywords))
+		for _, kw := range q.TitleKeywords {
+			should = append(should, map[string]any{"match_phrase": map[string]any{
+				"title": map[string]any{"query": kw},
+			}})
+		}
+		must = append(must, map[string]any{"bool": map[string]any{
+			"should":               should,
+			"minimum_should_match": 1,
+		}})
+	}
 	if q.Text != "" {
 		multiMatch := map[string]any{"multi_match": map[string]any{
 			"query":    q.Text,
-			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "decision_brief", "scopes", "item_specs", "text"},
+			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "decision_brief", "scopes", "item_specs", "text"},
 			"type":     "cross_fields",
 			"operator": "and",
 		}}
@@ -172,9 +211,16 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	} else if len(must) > 1 {
 		query["must"] = must
 	}
+	if len(q.ExcludeKeywords) > 0 {
+		mustNot := make([]any, 0, len(q.ExcludeKeywords))
+		for _, kw := range q.ExcludeKeywords {
+			mustNot = append(mustNot, keywordMatchClause(kw))
+		}
+		query["must_not"] = mustNot
+	}
 	request := map[string]any{
 		"pit":              map[string]string{"id": pit, "keep_alive": publicPITLifetime},
-		"query":            map[string]any{"bool": query},
+		"query":            wrapRankingQuery(query, sort, anchoredAt),
 		"size":             maxPublicCandidates,
 		"_source":          []string{"ref"},
 		"track_total_hits": 10000,
@@ -290,7 +336,7 @@ func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bo
 	if json.Unmarshal(sort[1], &sortedKey) != nil || sortedKey != key {
 		return false
 	}
-	if normalizePublicSort(mode) == api.PublicSortRelevance {
+	if isScoreBasedSort(mode) {
 		var score *float64
 		return json.Unmarshal(sort[0], &score) == nil && score != nil && !math.IsNaN(*score) && !math.IsInf(*score, 0)
 	}
@@ -324,6 +370,106 @@ func termCaseInsensitive(field, value string) map[string]any {
 		"value":            value,
 		"case_insensitive": true,
 	}}}
+}
+
+func termCaseInsensitiveBoost(field, value string, boost float64) map[string]any {
+	return map[string]any{"term": map[string]any{field: map[string]any{
+		"value":            value,
+		"case_insensitive": true,
+		"boost":            boost,
+	}}}
+}
+
+var keywordMatchFields = []string{
+	"title^4", "item_names^3", "brands^3", "search_keywords^2.5",
+	"lot_names^2", "decision_brief^1.8", "semantic_tags^1.8",
+	"requirements^1.5", "flexible_attributes^1.2",
+	"buyer", "winners", "scopes", "item_specs", "text",
+}
+
+// keywordMatchClause treats each keyword/phrase atomically (exact keyword subfields + phrase match)
+// so CJK bigram tokenization cannot cross-match unrelated substrings across words.
+func keywordMatchClause(kw string) map[string]any {
+	should := []any{
+		termCaseInsensitiveBoost("search_keywords.raw", kw, 3.5),
+		termCaseInsensitiveBoost("brands.raw", kw, 3.0),
+		termCaseInsensitiveBoost("semantic_tags.raw", kw, 2.5),
+		map[string]any{"multi_match": map[string]any{
+			"query":       kw,
+			"fields":      keywordMatchFields,
+			"type":        "phrase",
+			"tie_breaker": 0.3,
+		}},
+	}
+	if len(strings.Fields(kw)) == 1 {
+		should = append(should, termCaseInsensitiveBoost("identifiers", kw, 4.0))
+	}
+	return map[string]any{"bool": map[string]any{
+		"should":               should,
+		"minimum_should_match": 1,
+	}}
+}
+
+func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt time.Time) map[string]any {
+	base := map[string]any{"bool": boolQuery}
+	origin := anchoredAt.UTC().Format(time.RFC3339)
+	switch normalizePublicSort(sort) {
+	case api.PublicSortOpportunity:
+		return map[string]any{"function_score": map[string]any{
+			"query":      base,
+			"score_mode": "multiply",
+			"boost_mode": "multiply",
+			"functions": []any{
+				map[string]any{"exp": map[string]any{"published_at": map[string]any{"origin": origin, "offset": "2d", "scale": "10d", "decay": 0.5}}},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "published_at"}}}}}, "weight": 0.3},
+				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"gt": origin}}}, "weight": 1.35},
+				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.55},
+				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "decision_brief"}}, "weight": 1.1},
+				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "effective_amount_cny"}}, "weight": 1.1},
+			},
+		}}
+	case api.PublicSortResearch:
+		return map[string]any{"function_score": map[string]any{
+			"query":      base,
+			"score_mode": "multiply",
+			"boost_mode": "multiply",
+			"functions": []any{
+				map[string]any{"exp": map[string]any{"published_at": map[string]any{"origin": origin, "offset": "30d", "scale": "180d", "decay": 0.85}}},
+				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "winners"}}, "weight": 1.2},
+				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "award_amount_cny"}}, "weight": 1.15},
+				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "brands"}}, "weight": 1.15},
+				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "decision_brief"}}, "weight": 1.1},
+			},
+		}}
+	case api.PublicSortUrgent:
+		return map[string]any{"function_score": map[string]any{
+			"query":      base,
+			"score_mode": "multiply",
+			"boost_mode": "multiply",
+			"functions": []any{
+				map[string]any{
+					"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"gt": origin}}},
+					"exp":    map[string]any{"bid_submission_at": map[string]any{"origin": origin, "offset": "1d", "scale": "5d", "decay": 0.5}},
+					"weight": 2.0,
+				},
+				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.15},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "bid_submission_at"}}}}}, "weight": 0.15},
+			},
+		}}
+	case api.PublicSortHighValue:
+		return map[string]any{"function_score": map[string]any{
+			"query":      base,
+			"score_mode": "multiply",
+			"boost_mode": "multiply",
+			"functions": []any{
+				map[string]any{"field_value_factor": map[string]any{"field": "effective_amount_cny", "factor": 0.0001, "modifier": "log2p", "missing": 0}},
+				map[string]any{"exp": map[string]any{"published_at": map[string]any{"origin": origin, "offset": "3d", "scale": "14d", "decay": 0.5}}},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "published_at"}}}}}, "weight": 0.3},
+			},
+		}}
+	default:
+		return base
+	}
 }
 
 func terms(field string, values []string) map[string]any {
@@ -378,6 +524,7 @@ type publicPageToken struct {
 	Generation string
 	Activation string
 	Expires    time.Time
+	AnchoredAt *time.Time `json:"anchored_at,omitempty"`
 	PIT        string
 	After      []json.RawMessage
 }
@@ -446,13 +593,18 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	}
 
 	if request.Cursor == "" {
+		anchored := time.Now().UTC().Truncate(time.Second)
+		token.AnchoredAt = &anchored
 		token.Generation, token.Activation = current.Generation, current.Activation
 		token.PIT, err = s.index.openPIT(ctx, current.Generation)
 		if err != nil {
 			return api.PublicSearchPage{}, api.ErrPublicUnavailable
 		}
+	} else if token.AnchoredAt == nil {
+		anchored := time.Now().UTC().Truncate(time.Second)
+		token.AnchoredAt = &anchored
 	}
-	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, token.After)
+	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, *token.AnchoredAt, token.After)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		return api.PublicSearchPage{}, api.ErrPublicCursor
 	}
@@ -506,6 +658,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 		}
 	}
 	for _, list := range [][]string{
+		q.KeywordsAny, q.KeywordsAll, q.ExcludeKeywords, q.TitleKeywords,
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
 		q.Categories, q.Methods, q.TradingSystems, q.Tags, q.EvaluationMethods,
 	} {
@@ -513,7 +666,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 			return false
 		}
 		for _, item := range list {
-			if item == "" || len(item) > 512 || !utf8.ValidString(item) {
+			if strings.TrimSpace(item) == "" || len(item) > 512 || !utf8.ValidString(item) {
 				return false
 			}
 		}

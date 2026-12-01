@@ -34,6 +34,10 @@ type PublicSort string
 
 const (
 	PublicSortRelevance     PublicSort = "relevance"
+	PublicSortOpportunity   PublicSort = "opportunity"
+	PublicSortResearch      PublicSort = "research"
+	PublicSortUrgent        PublicSort = "urgent"
+	PublicSortHighValue     PublicSort = "high_value"
 	PublicSortPublishedDesc PublicSort = "published_desc"
 	PublicSortBudgetDesc    PublicSort = "budget_desc"
 	PublicSortDeadlineAsc   PublicSort = "deadline_asc"
@@ -44,6 +48,10 @@ type PublicQuery struct {
 	Identifier            string     `json:"identifier,omitempty"`
 	Kind                  PublicKind `json:"kind,omitempty"`
 	Domain                string     `json:"domain,omitempty"`
+	KeywordsAny           []string   `json:"keywords_any,omitempty"`
+	KeywordsAll           []string   `json:"keywords_all,omitempty"`
+	ExcludeKeywords       []string   `json:"exclude_keywords,omitempty"`
+	TitleKeywords         []string   `json:"title_keywords,omitempty"`
 	Region                string     `json:"region,omitempty"`
 	Regions               []string   `json:"regions,omitempty"`
 	NoticeType            string     `json:"notice_type,omitempty"`
@@ -123,6 +131,7 @@ type PublicHitSummary struct {
 	SMEPolicy             string                    `json:"sme_policy,omitempty"`
 	Brands                []string                  `json:"brands,omitempty"`
 	SemanticTags          []string                  `json:"semantic_tags,omitempty"`
+	SearchKeywords        []string                  `json:"search_keywords,omitempty"`
 	DecisionBrief         string                    `json:"decision_brief,omitempty"`
 	FlexibleAttributes    []PublicFlexibleAttribute `json:"flexible_attributes,omitempty"`
 }

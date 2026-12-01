@@ -38,17 +38,21 @@ components:
         query:
           type: object
           additionalProperties: false
-          description: 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。
+          description: 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。keywords_any（OR 精确/短语）、keywords_all（AND 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。
           properties:
             kind: &kind {type: string, enum: [notice, chunk, fact, entity]}
             text: &queryString {type: string, maxLength: 512}
             identifier: *queryString
             domain: *queryString
-            region: *queryString
-            regions: &queryStringList
+            keywords_any: &queryStringList
               type: array
               maxItems: 32
               items: {type: string, minLength: 1, maxLength: 512}
+            keywords_all: *queryStringList
+            exclude_keywords: *queryStringList
+            title_keywords: *queryStringList
+            region: *queryString
+            regions: *queryStringList
             notice_type: *queryString
             notice_types: *queryStringList
             procurement_category: *queryString
@@ -88,7 +92,7 @@ components:
             deadline_before: *instant
             doc_obtain_from: *instant
             doc_obtain_before: *instant
-        sort: {type: string, enum: [relevance, published_desc, budget_desc, deadline_asc]}
+        sort: {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
         page_size: {type: integer, minimum: 1, maximum: 50}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:
@@ -174,7 +178,11 @@ components:
           type: array
           maxItems: 10
           items: {type: string, minLength: 1, maxLength: 64}
-        decision_brief: {type: string, minLength: 1, maxLength: 512}
+        search_keywords:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 128}
+        decision_brief: {type: string, minLength: 1, maxLength: 1536}
         flexible_attributes:
           type: array
           maxItems: 8
