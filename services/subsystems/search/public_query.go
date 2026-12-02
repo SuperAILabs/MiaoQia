@@ -410,13 +410,26 @@ func keywordMatchClause(kw string) map[string]any {
 	}}
 }
 
+// rankingBaseQuery ensures filter-only bool queries produce a neutral base score of 1.0
+// instead of Lucene's 0.0 so function_score boost_mode="multiply" evaluates ranking weights.
+func rankingBaseQuery(boolQuery map[string]any) map[string]any {
+	if _, hasMust := boolQuery["must"]; hasMust {
+		return map[string]any{"bool": boolQuery}
+	}
+	copied := make(map[string]any, len(boolQuery)+1)
+	for k, v := range boolQuery {
+		copied[k] = v
+	}
+	copied["must"] = map[string]any{"match_all": map[string]any{}}
+	return map[string]any{"bool": copied}
+}
+
 func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt time.Time) map[string]any {
-	base := map[string]any{"bool": boolQuery}
 	origin := anchoredAt.UTC().Format(time.RFC3339)
 	switch normalizePublicSort(sort) {
 	case api.PublicSortOpportunity:
 		return map[string]any{"function_score": map[string]any{
-			"query":      base,
+			"query":      rankingBaseQuery(boolQuery),
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
@@ -430,7 +443,7 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 		}}
 	case api.PublicSortResearch:
 		return map[string]any{"function_score": map[string]any{
-			"query":      base,
+			"query":      rankingBaseQuery(boolQuery),
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
@@ -443,13 +456,13 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 		}}
 	case api.PublicSortUrgent:
 		return map[string]any{"function_score": map[string]any{
-			"query":      base,
+			"query":      rankingBaseQuery(boolQuery),
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
 				map[string]any{
 					"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"gt": origin}}},
-					"exp":    map[string]any{"bid_submission_at": map[string]any{"origin": origin, "offset": "1d", "scale": "5d", "decay": 0.5}},
+					"exp":    map[string]any{"bid_submission_at": map[string]any{"origin": origin, "offset": "0s", "scale": "5d", "decay": 0.5}},
 					"weight": 2.0,
 				},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.15},
@@ -458,7 +471,7 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 		}}
 	case api.PublicSortHighValue:
 		return map[string]any{"function_score": map[string]any{
-			"query":      base,
+			"query":      rankingBaseQuery(boolQuery),
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
@@ -468,7 +481,7 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			},
 		}}
 	default:
-		return base
+		return map[string]any{"bool": boolQuery}
 	}
 }
 

@@ -898,7 +898,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		},
 		{
 			sort:    api.PublicSortUrgent,
-			needles: []string{`"function_score":`, `"bid_submission_at":{"decay":0.5,"offset":"1d"`, `"weight":2`, `"weight":0.15`},
+			needles: []string{`"function_score":`, `"bid_submission_at":{"decay":0.5,"offset":"0s"`, `"weight":2`, `"weight":0.15`},
 		},
 		{
 			sort:    api.PublicSortHighValue,
@@ -949,5 +949,48 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		Query:    api.PublicQuery{KeywordsAll: tooMany},
 	}); !errors.Is(err, api.ErrPublicRequest) {
 		t.Fatalf(">32 keyword items: want ErrPublicRequest, got %v", err)
+	}
+
+	// 4. Filter-only queries under function_score ranking modes inject match_all for non-zero base scores.
+	for _, sortMode := range []api.PublicSort{
+		api.PublicSortOpportunity,
+		api.PublicSortResearch,
+		api.PublicSortUrgent,
+		api.PublicSortHighValue,
+	} {
+		beforeLen := len(capturedBodies)
+		if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+			PageSize: 2,
+			Sort:     sortMode,
+			Query:    api.PublicQuery{Kind: api.PublicNotice, Category: "medical_equipment"},
+		}); err != nil {
+			t.Fatalf("filter-only sort %s failed: %v", sortMode, err)
+		}
+		dsl := capturedBodies[beforeLen]
+		if !bytes.Contains(dsl, []byte(`"must":{"match_all":{}}`)) {
+			t.Fatalf("filter-only sort %s missing match_all base clause in %s", sortMode, dsl)
+		}
+	}
+	beforeLen := len(capturedBodies)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 2,
+		Sort:     api.PublicSortRelevance,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Category: "medical_equipment"},
+	}); err != nil {
+		t.Fatalf("filter-only relevance failed: %v", err)
+	}
+	if dsl := capturedBodies[beforeLen]; bytes.Contains(dsl, []byte(`"function_score":`)) || bytes.Contains(dsl, []byte(`"match_all"`)) {
+		t.Fatalf("filter-only relevance should not use function_score or match_all: %s", dsl)
+	}
+	beforeLen = len(capturedBodies)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 2,
+		Sort:     api.PublicSortOpportunity,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, KeywordsAny: []string{"超声"}},
+	}); err != nil {
+		t.Fatalf("keyword opportunity failed: %v", err)
+	}
+	if dsl := capturedBodies[beforeLen]; bytes.Contains(dsl, []byte(`"match_all"`)) || !bytes.Contains(dsl, []byte(`"must":`)) {
+		t.Fatalf("keyword query should preserve keyword must without match_all: %s", dsl)
 	}
 }
