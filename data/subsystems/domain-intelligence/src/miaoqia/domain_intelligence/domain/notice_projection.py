@@ -81,6 +81,24 @@ _JUNK_BRAND_VALUES = frozenset({
 })
 _JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
 
+def _compile_brand_patterns(
+    specs: tuple[tuple[str, tuple[str, ...]], ...],
+) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    return tuple(
+        (
+            canonical,
+            re.compile(
+                "|".join(
+                    (rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])" if alias.isascii() else re.escape(alias))
+                    for alias in sorted(aliases, key=len, reverse=True)
+                ),
+                re.IGNORECASE,
+            ),
+        )
+        for canonical, aliases in specs
+    )
+
+
 _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("华为", ("华为", "华为云", "华为海思", "Huawei")),
     ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
@@ -90,7 +108,7 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("GE", ("GE", "GE医疗", "通用电气")),
     ("奥林巴斯", ("奥林巴斯", "Olympus")),
     ("富士", ("富士", "富士胶片", "Fujifilm")),
-    ("东软医疗", ("东软医疗", "东软", "Neusoft")),
+    ("东软医疗", ("东软医疗", "东软医疗系统", "Neusoft Medical")),
     ("海康威视", ("海康威视", "海康", "Hikvision")),
     ("大华", ("大华", "大华股份", "Dahua")),
     ("新华三", ("新华三", "H3C", "紫光华智")),
@@ -131,28 +149,58 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("施耐德", ("施耐德", "Schneider")),
     ("伊顿", ("伊顿", "Eaton")),
     ("维谛", ("维谛", "Vertiv")),
-    ("麒麟", ("麒麟", "银河麒麟")),
-    ("统信", ("统信", "UOS")),
-    ("达梦", ("达梦",)),
+    ("麒麟", ("银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS")),
+    ("统信", ("统信", "统信软件", "UOS")),
+    ("达梦", ("达梦", "达梦数据库")),
     ("人大金仓", ("人大金仓",)),
     ("格力", ("格力",)),
     ("美的", ("美的",)),
     ("海尔", ("海尔",)),
 )
 
-_BRAND_ALIAS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (
-        canonical,
-        re.compile(
-            "|".join(
-                (rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])" if alias.isascii() else re.escape(alias))
-                for alias in sorted(aliases, key=len, reverse=True)
-            ),
-            re.IGNORECASE,
-        ),
-    )
-    for canonical, aliases in _CANONICAL_BRAND_SPECS
+_STRONG_TEXT_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("华为", ("华为", "华为云", "华为海思", "Huawei")),
+    ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
+    ("联影", ("联影", "联影医疗", "上海联影")),
+    ("西门子", ("西门子", "西门子医疗", "Siemens")),
+    ("飞利浦", ("飞利浦", "Philips")),
+    ("GE", ("GE医疗",)),
+    ("奥林巴斯", ("奥林巴斯", "Olympus")),
+    ("富士", ("富士胶片", "Fujifilm")),
+    ("东软医疗", ("东软医疗", "东软医疗系统", "Neusoft Medical")),
+    ("海康威视", ("海康威视", "Hikvision")),
+    ("大华", ("大华股份", "Dahua")),
+    ("新华三", ("新华三", "H3C", "紫光华智")),
+    ("锐捷", ("锐捷网络", "Ruijie")),
+    ("曙光", ("中科曙光", "Sugon")),
+    ("超聚变", ("超聚变", "xFusion")),
+    ("深信服", ("深信服", "Sangfor")),
+    ("奇安信", ("奇安信",)),
+    ("启明星辰", ("启明星辰",)),
+    ("绿盟", ("绿盟科技",)),
+    ("天融信", ("天融信",)),
+    ("山石网科", ("山石网科",)),
+    ("迪普", ("迪普科技",)),
+    ("安恒", ("安恒信息",)),
+    ("希森美康", ("希森美康", "Sysmex")),
+    ("贝克曼", ("贝克曼库尔特",)),
+    ("开立", ("开立医疗", "Sonoscape")),
+    ("万东", ("万东医疗", "Wandong")),
+    ("新华医疗", ("新华医疗", "Shinva")),
+    ("美敦力", ("美敦力", "Medtronic")),
+    ("史赛克", ("史赛克", "Stryker")),
+    ("卡尔史托斯", ("卡尔史托斯",)),
+    ("施耐德", ("施耐德", "Schneider")),
+    ("维谛", ("维谛", "Vertiv")),
+    ("麒麟", ("银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS")),
+    ("统信", ("统信软件", "UOS")),
+    ("达梦", ("达梦数据库",)),
+    ("人大金仓", ("人大金仓",)),
 )
+
+_BRAND_ALIAS_PATTERNS = _compile_brand_patterns(_CANONICAL_BRAND_SPECS)
+_STRONG_TEXT_BRAND_PATTERNS = _compile_brand_patterns(_STRONG_TEXT_BRAND_SPECS)
+_MEDICAL_NEUSOFT_RE = re.compile(r"东软|(?<![A-Za-z0-9])Neusoft(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def _normalize_brand(raw: str) -> str:
@@ -162,13 +210,20 @@ def _normalize_brand(raw: str) -> str:
     return cleaned
 
 
-def _matching_canonical_brands(text: str) -> list[str]:
+def _matching_brands(
+    text: str,
+    patterns: tuple[tuple[str, re.Pattern[str]], ...] = _BRAND_ALIAS_PATTERNS,
+    *,
+    is_medical: bool = False,
+) -> list[str]:
     if not text:
         return []
     matched: list[str] = []
-    for canonical, pattern in _BRAND_ALIAS_PATTERNS:
+    for canonical, pattern in patterns:
         if pattern.search(text):
             matched.append(canonical)
+    if is_medical and _MEDICAL_NEUSOFT_RE.search(text):
+        matched.append("东软医疗")
     return matched
 
 
@@ -468,6 +523,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
 
+    raw_brand_parts: list[str] = []
+
     def _collect_item_fields(item: dict, *, is_awarded: bool) -> None:
         _add_bounded_unique(item_names, seen_item_names, item_names_bytes, _text_value(item.get("name")))
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
@@ -483,9 +540,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                     continue
                 cleaned_brand = _normalize_brand(part)
                 if not _is_junk_brand(cleaned_brand):
-                    _add_bounded_unique(brands, seen_brands, brands_bytes, cleaned_brand, max_item_bytes=512)
-                    for parent in _matching_canonical_brands(cleaned_brand):
-                        _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+                    raw_brand_parts.append(cleaned_brand)
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -626,8 +681,27 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
     ]
+    is_medical = "medical_equipment" in seen_categories
+    title_str = _text_value(fact.get("title")) or ""
+    if title_str:
+        for parent in _matching_brands(title_str, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for cleaned_brand in raw_brand_parts:
+        _add_bounded_unique(brands, seen_brands, brands_bytes, cleaned_brand, max_item_bytes=512)
+        for parent in _matching_brands(cleaned_brand, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for iname in item_names:
+        for parent in _matching_brands(iname, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for kw_text in search_kw_values:
-        for parent in _matching_canonical_brands(kw_text):
+        for parent in _matching_brands(kw_text, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    brief_text = ""
+    brief_obj = fact.get("decision_brief")
+    if isinstance(brief_obj, dict) and isinstance(brief_obj.get("summary"), str):
+        brief_text = brief_obj["summary"].strip()
+    if brief_text:
+        for parent in _matching_brands(brief_text, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
 
     candidate_names: list[str] = []

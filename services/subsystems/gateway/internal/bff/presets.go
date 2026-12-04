@@ -321,7 +321,7 @@ func validatePresetTemplate(item PresetTemplate) error {
 		return fmt.Errorf("invalid tier %q", item.Tier)
 	}
 	switch item.Sort {
-	case "relevance", "published_desc", "budget_desc", "deadline_asc":
+	case "relevance", "opportunity", "research", "urgent", "high_value", "published_desc", "budget_desc", "deadline_asc":
 	default:
 		return fmt.Errorf("invalid sort %q", item.Sort)
 	}

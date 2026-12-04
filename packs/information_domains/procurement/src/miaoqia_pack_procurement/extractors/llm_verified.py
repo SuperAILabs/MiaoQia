@@ -1960,9 +1960,9 @@ def merge_verified_fact(
                 base_ctr["term_end"] = copy.deepcopy(llm_ctr["term_end"])
                 fields_added.append("contract.term_end")
 
-    # Subject categories anchor verbatim inside merged["title"]["value"] (/title/value)
-    # or verbatim in body (/body) when titles are generic.
-    if not merged.get("subject_categories") and llm_fact.get("subject_categories"):
+    # Subject categories: union-merge verified LLM categories (including /body) onto
+    # any existing T+0 rule categories without losing cross-domain recall, capped at 5.
+    if llm_fact.get("subject_categories"):
         title_obj = merged.get("title") if isinstance(merged.get("title"), dict) else None
         title_val = title_obj.get("value") if title_obj else None
         title_ev_id = (title_obj.get("prov") or {}).get("evidence_ref") if title_obj else None
@@ -1971,23 +1971,35 @@ def merge_verified_fact(
             if isinstance(title_ev_id, str) and title_ev_id in base_evidence
             else None
         )
-        valid_cats: list[dict] = []
+        merged_cats: list[dict] = list(merged.get("subject_categories") or [])
         seen_codes: set[tuple[str, str, str]] = set()
+        seen_code_names: set[str] = set()
+        for existing in merged_cats:
+            if isinstance(existing, dict) and isinstance(existing.get("category"), dict):
+                ec = existing["category"]
+                seen_codes.add((ec.get("scheme", ""), ec.get("scheme_version", ""), ec.get("code", "")))
+                if isinstance(ec.get("code"), str):
+                    seen_code_names.add(ec["code"])
+        added_any_cat = False
         for item in llm_fact["subject_categories"]:
+            if len(merged_cats) >= 5:
+                break
             if not isinstance(item, dict):
                 continue
             cat = item.get("category")
             prov = item.get("prov")
             if not isinstance(cat, dict) or not isinstance(prov, dict):
                 continue
-            key = (cat.get("scheme", ""), cat.get("scheme_version", ""), cat.get("code", ""))
-            if key in seen_codes or cat.get("code") not in SUBJECT_CATEGORY_CODES:
+            code_str = cat.get("code", "")
+            key = (cat.get("scheme", ""), cat.get("scheme_version", ""), code_str)
+            if key in seen_codes or code_str in seen_code_names or code_str not in SUBJECT_CATEGORY_CODES:
                 continue
             ev_ref = prov.get("evidence_ref")
             ev_obj = llm_evidence.get(ev_ref) if isinstance(ev_ref, str) else None
             if ev_obj is None:
                 continue
             source_field = item.get("source_field")
+            quoted = ""
             if source_field == "/body":
                 if doc is not None:
                     try:
@@ -2010,10 +2022,16 @@ def merge_verified_fact(
                         continue
                 elif llm_fact.get("title", {}).get("value") != title_val:
                     continue
+            if code_str == "medical_equipment" and is_blocked_medical_title(title_val or "", quoted):
+                continue
+            if code_str in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val or "", quoted):
+                continue
             seen_codes.add(key)
-            valid_cats.append(copy.deepcopy(item))
-        if valid_cats:
-            merged["subject_categories"] = valid_cats
+            seen_code_names.add(code_str)
+            merged_cats.append(copy.deepcopy(item))
+            added_any_cat = True
+        if added_any_cat:
+            merged["subject_categories"] = merged_cats
             fields_added.append("subject_categories")
 
     # Merge missing lot-level metadata (deadlines, items, requirements, conditions, lot budgets, etc.)

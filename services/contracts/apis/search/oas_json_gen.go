@@ -720,6 +720,12 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ObservedAt.Set {
+			e.FieldStart("observed_at")
+			s.ObservedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
 		if s.DeadlineAt.Set {
 			e.FieldStart("deadline_at")
 			s.DeadlineAt.Encode(e, json.EncodeDateTime)
@@ -863,31 +869,32 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [24]string{
+var jsonFieldsNameOfPublicHitSummary = [25]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
 	3:  "region_name",
 	4:  "published_at",
-	5:  "deadline_at",
-	6:  "doc_obtain_end_at",
-	7:  "budget_cny",
-	8:  "max_price_cny",
-	9:  "award_amount_cny",
-	10: "effective_amount_cny",
-	11: "buyer",
-	12: "winners",
-	13: "candidates",
-	14: "categories",
-	15: "evaluation_method",
-	16: "consortium_allowed",
-	17: "authorization_required",
-	18: "sme_policy",
-	19: "brands",
-	20: "semantic_tags",
-	21: "search_keywords",
-	22: "decision_brief",
-	23: "flexible_attributes",
+	5:  "observed_at",
+	6:  "deadline_at",
+	7:  "doc_obtain_end_at",
+	8:  "budget_cny",
+	9:  "max_price_cny",
+	10: "award_amount_cny",
+	11: "effective_amount_cny",
+	12: "buyer",
+	13: "winners",
+	14: "candidates",
+	15: "categories",
+	16: "evaluation_method",
+	17: "consortium_allowed",
+	18: "authorization_required",
+	19: "sme_policy",
+	20: "brands",
+	21: "semantic_tags",
+	22: "search_keywords",
+	23: "decision_brief",
+	24: "flexible_attributes",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -947,6 +954,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"published_at\"")
+			}
+		case "observed_at":
+			if err := func() error {
+				s.ObservedAt.Reset()
+				if err := s.ObservedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"observed_at\"")
 			}
 		case "deadline_at":
 			if err := func() error {

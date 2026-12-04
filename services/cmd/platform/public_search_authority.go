@@ -1218,16 +1218,46 @@ var junkBrands = map[string]bool{
 	"甘肃": true, "青海": true, "内蒙古": true, "宁夏": true, "新疆": true, "西藏": true,
 }
 
+type brandRuleSpec struct {
+	canonical string
+	aliases   []string
+}
+
 type canonicalBrandRule struct {
 	canonical string
 	re        *regexp.Regexp
 }
 
-var canonicalBrandRules = func() []canonicalBrandRule {
-	specs := []struct {
-		canonical string
-		aliases   []string
-	}{
+func compileBrandRules(specs []brandRuleSpec) []canonicalBrandRule {
+	rules := make([]canonicalBrandRule, 0, len(specs))
+	for _, spec := range specs {
+		aliases := append([]string(nil), spec.aliases...)
+		sort.Slice(aliases, func(i, j int) bool { return len(aliases[i]) > len(aliases[j]) })
+		parts := make([]string, 0, len(aliases))
+		for _, a := range aliases {
+			isASCII := true
+			for i := 0; i < len(a); i++ {
+				if a[i] >= 128 {
+					isASCII = false
+					break
+				}
+			}
+			escaped := regexp.QuoteMeta(a)
+			if isASCII {
+				escaped = `(?:^|[^A-Za-z0-9])` + escaped + `(?:$|[^A-Za-z0-9])`
+			}
+			parts = append(parts, escaped)
+		}
+		rules = append(rules, canonicalBrandRule{
+			canonical: spec.canonical,
+			re:        regexp.MustCompile(`(?i)` + strings.Join(parts, `|`)),
+		})
+	}
+	return rules
+}
+
+var (
+	canonicalBrandRules = compileBrandRules([]brandRuleSpec{
 		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
 		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
 		{"联影", []string{"联影", "联影医疗", "上海联影", "UIH"}},
@@ -1236,7 +1266,7 @@ var canonicalBrandRules = func() []canonicalBrandRule {
 		{"GE", []string{"GE", "GE医疗", "通用电气"}},
 		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
 		{"富士", []string{"富士", "富士胶片", "Fujifilm"}},
-		{"东软医疗", []string{"东软医疗", "东软", "Neusoft"}},
+		{"东软医疗", []string{"东软医疗", "东软医疗系统", "Neusoft Medical"}},
 		{"海康威视", []string{"海康威视", "海康", "Hikvision"}},
 		{"大华", []string{"大华", "大华股份", "Dahua"}},
 		{"新华三", []string{"新华三", "H3C", "紫光华智"}},
@@ -1277,40 +1307,55 @@ var canonicalBrandRules = func() []canonicalBrandRule {
 		{"施耐德", []string{"施耐德", "Schneider"}},
 		{"伊顿", []string{"伊顿", "Eaton"}},
 		{"维谛", []string{"维谛", "Vertiv"}},
-		{"麒麟", []string{"麒麟", "银河麒麟"}},
-		{"统信", []string{"统信", "UOS"}},
-		{"达梦", []string{"达梦"}},
+		{"麒麟", []string{"银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS"}},
+		{"统信", []string{"统信", "统信软件", "UOS"}},
+		{"达梦", []string{"达梦", "达梦数据库"}},
 		{"人大金仓", []string{"人大金仓"}},
 		{"格力", []string{"格力"}},
 		{"美的", []string{"美的"}},
 		{"海尔", []string{"海尔"}},
-	}
-	rules := make([]canonicalBrandRule, 0, len(specs))
-	for _, spec := range specs {
-		aliases := append([]string(nil), spec.aliases...)
-		sort.Slice(aliases, func(i, j int) bool { return len(aliases[i]) > len(aliases[j]) })
-		parts := make([]string, 0, len(aliases))
-		for _, a := range aliases {
-			isASCII := true
-			for i := 0; i < len(a); i++ {
-				if a[i] >= 128 {
-					isASCII = false
-					break
-				}
-			}
-			escaped := regexp.QuoteMeta(a)
-			if isASCII {
-				escaped = `(?:^|[^A-Za-z0-9])` + escaped + `(?:$|[^A-Za-z0-9])`
-			}
-			parts = append(parts, escaped)
-		}
-		rules = append(rules, canonicalBrandRule{
-			canonical: spec.canonical,
-			re:        regexp.MustCompile(`(?i)` + strings.Join(parts, `|`)),
-		})
-	}
-	return rules
-}()
+	})
+	strongTextBrandRules = compileBrandRules([]brandRuleSpec{
+		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
+		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
+		{"联影", []string{"联影", "联影医疗", "上海联影"}},
+		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
+		{"飞利浦", []string{"飞利浦", "Philips"}},
+		{"GE", []string{"GE医疗"}},
+		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
+		{"富士", []string{"富士胶片", "Fujifilm"}},
+		{"东软医疗", []string{"东软医疗", "东软医疗系统", "Neusoft Medical"}},
+		{"海康威视", []string{"海康威视", "Hikvision"}},
+		{"大华", []string{"大华股份", "Dahua"}},
+		{"新华三", []string{"新华三", "H3C", "紫光华智"}},
+		{"锐捷", []string{"锐捷网络", "Ruijie"}},
+		{"曙光", []string{"中科曙光", "Sugon"}},
+		{"超聚变", []string{"超聚变", "xFusion"}},
+		{"深信服", []string{"深信服", "Sangfor"}},
+		{"奇安信", []string{"奇安信"}},
+		{"启明星辰", []string{"启明星辰"}},
+		{"绿盟", []string{"绿盟科技"}},
+		{"天融信", []string{"天融信"}},
+		{"山石网科", []string{"山石网科"}},
+		{"迪普", []string{"迪普科技"}},
+		{"安恒", []string{"安恒信息"}},
+		{"希森美康", []string{"希森美康", "Sysmex"}},
+		{"贝克曼", []string{"贝克曼库尔特"}},
+		{"开立", []string{"开立医疗", "Sonoscape"}},
+		{"万东", []string{"万东医疗", "Wandong"}},
+		{"新华医疗", []string{"新华医疗", "Shinva"}},
+		{"美敦力", []string{"美敦力", "Medtronic"}},
+		{"史赛克", []string{"史赛克", "Stryker"}},
+		{"卡尔史托斯", []string{"卡尔史托斯"}},
+		{"施耐德", []string{"施耐德", "Schneider"}},
+		{"维谛", []string{"维谛", "Vertiv"}},
+		{"麒麟", []string{"银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS"}},
+		{"统信", []string{"统信软件", "UOS"}},
+		{"达梦", []string{"达梦数据库"}},
+		{"人大金仓", []string{"人大金仓"}},
+	})
+	medicalNeusoftRe = regexp.MustCompile(`(?i)东软|(?:^|[^A-Za-z0-9])Neusoft(?:$|[^A-Za-z0-9])`)
+)
 
 func normalizeBrand(raw string) string {
 	b := strings.TrimSpace(raw)
@@ -1320,14 +1365,17 @@ func normalizeBrand(raw string) string {
 	return b
 }
 
-func appendMatchingCanonicalBrands(dst []string, text string) []string {
+func appendMatchingBrands(dst []string, text string, rules []canonicalBrandRule, isMedical bool) []string {
 	if text == "" {
 		return dst
 	}
-	for _, rule := range canonicalBrandRules {
+	for _, rule := range rules {
 		if rule.re.MatchString(text) {
 			dst = append(dst, rule.canonical)
 		}
+	}
+	if isMedical && medicalNeusoftRe.MatchString(text) {
+		dst = append(dst, "东软医疗")
 	}
 	return dst
 }
@@ -1385,14 +1433,14 @@ func splitBrandsSafe(raw string) []string {
 	return parts
 }
 
-func appendSplitBrands(dst []string, raw string) []string {
+func appendSplitBrands(dst []string, raw string, isMedical bool) []string {
 	for _, part := range splitBrandsSafe(raw) {
 		if isJunkBrand(part) {
 			continue
 		}
 		if b := normalizeBrand(part); !isJunkBrand(b) {
 			dst = append(dst, b)
-			dst = appendMatchingCanonicalBrands(dst, b)
+			dst = appendMatchingBrands(dst, b, canonicalBrandRules, isMedical)
 		}
 	}
 	return dst
@@ -1400,16 +1448,26 @@ func appendSplitBrands(dst []string, raw string) []string {
 
 func (f publicFactFields) brands() []string {
 	var out []string
+	isMedical := f.hasCategory("medical_equipment")
+	if t := strings.TrimSpace(f.Title.Value); t != "" {
+		out = appendMatchingBrands(out, t, strongTextBrandRules, isMedical)
+	}
 	for _, lot := range f.Lots {
 		for _, item := range lot.Items {
 			if b := strings.TrimSpace(item.BrandRequired.Value); b != "" {
-				out = appendSplitBrands(out, b)
+				out = appendSplitBrands(out, b, isMedical)
+			}
+			if n := strings.TrimSpace(item.Name.Value); n != "" {
+				out = appendMatchingBrands(out, n, strongTextBrandRules, isMedical)
 			}
 		}
 		for _, br := range lot.BidResults {
 			for _, aitem := range br.AwardedItems {
 				if b := strings.TrimSpace(aitem.Brand.Value); b != "" {
-					out = appendSplitBrands(out, b)
+					out = appendSplitBrands(out, b, isMedical)
+				}
+				if n := strings.TrimSpace(aitem.Name.Value); n != "" {
+					out = appendMatchingBrands(out, n, strongTextBrandRules, isMedical)
 				}
 			}
 		}
@@ -1417,12 +1475,18 @@ func (f publicFactFields) brands() []string {
 	if f.Contract != nil {
 		for _, citem := range f.Contract.Items {
 			if b := strings.TrimSpace(citem.Brand.Value); b != "" {
-				out = appendSplitBrands(out, b)
+				out = appendSplitBrands(out, b, isMedical)
+			}
+			if n := strings.TrimSpace(citem.Name.Value); n != "" {
+				out = appendMatchingBrands(out, n, strongTextBrandRules, isMedical)
 			}
 		}
 	}
 	for _, kw := range f.searchKeywords() {
-		out = appendMatchingCanonicalBrands(out, kw)
+		out = appendMatchingBrands(out, kw, canonicalBrandRules, isMedical)
+	}
+	if brief := f.decisionBriefSummary(); brief != "" {
+		out = appendMatchingBrands(out, brief, strongTextBrandRules, isMedical)
 	}
 	return uniqueCappedStrings(out, 32, 512)
 }
@@ -1699,12 +1763,14 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	}
 	winnerNames, _ := f.winners()
 	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
-	if f.NoticeType == "candidate" {
-		summary.Candidates = f.candidates()
-	}
+	summary.Candidates = f.candidates()
 	if f.PublishedAt != nil && !f.PublishedAt.Value.IsZero() {
 		t := f.PublishedAt.Value.UTC()
 		summary.PublishedAt = &t
+	}
+	if f.ObservedAt != nil && !f.ObservedAt.IsZero() {
+		t := f.ObservedAt.UTC()
+		summary.ObservedAt = &t
 	}
 	if ddl, ok := f.earliestDeadline("bid_submission"); ok {
 		t := ddl.UTC()
@@ -1775,7 +1841,7 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		return false
 	}
 	return s.NoticeType != "" || s.ProcurementCategory != "" || s.Region != "" || s.RegionName != "" ||
-		s.PublishedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
+		s.PublishedAt != nil || s.ObservedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
 		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
@@ -1831,6 +1897,7 @@ func (f publicFactFields) searchableTexts(refID string, winnerNames []string, wi
 	}
 	out = append(out, f.semanticTags()...)
 	out = append(out, f.searchKeywords()...)
+	out = append(out, f.brands()...)
 	for _, fa := range f.FlexibleAttributes {
 		k := truncateUTF8Bytes(fa.Key, 64)
 		v := truncateUTF8Bytes(fa.Value, 256)

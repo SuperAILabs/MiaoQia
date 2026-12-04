@@ -673,6 +673,7 @@ type PublicHitSummary struct {
 	Region                OptString                                `json:"region"`
 	RegionName            OptString                                `json:"region_name"`
 	PublishedAt           OptDateTime                              `json:"published_at"`
+	ObservedAt            OptDateTime                              `json:"observed_at"`
 	DeadlineAt            OptDateTime                              `json:"deadline_at"`
 	DocObtainEndAt        OptDateTime                              `json:"doc_obtain_end_at"`
 	BudgetCny             OptFloat64                               `json:"budget_cny"`
@@ -717,6 +718,11 @@ func (s *PublicHitSummary) GetRegionName() OptString {
 // GetPublishedAt returns the value of PublishedAt.
 func (s *PublicHitSummary) GetPublishedAt() OptDateTime {
 	return s.PublishedAt
+}
+
+// GetObservedAt returns the value of ObservedAt.
+func (s *PublicHitSummary) GetObservedAt() OptDateTime {
+	return s.ObservedAt
 }
 
 // GetDeadlineAt returns the value of DeadlineAt.
@@ -837,6 +843,11 @@ func (s *PublicHitSummary) SetRegionName(val OptString) {
 // SetPublishedAt sets the value of PublishedAt.
 func (s *PublicHitSummary) SetPublishedAt(val OptDateTime) {
 	s.PublishedAt = val
+}
+
+// SetObservedAt sets the value of ObservedAt.
+func (s *PublicHitSummary) SetObservedAt(val OptDateTime) {
+	s.ObservedAt = val
 }
 
 // SetDeadlineAt sets the value of DeadlineAt.

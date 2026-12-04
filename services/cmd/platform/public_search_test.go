@@ -1463,4 +1463,82 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	if gotCands := bpFields.candidates(); !slices.Equal(gotCands, wantCands) {
 		t.Fatalf("Go candidates() parity mismatch: got=%v want=%v", gotCands, wantCands)
 	}
+
+	// Slice 4C parity & bugfixes:
+	// 1) Authority searchableTexts includes canonicalized brands (fixing keywords_any silent drops),
+	// 2) ambiguous brand tokens ("麒麟", "东软") require context,
+	// 3) strong unambiguous brands are harvested from title/decision_brief without LLM tokens,
+	// 4) buildNoticeHit exposes summary.ObservedAt (when PublishedAt is nil) and Candidates regardless of notice_type.
+	discAll := map[string]bool{"public:anhui": true}
+	refNotice := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000099", Version: "1"}
+	hkRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "tender",
+		"observed_at": "2026-12-04T08:00:00Z",
+		"title": {"value": "园区视频监控改造采购公告"},
+		"search_keywords": [{"keyword": "H3C核心交换机"}],
+		"lots": [{
+			"lot_key": "1",
+			"items": [{"name": {"value": "半球摄像机"}, "brand_required": {"value": "海康"}}],
+			"bid_results": [{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "候选甲公司"}}]
+		}],
+		"decision_brief": {"summary": "拟采用超聚变与海康威视配套方案，项目预算200万元。"}
+	}`
+	var hkFields publicFactFields
+	if err := json.Unmarshal([]byte(hkRaw), &hkFields); err != nil {
+		t.Fatal(err)
+	}
+	if !hkFields.matches(searchapi.PublicQuery{KeywordsAny: []string{"海康威视"}}, refNotice, discAll) {
+		t.Fatalf("expected canonicalized brand 海康威视 to pass keywords_any Authority parity")
+	}
+	if !hkFields.matches(searchapi.PublicQuery{KeywordsAny: []string{"新华三"}}, refNotice, discAll) {
+		t.Fatalf("expected canonicalized brand 新华三 to pass keywords_any Authority parity")
+	}
+	if !hkFields.matches(searchapi.PublicQuery{Brand: "超聚变"}, refNotice, discAll) {
+		t.Fatalf("expected strong brand 超聚变 from decision_brief to match query.brand")
+	}
+	hit := buildNoticeHit(refNotice, hkFields)
+	if hit.Summary == nil || hit.Summary.PublishedAt != nil || hit.Summary.ObservedAt == nil {
+		t.Fatalf("expected Summary.PublishedAt=nil and Summary.ObservedAt!=nil, got %+v", hit.Summary)
+	}
+	if !slices.Equal(hit.Summary.Candidates, wantCands[:1]) {
+		t.Fatalf("expected Summary.Candidates on tender hit, got %+v", hit.Summary.Candidates)
+	}
+
+	var kylinFalse, kylinTrue, neusoftIT, neusoftMed publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],
+		"notice_type":"tender","title":{"value":"麒麟水厂及麒麟复烤厂保洁服务招标公告"},
+		"search_keywords":[{"keyword":"麒麟复烤厂"},{"keyword":"麒麟水厂"}]
+	}`), &kylinFalse)
+	if kylinFalse.matches(searchapi.PublicQuery{Brand: "麒麟"}, refNotice, discAll) {
+		t.Fatalf("unexpected false-positive brand 麒麟 on 麒麟水厂/麒麟复烤厂")
+	}
+	_ = json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],
+		"notice_type":"tender","title":{"value":"银河麒麟操作系统采购项目"}
+	}`), &kylinTrue)
+	if !kylinTrue.matches(searchapi.PublicQuery{Brand: "麒麟"}, refNotice, discAll) {
+		t.Fatalf("expected 银河麒麟操作系统 to resolve canonical brand 麒麟")
+	}
+	_ = json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],
+		"notice_type":"candidate","title":{"value":"中国移动行业网关升级项目"},
+		"subject_categories":[{"category":{"code":"it_software"}}],
+		"search_keywords":[{"keyword":"东软网关"}]
+	}`), &neusoftIT)
+	if neusoftIT.matches(searchapi.PublicQuery{Brand: "东软医疗"}, refNotice, discAll) {
+		t.Fatalf("unexpected false-positive brand 东软医疗 on it_software 东软 notice")
+	}
+	_ = json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],
+		"notice_type":"tender","title":{"value":"东软128排CT设备维保项目"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}}],
+		"search_keywords":[{"keyword":"东软CT"}]
+	}`), &neusoftMed)
+	if !neusoftMed.matches(searchapi.PublicQuery{Brand: "东软医疗"}, refNotice, discAll) {
+		t.Fatalf("expected medical_equipment 东软 to resolve canonical brand 东软医疗")
+	}
 }

@@ -147,6 +147,7 @@ components:
         region: {type: string, minLength: 1, maxLength: 64}
         region_name: {type: string, minLength: 1, maxLength: 128}
         published_at: *instant
+        observed_at: *instant
         deadline_at: *instant
         doc_obtain_end_at: *instant
         budget_cny: *amountCny

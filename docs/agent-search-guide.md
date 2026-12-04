@@ -19,7 +19,7 @@
   - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
   - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
-  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`）。
+  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`）。
 
 ---
 

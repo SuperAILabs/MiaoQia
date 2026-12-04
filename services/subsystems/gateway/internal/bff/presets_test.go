@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +267,19 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	for _, p := range resDealer.Presets {
 		if p.ID == "SP-TENDER-PRICE-BENCHMARK" {
 			foundBench = true
+			if !slices.Contains(p.Request.Query.NoticeTypes, "candidate") {
+				t.Fatalf("expected SP-TENDER-PRICE-BENCHMARK to include candidate, got %+v", p.Request.Query.NoticeTypes)
+			}
+		}
+		if p.ID == "SP-TENDER-RECENT-WINNERS" {
+			if !slices.Contains(p.Request.Query.NoticeTypes, "candidate") {
+				t.Fatalf("expected SP-TENDER-RECENT-WINNERS to include candidate, got %+v", p.Request.Query.NoticeTypes)
+			}
+		}
+		if p.ID == "SP-TENDER-COMPETITOR-INTEL" {
+			if !slices.Contains(p.Request.Query.NoticeTypes, "candidate") || p.Request.Sort != string(searchapi.PublicSortResearch) {
+				t.Fatalf("expected SP-TENDER-COMPETITOR-INTEL to include candidate and sort=research, got types=%+v sort=%q", p.Request.Query.NoticeTypes, p.Request.Sort)
+			}
 		}
 		if p.ID == "SP-TENDER-LARGE-BID" {
 			foundLargeBid = true

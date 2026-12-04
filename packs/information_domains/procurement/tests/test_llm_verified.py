@@ -10,6 +10,7 @@ from miaoqia.sdk.validation import evidence_links, validate_extraction as valida
 from miaoqia_pack_procurement.extractors.llm_verified import (
     ModelVerifiedNoticeExtractor,
     is_complete_notice_fact,
+    merge_verified_fact,
     verify_model_extraction,
 )
 from miaoqia_pack_procurement.validation import validate
@@ -1735,3 +1736,53 @@ def test_slice4b_tighter_guards_bare_org_suffix_and_all_canonical_notice_types(m
         schema_doc = _with_public_meta(nf, ndoc)
         schema_doc["schema_version"] = "1.3.0"
         assert list(validator.iter_errors(schema_doc)) == [], f"schema errors for {nt}"
+
+
+def test_slice_4c_union_merge_subject_categories():
+    """Slice 4C: LLM /body subject_categories union-merge onto existing T+0 rule categories."""
+    doc = Document({
+        "snapshot_ref": "snp_" + "B" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某综合医院新建工程及配套采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "招标范围包括新建住院楼施工及彩色多普勒超声诊断仪采购安装。"},
+        ],
+    })
+    base_ctx = ExtractionContext(doc, "proc.tender-notice@0.5.3")
+    u0 = [u for u in doc.units() if u.block == 0][0]
+    title_span = u0.span(0, len(u0.text))
+    base_fact = {
+        "notice_type": "tender",
+        "title": base_ctx.text(title_span, method="rule"),
+        "subject_categories": [{
+            "category": {
+                "scheme": "miaoqia:procurement-subject",
+                "scheme_version": "1.0.0",
+                "code": "construction_engineering",
+                "confidence": 0.85,
+            },
+            "prov": base_ctx.prov(title_span, confidence=0.85, method="rule"),
+            "scope": "notice_subject",
+            "source_field": "/title/value",
+        }],
+    }
+    llm_ctx = ExtractionContext(doc, "proc.llm-cleaner@0.7.0")
+    llm_res = verify_model_extraction(doc, llm_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某综合医院新建工程及配套采购招标公告",
+        "subject_categories": [
+            {"code": "construction_engineering", "evidence_quote": "某综合医院新建工程及配套采购招标公告"},
+            {"code": "medical_equipment", "evidence_quote": "彩色多普勒超声诊断仪"},
+        ],
+    })
+    assert len(llm_res.facts) == 1
+    merged, merged_ev, fields_added = merge_verified_fact(
+        base_fact, base_ctx.evidence, llm_res.facts[0], llm_ctx.evidence, doc=doc,
+    )
+    codes = [item["category"]["code"] for item in merged.get("subject_categories") or []]
+    assert codes == ["construction_engineering", "medical_equipment"]
+    assert "subject_categories" in fields_added
+    assert set(merged_ev) == {ref for _, ref in evidence_links([merged])}
+    assert not validate_extraction(doc, [merged], merged_ev)

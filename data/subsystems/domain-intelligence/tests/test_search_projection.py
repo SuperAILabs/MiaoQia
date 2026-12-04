@@ -955,3 +955,49 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     assert "GE" not in meta_4b["brands"]
     for geo in ("北京", "深圳", "广东"):
         assert geo not in meta_4b["brands"]
+
+    # Slice 4C parity: ambiguous brand context guards + strong-brand zero-token scan.
+    kylin_false = {
+        "id": "ntc_01M89W00000000000000000014",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "麒麟水厂及麒麟复烤厂保洁服务招标公告"},
+        "search_keywords": [{"keyword": "麒麟复烤厂"}, {"keyword": "麒麟水厂"}],
+    }
+    assert "brands" not in extract_search_metadata_fields(kylin_false)
+
+    kylin_true = {
+        "id": "ntc_01M89W00000000000000000015",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "银河麒麟操作系统采购项目"},
+    }
+    assert extract_search_metadata_fields(kylin_true)["brands"] == ["麒麟"]
+
+    neusoft_it = {
+        "id": "ntc_01M89W00000000000000000016",
+        "version": 1,
+        "notice_type": "candidate",
+        "title": {"value": "中国移动行业网关升级项目"},
+        "subject_categories": [{"category": {"code": "it_software"}}],
+        "search_keywords": [{"keyword": "东软网关"}],
+    }
+    assert "brands" not in extract_search_metadata_fields(neusoft_it)
+
+    neusoft_med = {
+        "id": "ntc_01M89W00000000000000000017",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "东软128排CT设备维保项目"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+    }
+    assert extract_search_metadata_fields(neusoft_med)["brands"] == ["东软医疗"]
+
+    strong_brief = {
+        "id": "ntc_01M89W00000000000000000018",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "迈瑞彩超设备采购项目"},
+        "decision_brief": {"summary": "拟采用海康威视及超聚变方案完成园区与影像中心建设。"},
+    }
+    assert extract_search_metadata_fields(strong_brief)["brands"] == ["迈瑞", "海康威视", "超聚变"]

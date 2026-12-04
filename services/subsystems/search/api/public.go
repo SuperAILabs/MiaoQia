@@ -115,6 +115,7 @@ type PublicHitSummary struct {
 	Region                string                    `json:"region,omitempty"`
 	RegionName            string                    `json:"region_name,omitempty"`
 	PublishedAt           *time.Time                `json:"published_at,omitempty"`
+	ObservedAt            *time.Time                `json:"observed_at,omitempty"`
 	DeadlineAt            *time.Time                `json:"deadline_at,omitempty"`
 	DocObtainEndAt        *time.Time                `json:"doc_obtain_end_at,omitempty"`
 	BudgetCNY             *float64                  `json:"budget_cny,omitempty"`
