@@ -13,6 +13,16 @@ type UnimplementedHandler struct{}
 
 var _ Handler = UnimplementedHandler{}
 
+// AnalyzePublicSearch implements analyzePublicSearch operation.
+//
+// 按与 POST /v1/search
+// 一致的结构化查询条件对公开招采公告执行实时聚合统计，返回市场规模、金额分布与分位数、头部采购人/中标人/候选人/代理机构/品牌/区域/行业/标签排行及时间趋势。.
+//
+// POST /v1/search/analytics
+func (UnimplementedHandler) AnalyzePublicSearch(ctx context.Context, req *PublicAnalyticsRequest) (r *PublicAnalyticsResponse, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // SearchPublic implements searchPublic operation.
 //
 // 使用当前租户会话与来源权利核验候选。续页绑定查询、已认证身份和活动索引。.

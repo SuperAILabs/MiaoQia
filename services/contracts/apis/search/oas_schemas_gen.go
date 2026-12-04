@@ -176,6 +176,52 @@ func (o OptFloat64) Or(d float64) float64 {
 	return d
 }
 
+// NewOptInt returns new OptInt with value set to v.
+func NewOptInt(v int) OptInt {
+	return OptInt{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInt is optional int.
+type OptInt struct {
+	Value int
+	Set   bool
+}
+
+// IsSet returns true if OptInt was set.
+func (o OptInt) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInt) Reset() {
+	var v int
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInt) SetTo(v int) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInt) Get() (v int, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInt) Or(d int) int {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInt64 returns new OptInt64 with value set to v.
 func NewOptInt64(v int64) OptInt64 {
 	return OptInt64{
@@ -216,6 +262,190 @@ func (o OptInt64) Get() (v int64, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptInt64) Or(d int64) int64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicAnalyticsRequestAmountField returns new OptPublicAnalyticsRequestAmountField with value set to v.
+func NewOptPublicAnalyticsRequestAmountField(v PublicAnalyticsRequestAmountField) OptPublicAnalyticsRequestAmountField {
+	return OptPublicAnalyticsRequestAmountField{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsRequestAmountField is optional PublicAnalyticsRequestAmountField.
+type OptPublicAnalyticsRequestAmountField struct {
+	Value PublicAnalyticsRequestAmountField
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsRequestAmountField was set.
+func (o OptPublicAnalyticsRequestAmountField) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsRequestAmountField) Reset() {
+	var v PublicAnalyticsRequestAmountField
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsRequestAmountField) SetTo(v PublicAnalyticsRequestAmountField) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsRequestAmountField) Get() (v PublicAnalyticsRequestAmountField, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsRequestAmountField) Or(d PublicAnalyticsRequestAmountField) PublicAnalyticsRequestAmountField {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicAnalyticsRequestInterval returns new OptPublicAnalyticsRequestInterval with value set to v.
+func NewOptPublicAnalyticsRequestInterval(v PublicAnalyticsRequestInterval) OptPublicAnalyticsRequestInterval {
+	return OptPublicAnalyticsRequestInterval{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsRequestInterval is optional PublicAnalyticsRequestInterval.
+type OptPublicAnalyticsRequestInterval struct {
+	Value PublicAnalyticsRequestInterval
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsRequestInterval was set.
+func (o OptPublicAnalyticsRequestInterval) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsRequestInterval) Reset() {
+	var v PublicAnalyticsRequestInterval
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsRequestInterval) SetTo(v PublicAnalyticsRequestInterval) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsRequestInterval) Get() (v PublicAnalyticsRequestInterval, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsRequestInterval) Or(d PublicAnalyticsRequestInterval) PublicAnalyticsRequestInterval {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicAnalyticsRequestQueryKind returns new OptPublicAnalyticsRequestQueryKind with value set to v.
+func NewOptPublicAnalyticsRequestQueryKind(v PublicAnalyticsRequestQueryKind) OptPublicAnalyticsRequestQueryKind {
+	return OptPublicAnalyticsRequestQueryKind{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsRequestQueryKind is optional PublicAnalyticsRequestQueryKind.
+type OptPublicAnalyticsRequestQueryKind struct {
+	Value PublicAnalyticsRequestQueryKind
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsRequestQueryKind was set.
+func (o OptPublicAnalyticsRequestQueryKind) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsRequestQueryKind) Reset() {
+	var v PublicAnalyticsRequestQueryKind
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsRequestQueryKind) SetTo(v PublicAnalyticsRequestQueryKind) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsRequestQueryKind) Get() (v PublicAnalyticsRequestQueryKind, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsRequestQueryKind) Or(d PublicAnalyticsRequestQueryKind) PublicAnalyticsRequestQueryKind {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicAnalyticsRequestRankBy returns new OptPublicAnalyticsRequestRankBy with value set to v.
+func NewOptPublicAnalyticsRequestRankBy(v PublicAnalyticsRequestRankBy) OptPublicAnalyticsRequestRankBy {
+	return OptPublicAnalyticsRequestRankBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsRequestRankBy is optional PublicAnalyticsRequestRankBy.
+type OptPublicAnalyticsRequestRankBy struct {
+	Value PublicAnalyticsRequestRankBy
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsRequestRankBy was set.
+func (o OptPublicAnalyticsRequestRankBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsRequestRankBy) Reset() {
+	var v PublicAnalyticsRequestRankBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsRequestRankBy) SetTo(v PublicAnalyticsRequestRankBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsRequestRankBy) Get() (v PublicAnalyticsRequestRankBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsRequestRankBy) Or(d PublicAnalyticsRequestRankBy) PublicAnalyticsRequestRankBy {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -673,6 +903,1434 @@ func (s *ProblemStatusCode) SetStatusCode(val int) {
 // SetResponse sets the value of Response.
 func (s *ProblemStatusCode) SetResponse(val Problem) {
 	s.Response = val
+}
+
+// Ref: #/components/schemas/PublicAmountStats
+type PublicAmountStats struct {
+	PricedCount int64      `json:"priced_count"`
+	SumCny      float64    `json:"sum_cny"`
+	AvgCny      OptFloat64 `json:"avg_cny"`
+	MinCny      OptFloat64 `json:"min_cny"`
+	MaxCny      OptFloat64 `json:"max_cny"`
+	P25Cny      OptFloat64 `json:"p25_cny"`
+	P50Cny      OptFloat64 `json:"p50_cny"`
+	P75Cny      OptFloat64 `json:"p75_cny"`
+	P90Cny      OptFloat64 `json:"p90_cny"`
+}
+
+// GetPricedCount returns the value of PricedCount.
+func (s *PublicAmountStats) GetPricedCount() int64 {
+	return s.PricedCount
+}
+
+// GetSumCny returns the value of SumCny.
+func (s *PublicAmountStats) GetSumCny() float64 {
+	return s.SumCny
+}
+
+// GetAvgCny returns the value of AvgCny.
+func (s *PublicAmountStats) GetAvgCny() OptFloat64 {
+	return s.AvgCny
+}
+
+// GetMinCny returns the value of MinCny.
+func (s *PublicAmountStats) GetMinCny() OptFloat64 {
+	return s.MinCny
+}
+
+// GetMaxCny returns the value of MaxCny.
+func (s *PublicAmountStats) GetMaxCny() OptFloat64 {
+	return s.MaxCny
+}
+
+// GetP25Cny returns the value of P25Cny.
+func (s *PublicAmountStats) GetP25Cny() OptFloat64 {
+	return s.P25Cny
+}
+
+// GetP50Cny returns the value of P50Cny.
+func (s *PublicAmountStats) GetP50Cny() OptFloat64 {
+	return s.P50Cny
+}
+
+// GetP75Cny returns the value of P75Cny.
+func (s *PublicAmountStats) GetP75Cny() OptFloat64 {
+	return s.P75Cny
+}
+
+// GetP90Cny returns the value of P90Cny.
+func (s *PublicAmountStats) GetP90Cny() OptFloat64 {
+	return s.P90Cny
+}
+
+// SetPricedCount sets the value of PricedCount.
+func (s *PublicAmountStats) SetPricedCount(val int64) {
+	s.PricedCount = val
+}
+
+// SetSumCny sets the value of SumCny.
+func (s *PublicAmountStats) SetSumCny(val float64) {
+	s.SumCny = val
+}
+
+// SetAvgCny sets the value of AvgCny.
+func (s *PublicAmountStats) SetAvgCny(val OptFloat64) {
+	s.AvgCny = val
+}
+
+// SetMinCny sets the value of MinCny.
+func (s *PublicAmountStats) SetMinCny(val OptFloat64) {
+	s.MinCny = val
+}
+
+// SetMaxCny sets the value of MaxCny.
+func (s *PublicAmountStats) SetMaxCny(val OptFloat64) {
+	s.MaxCny = val
+}
+
+// SetP25Cny sets the value of P25Cny.
+func (s *PublicAmountStats) SetP25Cny(val OptFloat64) {
+	s.P25Cny = val
+}
+
+// SetP50Cny sets the value of P50Cny.
+func (s *PublicAmountStats) SetP50Cny(val OptFloat64) {
+	s.P50Cny = val
+}
+
+// SetP75Cny sets the value of P75Cny.
+func (s *PublicAmountStats) SetP75Cny(val OptFloat64) {
+	s.P75Cny = val
+}
+
+// SetP90Cny sets the value of P90Cny.
+func (s *PublicAmountStats) SetP90Cny(val OptFloat64) {
+	s.P90Cny = val
+}
+
+// Ref: #/components/schemas/PublicAnalyticsBucket
+type PublicAnalyticsBucket struct {
+	Value        string    `json:"value"`
+	Label        OptString `json:"label"`
+	NoticeCount  int64     `json:"notice_count"`
+	ProjectCount int64     `json:"project_count"`
+	AmountSumCny float64   `json:"amount_sum_cny"`
+}
+
+// GetValue returns the value of Value.
+func (s *PublicAnalyticsBucket) GetValue() string {
+	return s.Value
+}
+
+// GetLabel returns the value of Label.
+func (s *PublicAnalyticsBucket) GetLabel() OptString {
+	return s.Label
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *PublicAnalyticsBucket) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetProjectCount returns the value of ProjectCount.
+func (s *PublicAnalyticsBucket) GetProjectCount() int64 {
+	return s.ProjectCount
+}
+
+// GetAmountSumCny returns the value of AmountSumCny.
+func (s *PublicAnalyticsBucket) GetAmountSumCny() float64 {
+	return s.AmountSumCny
+}
+
+// SetValue sets the value of Value.
+func (s *PublicAnalyticsBucket) SetValue(val string) {
+	s.Value = val
+}
+
+// SetLabel sets the value of Label.
+func (s *PublicAnalyticsBucket) SetLabel(val OptString) {
+	s.Label = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *PublicAnalyticsBucket) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetProjectCount sets the value of ProjectCount.
+func (s *PublicAnalyticsBucket) SetProjectCount(val int64) {
+	s.ProjectCount = val
+}
+
+// SetAmountSumCny sets the value of AmountSumCny.
+func (s *PublicAnalyticsBucket) SetAmountSumCny(val float64) {
+	s.AmountSumCny = val
+}
+
+// Ref: #/components/schemas/PublicAnalyticsRequest
+type PublicAnalyticsRequest struct {
+	// 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
+	// 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
+	// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+	// 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
+	// 含边界，before/deadline_before/doc_obtain_before
+	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
+	// 按有效金额（预算→最高限价→中标/合同额）筛选。.
+	Query       PublicAnalyticsRequestQuery          `json:"query"`
+	AmountField OptPublicAnalyticsRequestAmountField `json:"amount_field"`
+	Interval    OptPublicAnalyticsRequestInterval    `json:"interval"`
+	RankBy      OptPublicAnalyticsRequestRankBy      `json:"rank_by"`
+	TopN        OptInt                               `json:"top_n"`
+}
+
+// GetQuery returns the value of Query.
+func (s *PublicAnalyticsRequest) GetQuery() PublicAnalyticsRequestQuery {
+	return s.Query
+}
+
+// GetAmountField returns the value of AmountField.
+func (s *PublicAnalyticsRequest) GetAmountField() OptPublicAnalyticsRequestAmountField {
+	return s.AmountField
+}
+
+// GetInterval returns the value of Interval.
+func (s *PublicAnalyticsRequest) GetInterval() OptPublicAnalyticsRequestInterval {
+	return s.Interval
+}
+
+// GetRankBy returns the value of RankBy.
+func (s *PublicAnalyticsRequest) GetRankBy() OptPublicAnalyticsRequestRankBy {
+	return s.RankBy
+}
+
+// GetTopN returns the value of TopN.
+func (s *PublicAnalyticsRequest) GetTopN() OptInt {
+	return s.TopN
+}
+
+// SetQuery sets the value of Query.
+func (s *PublicAnalyticsRequest) SetQuery(val PublicAnalyticsRequestQuery) {
+	s.Query = val
+}
+
+// SetAmountField sets the value of AmountField.
+func (s *PublicAnalyticsRequest) SetAmountField(val OptPublicAnalyticsRequestAmountField) {
+	s.AmountField = val
+}
+
+// SetInterval sets the value of Interval.
+func (s *PublicAnalyticsRequest) SetInterval(val OptPublicAnalyticsRequestInterval) {
+	s.Interval = val
+}
+
+// SetRankBy sets the value of RankBy.
+func (s *PublicAnalyticsRequest) SetRankBy(val OptPublicAnalyticsRequestRankBy) {
+	s.RankBy = val
+}
+
+// SetTopN sets the value of TopN.
+func (s *PublicAnalyticsRequest) SetTopN(val OptInt) {
+	s.TopN = val
+}
+
+type PublicAnalyticsRequestAmountField string
+
+const (
+	PublicAnalyticsRequestAmountFieldEffective PublicAnalyticsRequestAmountField = "effective"
+	PublicAnalyticsRequestAmountFieldBudget    PublicAnalyticsRequestAmountField = "budget"
+	PublicAnalyticsRequestAmountFieldMaxPrice  PublicAnalyticsRequestAmountField = "max_price"
+	PublicAnalyticsRequestAmountFieldAward     PublicAnalyticsRequestAmountField = "award"
+)
+
+// AllValues returns all PublicAnalyticsRequestAmountField values.
+func (PublicAnalyticsRequestAmountField) AllValues() []PublicAnalyticsRequestAmountField {
+	return []PublicAnalyticsRequestAmountField{
+		PublicAnalyticsRequestAmountFieldEffective,
+		PublicAnalyticsRequestAmountFieldBudget,
+		PublicAnalyticsRequestAmountFieldMaxPrice,
+		PublicAnalyticsRequestAmountFieldAward,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsRequestAmountField) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsRequestAmountFieldEffective:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldBudget:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldMaxPrice:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldAward:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsRequestAmountField) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsRequestAmountField(data) {
+	case PublicAnalyticsRequestAmountFieldEffective:
+		*s = PublicAnalyticsRequestAmountFieldEffective
+		return nil
+	case PublicAnalyticsRequestAmountFieldBudget:
+		*s = PublicAnalyticsRequestAmountFieldBudget
+		return nil
+	case PublicAnalyticsRequestAmountFieldMaxPrice:
+		*s = PublicAnalyticsRequestAmountFieldMaxPrice
+		return nil
+	case PublicAnalyticsRequestAmountFieldAward:
+		*s = PublicAnalyticsRequestAmountFieldAward
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PublicAnalyticsRequestInterval string
+
+const (
+	PublicAnalyticsRequestIntervalDay   PublicAnalyticsRequestInterval = "day"
+	PublicAnalyticsRequestIntervalWeek  PublicAnalyticsRequestInterval = "week"
+	PublicAnalyticsRequestIntervalMonth PublicAnalyticsRequestInterval = "month"
+)
+
+// AllValues returns all PublicAnalyticsRequestInterval values.
+func (PublicAnalyticsRequestInterval) AllValues() []PublicAnalyticsRequestInterval {
+	return []PublicAnalyticsRequestInterval{
+		PublicAnalyticsRequestIntervalDay,
+		PublicAnalyticsRequestIntervalWeek,
+		PublicAnalyticsRequestIntervalMonth,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsRequestInterval) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsRequestIntervalDay:
+		return []byte(s), nil
+	case PublicAnalyticsRequestIntervalWeek:
+		return []byte(s), nil
+	case PublicAnalyticsRequestIntervalMonth:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsRequestInterval) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsRequestInterval(data) {
+	case PublicAnalyticsRequestIntervalDay:
+		*s = PublicAnalyticsRequestIntervalDay
+		return nil
+	case PublicAnalyticsRequestIntervalWeek:
+		*s = PublicAnalyticsRequestIntervalWeek
+		return nil
+	case PublicAnalyticsRequestIntervalMonth:
+		*s = PublicAnalyticsRequestIntervalMonth
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
+// 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
+// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+// 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
+// 含边界，before/deadline_before/doc_obtain_before
+// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
+// 按有效金额（预算→最高限价→中标/合同额）筛选。.
+type PublicAnalyticsRequestQuery struct {
+	Kind                  OptPublicAnalyticsRequestQueryKind `json:"kind"`
+	Text                  OptString                          `json:"text"`
+	Identifier            OptString                          `json:"identifier"`
+	Domain                OptString                          `json:"domain"`
+	KeywordsAny           []string                           `json:"keywords_any"`
+	KeywordsAll           []string                           `json:"keywords_all"`
+	ExcludeKeywords       []string                           `json:"exclude_keywords"`
+	TitleKeywords         []string                           `json:"title_keywords"`
+	Region                OptString                          `json:"region"`
+	Regions               []string                           `json:"regions"`
+	NoticeType            OptString                          `json:"notice_type"`
+	NoticeTypes           []string                           `json:"notice_types"`
+	ProcurementCategory   OptString                          `json:"procurement_category"`
+	ProcurementCategories []string                           `json:"procurement_categories"`
+	Category              OptString                          `json:"category"`
+	Categories            []string                           `json:"categories"`
+	Method                OptString                          `json:"method"`
+	Methods               []string                           `json:"methods"`
+	TradingSystem         OptString                          `json:"trading_system"`
+	TradingSystems        []string                           `json:"trading_systems"`
+	Buyer                 OptString                          `json:"buyer"`
+	Agency                OptString                          `json:"agency"`
+	ProjectOwner          OptString                          `json:"project_owner"`
+	Winner                OptString                          `json:"winner"`
+	SingleSourceSupplier  OptString                          `json:"single_source_supplier"`
+	FundingSource         OptString                          `json:"funding_source"`
+	Brand                 OptString                          `json:"brand"`
+	Requirement           OptString                          `json:"requirement"`
+	SmePolicy             OptString                          `json:"sme_policy"`
+	Tag                   OptString                          `json:"tag"`
+	Tags                  []string                           `json:"tags"`
+	EvaluationMethod      OptString                          `json:"evaluation_method"`
+	EvaluationMethods     []string                           `json:"evaluation_methods"`
+	ConsortiumAllowed     OptBool                            `json:"consortium_allowed"`
+	AuthorizationRequired OptBool                            `json:"authorization_required"`
+	MinBudgetCny          OptFloat64                         `json:"min_budget_cny"`
+	MaxBudgetCny          OptFloat64                         `json:"max_budget_cny"`
+	MinMaxPriceCny        OptFloat64                         `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptFloat64                         `json:"max_max_price_cny"`
+	MinAwardCny           OptFloat64                         `json:"min_award_cny"`
+	MaxAwardCny           OptFloat64                         `json:"max_award_cny"`
+	MinAmountCny          OptFloat64                         `json:"min_amount_cny"`
+	MaxAmountCny          OptFloat64                         `json:"max_amount_cny"`
+	From                  OptDateTime                        `json:"from"`
+	Before                OptDateTime                        `json:"before"`
+	DeadlineFrom          OptDateTime                        `json:"deadline_from"`
+	DeadlineBefore        OptDateTime                        `json:"deadline_before"`
+	DocObtainFrom         OptDateTime                        `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime                        `json:"doc_obtain_before"`
+	ProjectID             OptString                          `json:"project_id"`
+	ProjectStage          OptString                          `json:"project_stage"`
+	ProjectStages         []string                           `json:"project_stages"`
+}
+
+// GetKind returns the value of Kind.
+func (s *PublicAnalyticsRequestQuery) GetKind() OptPublicAnalyticsRequestQueryKind {
+	return s.Kind
+}
+
+// GetText returns the value of Text.
+func (s *PublicAnalyticsRequestQuery) GetText() OptString {
+	return s.Text
+}
+
+// GetIdentifier returns the value of Identifier.
+func (s *PublicAnalyticsRequestQuery) GetIdentifier() OptString {
+	return s.Identifier
+}
+
+// GetDomain returns the value of Domain.
+func (s *PublicAnalyticsRequestQuery) GetDomain() OptString {
+	return s.Domain
+}
+
+// GetKeywordsAny returns the value of KeywordsAny.
+func (s *PublicAnalyticsRequestQuery) GetKeywordsAny() []string {
+	return s.KeywordsAny
+}
+
+// GetKeywordsAll returns the value of KeywordsAll.
+func (s *PublicAnalyticsRequestQuery) GetKeywordsAll() []string {
+	return s.KeywordsAll
+}
+
+// GetExcludeKeywords returns the value of ExcludeKeywords.
+func (s *PublicAnalyticsRequestQuery) GetExcludeKeywords() []string {
+	return s.ExcludeKeywords
+}
+
+// GetTitleKeywords returns the value of TitleKeywords.
+func (s *PublicAnalyticsRequestQuery) GetTitleKeywords() []string {
+	return s.TitleKeywords
+}
+
+// GetRegion returns the value of Region.
+func (s *PublicAnalyticsRequestQuery) GetRegion() OptString {
+	return s.Region
+}
+
+// GetRegions returns the value of Regions.
+func (s *PublicAnalyticsRequestQuery) GetRegions() []string {
+	return s.Regions
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *PublicAnalyticsRequestQuery) GetNoticeType() OptString {
+	return s.NoticeType
+}
+
+// GetNoticeTypes returns the value of NoticeTypes.
+func (s *PublicAnalyticsRequestQuery) GetNoticeTypes() []string {
+	return s.NoticeTypes
+}
+
+// GetProcurementCategory returns the value of ProcurementCategory.
+func (s *PublicAnalyticsRequestQuery) GetProcurementCategory() OptString {
+	return s.ProcurementCategory
+}
+
+// GetProcurementCategories returns the value of ProcurementCategories.
+func (s *PublicAnalyticsRequestQuery) GetProcurementCategories() []string {
+	return s.ProcurementCategories
+}
+
+// GetCategory returns the value of Category.
+func (s *PublicAnalyticsRequestQuery) GetCategory() OptString {
+	return s.Category
+}
+
+// GetCategories returns the value of Categories.
+func (s *PublicAnalyticsRequestQuery) GetCategories() []string {
+	return s.Categories
+}
+
+// GetMethod returns the value of Method.
+func (s *PublicAnalyticsRequestQuery) GetMethod() OptString {
+	return s.Method
+}
+
+// GetMethods returns the value of Methods.
+func (s *PublicAnalyticsRequestQuery) GetMethods() []string {
+	return s.Methods
+}
+
+// GetTradingSystem returns the value of TradingSystem.
+func (s *PublicAnalyticsRequestQuery) GetTradingSystem() OptString {
+	return s.TradingSystem
+}
+
+// GetTradingSystems returns the value of TradingSystems.
+func (s *PublicAnalyticsRequestQuery) GetTradingSystems() []string {
+	return s.TradingSystems
+}
+
+// GetBuyer returns the value of Buyer.
+func (s *PublicAnalyticsRequestQuery) GetBuyer() OptString {
+	return s.Buyer
+}
+
+// GetAgency returns the value of Agency.
+func (s *PublicAnalyticsRequestQuery) GetAgency() OptString {
+	return s.Agency
+}
+
+// GetProjectOwner returns the value of ProjectOwner.
+func (s *PublicAnalyticsRequestQuery) GetProjectOwner() OptString {
+	return s.ProjectOwner
+}
+
+// GetWinner returns the value of Winner.
+func (s *PublicAnalyticsRequestQuery) GetWinner() OptString {
+	return s.Winner
+}
+
+// GetSingleSourceSupplier returns the value of SingleSourceSupplier.
+func (s *PublicAnalyticsRequestQuery) GetSingleSourceSupplier() OptString {
+	return s.SingleSourceSupplier
+}
+
+// GetFundingSource returns the value of FundingSource.
+func (s *PublicAnalyticsRequestQuery) GetFundingSource() OptString {
+	return s.FundingSource
+}
+
+// GetBrand returns the value of Brand.
+func (s *PublicAnalyticsRequestQuery) GetBrand() OptString {
+	return s.Brand
+}
+
+// GetRequirement returns the value of Requirement.
+func (s *PublicAnalyticsRequestQuery) GetRequirement() OptString {
+	return s.Requirement
+}
+
+// GetSmePolicy returns the value of SmePolicy.
+func (s *PublicAnalyticsRequestQuery) GetSmePolicy() OptString {
+	return s.SmePolicy
+}
+
+// GetTag returns the value of Tag.
+func (s *PublicAnalyticsRequestQuery) GetTag() OptString {
+	return s.Tag
+}
+
+// GetTags returns the value of Tags.
+func (s *PublicAnalyticsRequestQuery) GetTags() []string {
+	return s.Tags
+}
+
+// GetEvaluationMethod returns the value of EvaluationMethod.
+func (s *PublicAnalyticsRequestQuery) GetEvaluationMethod() OptString {
+	return s.EvaluationMethod
+}
+
+// GetEvaluationMethods returns the value of EvaluationMethods.
+func (s *PublicAnalyticsRequestQuery) GetEvaluationMethods() []string {
+	return s.EvaluationMethods
+}
+
+// GetConsortiumAllowed returns the value of ConsortiumAllowed.
+func (s *PublicAnalyticsRequestQuery) GetConsortiumAllowed() OptBool {
+	return s.ConsortiumAllowed
+}
+
+// GetAuthorizationRequired returns the value of AuthorizationRequired.
+func (s *PublicAnalyticsRequestQuery) GetAuthorizationRequired() OptBool {
+	return s.AuthorizationRequired
+}
+
+// GetMinBudgetCny returns the value of MinBudgetCny.
+func (s *PublicAnalyticsRequestQuery) GetMinBudgetCny() OptFloat64 {
+	return s.MinBudgetCny
+}
+
+// GetMaxBudgetCny returns the value of MaxBudgetCny.
+func (s *PublicAnalyticsRequestQuery) GetMaxBudgetCny() OptFloat64 {
+	return s.MaxBudgetCny
+}
+
+// GetMinMaxPriceCny returns the value of MinMaxPriceCny.
+func (s *PublicAnalyticsRequestQuery) GetMinMaxPriceCny() OptFloat64 {
+	return s.MinMaxPriceCny
+}
+
+// GetMaxMaxPriceCny returns the value of MaxMaxPriceCny.
+func (s *PublicAnalyticsRequestQuery) GetMaxMaxPriceCny() OptFloat64 {
+	return s.MaxMaxPriceCny
+}
+
+// GetMinAwardCny returns the value of MinAwardCny.
+func (s *PublicAnalyticsRequestQuery) GetMinAwardCny() OptFloat64 {
+	return s.MinAwardCny
+}
+
+// GetMaxAwardCny returns the value of MaxAwardCny.
+func (s *PublicAnalyticsRequestQuery) GetMaxAwardCny() OptFloat64 {
+	return s.MaxAwardCny
+}
+
+// GetMinAmountCny returns the value of MinAmountCny.
+func (s *PublicAnalyticsRequestQuery) GetMinAmountCny() OptFloat64 {
+	return s.MinAmountCny
+}
+
+// GetMaxAmountCny returns the value of MaxAmountCny.
+func (s *PublicAnalyticsRequestQuery) GetMaxAmountCny() OptFloat64 {
+	return s.MaxAmountCny
+}
+
+// GetFrom returns the value of From.
+func (s *PublicAnalyticsRequestQuery) GetFrom() OptDateTime {
+	return s.From
+}
+
+// GetBefore returns the value of Before.
+func (s *PublicAnalyticsRequestQuery) GetBefore() OptDateTime {
+	return s.Before
+}
+
+// GetDeadlineFrom returns the value of DeadlineFrom.
+func (s *PublicAnalyticsRequestQuery) GetDeadlineFrom() OptDateTime {
+	return s.DeadlineFrom
+}
+
+// GetDeadlineBefore returns the value of DeadlineBefore.
+func (s *PublicAnalyticsRequestQuery) GetDeadlineBefore() OptDateTime {
+	return s.DeadlineBefore
+}
+
+// GetDocObtainFrom returns the value of DocObtainFrom.
+func (s *PublicAnalyticsRequestQuery) GetDocObtainFrom() OptDateTime {
+	return s.DocObtainFrom
+}
+
+// GetDocObtainBefore returns the value of DocObtainBefore.
+func (s *PublicAnalyticsRequestQuery) GetDocObtainBefore() OptDateTime {
+	return s.DocObtainBefore
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *PublicAnalyticsRequestQuery) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *PublicAnalyticsRequestQuery) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
+// GetProjectStages returns the value of ProjectStages.
+func (s *PublicAnalyticsRequestQuery) GetProjectStages() []string {
+	return s.ProjectStages
+}
+
+// SetKind sets the value of Kind.
+func (s *PublicAnalyticsRequestQuery) SetKind(val OptPublicAnalyticsRequestQueryKind) {
+	s.Kind = val
+}
+
+// SetText sets the value of Text.
+func (s *PublicAnalyticsRequestQuery) SetText(val OptString) {
+	s.Text = val
+}
+
+// SetIdentifier sets the value of Identifier.
+func (s *PublicAnalyticsRequestQuery) SetIdentifier(val OptString) {
+	s.Identifier = val
+}
+
+// SetDomain sets the value of Domain.
+func (s *PublicAnalyticsRequestQuery) SetDomain(val OptString) {
+	s.Domain = val
+}
+
+// SetKeywordsAny sets the value of KeywordsAny.
+func (s *PublicAnalyticsRequestQuery) SetKeywordsAny(val []string) {
+	s.KeywordsAny = val
+}
+
+// SetKeywordsAll sets the value of KeywordsAll.
+func (s *PublicAnalyticsRequestQuery) SetKeywordsAll(val []string) {
+	s.KeywordsAll = val
+}
+
+// SetExcludeKeywords sets the value of ExcludeKeywords.
+func (s *PublicAnalyticsRequestQuery) SetExcludeKeywords(val []string) {
+	s.ExcludeKeywords = val
+}
+
+// SetTitleKeywords sets the value of TitleKeywords.
+func (s *PublicAnalyticsRequestQuery) SetTitleKeywords(val []string) {
+	s.TitleKeywords = val
+}
+
+// SetRegion sets the value of Region.
+func (s *PublicAnalyticsRequestQuery) SetRegion(val OptString) {
+	s.Region = val
+}
+
+// SetRegions sets the value of Regions.
+func (s *PublicAnalyticsRequestQuery) SetRegions(val []string) {
+	s.Regions = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *PublicAnalyticsRequestQuery) SetNoticeType(val OptString) {
+	s.NoticeType = val
+}
+
+// SetNoticeTypes sets the value of NoticeTypes.
+func (s *PublicAnalyticsRequestQuery) SetNoticeTypes(val []string) {
+	s.NoticeTypes = val
+}
+
+// SetProcurementCategory sets the value of ProcurementCategory.
+func (s *PublicAnalyticsRequestQuery) SetProcurementCategory(val OptString) {
+	s.ProcurementCategory = val
+}
+
+// SetProcurementCategories sets the value of ProcurementCategories.
+func (s *PublicAnalyticsRequestQuery) SetProcurementCategories(val []string) {
+	s.ProcurementCategories = val
+}
+
+// SetCategory sets the value of Category.
+func (s *PublicAnalyticsRequestQuery) SetCategory(val OptString) {
+	s.Category = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *PublicAnalyticsRequestQuery) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetMethod sets the value of Method.
+func (s *PublicAnalyticsRequestQuery) SetMethod(val OptString) {
+	s.Method = val
+}
+
+// SetMethods sets the value of Methods.
+func (s *PublicAnalyticsRequestQuery) SetMethods(val []string) {
+	s.Methods = val
+}
+
+// SetTradingSystem sets the value of TradingSystem.
+func (s *PublicAnalyticsRequestQuery) SetTradingSystem(val OptString) {
+	s.TradingSystem = val
+}
+
+// SetTradingSystems sets the value of TradingSystems.
+func (s *PublicAnalyticsRequestQuery) SetTradingSystems(val []string) {
+	s.TradingSystems = val
+}
+
+// SetBuyer sets the value of Buyer.
+func (s *PublicAnalyticsRequestQuery) SetBuyer(val OptString) {
+	s.Buyer = val
+}
+
+// SetAgency sets the value of Agency.
+func (s *PublicAnalyticsRequestQuery) SetAgency(val OptString) {
+	s.Agency = val
+}
+
+// SetProjectOwner sets the value of ProjectOwner.
+func (s *PublicAnalyticsRequestQuery) SetProjectOwner(val OptString) {
+	s.ProjectOwner = val
+}
+
+// SetWinner sets the value of Winner.
+func (s *PublicAnalyticsRequestQuery) SetWinner(val OptString) {
+	s.Winner = val
+}
+
+// SetSingleSourceSupplier sets the value of SingleSourceSupplier.
+func (s *PublicAnalyticsRequestQuery) SetSingleSourceSupplier(val OptString) {
+	s.SingleSourceSupplier = val
+}
+
+// SetFundingSource sets the value of FundingSource.
+func (s *PublicAnalyticsRequestQuery) SetFundingSource(val OptString) {
+	s.FundingSource = val
+}
+
+// SetBrand sets the value of Brand.
+func (s *PublicAnalyticsRequestQuery) SetBrand(val OptString) {
+	s.Brand = val
+}
+
+// SetRequirement sets the value of Requirement.
+func (s *PublicAnalyticsRequestQuery) SetRequirement(val OptString) {
+	s.Requirement = val
+}
+
+// SetSmePolicy sets the value of SmePolicy.
+func (s *PublicAnalyticsRequestQuery) SetSmePolicy(val OptString) {
+	s.SmePolicy = val
+}
+
+// SetTag sets the value of Tag.
+func (s *PublicAnalyticsRequestQuery) SetTag(val OptString) {
+	s.Tag = val
+}
+
+// SetTags sets the value of Tags.
+func (s *PublicAnalyticsRequestQuery) SetTags(val []string) {
+	s.Tags = val
+}
+
+// SetEvaluationMethod sets the value of EvaluationMethod.
+func (s *PublicAnalyticsRequestQuery) SetEvaluationMethod(val OptString) {
+	s.EvaluationMethod = val
+}
+
+// SetEvaluationMethods sets the value of EvaluationMethods.
+func (s *PublicAnalyticsRequestQuery) SetEvaluationMethods(val []string) {
+	s.EvaluationMethods = val
+}
+
+// SetConsortiumAllowed sets the value of ConsortiumAllowed.
+func (s *PublicAnalyticsRequestQuery) SetConsortiumAllowed(val OptBool) {
+	s.ConsortiumAllowed = val
+}
+
+// SetAuthorizationRequired sets the value of AuthorizationRequired.
+func (s *PublicAnalyticsRequestQuery) SetAuthorizationRequired(val OptBool) {
+	s.AuthorizationRequired = val
+}
+
+// SetMinBudgetCny sets the value of MinBudgetCny.
+func (s *PublicAnalyticsRequestQuery) SetMinBudgetCny(val OptFloat64) {
+	s.MinBudgetCny = val
+}
+
+// SetMaxBudgetCny sets the value of MaxBudgetCny.
+func (s *PublicAnalyticsRequestQuery) SetMaxBudgetCny(val OptFloat64) {
+	s.MaxBudgetCny = val
+}
+
+// SetMinMaxPriceCny sets the value of MinMaxPriceCny.
+func (s *PublicAnalyticsRequestQuery) SetMinMaxPriceCny(val OptFloat64) {
+	s.MinMaxPriceCny = val
+}
+
+// SetMaxMaxPriceCny sets the value of MaxMaxPriceCny.
+func (s *PublicAnalyticsRequestQuery) SetMaxMaxPriceCny(val OptFloat64) {
+	s.MaxMaxPriceCny = val
+}
+
+// SetMinAwardCny sets the value of MinAwardCny.
+func (s *PublicAnalyticsRequestQuery) SetMinAwardCny(val OptFloat64) {
+	s.MinAwardCny = val
+}
+
+// SetMaxAwardCny sets the value of MaxAwardCny.
+func (s *PublicAnalyticsRequestQuery) SetMaxAwardCny(val OptFloat64) {
+	s.MaxAwardCny = val
+}
+
+// SetMinAmountCny sets the value of MinAmountCny.
+func (s *PublicAnalyticsRequestQuery) SetMinAmountCny(val OptFloat64) {
+	s.MinAmountCny = val
+}
+
+// SetMaxAmountCny sets the value of MaxAmountCny.
+func (s *PublicAnalyticsRequestQuery) SetMaxAmountCny(val OptFloat64) {
+	s.MaxAmountCny = val
+}
+
+// SetFrom sets the value of From.
+func (s *PublicAnalyticsRequestQuery) SetFrom(val OptDateTime) {
+	s.From = val
+}
+
+// SetBefore sets the value of Before.
+func (s *PublicAnalyticsRequestQuery) SetBefore(val OptDateTime) {
+	s.Before = val
+}
+
+// SetDeadlineFrom sets the value of DeadlineFrom.
+func (s *PublicAnalyticsRequestQuery) SetDeadlineFrom(val OptDateTime) {
+	s.DeadlineFrom = val
+}
+
+// SetDeadlineBefore sets the value of DeadlineBefore.
+func (s *PublicAnalyticsRequestQuery) SetDeadlineBefore(val OptDateTime) {
+	s.DeadlineBefore = val
+}
+
+// SetDocObtainFrom sets the value of DocObtainFrom.
+func (s *PublicAnalyticsRequestQuery) SetDocObtainFrom(val OptDateTime) {
+	s.DocObtainFrom = val
+}
+
+// SetDocObtainBefore sets the value of DocObtainBefore.
+func (s *PublicAnalyticsRequestQuery) SetDocObtainBefore(val OptDateTime) {
+	s.DocObtainBefore = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *PublicAnalyticsRequestQuery) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *PublicAnalyticsRequestQuery) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
+// SetProjectStages sets the value of ProjectStages.
+func (s *PublicAnalyticsRequestQuery) SetProjectStages(val []string) {
+	s.ProjectStages = val
+}
+
+type PublicAnalyticsRequestQueryKind string
+
+const (
+	PublicAnalyticsRequestQueryKindNotice PublicAnalyticsRequestQueryKind = "notice"
+	PublicAnalyticsRequestQueryKindChunk  PublicAnalyticsRequestQueryKind = "chunk"
+	PublicAnalyticsRequestQueryKindFact   PublicAnalyticsRequestQueryKind = "fact"
+	PublicAnalyticsRequestQueryKindEntity PublicAnalyticsRequestQueryKind = "entity"
+)
+
+// AllValues returns all PublicAnalyticsRequestQueryKind values.
+func (PublicAnalyticsRequestQueryKind) AllValues() []PublicAnalyticsRequestQueryKind {
+	return []PublicAnalyticsRequestQueryKind{
+		PublicAnalyticsRequestQueryKindNotice,
+		PublicAnalyticsRequestQueryKindChunk,
+		PublicAnalyticsRequestQueryKindFact,
+		PublicAnalyticsRequestQueryKindEntity,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsRequestQueryKind) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsRequestQueryKindNotice:
+		return []byte(s), nil
+	case PublicAnalyticsRequestQueryKindChunk:
+		return []byte(s), nil
+	case PublicAnalyticsRequestQueryKindFact:
+		return []byte(s), nil
+	case PublicAnalyticsRequestQueryKindEntity:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsRequestQueryKind) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsRequestQueryKind(data) {
+	case PublicAnalyticsRequestQueryKindNotice:
+		*s = PublicAnalyticsRequestQueryKindNotice
+		return nil
+	case PublicAnalyticsRequestQueryKindChunk:
+		*s = PublicAnalyticsRequestQueryKindChunk
+		return nil
+	case PublicAnalyticsRequestQueryKindFact:
+		*s = PublicAnalyticsRequestQueryKindFact
+		return nil
+	case PublicAnalyticsRequestQueryKindEntity:
+		*s = PublicAnalyticsRequestQueryKindEntity
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PublicAnalyticsRequestRankBy string
+
+const (
+	PublicAnalyticsRequestRankByCount    PublicAnalyticsRequestRankBy = "count"
+	PublicAnalyticsRequestRankByProjects PublicAnalyticsRequestRankBy = "projects"
+	PublicAnalyticsRequestRankByAmount   PublicAnalyticsRequestRankBy = "amount"
+)
+
+// AllValues returns all PublicAnalyticsRequestRankBy values.
+func (PublicAnalyticsRequestRankBy) AllValues() []PublicAnalyticsRequestRankBy {
+	return []PublicAnalyticsRequestRankBy{
+		PublicAnalyticsRequestRankByCount,
+		PublicAnalyticsRequestRankByProjects,
+		PublicAnalyticsRequestRankByAmount,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsRequestRankBy) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsRequestRankByCount:
+		return []byte(s), nil
+	case PublicAnalyticsRequestRankByProjects:
+		return []byte(s), nil
+	case PublicAnalyticsRequestRankByAmount:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsRequestRankBy) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsRequestRankBy(data) {
+	case PublicAnalyticsRequestRankByCount:
+		*s = PublicAnalyticsRequestRankByCount
+		return nil
+	case PublicAnalyticsRequestRankByProjects:
+		*s = PublicAnalyticsRequestRankByProjects
+		return nil
+	case PublicAnalyticsRequestRankByAmount:
+		*s = PublicAnalyticsRequestRankByAmount
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PublicAnalyticsResponse
+type PublicAnalyticsResponse struct {
+	IndexedAsOf         time.Time                          `json:"indexed_as_of"`
+	TotalNotices        int64                              `json:"total_notices"`
+	TotalProjects       int64                              `json:"total_projects"`
+	AmountField         PublicAnalyticsResponseAmountField `json:"amount_field"`
+	Interval            PublicAnalyticsResponseInterval    `json:"interval"`
+	RankBy              PublicAnalyticsResponseRankBy      `json:"rank_by"`
+	AmountStats         PublicAmountStats                  `json:"amount_stats"`
+	TopBuyers           []PublicAnalyticsBucket            `json:"top_buyers"`
+	TopWinners          []PublicAnalyticsBucket            `json:"top_winners"`
+	TopCandidates       []PublicAnalyticsBucket            `json:"top_candidates"`
+	TopAgencies         []PublicAnalyticsBucket            `json:"top_agencies"`
+	TopBrands           []PublicAnalyticsBucket            `json:"top_brands"`
+	TopProvinces        []PublicAnalyticsBucket            `json:"top_provinces"`
+	TopCities           []PublicAnalyticsBucket            `json:"top_cities"`
+	TopCategories       []PublicAnalyticsBucket            `json:"top_categories"`
+	TopSemanticTags     []PublicAnalyticsBucket            `json:"top_semantic_tags"`
+	StageBreakdown      []PublicAnalyticsBucket            `json:"stage_breakdown"`
+	NoticeTypeBreakdown []PublicAnalyticsBucket            `json:"notice_type_breakdown"`
+	Trend               []PublicAnalyticsTrendPoint        `json:"trend"`
+}
+
+// GetIndexedAsOf returns the value of IndexedAsOf.
+func (s *PublicAnalyticsResponse) GetIndexedAsOf() time.Time {
+	return s.IndexedAsOf
+}
+
+// GetTotalNotices returns the value of TotalNotices.
+func (s *PublicAnalyticsResponse) GetTotalNotices() int64 {
+	return s.TotalNotices
+}
+
+// GetTotalProjects returns the value of TotalProjects.
+func (s *PublicAnalyticsResponse) GetTotalProjects() int64 {
+	return s.TotalProjects
+}
+
+// GetAmountField returns the value of AmountField.
+func (s *PublicAnalyticsResponse) GetAmountField() PublicAnalyticsResponseAmountField {
+	return s.AmountField
+}
+
+// GetInterval returns the value of Interval.
+func (s *PublicAnalyticsResponse) GetInterval() PublicAnalyticsResponseInterval {
+	return s.Interval
+}
+
+// GetRankBy returns the value of RankBy.
+func (s *PublicAnalyticsResponse) GetRankBy() PublicAnalyticsResponseRankBy {
+	return s.RankBy
+}
+
+// GetAmountStats returns the value of AmountStats.
+func (s *PublicAnalyticsResponse) GetAmountStats() PublicAmountStats {
+	return s.AmountStats
+}
+
+// GetTopBuyers returns the value of TopBuyers.
+func (s *PublicAnalyticsResponse) GetTopBuyers() []PublicAnalyticsBucket {
+	return s.TopBuyers
+}
+
+// GetTopWinners returns the value of TopWinners.
+func (s *PublicAnalyticsResponse) GetTopWinners() []PublicAnalyticsBucket {
+	return s.TopWinners
+}
+
+// GetTopCandidates returns the value of TopCandidates.
+func (s *PublicAnalyticsResponse) GetTopCandidates() []PublicAnalyticsBucket {
+	return s.TopCandidates
+}
+
+// GetTopAgencies returns the value of TopAgencies.
+func (s *PublicAnalyticsResponse) GetTopAgencies() []PublicAnalyticsBucket {
+	return s.TopAgencies
+}
+
+// GetTopBrands returns the value of TopBrands.
+func (s *PublicAnalyticsResponse) GetTopBrands() []PublicAnalyticsBucket {
+	return s.TopBrands
+}
+
+// GetTopProvinces returns the value of TopProvinces.
+func (s *PublicAnalyticsResponse) GetTopProvinces() []PublicAnalyticsBucket {
+	return s.TopProvinces
+}
+
+// GetTopCities returns the value of TopCities.
+func (s *PublicAnalyticsResponse) GetTopCities() []PublicAnalyticsBucket {
+	return s.TopCities
+}
+
+// GetTopCategories returns the value of TopCategories.
+func (s *PublicAnalyticsResponse) GetTopCategories() []PublicAnalyticsBucket {
+	return s.TopCategories
+}
+
+// GetTopSemanticTags returns the value of TopSemanticTags.
+func (s *PublicAnalyticsResponse) GetTopSemanticTags() []PublicAnalyticsBucket {
+	return s.TopSemanticTags
+}
+
+// GetStageBreakdown returns the value of StageBreakdown.
+func (s *PublicAnalyticsResponse) GetStageBreakdown() []PublicAnalyticsBucket {
+	return s.StageBreakdown
+}
+
+// GetNoticeTypeBreakdown returns the value of NoticeTypeBreakdown.
+func (s *PublicAnalyticsResponse) GetNoticeTypeBreakdown() []PublicAnalyticsBucket {
+	return s.NoticeTypeBreakdown
+}
+
+// GetTrend returns the value of Trend.
+func (s *PublicAnalyticsResponse) GetTrend() []PublicAnalyticsTrendPoint {
+	return s.Trend
+}
+
+// SetIndexedAsOf sets the value of IndexedAsOf.
+func (s *PublicAnalyticsResponse) SetIndexedAsOf(val time.Time) {
+	s.IndexedAsOf = val
+}
+
+// SetTotalNotices sets the value of TotalNotices.
+func (s *PublicAnalyticsResponse) SetTotalNotices(val int64) {
+	s.TotalNotices = val
+}
+
+// SetTotalProjects sets the value of TotalProjects.
+func (s *PublicAnalyticsResponse) SetTotalProjects(val int64) {
+	s.TotalProjects = val
+}
+
+// SetAmountField sets the value of AmountField.
+func (s *PublicAnalyticsResponse) SetAmountField(val PublicAnalyticsResponseAmountField) {
+	s.AmountField = val
+}
+
+// SetInterval sets the value of Interval.
+func (s *PublicAnalyticsResponse) SetInterval(val PublicAnalyticsResponseInterval) {
+	s.Interval = val
+}
+
+// SetRankBy sets the value of RankBy.
+func (s *PublicAnalyticsResponse) SetRankBy(val PublicAnalyticsResponseRankBy) {
+	s.RankBy = val
+}
+
+// SetAmountStats sets the value of AmountStats.
+func (s *PublicAnalyticsResponse) SetAmountStats(val PublicAmountStats) {
+	s.AmountStats = val
+}
+
+// SetTopBuyers sets the value of TopBuyers.
+func (s *PublicAnalyticsResponse) SetTopBuyers(val []PublicAnalyticsBucket) {
+	s.TopBuyers = val
+}
+
+// SetTopWinners sets the value of TopWinners.
+func (s *PublicAnalyticsResponse) SetTopWinners(val []PublicAnalyticsBucket) {
+	s.TopWinners = val
+}
+
+// SetTopCandidates sets the value of TopCandidates.
+func (s *PublicAnalyticsResponse) SetTopCandidates(val []PublicAnalyticsBucket) {
+	s.TopCandidates = val
+}
+
+// SetTopAgencies sets the value of TopAgencies.
+func (s *PublicAnalyticsResponse) SetTopAgencies(val []PublicAnalyticsBucket) {
+	s.TopAgencies = val
+}
+
+// SetTopBrands sets the value of TopBrands.
+func (s *PublicAnalyticsResponse) SetTopBrands(val []PublicAnalyticsBucket) {
+	s.TopBrands = val
+}
+
+// SetTopProvinces sets the value of TopProvinces.
+func (s *PublicAnalyticsResponse) SetTopProvinces(val []PublicAnalyticsBucket) {
+	s.TopProvinces = val
+}
+
+// SetTopCities sets the value of TopCities.
+func (s *PublicAnalyticsResponse) SetTopCities(val []PublicAnalyticsBucket) {
+	s.TopCities = val
+}
+
+// SetTopCategories sets the value of TopCategories.
+func (s *PublicAnalyticsResponse) SetTopCategories(val []PublicAnalyticsBucket) {
+	s.TopCategories = val
+}
+
+// SetTopSemanticTags sets the value of TopSemanticTags.
+func (s *PublicAnalyticsResponse) SetTopSemanticTags(val []PublicAnalyticsBucket) {
+	s.TopSemanticTags = val
+}
+
+// SetStageBreakdown sets the value of StageBreakdown.
+func (s *PublicAnalyticsResponse) SetStageBreakdown(val []PublicAnalyticsBucket) {
+	s.StageBreakdown = val
+}
+
+// SetNoticeTypeBreakdown sets the value of NoticeTypeBreakdown.
+func (s *PublicAnalyticsResponse) SetNoticeTypeBreakdown(val []PublicAnalyticsBucket) {
+	s.NoticeTypeBreakdown = val
+}
+
+// SetTrend sets the value of Trend.
+func (s *PublicAnalyticsResponse) SetTrend(val []PublicAnalyticsTrendPoint) {
+	s.Trend = val
+}
+
+type PublicAnalyticsResponseAmountField string
+
+const (
+	PublicAnalyticsResponseAmountFieldEffective PublicAnalyticsResponseAmountField = "effective"
+	PublicAnalyticsResponseAmountFieldBudget    PublicAnalyticsResponseAmountField = "budget"
+	PublicAnalyticsResponseAmountFieldMaxPrice  PublicAnalyticsResponseAmountField = "max_price"
+	PublicAnalyticsResponseAmountFieldAward     PublicAnalyticsResponseAmountField = "award"
+)
+
+// AllValues returns all PublicAnalyticsResponseAmountField values.
+func (PublicAnalyticsResponseAmountField) AllValues() []PublicAnalyticsResponseAmountField {
+	return []PublicAnalyticsResponseAmountField{
+		PublicAnalyticsResponseAmountFieldEffective,
+		PublicAnalyticsResponseAmountFieldBudget,
+		PublicAnalyticsResponseAmountFieldMaxPrice,
+		PublicAnalyticsResponseAmountFieldAward,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsResponseAmountField) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsResponseAmountFieldEffective:
+		return []byte(s), nil
+	case PublicAnalyticsResponseAmountFieldBudget:
+		return []byte(s), nil
+	case PublicAnalyticsResponseAmountFieldMaxPrice:
+		return []byte(s), nil
+	case PublicAnalyticsResponseAmountFieldAward:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsResponseAmountField) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsResponseAmountField(data) {
+	case PublicAnalyticsResponseAmountFieldEffective:
+		*s = PublicAnalyticsResponseAmountFieldEffective
+		return nil
+	case PublicAnalyticsResponseAmountFieldBudget:
+		*s = PublicAnalyticsResponseAmountFieldBudget
+		return nil
+	case PublicAnalyticsResponseAmountFieldMaxPrice:
+		*s = PublicAnalyticsResponseAmountFieldMaxPrice
+		return nil
+	case PublicAnalyticsResponseAmountFieldAward:
+		*s = PublicAnalyticsResponseAmountFieldAward
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PublicAnalyticsResponseInterval string
+
+const (
+	PublicAnalyticsResponseIntervalDay   PublicAnalyticsResponseInterval = "day"
+	PublicAnalyticsResponseIntervalWeek  PublicAnalyticsResponseInterval = "week"
+	PublicAnalyticsResponseIntervalMonth PublicAnalyticsResponseInterval = "month"
+)
+
+// AllValues returns all PublicAnalyticsResponseInterval values.
+func (PublicAnalyticsResponseInterval) AllValues() []PublicAnalyticsResponseInterval {
+	return []PublicAnalyticsResponseInterval{
+		PublicAnalyticsResponseIntervalDay,
+		PublicAnalyticsResponseIntervalWeek,
+		PublicAnalyticsResponseIntervalMonth,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsResponseInterval) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsResponseIntervalDay:
+		return []byte(s), nil
+	case PublicAnalyticsResponseIntervalWeek:
+		return []byte(s), nil
+	case PublicAnalyticsResponseIntervalMonth:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsResponseInterval) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsResponseInterval(data) {
+	case PublicAnalyticsResponseIntervalDay:
+		*s = PublicAnalyticsResponseIntervalDay
+		return nil
+	case PublicAnalyticsResponseIntervalWeek:
+		*s = PublicAnalyticsResponseIntervalWeek
+		return nil
+	case PublicAnalyticsResponseIntervalMonth:
+		*s = PublicAnalyticsResponseIntervalMonth
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PublicAnalyticsResponseRankBy string
+
+const (
+	PublicAnalyticsResponseRankByCount    PublicAnalyticsResponseRankBy = "count"
+	PublicAnalyticsResponseRankByProjects PublicAnalyticsResponseRankBy = "projects"
+	PublicAnalyticsResponseRankByAmount   PublicAnalyticsResponseRankBy = "amount"
+)
+
+// AllValues returns all PublicAnalyticsResponseRankBy values.
+func (PublicAnalyticsResponseRankBy) AllValues() []PublicAnalyticsResponseRankBy {
+	return []PublicAnalyticsResponseRankBy{
+		PublicAnalyticsResponseRankByCount,
+		PublicAnalyticsResponseRankByProjects,
+		PublicAnalyticsResponseRankByAmount,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsResponseRankBy) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsResponseRankByCount:
+		return []byte(s), nil
+	case PublicAnalyticsResponseRankByProjects:
+		return []byte(s), nil
+	case PublicAnalyticsResponseRankByAmount:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsResponseRankBy) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsResponseRankBy(data) {
+	case PublicAnalyticsResponseRankByCount:
+		*s = PublicAnalyticsResponseRankByCount
+		return nil
+	case PublicAnalyticsResponseRankByProjects:
+		*s = PublicAnalyticsResponseRankByProjects
+		return nil
+	case PublicAnalyticsResponseRankByAmount:
+		*s = PublicAnalyticsResponseRankByAmount
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PublicAnalyticsTrendPoint
+type PublicAnalyticsTrendPoint struct {
+	BucketStart  time.Time `json:"bucket_start"`
+	NoticeCount  int64     `json:"notice_count"`
+	ProjectCount int64     `json:"project_count"`
+	AmountSumCny float64   `json:"amount_sum_cny"`
+}
+
+// GetBucketStart returns the value of BucketStart.
+func (s *PublicAnalyticsTrendPoint) GetBucketStart() time.Time {
+	return s.BucketStart
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *PublicAnalyticsTrendPoint) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetProjectCount returns the value of ProjectCount.
+func (s *PublicAnalyticsTrendPoint) GetProjectCount() int64 {
+	return s.ProjectCount
+}
+
+// GetAmountSumCny returns the value of AmountSumCny.
+func (s *PublicAnalyticsTrendPoint) GetAmountSumCny() float64 {
+	return s.AmountSumCny
+}
+
+// SetBucketStart sets the value of BucketStart.
+func (s *PublicAnalyticsTrendPoint) SetBucketStart(val time.Time) {
+	s.BucketStart = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *PublicAnalyticsTrendPoint) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetProjectCount sets the value of ProjectCount.
+func (s *PublicAnalyticsTrendPoint) SetProjectCount(val int64) {
+	s.ProjectCount = val
+}
+
+// SetAmountSumCny sets the value of AmountSumCny.
+func (s *PublicAnalyticsTrendPoint) SetAmountSumCny(val float64) {
+	s.AmountSumCny = val
 }
 
 // Ref: #/components/schemas/PublicFacetBucket

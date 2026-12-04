@@ -1,0 +1,325 @@
+package search
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	"github.com/superailabs/miaoqia/services/subsystems/search/api"
+)
+
+func publicNoticeRef(id string) api.PublicRef {
+	return api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: id, Version: "2"}
+}
+
+func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+	ref1 := publicNoticeRef("ntc_01JXYZ00000000000000000001")
+	ref2 := publicNoticeRef("ntc_01JXYZ00000000000000000002")
+
+	var lastReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search":
+			if r.Method != http.MethodPost || r.URL.Query().Get("allow_partial_search_results") != "false" {
+				t.Errorf("unexpected analyze request: %s %s", r.Method, r.URL.String())
+			}
+			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+				t.Fatal(err)
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 120, "relation": "eq"},
+					"hits": []map[string]any{
+						{"_source": map[string]any{"ref": ref1}},
+						{"_source": map[string]any{"ref": ref1}},
+						{"_source": map[string]any{"ref": ref2}},
+					},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 999}, // Should clamp to total_notices=120
+					"amount_stats": map[string]any{
+						"count": 80, "min": 1000.126, "max": 5000000.0, "avg": 250000.555, "sum": 20000044.444,
+					},
+					"amount_percentiles": map[string]any{
+						"values": map[string]any{"25.0": 50000.0, "50.0": 150000.333, "75.0": 350000.666, "90.0": 900000.0},
+					},
+					"top_buyers": map[string]any{"buckets": []map[string]any{
+						{"key": "合肥市第一人民医院", "doc_count": 10, "project_count": map[string]any{"value": 14}, "amount_sum": map[string]any{"value": 1234567.894}},
+						{"key": "   ", "doc_count": 2},
+					}},
+					"top_winners":           map[string]any{"buckets": []map[string]any{{"key": "中标医疗公司", "doc_count": 6, "project_count": map[string]any{"value": 5}, "amount_sum": map[string]any{"value": 980000.0}}}},
+					"top_candidates":        map[string]any{"buckets": []map[string]any{{"key": "候选人公司", "doc_count": 4, "project_count": map[string]any{"value": 4}, "amount_sum": map[string]any{"value": 0.0}}}},
+					"top_agencies":          map[string]any{"buckets": []map[string]any{{"key": "安徽省招标集团", "doc_count": 12, "project_count": map[string]any{"value": 10}, "amount_sum": map[string]any{"value": 4500000.0}}}},
+					"top_brands":            map[string]any{"buckets": []map[string]any{{"key": "迈瑞", "doc_count": 7, "project_count": map[string]any{"value": 7}, "amount_sum": map[string]any{"value": 5929600.0}}}},
+					"top_provinces":         map[string]any{"buckets": []map[string]any{{"key": "340000", "doc_count": 45, "project_count": map[string]any{"value": 40}, "amount_sum": map[string]any{"value": 8000000.0}}}},
+					"top_cities":            map[string]any{"buckets": []map[string]any{{"key": "340100", "doc_count": 20, "project_count": map[string]any{"value": 18}, "amount_sum": map[string]any{"value": 4000000.0}}}},
+					"top_categories":        map[string]any{"buckets": []map[string]any{{"key": "medical_equipment", "doc_count": 120, "project_count": map[string]any{"value": 95}, "amount_sum": map[string]any{"value": 20000044.44}}}},
+					"top_semantic_tags":     map[string]any{"buckets": []map[string]any{{"key": "三甲医院", "doc_count": 30, "project_count": map[string]any{"value": 25}, "amount_sum": map[string]any{"value": 9000000.0}}}},
+					"stage_breakdown":       map[string]any{"buckets": []map[string]any{{"key": "awarded", "doc_count": 35, "project_count": map[string]any{"value": 30}, "amount_sum": map[string]any{"value": 7500000.0}}}},
+					"notice_type_breakdown": map[string]any{"buckets": []map[string]any{{"key": "award", "doc_count": 35, "project_count": map[string]any{"value": 30}, "amount_sum": map[string]any{"value": 7500000.0}}}},
+					"trend": map[string]any{"buckets": []map[string]any{
+						{"key_as_string": "2026-11-01T00:00:00.000+08:00", "key": 1793462400000, "doc_count": 50, "project_count": map[string]any{"value": 55}, "amount_sum": map[string]any{"value": 12000000.123}},
+					}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotAuthQuery api.PublicQuery
+	var gotAuthRefs []api.PublicRef
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, q api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		gotAuthQuery = q
+		gotAuthRefs = refs
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := reqctx.With(context.Background(), publicUser())
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query: api.PublicQuery{
+			Regions:         []string{"340000"},
+			Categories:      []string{"medical_equipment"},
+			KeywordsAny:     []string{"超声", "彩超"},
+			KeywordsAll:     []string{"医院"},
+			ExcludeKeywords: []string{"维保"},
+			TitleKeywords:   []string{"采购"},
+			ProjectStage:    "awarded",
+			Buyer:           "  合肥市第一人民医院  ",
+		},
+		AmountField: api.PublicAmountAward,
+		Interval:    api.PublicIntervalWeek,
+		RankBy:      api.PublicRankByAmount,
+		TopN:        5,
+	})
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+	if gotAuthQuery.Kind != api.PublicNotice || gotAuthQuery.Buyer != "合肥市第一人民医院" || len(gotAuthRefs) != 2 {
+		t.Fatalf("unexpected authority call: query=%+v refs=%+v", gotAuthQuery, gotAuthRefs)
+	}
+
+	// Verify OpenSearch query payload structure (size=8, track_total_hits=true, rank_by order + shard_size, region regex).
+	if int(lastReq["size"].(float64)) != analyticsProbeSize || lastReq["track_total_hits"] != true {
+		t.Fatalf("unexpected top-level analyze body: %+v", lastReq)
+	}
+	rawJSON, _ := json.Marshal(lastReq)
+	for _, want := range []string{
+		`"ref.kind":"notice"`, `"withdrawn":false`, `"award_amount_cny"`,
+		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
+		`"order":{"amount_sum":"desc"}`, `"shard_size":100`, `"size":5`,
+		`"超声"`, `"彩超"`, `"维保"`,
+	} {
+		if !strings.Contains(string(rawJSON), want) {
+			t.Fatalf("missing %s in OpenSearch analytics request: %s", want, rawJSON)
+		}
+	}
+
+	// Verify response parsing, rounding & HLL clamping.
+	if resp.TotalNotices != 120 || resp.TotalProjects != 120 ||
+		resp.AmountField != api.PublicAmountAward || resp.Interval != api.PublicIntervalWeek || resp.RankBy != api.PublicRankByAmount ||
+		resp.IndexedAt.UnixMilli() != 1795068000000 {
+		t.Fatalf("unexpected top-level analytics response: %+v", resp)
+	}
+	if resp.AmountStats.PricedCount != 80 || resp.AmountStats.SumCNY != 20000044.44 ||
+		*resp.AmountStats.MinCNY != 1000.13 || *resp.AmountStats.AvgCNY != 250000.56 ||
+		*resp.AmountStats.P50CNY != 150000.33 || *resp.AmountStats.P75CNY != 350000.67 {
+		t.Fatalf("unexpected amount_stats rounding: %+v", resp.AmountStats)
+	}
+	if len(resp.TopBuyers) != 1 || resp.TopBuyers[0].ProjectCount != 10 || resp.TopBuyers[0].AmountSumCNY != 1234567.89 {
+		t.Fatalf("expected blank buyer filtered and project_count clamped to 10, got %+v", resp.TopBuyers)
+	}
+	if len(resp.Trend) != 1 || resp.Trend[0].ProjectCount != 50 || resp.Trend[0].AmountSumCNY != 12000000.12 {
+		t.Fatalf("unexpected trend point: %+v", resp.Trend)
+	}
+
+	// Verify default options and rank_by=projects shard_size/order.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:  api.PublicQuery{Region: "340000"},
+		RankBy: api.PublicRankByProjects,
+	})
+	if err != nil {
+		t.Fatalf("default Analyze failed: %v", err)
+	}
+	rawDefault, _ := json.Marshal(lastReq)
+	for _, want := range []string{`"effective_amount_cny"`, `"calendar_interval":"month"`, `"order":{"project_count":"desc"}`, `"size":10`} {
+		if !strings.Contains(string(rawDefault), want) {
+			t.Fatalf("missing %s in default analytics request: %s", want, rawDefault)
+		}
+	}
+}
+
+func TestPublicAnalyticsFailClosedAndValidation(t *testing.T) {
+	if _, err := NewPublicAnalyzer(nil, publicAuthorityFunc(func(context.Context, api.PublicQuery, []api.PublicRef) ([]api.PublicHit, error) {
+		return nil, nil
+	})); err == nil {
+		t.Fatal("expected error for nil index")
+	}
+
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	var activation atomic.Value
+	activation.Store(generation + ":1795068000000")
+	ref := publicNoticeRef("ntc_01JXYZ00000000000000000099")
+
+	var mode atomic.Value
+	mode.Store("normal")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation.Load().(string))
+		case "/" + physical + "/_search":
+			switch mode.Load().(string) {
+			case "alias_flip":
+				activation.Store(generation + ":1795068005000")
+			case "timed_out":
+				putPublicJSON(t, w, map[string]any{"timed_out": true, "_shards": map[string]int{"failed": 0}, "hits": map[string]any{"total": map[string]int{"value": 0}, "hits": []any{}}, "aggregations": map[string]any{}})
+				return
+			case "shard_fail":
+				putPublicJSON(t, w, map[string]any{"timed_out": false, "_shards": map[string]int{"failed": 1}, "hits": map[string]any{"total": map[string]int{"value": 0}, "hits": []any{}}, "aggregations": map[string]any{}})
+				return
+			case "total_without_hits":
+				putPublicJSON(t, w, map[string]any{"timed_out": false, "_shards": map[string]int{"failed": 0}, "hits": map[string]any{"total": map[string]int{"value": 10}, "hits": []any{}}, "aggregations": map[string]any{}})
+				return
+			case "empty":
+				putPublicJSON(t, w, map[string]any{
+					"timed_out": false,
+					"_shards":   map[string]int{"failed": 0},
+					"hits":      map[string]any{"total": map[string]any{"value": 0, "relation": "eq"}, "hits": []any{}},
+					"aggregations": map[string]any{
+						"total_projects":     map[string]any{"value": 0},
+						"amount_stats":       map[string]any{"count": 0, "min": nil, "max": nil, "avg": nil, "sum": 0.0},
+						"amount_percentiles": map[string]any{"values": map[string]any{"25.0": nil, "50.0": nil, "75.0": nil, "90.0": nil}},
+					},
+				})
+				return
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]int{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 42, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": ref}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 40},
+					"amount_stats":   map[string]any{"count": 42, "sum": 999999.0},
+					"top_buyers":     map[string]any{"buckets": []map[string]any{{"key": "私密采购人", "doc_count": 42}}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authBehavior atomic.Value
+	authBehavior.Store("allow")
+	var authRefsCount int
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		authRefsCount = len(refs)
+		switch authBehavior.Load().(string) {
+		case "deny":
+			return nil, api.ErrPublicDenied
+		case "err":
+			return nil, errors.New("data-api down")
+		case "withhold":
+			return nil, nil
+		default:
+			out := make([]api.PublicHit, 0, len(refs))
+			for _, r := range refs {
+				out = append(out, api.PublicHit{Ref: r})
+			}
+			return out, nil
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing reqctx -> ErrPublicDenied.
+	if _, err := analyzer.Analyze(context.Background(), api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}}); !errors.Is(err, api.ErrPublicDenied) {
+		t.Fatalf("expected ErrPublicDenied without reqctx, got %v", err)
+	}
+
+	ctx := reqctx.With(context.Background(), publicUser())
+	// Validation errors -> ErrPublicRequest.
+	for _, bad := range []api.PublicAnalyticsRequest{
+		{Query: api.PublicQuery{Kind: api.PublicEntity}},
+		{Query: api.PublicQuery{Region: "340000"}, AmountField: "bad"},
+		{Query: api.PublicQuery{Region: "340000"}, Interval: "year"},
+		{Query: api.PublicQuery{Region: "340000"}, RankBy: "score"},
+		{Query: api.PublicQuery{Region: "340000"}, TopN: -1},
+		{Query: api.PublicQuery{Region: "340000"}, TopN: 31},
+	} {
+		if _, err := analyzer.Analyze(ctx, bad); !errors.Is(err, api.ErrPublicRequest) {
+			t.Fatalf("expected ErrPublicRequest for %+v, got %v", bad, err)
+		}
+	}
+
+	// Withhold all probe refs -> fail-closed zeroed response.
+	authBehavior.Store("withhold")
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}})
+	if err != nil {
+		t.Fatalf("expected clean zeroed response on withhold, got %v", err)
+	}
+	if resp.TotalNotices != 0 || resp.TotalProjects != 0 || len(resp.TopBuyers) != 0 || resp.AmountStats.SumCNY != 0 {
+		t.Fatalf("withheld analytics leaked index totals/buckets: %+v", resp)
+	}
+
+	// Empty OpenSearch result still checks authority with []refs and handles null percentiles cleanly.
+	mode.Store("empty")
+	authBehavior.Store("allow")
+	emptyResp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}})
+	if err != nil || authRefsCount != 0 || emptyResp.TotalNotices != 0 || emptyResp.AmountStats.P50CNY != nil {
+		t.Fatalf("unexpected empty analytics result: %+v err=%v authRefs=%d", emptyResp, err, authRefsCount)
+	}
+
+	// Authority errors & OpenSearch failures.
+	mode.Store("normal")
+	authBehavior.Store("deny")
+	if _, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}}); !errors.Is(err, api.ErrPublicDenied) {
+		t.Fatalf("expected ErrPublicDenied, got %v", err)
+	}
+	authBehavior.Store("err")
+	if _, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}}); !errors.Is(err, api.ErrPublicUnavailable) {
+		t.Fatalf("expected ErrPublicUnavailable on auth error, got %v", err)
+	}
+	authBehavior.Store("allow")
+	for _, m := range []string{"alias_flip", "timed_out", "shard_fail", "total_without_hits"} {
+		mode.Store(m)
+		if _, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}}); !errors.Is(err, api.ErrPublicUnavailable) {
+			t.Fatalf("mode=%s: expected ErrPublicUnavailable, got %v", m, err)
+		}
+	}
+}

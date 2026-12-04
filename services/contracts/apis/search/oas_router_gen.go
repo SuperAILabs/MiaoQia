@@ -11,6 +11,9 @@ import (
 )
 
 var (
+	rn2AllowedHeaders = map[string]string{
+		"POST": "Authorization,Content-Type",
+	}
 	rn1AllowedHeaders = map[string]string{
 		"POST": "Authorization,Content-Type",
 	}
@@ -63,20 +66,46 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if len(elem) == 0 {
-				// Leaf node.
 				switch r.Method {
 				case "POST":
 					s.handleSearchPublicRequest([0]string{}, elemIsEscaped, w, r)
 				default:
 					s.notAllowed(w, r, notAllowedParams{
 						allowedMethods: "POST",
-						allowedHeaders: rn1AllowedHeaders,
+						allowedHeaders: rn2AllowedHeaders,
 						acceptPost:     "application/json",
 						acceptPatch:    "",
 					})
 				}
 
 				return
+			}
+			switch elem[0] {
+			case '/': // Prefix: "/analytics"
+
+				if l := len("/analytics"); len(elem) >= l && elem[0:l] == "/analytics" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch r.Method {
+					case "POST":
+						s.handleAnalyzePublicSearchRequest([0]string{}, elemIsEscaped, w, r)
+					default:
+						s.notAllowed(w, r, notAllowedParams{
+							allowedMethods: "POST",
+							allowedHeaders: rn1AllowedHeaders,
+							acceptPost:     "application/json",
+							acceptPatch:    "",
+						})
+					}
+
+					return
+				}
+
 			}
 
 		}
@@ -174,7 +203,6 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 			}
 
 			if len(elem) == 0 {
-				// Leaf node.
 				switch method {
 				case "POST":
 					r.name = SearchPublicOperation
@@ -188,6 +216,33 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 				default:
 					return
 				}
+			}
+			switch elem[0] {
+			case '/': // Prefix: "/analytics"
+
+				if l := len("/analytics"); len(elem) >= l && elem[0:l] == "/analytics" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch method {
+					case "POST":
+						r.name = AnalyzePublicSearchOperation
+						r.summary = ""
+						r.operationID = "analyzePublicSearch"
+						r.operationGroup = ""
+						r.pathPattern = "/v1/search/analytics"
+						r.args = args
+						r.count = 0
+						return r, true
+					default:
+						return
+					}
+				}
+
 			}
 
 		}

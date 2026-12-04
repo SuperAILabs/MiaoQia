@@ -167,12 +167,18 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	if err != nil {
 		return err
 	}
-	searcher, err := search.NewPublicSearcher(index, publicSearchAuthority{reader: reader, discovery: discovery}, key)
+	auth := publicSearchAuthority{reader: reader, discovery: discovery}
+	searcher, err := search.NewPublicSearcher(index, auth, key)
+	if err != nil {
+		return err
+	}
+	analyzer, err := search.NewPublicAnalyzer(index, auth)
 	if err != nil {
 		return err
 	}
 	env.Bindings.Provide(identityapi.SessionBinding, resolver)
 	env.Bindings.Provide(searchapi.PublicSearchBinding, searcher)
+	env.Bindings.Provide(searchapi.PublicAnalyticsBinding, analyzer)
 	return nil
 }
 

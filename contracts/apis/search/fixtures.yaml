@@ -200,6 +200,158 @@ fixtures:
   - name: 分面对象拒收未知维度
     valid: false
     patch: [{op: add, path: /unknown_facet, value: []}]
+- schema: PublicAnalyticsRequest
+  base:
+    query: {kind: notice, domain: INF-PROC, category: medical_equipment}
+  cases:
+  - name: 聚合分析全量参数与过滤条件
+    valid: true
+    patch:
+    - op: replace
+      path: /query
+      value:
+        kind: notice
+        domain: INF-PROC
+        region: '340000'
+        notice_types: [tender, award]
+        categories: [medical_equipment, it_software]
+        project_stages: [announced, awarded]
+        keywords_any: [磁共振, MRI]
+        exclude_keywords: [维保]
+        from: '2026-10-01T00:00:00Z'
+        before: '2026-12-31T00:00:00Z'
+    - op: add
+      path: /amount_field
+      value: award
+    - op: add
+      path: /interval
+      value: week
+    - op: add
+      path: /rank_by
+      value: amount
+    - op: add
+      path: /top_n
+      value: 15
+  - name: 头部返回数量不能为 0
+    valid: false
+    patch: [{op: add, path: /top_n, value: 0}]
+  - name: 头部返回数量不能超过 30
+    valid: false
+    patch: [{op: add, path: /top_n, value: 31}]
+  - name: 不支持的金额聚合字段
+    valid: false
+    patch: [{op: add, path: /amount_field, value: invalid_field}]
+  - name: 不支持的排行维度
+    valid: false
+    patch: [{op: add, path: /rank_by, value: invalid_rank}]
+  - name: 禁止分析请求体传租户
+    valid: false
+    patch: [{op: add, path: /tenant, value: forged}]
+- schema: PublicAnalyticsResponse
+  base:
+    indexed_as_of: '2026-12-05T00:00:00Z'
+    total_notices: 961
+    total_projects: 894
+    amount_field: effective
+    interval: month
+    rank_by: count
+    amount_stats:
+      priced_count: 703
+      sum_cny: 2068714888.98
+      avg_cny: 2942695.43
+      min_cny: 84.87
+      max_cny: 178900000
+      p25_cny: 750450
+      p50_cny: 1400000
+      p75_cny: 2466333.33
+      p90_cny: 4984000
+    top_buyers:
+    - {value: 湖南省人民医院, notice_count: 13, project_count: 13, amount_sum_cny: 30336200}
+    top_provinces:
+    - {value: '340000', label: 安徽省, notice_count: 239, project_count: 206, amount_sum_cny: 461770188.92}
+    stage_breakdown:
+    - {value: announced, label: 已公告/招标中, notice_count: 593, project_count: 569, amount_sum_cny: 1694569369.94}
+    trend:
+    - {bucket_start: '2026-11-01T00:00:00+08:00', notice_count: 672, project_count: 629, amount_sum_cny: 1518465366.69}
+  cases:
+  - name: 聚合分析正常与归零响应均合法
+    valid: true
+  - name: 无金额数据时仅返回零统计不含分位数
+    valid: true
+    patch:
+    - op: replace
+      path: /total_notices
+      value: 0
+    - op: replace
+      path: /total_projects
+      value: 0
+    - op: replace
+      path: /amount_stats
+      value: {priced_count: 0, sum_cny: 0}
+    - op: remove
+      path: /top_buyers
+    - op: remove
+      path: /top_provinces
+    - op: remove
+      path: /stage_breakdown
+    - op: remove
+      path: /trend
+  - name: 公告总数不能为负
+    valid: false
+    patch: [{op: replace, path: /total_notices, value: -1}]
+  - name: 聚合分析响应拒收未知字段
+    valid: false
+    patch: [{op: add, path: /unknown_metric, value: 1}]
+- schema: PublicAmountStats
+  base:
+    priced_count: 703
+    sum_cny: 2068714888.98
+    avg_cny: 2942695.43
+    min_cny: 84.87
+    max_cny: 178900000
+    p25_cny: 750450
+    p50_cny: 1400000
+    p75_cny: 2466333.33
+    p90_cny: 4984000
+  cases:
+  - name: 零金额统计仅含计价数量与零总额
+    valid: true
+    patch:
+    - op: replace
+      path: /priced_count
+      value: 0
+    - op: replace
+      path: /sum_cny
+      value: 0
+    - op: remove
+      path: /avg_cny
+    - op: remove
+      path: /min_cny
+    - op: remove
+      path: /max_cny
+    - op: remove
+      path: /p25_cny
+    - op: remove
+      path: /p50_cny
+    - op: remove
+      path: /p75_cny
+    - op: remove
+      path: /p90_cny
+  - name: 金额统计总和不能为负
+    valid: false
+    patch: [{op: replace, path: /sum_cny, value: -1}]
+- schema: PublicAnalyticsBucket
+  base: {value: '340000', label: 安徽省, notice_count: 239, project_count: 206, amount_sum_cny: 461770188.92}
+  cases:
+  - name: 分桶项目数不能为负
+    valid: false
+    patch: [{op: replace, path: /project_count, value: -1}]
+- schema: PublicAnalyticsTrendPoint
+  base: {bucket_start: '2026-11-01T00:00:00+08:00', notice_count: 672, project_count: 629, amount_sum_cny: 1518465366.69}
+  cases:
+  - name: 趋势点公告数不能为负
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: -1}]
 - schema: Problem
   base: {title: search_denied, status: 403, code: search_denied, detail: 未获公开检索授权}
   cases:

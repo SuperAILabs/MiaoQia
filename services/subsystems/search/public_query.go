@@ -97,13 +97,9 @@ func openSearchSort(sort api.PublicSort) []any {
 	}
 }
 
-// The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int) (publicFindResult, error) {
-	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
-		return publicFindResult{}, nil
-	}
+func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool) map[string]any {
 	filters := []any{term("withdrawn", false)}
-	if groupBy == api.PublicGroupByProject && q.Kind == "" {
+	if defaultNoticeKind && q.Kind == "" {
 		filters = append(filters, term("ref.kind", string(api.PublicNotice)))
 	}
 	for _, field := range []struct{ name, value string }{
@@ -240,6 +236,15 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		}
 		query["must_not"] = mustNot
 	}
+	return query
+}
+
+// The OpenSearch hit allows only ref to be read from _source.
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int) (publicFindResult, error) {
+	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
+		return publicFindResult{}, nil
+	}
+	query := buildPublicBoolQuery(q, groupBy == api.PublicGroupByProject)
 	size := maxPublicCandidates
 	if groupBy == api.PublicGroupByProject {
 		size = min(maxPublicCandidates, maxCollapseWindow-from)
@@ -624,6 +629,23 @@ func NewPublicSearcher(index *PublicOpenSearch, authority api.PublicAuthority, c
 	return &publicSearcher{index: index, authority: authority, codec: codec}, nil
 }
 
+func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
+	q.Text = strings.TrimSpace(q.Text)
+	q.Buyer = strings.TrimSpace(q.Buyer)
+	q.Agency = strings.TrimSpace(q.Agency)
+	q.ProjectOwner = strings.TrimSpace(q.ProjectOwner)
+	q.Winner = strings.TrimSpace(q.Winner)
+	q.SingleSourceSupplier = strings.TrimSpace(q.SingleSourceSupplier)
+	q.FundingSource = strings.TrimSpace(q.FundingSource)
+	q.Brand = strings.TrimSpace(q.Brand)
+	q.Requirement = strings.TrimSpace(q.Requirement)
+	q.SMEPolicy = strings.TrimSpace(q.SMEPolicy)
+	q.Tag = strings.TrimSpace(q.Tag)
+	q.ProjectID = strings.TrimSpace(q.ProjectID)
+	q.ProjectStage = strings.TrimSpace(q.ProjectStage)
+	return q
+}
+
 func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchRequest) (api.PublicSearchPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, publicQueryTimeout)
 	defer cancel()
@@ -632,19 +654,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		(scope.Principal.Kind != "user" && scope.Principal.Kind != "service") {
 		return api.PublicSearchPage{}, api.ErrPublicDenied
 	}
-	request.Query.Text = strings.TrimSpace(request.Query.Text)
-	request.Query.Buyer = strings.TrimSpace(request.Query.Buyer)
-	request.Query.Agency = strings.TrimSpace(request.Query.Agency)
-	request.Query.ProjectOwner = strings.TrimSpace(request.Query.ProjectOwner)
-	request.Query.Winner = strings.TrimSpace(request.Query.Winner)
-	request.Query.SingleSourceSupplier = strings.TrimSpace(request.Query.SingleSourceSupplier)
-	request.Query.FundingSource = strings.TrimSpace(request.Query.FundingSource)
-	request.Query.Brand = strings.TrimSpace(request.Query.Brand)
-	request.Query.Requirement = strings.TrimSpace(request.Query.Requirement)
-	request.Query.SMEPolicy = strings.TrimSpace(request.Query.SMEPolicy)
-	request.Query.Tag = strings.TrimSpace(request.Query.Tag)
-	request.Query.ProjectID = strings.TrimSpace(request.Query.ProjectID)
-	request.Query.ProjectStage = strings.TrimSpace(request.Query.ProjectStage)
+	request.Query = trimPublicQuery(request.Query)
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
@@ -719,13 +729,8 @@ func validPublicAmount(v *float64) bool {
 	return v == nil || (!math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= maxPublicAmountCNY)
 }
 
-func validPublicQuery(request api.PublicSearchRequest) bool {
-	q := request.Query
-	if request.PageSize < 1 || request.PageSize > 50 || len(request.Cursor) > maxPublicCursor ||
-		!validPublicSortMode(request.Sort) ||
-		!validPublicGroupBy(request.GroupBy) ||
-		(request.GroupBy == api.PublicGroupByProject && q.Kind != "" && q.Kind != api.PublicNotice) ||
-		(q.Kind != "" && !validPublicKind(q.Kind)) ||
+func validPublicQueryFilters(q api.PublicQuery) bool {
+	if (q.Kind != "" && !validPublicKind(q.Kind)) ||
 		(q.From != nil && q.Before != nil && !q.From.Before(*q.Before)) ||
 		(q.DeadlineFrom != nil && q.DeadlineBefore != nil && !q.DeadlineFrom.Before(*q.DeadlineBefore)) ||
 		(q.DocObtainFrom != nil && q.DocObtainBefore != nil && !q.DocObtainFrom.Before(*q.DocObtainBefore)) ||
@@ -765,6 +770,17 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 		}
 	}
 	return true
+}
+
+func validPublicQuery(request api.PublicSearchRequest) bool {
+	q := request.Query
+	if request.PageSize < 1 || request.PageSize > 50 || len(request.Cursor) > maxPublicCursor ||
+		!validPublicSortMode(request.Sort) ||
+		!validPublicGroupBy(request.GroupBy) ||
+		(request.GroupBy == api.PublicGroupByProject && q.Kind != "" && q.Kind != api.PublicNotice) {
+		return false
+	}
+	return validPublicQueryFilters(q)
 }
 
 func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, found publicFindResult) (api.PublicSearchPage, error) {

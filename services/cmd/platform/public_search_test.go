@@ -1630,3 +1630,182 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 		}
 	}
 }
+
+func TestPublicAnalyticsAuthenticatedRoute(t *testing.T) {
+	configureSearchTest(t)
+	certs := newSearchTLS(t)
+	certs.configure("MIAOQIA_INTERNAL_TLS", "platform-public-search-api")
+	certs.configure(publicSearchPrefix+"OPENSEARCH_TLS", "public-index-reader")
+	t.Setenv("MIAOQIA_INTERNAL_ALLOWED_PEERS", "spiffe://miaoqia/service/platform-public-search-api")
+	t.Setenv(publicSearchPrefix+"CURSOR_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv(publicSearchPrefix+"DISCOVERY_SOURCES", `["synthetic"]`)
+
+	issuer := testissuer.New(t)
+	t.Setenv("MIAOQIA_GATEWAY_ISSUER", issuer.Server.URL)
+	t.Setenv("MIAOQIA_GATEWAY_AUDIENCE", "miaoqia-api")
+	token := issuer.Token(t, testPublicSubject, testPublicTenant, "cell-01", false)
+
+	var membershipRemoved atomic.Bool
+	identity := certs.server("platform-api", "platform-public-search-api", binding.InternalServer("identity", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := "active"
+		if membershipRemoved.Load() {
+			state = "removed"
+		}
+		replySearchJSON(w, map[string]any{
+			"tenant": testPublicTenant, "cell": "cell-01", "subject": testPublicSubject, "roles": []string{},
+			"state": state, "tenant_version": 1, "member_version": 1,
+		})
+	})))
+	t.Setenv(publicSearchPrefix+"IDENTITY_URL", identity.URL+"/internal")
+
+	var ownerMode atomic.Value
+	ownerMode.Store("allowed")
+	dataSrv := certs.server("data-api", "platform-public-search-api", binding.InternalServer("data-api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/data/get-facts-batch" {
+			t.Fatalf("unexpected data-api path: %s", r.URL.Path)
+		}
+		var req struct {
+			Basis struct {
+				View string `json:"view"`
+			} `json:"basis"`
+			Items []struct {
+				FactID  string `json:"fact_id"`
+				Version int64  `json:"version"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		switch ownerMode.Load().(string) {
+		case "revoked":
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case "unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		tags := []string{"public:synthetic"}
+		if ownerMode.Load().(string) == "outside-discovery" {
+			tags = []string{"public:unapproved"}
+		}
+		items := make([]map[string]any, 0, len(req.Items))
+		for _, it := range req.Items {
+			items = append(items, map[string]any{
+				"id": it.FactID, "version": it.Version, "classification": "public", "info_domain": "INF-PROC",
+				"title": map[string]string{"value": "安徽医疗超声采购项目"}, "rights_tags": tags,
+				"location": map[string]string{"code": "340100"}, "notice_type": "award",
+				"subject_categories": []map[string]any{{"category": map[string]string{"code": "medical_equipment"}}},
+				"published_at":       map[string]string{"value": "2026-11-19T00:00:00Z"},
+			})
+		}
+		replySearchJSON(w, map[string]any{"basis": map[string]any{"view": "current", "recorded_cutoff": nil}, "items": items})
+	})))
+	t.Setenv(publicSearchPrefix+"DATA_API_URL", dataSrv.URL)
+
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	osSrv := certs.server("opensearch-node", "public-index-reader", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mq-public-test-current/_alias/mq-public-test-current":
+			_, _ = io.WriteString(w, `{"mq-public-test-`+testGeneration+`":{"aliases":{"mq-public-test-current":{"filter":{"match_all":{"_name":"`+testGeneration+`:1795068000000"}}}}}}`)
+		case "/mq-public-test-" + testGeneration + "/_search":
+			replySearchJSON(w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]int{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 15, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": ref}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects":     map[string]any{"value": 12},
+					"amount_stats":       map[string]any{"count": 10, "min": 100000.0, "max": 2000000.0, "avg": 850000.0, "sum": 8500000.0},
+					"amount_percentiles": map[string]any{"values": map[string]any{"25.0": 300000.0, "50.0": 700000.0, "75.0": 1200000.0, "90.0": 1800000.0}},
+					"top_provinces":      map[string]any{"buckets": []map[string]any{{"key": "340000", "doc_count": 15, "project_count": map[string]any{"value": 12}, "amount_sum": map[string]any{"value": 8500000.0}}}},
+					"stage_breakdown":    map[string]any{"buckets": []map[string]any{{"key": "awarded", "doc_count": 15, "project_count": map[string]any{"value": 12}, "amount_sum": map[string]any{"value": 8500000.0}}}},
+					"trend":              map[string]any{"buckets": []map[string]any{{"key_as_string": "2026-11-01T00:00:00.000+08:00", "key": 1793462400000, "doc_count": 15, "project_count": map[string]any{"value": 12}, "amount_sum": map[string]any{"value": 8500000.0}}}},
+				},
+			})
+		default:
+			t.Errorf("unexpected OpenSearch path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Setenv(publicSearchPrefix+"OPENSEARCH_URL", osSrv.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	loaded, envs, closeAll, err := assemblePublicSearch(ctx, testSearchLog, publicSearchAPI, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll()
+	pub, _, err := apiHandlers(ctx, loaded, envs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiSrv := httptest.NewServer(pub)
+	defer apiSrv.Close()
+
+	callAnalytics := func(authToken, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, apiSrv.URL+"/v1/search/analytics", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if authToken != "" {
+			req.Header.Set("Authorization", "Bearer "+authToken)
+		}
+		res, err := apiSrv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// Active user -> 200 OK with full analytics and Chinese labels.
+	res := callAnalytics(token, `{"query":{"region":"安徽省","category":"医疗器械"}}`)
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(res.Body)
+		t.Fatalf("expected 200 OK, got %d: %s", res.StatusCode, raw)
+	}
+	var analytics searchapi.PublicAnalyticsResponse
+	if err := json.NewDecoder(res.Body).Decode(&analytics); err != nil {
+		t.Fatal(err)
+	}
+	if analytics.TotalNotices != 15 || analytics.TotalProjects != 12 ||
+		analytics.TopProvinces[0].Label != "安徽省" || analytics.StageBreakdown[0].Label != "已中标/成交" ||
+		len(analytics.Trend) != 1 || analytics.AmountStats.P50CNY == nil || *analytics.AmountStats.P50CNY != 700000.0 {
+		t.Fatalf("unexpected analytics response: %+v", analytics)
+	}
+
+	// Unapproved source -> fail closed zeroed analytics (no leaked totals/buckets).
+	ownerMode.Store("outside-discovery")
+	resZero := callAnalytics(token, `{"query":{"region":"安徽省","category":"医疗器械"}}`)
+	defer resZero.Body.Close()
+	var zeroed searchapi.PublicAnalyticsResponse
+	_ = json.NewDecoder(resZero.Body).Decode(&zeroed)
+	if resZero.StatusCode != http.StatusOK || zeroed.TotalNotices != 0 || zeroed.TotalProjects != 0 || len(zeroed.TopProvinces) != 0 {
+		t.Fatalf("expected fail-closed zeroed analytics, got %d %+v", resZero.StatusCode, zeroed)
+	}
+
+	// Downstream data-api 403/503 -> 503 search_unavailable.
+	for _, m := range []string{"revoked", "unavailable"} {
+		ownerMode.Store(m)
+		resErr := callAnalytics(token, `{"query":{"region":"安徽省","category":"医疗器械"}}`)
+		resErr.Body.Close()
+		if resErr.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("mode=%s: expected 503, got %d", m, resErr.StatusCode)
+		}
+	}
+
+	// Unauthenticated -> 401; removed membership -> 403.
+	resUnauth := callAnalytics("", `{"query":{"region":"安徽省"}}`)
+	resUnauth.Body.Close()
+	if resUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", resUnauth.StatusCode)
+	}
+	ownerMode.Store("allowed")
+	membershipRemoved.Store(true)
+	resRemoved := callAnalytics(token, `{"query":{"region":"安徽省"}}`)
+	resRemoved.Body.Close()
+	if resRemoved.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for removed member, got %d", resRemoved.StatusCode)
+	}
+}

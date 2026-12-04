@@ -2,7 +2,7 @@
 
 > 状态：现行 · 适用接口：[公共检索契约](../contracts/apis/search/openapi.yaml)
 
-本指南面向自主调用 `POST /v1/search` 的 AI Agent，完整说明检索系统当前提供的**查询原语、结构化过滤维度、排序与相关性模型、分面聚合及游标分页能力**，不预设固定检索流程，供 Agent 依据具体任务目标自主规划检索策略与翻页迭代。
+本指南面向自主调用 `POST /v1/search` 与 `POST /v1/search/analytics` 的 AI Agent，完整说明检索系统当前提供的**查询原语、结构化过滤维度、排序与相关性模型、分面聚合、游标分页及市场聚合统计能力**，不预设固定检索流程，供 Agent 依据具体任务目标自主规划检索策略、统计研判与翻页迭代。
 
 ---
 
@@ -109,7 +109,26 @@
 
 ---
 
-## 6. 场景预设入口（`GET /v1/search/presets`）
+## 6. 市场聚合分析入口（`POST /v1/search/analytics`）
+
+除逐条拉取公告外，Agent 可直接调用 `POST /v1/search/analytics` 对全量匹配的公开招采公告执行实时聚合统计（`size` 仅采样核验，不返还明细，免除手动翻页累加），用于一次请求掌握细分市场规模、价格中位数/分位数、头部采购人/中标人/代理/品牌格局及时间趋势。
+
+- **请求参数**：
+  - `query`（必填）：与 `POST /v1/search` 完全一致的结构化过滤与关键词条件，同样支持全量中文枚举别名（`医疗器械`、`安徽省`、`已中标`、`长三角` 等）；仅支持 `kind: "notice"`（未传时自动设为 `notice`）。
+  - `amount_field`（可选，默认 `effective`）：指定统计金额与分布分位数所用的金额口径：`effective`（有效金额，按预算→最高限价→中标额优先级）、`budget`（预算）、`max_price`（最高限价）、`award`（中标/合同额）。
+  - `interval`（可选，默认 `month`）：时间趋势 `trend` 的时间桶粒度，支持 `day` | `week` | `month`（按东八区 `+08:00` 对齐，优先使用 `effective_published_at`）。
+  - `rank_by`（可选，默认 `count`）：各排行维度分桶排序依据：`count`（按公告数降序）、`projects`（按去重项目数降序）、`amount`（按指定 `amount_field` 总金额降序）。
+  - `top_n`（可选，默认 `10`，范围 `1..30`）：每个头部排行维度的返回条数上限。
+- **响应核心字段**：
+  - **规模概览**：`indexed_as_of`、`total_notices`（精确命中公告数）、`total_projects`（按 `project_group_key` 统计的去重项目总数）。
+  - **金额统计（`amount_stats`）**：`priced_count`（有报价公告数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；无有效金额时仅返回 `priced_count: 0, sum_cny: 0`）。
+  - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_provinces`（省级区域，已自动规避省市区重复计数并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。
+  - **时间趋势（`trend`）**：按时间升序返回非空时间桶序列（`bucket_start`、`notice_count`、`project_count`、`amount_sum_cny`）。
+- **典型用法**：Agent 可先调用 `POST /v1/search/analytics` 获取某品目/区域的市场规模、价格分位区间（`p50_cny`/`p90_cny`）及头部甲方/竞品名单，再针对关键 `buyer`、`winner`、`brand` 或项目阶段调用 `POST /v1/search` 下钻具体标讯与 `project_id` 生命周期。
+
+---
+
+## 7. 场景预设入口（`GET /v1/search/presets`）
 
 除直接构造 `POST /v1/search` 外，平台网关（`:8090`）还提供岗位化预制模板入口：
 - **接口**：`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`（角色支持 `ROLE-BIDDER`、`ROLE-MFR`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` / `tier=primary|enriched` 过滤）。

@@ -651,10 +651,9 @@ func normalizeKeywordSlice(items []string) []string {
 	return out
 }
 
-// normalizePublicSearchRequest translates friendly Chinese region names, macro-regions, and
-// procurement domain enums/aliases into canonical query codes before handing off to search/authority.
-func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.PublicSearchRequest, string) {
-	q := req.Query
+// normalizePublicQuery translates friendly Chinese region names, macro-regions, and
+// procurement domain enums/aliases into canonical query codes.
+func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, string) {
 	q.Identifier = strings.TrimSpace(toHalfwidthASCII(q.Identifier))
 	q.Domain = strings.TrimSpace(q.Domain)
 	q.KeywordsAny = normalizeKeywordSlice(q.KeywordsAny)
@@ -696,13 +695,39 @@ func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.
 	if conflictDetail == "" && singlePluralDisjoint(q.ProjectStage, q.ProjectStages) {
 		conflictDetail = fmt.Sprintf("query.project_stage (%q) 与 query.project_stages 项目阶段无交集", q.ProjectStage)
 	}
+	q.Tag = strings.TrimSpace(q.Tag)
+	q.Tags = mapSliceAliases(q.Tags, nil)
+	return q, conflictDetail
+}
+
+func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.PublicSearchRequest, string) {
+	q, conflictDetail := normalizePublicQuery(req.Query)
 	req.GroupBy = searchapi.PublicGroupBy(strings.TrimSpace(string(req.GroupBy)))
 	if req.GroupBy == searchapi.PublicGroupByProject && q.Kind == "" {
 		q.Kind = searchapi.PublicNotice
 	}
-	q.Tag = strings.TrimSpace(q.Tag)
-	q.Tags = mapSliceAliases(q.Tags, nil)
 	req.Query = q
+	return req, conflictDetail
+}
+
+func normalizePublicAnalyticsRequest(req searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsRequest, string) {
+	q, conflictDetail := normalizePublicQuery(req.Query)
+	if q.Kind == "" {
+		q.Kind = searchapi.PublicNotice
+	}
+	req.Query = q
+	req.AmountField = searchapi.PublicAmountField(strings.ToLower(strings.TrimSpace(string(req.AmountField))))
+	if req.AmountField == "" {
+		req.AmountField = searchapi.PublicAmountEffective
+	}
+	req.Interval = searchapi.PublicAnalyticsInterval(strings.ToLower(strings.TrimSpace(string(req.Interval))))
+	if req.Interval == "" {
+		req.Interval = searchapi.PublicIntervalMonth
+	}
+	req.RankBy = searchapi.PublicAnalyticsRankBy(strings.ToLower(strings.TrimSpace(string(req.RankBy))))
+	if req.RankBy == "" {
+		req.RankBy = searchapi.PublicRankByCount
+	}
 	return req, conflictDetail
 }
 
@@ -734,10 +759,38 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 	if req.GroupBy != "" && req.GroupBy != searchapi.PublicGroupByProject {
 		return fmt.Sprintf("group_by=%q 无效，支持: project", req.GroupBy)
 	}
-	q := req.Query
-	if req.GroupBy == searchapi.PublicGroupByProject && q.Kind != "" && q.Kind != searchapi.PublicNotice {
+	if req.GroupBy == searchapi.PublicGroupByProject && req.Query.Kind != "" && req.Query.Kind != searchapi.PublicNotice {
 		return "group_by=\"project\" 仅支持 query.kind=\"notice\""
 	}
+	return validatePublicQueryDetail(req.Query)
+}
+
+func validatePublicAnalyticsRequestDetail(req searchapi.PublicAnalyticsRequest) string {
+	if req.TopN < 1 || req.TopN > 30 {
+		return fmt.Sprintf("top_n=%d 超出范围，必须在 1 到 30 之间", req.TopN)
+	}
+	switch req.AmountField {
+	case searchapi.PublicAmountEffective, searchapi.PublicAmountBudget, searchapi.PublicAmountMaxPrice, searchapi.PublicAmountAward:
+	default:
+		return fmt.Sprintf("amount_field=%q 无效，支持: effective, budget, max_price, award", req.AmountField)
+	}
+	switch req.Interval {
+	case searchapi.PublicIntervalDay, searchapi.PublicIntervalWeek, searchapi.PublicIntervalMonth:
+	default:
+		return fmt.Sprintf("interval=%q 无效，支持: day, week, month", req.Interval)
+	}
+	switch req.RankBy {
+	case searchapi.PublicRankByCount, searchapi.PublicRankByProjects, searchapi.PublicRankByAmount:
+	default:
+		return fmt.Sprintf("rank_by=%q 无效，支持: count, projects, amount", req.RankBy)
+	}
+	if req.Query.Kind != "" && req.Query.Kind != searchapi.PublicNotice {
+		return "POST /v1/search/analytics 仅支持 query.kind=\"notice\""
+	}
+	return validatePublicQueryDetail(req.Query)
+}
+
+func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 	if q.Kind != "" && q.Kind != searchapi.PublicNotice && q.Kind != searchapi.PublicFact && q.Kind != searchapi.PublicEntity && q.Kind != searchapi.PublicChunk {
 		return fmt.Sprintf("query.kind=%q 无效，支持: notice, fact, entity, chunk", q.Kind)
 	}
@@ -972,4 +1025,25 @@ func enrichPublicSearchPageLabels(page *searchapi.PublicSearchPage) {
 	labelFacetBuckets(page.Facets.ProcurementCategories, func(v string) string { return procurementCategoryCodeLabels[v] })
 	labelFacetBuckets(page.Facets.Categories, func(v string) string { return subjectCategoryCodeLabels[v] })
 	labelFacetBuckets(page.Facets.ProjectStages, func(v string) string { return projectStageCodeLabels[v] })
+}
+
+func labelAnalyticsBuckets(buckets []searchapi.PublicAnalyticsBucket, lookup func(string) string) {
+	for i := range buckets {
+		if buckets[i].Label == "" {
+			if label := lookup(buckets[i].Value); label != "" {
+				buckets[i].Label = label
+			}
+		}
+	}
+}
+
+func enrichPublicAnalyticsLabels(resp *searchapi.PublicAnalyticsResponse) {
+	if resp == nil {
+		return
+	}
+	labelAnalyticsBuckets(resp.TopProvinces, regionCodeToName)
+	labelAnalyticsBuckets(resp.TopCities, regionCodeToName)
+	labelAnalyticsBuckets(resp.TopCategories, func(v string) string { return subjectCategoryCodeLabels[v] })
+	labelAnalyticsBuckets(resp.StageBreakdown, func(v string) string { return projectStageCodeLabels[v] })
+	labelAnalyticsBuckets(resp.NoticeTypeBreakdown, func(v string) string { return noticeTypeCodeLabels[v] })
 }

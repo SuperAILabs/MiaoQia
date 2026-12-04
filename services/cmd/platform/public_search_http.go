@@ -22,11 +22,83 @@ import (
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
 
-const publicSearchRoute = "POST /v1/search"
+const (
+	publicSearchRoute    = "POST /v1/search"
+	publicAnalyticsRoute = "POST /v1/search/analytics"
+)
 
 func registerPublicSearchRoutes(env *runtime.Env, public, _ *http.ServeMux) {
 	searcher, _ := runtime.Lookup[searchapi.PublicSearcher](env.Bindings, searchapi.PublicSearchBinding)
 	public.Handle(publicSearchRoute, publicSearchHandler(searcher))
+	analyzer, _ := runtime.Lookup[searchapi.PublicAnalyzer](env.Bindings, searchapi.PublicAnalyticsBinding)
+	public.Handle(publicAnalyticsRoute, publicAnalyticsHandler(analyzer))
+}
+
+func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !publicSearchScope(r.Context()) {
+			writePlatformProblem(w, http.StatusForbidden, "search_denied")
+			return
+		}
+		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/json" {
+			writePlatformProblem(w, http.StatusUnsupportedMediaType, "invalid_content_type")
+			return
+		}
+		var input struct {
+			Query       *searchapi.PublicQuery            `json:"query"`
+			AmountField searchapi.PublicAmountField       `json:"amount_field"`
+			Interval    searchapi.PublicAnalyticsInterval `json:"interval"`
+			RankBy      searchapi.PublicAnalyticsRankBy   `json:"rank_by"`
+			TopN        *int                              `json:"top_n"`
+		}
+		body := http.MaxBytesReader(w, r.Body, 16<<10)
+		if err := decodeStrictJSON(body, &input); err != nil {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "请求 JSON 无效: "+err.Error())
+			return
+		}
+		if input.Query == nil {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "缺少必填字段 query")
+			return
+		}
+		if analyzer == nil {
+			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
+			return
+		}
+		topN := 10
+		if input.TopN != nil {
+			topN = *input.TopN
+		}
+		req, conflictDetail := normalizePublicAnalyticsRequest(searchapi.PublicAnalyticsRequest{
+			Query:       *input.Query,
+			AmountField: input.AmountField,
+			Interval:    input.Interval,
+			RankBy:      input.RankBy,
+			TopN:        topN,
+		})
+		if detail := validatePublicAnalyticsRequestDetail(req); detail != "" {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", detail)
+			return
+		}
+		if conflictDetail != "" {
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", conflictDetail)
+			return
+		}
+		resp, err := analyzer.Analyze(r.Context(), req)
+		switch {
+		case errors.Is(err, searchapi.ErrPublicRequest):
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "聚合分析请求参数校验未通过")
+		case errors.Is(err, searchapi.ErrPublicDenied):
+			writePlatformProblem(w, http.StatusForbidden, "search_denied")
+		case err != nil:
+			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
+		default:
+			enrichPublicAnalyticsLabels(&resp)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		}
+	})
 }
 
 func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {

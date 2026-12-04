@@ -6,5 +6,6 @@ package searchapi
 type OperationName = string
 
 const (
-	SearchPublicOperation OperationName = "SearchPublic"
+	AnalyzePublicSearchOperation OperationName = "AnalyzePublicSearch"
+	SearchPublicOperation        OperationName = "SearchPublic"
 )

@@ -203,6 +203,94 @@ type PublicSearcher interface {
 
 const PublicSearchBinding = "search.PublicSearcher"
 
+type PublicAmountField string
+
+const (
+	PublicAmountEffective PublicAmountField = "effective"
+	PublicAmountBudget    PublicAmountField = "budget"
+	PublicAmountMaxPrice  PublicAmountField = "max_price"
+	PublicAmountAward     PublicAmountField = "award"
+)
+
+type PublicAnalyticsInterval string
+
+const (
+	PublicIntervalDay   PublicAnalyticsInterval = "day"
+	PublicIntervalWeek  PublicAnalyticsInterval = "week"
+	PublicIntervalMonth PublicAnalyticsInterval = "month"
+)
+
+type PublicAnalyticsRankBy string
+
+const (
+	PublicRankByCount    PublicAnalyticsRankBy = "count"
+	PublicRankByProjects PublicAnalyticsRankBy = "projects"
+	PublicRankByAmount   PublicAnalyticsRankBy = "amount"
+)
+
+type PublicAnalyticsRequest struct {
+	Query       PublicQuery             `json:"query"`
+	AmountField PublicAmountField       `json:"amount_field,omitempty"`
+	Interval    PublicAnalyticsInterval `json:"interval,omitempty"`
+	RankBy      PublicAnalyticsRankBy   `json:"rank_by,omitempty"`
+	TopN        int                     `json:"top_n,omitempty"`
+}
+
+type PublicAmountStats struct {
+	PricedCount int64    `json:"priced_count"`
+	SumCNY      float64  `json:"sum_cny"`
+	AvgCNY      *float64 `json:"avg_cny,omitempty"`
+	MinCNY      *float64 `json:"min_cny,omitempty"`
+	MaxCNY      *float64 `json:"max_cny,omitempty"`
+	P25CNY      *float64 `json:"p25_cny,omitempty"`
+	P50CNY      *float64 `json:"p50_cny,omitempty"`
+	P75CNY      *float64 `json:"p75_cny,omitempty"`
+	P90CNY      *float64 `json:"p90_cny,omitempty"`
+}
+
+type PublicAnalyticsBucket struct {
+	Value        string  `json:"value"`
+	Label        string  `json:"label,omitempty"`
+	NoticeCount  int64   `json:"notice_count"`
+	ProjectCount int64   `json:"project_count"`
+	AmountSumCNY float64 `json:"amount_sum_cny"`
+}
+
+type PublicAnalyticsTrendPoint struct {
+	BucketStart  time.Time `json:"bucket_start"`
+	NoticeCount  int64     `json:"notice_count"`
+	ProjectCount int64     `json:"project_count"`
+	AmountSumCNY float64   `json:"amount_sum_cny"`
+}
+
+type PublicAnalyticsResponse struct {
+	IndexedAt           time.Time                   `json:"indexed_as_of"`
+	TotalNotices        int64                       `json:"total_notices"`
+	TotalProjects       int64                       `json:"total_projects"`
+	AmountField         PublicAmountField           `json:"amount_field"`
+	Interval            PublicAnalyticsInterval     `json:"interval"`
+	RankBy              PublicAnalyticsRankBy       `json:"rank_by"`
+	AmountStats         PublicAmountStats           `json:"amount_stats"`
+	TopBuyers           []PublicAnalyticsBucket     `json:"top_buyers,omitempty"`
+	TopWinners          []PublicAnalyticsBucket     `json:"top_winners,omitempty"`
+	TopCandidates       []PublicAnalyticsBucket     `json:"top_candidates,omitempty"`
+	TopAgencies         []PublicAnalyticsBucket     `json:"top_agencies,omitempty"`
+	TopBrands           []PublicAnalyticsBucket     `json:"top_brands,omitempty"`
+	TopProvinces        []PublicAnalyticsBucket     `json:"top_provinces,omitempty"`
+	TopCities           []PublicAnalyticsBucket     `json:"top_cities,omitempty"`
+	TopCategories       []PublicAnalyticsBucket     `json:"top_categories,omitempty"`
+	TopSemanticTags     []PublicAnalyticsBucket     `json:"top_semantic_tags,omitempty"`
+	StageBreakdown      []PublicAnalyticsBucket     `json:"stage_breakdown,omitempty"`
+	NoticeTypeBreakdown []PublicAnalyticsBucket     `json:"notice_type_breakdown,omitempty"`
+	Trend               []PublicAnalyticsTrendPoint `json:"trend,omitempty"`
+}
+
+type PublicAnalyzer interface {
+	Analyze(context.Context, PublicAnalyticsRequest) (PublicAnalyticsResponse, error)
+}
+
+const PublicAnalyticsBinding = "search.PublicAnalyzer"
+
 // PublicAuthority checks the authenticated reqctx scope on every call, even
 // when refs is empty. It verifies current discovery and display rights for the
 // exact owner versions under their trusted source closure. A match can reveal

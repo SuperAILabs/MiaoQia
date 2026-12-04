@@ -28,6 +28,13 @@ func trimTrailingSlashes(u *url.URL) {
 
 // Invoker invokes operations described by OpenAPI v3 specification.
 type Invoker interface {
+	// AnalyzePublicSearch invokes analyzePublicSearch operation.
+	//
+	// 按与 POST /v1/search
+	// 一致的结构化查询条件对公开招采公告执行实时聚合统计，返回市场规模、金额分布与分位数、头部采购人/中标人/候选人/代理机构/品牌/区域/行业/标签排行及时间趋势。.
+	//
+	// POST /v1/search/analytics
+	AnalyzePublicSearch(ctx context.Context, request *PublicAnalyticsRequest) (*PublicAnalyticsResponse, error)
 	// SearchPublic invokes searchPublic operation.
 	//
 	// 使用当前租户会话与来源权利核验候选。续页绑定查询、已认证身份和活动索引。.
@@ -75,6 +82,123 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 		return c.serverURL
 	}
 	return u
+}
+
+// AnalyzePublicSearch invokes analyzePublicSearch operation.
+//
+// 按与 POST /v1/search
+// 一致的结构化查询条件对公开招采公告执行实时聚合统计，返回市场规模、金额分布与分位数、头部采购人/中标人/候选人/代理机构/品牌/区域/行业/标签排行及时间趋势。.
+//
+// POST /v1/search/analytics
+func (c *Client) AnalyzePublicSearch(ctx context.Context, request *PublicAnalyticsRequest) (*PublicAnalyticsResponse, error) {
+	res, err := c.sendAnalyzePublicSearch(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendAnalyzePublicSearch(ctx context.Context, request *PublicAnalyticsRequest) (res *PublicAnalyticsResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("analyzePublicSearch"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/v1/search/analytics"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, AnalyzePublicSearchOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/search/analytics"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeAnalyzePublicSearchRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+			stage = "Security:Bearer"
+			switch err := c.securityBearer(ctx, AnalyzePublicSearchOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"Bearer\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeAnalyzePublicSearchResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
 }
 
 // SearchPublic invokes searchPublic operation.

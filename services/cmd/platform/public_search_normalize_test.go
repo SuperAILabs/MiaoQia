@@ -415,3 +415,97 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 		t.Fatalf("unexpected project_stage facet label: %+v", stagePage.Facets.ProjectStages[0])
 	}
 }
+
+type stubPublicAnalyzer func(context.Context, searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsResponse, error)
+
+func (f stubPublicAnalyzer) Analyze(ctx context.Context, req searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsResponse, error) {
+	return f(ctx, req)
+}
+
+func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
+	var captured searchapi.PublicAnalyticsRequest
+	handler := publicAnalyticsHandler(stubPublicAnalyzer(func(_ context.Context, req searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsResponse, error) {
+		captured = req
+		return searchapi.PublicAnalyticsResponse{
+			TotalNotices:        10,
+			TotalProjects:       8,
+			AmountField:         req.AmountField,
+			Interval:            req.Interval,
+			RankBy:              req.RankBy,
+			TopProvinces:        []searchapi.PublicAnalyticsBucket{{Value: "340000", NoticeCount: 6, ProjectCount: 5, AmountSumCNY: 1200000}},
+			TopCities:           []searchapi.PublicAnalyticsBucket{{Value: "340100", NoticeCount: 4, ProjectCount: 4, AmountSumCNY: 900000}},
+			TopCategories:       []searchapi.PublicAnalyticsBucket{{Value: "medical_equipment", NoticeCount: 10, ProjectCount: 8, AmountSumCNY: 1200000}},
+			StageBreakdown:      []searchapi.PublicAnalyticsBucket{{Value: "awarded", NoticeCount: 5, ProjectCount: 4, AmountSumCNY: 600000}},
+			NoticeTypeBreakdown: []searchapi.PublicAnalyticsBucket{{Value: "award", NoticeCount: 5, ProjectCount: 4, AmountSumCNY: 600000}},
+		}, nil
+	}))
+
+	scopeCtx := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		Cell:      "cell-01",
+		Purpose:   "interactive",
+		Principal: reqctx.Principal{ID: "u1", Kind: "user"},
+	})
+
+	doReq := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(payload)).WithContext(scopeCtx)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Happy path with Chinese aliases + default options + Chinese label enrichment.
+	rec := doReq(`{"query":{"category":"医疗器械","region":"安徽省","project_stage":"已中标","keywords_any":["超声"]}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if captured.Query.Kind != searchapi.PublicNotice || captured.Query.Category != "medical_equipment" ||
+		captured.Query.Region != "340000" || captured.Query.ProjectStage != "awarded" ||
+		captured.AmountField != searchapi.PublicAmountEffective || captured.Interval != searchapi.PublicIntervalMonth ||
+		captured.RankBy != searchapi.PublicRankByCount || captured.TopN != 10 {
+		t.Fatalf("unexpected normalized analytics request: %+v", captured)
+	}
+	var gotResp searchapi.PublicAnalyticsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotResp); err != nil {
+		t.Fatal(err)
+	}
+	if gotResp.TopProvinces[0].Label != "安徽省" || gotResp.TopCities[0].Label != "合肥市" ||
+		gotResp.TopCategories[0].Label != "医疗器械设备" || gotResp.StageBreakdown[0].Label != "已中标/成交" ||
+		gotResp.NoticeTypeBreakdown[0].Label != "中标公告" {
+		t.Fatalf("expected enriched Chinese labels, got %+v", gotResp)
+	}
+
+	// Macro region expansion + explicit analytics knobs.
+	rec = doReq(`{"query":{"region":"长三角"},"amount_field":"AWARD","interval":"WEEK","rank_by":"AMOUNT","top_n":5}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !slices.Equal(captured.Query.Regions, []string{"310000", "320000", "330000", "340000"}) ||
+		captured.AmountField != searchapi.PublicAmountAward || captured.Interval != searchapi.PublicIntervalWeek ||
+		captured.RankBy != searchapi.PublicRankByAmount || captured.TopN != 5 {
+		t.Fatalf("unexpected explicit analytics options: %+v", captured)
+	}
+
+	// Error & validation matrix.
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"missing_query", `{}`, "缺少必填字段 query"},
+		{"unknown_field", `{"query":{"region":"340000"},"tenant":"forged"}`, "请求 JSON 无效"},
+		{"top_n_zero", `{"query":{"region":"340000"},"top_n":0}`, "top_n=0 超出范围"},
+		{"top_n_overflow", `{"query":{"region":"340000"},"top_n":31}`, "top_n=31 超出范围"},
+		{"bad_amount_field", `{"query":{"region":"340000"},"amount_field":"bad"}`, "amount_field="},
+		{"bad_interval", `{"query":{"region":"340000"},"interval":"year"}`, "interval="},
+		{"bad_rank_by", `{"query":{"region":"340000"},"rank_by":"bad"}`, "rank_by="},
+		{"non_notice_kind", `{"query":{"kind":"entity"}}`, `仅支持 query.kind=`},
+		{"conflict_stage", `{"query":{"project_stage":"已中标","project_stages":["招标中"]}}`, "无交集"},
+	} {
+		errRec := doReq(tc.body)
+		if errRec.Code != http.StatusBadRequest || !strings.Contains(errRec.Body.String(), tc.want) {
+			t.Fatalf("%s: expected 400 containing %q, got %d: %s", tc.name, tc.want, errRec.Code, errRec.Body.String())
+		}
+	}
+}
