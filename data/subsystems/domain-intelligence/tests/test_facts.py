@@ -385,3 +385,77 @@ def test_building_pair_replays_to_readable_facts_and_no_invented_total(plane):
         page = denied.query_facts("INF-PROC", "tendering.notice", Basis("current"), limit=1)
         assert page.items == () and page.next_cursor is None
     assert len(_events(plane[1], "domain.fact.upserted.v1")) == 4
+
+
+def test_bid_result_units_enrich_display_without_mutating_fields():
+    import jsonschema
+    import yaml
+
+    award_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+        "version": 2,
+        "notice_type": "award",
+        "title": {"value": "某医院彩超中标结果公告"},
+        "buyer": {"name_raw": "某市人民医院"},
+        "location": {"code": "330100"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}, "prov": {"confidence": 0.9, "method": "rule"}}],
+        "search_keywords": [{"keyword": "彩超"}, {"keyword": "迈瑞医疗"}],
+        "semantic_tags": [{"tag": "三甲医院"}],
+        "decision_brief": {"summary": "某市人民医院采购迈瑞彩超，需厂家授权。"},
+        "lots": [{
+            "lot_key": "1",
+            "authorization_required": True,
+            "bid_results": [{
+                "id": "bdr_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "bidder": {"name_raw": "杭州示例医疗科技有限公司"},
+                "price_kind": "total",
+                "price": {"value": "1800000", "currency": "CNY"},
+                "awarded_items": [{
+                    "name": {"value": "彩色多普勒超声诊断仪"},
+                    "brand": {"value": "迈瑞"},
+                    "categories": [{"category": {"code": "15-01-03"}}],
+                }],
+            }],
+        }],
+    }
+    (unit,) = bid_result_units(award_fact)
+    assert not {"project_id", "categories", "org_ids"} & set(unit["fields"])
+    disp = unit["display"]
+    assert disp["notice_type"] == "award"
+    assert disp["categories"] == ["medical_equipment"]
+    assert "迈瑞" in disp["brands"]
+    assert disp["search_keywords"] == ["彩超", "迈瑞医疗"]
+    assert disp["semantic_tags"] == ["三甲医院"]
+    assert disp["decision_brief"] == "某市人民医院采购迈瑞彩超，需厂家授权。"
+    assert disp["authorization_required"] is True
+
+    candidate_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXX2",
+        "version": 1,
+        "notice_type": "candidate",
+        "title": {"value": "监护仪中标候选人公示"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"id": "bdr_1", "stage": "candidate", "rank": 1, "bidder": {"name_raw": "候选甲公司"}},
+                {"id": "bdr_2", "stage": "candidate", "rank": 2, "bidder": {"name_raw": "候选乙公司"}},
+            ],
+        }],
+    }
+    cand_units = bid_result_units(candidate_fact)
+    assert len(cand_units) == 2
+    assert cand_units[0]["display"]["notice_type"] == "candidate"
+    assert cand_units[0]["display"]["candidates"] == ["候选甲公司", "候选乙公司"]
+    for u in cand_units:
+        for absent in ("brands", "search_keywords", "semantic_tags", "decision_brief", "categories", "authorization_required"):
+            assert absent not in u["display"]
+
+    openapi_doc = yaml.safe_load((REPO / "contracts/apis/data-api/openapi.yaml").read_text())
+    display_schema = copy.deepcopy(openapi_doc["components"]["schemas"]["BidResultPage"]["properties"]["items"]["items"]["properties"]["display"])
+    display_schema["$defs"] = openapi_doc["components"]["schemas"]
+    validator = jsonschema.Draft202012Validator(display_schema)
+    for u in [unit, *cand_units]:
+        assert not list(validator.iter_errors(u["display"]))

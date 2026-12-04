@@ -27,7 +27,12 @@ func TestFactsReadsAndValidatesBidResultUnits(t *testing.T) {
 				"subject": map[string]any{"id": "pp_abc", "version": 2, "part_id": "bdr_1"}, "event": "tendering.result.published.v1",
 				"fields": map[string]any{"result_type": "awarded", "candidates": []any{}, "winner": map[string]any{"name_raw": "示例公司"}}, "items": map[string]any{}, "item_domains": map[string]string{},
 				"item_refs": []any{}, "evidence": map[string]any{"fact.winner": map[string]any{"confidence": 0.99, "method": "rule", "suspect": false}},
-				"display": map[string]any{"title": "示例项目", "winner_name": "示例公司", "lot_key": "1"},
+				"display": map[string]any{
+					"title": "示例项目", "winner_name": "示例公司", "lot_key": "1",
+					"notice_type": "award", "categories": []string{"medical_equipment"}, "brands": []string{"迈瑞"},
+					"search_keywords": []string{"监护仪"}, "semantic_tags": []string{"三甲医院"},
+					"decision_brief": "采购迈瑞监护仪", "candidates": []string{"示例公司"}, "authorization_required": true,
+				},
 			}}})
 	}))
 	defer server.Close()
@@ -42,6 +47,11 @@ func TestFactsReadsAndValidatesBidResultUnits(t *testing.T) {
 	}
 	if len(units) != 1 || units[0].Display.WinnerName != "示例公司" || units[0].Evidence["fact.winner"].Confidence != 0.99 {
 		t.Fatalf("unexpected units: %#v", units)
+	}
+	d := units[0].Display
+	if d.NoticeType != "award" || len(d.Brands) != 1 || d.Brands[0] != "迈瑞" || len(d.SearchKeywords) != 1 || len(d.SemanticTags) != 1 ||
+		d.DecisionBrief != "采购迈瑞监护仪" || len(d.Candidates) != 1 || d.AuthorizationRequired == nil || !*d.AuthorizationRequired {
+		t.Fatalf("enriched display not decoded: %#v", d)
 	}
 }
 

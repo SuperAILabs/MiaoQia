@@ -627,9 +627,77 @@ func (s *BidResultPageItemsItemDisplay) encodeFields(e *jx.Encoder) {
 			s.AmountCny.Encode(e)
 		}
 	}
+	{
+		if s.NoticeType.Set {
+			e.FieldStart("notice_type")
+			s.NoticeType.Encode(e)
+		}
+	}
+	{
+		if s.Categories != nil {
+			e.FieldStart("categories")
+			e.ArrStart()
+			for _, elem := range s.Categories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Brands != nil {
+			e.FieldStart("brands")
+			e.ArrStart()
+			for _, elem := range s.Brands {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.SearchKeywords != nil {
+			e.FieldStart("search_keywords")
+			e.ArrStart()
+			for _, elem := range s.SearchKeywords {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.SemanticTags != nil {
+			e.FieldStart("semantic_tags")
+			e.ArrStart()
+			for _, elem := range s.SemanticTags {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.DecisionBrief.Set {
+			e.FieldStart("decision_brief")
+			s.DecisionBrief.Encode(e)
+		}
+	}
+	{
+		if s.Candidates != nil {
+			e.FieldStart("candidates")
+			e.ArrStart()
+			for _, elem := range s.Candidates {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.AuthorizationRequired.Set {
+			e.FieldStart("authorization_required")
+			s.AuthorizationRequired.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfBidResultPageItemsItemDisplay = [11]string{
+var jsonFieldsNameOfBidResultPageItemsItemDisplay = [19]string{
 	0:  "title",
 	1:  "winner_name",
 	2:  "lot_key",
@@ -641,6 +709,14 @@ var jsonFieldsNameOfBidResultPageItemsItemDisplay = [11]string{
 	8:  "amount_value",
 	9:  "amount_currency",
 	10: "amount_cny",
+	11: "notice_type",
+	12: "categories",
+	13: "brands",
+	14: "search_keywords",
+	15: "semantic_tags",
+	16: "decision_brief",
+	17: "candidates",
+	18: "authorization_required",
 }
 
 // Decode decodes BidResultPageItemsItemDisplay from json.
@@ -648,7 +724,7 @@ func (s *BidResultPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode BidResultPageItemsItemDisplay to nil")
 	}
-	var requiredBitSet [2]uint8
+	var requiredBitSet [3]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -768,6 +844,131 @@ func (s *BidResultPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"amount_cny\"")
 			}
+		case "notice_type":
+			if err := func() error {
+				s.NoticeType.Reset()
+				if err := s.NoticeType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_type\"")
+			}
+		case "categories":
+			if err := func() error {
+				s.Categories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "brands":
+			if err := func() error {
+				s.Brands = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Brands = append(s.Brands, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brands\"")
+			}
+		case "search_keywords":
+			if err := func() error {
+				s.SearchKeywords = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.SearchKeywords = append(s.SearchKeywords, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"search_keywords\"")
+			}
+		case "semantic_tags":
+			if err := func() error {
+				s.SemanticTags = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.SemanticTags = append(s.SemanticTags, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"semantic_tags\"")
+			}
+		case "decision_brief":
+			if err := func() error {
+				s.DecisionBrief.Reset()
+				if err := s.DecisionBrief.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"decision_brief\"")
+			}
+		case "candidates":
+			if err := func() error {
+				s.Candidates = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Candidates = append(s.Candidates, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"candidates\"")
+			}
+		case "authorization_required":
+			if err := func() error {
+				s.AuthorizationRequired.Reset()
+				if err := s.AuthorizationRequired.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"authorization_required\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -777,8 +978,9 @@ func (s *BidResultPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [2]uint8{
+	for i, mask := range [3]uint8{
 		0b00000111,
+		0b00000000,
 		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
@@ -6415,6 +6617,41 @@ func (s OptBidResultPageItemsItemFieldsCategoriesScope) MarshalJSON() ([]byte, e
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptBidResultPageItemsItemFieldsCategoriesScope) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes bool as json.
+func (o OptBool) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Bool(bool(o.Value))
+}
+
+// Decode decodes bool from json.
+func (o *OptBool) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptBool to nil")
+	}
+	o.Set = true
+	v, err := d.Bool()
+	if err != nil {
+		return err
+	}
+	o.Value = bool(v)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptBool) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptBool) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

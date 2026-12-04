@@ -47,3 +47,169 @@ func TestPercolatorFailsClosedBeforeAnyQueryIsRegistered(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestPercolatorSearchParityFilters(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+	minAmt := int64(500_000)
+	maxAmt := int64(5_000_000)
+	authReq := true
+
+	// Rich search-parity watch for tenant A: Anqing (340800), award, medical_equipment,
+	// keywords_any=[彩超,MRI], keywords_all=[三甲,GE], exclude=[维保], brands=[GE],
+	// buyers=[人民医院], winners=[恒信医疗], 50w..500w, authorization_required=true.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:                    "obj_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		Tenant:                "tnt_a",
+		Cell:                  "cell-01",
+		FactTypes:             []string{"tendering.bid_result"},
+		Regions:               []string{"340800"},
+		Categories:            []string{"medical_equipment"},
+		NoticeTypes:           []string{"award"},
+		KeywordsAny:           []string{"彩超", "MRI"},
+		KeywordsAll:           []string{"三甲", "GE"},
+		ExcludeKeywords:       []string{"维保"},
+		Brands:                []string{"GE"},
+		Buyers:                []string{"人民医院"},
+		Winners:               []string{"恒信医疗"},
+		MinAmountCNY:          &minAmt,
+		MaxAmountCNY:          &maxAmt,
+		AuthorizationRequired: &authReq,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Watch for tenant B using yellow mountains city 341000 — must NOT match Chuzhou 341100!
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:      "obj_01JA8ZXXXXXXXXXXXXXXXXXXX2",
+		Tenant:  "tnt_b",
+		Cell:    "cell-01",
+		Regions: []string{"341000"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Watch for tenant C with national wildcard 000000 and candidate winner match.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:          "obj_01JA8ZXXXXXXXXXXXXXXXXXXX3",
+		Tenant:      "tnt_c",
+		Cell:        "cell-01",
+		Regions:     []string{"000000"},
+		NoticeTypes: []string{"candidate"},
+		Winners:     []string{"候选中标甲"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	amt := int64(1_800_000)
+	baseUnit := api.FactUnit{
+		FactType:              "tendering.bid_result",
+		Region:                "340800",
+		Categories:            []string{"medical_equipment-imaging"},
+		Title:                 "某市人民医院彩超采购中标公告",
+		NoticeType:            "award",
+		BuyerName:             "某市第一人民医院",
+		WinnerName:            "安徽恒信医疗器械有限公司",
+		Brands:                []string{"GE医疗"},
+		SearchKeywords:        []string{"GE", "彩色多普勒超声"},
+		SemanticTags:          []string{"三甲医院", "医学影像"},
+		DecisionBrief:         "三甲医院采购GE彩超",
+		AmountCNY:             &amt,
+		AuthorizationRequired: &authReq,
+	}
+	assertMatch := func(name string, u api.FactUnit, want []string) {
+		t.Helper()
+		got, err := p.Percolate(ctx, api.Fact{Cell: "cell-01", FactID: "ntc_1", Version: 1, Units: []api.FactUnit{u}})
+		if err != nil {
+			t.Fatalf("%s err=%v", name, err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s got=%v want=%v", name, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s got=%v want=%v", name, got, want)
+			}
+		}
+	}
+
+	assertMatch("all dimensions match", baseUnit, []string{"tnt_a"})
+
+	// Short ASCII word boundary guard: "page" must NOT match "GE"!
+	badBoundary := baseUnit
+	badBoundary.Brands = []string{"page"}
+	badBoundary.SearchKeywords = []string{"package"}
+	badBoundary.DecisionBrief = "三甲医院采购彩超"
+	assertMatch("short ASCII boundary rejected", badBoundary, nil)
+
+	// Exclude keyword blocks match.
+	excluded := baseUnit
+	excluded.Title = "某市人民医院彩超维保服务中标公告"
+	assertMatch("exclude keyword rejected", excluded, nil)
+
+	// NoticeType mismatch fails.
+	wrongNotice := baseUnit
+	wrongNotice.NoticeType = "candidate"
+	assertMatch("notice_type mismatch rejected", wrongNotice, nil)
+
+	// Amount missing fails closed when MinAmountCNY is set.
+	noAmt := baseUnit
+	noAmt.AmountCNY = nil
+	assertMatch("missing amount fails closed", noAmt, nil)
+
+	// Amount out of range fails.
+	lowAmt := int64(200_000)
+	tooLow := baseUnit
+	tooLow.AmountCNY = &lowAmt
+	assertMatch("below min_amount_cny rejected", tooLow, nil)
+
+	// AuthorizationRequired missing or false fails closed.
+	noAuth := baseUnit
+	noAuth.AuthorizationRequired = nil
+	assertMatch("missing authorization_required fails closed", noAuth, nil)
+
+	// GB/T 2260 bug regression: 341000 (Huangshan) must NOT match 341100 (Chuzhou)!
+	chuzhou := api.FactUnit{FactType: "tendering.bid_result", Region: "341100", NoticeType: "tender"}
+	assertMatch("341000 does not match 341100", chuzhou, nil)
+
+	// National wildcard 000000 + Winners matching Candidates slice.
+	candUnit := api.FactUnit{
+		FactType:   "tendering.bid_result",
+		Region:     "440100",
+		NoticeType: "candidate",
+		Candidates: []string{"候选中标甲公司", "候选中标乙公司"},
+	}
+	assertMatch("wildcard region + candidate winner matches", candUnit, []string{"tnt_c"})
+
+	// Unit.Fields fallback when display fields aren't set directly.
+	fieldsFallback := api.FactUnit{
+		FactType:              "tendering.bid_result",
+		AuthorizationRequired: &authReq,
+		Fields: map[string]any{
+			"result_type": "awarded",
+			"location":    "340800",
+			"categories":  []string{"medical_equipment"},
+			"buyer":       map[string]any{"name_raw": "安庆市人民医院"},
+			"winner":      map[string]any{"name_raw": "恒信医疗公司"},
+			"amount":      map[string]any{"value": "1500000", "currency": "CNY"},
+			"awarded_items": []any{
+				map[string]any{
+					"name":  map[string]any{"value": "三甲GE彩超"},
+					"brand": map[string]any{"value": "GE"},
+				},
+			},
+		},
+	}
+	assertMatch("fields fallback matches", fieldsFallback, []string{"tnt_a"})
+}
+
+func TestPercolatorRejectsInvalidAmountBounds(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+	neg := int64(-1)
+	if err := p.Register(ctx, api.WatchQuery{ID: "obj_1", Tenant: "tnt_a", Cell: "cell-01", MinAmountCNY: &neg}); err == nil {
+		t.Fatal("negative min_amount_cny accepted")
+	}
+	lo, hi := int64(200), int64(100)
+	if err := p.Register(ctx, api.WatchQuery{ID: "obj_1", Tenant: "tnt_a", Cell: "cell-01", MinAmountCNY: &lo, MaxAmountCNY: &hi}); err == nil {
+		t.Fatal("min > max accepted")
+	}
+}

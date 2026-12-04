@@ -243,17 +243,25 @@ func (s *BidResultPageItemsItem) SetDisplay(val BidResultPageItemsItemDisplay) {
 }
 
 type BidResultPageItemsItemDisplay struct {
-	Title                string    `json:"title"`
-	WinnerName           string    `json:"winner_name"`
-	LotKey               string    `json:"lot_key"`
-	WinnerOrgID          OptString `json:"winner_org_id"`
-	BuyerName            OptString `json:"buyer_name"`
-	BuyerOrgID           OptString `json:"buyer_org_id"`
-	Location             OptString `json:"location"`
-	ProcurementProjectID OptString `json:"procurement_project_id"`
-	AmountValue          OptString `json:"amount_value"`
-	AmountCurrency       OptString `json:"amount_currency"`
-	AmountCny            OptInt64  `json:"amount_cny"`
+	Title                 string    `json:"title"`
+	WinnerName            string    `json:"winner_name"`
+	LotKey                string    `json:"lot_key"`
+	WinnerOrgID           OptString `json:"winner_org_id"`
+	BuyerName             OptString `json:"buyer_name"`
+	BuyerOrgID            OptString `json:"buyer_org_id"`
+	Location              OptString `json:"location"`
+	ProcurementProjectID  OptString `json:"procurement_project_id"`
+	AmountValue           OptString `json:"amount_value"`
+	AmountCurrency        OptString `json:"amount_currency"`
+	AmountCny             OptInt64  `json:"amount_cny"`
+	NoticeType            OptString `json:"notice_type"`
+	Categories            []string  `json:"categories"`
+	Brands                []string  `json:"brands"`
+	SearchKeywords        []string  `json:"search_keywords"`
+	SemanticTags          []string  `json:"semantic_tags"`
+	DecisionBrief         OptString `json:"decision_brief"`
+	Candidates            []string  `json:"candidates"`
+	AuthorizationRequired OptBool   `json:"authorization_required"`
 }
 
 // GetTitle returns the value of Title.
@@ -311,6 +319,46 @@ func (s *BidResultPageItemsItemDisplay) GetAmountCny() OptInt64 {
 	return s.AmountCny
 }
 
+// GetNoticeType returns the value of NoticeType.
+func (s *BidResultPageItemsItemDisplay) GetNoticeType() OptString {
+	return s.NoticeType
+}
+
+// GetCategories returns the value of Categories.
+func (s *BidResultPageItemsItemDisplay) GetCategories() []string {
+	return s.Categories
+}
+
+// GetBrands returns the value of Brands.
+func (s *BidResultPageItemsItemDisplay) GetBrands() []string {
+	return s.Brands
+}
+
+// GetSearchKeywords returns the value of SearchKeywords.
+func (s *BidResultPageItemsItemDisplay) GetSearchKeywords() []string {
+	return s.SearchKeywords
+}
+
+// GetSemanticTags returns the value of SemanticTags.
+func (s *BidResultPageItemsItemDisplay) GetSemanticTags() []string {
+	return s.SemanticTags
+}
+
+// GetDecisionBrief returns the value of DecisionBrief.
+func (s *BidResultPageItemsItemDisplay) GetDecisionBrief() OptString {
+	return s.DecisionBrief
+}
+
+// GetCandidates returns the value of Candidates.
+func (s *BidResultPageItemsItemDisplay) GetCandidates() []string {
+	return s.Candidates
+}
+
+// GetAuthorizationRequired returns the value of AuthorizationRequired.
+func (s *BidResultPageItemsItemDisplay) GetAuthorizationRequired() OptBool {
+	return s.AuthorizationRequired
+}
+
 // SetTitle sets the value of Title.
 func (s *BidResultPageItemsItemDisplay) SetTitle(val string) {
 	s.Title = val
@@ -364,6 +412,46 @@ func (s *BidResultPageItemsItemDisplay) SetAmountCurrency(val OptString) {
 // SetAmountCny sets the value of AmountCny.
 func (s *BidResultPageItemsItemDisplay) SetAmountCny(val OptInt64) {
 	s.AmountCny = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *BidResultPageItemsItemDisplay) SetNoticeType(val OptString) {
+	s.NoticeType = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *BidResultPageItemsItemDisplay) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *BidResultPageItemsItemDisplay) SetBrands(val []string) {
+	s.Brands = val
+}
+
+// SetSearchKeywords sets the value of SearchKeywords.
+func (s *BidResultPageItemsItemDisplay) SetSearchKeywords(val []string) {
+	s.SearchKeywords = val
+}
+
+// SetSemanticTags sets the value of SemanticTags.
+func (s *BidResultPageItemsItemDisplay) SetSemanticTags(val []string) {
+	s.SemanticTags = val
+}
+
+// SetDecisionBrief sets the value of DecisionBrief.
+func (s *BidResultPageItemsItemDisplay) SetDecisionBrief(val OptString) {
+	s.DecisionBrief = val
+}
+
+// SetCandidates sets the value of Candidates.
+func (s *BidResultPageItemsItemDisplay) SetCandidates(val []string) {
+	s.Candidates = val
+}
+
+// SetAuthorizationRequired sets the value of AuthorizationRequired.
+func (s *BidResultPageItemsItemDisplay) SetAuthorizationRequired(val OptBool) {
+	s.AuthorizationRequired = val
 }
 
 type BidResultPageItemsItemDomain string
@@ -2736,6 +2824,52 @@ func (o OptBidResultPageItemsItemFieldsCategoriesScope) Get() (v BidResultPageIt
 
 // Or returns value if set, or given parameter if does not.
 func (o OptBidResultPageItemsItemFieldsCategoriesScope) Or(d BidResultPageItemsItemFieldsCategoriesScope) BidResultPageItemsItemFieldsCategoriesScope {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBool returns new OptBool with value set to v.
+func NewOptBool(v bool) OptBool {
+	return OptBool{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBool is optional bool.
+type OptBool struct {
+	Value bool
+	Set   bool
+}
+
+// IsSet returns true if OptBool was set.
+func (o OptBool) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBool) Reset() {
+	var v bool
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBool) SetTo(v bool) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBool) Get() (v bool, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBool) Or(d bool) bool {
 	if v, ok := o.Get(); ok {
 		return v
 	}

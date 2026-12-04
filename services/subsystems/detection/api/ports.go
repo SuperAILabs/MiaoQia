@@ -57,15 +57,22 @@ type ItemRef struct {
 
 // Display 是收件箱行的展示字段（来自事实视图，不参与求值）。AmountValue 为空表示金额未公布，不以预算或其他金额代替。
 type Display struct {
-	Title          string
-	WinnerOrgID    string
-	WinnerName     string
-	AmountValue    string // 十进制金额文本，如 18000000 或 1234.50
-	AmountCurrency string
-	AmountCNY      *int64 // 人民币元（整数），用于金额筛选与排序；非人民币或未公布为空
-	Location       string
-	Categories     []string
-	LotKey         string // 同一标包的键（同标包多家中标时相同）
+	Title                 string
+	WinnerOrgID           string
+	WinnerName            string
+	AmountValue           string // 十进制金额文本，如 18000000 或 1234.50
+	AmountCurrency        string
+	AmountCNY             *int64 // 人民币元（整数），用于金额筛选与排序；非人民币或未公布为空
+	Location              string
+	Categories            []string
+	LotKey                string // 同一标包的键（同标包多家中标时相同）
+	NoticeType            string
+	Brands                []string
+	SearchKeywords        []string
+	SemanticTags          []string
+	DecisionBrief         string
+	Candidates            []string
+	AuthorizationRequired *bool
 
 	// 对象页的本租户信号分区（PRD 第4段 F3–F5）按这些字段查找信号：求值单位所在的采购项目与采购人（来自信号视图，不参与求值）。
 	ProcurementProjectID string

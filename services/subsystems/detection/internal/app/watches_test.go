@@ -121,3 +121,68 @@ func TestPolicyChangedFailsClosedWhenRegistrationFails(t *testing.T) {
 		t.Fatal("registration failure was swallowed")
 	}
 }
+
+type brandContextReader struct{ contextReader }
+
+func (brandContextReader) ContextSnapshot(_ context.Context, unit string, version int64) (*customercontext.Snapshot, error) {
+	return &customercontext.Snapshot{OrgUnitID: unit, ContextVersion: version, PolicyView: cc.ContextPolicyView{
+		ServiceRegions: []string{"330000"}, OfferingCategories: []string{"CAT-PIPE"}, Brands: []string{"友商A"},
+	}}, nil
+}
+
+func TestPolicyChangedExtractsRichSearchParityParams(t *testing.T) {
+	rich := policyFromJSON(t, `{
+		"objective_id":"obj_01JA8ZXXXXXXXXXXXXXXXXXXX3","objective_code":"A02","objective_state":"active","org_unit_id":"root",
+		"policy_id":"pol_01JA8ZXXXXXXXXXXXXXXXXXXX3","generation":1,"version":1,"template_id":"tpl","template_version":"1",
+		"enabled_domains":[],"effective_at":"2026-01-01T00:00:00Z",
+		"document":{
+			"id":"tpl","version":"1","scope":{"fact_types":["tendering.bid_result"]},
+			"param_values":{
+				"notice_types":["award","candidate"],
+				"keywords_any":["彩超","MRI"],
+				"keywords_all":["三甲"],
+				"exclude_keywords":["维保"],
+				"exclude_terms":["租赁","维保"],
+				"buyers":["人民医院"],
+				"winners":["迈瑞合作商"],
+				"min_amount_cny":100000,
+				"max_budget_cny":5000000,
+				"authorization_required":true
+			}
+		}
+	}`)
+	zeroMin := policyFromJSON(t, `{
+		"objective_id":"obj_01JA8ZXXXXXXXXXXXXXXXXXXX4","objective_code":"A02","objective_state":"active","org_unit_id":"root",
+		"policy_id":"pol_01JA8ZXXXXXXXXXXXXXXXXXXX4","generation":1,"version":1,"template_id":"tpl","template_version":"1",
+		"enabled_domains":[],"effective_at":"2026-01-01T00:00:00Z",
+		"document":{
+			"id":"tpl","version":"1","scope":{"fact_types":["tendering.bid_result"]},
+			"param_values":{"min_amount_cny":0}
+		}
+	}`)
+	recorder := &watchRecorder{}
+	s := &Service{Watches: recorder, Policies: activePolicyReader{pages: []*cc.ActivePolicyList{{Policies: []cc.ActivePolicy{rich, zeroMin}}}}, Context: brandContextReader{}}
+	if err := s.PolicyChanged(watchContext(), nil, &outbox.Envelope{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.registered) != 2 {
+		t.Fatalf("registered=%#v", recorder.registered)
+	}
+	q1 := recorder.registered[0]
+	if len(q1.NoticeTypes) != 2 || len(q1.KeywordsAny) != 2 || len(q1.KeywordsAll) != 1 ||
+		len(q1.ExcludeKeywords) != 2 || len(q1.Buyers) != 1 || len(q1.Winners) != 1 ||
+		q1.MinAmountCNY == nil || *q1.MinAmountCNY != 100000 ||
+		q1.MaxAmountCNY == nil || *q1.MaxAmountCNY != 5000000 ||
+		q1.AuthorizationRequired == nil || !*q1.AuthorizationRequired {
+		t.Fatalf("rich query mismatch: %#v", q1)
+	}
+	// profile.brands must NOT be auto-filled into WatchQuery.Brands
+	if len(q1.Brands) != 0 {
+		t.Fatalf("profile brands must not auto-fill WatchQuery.Brands: %#v", q1.Brands)
+	}
+	// min_amount_cny: 0 must leave MinAmountCNY nil so unpriced candidate notices aren't dropped
+	q2 := recorder.registered[1]
+	if q2.MinAmountCNY != nil || len(q2.Brands) != 0 {
+		t.Fatalf("zero min_amount_cny or profile brands leaked: %#v", q2)
+	}
+}

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
+from .notice_projection import extract_search_metadata_fields
+
 FACT_TYPE = "tendering.bid_result"
 EVENT = "tendering.result.published.v1"
 DOMAIN = "INF-PROC"
@@ -45,6 +47,7 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
     notice_type = fact.get("notice_type")
     if notice_type not in ("award", "candidate"):
         return []
+    search_meta = extract_search_metadata_fields(fact)
     all_results = [r for lot in fact.get("lots", []) for r in lot.get("bid_results", [])]
     topic = (topic_context if notice_type == "award" and len(fact.get("lots", [])) == 1 and len(all_results) == 1
              and all_results[0].get("stage") == "award" and all_results[0].get("is_winner") is True
@@ -65,7 +68,15 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
             if (e := _evidence(result["bidder"].get("prov"))) is not None:
                 evidence["fact.winner"] = e
             display = {"title": fact.get("title", {}).get("value", ""), "winner_name": result["bidder"]["name_raw"],
-                       "lot_key": lot["lot_key"]}
+                       "lot_key": lot["lot_key"], "notice_type": notice_type}
+            for key in ("brands", "search_keywords", "semantic_tags", "candidates"):
+                if search_meta.get(key):
+                    display[key] = list(search_meta[key])
+            if search_meta.get("decision_brief"):
+                display["decision_brief"] = search_meta["decision_brief"]
+            if "authorization_required" in search_meta and isinstance(search_meta["authorization_required"], bool):
+                display["authorization_required"] = search_meta["authorization_required"]
+            display_categories = list(dict.fromkeys(c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c))
             if "org_id" in result["bidder"]:
                 display["winner_org_id"] = result["bidder"]["org_id"]
             price = result.get("price")
@@ -98,13 +109,17 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
             refs = [{"name": "fact", "id": fact["id"], "version": fact["version"], "domain": DOMAIN}]
             if topic and not lot.get("items") and not result.get("awarded_items"):
                 categories = topic["categories"]
-                fields["categories"] = [c["category"]["code"] for c in categories]
+                topic_codes = [c["category"]["code"] for c in categories]
+                fields["categories"] = topic_codes
+                display_categories = list(dict.fromkeys([*display_categories, *topic_codes]))
                 fields["categories_scope"] = "notice_subject"
                 evidence["fact.categories"] = {"confidence": min(c["prov"]["confidence"] for c in categories), "method": "rule", "suspect": False}
                 project = topic["project"]
                 fields["project_id"] = project["id"]
                 display["procurement_project_id"] = project["id"]
                 refs.append({"name": "project", "id": project["id"], "version": project["version"], "domain": DOMAIN})
+            if display_categories:
+                display["categories"] = display_categories
             units.append({
                 "key": f"{FACT_TYPE}:{fact['id']}:{result['id']}", "fact_type": FACT_TYPE, "domain": DOMAIN,
                 "subject": {"id": fact["id"], "version": fact["version"], "part_id": result["id"]}, "event": EVENT,

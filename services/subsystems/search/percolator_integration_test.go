@@ -134,4 +134,80 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err != nil || len(matched) != 1 || matched[0] != queryB.Tenant {
 		t.Fatalf("restart recovery matched=%v err=%v", matched, err)
 	}
+
+	// Verify 00002 migration GIN indexes, full extended columns persistence, and ErrPercolatorNotReady vs empty filtered slice.
+	var ginCount int
+	if err := handle.Tx(percolatorContext(queryB.Tenant, "svc:detection", "service"), func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename = 'sea_watch_queries'
+ AND indexname IN ('sea_watch_queries_fact_types_gin','sea_watch_queries_regions_gin','sea_watch_queries_categories_gin')`).Scan(&ginCount)
+	}); err != nil || ginCount != 3 {
+		t.Fatalf("ginCount=%d err=%v", ginCount, err)
+	}
+
+	minAmt, maxAmt := int64(100_000), int64(2_000_000)
+	authReq := true
+	richWatch := api.WatchQuery{
+		ID:                    "obj_01JA8ZXXXXXXXXXXXXXXXXXXX3",
+		Tenant:                queryA.Tenant,
+		Cell:                  "cell-01",
+		FactTypes:             []string{"tendering.bid_result"},
+		Regions:               []string{"330000"},
+		Categories:            []string{"medical_equipment"},
+		NoticeTypes:           []string{"award"},
+		KeywordsAny:           []string{"监护仪", "呼吸机"},
+		KeywordsAll:           []string{"三甲"},
+		ExcludeKeywords:       []string{"废标"},
+		Brands:                []string{"迈瑞"},
+		Buyers:                []string{"人民医院"},
+		Winners:               []string{"杭州医疗"},
+		MinAmountCNY:          &minAmt,
+		MaxAmountCNY:          &maxAmt,
+		AuthorizationRequired: &authReq,
+	}
+	if err := recovered.Register(percolatorContext(queryA.Tenant, "svc:detection", "service"), richWatch); err != nil {
+		t.Fatal(err)
+	}
+	// Remove queryB so only richWatch exists in cell-01.
+	if err := recovered.Remove(percolatorContext(queryB.Tenant, "svc:detection", "service"), queryB.ID); err != nil {
+		t.Fatal(err)
+	}
+	amtOK := int64(800_000)
+	matched, err = recovered.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), api.Fact{
+		Cell: "cell-01",
+		Units: []api.FactUnit{{
+			FactType:              "tendering.bid_result",
+			Region:                "330100",
+			Categories:            []string{"medical_equipment-monitor"},
+			Title:                 "某人民医院监护仪采购结果",
+			NoticeType:            "award",
+			BuyerName:             "杭州第一人民医院",
+			WinnerName:            "杭州医疗科技有限公司",
+			Brands:                []string{"迈瑞"},
+			SemanticTags:          []string{"三甲医院"},
+			AmountCNY:             &amtOK,
+			AuthorizationRequired: &authReq,
+		}},
+	})
+	if err != nil || len(matched) != 1 || matched[0] != queryA.Tenant {
+		t.Fatalf("richWatch PG match=%v err=%v", matched, err)
+	}
+	// Region filtered out at SQL GIN pre-filter: cell HAS watches, so must return ([], nil), NOT ErrPercolatorNotReady!
+	matched, err = recovered.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), api.Fact{
+		Cell: "cell-01",
+		Units: []api.FactUnit{{
+			FactType:   "tendering.bid_result",
+			Region:     "440100",
+			NoticeType: "award",
+		}},
+	})
+	if err != nil || len(matched) != 0 {
+		t.Fatalf("SQL pre-filtered cell-with-watches must return ([], nil), got matched=%v err=%v", matched, err)
+	}
+	// Unregistered cell must still fail closed with ErrPercolatorNotReady.
+	if _, err := recovered.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), api.Fact{
+		Cell:  "cell-empty",
+		Units: []api.FactUnit{{FactType: "tendering.bid_result", Region: "330100"}},
+	}); err != ErrPercolatorNotReady {
+		t.Fatalf("empty cell err=%v want ErrPercolatorNotReady", err)
+	}
 }

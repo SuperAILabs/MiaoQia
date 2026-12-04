@@ -409,6 +409,14 @@ components:
                   amount_value: {type: string}
                   amount_currency: {type: string}
                   amount_cny: {type: integer, format: int64}
+                  notice_type: {type: string, minLength: 1}
+                  categories: *strings
+                  brands: *strings
+                  search_keywords: *strings
+                  semantic_tags: *strings
+                  decision_brief: {type: string}
+                  candidates: *strings
+                  authorization_required: {type: boolean}
     EvidenceRead:
       type: [object, 'null']
       additionalProperties: false

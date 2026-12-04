@@ -473,8 +473,8 @@ func rowReasons(trace []Trace, d policy.Disposition) []string {
 }
 
 // match 对一个目标的生效版本求值一个求值单位并写入匹配记录与信号（同一事务）。同一（目标、求值单位、事实版本）已有匹配记录时
-// 不再求值（重复投递、重试或激活与回滚之后的重放都不重算）；求值单位已有其他版本的匹配记录时，只有视图声明的触发事件才重新
-// 求值——A02 结果视图没有触发事件，记录 not_triggered（重新求值与 SignalUpdate 随视图触发实现）。
+// 不再求值（重复投递、重试或激活与回滚之后的重放都不重算）；若 T+0 先前版本判定 no_signal 而后 Priority-0 新版本补全了证据，
+// 新版本允许生成新信号；若已有信号且发生字段变更或视图触发事件，则重新求值并在有效变更时升级信号版本与写入更新记录。
 func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *customercontext.Snapshot, u api.Unit) error {
 	rc, _ := reqctx.From(ctx)
 	p := a.p
@@ -482,9 +482,10 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "det-match/"+rc.Tenant+"/"+p.ObjectiveID+"/"+u.Key); err != nil {
 			return err
 		}
-		var exact, other int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE subject_version = $3), count(*) FILTER (WHERE subject_version <> $3)
- FROM det_matches WHERE objective_id = $1 AND unit_key = $2`, p.ObjectiveID, u.Key, u.Subject.Version).Scan(&exact, &other); err != nil {
+		var exact int
+		var maxVer int64
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE subject_version = $3), COALESCE(max(subject_version), 0)
+ FROM det_matches WHERE objective_id = $1 AND unit_key = $2`, p.ObjectiveID, u.Key, u.Subject.Version).Scan(&exact, &maxVer); err != nil {
 			return err
 		}
 		if exact > 0 {
@@ -496,9 +497,47 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 				rc.Tenant, p.ObjectiveID, u.Key, u.Subject.Version, p.PolicyID, p.Version, p.Generation, snap.ContextVersion, outcome, signal, ref.EventID, ref.EventTime)
 			return err
 		}
-		if other > 0 {
+		if maxVer > u.Subject.Version {
 			return record("not_triggered", nil)
 		}
+
+		type existingSignal struct {
+			id                string
+			disposition       string
+			score             int
+			needsReview       bool
+			reasonCode        string
+			viewSnapshotHash  string
+			contentVersion    int64
+			manualDisposition *string
+			title             string
+			winnerName        string
+			amountValue       string
+			location          string
+			categories        []string
+		}
+		var existing existingSignal
+		sigErr := tx.QueryRow(ctx, `SELECT id, disposition, score, needs_review, COALESCE(reason_code, ''), view_snapshot_hash, content_version,
+ manual_disposition, title, COALESCE(winner_name, ''), COALESCE(amount_value, ''), COALESCE(location, ''), categories
+ FROM det_signals WHERE objective_id = $1 AND unit_key = $2`, p.ObjectiveID, u.Key).Scan(
+			&existing.id, &existing.disposition, &existing.score, &existing.needsReview, &existing.reasonCode,
+			&existing.viewSnapshotHash, &existing.contentVersion, &existing.manualDisposition,
+			&existing.title, &existing.winnerName, &existing.amountValue, &existing.location, &existing.categories,
+		)
+		hasExisting := sigErr == nil
+		if sigErr != nil && !errors.Is(sigErr, pgx.ErrNoRows) {
+			return sigErr
+		}
+		if hasExisting {
+			var triggers []string
+			if s.Packs != nil {
+				triggers = s.Packs.Triggers[u.FactType]
+			}
+			if len(ref.ChangedFields) == 0 && !slices.Contains(triggers, u.Event) {
+				return record("not_triggered", &existing.id)
+			}
+		}
+
 		enabled := domainCodes(p.EnabledDomains)
 		v := assemble(u, enabled)
 		profile := profileOf(snap)
@@ -510,7 +549,11 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			Lists: lists, Vocab: map[string]any{}, Now: ref.EventTime, Evidence: evidence})
 		if errors.Is(err, policy.ErrCostExceeded) {
 			s.logger().WarnContext(ctx, "求值成本超过上限，不产生信号", "objective", p.ObjectiveID, "unit", u.Key)
-			return record("cost_exceeded", nil)
+			var existingID *string
+			if hasExisting {
+				existingID = &existing.id
+			}
+			return record("cost_exceeded", existingID)
 		}
 		if err != nil {
 			return err
@@ -519,16 +562,21 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			s.logger().WarnContext(ctx, "求值告警", "objective", p.ObjectiveID, "unit", u.Key, "alert", alert)
 		}
 		if res.Disposition == policy.NoSignal {
-			return record("no_signal", nil)
+			var existingID *string
+			if hasExisting {
+				existingID = &existing.id
+			}
+			return record("no_signal", existingID)
 		}
 		hash, content, err := v.hash()
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO det_view_snapshots (tenant_id, hash, content) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, rc.Tenant, hash, content); err != nil {
-			return err
+		var packFeatures map[string]policy.Feature
+		if s.Packs != nil {
+			packFeatures = s.Packs.Features
 		}
-		trace := traceOf(a.compiled, s.Packs.Features, v, profile, res)
+		trace := traceOf(a.compiled, packFeatures, v, profile, res)
 		unknown := 0
 		for _, t := range trace {
 			if t.Result == "unknown" {
@@ -537,13 +585,13 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 		}
 		traceJSON, _ := json.Marshal(trace)
 		features, _ := json.Marshal(res.Features)
-		id, created := ids.New("sig"), s.now()
-		if err := record(string(res.Disposition), &id); err != nil {
-			return err
+		reasonCode := res.Reason
+		if reasonCode == "" && res.Disposition == policy.Excluded {
+			reasonCode = "excluded"
 		}
 		var reason *string
-		if res.Reason != "" {
-			reason = &res.Reason
+		if reasonCode != "" {
+			reason = &reasonCode
 		}
 		d := u.Display
 		title := d.Title
@@ -576,6 +624,76 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 				candidate = &owner
 			}
 		}
+		summaryConclusion := conclusion(a.compiled, res, trace)
+		reasonsList := rowReasons(trace, res.Disposition)
+
+		if hasExisting {
+			if hash == existing.viewSnapshotHash &&
+				string(res.Disposition) == existing.disposition &&
+				res.Score == existing.score &&
+				res.NeedsReview == existing.needsReview &&
+				reasonCode == existing.reasonCode &&
+				title == existing.title &&
+				d.WinnerName == existing.winnerName &&
+				d.AmountValue == existing.amountValue &&
+				d.Location == existing.location &&
+				slices.Equal(categories, existing.categories) {
+				return record("not_triggered", &existing.id)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO det_view_snapshots (tenant_id, hash, content) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, rc.Tenant, hash, content); err != nil {
+				return err
+			}
+			if err := record(string(res.Disposition), &existing.id); err != nil {
+				return err
+			}
+			nextContentVersion := existing.contentVersion + 1
+			now := s.now()
+			material := string(res.Disposition) != existing.disposition || res.Score != existing.score || res.NeedsReview != existing.needsReview || hasMaterialChangedField(ref.ChangedFields)
+			clearManual := res.Disposition == policy.Excluded && existing.manualDisposition != nil
+			if _, err := tx.Exec(ctx, `UPDATE det_signals SET
+ policy_id = $2, policy_version = $3, generation = $4, template_id = $5, template_version = $6, enabled_domains = $7,
+ subject_version = $8, part_id = $9, title = $10, winner_org_id = $11, winner_name = $12,
+ amount_value = $13, amount_currency = $14, amount_cny = $15, location = $16, categories = $17, lot_key = $18,
+ disposition = $19, score = $20, needs_review = $21, reason_code = $22, conclusion = $23, reasons = $24,
+ unknown_count = $25, trace = $26, features = $27, view_snapshot_hash = $28, context_version = $29, trigger_event_id = $30, evaluated_at = $31,
+ procurement_project_id = $32, buyer_org_id = $33, buyer_name = $34, candidate_owner = $35, assignment_version = $36,
+ content_version = $37,
+ material_updated_at = CASE WHEN $38 THEN $39 ELSE material_updated_at END,
+ manual_disposition = CASE WHEN $40 THEN NULL ELSE manual_disposition END,
+ manual_reason = CASE WHEN $40 THEN NULL ELSE manual_reason END,
+ status = CASE WHEN $40 AND status = 'triaged' THEN 'open' ELSE status END,
+ state_version = CASE WHEN $40 THEN state_version + 1 ELSE state_version END
+ WHERE id = $1`,
+				existing.id, p.PolicyID, p.Version, p.Generation, p.TemplateID, p.TemplateVersion, enabled,
+				u.Subject.Version, part, title, null(d.WinnerOrgID), null(d.WinnerName),
+				null(d.AmountValue), null(d.AmountCurrency), d.AmountCNY, null(d.Location), categories, lot,
+				string(res.Disposition), res.Score, res.NeedsReview, reason, summaryConclusion, reasonsList,
+				unknown, traceJSON, features, hash, snap.ContextVersion, ref.EventID, ref.EventTime,
+				idOrNil(d.ProcurementProjectID, "pp"), idOrNil(d.BuyerOrgID, "org"), null(d.BuyerName), candidate, assignmentVersion,
+				nextContentVersion, material, now, clearManual); err != nil {
+				return err
+			}
+			trigger := u.Event
+			if trigger == "" {
+				trigger = "fact.updated"
+			}
+			changedFields := ref.ChangedFields
+			if changedFields == nil {
+				changedFields = []string{}
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO det_signal_updates (tenant_id, signal_id, content_version, trigger, changed_fields,
+ disposition_before, disposition_after, material, recorded_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+				rc.Tenant, existing.id, nextContentVersion, trigger, changedFields, existing.disposition, string(res.Disposition), material, now)
+			return err
+		}
+
+		if _, err := tx.Exec(ctx, `INSERT INTO det_view_snapshots (tenant_id, hash, content) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, rc.Tenant, hash, content); err != nil {
+			return err
+		}
+		id, created := ids.New("sig"), s.now()
+		if err := record(string(res.Disposition), &id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO det_signals (id, tenant_id, objective_id, objective_code, org_unit_id, policy_id, policy_version, generation,
  template_id, template_version, enabled_domains, unit_key, fact_type, subject_id, subject_version, part_id, title, winner_org_id, winner_name,
  amount_value, amount_currency, amount_cny, location, categories, lot_key, disposition, score, needs_review, reason_code, conclusion, reasons,
@@ -586,7 +704,7 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			id, rc.Tenant, p.ObjectiveID, p.ObjectiveCode, p.OrgUnitID, p.PolicyID, p.Version, p.Generation, p.TemplateID, p.TemplateVersion, enabled,
 			u.Key, u.FactType, u.Subject.ID, u.Subject.Version, part, title, null(d.WinnerOrgID), null(d.WinnerName), null(d.AmountValue),
 			null(d.AmountCurrency), d.AmountCNY, null(d.Location), categories, lot, string(res.Disposition), res.Score, res.NeedsReview, reason,
-			conclusion(a.compiled, res, trace), rowReasons(trace, res.Disposition), unknown, traceJSON, features, hash, snap.ContextVersion,
+			summaryConclusion, reasonsList, unknown, traceJSON, features, hash, snap.ContextVersion,
 			ref.EventID, ref.EventTime, created, idOrNil(d.ProcurementProjectID, "pp"), idOrNil(d.BuyerOrgID, "org"), null(d.BuyerName),
 			candidate, assignmentVersion); err != nil {
 			return err
@@ -606,6 +724,22 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 		_, err = writer.Append(ctx, tx, outbox.Event{Type: SignalDetected, Subject: id, PartitionKey: p.ObjectiveID, Data: data})
 		return err
 	})
+}
+
+func hasMaterialChangedField(changed []string) bool {
+	for _, field := range changed {
+		lower := strings.ToLower(field)
+		for _, kw := range []string{
+			"winner", "amount", "price", "budget", "categor", "brand",
+			"location", "buyer", "candidate", "lots", "items",
+			"deadline", "search_keywords", "decision_brief", "authorization",
+		} {
+			if strings.Contains(lower, kw) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var typedID = regexp.MustCompile(`^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$`)

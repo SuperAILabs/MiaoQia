@@ -71,18 +71,25 @@ type wireEvidence struct {
 }
 
 type wireDisplay struct {
-	Title                string   `json:"title"`
-	WinnerOrgID          string   `json:"winner_org_id"`
-	WinnerName           string   `json:"winner_name"`
-	AmountValue          string   `json:"amount_value"`
-	AmountCurrency       string   `json:"amount_currency"`
-	AmountCNY            *int64   `json:"amount_cny"`
-	Location             string   `json:"location"`
-	Categories           []string `json:"categories"`
-	LotKey               string   `json:"lot_key"`
-	ProcurementProjectID string   `json:"procurement_project_id"`
-	BuyerOrgID           string   `json:"buyer_org_id"`
-	BuyerName            string   `json:"buyer_name"`
+	Title                 string   `json:"title"`
+	WinnerOrgID           string   `json:"winner_org_id"`
+	WinnerName            string   `json:"winner_name"`
+	AmountValue           string   `json:"amount_value"`
+	AmountCurrency        string   `json:"amount_currency"`
+	AmountCNY             *int64   `json:"amount_cny"`
+	Location              string   `json:"location"`
+	Categories            []string `json:"categories"`
+	LotKey                string   `json:"lot_key"`
+	ProcurementProjectID  string   `json:"procurement_project_id"`
+	BuyerOrgID            string   `json:"buyer_org_id"`
+	BuyerName             string   `json:"buyer_name"`
+	NoticeType            string   `json:"notice_type"`
+	Brands                []string `json:"brands"`
+	SearchKeywords        []string `json:"search_keywords"`
+	SemanticTags          []string `json:"semantic_tags"`
+	DecisionBrief         string   `json:"decision_brief"`
+	Candidates            []string `json:"candidates"`
+	AuthorizationRequired *bool    `json:"authorization_required"`
 }
 
 func (c factsClient) Units(ctx context.Context, ref api.FactRef) ([]api.Unit, error) {
@@ -147,9 +154,26 @@ func (w wireUnit) convert() (api.Unit, error) {
 		Subject: api.Subject{ID: w.Subject.ID, Version: w.Subject.Version, PartID: w.Subject.PartID},
 		Event:   w.Event, Fields: w.Fields, Items: w.Items, ItemDomains: w.ItemDomains,
 		ItemRefs: refs, Evidence: evidence,
-		Display: api.Display{Title: w.Display.Title, WinnerOrgID: w.Display.WinnerOrgID, WinnerName: w.Display.WinnerName,
-			AmountValue: w.Display.AmountValue, AmountCurrency: w.Display.AmountCurrency, AmountCNY: w.Display.AmountCNY,
-			Location: w.Display.Location, Categories: w.Display.Categories, LotKey: w.Display.LotKey,
-			ProcurementProjectID: w.Display.ProcurementProjectID, BuyerOrgID: w.Display.BuyerOrgID, BuyerName: w.Display.BuyerName},
+		Display: api.Display{
+			Title:                 w.Display.Title,
+			WinnerOrgID:           w.Display.WinnerOrgID,
+			WinnerName:            w.Display.WinnerName,
+			AmountValue:           w.Display.AmountValue,
+			AmountCurrency:        w.Display.AmountCurrency,
+			AmountCNY:             w.Display.AmountCNY,
+			Location:              w.Display.Location,
+			Categories:            w.Display.Categories,
+			LotKey:                w.Display.LotKey,
+			NoticeType:            w.Display.NoticeType,
+			Brands:                w.Display.Brands,
+			SearchKeywords:        w.Display.SearchKeywords,
+			SemanticTags:          w.Display.SemanticTags,
+			DecisionBrief:         w.Display.DecisionBrief,
+			Candidates:            w.Display.Candidates,
+			AuthorizationRequired: w.Display.AuthorizationRequired,
+			ProcurementProjectID:  w.Display.ProcurementProjectID,
+			BuyerOrgID:            w.Display.BuyerOrgID,
+			BuyerName:             w.Display.BuyerName,
+		},
 	}, nil
 }

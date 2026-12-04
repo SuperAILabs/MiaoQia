@@ -115,9 +115,39 @@ fixtures:
       evidence: {fact.winner: {confidence: 0.9, method: rule, suspect: false}}
       display: {title: 虚构测试中标结果, winner_name: 虚构测试中标方, lot_key: '1'}
   cases:
+  - name: 投影展示可携带检索对齐元数据
+    valid: true
+    patch:
+    - op: add
+      path: /items/0/display/notice_type
+      value: award
+    - op: add
+      path: /items/0/display/categories
+      value: ['medical_equipment']
+    - op: add
+      path: /items/0/display/brands
+      value: ['迈瑞']
+    - op: add
+      path: /items/0/display/search_keywords
+      value: ['监护仪']
+    - op: add
+      path: /items/0/display/semantic_tags
+      value: ['三甲医院']
+    - op: add
+      path: /items/0/display/decision_brief
+      value: '三甲医院采购监护仪中标公告'
+    - op: add
+      path: /items/0/display/candidates
+      value: ['虚构测试候选方']
+    - op: add
+      path: /items/0/display/authorization_required
+      value: true
   - name: 投影字段闭合
     valid: false
     patch: [{op: add, path: /items/0/fields/extra, value: []}]
+  - name: 投影展示字段闭合
+    valid: false
+    patch: [{op: add, path: /items/0/display/extra, value: []}]
 - schema: EvidenceRead
   base:
     kind: doc
