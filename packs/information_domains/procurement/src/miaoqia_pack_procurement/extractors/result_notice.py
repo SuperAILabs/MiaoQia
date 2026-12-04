@@ -19,7 +19,7 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_regi
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
-from ._common import MAX_ORG_NAME_BYTES, clean_org_span
+from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
@@ -134,6 +134,7 @@ class ResultNoticeExtractor:
             candidate = True
             framework = False
         fact: dict = {"notice_type": "candidate" if candidate else "award", "title": ctx.text(title)}
+        attach_title_subject_categories(ctx, fact, title)
         if (code := self._first(doc, CODE)) is not None and len(code.text) <= 128:
             fact["project_code"] = ctx.text(code)
         if framework and self._first(doc, re.compile(r"框架协议采购")) is not None:

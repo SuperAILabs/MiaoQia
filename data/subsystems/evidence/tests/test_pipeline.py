@@ -694,6 +694,7 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
         "lots": [],
         "flexible_attributes": [],
         "semantic_tags": [],
+        "search_keywords": [],
         "decision_brief": None,
     })
 

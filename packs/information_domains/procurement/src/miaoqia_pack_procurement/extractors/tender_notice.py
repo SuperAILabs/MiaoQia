@@ -10,7 +10,7 @@ import re
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
-from ._common import MAX_ORG_NAME_BYTES
+from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
@@ -59,6 +59,7 @@ class TenderNoticeExtractor:
             res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题"})
             return res
         fact: dict = {"notice_type": "tender", "title": ctx.text(title)}
+        attach_title_subject_categories(ctx, fact, title)
         if self._valid_code(code := self._notice_code(doc)):
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:

@@ -1620,3 +1620,118 @@ def test_slice3b_table_money_junk_org_replace_body_category_deadline_and_search_
     valid_base["buyer"] = b_ctx.org(u1.span(p_idx, p_idx + len("全椒县住房和城乡建设局")), method="rule")
     merged_kept, _, kept_added = merge_verified_fact(valid_base, b_ctx.evidence, l_res.facts[0], l_ctx.evidence, doc=aw_doc)
     assert "buyer" not in kept_added and merged_kept["buyer"]["prov"]["method"] == "rule"
+
+
+def test_slice4b_tighter_guards_bare_org_suffix_and_all_canonical_notice_types(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    validator, _ = _validator("domains/procurement/notice.schema.json")
+
+    # 1. Bare generic org suffixes ("人民医院", "中心医院", "人民政府") are rejected, while prefixed names pass.
+    org_doc = Document({
+        "snapshot_ref": "snp_" + "7" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "医疗设备采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：人民医院；实际采购单位：合肥市人民医院"},
+        ],
+    })
+    ctx_bad = ExtractionContext(org_doc, "proc.llm-cleaner@0.7.0")
+    res_bad = verify_model_extraction(org_doc, ctx_bad, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "医疗设备采购招标公告",
+        "buyer_quote": "人民医院",
+    })
+    assert "buyer" not in res_bad.facts[0]
+    assert any(w.get("code") == "UNVERIFIED_MODEL_ORG" for w in res_bad.warnings)
+
+    ctx_good = ExtractionContext(org_doc, "proc.llm-cleaner@0.7.0")
+    res_good = verify_model_extraction(org_doc, ctx_good, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "医疗设备采购招标公告",
+        "buyer_quote": "合肥市人民医院",
+    })
+    assert res_good.facts[0]["buyer"]["name_raw"] == "合肥市人民医院"
+
+    # 2. Tighter medical & security/IT negative guards.
+    for blocked_title, blocked_quote in (
+        ("某医院中成药及疫苗集中采购公告", "中成药及疫苗"),
+        ("某县动物防疫疫苗采购项目招标公告", "动物防疫疫苗"),
+        ("某市人民医院病房楼维修改造工程招标公告", "病房楼维修改造"),
+    ):
+        mdoc = Document({
+            "snapshot_ref": "snp_" + "8" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [
+                {"index": 0, "kind": "heading", "text": blocked_title},
+                {"index": 1, "kind": "paragraph", "text": f"采购内容：{blocked_quote}"},
+            ],
+        })
+        mres = verify_model_extraction(mdoc, ExtractionContext(mdoc, "proc.llm-cleaner@0.7.0"), {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": blocked_title,
+            "subject_categories": [{"code": "medical_equipment", "evidence_quote": blocked_quote}],
+        })
+        assert not mres.facts[0].get("subject_categories"), f"expected medical_equipment rejection on {blocked_title}"
+
+    for sec_title, sec_quote in (
+        ("某大厦消防设施年度检测项目招标公告", "消防设施年度检测"),
+        ("某银行武装押运寄库及保安看护服务采购公告", "押运寄库及保安看护"),
+        ("某园区物业服务采购招标公告", "物业服务"),
+    ):
+        sdoc = Document({
+            "snapshot_ref": "snp_" + "9" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [
+                {"index": 0, "kind": "heading", "text": sec_title},
+                {"index": 1, "kind": "paragraph", "text": f"服务范围：{sec_quote}"},
+            ],
+        })
+        sres = verify_model_extraction(sdoc, ExtractionContext(sdoc, "proc.llm-cleaner@0.7.0"), {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": sec_title,
+            "subject_categories": [
+                {"code": "security_weak_current", "evidence_quote": sec_quote},
+                {"code": "it_software", "evidence_quote": sec_quote},
+            ],
+        })
+        assert not sres.facts[0].get("subject_categories"), f"expected security/it rejection on {sec_title}"
+
+    # 3. Newly added canonical notice_types pass verify_model_extraction, validate_extraction, and notice.schema.json.
+    for nt, title, summary_q in (
+        ("plan", "某医院2027年招标计划公示", None),
+        ("termination", "某工程项目终止公告", "因采购需求调整，终止本项目招标"),
+        ("failure", "某工程废标流标公告", "有效投标人不足三家，本项目废标"),
+        ("acceptance", "某信息系统项目履约验收公告", None),
+        ("price_limit", "某工程最高投标限价公示", None),
+        ("supplier_enrollment", "某集团框架入围供应商征集公告", None),
+    ):
+        ndoc = Document({
+            "snapshot_ref": "snp_" + "A" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [
+                {"index": 0, "kind": "heading", "text": title},
+                {"index": 1, "kind": "paragraph", "text": summary_q or "公告正文内容"},
+            ],
+        })
+        nctx = ExtractionContext(ndoc, "proc.llm-cleaner@0.7.0")
+        nres = verify_model_extraction(ndoc, nctx, {
+            "is_procurement_notice": True,
+            "notice_type": nt,
+            "title_quote": title,
+            "amendment_summary_quote": summary_q,
+        })
+        assert len(nres.facts) == 1, f"missing fact for notice_type={nt}: {nres.warnings}"
+        nf = nres.facts[0]
+        assert nf["notice_type"] == nt
+        assert not validate_extraction(ndoc, [nf], nctx.evidence)
+        schema_doc = _with_public_meta(nf, ndoc)
+        schema_doc["schema_version"] = "1.3.0"
+        assert list(validator.iter_errors(schema_doc)) == [], f"schema errors for {nt}"

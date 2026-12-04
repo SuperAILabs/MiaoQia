@@ -32,7 +32,18 @@ from miaoqia.sdk import (
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
-from ._common import MAX_ORG_NAME_BYTES
+from ._common import (
+    EMPLOYEE_CHECKUP_TITLE_RE,
+    IT_WEAK_CURRENT_CUE_RE,
+    MAX_ORG_NAME_BYTES,
+    MEDICAL_DEVICE_TITLE_RE,
+    PURE_GUARD_ESCORT_TITLE_RE,
+    SUBJECT_CATEGORY_SCHEME,
+    SUBJECT_CATEGORY_SCHEME_VERSION,
+    is_bare_generic_org_suffix,
+    is_blocked_medical_title,
+    is_blocked_security_or_it_title,
+)
 
 SUPPORTED_NOTICE_TYPES = (
     "tender",
@@ -40,8 +51,14 @@ SUPPORTED_NOTICE_TYPES = (
     "candidate",
     "contract",
     "intent",
+    "plan",
     "amendment",
     "clarification",
+    "termination",
+    "failure",
+    "acceptance",
+    "price_limit",
+    "supplier_enrollment",
     "inquiry",
     "consultation",
     "negotiation",
@@ -110,8 +127,6 @@ VALID_CONDITION_FIELDS = (
     "planned_publication",
 )
 
-SUBJECT_CATEGORY_SCHEME = "miaoqia:procurement-subject"
-SUBJECT_CATEGORY_SCHEME_VERSION = "1.0.0"
 SUBJECT_CATEGORY_CODES = (
     "construction_engineering",
     "municipal_infrastructure",
@@ -295,6 +310,8 @@ def _is_junk_org_placeholder(name: object) -> bool:
     if len(cleaned) < 2:
         return True
     if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
+        return True
+    if is_bare_generic_org_suffix(cleaned):
         return True
     compact = re.sub(r"[\s：:]+", "", cleaned)
     return compact in _JUNK_ORG_HEADERS
@@ -577,12 +594,8 @@ def _locator_within_title(locator: dict, title_locator: dict | None) -> bool:
     return True
 
 
-_PURE_GUARD_ESCORT_TITLE_RE = re.compile(
-    r"(?:保安(?:人员)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点)|安保服务|武装押运|警服|制服|被装|劳务外包"
-)
-_IT_WEAK_CURRENT_CUE_RE = re.compile(
-    r"监控|摄像|门禁|弱电|系统|软件|网络|信息化|服务器|交换机|智能化|安防设备|指挥中心|机房|等保|信创|大数据|云平台"
-)
+_PURE_GUARD_ESCORT_TITLE_RE = PURE_GUARD_ESCORT_TITLE_RE
+_IT_WEAK_CURRENT_CUE_RE = IT_WEAK_CURRENT_CUE_RE
 
 
 def _verify_subject_categories(
@@ -624,14 +637,13 @@ def _verify_subject_categories(
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
                   "模型候选主题品类缺少原文依据")
             continue
-        if (
-            code in ("security_weak_current", "it_software")
-            and safe_title
-            and _PURE_GUARD_ESCORT_TITLE_RE.search(safe_title)
-            and not (_IT_WEAK_CURRENT_CUE_RE.search(safe_title) or _IT_WEAK_CURRENT_CUE_RE.search(quote))
-        ):
+        if code == "medical_equipment" and is_blocked_medical_title(safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  f"纯保安/押运/制服/劳务外包类公告不归类为 {code}")
+                  "纯药品/疫苗/动物防疫或医院基建后勤类公告不归类为 medical_equipment")
+            continue
+        if code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(safe_title, quote):
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  f"纯保安/押运/制服/消防检测/物业保洁类公告不归类为 {code}")
             continue
         source_field = "/title/value"
         span = None
@@ -1073,10 +1085,8 @@ _OEM_AUTH_POSITIVE_RE = re.compile(
     r"(?:原厂|制造商|生产厂家|生产商|厂商|品牌)(?:[^。；\n]{0,18})(?:授权|质保承诺|售后服务承诺|保修承诺)"
     r"|品牌授权|产品授权|经销授权|代理授权"
 )
-_EMPLOYEE_CHECKUP_TITLE_RE = re.compile(r"(?:员工|职工|干部|人员|全员|劳模|离退休).{0,8}体检|健康体检")
-_MEDICAL_DEVICE_TITLE_RE = re.compile(
-    r"医疗设备|医疗器械|彩超|超声|磁共振|核磁|CT|DR|X射线|监护仪|呼吸机|麻醉机|内镜|分析仪|检验设备|医用"
-)
+_EMPLOYEE_CHECKUP_TITLE_RE = EMPLOYEE_CHECKUP_TITLE_RE
+_MEDICAL_DEVICE_TITLE_RE = MEDICAL_DEVICE_TITLE_RE
 _SOE_ORG_TITLE_RE = re.compile(
     r"(?:中国铁塔|铁塔能源|中国电信|中国移动|中国联通|南方电网|国家电网|中国石油|中国石化|中海油|中国邮政|光大环保|中国中铁|中国铁建|中国建筑|中国交建)"
 )
@@ -1491,6 +1501,22 @@ def verify_model_extraction(
         doc, staged, candidate.get("subject_categories"), anchor_title_text, anchor_title_locator, confidence, warnings
     )):
         fact["subject_categories"] = subject_cats
+
+    if not enrichment_mode and notice_type in ("termination", "failure") and "ending" not in fact:
+        ending_type = "terminated"
+        if notice_type == "failure":
+            ending_type = "voided" if (anchor_title_text and "废标" in anchor_title_text) else "failed_bid"
+        ending_sec: dict = {"ending_type": ending_type}
+        ending_reason = _verify_text(
+            doc, staged, candidate.get("amendment_summary_quote"),
+            _hint_block(candidate, "amendment_summary"),
+            "/ending/reason", confidence, warnings,
+        )
+        if ending_reason is not None:
+            ending_sec["reason"] = ending_reason
+        fact["ending"] = ending_sec
+    if not enrichment_mode and notice_type == "acceptance" and "acceptance" not in fact and "title" in fact:
+        fact["acceptance"] = {"id": staged.new_id("acc", fact["title"]["value"])}
 
     pending_quote, pending_hint = _unwrap_quote(
         candidate.get("result_details_pending_quote"), _hint_block(candidate, "result_details_pending")

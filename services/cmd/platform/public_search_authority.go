@@ -1141,9 +1141,6 @@ func (f publicFactFields) hasAnyEvaluationMethod(methods []string) bool {
 }
 
 func (f publicFactFields) candidates() []string {
-	if f.NoticeType != "candidate" {
-		return nil
-	}
 	type rankedCandidate struct {
 		rank  int
 		names []string
@@ -1203,6 +1200,136 @@ var junkBrands = map[string]bool{
 	"同等档次": true, "同档次": true, "参考品牌": true, "指定品牌": true,
 	"按附件要求": true, "详见招标文件": true, "详见采购文件": true,
 	"无": true, "暂无": true, "不限": true, "-": true, "/": true, "—": true,
+	"北京": true, "北京市": true, "上海": true, "上海市": true, "天津": true, "天津市": true, "重庆": true, "重庆市": true,
+	"深圳": true, "深圳市": true, "广州": true, "广州市": true, "成都": true, "成都市": true, "杭州": true, "杭州市": true,
+	"南京": true, "南京市": true, "苏州": true, "苏州市": true, "合肥": true, "合肥市": true, "长沙": true, "长沙市": true,
+	"武汉": true, "武汉市": true, "西安": true, "西安市": true, "青岛": true, "青岛市": true, "宁波": true, "宁波市": true,
+	"郑州": true, "郑州市": true, "济南": true, "济南市": true, "福州": true, "福州市": true, "厦门": true, "厦门市": true,
+	"沈阳": true, "沈阳市": true, "大连": true, "大连市": true, "哈尔滨": true, "哈尔滨市": true, "长春": true, "长春市": true,
+	"昆明": true, "昆明市": true, "贵阳": true, "贵阳市": true, "南宁": true, "南宁市": true, "海口": true, "海口市": true,
+	"兰州": true, "兰州市": true, "银川": true, "银川市": true, "西宁": true, "西宁市": true, "乌鲁木齐": true, "乌鲁木齐市": true,
+	"拉萨": true, "拉萨市": true, "呼和浩特": true, "呼和浩特市": true, "太原": true, "太原市": true, "石家庄": true, "石家庄市": true,
+	"南昌": true, "南昌市": true, "珠海": true, "东莞": true, "佛山": true, "无锡": true, "常州": true, "温州": true, "泉州": true,
+	"广东": true, "广东省": true, "江苏": true, "江苏省": true, "浙江": true, "浙江省": true, "安徽": true, "安徽省": true,
+	"湖南": true, "湖南省": true, "湖北": true, "湖北省": true, "四川": true, "四川省": true, "河南": true, "河南省": true,
+	"河北": true, "河北省": true, "山东": true, "山东省": true, "福建": true, "福建省": true, "江西": true, "江西省": true,
+	"陕西": true, "陕西省": true, "山西": true, "山西省": true, "辽宁": true, "辽宁省": true, "吉林": true, "吉林省": true,
+	"黑龙江": true, "黑龙江省": true, "云南": true, "云南省": true, "贵州": true, "贵州省": true, "广西": true, "海南": true,
+	"甘肃": true, "青海": true, "内蒙古": true, "宁夏": true, "新疆": true, "西藏": true,
+}
+
+type canonicalBrandRule struct {
+	canonical string
+	re        *regexp.Regexp
+}
+
+var canonicalBrandRules = func() []canonicalBrandRule {
+	specs := []struct {
+		canonical string
+		aliases   []string
+	}{
+		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
+		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
+		{"联影", []string{"联影", "联影医疗", "上海联影", "UIH"}},
+		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
+		{"飞利浦", []string{"飞利浦", "Philips"}},
+		{"GE", []string{"GE", "GE医疗", "通用电气"}},
+		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
+		{"富士", []string{"富士", "富士胶片", "Fujifilm"}},
+		{"东软医疗", []string{"东软医疗", "东软", "Neusoft"}},
+		{"海康威视", []string{"海康威视", "海康", "Hikvision"}},
+		{"大华", []string{"大华", "大华股份", "Dahua"}},
+		{"新华三", []string{"新华三", "H3C", "紫光华智"}},
+		{"锐捷", []string{"锐捷", "锐捷网络", "Ruijie"}},
+		{"浪潮", []string{"浪潮", "Inspur"}},
+		{"曙光", []string{"曙光", "中科曙光", "Sugon"}},
+		{"超聚变", []string{"超聚变", "xFusion"}},
+		{"深信服", []string{"深信服", "Sangfor"}},
+		{"奇安信", []string{"奇安信"}},
+		{"启明星辰", []string{"启明星辰"}},
+		{"绿盟", []string{"绿盟", "绿盟科技"}},
+		{"天融信", []string{"天融信"}},
+		{"山石网科", []string{"山石网科"}},
+		{"迪普", []string{"迪普", "迪普科技"}},
+		{"安恒", []string{"安恒", "安恒信息"}},
+		{"联想", []string{"联想", "Lenovo"}},
+		{"戴尔", []string{"戴尔", "Dell"}},
+		{"惠普", []string{"惠普", "HP", "HPE"}},
+		{"思科", []string{"思科", "Cisco"}},
+		{"宇视", []string{"宇视", "宇视科技", "Uniview"}},
+		{"佳能", []string{"佳能", "Canon"}},
+		{"岛津", []string{"岛津", "Shimadzu"}},
+		{"罗氏", []string{"罗氏", "Roche"}},
+		{"雅培", []string{"雅培", "Abbott"}},
+		{"贝克曼", []string{"贝克曼", "贝克曼库尔特", "Beckman"}},
+		{"希森美康", []string{"希森美康", "Sysmex"}},
+		{"鱼跃", []string{"鱼跃", "Yuwell"}},
+		{"开立", []string{"开立", "开立医疗", "Sonoscape"}},
+		{"理邦", []string{"理邦", "Edan"}},
+		{"威高", []string{"威高", "Weigao"}},
+		{"万东", []string{"万东", "万东医疗", "Wandong"}},
+		{"新华医疗", []string{"新华医疗", "Shinva"}},
+		{"美敦力", []string{"美敦力", "Medtronic"}},
+		{"史赛克", []string{"史赛克", "Stryker"}},
+		{"卡尔史托斯", []string{"卡尔史托斯", "Storz"}},
+		{"徕卡", []string{"徕卡", "Leica"}},
+		{"蔡司", []string{"蔡司", "Zeiss"}},
+		{"施耐德", []string{"施耐德", "Schneider"}},
+		{"伊顿", []string{"伊顿", "Eaton"}},
+		{"维谛", []string{"维谛", "Vertiv"}},
+		{"麒麟", []string{"麒麟", "银河麒麟"}},
+		{"统信", []string{"统信", "UOS"}},
+		{"达梦", []string{"达梦"}},
+		{"人大金仓", []string{"人大金仓"}},
+		{"格力", []string{"格力"}},
+		{"美的", []string{"美的"}},
+		{"海尔", []string{"海尔"}},
+	}
+	rules := make([]canonicalBrandRule, 0, len(specs))
+	for _, spec := range specs {
+		aliases := append([]string(nil), spec.aliases...)
+		sort.Slice(aliases, func(i, j int) bool { return len(aliases[i]) > len(aliases[j]) })
+		parts := make([]string, 0, len(aliases))
+		for _, a := range aliases {
+			isASCII := true
+			for i := 0; i < len(a); i++ {
+				if a[i] >= 128 {
+					isASCII = false
+					break
+				}
+			}
+			escaped := regexp.QuoteMeta(a)
+			if isASCII {
+				escaped = `(?:^|[^A-Za-z0-9])` + escaped + `(?:$|[^A-Za-z0-9])`
+			}
+			parts = append(parts, escaped)
+		}
+		rules = append(rules, canonicalBrandRule{
+			canonical: spec.canonical,
+			re:        regexp.MustCompile(`(?i)` + strings.Join(parts, `|`)),
+		})
+	}
+	return rules
+}()
+
+func normalizeBrand(raw string) string {
+	b := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(b) >= 3 && strings.HasSuffix(b, "牌") && b != "壳牌" {
+		b = strings.TrimSpace(strings.TrimSuffix(b, "牌"))
+	}
+	return b
+}
+
+func appendMatchingCanonicalBrands(dst []string, text string) []string {
+	if text == "" {
+		return dst
+	}
+	for _, rule := range canonicalBrandRules {
+		if rule.re.MatchString(text) {
+			dst = append(dst, rule.canonical)
+		}
+	}
+	return dst
 }
 
 func isJunkBrand(raw string) bool {
@@ -1260,8 +1387,12 @@ func splitBrandsSafe(raw string) []string {
 
 func appendSplitBrands(dst []string, raw string) []string {
 	for _, part := range splitBrandsSafe(raw) {
-		if b := strings.TrimSpace(part); !isJunkBrand(b) {
+		if isJunkBrand(part) {
+			continue
+		}
+		if b := normalizeBrand(part); !isJunkBrand(b) {
 			dst = append(dst, b)
+			dst = appendMatchingCanonicalBrands(dst, b)
 		}
 	}
 	return dst
@@ -1290,7 +1421,10 @@ func (f publicFactFields) brands() []string {
 			}
 		}
 	}
-	return out
+	for _, kw := range f.searchKeywords() {
+		out = appendMatchingCanonicalBrands(out, kw)
+	}
+	return uniqueCappedStrings(out, 32, 512)
 }
 
 func (f publicFactFields) requirements() []string {

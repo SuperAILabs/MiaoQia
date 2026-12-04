@@ -1423,4 +1423,44 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 			t.Fatalf("%s: expected decodePublicMutationPage error, got nil", neg.name)
 		}
 	}
+
+	// Slice 4B parity: Go brand normalization, geo blacklist, trailing-'牌' strip (keeping 壳牌),
+	// parent brand expansion, and search_keywords harvesting match Python notice_projection.py,
+	// and candidates() emits ranked stage=="candidate" bidders regardless of top-level notice_type.
+	brandParityRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "tender",
+		"title": {"value": "设备与管材采购招标公告"},
+		"search_keywords": [
+			{"keyword": "H3C交换机"},
+			{"keyword": "迈瑞医疗监护仪"},
+			{"keyword": "page setup & charge control"}
+		],
+		"lots": [{
+			"lot_key": "1",
+			"items": [
+				{"name": {"value": "管材"}, "brand_required": {"value": "联塑牌"}},
+				{"name": {"value": "润滑油"}, "brand_required": {"value": "壳牌"}},
+				{"name": {"value": "云平台"}, "brand_required": {"value": "华为云、北京、深圳、广东"}}
+			],
+			"bid_results": [
+				{"stage": "candidate", "rank": 2, "bidder": {"name_raw": "候选乙公司"}},
+				{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "候选甲公司"}}
+			]
+		}]
+	}`
+	var bpFields publicFactFields
+	if err := json.Unmarshal([]byte(brandParityRaw), &bpFields); err != nil {
+		t.Fatal(err)
+	}
+	wantBrands := []string{"联塑", "壳牌", "华为云", "华为", "新华三", "迈瑞"}
+	if gotBrands := bpFields.brands(); !slices.Equal(gotBrands, wantBrands) {
+		t.Fatalf("Go brands() parity mismatch: got=%v want=%v", gotBrands, wantBrands)
+	}
+	wantCands := []string{"候选甲公司", "候选乙公司"}
+	if gotCands := bpFields.candidates(); !slices.Equal(gotCands, wantCands) {
+		t.Fatalf("Go candidates() parity mismatch: got=%v want=%v", gotCands, wantCands)
+	}
 }

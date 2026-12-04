@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 import openai
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from miaoqia.sdk import Document
 
@@ -34,8 +34,10 @@ _MAX_DOC_CHARS = 10_000
 _MAX_STREAM_CHARS = 2 * 1024 * 1024
 _MAX_STREAM_EVENTS = 50_000
 _HEAD_RATIO = 0.65
+_AUTO_LOW_EFFORT_MAX_CHARS = 3_500
+_AUTO_LOW_EFFORT_MAX_TABLE_ROWS = 6
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
-_VALID_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+_VALID_REASONING_EFFORTS = frozenset({"auto", "none", "low", "medium", "high", "xhigh", "max"})
 _TRANSIENT_HTTP_CODES = frozenset({429, 502, 503, 504})
 _TRANSIENT_ERROR_CODES = frozenset({
     "server_is_overloaded",
@@ -251,8 +253,14 @@ class ProcurementExtractionCandidate(BaseModel):
         "candidate",
         "contract",
         "intent",
+        "plan",
         "amendment",
         "clarification",
+        "termination",
+        "failure",
+        "acceptance",
+        "price_limit",
+        "supplier_enrollment",
         "inquiry",
         "consultation",
         "negotiation",
@@ -315,7 +323,7 @@ TIERED EXTRACTION RULES:
 1. First decide `is_procurement_notice`: set false ONLY when the page is clearly NOT a procurement/bidding/contract/intent notice (e.g., holiday notice, website maintenance, policy news, blank/error page).
 2. Extract as many explicitly stated fields as possible in this single pass; set absent/uncertain scalar fields to null (or [] for lists). NEVER guess or fabricate values.
 3. LEVEL 1 (STRICT VERBATIM HARD FACTS): Every `*_quote` value and `subject_categories[].evidence_quote` MUST appear VERBATIM inside the numbered document blocks (exact characters, no paraphrasing, no punctuation changes).
-4. NOTICE_TYPE & AMENDMENTS: Notices whose title/content clearly indicates a correction/modification/postponement (`更正公告`/`变更公告`/`修改公告`/`延期公告`/`补充公告`) MUST set `notice_type="amendment"` (and pure `澄清`/`答疑` sets `"clarification"`), NEVER `"tender"`. Quote the core amendment clause verbatim in `amendment_summary_quote` (or set null if unavailable).
+4. NOTICE_TYPE & AMENDMENTS: Classify accurately into the canonical types (`tender`/`amendment`/`clarification`/`award`/`candidate`/`contract`/`intent`/`plan`/`termination`/`failure`/`acceptance`/`price_limit`/`supplier_enrollment` etc.). Notices whose title/content clearly indicates correction/postponement (`更正公告`/`变更公告`/`修改公告`/`延期公告`/`补充公告`) MUST set `notice_type="amendment"` (pure `澄清`/`答疑` sets `"clarification"`), and project termination/failed/voided bid sets `"termination"`/`"failure"`, NEVER `"tender"`. Quote the core amendment or termination reason verbatim in `amendment_summary_quote` (or set null if unavailable).
 5. ORGANIZATION PURITY: For `buyer_quote`, `agency_quote`, `project_owner_quote`, `supplier_quote`, `single_source_supplier_quote`, and `bidder_quote`, quote ONLY the pure organization name without leading labels (`采购人：` / `招标人：` / `联合体牵头人：`) or trailing credit codes (`（统一社会信用代码：...）`). Never put `详见附件` or table column headers (`名称`, `包件号`).
 6. LOCATION & TRADING_SYSTEM ACCURACY:
    - For `location_quote`, quote the project implementation site or local buyer city/province; when an explicit project address is absent, quote the city/county/province verbatim inside the buyer name or title (e.g. `内江市`, `永顺县`). For co-brand hospitals (e.g., `北京天坛医院安徽医院` located in Anhui), quote ONLY the local host region (`安徽` or the local city), NEVER `北京`/`上海`; NEVER quote street/road names (`亳州路`, `中山路`).
@@ -472,6 +480,28 @@ def _is_transient_api_error(exc: openai.APIError) -> tuple[bool, str]:
     return transient, label[:100]
 
 
+def _sanitize_exception_label(exc: BaseException) -> str:
+    """Return a concise exception label without leaking raw document text or payloads."""
+    if isinstance(exc, ValidationError):
+        errs = exc.errors()
+        if errs:
+            loc = "/".join(str(part) for part in errs[0].get("loc", ()))
+            if loc:
+                return f"ValidationError:{loc}"[:100]
+        return "ValidationError"
+    return type(exc).__name__[:100]
+
+
+def _resolve_reasoning_effort(configured: str, rendered: str, doc: Document) -> str:
+    """Resolve effective reasoning effort; when configured='auto', use 'low' for short simple notices."""
+    if configured != "auto":
+        return configured
+    max_table_rows = max((len(b.get("rows") or []) for b in doc.blocks if b.get("kind") == "table"), default=0)
+    if len(rendered) < _AUTO_LOW_EFFORT_MAX_CHARS and max_table_rows < _AUTO_LOW_EFFORT_MAX_TABLE_ROWS:
+        return "low"
+    return "medium"
+
+
 @dataclass
 class OpenAIResponsesProposer:
     base_url: str
@@ -572,6 +602,7 @@ class OpenAIResponsesProposer:
             return ProposalOutcome(candidate=None, status="error", model=self.model, error="empty_document")
 
         wrapped_input = f"<untrusted_document>\n{rendered}\n</untrusted_document>"
+        effective_effort = _resolve_reasoning_effort(self.reasoning_effort, rendered, doc)
         last_error = "unknown_error"
 
         for attempt in range(self.max_retries + 1):
@@ -585,7 +616,7 @@ class OpenAIResponsesProposer:
                     model=self.model,
                     instructions=_SYSTEM_INSTRUCTIONS,
                     input=wrapped_input,
-                    reasoning={"effort": self.reasoning_effort},
+                    reasoning={"effort": effective_effort},
                     text_format=ProcurementExtractionCandidate,
                     store=False,
                 ) as stream:
@@ -687,7 +718,7 @@ class OpenAIResponsesProposer:
                     error=label,
                 )
             except Exception as exc:  # noqa: BLE001
-                last_error = type(exc).__name__
+                last_error = _sanitize_exception_label(exc)
                 log.warning("responses call failed model=%s error=%s", self.model, last_error)
                 return ProposalOutcome(
                     candidate=None,

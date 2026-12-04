@@ -123,6 +123,12 @@ def _chunk_metadata(fact):
 
 def _metadata(fact):
     fields = _chunk_metadata(fact)
+    obs = fact.get("observed_at")
+    if isinstance(obs, str) and obs.strip():
+        dt = datetime.fromisoformat(obs.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            raise ProjectionUnavailable("stored observation time lacks timezone")
+        fields["observed_at"] = dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     extracted = extract_search_metadata_fields(fact)
     identifiers = list(fields["identifiers"])
     for value in extracted.pop("extra_identifiers", ()):

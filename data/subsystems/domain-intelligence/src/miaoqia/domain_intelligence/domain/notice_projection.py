@@ -61,8 +61,115 @@ _JUNK_BRAND_VALUES = frozenset({
     "同等档次", "同档次", "参考品牌", "指定品牌",
     "按附件要求", "详见招标文件", "详见采购文件",
     "无", "暂无", "不限", "-", "/", "—",
+    # Major Chinese provinces/municipalities/cities occasionally misextracted as brand strings.
+    "北京", "北京市", "上海", "上海市", "天津", "天津市", "重庆", "重庆市",
+    "深圳", "深圳市", "广州", "广州市", "成都", "成都市", "杭州", "杭州市",
+    "南京", "南京市", "苏州", "苏州市", "合肥", "合肥市", "长沙", "长沙市",
+    "武汉", "武汉市", "西安", "西安市", "青岛", "青岛市", "宁波", "宁波市",
+    "郑州", "郑州市", "济南", "济南市", "福州", "福州市", "厦门", "厦门市",
+    "沈阳", "沈阳市", "大连", "大连市", "哈尔滨", "哈尔滨市", "长春", "长春市",
+    "昆明", "昆明市", "贵阳", "贵阳市", "南宁", "南宁市", "海口", "海口市",
+    "兰州", "兰州市", "银川", "银川市", "西宁", "西宁市", "乌鲁木齐", "乌鲁木齐市",
+    "拉萨", "拉萨市", "呼和浩特", "呼和浩特市", "太原", "太原市", "石家庄", "石家庄市",
+    "南昌", "南昌市", "珠海", "东莞", "佛山", "无锡", "常州", "温州", "泉州",
+    "广东", "广东省", "江苏", "江苏省", "浙江", "浙江省", "安徽", "安徽省",
+    "湖南", "湖南省", "湖北", "湖北省", "四川", "四川省", "河南", "河南省",
+    "河北", "河北省", "山东", "山东省", "福建", "福建省", "江西", "江西省",
+    "陕西", "陕西省", "山西", "山西省", "辽宁", "辽宁省", "吉林", "吉林省",
+    "黑龙江", "黑龙江省", "云南", "云南省", "贵州", "贵州省", "广西", "海南",
+    "甘肃", "青海", "内蒙古", "宁夏", "新疆", "西藏",
 })
 _JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
+
+_CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("华为", ("华为", "华为云", "华为海思", "Huawei")),
+    ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
+    ("联影", ("联影", "联影医疗", "上海联影", "UIH")),
+    ("西门子", ("西门子", "西门子医疗", "Siemens")),
+    ("飞利浦", ("飞利浦", "Philips")),
+    ("GE", ("GE", "GE医疗", "通用电气")),
+    ("奥林巴斯", ("奥林巴斯", "Olympus")),
+    ("富士", ("富士", "富士胶片", "Fujifilm")),
+    ("东软医疗", ("东软医疗", "东软", "Neusoft")),
+    ("海康威视", ("海康威视", "海康", "Hikvision")),
+    ("大华", ("大华", "大华股份", "Dahua")),
+    ("新华三", ("新华三", "H3C", "紫光华智")),
+    ("锐捷", ("锐捷", "锐捷网络", "Ruijie")),
+    ("浪潮", ("浪潮", "Inspur")),
+    ("曙光", ("曙光", "中科曙光", "Sugon")),
+    ("超聚变", ("超聚变", "xFusion")),
+    ("深信服", ("深信服", "Sangfor")),
+    ("奇安信", ("奇安信",)),
+    ("启明星辰", ("启明星辰",)),
+    ("绿盟", ("绿盟", "绿盟科技")),
+    ("天融信", ("天融信",)),
+    ("山石网科", ("山石网科",)),
+    ("迪普", ("迪普", "迪普科技")),
+    ("安恒", ("安恒", "安恒信息")),
+    ("联想", ("联想", "Lenovo")),
+    ("戴尔", ("戴尔", "Dell")),
+    ("惠普", ("惠普", "HP", "HPE")),
+    ("思科", ("思科", "Cisco")),
+    ("宇视", ("宇视", "宇视科技", "Uniview")),
+    ("佳能", ("佳能", "Canon")),
+    ("岛津", ("岛津", "Shimadzu")),
+    ("罗氏", ("罗氏", "Roche")),
+    ("雅培", ("雅培", "Abbott")),
+    ("贝克曼", ("贝克曼", "贝克曼库尔特", "Beckman")),
+    ("希森美康", ("希森美康", "Sysmex")),
+    ("鱼跃", ("鱼跃", "Yuwell")),
+    ("开立", ("开立", "开立医疗", "Sonoscape")),
+    ("理邦", ("理邦", "Edan")),
+    ("威高", ("威高", "Weigao")),
+    ("万东", ("万东", "万东医疗", "Wandong")),
+    ("新华医疗", ("新华医疗", "Shinva")),
+    ("美敦力", ("美敦力", "Medtronic")),
+    ("史赛克", ("史赛克", "Stryker")),
+    ("卡尔史托斯", ("卡尔史托斯", "Storz")),
+    ("徕卡", ("徕卡", "Leica")),
+    ("蔡司", ("蔡司", "Zeiss")),
+    ("施耐德", ("施耐德", "Schneider")),
+    ("伊顿", ("伊顿", "Eaton")),
+    ("维谛", ("维谛", "Vertiv")),
+    ("麒麟", ("麒麟", "银河麒麟")),
+    ("统信", ("统信", "UOS")),
+    ("达梦", ("达梦",)),
+    ("人大金仓", ("人大金仓",)),
+    ("格力", ("格力",)),
+    ("美的", ("美的",)),
+    ("海尔", ("海尔",)),
+)
+
+_BRAND_ALIAS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        canonical,
+        re.compile(
+            "|".join(
+                (rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])" if alias.isascii() else re.escape(alias))
+                for alias in sorted(aliases, key=len, reverse=True)
+            ),
+            re.IGNORECASE,
+        ),
+    )
+    for canonical, aliases in _CANONICAL_BRAND_SPECS
+)
+
+
+def _normalize_brand(raw: str) -> str:
+    cleaned = raw.strip()
+    if len(cleaned) >= 3 and cleaned.endswith("牌") and cleaned != "壳牌":
+        cleaned = cleaned[:-1].strip()
+    return cleaned
+
+
+def _matching_canonical_brands(text: str) -> list[str]:
+    if not text:
+        return []
+    matched: list[str] = []
+    for canonical, pattern in _BRAND_ALIAS_PATTERNS:
+        if pattern.search(text):
+            matched.append(canonical)
+    return matched
 
 
 def _clean_sme_policy(value: str | None) -> str | None:
@@ -321,6 +428,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     seen_winner_names: set[str] = set()
     winner_usccs: list[str] = []
     seen_winner_usccs: set[str] = set()
+    ranked_candidates: list[tuple[int, list[str]]] = []
     categories: list[str] = []
     seen_categories: set[str] = set()
     published_at_dt = _instant_dt(fact.get("published_at"))
@@ -371,9 +479,13 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
         if brand_val:
             for part in _split_brands_safe(brand_val):
-                cleaned_brand = part.strip()
+                if _is_junk_brand(part):
+                    continue
+                cleaned_brand = _normalize_brand(part)
                 if not _is_junk_brand(cleaned_brand):
                     _add_bounded_unique(brands, seen_brands, brands_bytes, cleaned_brand, max_item_bytes=512)
+                    for parent in _matching_canonical_brands(cleaned_brand):
+                        _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -428,8 +540,15 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
                 continue
-            if br.get("stage") == "award" or br.get("is_winner") is True:
+            stage = br.get("stage")
+            if stage == "award" or br.get("is_winner") is True:
                 _collect_bid_result_orgs(br, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+            elif stage == "candidate":
+                c_names: list[str] = []
+                _collect_bid_result_orgs(br, c_names, set(), [], set())
+                if c_names:
+                    rank = br.get("rank")
+                    ranked_candidates.append((rank if isinstance(rank, int) and rank > 0 else (1 << 30), c_names))
             for aitem in br.get("awarded_items") or []:
                 if isinstance(aitem, dict):
                     _collect_item_fields(aitem, is_awarded=True)
@@ -503,9 +622,29 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             notice_rich_bytes += size
         return fitted
 
+    search_kw_values = [
+        sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
+        if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
+    ]
+    for kw_text in search_kw_values:
+        for parent in _matching_canonical_brands(kw_text):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+
+    candidate_names: list[str] = []
+    seen_candidate_names: set[str] = set()
+    for _, names_list in sorted(ranked_candidates, key=lambda pair: pair[0]):
+        for cname in names_list:
+            if cname not in seen_candidate_names:
+                seen_candidate_names.add(cname)
+                candidate_names.append(cname)
+
     safe_winners = _fit_list(winner_names, max_items=64, max_field_bytes=2048, max_item_bytes=MAX_BUYER_NAME_BYTES)
     if safe_winners:
         out["winners"] = safe_winners
+
+    safe_candidates = _fit_list(candidate_names, max_items=64, max_field_bytes=2048, max_item_bytes=MAX_BUYER_NAME_BYTES)
+    if safe_candidates:
+        out["candidates"] = safe_candidates
 
     funding = _text_value(fact.get("funding_source"))
     if funding and len(funding.encode("utf-8")) <= MAX_PROJECT_CODE_BYTES:
@@ -513,10 +652,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
 
     for key, values, f_cap, i_cap in (
         ("brands", brands, 1024, 512),
-        ("search_keywords", [
-            sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
-            if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
-        ], 1536, 128),
+        ("search_keywords", search_kw_values, 1536, 128),
         ("semantic_tags", [
             st["tag"].strip() for st in (fact.get("semantic_tags") or [])
             if isinstance(st, dict) and isinstance(st.get("tag"), str) and st["tag"].strip()
@@ -745,6 +881,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
     seen_winner_names: set[str] = set()
     winner_usccs: list[str] = []
     seen_winner_usccs: set[str] = set()
+    ranked_candidates: list[tuple[int, list[str]]] = []
     categories: list[str] = []
     seen_categories: set[str] = set()
     published_at_dt = _instant_dt(fact.get("published_at"))

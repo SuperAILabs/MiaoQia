@@ -36,7 +36,7 @@ from miaoqia.sdk.validation import validate_extraction
 from ..api import EXTRACTION_REVISED, NAME
 from ..domain.snapshot import OBJECT_READ_MAX, quality_status
 from ..extensions import packs
-from ..infrastructure.llm_proposer import ProposalOutcome
+from ..infrastructure.llm_proposer import ProposalOutcome, _sanitize_exception_label
 from .live import root_traceparent
 from .pipeline import (
     DOCX_MEDIA_TYPE,
@@ -421,7 +421,7 @@ def _invoke_proposer(proposer: Any, doc: Document) -> ProposalOutcome:
             status="error",
             model=getattr(proposer, "model", "custom"),
             latency_ms=latency_ms,
-            error=type(exc).__name__,
+            error=_sanitize_exception_label(exc),
         )
 
 
@@ -688,7 +688,7 @@ def _claim_candidates(
                         ),
                         latest_revisions AS (
                             SELECT DISTINCT ON (r.snapshot_id)
-                                r.snapshot_id, r.id AS rev_id, r.facts, r.quality_status, r.warnings
+                                r.snapshot_id, r.id AS rev_id, r.extractor, r.facts, r.quality_status, r.warnings
                             FROM evd_extraction_revisions r
                             ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
                         )
@@ -696,6 +696,9 @@ def _claim_candidates(
                             ls.id, ls.source_id, ls.source_key, ls.document_ref, ls.rights_tags,
                             lr.rev_id, lr.facts, lr.quality_status, lr.warnings,
                             CASE
+                                WHEN ls.observed_at >= now() - interval '48 hours'
+                                     AND (lr.rev_id IS NULL OR lr.extractor NOT LIKE 'proc.llm-cleaner@%')
+                                     THEN 0
                                 WHEN lr.rev_id IS NULL THEN 1
                                 WHEN lr.quality_status = 'suspect'
                                      OR jsonb_typeof(lr.facts) <> 'array'

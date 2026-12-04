@@ -76,9 +76,13 @@ def test_actual_pair_cli_fixed_evidence_history_rights_and_retry(plane):
             assert [x["category"]["code"] for x in full["subject_categories"]] == ["CAT-PIPE-DI"]
             assert full["subject_categories"][0]["category"]["confidence"] == 0.95
             assert full["subject_categories"][0]["prov"]["confidence"] == 0.95
-            assert "subject_categories" not in query.get_fact(full["id"], Basis("current"), version=1).fact
-            assert "subject_categories" not in query.get_fact(full["id"], Basis("known_at", cutoff)).fact
             target = next(n for n in notices if n["id"] == full["id"])
+            for hist in (
+                query.get_fact(full["id"], Basis("current"), version=1).fact,
+                query.get_fact(full["id"], Basis("known_at", cutoff)).fact,
+            ):
+                assert hist.get("subject_categories") == target.get("subject_categories")
+                assert all(x["category"]["code"] != "CAT-PIPE-DI" for x in hist.get("subject_categories") or [])
             key = service.register(target, recipe.id)
             result = service.get(key)
             guard = result["outputs"][0]["scope_check"]

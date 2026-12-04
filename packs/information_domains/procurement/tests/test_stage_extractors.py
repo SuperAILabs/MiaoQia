@@ -358,3 +358,52 @@ def test_intent_extractor_suspect_money_unit_circuit_breaker_and_junk_org_filter
     )
     res_r = ResultNoticeExtractor().extract(junk_doc, ExtractionContext(junk_doc, "proc.result-notice@0.2.1"))
     assert "buyer" not in res_r.facts[0]
+
+
+def test_t0_rule_subject_categories_and_negative_guards():
+    # 1. TenderNoticeExtractor, ResultNoticeExtractor, and IntentNoticeExtractor emit T+0 subject_categories.
+    med_tender = _doc(
+        "<h1>合肥市某医院彩超及核磁共振医疗设备采购招标公告</h1>"
+        "<p>招标人：合肥市某医院</p><p>发布时间：2026年12月01日</p>"
+    )
+    t_res, t_ctx = _run_and_validate(TenderNoticeExtractor(), med_tender)
+    t_cats = t_res.facts[0].get("subject_categories") or []
+    assert [c["category"]["code"] for c in t_cats] == ["medical_equipment"]
+    assert t_cats[0]["prov"]["method"] == "rule"
+    assert t_cats[0]["source_field"] == "/title/value"
+    assert set(t_ctx.evidence) >= {c["prov"]["evidence_ref"] for c in t_cats}
+
+    sw_result = _doc(
+        "<h1>某政务大数据云平台软件开发中标结果公告</h1>"
+        "<p>采购人：某市大数据局</p><p>中标供应商：某软件有限公司</p><p>中标金额：210万元</p>"
+    )
+    r_res, _ = _run_and_validate(ResultNoticeExtractor(), sw_result)
+    assert [c["category"]["code"] for c in r_res.facts[0]["subject_categories"]] == ["it_software"]
+
+    sec_intent = _doc(
+        "<h1>某园区视频监控弱电工程政府采购意向公开</h1>"
+        "<p>采购人：某园区管委会</p><p>预算金额：120万元</p>"
+    )
+    i_res, _ = _run_and_validate(IntentNoticeExtractor(), sec_intent)
+    assert [c["category"]["code"] for c in i_res.facts[0]["subject_categories"]] == ["security_weak_current"]
+
+    # 2. Word-boundary & domain negative guards block false medical/security/IT classifications at T+0.
+    for title in (
+        "中国电信某分公司ICT服务项目招标公告",
+        "某单位职工健康体检采购招标公告",
+        "某医院西药及疫苗采购招标公告",
+        "某医院住院部病房楼维修改造工程招标公告",
+    ):
+        d = _doc(f"<h1>{title}</h1><p>招标人：某单位</p>")
+        res, _ = _run_and_validate(TenderNoticeExtractor(), d)
+        codes = [c["category"]["code"] for c in res.facts[0].get("subject_categories") or []]
+        assert "medical_equipment" not in codes, f"unexpected medical_equipment on {title}: {codes}"
+
+    for guard_title in (
+        "某中心消防设施年度检测项目招标公告",
+        "某学校保安服务外包项目招标公告",
+    ):
+        d = _doc(f"<h1>{guard_title}</h1><p>招标人：某单位</p>")
+        res, _ = _run_and_validate(TenderNoticeExtractor(), d)
+        codes = [c["category"]["code"] for c in res.facts[0].get("subject_categories") or []]
+        assert "security_weak_current" not in codes and "it_software" not in codes, f"unexpected code on {guard_title}: {codes}"

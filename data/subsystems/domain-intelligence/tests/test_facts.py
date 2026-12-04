@@ -178,9 +178,12 @@ def test_bid_result_view_follows_the_a02_rules(plane):
     assert bid_result_units(facts["award-amended-original"]) == []       # 中标人只在附件中，不伪造
     (consortium,) = bid_result_units(facts["consortium"])
     assert consortium["fields"]["winner"]["uscc"] == "91321283MADWT8A11R"
-    # 未经组织解析、行政区划解析与项目聚合的字段不出现（读取为未知），不以名称或标题代替
+    # 未经组织解析与项目聚合的字段不出现（读取为未知），location 仅允许经过 GB/T 2260 编码的值
     for unit in award + candidates + unit_sum + [consortium]:
-        assert not {"location", "project_id", "categories", "org_ids"} & set(unit["fields"])
+        assert not {"project_id", "categories", "org_ids"} & set(unit["fields"])
+        if "location" in unit["fields"]:
+            loc = unit["fields"]["location"]
+            assert isinstance(loc, str) and len(loc) == 6 and loc.isdigit()
         assert "org_id" not in unit["fields"]["winner"]
 
 

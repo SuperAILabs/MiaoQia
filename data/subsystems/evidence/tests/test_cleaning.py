@@ -480,7 +480,8 @@ def test_stage_b_llm_cleaning_end_to_end_and_materialization(cleaning_env, pg_fa
     assert summary1.errors == 1
     assert summary1.prompt_tokens == 480
     assert summary1.completion_tokens == 165
-    assert summary1.fields_added.get("subject_categories") == 2
+    # s1 gets T+0 rule subject_categories (it_software) which is preserved; s2 gets LLM subject_categories.
+    assert summary1.fields_added.get("subject_categories") == 1
 
     # Without retry_errors, second run scans nothing.
     summary2 = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10, retry_errors=False)
@@ -1543,3 +1544,204 @@ def test_slice3b_junk_winner_priority2_and_missing_search_keywords_claim(cleanin
     by_sid = {row[0]: row[9] for row in claimed}
     assert by_sid[s_junk] == 2
     assert by_sid[s_060] == 4
+
+
+def test_slice4b_priority0_fast_lane_adaptive_effort_and_validation_label(cleaning_env):
+    from datetime import timedelta
+    from pydantic import BaseModel, ConfigDict, ValidationError
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.evidence.infrastructure.llm_proposer import (
+        OpenAICompatibleProposer,
+        _sanitize_exception_label,
+    )
+    from miaoqia.kernel import ids, reqctx
+
+    database, _, pipeline, _ = cleaning_env
+    now_utc = datetime.now(timezone.utc)
+
+    def _seed_at(key: str, title: str, obs_at: datetime) -> str:
+        s = _ingest(
+            database,
+            pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=key,
+                media_type="text/html",
+                raw=f"<html><body><h1>{title}</h1></body></html>".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=obs_at,
+                source_url=f"https://example.gov.cn/{key}",
+            ),
+        )
+        return s.snapshot_ref
+
+    s_stale_p1 = _seed_at("stale-p1", "历史未匹配采购需求说明", now_utc - timedelta(days=10))
+    s_fresh_rule = _seed_at("fresh-rule", "近期医疗设备项目需求清单", now_utc - timedelta(hours=2))
+    s_fresh_cleaned_old = _seed_at("fresh-060", "近期已用0.6.0清洗项目需求清单", now_utc - timedelta(hours=1))
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES (:id, :sid, :ext, 'INF-PROC', '0.1.0', CAST(:f AS jsonb), 'ok', '[]'::jsonb)
+            """),
+            {
+                "id": ids.new("exr"),
+                "sid": s_fresh_rule,
+                "ext": "proc.tender-notice@0.5.3",
+                "f": json.dumps([{
+                    "id": "ntc_fresh_rule", "version": 1, "notice_type": "tender",
+                    "title": {"value": "近期医疗设备招标公告"},
+                    "buyer": {"name_raw": "某市医院"},
+                    "budget": {"value": "1000000", "currency": "CNY"},
+                    "procurement_category": "goods", "trading_system": "government_procurement",
+                    "subject_categories": [{"category": {"code": "medical_equipment"}}],
+                    "lots": [{"lot_key": "1", "items": [{"id": "i1", "name": {"value": "设备"}}]}],
+                }], ensure_ascii=False),
+            },
+        )
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES (:id, :sid, :ext, 'INF-PROC', '0.1.0', CAST(:f AS jsonb), 'ok', '[]'::jsonb)
+            """),
+            {
+                "id": ids.new("exr"),
+                "sid": s_fresh_cleaned_old,
+                "ext": "proc.llm-cleaner@0.6.0",
+                "f": json.dumps([{
+                    "id": "ntc_fresh_060", "version": 1, "notice_type": "tender",
+                    "title": {"value": "近期已用0.6.0清洗公告"},
+                    "buyer": {"name_raw": "某测试局"},
+                    "budget": {"value": "500000", "currency": "CNY"},
+                    "procurement_category": "goods", "trading_system": "government_procurement",
+                    "subject_categories": [{"category": {"code": "it_software"}}],
+                    "decision_brief": {"summary": "0.6.0摘要"},
+                    "semantic_tags": [{"tag": "软件"}],
+                    "lots": [{"lot_key": "1", "items": [{"id": "i1", "name": {"value": "软件"}}]}],
+                }], ensure_ascii=False),
+            },
+        )
+
+    with reqctx.use(reqctx.service(cleaning_mod.NAME)):
+        claimed = cleaning_mod._claim_candidates(
+            database,
+            limit=5,
+            cleaner_version=DEFAULT_CLEANER_VERSION,
+            retry_errors=False,
+            source_id=None,
+            owner_id="test-owner",
+            lease_ttl_seconds=60,
+        )
+    order = [(row[0], row[9]) for row in claimed]
+    assert order[0] == (s_fresh_rule, 0), f"expected recent uncleaned snapshot in Priority 0 first: {order}"
+    by_sid = dict(order)
+    assert by_sid[s_stale_p1] == 1
+    assert by_sid[s_fresh_cleaned_old] == 4  # already cleaned by proc.llm-cleaner@* -> never re-enters P0
+
+    # Adaptive reasoning_effort='auto': sends 'low' for short simple docs, 'medium' for long or >=6-row tables.
+    seen_efforts: list[str] = []
+
+    class EffortHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_req = self.rfile.read(length) if length > 0 else b"{}"
+            seen_efforts.append(json.loads(raw_req.decode("utf-8"))["reasoning"]["effort"])
+            payload = {
+                "is_procurement_notice": False, "notice_type": None,
+                "procurement_category": None, "trading_system": None, "method": None,
+                "title_quote": None, "amendment_summary_quote": None,
+                "notice_code_quote": None, "project_code_quote": None,
+                "approval_code_quote": None, "funding_source_quote": None,
+                "buyer_quote": None, "buyer_uscc_quote": None,
+                "agency_quote": None, "agency_uscc_quote": None,
+                "project_owner_quote": None, "project_owner_uscc_quote": None,
+                "single_source_supplier_quote": None, "single_source_supplier_uscc_quote": None,
+                "budget_quote": None, "max_price_quote": None, "award_amount_quote": None,
+                "published_at_quote": None, "location_quote": None,
+                "result_details_pending_quote": None,
+                "contacts": [], "subject_categories": [], "flexible_attributes": [],
+                "semantic_tags": [], "search_keywords": [], "decision_brief": None,
+                "contract": None, "lots": [],
+            }
+            resp_obj = {
+                "id": "resp_effort",
+                "object": "response",
+                "created_at": 1700000000,
+                "model": "gpt-6-luna",
+                "status": "completed",
+                "output": [{
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": json.dumps(payload), "annotations": []}],
+                }],
+            }
+            body = (
+                f"event: response.created\ndata: {json.dumps({'type': 'response.created', 'sequence_number': 0, 'response': {**resp_obj, 'status': 'in_progress', 'output': []}})}\n\n"
+                f"event: response.completed\ndata: {json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': resp_obj})}\n\n"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), EffortHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        proposer = OpenAICompatibleProposer(
+            base_url=f"http://127.0.0.1:{srv.server_port}/v1",
+            api_key="test-key",
+            model="gpt-6-luna",
+            timeout_seconds=10.0,
+            reasoning_effort="auto",
+            max_retries=0,
+            min_interval_seconds=0.0,
+        )
+        short_doc = Document({
+            "snapshot_ref": "snp_" + "B" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{"index": 0, "kind": "heading", "text": "短公告标题"}],
+        })
+        long_doc = Document({
+            "snapshot_ref": "snp_" + "C" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{"index": 0, "kind": "paragraph", "text": "采购内容正文说明。" * 450}],
+        })
+        table_doc = Document({
+            "snapshot_ref": "snp_" + "D" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{
+                "index": 0, "kind": "table",
+                "rows": [[{"text": f"row-{i}"}] for i in range(6)],
+            }],
+        })
+        assert proposer.propose_with_usage(short_doc).status == "ok"
+        assert proposer.propose_with_usage(long_doc).status == "ok"
+        assert proposer.propose_with_usage(table_doc).status == "ok"
+        assert seen_efforts == ["low", "medium", "medium"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(5)
+
+    # ValidationError label captures field path only without leaking raw document text.
+    class _DummySchema(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        title_quote: str
+
+    try:
+        _DummySchema.model_validate({"title_quote": 12345})
+    except ValidationError as exc:
+        label = _sanitize_exception_label(exc)
+        assert label == "ValidationError:title_quote"
+        assert "12345" not in label

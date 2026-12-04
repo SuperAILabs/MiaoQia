@@ -126,13 +126,14 @@ def test_exact_dto_for_notice_and_project(plane, export):
     allowed = {
         "ref", "revision", "withdrawn", "identifiers", "region", "notice_type",
         "procurement_category", "categories", "method", "trading_system",
-        "buyer", "agency", "project_owner", "winners", "single_source_supplier", "funding_source",
+        "buyer", "agency", "project_owner", "winners", "candidates", "single_source_supplier", "funding_source",
         "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies",
         "evaluation_methods", "consortium_allowed", "authorization_required",
         "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny",
-        "published_at", "bid_submission_at", "doc_obtain_end_at", "title",
+        "published_at", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
     }
     assert all(set(row) <= allowed and row["withdrawn"] is False for row in rows)
+    assert "observed_at" in notice_row
     if notice.get("buyer", {}).get("name_raw"):
         assert notice_row["buyer"] == notice["buyer"]["name_raw"].strip()
     if project_row and notice.get("buyer", {}).get("name_raw"):
@@ -920,3 +921,37 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     fact_3b["lots"][0]["deadlines"] = [{"type": "bid_submission", "at": {"value": "2027-01-04T01:00:00Z"}}]
     meta_3b_ok = extract_search_metadata_fields(fact_3b)
     assert meta_3b_ok["bid_submission_at"].year == 2027
+
+    # Slice 4B: candidates + observed_at projection and unified brand normalization/harvesting.
+    fact_4b = {
+        "id": "ntc_01M89W00000000000000000013",
+        "version": 1,
+        "notice_type": "candidate",
+        "observed_at": "2026-12-03T04:00:00+00:00",
+        "title": {"value": "某智慧园区及医疗设备候选人公示"},
+        "search_keywords": [
+            {"keyword": "H3C交换机"},
+            {"keyword": "迈瑞医疗监护仪"},
+            {"keyword": "page setup & charge control"},
+        ],
+        "lots": [{
+            "lot_key": "1",
+            "items": [
+                {"name": {"value": "管材"}, "brand_required": {"value": "联塑牌"}},
+                {"name": {"value": "润滑油"}, "brand_required": {"value": "壳牌"}},
+                {"name": {"value": "云平台"}, "brand_required": {"value": "华为云、北京、深圳、广东"}},
+            ],
+            "bid_results": [
+                {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "候选乙公司"}},
+                {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "候选甲公司"}},
+                {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "候选甲公司"}},
+            ],
+        }],
+    }
+    meta_4b = search_projection._metadata(fact_4b)
+    assert meta_4b["observed_at"] == "2026-12-03T04:00:00Z"
+    assert meta_4b["candidates"] == ["候选甲公司", "候选乙公司"]
+    assert meta_4b["brands"] == ["联塑", "壳牌", "华为云", "华为", "新华三", "迈瑞"]
+    assert "GE" not in meta_4b["brands"]
+    for geo in ("北京", "深圳", "广东"):
+        assert geo not in meta_4b["brands"]

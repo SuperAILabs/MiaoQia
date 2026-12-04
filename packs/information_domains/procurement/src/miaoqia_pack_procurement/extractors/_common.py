@@ -8,6 +8,97 @@ from miaoqia.sdk.document import Span, TextUnit
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
 
+SUBJECT_CATEGORY_SCHEME = "miaoqia:procurement-subject"
+SUBJECT_CATEGORY_SCHEME_VERSION = "1.0.0"
+
+BARE_GENERIC_ORG_SUFFIXES = frozenset({
+    "人民医院",
+    "中医院",
+    "中心医院",
+    "中心卫生院",
+    "卫生院",
+    "公安局",
+    "教育局",
+    "人民政府",
+})
+
+EMPLOYEE_CHECKUP_TITLE_RE = re.compile(r"(?:员工|职工|干部|人员|全员|劳模|离退休).{0,8}体检|健康体检")
+MEDICAL_DEVICE_TITLE_RE = re.compile(
+    r"医疗设备|医疗器械|医用设备|彩超|超声|磁共振|核磁|(?<![A-Za-z0-9])(?:MRI|CT|DR|DSA)(?![A-Za-z0-9])|X射线|监护仪|呼吸机|麻醉机|内镜|内窥镜"
+    r"|分析仪|检验设备|医用|病床|除颤|透析|灭菌器|手术室|影像设备|口腔综合"
+)
+MEDICAL_PHARMA_VET_TITLE_RE = re.compile(
+    r"(?:药品|西药|中成药|中药饮片|疫苗|动物防疫|兽药|畜牧防疫|血清|中药材)(?:采购|配送|集中采购)?"
+)
+HOSPITAL_NON_DEVICE_TITLE_RE = re.compile(
+    r"(?:医院|卫生院|门诊部?|住院部?|病房|发热门诊|院区).{0,16}(?:建设工程|新建工程|改扩建|改造工程|修缮|装修|防水|消防|空调|保洁|物业|保安|安保|食堂|膳食|被服洗涤|医疗废物)"
+)
+PURE_GUARD_ESCORT_TITLE_RE = re.compile(
+    r"(?:保安(?:人员)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤)"
+    r"|保安看护|专案保安|保安执勤|安保服务|武装押运|押运寄库|押运|警服|制服|被装|劳务外包"
+    r"|消防设施(?:年度)?检测|物业服务|物业管理|保洁服务"
+)
+IT_WEAK_CURRENT_CUE_RE = re.compile(
+    r"监控|摄像|门禁|弱电|系统|软件|网络|信息化|服务器|交换机|智能化|安防设备|指挥中心|机房|等保|信创|大数据|云平台"
+)
+
+_TITLE_SUBJECT_CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("medical_equipment", MEDICAL_DEVICE_TITLE_RE),
+    ("it_software", re.compile(
+        r"信息化|软件开发|软件采购|软件系统|应用系统|管理平台|数据平台|大数据|云计算|云平台|云服务|信创|等保"
+        r"|网络安全|信息安全|数据库|服务器|存储设备|机房建设|智慧校园|智慧医院|智慧政务|数字化转型"
+        r"|(?<![A-Za-z0-9])(?:ERP|OA系统|HIS|PACS|LIS)(?![A-Za-z0-9])"
+    )),
+    ("security_weak_current", re.compile(
+        r"视频监控|安防监控|智能化工程|弱电工程|弱电系统|门禁系统|一卡通|巡更|道闸|周界报警|安防设备|指挥中心|监控摄像|LED显示屏|拼接屏|电子警察|交通信号"
+    )),
+    ("electrical_power", re.compile(
+        r"变电站|输变电|配电|供电|电网|光伏|风电|储能|新能源发电|电力线路|高低压柜|变压器|充电桩|电力工程"
+    )),
+    ("municipal_infrastructure", re.compile(
+        r"市政工程|道路工程|公路工程|桥梁工程|隧道工程|供水管网|排水管网|燃气管网|供热|热力管网|路灯|照明工程|园林绿化|绿化养护|地铁|轨道交通|机场|港口|码头"
+    )),
+    ("water_conservancy_agriculture", re.compile(
+        r"水利工程|水库|堤防|灌区|河道治理|防洪|高标准农田|农田水利|林业|森林|草原|生态修复|水土保持|畜牧|渔业|种业"
+    )),
+    ("environmental_protection", re.compile(
+        r"污水处理|垃圾处理|垃圾焚烧|固废|危废|土壤修复|环境监测|大气监测|水质监测|环保设备|生态环保|除臭|渗滤液"
+    )),
+    ("construction_engineering", re.compile(
+        r"建筑工程|施工总承包|房建工程|土建工程|装修装饰|装饰装修|幕墙工程|钢结构工程|新建工程|改扩建工程|维修改造工程|修缮工程|加固工程|施工工程"
+    )),
+    ("consulting_design", re.compile(
+        r"工程勘察|工程设计|方案设计|施工图设计|工程监理|工程造价|造价咨询|招标代理|工程咨询|测绘服务|工程检测|消防设施(?:年度)?检测|可行性研究|初步设计"
+    )),
+    ("property_service", re.compile(
+        r"物业管理|物业服务|保安服务|安保服务|保安看护|保洁服务|环卫保洁|垃圾清运|后勤服务|后勤保障|宿管|绿化保洁|园区物业"
+    )),
+    ("transport_logistics", re.compile(
+        r"物流服务|货物运输|货运|客运|公交|班车|仓储|冷链|快递|邮政|配送服务|港口物流|航运"
+    )),
+    ("financial_legal_admin", re.compile(
+        r"金融机构|银行开户|专户存放|保险服务|财产保险|责任保险|员工体检|职工体检|健康体检|法律顾问|律师事务所|法律服务|财务审计|会计师事务所|人力资源外包|劳务派遣|劳务外包"
+    )),
+    ("industrial_equipment", re.compile(
+        r"工业设备|生产设备|制造设备|机床|数控|锅炉|空压机|电梯采购|电梯安装|电梯维保|叉车|起重机|行车|泵站设备|水泵|风机|压缩机|化工设备|矿山机械|工程机械|挖掘机|装载机"
+    )),
+    ("education_research", re.compile(
+        r"教学设备|实训室|实验室设备|教学仪器|科研仪器|电教设备|图书采购|教材|课桌椅|录播教室|电子阅览室|实验台"
+    )),
+    ("building_materials", re.compile(
+        r"水泥|钢材|钢筋|商品混凝土|混凝土|沥青|砂石|管材|电缆电线|电线电缆|防水材料|保温材料|型材|门窗|石材|瓷砖"
+    )),
+    ("office_supplies", re.compile(
+        r"办公用品|办公耗材|打印纸|复印纸|硒鼓|墨盒|办公家具|文件柜|办公电脑|打印机|复印机|多功能一体机|扫描仪"
+    )),
+    ("food_catering", re.compile(
+        r"食材配送|食堂食材|大米|食用油|粮油|肉类|生鲜|校园配餐|营养餐|膳食配送|净菜"
+    )),
+    ("vehicles_fuel", re.compile(
+        r"车辆采购|公务用车|新能源汽车|特种车辆|消防车|救护车|洒水车|垃圾车|环卫车|客车|货车|校车|成品油|汽油|柴油|加油卡|汽车租赁|车辆维修"
+    )),
+)
+
 INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
 JUNK_ORG_HEADERS = frozenset({
     "名称", "单位名称", "机构名称", "企业名称", "公司名称",
@@ -91,6 +182,13 @@ def valid_code(span: Span | None) -> bool:
     return len(cleaned) <= 128 and len(cleaned.encode("utf-8")) <= 512
 
 
+def is_bare_generic_org_suffix(name: str) -> bool:
+    """Reject standalone generic institution/bureau suffixes with no distinguishing prefix."""
+    cleaned = name.strip().lstrip("【").rstrip("】").strip()
+    compact = re.sub(r"[\s：:]+", "", cleaned)
+    return compact in BARE_GENERIC_ORG_SUFFIXES
+
+
 def is_junk_org_name(name: str) -> bool:
     """Return True if an extracted organization string is a placeholder, header label, or glued notice clause."""
     cleaned = name.strip()
@@ -99,7 +197,7 @@ def is_junk_org_name(name: str) -> bool:
     if len(cleaned.encode("utf-8")) > MAX_ORG_NAME_BYTES:
         return True
     compact = re.sub(r"[\s：:]+", "", cleaned)
-    if compact in JUNK_ORG_HEADERS:
+    if compact in JUNK_ORG_HEADERS or is_bare_generic_org_suffix(cleaned):
         return True
     if JUNK_ORG_CLAUSE_RE.search(cleaned):
         return True
@@ -248,6 +346,75 @@ def extract_published_at(
     return published
 
 
+def is_blocked_medical_title(title: str, quote: str = "") -> bool:
+    """Block employee checkups, pure pharma/vet, or hospital civil works/support unless explicit medical devices appear."""
+    if not title:
+        return False
+    if MEDICAL_DEVICE_TITLE_RE.search(title) or (quote and MEDICAL_DEVICE_TITLE_RE.search(quote)):
+        return False
+    return bool(
+        EMPLOYEE_CHECKUP_TITLE_RE.search(title)
+        or MEDICAL_PHARMA_VET_TITLE_RE.search(title)
+        or HOSPITAL_NON_DEVICE_TITLE_RE.search(title)
+    )
+
+
+def is_blocked_security_or_it_title(title: str, quote: str = "") -> bool:
+    """Block pure guard/escort/uniform/fire-inspection/property notices unless IT/weak-current cues appear."""
+    if not title or not PURE_GUARD_ESCORT_TITLE_RE.search(title):
+        return False
+    return not (IT_WEAK_CURRENT_CUE_RE.search(title) or (quote and IT_WEAK_CURRENT_CUE_RE.search(quote)))
+
+
+def classify_title_subject_categories(title: str) -> list[str]:
+    """Deterministically classify unambiguous procurement titles into up to 3 canonical subject codes."""
+    text = (title or "").strip()
+    if not text:
+        return []
+    codes: list[str] = []
+    for code, pat in _TITLE_SUBJECT_CATEGORY_RULES:
+        if not pat.search(text):
+            continue
+        if code == "medical_equipment" and is_blocked_medical_title(text):
+            continue
+        if code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(text):
+            continue
+        codes.append(code)
+        if len(codes) >= 3:
+            break
+    return codes
+
+
+def attach_title_subject_categories(
+    ctx: ExtractionContext,
+    fact: dict,
+    title_span: Span | None,
+    *,
+    confidence: float = 0.85,
+) -> None:
+    """Attach T+0 rule-based subject_categories anchored to the verified notice title span."""
+    if fact.get("subject_categories") or title_span is None:
+        return
+    codes = classify_title_subject_categories(title_span.text)
+    if not codes:
+        return
+    conf = round(confidence, 3)
+    items: list[dict] = []
+    for code in codes:
+        items.append({
+            "category": {
+                "scheme": SUBJECT_CATEGORY_SCHEME,
+                "scheme_version": SUBJECT_CATEGORY_SCHEME_VERSION,
+                "code": code,
+                "confidence": conf,
+            },
+            "prov": ctx.prov(title_span, confidence=conf, method="rule"),
+            "scope": "notice_subject",
+            "source_field": "/title/value",
+        })
+    fact["subject_categories"] = items
+
+
 def attach_common_metadata(
     doc: Document,
     ctx: ExtractionContext,
@@ -256,6 +423,7 @@ def attach_common_metadata(
     extra_published_labels: list[str] | None = None,
     title_span: Span | None = None,
 ) -> None:
+    attach_title_subject_categories(ctx, fact, title_span)
     if (code := extract_project_code(doc)) is not None:
         fact["project_code"] = ctx.text(code)
     buyer_span = extract_buyer(doc)
