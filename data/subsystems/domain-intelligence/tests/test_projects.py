@@ -298,3 +298,29 @@ def test_queries_project_links_batch_real_pg_and_provenance_guards(plane, monkey
         assert links_v2 == {
             n_tender_v2["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
         }
+
+
+def test_identity_rejects_oversized_buyer_and_project_code_safely(plane):
+    from miaoqia.kernel import ids
+
+    tender, _ = _revisions(plane)
+    # 1) Oversized noisy buyer paragraph (>256 UTF-8 bytes without USCC) -> pending_buyer, no btree index failure
+    long_buyer_facts = copy.deepcopy(list(tender.facts))
+    long_buyer_facts[0]["buyer"]["name_raw"] = "某采购单位" * 300
+    _materialize(plane, dataclasses.replace(
+        tender, id=ids.new("exr"), source_key="oversized-buyer", facts=tuple(long_buyer_facts),
+    ))
+    # 2) Oversized noisy project_code (>160 UTF-8 bytes) -> pending_project_code
+    long_code_facts = copy.deepcopy(list(tender.facts))
+    long_code_facts[0]["project_code"]["value"] = "CODE-" + "X" * 200
+    _materialize(plane, dataclasses.replace(
+        tender, id=ids.new("exr"), source_key="oversized-code", facts=tuple(long_code_facts),
+    ))
+    assert _projects(plane) == ()
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        statuses = conn.execute(text("""
+            SELECT nl.status FROM dom_notice_links nl
+            JOIN dom_facts f ON f.id = nl.notice_id
+            ORDER BY f.source_key
+        """)).scalars().all()
+    assert statuses == ["pending_buyer", "pending_project_code"]

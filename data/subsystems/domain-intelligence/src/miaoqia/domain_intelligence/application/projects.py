@@ -16,6 +16,8 @@ from .facts import fact_version, write_version, writer
 
 RULE = "procurement-project@0.2.0"
 PROJECT_TYPE = "tendering.procurement_project"
+MAX_PROJECT_CODE_BYTES = 160
+MAX_BUYER_NAME_BYTES = 256
 
 PROJECT_ELIGIBLE_NOTICE_TYPES = frozenset({
     "intent",
@@ -180,11 +182,16 @@ def _identity(revision, notice):
     if not buyer.get("name_raw", "").strip() or not buyer.get("prov"):
         return None, "pending_buyer"
     code_value = code["value"].strip()  # 不删连字符、不改大小写、不猜年份
+    if len(code_value.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
+        return None, "pending_project_code"
     if any(lot.get("project_code", {}).get("value", code_value).strip() != code_value
            for lot in notice.get("lots", [])):
         return None, "pending_conflicting_code"
+    buyer_name = buyer["name_raw"].strip()
+    if not buyer.get("uscc") and len(buyer_name.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+        return None, "pending_buyer"
     # name仅在该来源命名空间内作受约束键，不宣称组织已解析。同名异体若提供USCC则分离。
-    buyer_key = "uscc:" + buyer["uscc"] if buyer.get("uscc") else "name:" + buyer["name_raw"].strip()
+    buyer_key = "uscc:" + buyer["uscc"] if buyer.get("uscc") else "name:" + buyer_name
     return (namespace, buyer_key, code_value), "confirmed"
 
 
