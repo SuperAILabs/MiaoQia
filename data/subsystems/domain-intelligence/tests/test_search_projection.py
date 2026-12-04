@@ -126,6 +126,7 @@ def test_exact_dto_for_notice_and_project(plane, export):
     allowed = {
         "ref", "revision", "withdrawn", "identifiers", "region", "notice_type",
         "procurement_category", "categories", "method", "trading_system",
+        "project_id", "project_group_key", "project_stage", "project_notice_count",
         "buyer", "agency", "project_owner", "winners", "candidates", "single_source_supplier", "funding_source",
         "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies",
         "evaluation_methods", "consortium_allowed", "authorization_required",
@@ -1001,3 +1002,82 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
         "decision_brief": {"summary": "拟采用海康威视及超聚变方案完成园区与影像中心建设。"},
     }
     assert extract_search_metadata_fields(strong_brief)["brands"] == ["迈瑞", "海康威视", "超聚变"]
+
+
+def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, monkeypatch):
+    handle, _, _ = export
+    rev_n1 = _ingest(plane, "tender", [f"public:{SOURCE}"])
+    _materialize(plane, rev_n1)
+    ev_n1, _ = _facts_events(plane)
+    mut_n1 = _mutations(handle, ev_n1)[0]
+    nid1 = mut_n1["ref"]["id"]
+    pid = mut_n1["project_id"]
+    assert pid.startswith("pp_")
+    assert mut_n1["project_group_key"] == pid
+    assert mut_n1["project_stage"] == "announced"
+    assert mut_n1["project_notice_count"] == 1
+
+    # Add second notice (award -> project stage transitions to awarded with 2 notices)
+    rev_n2 = _ingest(plane, "award", [f"public:{SOURCE}"])
+    _materialize(plane, rev_n2)
+    ev_n2, ev_pp2 = _facts_events(plane)[-2:]
+    nid2 = ev_n2["data"]["fact_id"]
+    assert ev_pp2["data"]["fact_id"] == pid and ev_pp2["data"]["fact_version"] == 2
+
+    monkeypatch.setattr(search_projection, "MAX_BATCH", 1)
+    ordered_expected = sorted([nid1, nid2, pid])
+    collected = []
+    after = ""
+    while True:
+        body = {"event": ev_pp2, "after": after} if after else ev_pp2
+        prep = _prepared(handle, body)
+        assert len(prep.payload["mutations"]) == 1
+        collected.append(prep.payload["mutations"][0])
+        prep.before_send(time.monotonic() + 5)
+        nxt = prep.payload.get("next_after")
+        if not nxt:
+            break
+        after = nxt
+    assert [m["ref"]["id"] for m in collected] == ordered_expected
+    for m in collected:
+        if m["ref"]["kind"] == "notice":
+            assert m["project_id"] == pid
+            assert m["project_group_key"] == pid
+            assert m["project_stage"] == "awarded"
+            assert m["project_notice_count"] == 2
+
+    # Notice v2 retains project linkage in projection.
+    v2_facts = deepcopy(list(rev_n1.facts))
+    v2_facts[0]["title"]["value"] = "更正后的项目化招标公告"
+    _materialize(plane, replace(rev_n1, id="exr_" + "2" * 26, facts=tuple(v2_facts)))
+    ev_n1_v2 = _facts_events(plane)[-1]
+    mut_n1_v2 = _mutations(handle, ev_n1_v2)[0]
+    assert mut_n1_v2["ref"]["id"] == nid1 and mut_n1_v2["ref"]["version"] == "2"
+    assert mut_n1_v2["project_id"] == pid and mut_n1_v2["project_group_key"] == pid
+
+    # Unlinked notice falls back project_group_key to its own ntc_ ID without project_id.
+    unlinked_facts = deepcopy(list(rev_n1.facts))
+    unlinked_facts[0].pop("project_code", None)
+    unlinked_facts[0]["notice_code"] = {**unlinked_facts[0]["title"], "value": "NO-PROJ-CODE-001"}
+    _materialize(plane, replace(rev_n1, id="exr_" + "3" * 26, source_key="unlinked-src-key", facts=tuple(unlinked_facts)))
+    ev_unlinked = _facts_events(plane)[-1]
+    mut_unlinked = _mutations(handle, ev_unlinked)[0]
+    assert "project_id" not in mut_unlinked
+    assert mut_unlinked["project_group_key"] == mut_unlinked["ref"]["id"]
+
+    # Mixed-provenance pp_* must NOT leak onto public member notice.
+    mix_pub_facts = deepcopy(list(rev_n1.facts))
+    mix_pub_facts[0]["project_code"]["value"] = "MIXED-PROV-001"
+    _materialize(plane, replace(rev_n1, id="exr_" + "4" * 26, source_key="mix-pub-key", facts=tuple(mix_pub_facts)))
+    ev_mix_pub = _facts_events(plane)[-2]
+
+    mix_spec_facts = deepcopy(list(rev_n2.facts))
+    mix_spec_facts[0]["project_code"]["value"] = "MIXED-PROV-001"
+    _materialize(plane, replace(rev_n2, id="exr_" + "5" * 26, source_key="mix-spec-key", rights_tags=(f"public:{SOURCE}", "test:special-source"), facts=tuple(mix_spec_facts)))
+    ev_mix_pp = _facts_events(plane)[-1]
+
+    mut_mix_pub = _mutations(handle, ev_mix_pub)[0]
+    assert "project_id" not in mut_mix_pub
+    assert "project_stage" not in mut_mix_pub
+    assert mut_mix_pub["project_group_key"] == mut_mix_pub["ref"]["id"]
+    assert _mutations(handle, ev_mix_pp) == []

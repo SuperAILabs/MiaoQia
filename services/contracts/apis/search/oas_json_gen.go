@@ -285,6 +285,39 @@ func (s *OptPublicSearchPageTotalRelation) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes PublicSearchRequestGroupBy as json.
+func (o OptPublicSearchRequestGroupBy) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicSearchRequestGroupBy from json.
+func (o *OptPublicSearchRequestGroupBy) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicSearchRequestGroupBy to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicSearchRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicSearchRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes PublicSearchRequestQueryKind as json.
 func (o OptPublicSearchRequestQueryKind) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -714,6 +747,24 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ProjectID.Set {
+			e.FieldStart("project_id")
+			s.ProjectID.Encode(e)
+		}
+	}
+	{
+		if s.ProjectStage.Set {
+			e.FieldStart("project_stage")
+			s.ProjectStage.Encode(e)
+		}
+	}
+	{
+		if s.ProjectNoticeCount.Set {
+			e.FieldStart("project_notice_count")
+			s.ProjectNoticeCount.Encode(e)
+		}
+	}
+	{
 		if s.PublishedAt.Set {
 			e.FieldStart("published_at")
 			s.PublishedAt.Encode(e, json.EncodeDateTime)
@@ -869,32 +920,35 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [25]string{
+var jsonFieldsNameOfPublicHitSummary = [28]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
 	3:  "region_name",
-	4:  "published_at",
-	5:  "observed_at",
-	6:  "deadline_at",
-	7:  "doc_obtain_end_at",
-	8:  "budget_cny",
-	9:  "max_price_cny",
-	10: "award_amount_cny",
-	11: "effective_amount_cny",
-	12: "buyer",
-	13: "winners",
-	14: "candidates",
-	15: "categories",
-	16: "evaluation_method",
-	17: "consortium_allowed",
-	18: "authorization_required",
-	19: "sme_policy",
-	20: "brands",
-	21: "semantic_tags",
-	22: "search_keywords",
-	23: "decision_brief",
-	24: "flexible_attributes",
+	4:  "project_id",
+	5:  "project_stage",
+	6:  "project_notice_count",
+	7:  "published_at",
+	8:  "observed_at",
+	9:  "deadline_at",
+	10: "doc_obtain_end_at",
+	11: "budget_cny",
+	12: "max_price_cny",
+	13: "award_amount_cny",
+	14: "effective_amount_cny",
+	15: "buyer",
+	16: "winners",
+	17: "candidates",
+	18: "categories",
+	19: "evaluation_method",
+	20: "consortium_allowed",
+	21: "authorization_required",
+	22: "sme_policy",
+	23: "brands",
+	24: "semantic_tags",
+	25: "search_keywords",
+	26: "decision_brief",
+	27: "flexible_attributes",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -944,6 +998,36 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"region_name\"")
+			}
+		case "project_id":
+			if err := func() error {
+				s.ProjectID.Reset()
+				if err := s.ProjectID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_id\"")
+			}
+		case "project_stage":
+			if err := func() error {
+				s.ProjectStage.Reset()
+				if err := s.ProjectStage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
+		case "project_notice_count":
+			if err := func() error {
+				s.ProjectNoticeCount.Reset()
+				if err := s.ProjectNoticeCount.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_notice_count\"")
 			}
 		case "published_at":
 			if err := func() error {
@@ -1412,14 +1496,25 @@ func (s *PublicSearchFacets) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.ProjectStages != nil {
+			e.FieldStart("project_stages")
+			e.ArrStart()
+			for _, elem := range s.ProjectStages {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicSearchFacets = [5]string{
+var jsonFieldsNameOfPublicSearchFacets = [6]string{
 	0: "regions",
 	1: "notice_types",
 	2: "procurement_categories",
 	3: "categories",
 	4: "semantic_tags",
+	5: "project_stages",
 }
 
 // Decode decodes PublicSearchFacets from json.
@@ -1514,6 +1609,23 @@ func (s *PublicSearchFacets) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"semantic_tags\"")
+			}
+		case "project_stages":
+			if err := func() error {
+				s.ProjectStages = make([]PublicFacetBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicFacetBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ProjectStages = append(s.ProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stages\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -2356,6 +2468,12 @@ func (s *PublicSearchRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.GroupBy.Set {
+			e.FieldStart("group_by")
+			s.GroupBy.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("page_size")
 		e.Int(s.PageSize)
 	}
@@ -2367,11 +2485,12 @@ func (s *PublicSearchRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequest = [4]string{
+var jsonFieldsNameOfPublicSearchRequest = [5]string{
 	0: "query",
 	1: "sort",
-	2: "page_size",
-	3: "cursor",
+	2: "group_by",
+	3: "page_size",
+	4: "cursor",
 }
 
 // Decode decodes PublicSearchRequest from json.
@@ -2403,8 +2522,18 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"sort\"")
 			}
+		case "group_by":
+			if err := func() error {
+				s.GroupBy.Reset()
+				if err := s.GroupBy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"group_by\"")
+			}
 		case "page_size":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
 				v, err := d.Int()
 				s.PageSize = int(v)
@@ -2435,7 +2564,7 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000101,
+		0b00001001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -2477,6 +2606,44 @@ func (s *PublicSearchRequest) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicSearchRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicSearchRequestGroupBy as json.
+func (s PublicSearchRequestGroupBy) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicSearchRequestGroupBy from json.
+func (s *PublicSearchRequestGroupBy) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicSearchRequestGroupBy to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicSearchRequestGroupBy(v) {
+	case PublicSearchRequestGroupByProject:
+		*s = PublicSearchRequestGroupByProject
+	default:
+		*s = PublicSearchRequestGroupBy(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicSearchRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicSearchRequestGroupBy) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -2832,9 +2999,31 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 			s.DocObtainBefore.Encode(e, json.EncodeDateTime)
 		}
 	}
+	{
+		if s.ProjectID.Set {
+			e.FieldStart("project_id")
+			s.ProjectID.Encode(e)
+		}
+	}
+	{
+		if s.ProjectStage.Set {
+			e.FieldStart("project_stage")
+			s.ProjectStage.Encode(e)
+		}
+	}
+	{
+		if s.ProjectStages != nil {
+			e.FieldStart("project_stages")
+			e.ArrStart()
+			for _, elem := range s.ProjectStages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [49]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [52]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -2884,6 +3073,9 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [49]string{
 	46: "deadline_before",
 	47: "doc_obtain_from",
 	48: "doc_obtain_before",
+	49: "project_id",
+	50: "project_stage",
+	51: "project_stages",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -3491,6 +3683,45 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"doc_obtain_before\"")
+			}
+		case "project_id":
+			if err := func() error {
+				s.ProjectID.Reset()
+				if err := s.ProjectID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_id\"")
+			}
+		case "project_stage":
+			if err := func() error {
+				s.ProjectStage.Reset()
+				if err := s.ProjectStage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
+		case "project_stages":
+			if err := func() error {
+				s.ProjectStages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ProjectStages = append(s.ProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stages\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

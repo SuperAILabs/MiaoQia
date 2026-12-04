@@ -406,6 +406,52 @@ func (o OptPublicSearchPageTotalRelation) Or(d PublicSearchPageTotalRelation) Pu
 	return d
 }
 
+// NewOptPublicSearchRequestGroupBy returns new OptPublicSearchRequestGroupBy with value set to v.
+func NewOptPublicSearchRequestGroupBy(v PublicSearchRequestGroupBy) OptPublicSearchRequestGroupBy {
+	return OptPublicSearchRequestGroupBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicSearchRequestGroupBy is optional PublicSearchRequestGroupBy.
+type OptPublicSearchRequestGroupBy struct {
+	Value PublicSearchRequestGroupBy
+	Set   bool
+}
+
+// IsSet returns true if OptPublicSearchRequestGroupBy was set.
+func (o OptPublicSearchRequestGroupBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicSearchRequestGroupBy) Reset() {
+	var v PublicSearchRequestGroupBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicSearchRequestGroupBy) SetTo(v PublicSearchRequestGroupBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicSearchRequestGroupBy) Get() (v PublicSearchRequestGroupBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicSearchRequestGroupBy) Or(d PublicSearchRequestGroupBy) PublicSearchRequestGroupBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicSearchRequestQueryKind returns new OptPublicSearchRequestQueryKind with value set to v.
 func NewOptPublicSearchRequestQueryKind(v PublicSearchRequestQueryKind) OptPublicSearchRequestQueryKind {
 	return OptPublicSearchRequestQueryKind{
@@ -672,6 +718,9 @@ type PublicHitSummary struct {
 	ProcurementCategory   OptString                                `json:"procurement_category"`
 	Region                OptString                                `json:"region"`
 	RegionName            OptString                                `json:"region_name"`
+	ProjectID             OptString                                `json:"project_id"`
+	ProjectStage          OptString                                `json:"project_stage"`
+	ProjectNoticeCount    OptInt64                                 `json:"project_notice_count"`
 	PublishedAt           OptDateTime                              `json:"published_at"`
 	ObservedAt            OptDateTime                              `json:"observed_at"`
 	DeadlineAt            OptDateTime                              `json:"deadline_at"`
@@ -713,6 +762,21 @@ func (s *PublicHitSummary) GetRegion() OptString {
 // GetRegionName returns the value of RegionName.
 func (s *PublicHitSummary) GetRegionName() OptString {
 	return s.RegionName
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *PublicHitSummary) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *PublicHitSummary) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
+// GetProjectNoticeCount returns the value of ProjectNoticeCount.
+func (s *PublicHitSummary) GetProjectNoticeCount() OptInt64 {
+	return s.ProjectNoticeCount
 }
 
 // GetPublishedAt returns the value of PublishedAt.
@@ -838,6 +902,21 @@ func (s *PublicHitSummary) SetRegion(val OptString) {
 // SetRegionName sets the value of RegionName.
 func (s *PublicHitSummary) SetRegionName(val OptString) {
 	s.RegionName = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *PublicHitSummary) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *PublicHitSummary) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
+// SetProjectNoticeCount sets the value of ProjectNoticeCount.
+func (s *PublicHitSummary) SetProjectNoticeCount(val OptInt64) {
+	s.ProjectNoticeCount = val
 }
 
 // SetPublishedAt sets the value of PublishedAt.
@@ -977,6 +1056,7 @@ type PublicSearchFacets struct {
 	ProcurementCategories []PublicFacetBucket `json:"procurement_categories"`
 	Categories            []PublicFacetBucket `json:"categories"`
 	SemanticTags          []PublicFacetBucket `json:"semantic_tags"`
+	ProjectStages         []PublicFacetBucket `json:"project_stages"`
 }
 
 // GetRegions returns the value of Regions.
@@ -1004,6 +1084,11 @@ func (s *PublicSearchFacets) GetSemanticTags() []PublicFacetBucket {
 	return s.SemanticTags
 }
 
+// GetProjectStages returns the value of ProjectStages.
+func (s *PublicSearchFacets) GetProjectStages() []PublicFacetBucket {
+	return s.ProjectStages
+}
+
 // SetRegions sets the value of Regions.
 func (s *PublicSearchFacets) SetRegions(val []PublicFacetBucket) {
 	s.Regions = val
@@ -1027,6 +1112,11 @@ func (s *PublicSearchFacets) SetCategories(val []PublicFacetBucket) {
 // SetSemanticTags sets the value of SemanticTags.
 func (s *PublicSearchFacets) SetSemanticTags(val []PublicFacetBucket) {
 	s.SemanticTags = val
+}
+
+// SetProjectStages sets the value of ProjectStages.
+func (s *PublicSearchFacets) SetProjectStages(val []PublicFacetBucket) {
+	s.ProjectStages = val
 }
 
 // Ref: #/components/schemas/PublicSearchPage
@@ -1400,10 +1490,11 @@ type PublicSearchRequest struct {
 	// 含边界，before/deadline_before/doc_obtain_before
 	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 	// 按有效金额（预算→最高限价→中标/合同额）筛选。.
-	Query    PublicSearchRequestQuery   `json:"query"`
-	Sort     OptPublicSearchRequestSort `json:"sort"`
-	PageSize int                        `json:"page_size"`
-	Cursor   OptString                  `json:"cursor"`
+	Query    PublicSearchRequestQuery      `json:"query"`
+	Sort     OptPublicSearchRequestSort    `json:"sort"`
+	GroupBy  OptPublicSearchRequestGroupBy `json:"group_by"`
+	PageSize int                           `json:"page_size"`
+	Cursor   OptString                     `json:"cursor"`
 }
 
 // GetQuery returns the value of Query.
@@ -1414,6 +1505,11 @@ func (s *PublicSearchRequest) GetQuery() PublicSearchRequestQuery {
 // GetSort returns the value of Sort.
 func (s *PublicSearchRequest) GetSort() OptPublicSearchRequestSort {
 	return s.Sort
+}
+
+// GetGroupBy returns the value of GroupBy.
+func (s *PublicSearchRequest) GetGroupBy() OptPublicSearchRequestGroupBy {
+	return s.GroupBy
 }
 
 // GetPageSize returns the value of PageSize.
@@ -1436,6 +1532,11 @@ func (s *PublicSearchRequest) SetSort(val OptPublicSearchRequestSort) {
 	s.Sort = val
 }
 
+// SetGroupBy sets the value of GroupBy.
+func (s *PublicSearchRequest) SetGroupBy(val OptPublicSearchRequestGroupBy) {
+	s.GroupBy = val
+}
+
 // SetPageSize sets the value of PageSize.
 func (s *PublicSearchRequest) SetPageSize(val int) {
 	s.PageSize = val
@@ -1444,6 +1545,40 @@ func (s *PublicSearchRequest) SetPageSize(val int) {
 // SetCursor sets the value of Cursor.
 func (s *PublicSearchRequest) SetCursor(val OptString) {
 	s.Cursor = val
+}
+
+type PublicSearchRequestGroupBy string
+
+const (
+	PublicSearchRequestGroupByProject PublicSearchRequestGroupBy = "project"
+)
+
+// AllValues returns all PublicSearchRequestGroupBy values.
+func (PublicSearchRequestGroupBy) AllValues() []PublicSearchRequestGroupBy {
+	return []PublicSearchRequestGroupBy{
+		PublicSearchRequestGroupByProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicSearchRequestGroupBy) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicSearchRequestGroupByProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicSearchRequestGroupBy) UnmarshalText(data []byte) error {
+	switch PublicSearchRequestGroupBy(data) {
+	case PublicSearchRequestGroupByProject:
+		*s = PublicSearchRequestGroupByProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
@@ -1503,6 +1638,9 @@ type PublicSearchRequestQuery struct {
 	DeadlineBefore        OptDateTime                     `json:"deadline_before"`
 	DocObtainFrom         OptDateTime                     `json:"doc_obtain_from"`
 	DocObtainBefore       OptDateTime                     `json:"doc_obtain_before"`
+	ProjectID             OptString                       `json:"project_id"`
+	ProjectStage          OptString                       `json:"project_stage"`
+	ProjectStages         []string                        `json:"project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -1750,6 +1888,21 @@ func (s *PublicSearchRequestQuery) GetDocObtainBefore() OptDateTime {
 	return s.DocObtainBefore
 }
 
+// GetProjectID returns the value of ProjectID.
+func (s *PublicSearchRequestQuery) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *PublicSearchRequestQuery) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
+// GetProjectStages returns the value of ProjectStages.
+func (s *PublicSearchRequestQuery) GetProjectStages() []string {
+	return s.ProjectStages
+}
+
 // SetKind sets the value of Kind.
 func (s *PublicSearchRequestQuery) SetKind(val OptPublicSearchRequestQueryKind) {
 	s.Kind = val
@@ -1993,6 +2146,21 @@ func (s *PublicSearchRequestQuery) SetDocObtainFrom(val OptDateTime) {
 // SetDocObtainBefore sets the value of DocObtainBefore.
 func (s *PublicSearchRequestQuery) SetDocObtainBefore(val OptDateTime) {
 	s.DocObtainBefore = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *PublicSearchRequestQuery) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *PublicSearchRequestQuery) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
+// SetProjectStages sets the value of ProjectStages.
+func (s *PublicSearchRequestQuery) SetProjectStages(val []string) {
+	s.ProjectStages = val
 }
 
 type PublicSearchRequestQueryKind string

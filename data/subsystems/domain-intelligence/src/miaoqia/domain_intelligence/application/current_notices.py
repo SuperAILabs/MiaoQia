@@ -34,7 +34,7 @@ def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str) 
                 procurement_category = EXCLUDED.procurement_category,
                 title                = EXCLUDED.title,
                 project_code         = EXCLUDED.project_code,
-                project_id           = EXCLUDED.project_id,
+                project_id           = COALESCE(EXCLUDED.project_id, dom_proc_notices_current.project_id),
                 buyer_name           = EXCLUDED.buyer_name,
                 buyer_uscc           = EXCLUDED.buyer_uscc,
                 winner_names         = EXCLUDED.winner_names,

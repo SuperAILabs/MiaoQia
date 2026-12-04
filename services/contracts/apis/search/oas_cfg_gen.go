@@ -19,6 +19,7 @@ import (
 
 var regexMap = map[string]ogenregex.Regexp{
 	"^[1-9][0-9]*$":                ogenregex.MustCompile("^[1-9][0-9]*$"),
+	"^pp_[0-9A-HJKMNP-TV-Z]{26}$":  ogenregex.MustCompile("^pp_[0-9A-HJKMNP-TV-Z]{26}$"),
 	"^snp_[0-9A-HJKMNP-TV-Z]{26}$": ogenregex.MustCompile("^snp_[0-9A-HJKMNP-TV-Z]{26}$"),
 }
 var (

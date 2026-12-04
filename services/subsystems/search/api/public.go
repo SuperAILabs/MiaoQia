@@ -43,6 +43,12 @@ const (
 	PublicSortDeadlineAsc   PublicSort = "deadline_asc"
 )
 
+type PublicGroupBy string
+
+const (
+	PublicGroupByProject PublicGroupBy = "project"
+)
+
 type PublicQuery struct {
 	Text                  string     `json:"text,omitempty"`
 	Identifier            string     `json:"identifier,omitempty"`
@@ -64,6 +70,9 @@ type PublicQuery struct {
 	Methods               []string   `json:"methods,omitempty"`
 	TradingSystem         string     `json:"trading_system,omitempty"`
 	TradingSystems        []string   `json:"trading_systems,omitempty"`
+	ProjectID             string     `json:"project_id,omitempty"`
+	ProjectStage          string     `json:"project_stage,omitempty"`
+	ProjectStages         []string   `json:"project_stages,omitempty"`
 	Buyer                 string     `json:"buyer,omitempty"`
 	Agency                string     `json:"agency,omitempty"`
 	ProjectOwner          string     `json:"project_owner,omitempty"`
@@ -96,10 +105,11 @@ type PublicQuery struct {
 }
 
 type PublicSearchRequest struct {
-	Query    PublicQuery `json:"query"`
-	Sort     PublicSort  `json:"sort,omitempty"`
-	PageSize int         `json:"page_size"`
-	Cursor   string      `json:"cursor,omitempty"`
+	Query    PublicQuery   `json:"query"`
+	Sort     PublicSort    `json:"sort,omitempty"`
+	GroupBy  PublicGroupBy `json:"group_by,omitempty"`
+	PageSize int           `json:"page_size"`
+	Cursor   string        `json:"cursor,omitempty"`
 }
 
 // PublicFlexibleAttribute represents a key/value normalized metadata highlight on a search hit.
@@ -135,6 +145,9 @@ type PublicHitSummary struct {
 	SearchKeywords        []string                  `json:"search_keywords,omitempty"`
 	DecisionBrief         string                    `json:"decision_brief,omitempty"`
 	FlexibleAttributes    []PublicFlexibleAttribute `json:"flexible_attributes,omitempty"`
+	ProjectID             string                    `json:"project_id,omitempty"`
+	ProjectStage          string                    `json:"project_stage,omitempty"`
+	ProjectNoticeCount    *int64                    `json:"project_notice_count,omitempty"`
 }
 
 // PublicHit contains only fields produced by the authority for this request.
@@ -169,6 +182,7 @@ type PublicSearchFacets struct {
 	NoticeTypes           []PublicFacetBucket `json:"notice_types,omitempty"`
 	ProcurementCategories []PublicFacetBucket `json:"procurement_categories,omitempty"`
 	Categories            []PublicFacetBucket `json:"categories,omitempty"`
+	ProjectStages         []PublicFacetBucket `json:"project_stages,omitempty"`
 	SemanticTags          []PublicFacetBucket `json:"semantic_tags,omitempty"`
 }
 

@@ -218,12 +218,31 @@ fixtures:
   - name: 批量请求拒收未知键
     valid: false
     patch: [{op: add, path: /extra, value: 1}]
+- schema: FactProjectLink
+  base: {project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1, stage: awarded, notice_count: 3}
+  cases:
+  - name: 项目关联拒绝额外字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+  - name: 项目阶段数须为正整数
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: 0}]
 - schema: FactBatchRead
   base: {basis: *current, items: [*fact]}
   cases:
   - name: 批量返回空数组有效
     valid: true
     patch: [{op: replace, path: /items, value: []}]
+  - name: 批量返回可携带项目关联映射
+    valid: true
+    patch:
+    - op: add
+      path: /project_links
+      value:
+        ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1:
+          project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+          stage: announced
+          notice_count: 2
   - name: 批量返回拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: true}]

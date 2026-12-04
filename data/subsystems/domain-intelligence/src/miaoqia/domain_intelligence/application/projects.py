@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from pathlib import Path
 
+import yaml
 from sqlalchemy import text
 
 from miaoqia.contracts import models
@@ -11,10 +14,149 @@ from miaoqia.kernel import ids, outbox, payloads
 
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.1.0"
-# 冻结官方语料的平台命名空间登记，不构成真实来源启用或跨平台编号互认。
-NAMESPACES = {"official-qzygjy": "qzygjy:buyer-project-code"}
+RULE = "procurement-project@0.2.0"
 PROJECT_TYPE = "tendering.procurement_project"
+
+PROJECT_ELIGIBLE_NOTICE_TYPES = frozenset({
+    "intent",
+    "plan",
+    "tender",
+    "prequalification",
+    "inquiry",
+    "consultation",
+    "negotiation",
+    "single_source",
+    "framework",
+    "price_limit",
+    "supplier_enrollment",
+    "amendment",
+    "clarification",
+    "candidate",
+    "award",
+    "contract",
+    "acceptance",
+    "failure",
+    "termination",
+})
+
+_FALLBACK_PROCUREMENT_SOURCE_IDS = (
+    "anhui-ggzy-construction",
+    "anhui-government-procurement-spa",
+    "national-public-resources",
+    "cncecyc-ywgg1gc",
+    "crecgec-home",
+    "scbid-zbxx",
+    "ygcgfwpt-transaction",
+    "ccgp-central-public-tenders",
+    "hubei-government-procurement-homepage",
+    "hunan-government-procurement",
+    "hefei-ggzy-engineer",
+    "henan-ggzy-homepage-direct",
+    "hubei-ggzy-construction",
+    "hunan-ggzy-construction",
+    "jiangxi-ggzy-announcements",
+    "shaanxi-ggzy-construction",
+    "shaanxi-government-procurement",
+    "shanxi-prec",
+    "sichuan-ggzy-construction",
+    "tibet-ggzy-construction",
+    "xinjiang-ggzy-construction",
+    "henan-government-procurement-home",
+    "tibet-government-procurement-home",
+    "xinjiang-government-procurement-home",
+    "bfjsjt-tender",
+    "chongqing-ggzy-trade-014",
+    "cotenders-news",
+    "crccep-bidding-mat",
+    "js-218-206-153-6-trade",
+    "jsjyztb-web-list",
+    "luzhou-ggzy-tzgg",
+    "m2-bid-list",
+    "suzhou-ggzy-trade",
+    "xuzhou-ggzy",
+    "ymzec-trade-info",
+)
+
+
+def _load_registered_namespaces() -> dict[str, str]:
+    namespaces = {"official-qzygjy": "qzygjy:buyer-project-code"}
+    for sid in _FALLBACK_PROCUREMENT_SOURCE_IDS:
+        namespaces[sid] = f"{sid}:buyer-project-code"
+    candidates: list[Path] = []
+    packs_env = os.environ.get("MIAOQIA_PACKS_DIR", "").strip()
+    if packs_env:
+        candidates.append(Path(packs_env) / "information_domains/procurement/sources.yaml")
+    for parent in Path(__file__).resolve().parents:
+        cand = parent / "packs/information_domains/procurement/sources.yaml"
+        if cand.is_file():
+            candidates.append(cand)
+            break
+    for path in candidates:
+        if path.is_file():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            for src in data.get("sources") or ():
+                sid = str((src or {}).get("source_id") or "").strip()
+                if sid and sid not in namespaces:
+                    namespaces[sid] = f"{sid}:buyer-project-code"
+            break
+    return namespaces
+
+
+# Each registered procurement source receives a source-scoped project_code namespace;
+# cross-platform codes are never merged blindly, and unknown sources stay pending_namespace.
+NAMESPACES = _load_registered_namespaces()
+
+_NOTICE_TYPE_TITLE_PRIORITY = {
+    "tender": 0,
+    "negotiation": 0,
+    "consultation": 0,
+    "inquiry": 0,
+    "prequalification": 0,
+    "intent": 1,
+    "plan": 1,
+    "price_limit": 1,
+    "supplier_enrollment": 1,
+    "candidate": 2,
+    "award": 3,
+    "framework": 3,
+    "contract": 4,
+    "acceptance": 4,
+}
+
+
+def compute_project_stage(members) -> str:
+    """Compute order-independent canonical project stage across all linked notices."""
+    types = {m.get("notice_type") for m in members}
+    if "acceptance" in types:
+        results = {
+            ((m.get("acceptance") or {}).get("result") or "")
+            for m in members if m.get("notice_type") == "acceptance"
+        }
+        if "failed" in results:
+            return "acceptance_failed"
+        if "partial" in results:
+            return "partially_accepted"
+        return "accepted"
+    if "contract" in types:
+        return "contracted"
+    if "award" in types:
+        return "awarded"
+    if "termination" in types:
+        return "terminated"
+    if "failure" in types:
+        return "failed"
+    if "candidate" in types:
+        return "candidate_published"
+    if "framework" in types:
+        return "shortlisted"
+    if types & {"amendment", "clarification"}:
+        return "amended"
+    if types & {
+        "tender", "prequalification", "inquiry", "consultation",
+        "negotiation", "single_source", "price_limit", "supplier_enrollment",
+    }:
+        return "announced"
+    return "intent"
 
 
 def _emit(conn, name, notice, project_id, rights_tags, **extra):
@@ -31,7 +173,7 @@ def _identity(revision, notice):
     buyer = notice.get("buyer", {})
     if namespace is None:
         return None, "pending_namespace"
-    if notice["notice_type"] not in ("tender", "award"):
+    if notice["notice_type"] not in PROJECT_ELIGIBLE_NOTICE_TYPES:
         return None, "pending_notice_type"
     if not code.get("value", "").strip() or not code.get("prov"):
         return None, "pending_project_code"
@@ -41,7 +183,7 @@ def _identity(revision, notice):
     if any(lot.get("project_code", {}).get("value", code_value).strip() != code_value
            for lot in notice.get("lots", [])):
         return None, "pending_conflicting_code"
-    # name仅在该冻结平台内作受约束键，不宣称组织已解析。同名异体若提供USCC则分离。
+    # name仅在该来源命名空间内作受约束键，不宣称组织已解析。同名异体若提供USCC则分离。
     buyer_key = "uscc:" + buyer["uscc"] if buyer.get("uscc") else "name:" + buyer["name_raw"].strip()
     return (namespace, buyer_key, code_value), "confirmed"
 
@@ -57,12 +199,53 @@ def lock_identities(conn, *revisions):
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + key})
 
 
-def aggregate_notice(conn, revision, notice):
+def _has_confirmed_prior_link(conn, notice_id: str) -> bool:
+    return bool(conn.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM dom_notice_links WHERE notice_id = :n AND status = 'confirmed'
+            UNION ALL
+            SELECT 1 FROM dom_notice_link_resolutions WHERE notice_id = :n AND status = 'confirmed'
+        )
+    """), {"n": notice_id}).scalar_one())
+
+
+def _has_any_prior_link_row(conn, notice_id: str, version: int) -> bool:
+    return bool(conn.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM dom_notice_links WHERE notice_id = :n AND notice_version < :v
+            UNION ALL
+            SELECT 1 FROM dom_notice_link_resolutions WHERE notice_id = :n AND notice_version < :v
+        )
+    """), {"n": notice_id, "v": version}).scalar_one())
+
+
+def _sync_notices_current_project(conn, project_id: str, project: dict) -> None:
+    notice_ids = list(project.get("notice_ids") or ())
+    if not notice_ids:
+        return
+    conn.execute(
+        text("""
+            UPDATE dom_proc_notices_current
+            SET project_id = :pid,
+                project_stage = :stage,
+                project_notice_count = :cnt
+            WHERE fact_id = ANY(:ids)
+        """),
+        {"pid": project_id, "stage": project["stage"], "cnt": len(notice_ids), "ids": notice_ids},
+    )
+
+
+def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = None):
     identity, status = _identity(revision, notice)
     if notice["version"] > 1:
-        # Revision API 无来源修订序号；保留Notice版本，后续修订不得自动替换已确认聚合依据。
-        identity, status = None, "pending_revision"
-    project_id, project = None, None
+        if resolution_rule is not None:
+            if _has_confirmed_prior_link(conn, notice["id"]):
+                identity, status = None, "pending_revision"
+        else:
+            if _has_confirmed_prior_link(conn, notice["id"]) or not _has_any_prior_link_row(conn, notice["id"], notice["version"]):
+                # 保留已确认聚合依据不变；无前序关联行的历史v2补回填亦保守保持 pending_revision。
+                identity, status = None, "pending_revision"
+    project_id, project, active_project = None, None, None
     if identity:
         namespace, buyer_key, code = identity
         lock = json.dumps(identity, ensure_ascii=False)
@@ -82,32 +265,51 @@ def aggregate_notice(conn, revision, notice):
                 WHERE d.project_id=:p AND d.project_version=:v"""),
                 {"p": project_id, "v": prev["version"]}).scalars().all()
         project = _write_project(conn, revision, notice, project_id, members, prev, namespace, lock)
+        active_project = project or prev
+        if active_project:
+            _sync_notices_current_project(conn, project_id, active_project)
         if project and (not prev or prev["stage"] != project["stage"]):
             _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                   **{"from": prev["stage"] if prev else None, "to": project["stage"]})
-    reason = {"rule": RULE, "source_id": revision.source_id, "identity": identity,
+    reason = {"rule": resolution_rule or RULE, "source_id": revision.source_id, "identity": identity,
               "project_code": notice.get("project_code"), "buyer": notice.get("buyer"),
-              "project_version": project["version"] if project else None,
+              "project_version": active_project["version"] if active_project else None,
               "lots": "unconfirmed: no cross-notice lot evidence"}
-    conn.execute(text("INSERT INTO dom_notice_links VALUES (:n,:v,:p,:s,CAST(:r AS jsonb))"),
-                 {"n": notice["id"], "v": notice["version"], "p": project_id, "s": status,
-                  "r": json.dumps(reason, ensure_ascii=False)})
-    if notice["version"] == 1:
-        event_rights = project["rights_tags"] if project else notice["rights_tags"]
-        _emit(conn, "notice.published", notice, project_id, event_rights, notice_type=notice["notice_type"])
+    if resolution_rule is not None:
+        conn.execute(text("""
+            INSERT INTO dom_notice_link_resolutions (notice_id, notice_version, rule_version, project_id, status, reason)
+            VALUES (:n, :v, :r, :p, :s, CAST(:reason AS jsonb))
+            ON CONFLICT (notice_id, notice_version, rule_version) DO NOTHING
+        """), {"n": notice["id"], "v": notice["version"], "r": resolution_rule,
+               "p": project_id, "s": status, "reason": json.dumps(reason, ensure_ascii=False)})
         if project_id:
-            _emit(conn, "project.linked", notice, project_id, project["rights_tags"],
+            _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
                   method="project_code", confidence=1, status="confirmed")
-        if notice["notice_type"] == "award":
-            _emit(conn, "result.published", notice, project_id, event_rights, stage="award", lot_ids=[])
+            if notice["notice_type"] == "award":
+                _emit(conn, "result.published", notice, project_id, active_project["rights_tags"], stage="award", lot_ids=[])
+    else:
+        conn.execute(text("INSERT INTO dom_notice_links VALUES (:n,:v,:p,:s,CAST(:r AS jsonb))"),
+                     {"n": notice["id"], "v": notice["version"], "p": project_id, "s": status,
+                      "r": json.dumps(reason, ensure_ascii=False)})
+        if notice["version"] == 1:
+            event_rights = active_project["rights_tags"] if active_project else notice["rights_tags"]
+            _emit(conn, "notice.published", notice, project_id, event_rights, notice_type=notice["notice_type"])
+            if project_id:
+                _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
+                      method="project_code", confidence=1, status="confirmed")
+            if notice["notice_type"] == "award":
+                _emit(conn, "result.published", notice, project_id, event_rights, stage="award", lot_ids=[])
+        elif project_id:
+            _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
+                  method="project_code", confidence=1, status="confirmed")
 
 
 def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
     members = sorted({m["id"]: m for m in [*members, notice]}.values(), key=lambda n: (n.get("published_at", {}).get("value", ""), n["id"]))
-    # 优先招标标题；相同语义输入选择稳定，不能按到达顺序退回阶段。
-    selected = min(members, key=lambda n: (n["notice_type"] != "tender", n["id"]))
-    stage = "awarded" if any(n["notice_type"] == "award" for n in members) else "announced"
+    # 优先招标标题，再意向/候选人/中标/合同/其他；相同语义输入选择稳定。
+    selected = min(members, key=lambda n: (_NOTICE_TYPE_TITLE_PRIORITY.get(n["notice_type"], 5), n["id"]))
+    stage = compute_project_stage(members)
     body = {"stage": stage, "title": selected["title"], "buyer": selected["buyer"],
             "project_code": selected["project_code"], "notice_ids": [n["id"] for n in members],
             "notice_refs": [{"id": n["id"], "version": n["version"]} for n in members], "lots": []}
@@ -140,6 +342,14 @@ def refresh_enriched_member(conn, revision, notice, receipt):
     base = fact_version(conn, notice["id"], proof["source_base_version"])
     root_link = conn.execute(text("SELECT * FROM dom_notice_links WHERE notice_id=:n AND notice_version=:v"),
                              {"n": notice["id"], "v": base["version"]}).mappings().one_or_none()
+    if root_link is None or root_link["status"] != "confirmed":
+        res_link = conn.execute(text("""
+            SELECT project_id, status FROM dom_notice_link_resolutions
+            WHERE notice_id=:n AND notice_version=:v AND status='confirmed'
+            ORDER BY recorded_at DESC LIMIT 1
+        """), {"n": notice["id"], "v": base["version"]}).mappings().first()
+        if res_link is not None:
+            root_link = res_link
     identity_fields = lambda n: (n["notice_type"], n.get("project_code", {}).get("value"),
                                 n.get("buyer", {}).get("name_raw"), n.get("buyer", {}).get("uscc"))
     if identity_fields(base) != identity_fields(notice) or base["revision_ref"] != notice["revision_ref"]:
@@ -157,6 +367,9 @@ def refresh_enriched_member(conn, revision, notice, receipt):
         if notice["id"] not in {m["id"] for m in members}:
             raise ValueError("source-base不是已接受项目成员")
         project = _write_project(conn, revision, notice, project_id, members, prev, row.source_id, row.source_key)
+        active = project or prev
+        if active:
+            _sync_notices_current_project(conn, project_id, active)
     reason = {"rule": RULE, "enrichment_receipt": receipt, "source_base_version": base["version"],
               "project_version": project["version"] if project else None}
     conn.execute(text("INSERT INTO dom_notice_links VALUES (:n,:v,:p,:s,CAST(:r AS jsonb))"),

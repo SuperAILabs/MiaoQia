@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -264,7 +265,7 @@ func (p *PublicProjector) ApplyNext(ctx context.Context, generation string) (boo
 		if err != nil {
 			return err
 		}
-		if page.NextAfter != "" && (!continuedPublicEvent(event.Type) || page.NextAfter <= build.pendingAfter) {
+		if page.NextAfter != "" && (!continuedPublicEvent(event) || page.NextAfter <= build.pendingAfter) {
 			return errors.New("search: invalid owner projection continuation")
 		}
 		if err := p.apply(ctx, generation, page.Mutations); err != nil {
@@ -281,10 +282,12 @@ func (p *PublicProjector) ApplyNext(ctx context.Context, generation string) (boo
 	return advanced && err == nil, err
 }
 
-func continuedPublicEvent(eventType string) bool {
-	switch eventType {
+func continuedPublicEvent(event outbox.Envelope) bool {
+	switch event.Type {
 	case "acquisition.source.rights_changed.v1", "entity.merge.applied.v1", "entity.merge.reverted.v1":
 		return true
+	case "domain.fact.upserted.v1":
+		return strings.HasPrefix(event.Subject, "pp_")
 	default:
 		return false
 	}

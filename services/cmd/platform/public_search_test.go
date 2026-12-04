@@ -920,7 +920,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 			Items: []dataapi.Fact{{ID: req.Items[0].FactID, Version: req.Items[0].Version}},
 		}, nil
 	})
-	got, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}})
+	got, _, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}})
 	if err != nil || len(got) != 2 || calls != 3 {
 		t.Fatalf("splitOn413: got=%+v err=%v calls=%d", got, err, calls)
 	}
@@ -930,7 +930,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 		calls++
 		return nil, &dataread.Error{Status: http.StatusServiceUnavailable, Code: "unavailable"}
 	})
-	if _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
+	if _, _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicUnavailable on 503, got err=%v calls=%d", err, calls)
 	}
 
@@ -939,7 +939,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 		calls++
 		return nil, &dataread.Error{Status: http.StatusForbidden, Code: "forbidden"}
 	})
-	if _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
+	if _, _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicDenied on 403, got err=%v calls=%d", err, calls)
 	}
 }
@@ -1540,5 +1540,93 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	}`), &neusoftMed)
 	if !neusoftMed.matches(searchapi.PublicQuery{Brand: "东软医疗"}, refNotice, discAll) {
 		t.Fatalf("expected medical_equipment 东软 to resolve canonical brand 东软医疗")
+	}
+}
+
+func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) {
+	rawMutation := `{
+		"next_after": "ntc_01JXYZ00000000000000000010",
+		"mutations": [{
+			"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01JXYZ00000000000000000010", "version": "1"},
+			"revision": 2,
+			"withdrawn": false,
+			"project_id": "pp_01JXYZ00000000000000000010",
+			"project_group_key": "pp_01JXYZ00000000000000000010",
+			"project_stage": "awarded",
+			"project_notice_count": 3,
+			"title": "项目化关联测试招标"
+		}]
+	}`
+	page, err := decodePublicMutationPage(strings.NewReader(rawMutation), "")
+	if err != nil || len(page.Mutations) != 1 || page.Mutations[0].ProjectID != "pp_01JXYZ00000000000000000010" ||
+		page.Mutations[0].ProjectStage != "awarded" || page.Mutations[0].ProjectNoticeCount == nil || *page.Mutations[0].ProjectNoticeCount != 3 {
+		t.Fatalf("decodePublicMutationPage failed: %+v err=%v", page, err)
+	}
+
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u1", Kind: "user"},
+		Tenant:    "t1",
+		Cell:      "c1",
+		Purpose:   "interactive",
+	})
+	refLinked := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000010", Version: "1"}
+	refUnlinked := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000011", Version: "1"}
+
+	var f1, f2 dataapi.Fact
+	_ = json.Unmarshal([]byte(`{"id":"ntc_01JXYZ00000000000000000010","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],"notice_type":"tender","title":{"value":"Linked Notice"}}`), &f1)
+	_ = json.Unmarshal([]byte(`{"id":"ntc_01JXYZ00000000000000000011","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],"notice_type":"tender","title":{"value":"Unlinked Notice"}}`), &f2)
+
+	type stubAuthorityBatchReader struct {
+		dataread.Reader
+		stubBatchFactReader
+	}
+	auth := publicSearchAuthority{
+		discovery: map[string]bool{"public:anhui": true},
+		reader: stubAuthorityBatchReader{
+			stubBatchFactReader: stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+				out := &dataapi.FactBatchRead{Basis: req.Basis, Items: []dataapi.Fact{f1, f2}}
+				out.ProjectLinks.SetTo(dataapi.FactBatchReadProjectLinks{
+					"ntc_01JXYZ00000000000000000010": {ProjectID: "pp_01JXYZ00000000000000000010", Stage: "awarded", NoticeCount: 2},
+				})
+				return out, nil
+			}),
+		},
+	}
+	hits, err := auth.AuthorizePublicSearch(ctx, searchapi.PublicQuery{ProjectID: "pp_01JXYZ00000000000000000010", ProjectStage: "awarded"}, []searchapi.PublicRef{refLinked, refUnlinked})
+	if err != nil {
+		t.Fatalf("AuthorizePublicSearch failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Ref.ID != refLinked.ID || hits[0].Summary == nil ||
+		hits[0].Summary.ProjectID != "pp_01JXYZ00000000000000000010" ||
+		hits[0].Summary.ProjectStage != "awarded" ||
+		hits[0].Summary.ProjectNoticeCount == nil || *hits[0].Summary.ProjectNoticeCount != 2 {
+		t.Fatalf("unexpected project-filtered hits: %+v", hits)
+	}
+
+	// Negative parity: project_stage and project_stages fail closed when ProjectLink is absent (refUnlinked).
+	for _, pq := range []searchapi.PublicQuery{
+		{ProjectStage: "awarded"},
+		{ProjectStages: []string{"awarded", "announced"}},
+	} {
+		stageHits, err := auth.AuthorizePublicSearch(ctx, pq, []searchapi.PublicRef{refLinked, refUnlinked})
+		if err != nil || len(stageHits) != 1 || stageHits[0].Ref.ID != refLinked.ID {
+			t.Fatalf("expected fail-closed stage filter for unlinked notice under %+v, got hits=%+v err=%v", pq, stageHits, err)
+		}
+	}
+
+	// Negative parity: PublicChunk, PublicEntity, and PublicFact (pp_*) are omitted under project filters.
+	nonNoticeRefs := []searchapi.PublicRef{
+		{Kind: searchapi.PublicChunk, Domain: "INF-PROC", ID: testPublicChunk, Version: "1"},
+		{Kind: searchapi.PublicEntity, Domain: "INF-ORG", ID: testPublicOrg, Version: "1"},
+		{Kind: searchapi.PublicFact, Domain: "INF-PROC", ID: "pp_01JXYZ00000000000000000010", Version: "1"},
+	}
+	for _, pq := range []searchapi.PublicQuery{
+		{ProjectID: "pp_01JXYZ00000000000000000010"},
+		{ProjectStage: "awarded"},
+		{ProjectStages: []string{"awarded"}},
+	} {
+		if nonHits, err := auth.AuthorizePublicSearch(ctx, pq, nonNoticeRefs); err != nil || len(nonHits) != 0 {
+			t.Fatalf("expected non-notice refs omitted under %+v, got hits=%+v err=%v", pq, nonHits, err)
+		}
 	}
 }

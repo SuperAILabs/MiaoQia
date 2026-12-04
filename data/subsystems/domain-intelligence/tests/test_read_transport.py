@@ -237,3 +237,27 @@ def test_missing_display_rejects_an_allowed_evidence_decision(monkeypatch):
         assert admitted_display((GROUP,), "interactive") == "none"
 
     contextvars.Context().run(verify)
+
+
+def test_get_facts_batch_attaches_optional_project_links():
+    class BatchFacts(Facts):
+        def prepare_read_batch(self, items, *, deadline=None):
+            return [({"id": fid, "version": ver}, INPUTS) for fid, ver in items]
+
+        def project_links_batch(self, items, *, deadline=None):
+            return {
+                f["id"]: {"project_id": "pp_00000000000000000000000001", "stage": "awarded", "notice_count": 3}
+                for f in items
+                if f["id"].startswith("ntc_")
+            }
+
+    facts, evidence = BatchFacts(), Evidence()
+    admit = lambda op, inputs, deadline: (lambda remaining: None)
+    handlers = routes(facts, evidence, admit=admit, evidence_groups=lambda ref, deadline: INPUTS)
+    _, fn = handlers["/internal/v1/data/get-facts-batch"]
+    basis = {"view": "current", "recorded_cutoff": None}
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        res = fn({"basis": basis, "items": [{"fact_id": "ntc_00000000000000000000000001", "version": 2}]}, 10.0)
+    assert res.payload["project_links"] == {
+        "ntc_00000000000000000000000001": {"project_id": "pp_00000000000000000000000001", "stage": "awarded", "notice_count": 3},
+    }

@@ -278,6 +278,77 @@ class Queries:
             out.append((fact, groups))
         return out
 
+    def project_links_batch(self, items: list[dict], *, deadline=None) -> dict[str, dict]:
+        """Resolve public-safe project links for a batch of notice facts in one read-only roundtrip."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int)
+        ]
+        if not notices:
+            return {}
+        notice_rights = {f["id"]: set(f.get("rights_tags") or ()) for f in notices}
+        notice_ids = [f["id"] for f in notices]
+        notice_versions = [f["version"] for f in notices]
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+            has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+            res_expr = (
+                "(SELECT r.project_id FROM dom_notice_link_resolutions r "
+                "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
+                "AND r.status = 'confirmed' ORDER BY r.recorded_at DESC LIMIT 1)"
+                if has_res else "CAST(NULL AS text)"
+            )
+            curr_expr = (
+                "(SELECT c.project_id FROM dom_proc_notices_current c "
+                "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL LIMIT 1)"
+                if has_curr else "CAST(NULL AS text)"
+            )
+            rows = conn.execute(
+                text(f"""
+                    WITH targets AS (
+                        SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
+                            AS t(notice_id, notice_version)
+                    ),
+                    resolved AS (
+                        SELECT t.notice_id,
+                               COALESCE(
+                                   {res_expr},
+                                   (SELECT l.project_id FROM dom_notice_links l
+                                    WHERE l.notice_id = t.notice_id AND l.notice_version = t.notice_version
+                                      AND l.status = 'confirmed' LIMIT 1),
+                                   {curr_expr}
+                               ) AS project_id
+                        FROM targets t
+                    )
+                    SELECT res.notice_id, res.project_id, pv.content
+                    FROM resolved res
+                    JOIN dom_facts pf ON pf.id = res.project_id
+                    JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
+                    WHERE res.project_id IS NOT NULL
+                """),
+                {"ids": notice_ids, "vers": notice_versions},
+            ).all()
+        links: dict[str, dict] = {}
+        for notice_id, project_id, content in rows:
+            if not isinstance(content, dict) or content.get("classification") != "public":
+                continue
+            proj_rights = set(content.get("rights_tags") or ())
+            if not proj_rights or not proj_rights <= notice_rights.get(notice_id, set()):
+                continue
+            stage = content.get("stage")
+            if not isinstance(stage, str) or not stage:
+                continue
+            member_ids = content.get("notice_ids")
+            cnt = max(1, len(member_ids) if isinstance(member_ids, list) else 1)
+            links[notice_id] = {"project_id": project_id, "stage": stage, "notice_count": cnt}
+        return links
+
     def bid_result_units(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> Page:
         self._require_access()
         with self.database.tx(deadline=deadline) as conn:

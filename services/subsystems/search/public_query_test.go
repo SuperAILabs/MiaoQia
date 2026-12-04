@@ -3,6 +3,7 @@ package search
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1012,5 +1013,238 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"winners":{"operator":"and","query":"山西一建集团有限公司"}`)) ||
 		!bytes.Contains(dsl, []byte(`"candidates":{"operator":"and","query":"山西一建集团有限公司"}`)) {
 		t.Fatalf("winner search missing dual winners/candidates should clause: %s", dsl)
+	}
+}
+
+func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u1", Kind: "user"},
+		Tenant:    "tenant-1",
+		Cell:      "cell-1",
+		Purpose:   "interactive",
+	})
+	docs := []publicDocument{
+		{
+			Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_1", Version: "1"},
+			Key: "k1", ProjectID: "pp_1", ProjectGroupKey: "pp_1", ProjectStage: "awarded", Title: "Project 1 Award",
+		},
+		{
+			Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_2", Version: "1"},
+			Key: "k2", ProjectID: "pp_2", ProjectGroupKey: "pp_2", ProjectStage: "announced", Title: "Project 2 Tender",
+		},
+		{
+			Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_3", Version: "1"},
+			Key: "k3", ProjectGroupKey: "ntc_3", Title: "Standalone Notice 3",
+		},
+	}
+	var searchRequests []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias"):
+			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "_search/point_in_time"):
+			_, _ = w.Write([]byte(`{"pit_id":"pit-collapse-1","_shards":{"failed":0}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			searchRequests = append(searchRequests, req)
+			from := int(0)
+			if v, ok := req["from"].(float64); ok {
+				from = int(v)
+			}
+			hits := make([]map[string]any, 0)
+			for i := from; i < len(docs); i++ {
+				hits = append(hits, map[string]any{
+					"_source": map[string]any{"ref": docs[i].Ref},
+					"sort":    []any{float64(10 - i), docs[i].Key},
+				})
+			}
+			resp := map[string]any{
+				"_shards": map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 5, "relation": "eq"},
+					"hits":  hits,
+				},
+			}
+			if _, hasAggs := req["aggs"]; hasAggs {
+				resp["aggregations"] = map[string]any{
+					"project_stages": map[string]any{"buckets": []map[string]any{{"key": "awarded", "doc_count": 2}, {"key": "announced", "doc_count": 1}}},
+					"project_groups": map[string]any{"value": len(docs)},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for i := range docs {
+		docs[i].Key = publicKey(docs[i].Ref)
+	}
+	idx, err := NewPublicOpenSearch(srv.URL, "t", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(idx, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r, Title: r.ID})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req1 := api.PublicSearchRequest{
+		PageSize: 2,
+		GroupBy:  api.PublicGroupByProject,
+		Sort:     api.PublicSortRelevance,
+		Query: api.PublicQuery{
+			Domain:        "INF-PROC",
+			ProjectID:     "pp_1",
+			ProjectStage:  "awarded",
+			ProjectStages: []string{"awarded", "announced"},
+		},
+	}
+	page1, err := searcher.Search(ctx, req1)
+	if err != nil {
+		t.Fatalf("page1 Search failed: %v", err)
+	}
+	if len(page1.Hits) != 2 || page1.NextCursor == "" || page1.TotalHits == nil || *page1.TotalHits != 3 {
+		t.Fatalf("unexpected page1: hits=%d total=%v next=%q", len(page1.Hits), page1.TotalHits, page1.NextCursor)
+	}
+	if page1.Facets == nil || len(page1.Facets.ProjectStages) != 2 || page1.Facets.ProjectStages[0].Value != "awarded" {
+		t.Fatalf("unexpected project_stages facets: %+v", page1.Facets)
+	}
+	dsl1, _ := json.Marshal(searchRequests[0])
+	if !bytes.Contains(dsl1, []byte(`"collapse":{"field":"project_group_key"}`)) ||
+		bytes.Contains(dsl1, []byte(`"search_after"`)) ||
+		!bytes.Contains(dsl1, []byte(`"project_groups":{"cardinality":{"field":"project_group_key"}}`)) ||
+		!bytes.Contains(dsl1, []byte(`"project_id":"pp_1"`)) ||
+		!bytes.Contains(dsl1, []byte(`"ref.kind":"notice"`)) {
+		t.Fatalf("unexpected collapse DSL page1: %s", dsl1)
+	}
+
+	req2 := req1
+	req2.Cursor = page1.NextCursor
+	page2, err := searcher.Search(ctx, req2)
+	if err != nil {
+		t.Fatalf("page2 Search failed: %v", err)
+	}
+	if len(page2.Hits) != 1 || page2.Hits[0].Ref.ID != "ntc_3" || page2.NextCursor != "" {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+	if page2.TotalHits != nil || page2.TotalRelation != "" {
+		t.Fatalf("expected page2 collapse search to omit uncollapsed TotalHits/TotalRelation, got %v %q", page2.TotalHits, page2.TotalRelation)
+	}
+	dsl2, _ := json.Marshal(searchRequests[1])
+	if !bytes.Contains(dsl2, []byte(`"from":2`)) || bytes.Contains(dsl2, []byte(`"search_after"`)) {
+		t.Fatalf("unexpected collapse DSL page2: %s", dsl2)
+	}
+
+	// Changing group_by invalidates cursor binding.
+	reqBad := req2
+	reqBad.GroupBy = ""
+	if _, err := searcher.Search(ctx, reqBad); !errors.Is(err, api.ErrPublicCursor) {
+		t.Fatalf("expected ErrPublicCursor on group_by change, got %v", err)
+	}
+	// Reject group_by=project with non-notice kind.
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 5,
+		GroupBy:  api.PublicGroupByProject,
+		Query:    api.PublicQuery{Kind: api.PublicChunk},
+	}); !errors.Is(err, api.ErrPublicRequest) {
+		t.Fatalf("expected ErrPublicRequest for group_by=project with kind=chunk, got %v", err)
+	}
+
+	// Offset advance across authority-withheld candidates (deny ntc_1, return ntc_2 on page 1 -> offset=2, then ntc_3 on page 2).
+	withholdingSearcher, err := NewPublicSearcher(idx, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			if r.ID == "ntc_1" {
+				continue
+			}
+			out = append(out, api.PublicHit{Ref: r, Title: r.ID})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wp1, err := withholdingSearcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 1,
+		GroupBy:  api.PublicGroupByProject,
+		Query:    api.PublicQuery{Domain: "INF-PROC"},
+	})
+	if err != nil || len(wp1.Hits) != 1 || wp1.Hits[0].Ref.ID != "ntc_2" || wp1.NextCursor == "" {
+		t.Fatalf("expected wp1=[ntc_2] with cursor, got %+v err=%v", wp1, err)
+	}
+	wp2, err := withholdingSearcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 1,
+		GroupBy:  api.PublicGroupByProject,
+		Query:    api.PublicQuery{Domain: "INF-PROC"},
+		Cursor:   wp1.NextCursor,
+	})
+	if err != nil || len(wp2.Hits) != 1 || wp2.Hits[0].Ref.ID != "ntc_3" || wp2.NextCursor != "" {
+		t.Fatalf("expected wp2=[ntc_3] with empty cursor, got %+v err=%v", wp2, err)
+	}
+
+	// maxCollapseWindow (10000) cap stops pagination cleanly at offset >= 10000.
+	ps := searcher.(*publicSearcher)
+	reqCap := api.PublicSearchRequest{PageSize: 2, GroupBy: api.PublicGroupByProject, Sort: api.PublicSortRelevance, Query: api.PublicQuery{Domain: "INF-PROC"}}
+	scope, _ := reqctx.From(ctx)
+	capBind, _ := json.Marshal(struct {
+		Query   api.PublicQuery
+		Sort    api.PublicSort
+		GroupBy api.PublicGroupBy
+		Size    int
+		Scope   reqctx.Context
+	}{reqCap.Query, api.PublicSortRelevance, reqCap.GroupBy, reqCap.PageSize, scope})
+	capCursor, err := ps.encode(publicPageToken{
+		BoundTo:    sha256.Sum256(capBind),
+		Generation: "0123456789abcdef0123456789abcdef",
+		Activation: "0123456789abcdef0123456789abcdef:1700000000000",
+		Expires:    time.Now().Add(time.Minute),
+		PIT:        "pit-collapse-1",
+		Offset:     9998,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capIdxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias") {
+			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/_search" {
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if int(req["size"].(float64)) != 2 || int(req["from"].(float64)) != 9998 {
+				http.Error(w, "unexpected window", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"_shards": map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 10050, "relation": "gte"},
+					"hits": []map[string]any{
+						{"_source": map[string]any{"ref": docs[0].Ref}, "sort": []any{float64(2), docs[0].Key}},
+						{"_source": map[string]any{"ref": docs[1].Ref}, "sort": []any{float64(1), docs[1].Key}},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer capIdxSrv.Close()
+	capIdx, _ := NewPublicOpenSearch(capIdxSrv.URL, "t", capIdxSrv.Client())
+	capSearcher, _ := NewPublicSearcher(capIdx, ps.authority, bytes.Repeat([]byte{9}, 32))
+	reqCap.Cursor = capCursor
+	capPage, err := capSearcher.Search(ctx, reqCap)
+	if err != nil || len(capPage.Hits) != 2 || capPage.NextCursor != "" {
+		t.Fatalf("expected maxCollapseWindow cap page without NextCursor, got %+v err=%v", capPage, err)
 	}
 }

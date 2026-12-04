@@ -164,3 +164,137 @@ def test_identity_does_not_guess_buyer_alias_or_number_normalization(plane, chan
     _materialize(plane, dataclasses.replace(tender, facts=tuple(tf)))
     _materialize(plane, dataclasses.replace(award, facts=tuple(af)))
     assert len(_projects(plane)) == 2
+
+
+def test_unlocked_namespaces_lifecycle_stages_and_v2_linking(plane):
+    for sid in ("official-qzygjy", "anhui-ggzy-construction", "hunan-government-procurement", "ccgp-central-public-tenders"):
+        assert sid in projects.NAMESPACES
+    assert len(projects.NAMESPACES) >= 31
+
+    assert projects.compute_project_stage([{"notice_type": "intent"}]) == "intent"
+    assert projects.compute_project_stage([{"notice_type": "tender"}]) == "announced"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "amendment"}]) == "amended"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "candidate"}]) == "candidate_published"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "framework"}]) == "shortlisted"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "failure"}]) == "failed"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "termination"}]) == "terminated"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "candidate"}, {"notice_type": "award"}]) == "awarded"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "award"}, {"notice_type": "contract"}]) == "contracted"
+    assert projects.compute_project_stage([{"notice_type": "acceptance", "acceptance": {"result": "partial"}}]) == "partially_accepted"
+    assert projects.compute_project_stage([{"notice_type": "acceptance", "acceptance": {"result": "failed"}}]) == "acceptance_failed"
+    assert projects.compute_project_stage([{"notice_type": "acceptance", "acceptance": {"result": "passed"}}]) == "accepted"
+
+    from miaoqia.kernel import ids
+    from miaoqia.domain_intelligence.application import current_notices
+
+    tender, _ = _revisions(plane)
+    rev1 = copy.deepcopy(tender)
+    facts1 = copy.deepcopy(list(rev1.facts))
+    facts1[0].pop("project_code", None)
+    rev1 = dataclasses.replace(rev1, id=ids.new("exr"), source_id="anhui-ggzy-construction", facts=tuple(facts1), rights_tags=("public:anhui-ggzy-construction",))
+    _materialize(plane, rev1)
+    assert _projects(plane) == ()
+
+    [n1] = _facts(plane[1])
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        current_notices.upsert_proc_notice_current(conn, n1, source_id="anhui-ggzy-construction")
+
+    facts2 = copy.deepcopy(list(tender.facts))
+    rev2 = dataclasses.replace(tender, id=ids.new("exr"), source_id="anhui-ggzy-construction", facts=tuple(facts2), rights_tags=("public:anhui-ggzy-construction",))
+    _materialize(plane, rev2)
+    (project,) = _projects(plane)
+    assert project["stage"] == "announced"
+    assert project["notice_ids"] == [n1["id"]]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cur = conn.execute(text("SELECT project_id, project_stage, project_notice_count FROM dom_proc_notices_current WHERE fact_id=:n"), {"n": n1["id"]}).first()
+        assert tuple(cur) == (project["id"], "announced", 1)
+
+
+def test_queries_project_links_batch_real_pg_and_provenance_guards(plane, monkeypatch):
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.domain_intelligence.application import current_notices
+    from miaoqia.domain_intelligence.application.backfill import relink_pending_notices
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import ids
+    from test_facts import CORPUS
+
+    def ingest_pub(sample, source_id, source_key, tags):
+        art = dataclasses.replace(
+            corpus_artifact(CORPUS / sample),
+            source_id=source_id,
+            source_key=source_key,
+            rights_tags=list(tags),
+        )
+        with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+            res = plane[2].ingest(conn, art)
+        return plane[3].extractions.revision(res.revisions[0])
+
+    # 1) dom_notice_link_resolutions confirmed link (tender materialized while unlinked) +
+    #    dom_notice_links confirmed link (award materialized with NAMESPACES active).
+    src = "official-qzygjy"
+    rev_tender = ingest_pub("official-building-tender-20261026", src, "qry-tender-1", ("public:" + src,))
+    rev_award = ingest_pub("official-building-award-20261026", src, "qry-award-1", ("public:" + src,))
+    monkeypatch.delitem(projects.NAMESPACES, src, raising=False)
+    _materialize(plane, rev_tender)
+    monkeypatch.setitem(projects.NAMESPACES, src, f"{src}:buyer-project-code")
+    _materialize(plane, rev_award)
+
+    notices_v1 = {f["notice_type"]: f for f in _facts(plane[1]) if f["id"].startswith("ntc_")}
+    n_tender_v1, n_award = notices_v1["tender"], notices_v1["award"]
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        relink_pending_notices(plane[1], plane[3].extractions, batch_size=10)
+    (p_pair,) = _projects(plane)
+
+    # 2) Materialize v2 of n_tender (stays pending_revision in dom_notice_links, no v2 resolution row,
+    #    keeps project_id in dom_proc_notices_current for fallback resolution).
+    tender_v2_facts = copy.deepcopy(list(rev_tender.facts))
+    tender_v2_facts[0]["title"]["value"] = "江山水务招标更正 v2"
+    _materialize(plane, dataclasses.replace(rev_tender, id=ids.new("exr"), facts=tuple(tender_v2_facts)))
+    n_tender_v2 = [f for f in _facts(plane[1]) if f["id"] == n_tender_v1["id"]][0]
+    assert n_tender_v2["version"] == 2
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        current_notices.upsert_proc_notice_current(conn, n_tender_v2, source_id=src)
+
+    # 3) Negative: mixed public rights (public classification, proj_rights not <= notice_rights) & restricted pp_*
+    pub_tags = ("public:anhui-ggzy-construction",)
+    mix_pub_facts = copy.deepcopy(list(rev_tender.facts))
+    mix_pub_facts[0]["project_code"]["value"] = "MIX-PUB-001"
+    _materialize(plane, dataclasses.replace(
+        rev_tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="mix-pub-1", rights_tags=pub_tags, facts=tuple(mix_pub_facts),
+    ))
+    mix_extra_facts = copy.deepcopy(list(rev_award.facts))
+    mix_extra_facts[0]["project_code"]["value"] = "MIX-PUB-001"
+    _materialize(plane, dataclasses.replace(
+        rev_award, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="mix-pub-2", rights_tags=(*pub_tags, "public:official-qzygjy"), facts=tuple(mix_extra_facts),
+    ))
+    n_mix_pub = [f for f in _facts(plane[1]) if f.get("project_code", {}).get("value") == "MIX-PUB-001" and len(f["rights_tags"]) == 1][0]
+
+    nonpub_1 = copy.deepcopy(list(rev_tender.facts))
+    nonpub_1[0]["project_code"]["value"] = "NONPUB-001"
+    _materialize(plane, dataclasses.replace(
+        rev_tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="nonpub-1", rights_tags=pub_tags, facts=tuple(nonpub_1),
+    ))
+    nonpub_2 = copy.deepcopy(list(rev_award.facts))
+    nonpub_2[0]["project_code"]["value"] = "NONPUB-001"
+    _materialize(plane, dataclasses.replace(
+        rev_award, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="nonpub-2", rights_tags=(*pub_tags, "restricted:internal"), facts=tuple(nonpub_2),
+    ))
+    n_nonpub = [f for f in _facts(plane[1]) if f.get("project_code", {}).get("value") == "NONPUB-001" and len(f["rights_tags"]) == 1][0]
+
+    query = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        # Check dom_notice_links (n_award), dom_notice_link_resolutions (n_tender_v1), and negative guards
+        links_v1 = query.project_links_batch([n_award, n_tender_v1, n_mix_pub, n_nonpub])
+        assert links_v1 == {
+            n_award["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
+            n_tender_v1["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
+        }
+        # Check v2 fallback via dom_proc_notices_current when dom_proc_notices_current is synced
+        links_v2 = query.project_links_batch([n_tender_v2])
+        assert links_v2 == {
+            n_tender_v2["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
+        }

@@ -193,7 +193,10 @@ class Projection:
 
     def prepare(self, event, *, deadline, after=""):
         name, data = _event(event)
-        if after and (name != RIGHTS_CHANGED or not _FACT_ID.fullmatch(after)):
+        if after and not (
+            (name == RIGHTS_CHANGED or (name == FACT_UPSERTED and data.get("object_type") == "tendering.procurement_project"))
+            and _FACT_ID.fullmatch(after)
+        ):
             raise InvalidProjectionEvent("invalid source refresh continuation")
         if name not in (FACT_UPSERTED, RIGHTS_CHANGED):
             # These registered event families do not own notice/project revisions.
@@ -204,8 +207,10 @@ class Projection:
                 if not isinstance(fact_id, str) or not _FACT_ID.fullmatch(fact_id):
                     # Unsupported object types may have other prefixes; validate via _for_fact after shared lock.
                     self._lock_facts(conn, (), deadline)
-                else:
-                    self._lock_facts(conn, (fact_id,), deadline)
+                    return self._prepare(conn, self._for_fact(conn, data), deadline)
+                if fact_id.startswith("pp_") and data.get("object_type") == "tendering.procurement_project":
+                    return self._prepare_project_upsert(conn, data, after, deadline)
+                self._lock_facts(conn, (fact_id,), deadline)
                 return self._prepare(conn, self._for_fact(conn, data), deadline)
             self._lock_global(conn, deadline)
             source_id = data["source_id"]
@@ -271,6 +276,49 @@ class Projection:
             )
         _budget(conn, deadline)
 
+    def _prepare_project_upsert(self, conn, data, after, deadline):
+        fact_id = data["fact_id"]
+        fact_version = data["fact_version"]
+        dep_ids = conn.execute(
+            text("""SELECT notice_id FROM dom_project_dependencies
+                    WHERE project_id = :pid AND project_version = :ver"""),
+            {"pid": fact_id, "ver": fact_version},
+        ).scalars().all()
+        if after == "" and fact_version == 1 and len(dep_ids) <= 1:
+            self._lock_facts(conn, (fact_id,), deadline)
+            return self._prepare(conn, self._for_fact(conn, data), deadline)
+
+        all_ids = sorted({fact_id, *(nid for nid in dep_ids if isinstance(nid, str) and _FACT_ID.fullmatch(nid))})
+        remaining = [fid for fid in all_ids if fid > after]
+        page_size = self.page_size
+        page_ids = remaining[:page_size]
+        next_after = page_ids[-1] if len(remaining) > page_size else None
+
+        self._lock_facts(conn, sorted({fact_id, *page_ids}), deadline)
+        pp_rows = self._for_fact(conn, data)
+        if not pp_rows:
+            return self._prepare(conn, [], deadline)
+        pp_fact = pp_rows[0]["content"]
+        try:
+            pp_sources = _sources(conn, pp_fact)
+        except ProvenanceIntegrityError as exc:
+            raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
+        pp_live = bool(pp_sources and pp_sources <= self._decide(pp_sources, deadline).approved)
+        if not pp_live:
+            if after == "":
+                return self._prepare(conn, pp_rows, deadline)
+            return self._prepare(conn, [], deadline)
+
+        rows = conn.execute(
+            text(_CURRENT + ' WHERE f.id=ANY(:ids) AND f.info_domain=:domain '
+                 'AND f.object_type=ANY(:types) ORDER BY f.id COLLATE "C"'),
+            {"ids": page_ids, "domain": DOMAIN, "types": list(_TYPES)},
+        ).mappings().all()
+        prepared = self._prepare(conn, rows, deadline)
+        if next_after is not None:
+            prepared.next_after = next_after
+        return prepared
+
     def _for_fact(self, conn, data):
         fact_id = data["fact_id"]
         supported = data["info_domain"] == DOMAIN and data["object_type"] in KINDS
@@ -334,16 +382,68 @@ class Projection:
         ):
             raise ProjectionUnavailable("source rights changed during source refresh")
         mutations, revisions = [], {}
+        approved = decision.approved if decision is not None else frozenset()
         for fact, kind, sources in candidates:
             live = bool(sources and sources <= decision.approved)
-            projected = self._record(conn, fact, kind, sources, live, deadline)
+            projected = self._record(conn, fact, kind, sources, live, deadline, approved_sources=approved)
             if projected:
                 mutations.extend(projected)
                 revisions[fact["id"]] = projected[0]["revision"]
         _budget(conn, deadline)
         return Prepared(mutations, self, versions, revisions, source_ids, decision)
 
-    def _record(self, conn, fact, kind, sources, live, deadline):
+    def _resolve_notice_project(self, conn, fact, approved_sources):
+        fact_id = fact["id"]
+        version = fact["version"]
+        has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+        has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+        res_expr = (
+            "(SELECT r.project_id FROM dom_notice_link_resolutions r "
+            "WHERE r.notice_id = :nid AND r.notice_version = :ver AND r.status = 'confirmed' "
+            "ORDER BY r.recorded_at DESC LIMIT 1)"
+            if has_res else "CAST(NULL AS text)"
+        )
+        curr_expr = (
+            "(SELECT c.project_id FROM dom_proc_notices_current c "
+            "WHERE c.fact_id = :nid AND c.project_id IS NOT NULL LIMIT 1)"
+            if has_curr else "CAST(NULL AS text)"
+        )
+        project_id = conn.execute(
+            text(f"""
+                SELECT COALESCE(
+                    {res_expr},
+                    (SELECT l.project_id FROM dom_notice_links l
+                     WHERE l.notice_id = :nid AND l.notice_version = :ver AND l.status = 'confirmed' LIMIT 1),
+                    {curr_expr}
+                )
+            """),
+            {"nid": fact_id, "ver": version},
+        ).scalar_one_or_none()
+        if not project_id:
+            return None
+        proj_content = conn.execute(
+            text("""SELECT v.content FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    WHERE f.id = :pid"""),
+            {"pid": project_id},
+        ).scalar_one_or_none()
+        if not isinstance(proj_content, dict):
+            return None
+        try:
+            proj_sources = _sources(conn, proj_content)
+        except ProvenanceIntegrityError:
+            return None
+        if not proj_sources or not proj_sources <= approved_sources:
+            return None
+        out = {"project_id": project_id, "project_group_key": project_id}
+        stage = proj_content.get("stage")
+        if isinstance(stage, str) and stage:
+            out["project_stage"] = stage
+        notice_ids = proj_content.get("notice_ids")
+        out["project_notice_count"] = max(1, len(notice_ids) if isinstance(notice_ids, list) else 1)
+        return out
+
+    def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):
         fact_id = fact["id"]
         old = conn.execute(text("SELECT * FROM dom_search_projection WHERE fact_id=:id"),
                            {"id": fact_id}).mappings().one_or_none()
@@ -356,6 +456,11 @@ class Projection:
         }
         if live:
             mutation.update(_metadata(fact))
+            if kind == "notice":
+                mutation["project_group_key"] = fact_id
+                proj_meta = self._resolve_notice_project(conn, fact, approved_sources)
+                if proj_meta:
+                    mutation.update(proj_meta)
         texts = ()
         if live and kind == "notice" and self.notice_chunks is not None:
             document = self.notice_chunks.read(

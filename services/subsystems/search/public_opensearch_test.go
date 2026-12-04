@@ -345,8 +345,15 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 	}
 	for _, needle := range []string{
 		`"brands":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"buyer":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"agency":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"winners":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
 		`"candidates":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
 		`"search_keywords":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"project_id":{"type":"keyword"}`,
+		`"project_group_key":{"type":"keyword"}`,
+		`"project_stage":{"type":"keyword"}`,
+		`"project_notice_count":{"type":"integer"}`,
 		`"observed_at":{"type":"date"}`,
 		`"effective_published_at":{"type":"date"}`,
 		`"dynamic":"strict"`,
@@ -355,5 +362,26 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		if !strings.Contains(compact, needle) {
 			t.Fatalf("mapping missing %s in %s", needle, compact)
 		}
+	}
+
+	cnt := int64(3)
+	linkedDoc, err := (PublicMutation{
+		Ref:                api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000099", Version: "1"},
+		Revision:           1,
+		ProjectID:          "pp_01JXYZ00000000000000000099",
+		ProjectStage:       "awarded",
+		ProjectNoticeCount: &cnt,
+		Title:              "Project Linked Notice",
+	}).document()
+	if err != nil || linkedDoc.ProjectGroupKey != "pp_01JXYZ00000000000000000099" || linkedDoc.ProjectStage != "awarded" {
+		t.Fatalf("unexpected linkedDoc: %+v err=%v", linkedDoc, err)
+	}
+	unlinkedDoc, err := (PublicMutation{
+		Ref:      api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000100", Version: "1"},
+		Revision: 1,
+		Title:    "Standalone Notice",
+	}).document()
+	if err != nil || unlinkedDoc.ProjectGroupKey != "ntc_01JXYZ00000000000000000100" {
+		t.Fatalf("unexpected unlinkedDoc ProjectGroupKey fallback: %+v err=%v", unlinkedDoc, err)
 	}
 }

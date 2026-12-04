@@ -92,7 +92,11 @@ components:
             deadline_before: *instant
             doc_obtain_from: *instant
             doc_obtain_before: *instant
+            project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
+            project_stage: *queryString
+            project_stages: *queryStringList
         sort: {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
+        group_by: {type: string, enum: [project]}
         page_size: {type: integer, minimum: 1, maximum: 50}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:
@@ -146,6 +150,9 @@ components:
         procurement_category: {type: string, minLength: 1, maxLength: 64}
         region: {type: string, minLength: 1, maxLength: 64}
         region_name: {type: string, minLength: 1, maxLength: 128}
+        project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
+        project_stage: {type: string, minLength: 1, maxLength: 64}
+        project_notice_count: {type: integer, format: int64, minimum: 1}
         published_at: *instant
         observed_at: *instant
         deadline_at: *instant
@@ -214,6 +221,7 @@ components:
         procurement_categories: *facetBuckets
         categories: *facetBuckets
         semantic_tags: *facetBuckets
+        project_stages: *facetBuckets
     Problem:
       type: object
       required: [title, status]

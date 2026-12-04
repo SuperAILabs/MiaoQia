@@ -277,11 +277,21 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             for i in range(0, len(unique_groups), 64)
         ]
 
+        project_links: dict[str, dict] = {}
+        if loaded and hasattr(facts, "project_links_batch"):
+            try:
+                project_links = facts.project_links_batch([fact for fact, _ in loaded], deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+
         def confirm_all(remaining_deadline):
             for confirm_fn in confirmations:
                 confirm_fn(remaining_deadline)
 
-        return PreparedResponse({"basis": _basis_dto(basis), "items": [fact for fact, _ in loaded]}, confirm_all)
+        payload: dict = {"basis": _basis_dto(basis), "items": [fact for fact, _ in loaded]}
+        if project_links:
+            payload["project_links"] = project_links
+        return PreparedResponse(payload, confirm_all)
 
     def history(body, deadline):
         body = closed(body, {"fact_id", "basis", "after", "limit"})

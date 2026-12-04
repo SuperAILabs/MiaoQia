@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -409,6 +410,25 @@ var evaluationMethodAliases = map[string]string{
 	"其他评标法": "other", "其他": "other",
 }
 
+var projectStageAliases = map[string]string{
+	"意向": "intent", "意向公开": "intent", "采购意向": "intent",
+	"招标中": "announced", "公告中": "announced", "已发布": "announced", "已公告": "announced", "已公告/招标中": "announced",
+	"已更正": "amended", "更正": "amended", "已变更": "amended", "已更正/澄清": "amended",
+	"评标中": "evaluating", "评审中": "evaluating",
+	"候选人": "candidate_published", "候选人公示": "candidate_published", "中标候选人": "candidate_published", "候选人公示中": "candidate_published",
+	"已中标": "awarded", "中标": "awarded", "已成交": "awarded", "成交": "awarded", "已中标/成交": "awarded",
+	"流标": "failed", "废标": "failed", "已流标": "failed", "流标/废标": "failed",
+	"已终止": "terminated", "终止": "terminated",
+	"已签合同": "contracted", "已签约": "contracted", "合同已签": "contracted",
+	"已验收": "accepted", "验收通过": "accepted",
+	"入围": "shortlisted", "已入围": "shortlisted", "框架入围": "shortlisted",
+	"验收未通过": "acceptance_failed", "验收不合格": "acceptance_failed",
+	"部分验收": "partially_accepted",
+	"待验收":  "acceptance_pending",
+}
+
+var projectIDPattern = regexp.MustCompile(`^pp_[0-9A-HJKMNP-TV-Z]{26}$`)
+
 var multiMethodAliases = map[string][]string{
 	"询比":   {"inquiry", "comparison"},
 	"询比采购": {"inquiry", "comparison"},
@@ -670,6 +690,16 @@ func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.
 	}
 	q.EvaluationMethod = mapScalarAlias(q.EvaluationMethod, evaluationMethodAliases)
 	q.EvaluationMethods = mapSliceAliases(q.EvaluationMethods, evaluationMethodAliases)
+	q.ProjectID = strings.TrimSpace(q.ProjectID)
+	q.ProjectStage = mapScalarAlias(q.ProjectStage, projectStageAliases)
+	q.ProjectStages = mapSliceAliases(q.ProjectStages, projectStageAliases)
+	if conflictDetail == "" && singlePluralDisjoint(q.ProjectStage, q.ProjectStages) {
+		conflictDetail = fmt.Sprintf("query.project_stage (%q) 与 query.project_stages 项目阶段无交集", q.ProjectStage)
+	}
+	req.GroupBy = searchapi.PublicGroupBy(strings.TrimSpace(string(req.GroupBy)))
+	if req.GroupBy == searchapi.PublicGroupByProject && q.Kind == "" {
+		q.Kind = searchapi.PublicNotice
+	}
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.Tags = mapSliceAliases(q.Tags, nil)
 	req.Query = q
@@ -701,7 +731,13 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 	default:
 		return fmt.Sprintf("sort=%q 无效，支持: relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc", req.Sort)
 	}
+	if req.GroupBy != "" && req.GroupBy != searchapi.PublicGroupByProject {
+		return fmt.Sprintf("group_by=%q 无效，支持: project", req.GroupBy)
+	}
 	q := req.Query
+	if req.GroupBy == searchapi.PublicGroupByProject && q.Kind != "" && q.Kind != searchapi.PublicNotice {
+		return "group_by=\"project\" 仅支持 query.kind=\"notice\""
+	}
 	if q.Kind != "" && q.Kind != searchapi.PublicNotice && q.Kind != searchapi.PublicFact && q.Kind != searchapi.PublicEntity && q.Kind != searchapi.PublicChunk {
 		return fmt.Sprintf("query.kind=%q 无效，支持: notice, fact, entity, chunk", q.Kind)
 	}
@@ -747,6 +783,7 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		{"query.region", q.Region}, {"query.notice_type", q.NoticeType},
 		{"query.procurement_category", q.ProcurementCategory}, {"query.category", q.Category},
 		{"query.method", q.Method}, {"query.trading_system", q.TradingSystem},
+		{"query.project_id", q.ProjectID}, {"query.project_stage", q.ProjectStage},
 		{"query.buyer", q.Buyer}, {"query.agency", q.Agency}, {"query.project_owner", q.ProjectOwner},
 		{"query.winner", q.Winner}, {"query.single_source_supplier", q.SingleSourceSupplier},
 		{"query.funding_source", q.FundingSource}, {"query.brand", q.Brand},
@@ -757,6 +794,9 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 			return fmt.Sprintf("%s 必须为有效 UTF-8 字符串且长度不超过 512 字节", f.name)
 		}
 	}
+	if q.ProjectID != "" && !projectIDPattern.MatchString(q.ProjectID) {
+		return fmt.Sprintf("query.project_id=%q 无效，须为 pp_ 开头的项目标识", q.ProjectID)
+	}
 	for _, l := range []struct {
 		name string
 		vals []string
@@ -766,6 +806,7 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		{"query.regions", q.Regions}, {"query.notice_types", q.NoticeTypes},
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
 		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},
+		{"query.project_stages", q.ProjectStages},
 		{"query.tags", q.Tags}, {"query.evaluation_methods", q.EvaluationMethods},
 	} {
 		if len(l.vals) > normMaxPublicFilterItems {
@@ -799,6 +840,7 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 		{"query.method", q.Method, "query.methods", q.Methods, sortedBoolKeys(validMethodCodes), func(v string) bool { return validMethodCodes[v] }},
 		{"query.trading_system", q.TradingSystem, "query.trading_systems", q.TradingSystems, sortedBoolKeys(validTradingSystemCodes), func(v string) bool { return validTradingSystemCodes[v] }},
 		{"query.evaluation_method", q.EvaluationMethod, "query.evaluation_methods", q.EvaluationMethods, sortedBoolKeys(validEvaluationMethodCodes), func(v string) bool { return validEvaluationMethodCodes[v] }},
+		{"query.project_stage", q.ProjectStage, "query.project_stages", q.ProjectStages, sortedMapKeys(projectStageCodeLabels), func(v string) bool { return projectStageCodeLabels[v] != "" }},
 	} {
 		if spec.singleVal != "" && !spec.has(spec.singleVal) {
 			return fmt.Sprintf("%s=%q 无效，支持: %s", spec.singleName, spec.singleVal, spec.allowed)
@@ -866,6 +908,22 @@ var (
 		"food_catering": "食堂食材餐饮", "vehicles_fuel": "车辆燃油",
 		"other": "其他",
 	}
+	projectStageCodeLabels = map[string]string{
+		"intent":              "采购意向",
+		"announced":           "已公告/招标中",
+		"amended":             "已更正/澄清",
+		"evaluating":          "评标中",
+		"candidate_published": "候选人公示中",
+		"awarded":             "已中标/成交",
+		"failed":              "流标/废标",
+		"terminated":          "已终止",
+		"contracted":          "已签合同",
+		"accepted":            "已验收",
+		"shortlisted":         "框架入围",
+		"acceptance_failed":   "验收未通过",
+		"partially_accepted":  "部分验收",
+		"acceptance_pending":  "待验收",
+	}
 )
 
 func init() {
@@ -883,6 +941,7 @@ func init() {
 		{noticeTypeCodeLabels, noticeTypeAliases},
 		{procurementCategoryCodeLabels, procurementCategoryAliases},
 		{subjectCategoryCodeLabels, subjectCategoryAliases},
+		{projectStageCodeLabels, projectStageAliases},
 	} {
 		for code, label := range pair.labels {
 			if label != "" {
@@ -912,4 +971,5 @@ func enrichPublicSearchPageLabels(page *searchapi.PublicSearchPage) {
 	labelFacetBuckets(page.Facets.NoticeTypes, func(v string) string { return noticeTypeCodeLabels[v] })
 	labelFacetBuckets(page.Facets.ProcurementCategories, func(v string) string { return procurementCategoryCodeLabels[v] })
 	labelFacetBuckets(page.Facets.Categories, func(v string) string { return subjectCategoryCodeLabels[v] })
+	labelFacetBuckets(page.Facets.ProjectStages, func(v string) string { return projectStageCodeLabels[v] })
 }

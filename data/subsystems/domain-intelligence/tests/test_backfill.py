@@ -150,3 +150,39 @@ def test_backfill_unregistered_source_reports_pending_without_project(legacy_pai
     assert result["status"] == "pending_namespace" and result["project_id"] is None
     assert _projects(plane) == ()
     assert _run_backfill(plane, [notice["id"]])[0]["action"] == "unchanged"
+
+
+def test_relink_pending_notices_resolves_via_resolutions_table(plane, monkeypatch):
+    from miaoqia.domain_intelligence.application import projects
+    from miaoqia.domain_intelligence.application.backfill import relink_pending_notices
+    from test_projects import _materialize, _revisions
+
+    revs = _revisions(plane)
+    source_id = revs[0].source_id
+    monkeypatch.delitem(projects.NAMESPACES, source_id, raising=False)
+    for rev in revs:
+        _materialize(plane, rev)
+    assert _projects(plane) == ()
+
+    monkeypatch.setitem(projects.NAMESPACES, source_id, f"{source_id}:buyer-project-code")
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        summary = relink_pending_notices(plane[1], plane[3].extractions, batch_size=10)
+    assert summary["confirmed"] == 2
+    assert summary["distinct_projects_touched"] == 1
+    assert summary["by_status"] == {"confirmed": 2}
+    (project,) = _projects(plane)
+    assert project["stage"] == "awarded" and len(project["notice_ids"]) == 2
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        assert conn.execute(text("SELECT count(*) FROM dom_notice_link_resolutions WHERE status='confirmed' AND project_id=:p"),
+                            {"p": project["id"]}).scalar_one() == 2
+        assert conn.execute(text("SELECT count(DISTINCT status) FROM dom_notice_links")).scalar_one() == 1
+
+    with reqctx.use(reqctx.service("test")):
+        with pytest.raises(Exception), plane[1].tx() as conn:
+            conn.execute(text("UPDATE dom_notice_link_resolutions SET status='tampered'"))
+        with pytest.raises(Exception), plane[1].tx() as conn:
+            conn.execute(text("DELETE FROM dom_notice_link_resolutions"))
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        second = relink_pending_notices(plane[1], plane[3].extractions, batch_size=10)
+    assert second["scanned"] == 0 and second["processed"] == 0

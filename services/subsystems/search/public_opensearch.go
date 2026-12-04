@@ -71,6 +71,10 @@ type PublicMutation struct {
 	Categories            []string
 	Method                string
 	TradingSystem         string
+	ProjectID             string
+	ProjectGroupKey       string
+	ProjectStage          string
+	ProjectNoticeCount    *int64
 	Buyer                 string
 	Agency                string
 	ProjectOwner          string
@@ -115,6 +119,10 @@ type publicDocument struct {
 	Categories            []string      `json:"categories,omitempty"`
 	Method                string        `json:"method,omitempty"`
 	TradingSystem         string        `json:"trading_system,omitempty"`
+	ProjectID             string        `json:"project_id,omitempty"`
+	ProjectGroupKey       string        `json:"project_group_key,omitempty"`
+	ProjectStage          string        `json:"project_stage,omitempty"`
+	ProjectNoticeCount    *int64        `json:"project_notice_count,omitempty"`
 	Buyer                 string        `json:"buyer,omitempty"`
 	Agency                string        `json:"agency,omitempty"`
 	ProjectOwner          string        `json:"project_owner,omitempty"`
@@ -208,8 +216,9 @@ func (m PublicMutation) document() (publicDocument, error) {
 	doc := publicDocument{Ref: m.Ref, Key: publicKey(m.Ref), Withdrawn: m.Withdrawn}
 	if !m.Withdrawn {
 		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) ||
-			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) {
-			return publicDocument{}, errors.New("search: projection amount out of bounds")
+			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) ||
+			(m.ProjectNoticeCount != nil && *m.ProjectNoticeCount < 1) {
+			return publicDocument{}, errors.New("search: projection amount or project count out of bounds")
 		}
 		doc.Identifiers = m.Identifiers
 		doc.Region = regionHierarchy(m.Region)
@@ -218,6 +227,16 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.Categories = m.Categories
 		doc.Method = m.Method
 		doc.TradingSystem = m.TradingSystem
+		doc.ProjectID = m.ProjectID
+		if m.ProjectGroupKey != "" {
+			doc.ProjectGroupKey = m.ProjectGroupKey
+		} else if m.ProjectID != "" {
+			doc.ProjectGroupKey = m.ProjectID
+		} else if m.Ref.Kind == api.PublicNotice {
+			doc.ProjectGroupKey = m.Ref.ID
+		}
+		doc.ProjectStage = m.ProjectStage
+		doc.ProjectNoticeCount = m.ProjectNoticeCount
 		doc.Buyer = m.Buyer
 		doc.Agency = m.Agency
 		doc.ProjectOwner = m.ProjectOwner
@@ -285,10 +304,14 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "categories": {"type": "keyword"},
 	      "method": {"type": "keyword"},
 	      "trading_system": {"type": "keyword"},
-	      "buyer": {"type": "text", "analyzer": "cjk"},
-	      "agency": {"type": "text", "analyzer": "cjk"},
+	      "project_id": {"type": "keyword"},
+	      "project_group_key": {"type": "keyword"},
+	      "project_stage": {"type": "keyword"},
+	      "project_notice_count": {"type": "integer"},
+	      "buyer": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
+	      "agency": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "project_owner": {"type": "text", "analyzer": "cjk"},
-	      "winners": {"type": "text", "analyzer": "cjk"},
+	      "winners": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "candidates": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "single_source_supplier": {"type": "text", "analyzer": "cjk"},
 	      "funding_source": {"type": "text", "analyzer": "cjk"},

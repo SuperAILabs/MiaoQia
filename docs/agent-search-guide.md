@@ -12,14 +12,15 @@
 - **请求顶层字段**：
   - `query`（必填）：查询条件对象，所有字符串上限 `512` UTF-8 字节，数组上限 `32` 项。
   - `sort`（可选，默认 `relevance`）：排序/意图打分模式（见第 4 节）。
+  - `group_by`（可选，仅支持 `project`）：按所属采购项目（`project_id`）折叠去重，同一项目下的采购意向、招标、更正、候选人、中标、合同、验收等多条公告合并返回排序最高（或最符合 `sort`）的一条代表公告；未归属项目的独立公告按单公告保留。设置 `group_by: "project"` 时仅检索 `notice`（未传 `kind` 时自动设为 `notice`），且分页通过 PIT + `from` 在前 `10000` 组内推进。
   - `page_size`（必填）：每页返回条数，范围 `1..50`。
-  - `cursor`（可选）：续页不透明游标，与原 `query`、`sort`、`page_size` 及当前索引世代强绑定。
+  - `cursor`（可选）：续页不透明游标，与原 `query`、`sort`、`group_by`、`page_size` 及当前索引世代强绑定。
 - **响应核心字段**：
   - `indexed_as_of`：当前公开索引的最新生效时间。
-  - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限。
+  - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限；开启 `group_by: "project"` 时返回去重后的项目分组数。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
-  - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
-  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`）。
+  - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`project_stages`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
+  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`project_id`、`project_stage`、`project_notice_count`）。
 
 ---
 
@@ -56,7 +57,10 @@
      - `construction_engineering`（房屋建筑工程）、`municipal_infrastructure`（市政基础设施）、`water_conservancy_agriculture`（水利农林）、`electrical_power`（电力电气）、`consulting_design`（勘察设计监理）、`property_service`（物业管理服务）、`environmental_protection`（环保环卫水务）、`transport_logistics`（交通运输物流）、`financial_legal_admin`（金融法律审计）、`it_software`（信息化软件）、`security_weak_current`（安防弱电集成）、`medical_equipment`（医疗器械设备）、`industrial_equipment`（工业机电设备）、`education_research`（教育科研仪器）、`building_materials`（建筑材料）、`office_supplies`（办公设备家具）、`food_catering`（食堂食材餐饮）、`vehicles_fuel`（车辆燃油）、`other`（其他）；
    - `method` / `methods`：采购方式（`open_tender`、`invited_tender`、`negotiation`、`consultation`、`inquiry`、`single_source`、`framework`、`comparison`、`direct`、`e_mall`、`selection`、`other`）；
    - `trading_system` / `trading_systems`：`government_procurement`（政采）、`construction_bidding`（工程）、`soe_procurement`（国企采购）；
-   - `evaluation_method` / `evaluation_methods`：`comprehensive_scoring`（综合评分法）、`lowest_price`（最低评标价法）、`other`。
+   - `evaluation_method` / `evaluation_methods`：`comprehensive_scoring`（综合评分法）、`lowest_price`（最低评标价法）、`other`；
+   - **项目生命周期追踪与钻取**：
+     - `project_id`：传入命中摘要中的 `summary.project_id`（`pp_...`），下钻拉取该采购项目全生命周期下的全部关联公告；
+     - `project_stage` / `project_stages`：按项目当前整体进度阶段过滤，支持标准枚举及中文别名：`intent`（采购意向）、`announced`（已公告/招标中）、`amended`（已更正/澄清）、`evaluating`（评标中）、`candidate_published`（候选人公示中）、`awarded`（已中标/成交）、`failed`（流标/废标）、`terminated`（已终止）、`contracted`（已签合同）、`accepted`（已验收）、`shortlisted`（框架入围）、`acceptance_failed`（验收未通过）、`partially_accepted`（部分验收）、`acceptance_pending`（待验收）。
 4. **组织与文本专项过滤**（字段内按分词 `AND` 匹配）：
    `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（同时检索 `award` 中标人与 `candidate` 候选人）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌，建议做全量监控时与 `keywords_any` 配合）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
 5. **准入布尔标记**：

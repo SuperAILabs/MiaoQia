@@ -28,7 +28,12 @@ const (
 	minPublicAuthChunk   = 8
 	maxPublicAmountCNY   = 1e15
 	maxPublicFilterItems = 32
+	maxCollapseWindow    = 10000
 )
+
+func validPublicGroupBy(groupBy api.PublicGroupBy) bool {
+	return groupBy == "" || groupBy == api.PublicGroupByProject
+}
 
 type publicCandidate struct {
 	Ref  api.PublicRef
@@ -93,13 +98,20 @@ func openSearchSort(sort api.PublicSort) []any {
 }
 
 // The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, anchoredAt time.Time, after []json.RawMessage) (publicFindResult, error) {
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int) (publicFindResult, error) {
+	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
+		return publicFindResult{}, nil
+	}
 	filters := []any{term("withdrawn", false)}
+	if groupBy == api.PublicGroupByProject && q.Kind == "" {
+		filters = append(filters, term("ref.kind", string(api.PublicNotice)))
+	}
 	for _, field := range []struct{ name, value string }{
 		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
 		{"notice_type", q.NoticeType},
 		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
 		{"method", q.Method}, {"trading_system", q.TradingSystem},
+		{"project_id", q.ProjectID}, {"project_stage", q.ProjectStage},
 		{"evaluation_methods", q.EvaluationMethod}, {"semantic_tags.raw", q.Tag},
 	} {
 		if field.value != "" {
@@ -116,6 +128,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		{"region", q.Regions}, {"notice_type", q.NoticeTypes},
 		{"procurement_category", q.ProcurementCategories}, {"categories", q.Categories},
 		{"method", q.Methods}, {"trading_system", q.TradingSystems},
+		{"project_stage", q.ProjectStages},
 		{"evaluation_methods", q.EvaluationMethods}, {"semantic_tags.raw", q.Tags},
 	} {
 		if len(list.values) != 0 {
@@ -227,24 +240,40 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		}
 		query["must_not"] = mustNot
 	}
+	size := maxPublicCandidates
+	if groupBy == api.PublicGroupByProject {
+		size = min(maxPublicCandidates, maxCollapseWindow-from)
+	}
 	request := map[string]any{
 		"pit":              map[string]string{"id": pit, "keep_alive": publicPITLifetime},
 		"query":            wrapRankingQuery(query, sort, anchoredAt),
-		"size":             maxPublicCandidates,
+		"size":             size,
 		"_source":          []string{"ref"},
 		"track_total_hits": 10000,
 		"sort":             openSearchSort(sort),
 	}
-	if len(after) != 0 {
+	isFirstPage := len(after) == 0 && from == 0
+	if groupBy == api.PublicGroupByProject {
+		request["collapse"] = map[string]any{"field": "project_group_key"}
+		if from > 0 {
+			request["from"] = from
+		}
+	} else if len(after) != 0 {
 		request["search_after"] = after
-	} else {
-		request["aggs"] = map[string]any{
+	}
+	if isFirstPage {
+		aggs := map[string]any{
 			"regions":                map[string]any{"terms": map[string]any{"field": "region", "size": 32}},
 			"notice_types":           map[string]any{"terms": map[string]any{"field": "notice_type", "size": 16}},
 			"procurement_categories": map[string]any{"terms": map[string]any{"field": "procurement_category", "size": 8}},
 			"categories":             map[string]any{"terms": map[string]any{"field": "categories", "size": 24}},
+			"project_stages":         map[string]any{"terms": map[string]any{"field": "project_stage", "size": 16}},
 			"semantic_tags":          map[string]any{"terms": map[string]any{"field": "semantic_tags.raw", "size": 20}},
 		}
+		if groupBy == api.PublicGroupByProject {
+			aggs["project_groups"] = map[string]any{"cardinality": map[string]any{"field": "project_group_key"}}
+		}
+		request["aggs"] = aggs
 	}
 	type rawAggBuckets struct {
 		Buckets []struct {
@@ -271,7 +300,11 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			NoticeTypes           *rawAggBuckets `json:"notice_types"`
 			ProcurementCategories *rawAggBuckets `json:"procurement_categories"`
 			Categories            *rawAggBuckets `json:"categories"`
+			ProjectStages         *rawAggBuckets `json:"project_stages"`
 			SemanticTags          *rawAggBuckets `json:"semantic_tags"`
+			ProjectGroups         *struct {
+				Value int64 `json:"value"`
+			} `json:"project_groups"`
 		} `json:"aggregations"`
 	}
 	status, err := s.call(ctx, http.MethodPost, "/_search", url.Values{"allow_partial_search_results": {"false"}}, request, &result)
@@ -281,7 +314,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	if err != nil {
 		return publicFindResult{}, err
 	}
-	if result.TimedOut || result.Shards.Failed != 0 || result.Hits == nil || result.Hits.Hits == nil || len(result.Hits.Hits) > maxPublicCandidates {
+	if result.TimedOut || result.Shards.Failed != 0 || result.Hits == nil || result.Hits.Hits == nil || len(result.Hits.Hits) > size {
 		return publicFindResult{}, errors.New("search: incomplete public candidate response")
 	}
 	candidates := make([]publicCandidate, 0, len(result.Hits.Hits))
@@ -308,6 +341,24 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			out.TotalRelation = totalObj.Relation
 		}
 	}
+	if groupBy == api.PublicGroupByProject {
+		if from == 0 && len(candidates) < size {
+			total := int64(len(candidates))
+			out.TotalHits = &total
+			out.TotalRelation = "eq"
+		} else if result.Aggregations != nil && result.Aggregations.ProjectGroups != nil && result.Aggregations.ProjectGroups.Value >= 0 {
+			total := result.Aggregations.ProjectGroups.Value
+			rel := "eq"
+			if out.TotalRelation == "gte" || total >= maxCollapseWindow {
+				rel = "gte"
+			}
+			out.TotalHits = &total
+			out.TotalRelation = rel
+		} else {
+			out.TotalHits = nil
+			out.TotalRelation = ""
+		}
+	}
 	if aggs := result.Aggregations; aggs != nil {
 		convertBuckets := func(raw *rawAggBuckets) []api.PublicFacetBucket {
 			if raw == nil || len(raw.Buckets) == 0 {
@@ -327,10 +378,11 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			NoticeTypes:           convertBuckets(aggs.NoticeTypes),
 			ProcurementCategories: convertBuckets(aggs.ProcurementCategories),
 			Categories:            convertBuckets(aggs.Categories),
+			ProjectStages:         convertBuckets(aggs.ProjectStages),
 			SemanticTags:          convertBuckets(aggs.SemanticTags),
 		}
 		if len(facets.Regions) > 0 || len(facets.NoticeTypes) > 0 || len(facets.ProcurementCategories) > 0 ||
-			len(facets.Categories) > 0 || len(facets.SemanticTags) > 0 {
+			len(facets.Categories) > 0 || len(facets.ProjectStages) > 0 || len(facets.SemanticTags) > 0 {
 			out.Facets = facets
 		}
 	}
@@ -554,6 +606,7 @@ type publicPageToken struct {
 	AnchoredAt *time.Time `json:"anchored_at,omitempty"`
 	PIT        string
 	After      []json.RawMessage
+	Offset     int `json:"offset,omitempty"`
 }
 
 func NewPublicSearcher(index *PublicOpenSearch, authority api.PublicAuthority, cursorKey []byte) (api.PublicSearcher, error) {
@@ -590,16 +643,19 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	request.Query.Requirement = strings.TrimSpace(request.Query.Requirement)
 	request.Query.SMEPolicy = strings.TrimSpace(request.Query.SMEPolicy)
 	request.Query.Tag = strings.TrimSpace(request.Query.Tag)
+	request.Query.ProjectID = strings.TrimSpace(request.Query.ProjectID)
+	request.Query.ProjectStage = strings.TrimSpace(request.Query.ProjectStage)
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
 	effectiveSort := normalizePublicSort(request.Sort)
 	binding, err := json.Marshal(struct {
-		Query api.PublicQuery
-		Sort  api.PublicSort
-		Size  int
-		Scope reqctx.Context
-	}{request.Query, effectiveSort, request.PageSize, scope})
+		Query   api.PublicQuery
+		Sort    api.PublicSort
+		GroupBy api.PublicGroupBy
+		Size    int
+		Scope   reqctx.Context
+	}{request.Query, effectiveSort, request.GroupBy, request.PageSize, scope})
 	if err != nil {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
@@ -608,6 +664,13 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	if request.Cursor != "" {
 		token, err = s.decode(request.Cursor)
 		if err != nil || token.BoundTo != fingerprint || !time.Now().Before(token.Expires) {
+			return api.PublicSearchPage{}, api.ErrPublicCursor
+		}
+		if request.GroupBy == api.PublicGroupByProject {
+			if token.Offset < 1 || token.Offset >= maxCollapseWindow || len(token.After) != 0 {
+				return api.PublicSearchPage{}, api.ErrPublicCursor
+			}
+		} else if token.Offset != 0 {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
 	}
@@ -631,7 +694,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		anchored := time.Now().UTC().Truncate(time.Second)
 		token.AnchoredAt = &anchored
 	}
-	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, *token.AnchoredAt, token.After)
+	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		return api.PublicSearchPage{}, api.ErrPublicCursor
 	}
@@ -660,6 +723,8 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	q := request.Query
 	if request.PageSize < 1 || request.PageSize > 50 || len(request.Cursor) > maxPublicCursor ||
 		!validPublicSortMode(request.Sort) ||
+		!validPublicGroupBy(request.GroupBy) ||
+		(request.GroupBy == api.PublicGroupByProject && q.Kind != "" && q.Kind != api.PublicNotice) ||
 		(q.Kind != "" && !validPublicKind(q.Kind)) ||
 		(q.From != nil && q.Before != nil && !q.From.Before(*q.Before)) ||
 		(q.DeadlineFrom != nil && q.DeadlineBefore != nil && !q.DeadlineFrom.Before(*q.DeadlineBefore)) ||
@@ -677,6 +742,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	for _, value := range []string{
 		q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType,
 		q.ProcurementCategory, q.Category, q.Method, q.TradingSystem,
+		q.ProjectID, q.ProjectStage,
 		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.SingleSourceSupplier,
 		q.FundingSource, q.Brand, q.Requirement, q.SMEPolicy, q.Tag, q.EvaluationMethod,
 	} {
@@ -687,7 +753,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	for _, list := range [][]string{
 		q.KeywordsAny, q.KeywordsAll, q.ExcludeKeywords, q.TitleKeywords,
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
-		q.Categories, q.Methods, q.TradingSystems, q.Tags, q.EvaluationMethods,
+		q.Categories, q.Methods, q.TradingSystems, q.ProjectStages, q.Tags, q.EvaluationMethods,
 	} {
 		if len(list) > maxPublicFilterItems {
 			return false
@@ -728,6 +794,7 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		page.Facets = nil
 		return page, nil
 	}
+	baseOffset := token.Offset
 	for offset := 0; offset < len(candidates); {
 		// Authorize progressively in bounded chunks so small page_size requests
 		// do not verify all 256 candidates when the first chunk already yields
@@ -760,12 +827,15 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 			}
 			allowed[hit.Ref] = &hit
 		}
-		for _, candidate := range chunk {
+		for idxInChunk, candidate := range chunk {
 			hit := allowed[candidate.Ref]
 			if hit == nil {
 				continue
 			}
 			if len(page.Hits) == request.PageSize {
+				if request.GroupBy == api.PublicGroupByProject && token.Offset >= maxCollapseWindow {
+					return page, nil
+				}
 				// The next request checks this lookahead again under current rights.
 				page.NextCursor, err = s.encode(token)
 				if err != nil {
@@ -774,7 +844,12 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 				return page, nil
 			}
 			page.Hits = append(page.Hits, *hit)
-			token.After = candidate.Sort
+			if request.GroupBy == api.PublicGroupByProject {
+				token.Offset = baseOffset + offset + idxInChunk + 1
+				token.After = nil
+			} else {
+				token.After = candidate.Sort
+			}
 		}
 		offset = end
 	}

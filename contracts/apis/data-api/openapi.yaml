@@ -241,6 +241,19 @@ components:
           type: array
           maxItems: 64
           items: *fact
+        project_links:
+          type: object
+          description: 当前已确认归属采购项目的汇总信息（以 notice_id 为键；未确认归属的公告不出现）。
+          additionalProperties:
+            $ref: '#/components/schemas/FactProjectLink'
+    FactProjectLink:
+      type: object
+      additionalProperties: false
+      required: [project_id, stage, notice_count]
+      properties:
+        project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
+        stage: {type: string, minLength: 1, maxLength: 64}
+        notice_count: {type: integer, format: int64, minimum: 1}
     Fact:
       type: object
       description: >-

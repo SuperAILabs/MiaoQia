@@ -94,6 +94,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 		batchReader := a.reader.(dataread.BatchFactReader)
 		workers.Go(func() {
 			byID := make(map[string]dataapi.Fact, len(factSlots))
+			linksByID := make(map[string]dataapi.FactProjectLink)
 			const maxBatch = 64
 			for start := 0; start < len(factSlots) && work.Err() == nil; start += maxBatch {
 				end := min(start+maxBatch, len(factSlots))
@@ -105,7 +106,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 							continue
 						}
 						// Conflicting versions for the same FactID cannot be queried in one batch item.
-						if items, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}); err != nil {
+						if items, links, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}); err != nil {
 							cancel(err)
 							return
 						} else if len(items) > 0 && items[0].ID == s.ref.ID && items[0].Version == s.ver {
@@ -114,6 +115,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 								if err != nil {
 									cancel(err)
 									return searchapi.PublicHit{}
+								}
+								if link, ok := links[s.ref.ID]; ok {
+									fields.ProjectLink = &link
 								}
 								if fields.matches(query, s.ref, a.discovery) {
 									return buildNoticeHit(s.ref, fields)
@@ -126,13 +130,16 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 					seenVer[s.ref.ID] = s.ver
 					batchReq = append(batchReq, dataapi.FactBatchItem{FactID: s.ref.ID, Version: s.ver})
 				}
-				items, err := fetchBatchFactsSplit(work, batchReader, batchReq)
+				items, links, err := fetchBatchFactsSplit(work, batchReader, batchReq)
 				if err != nil {
 					cancel(err)
 					return
 				}
 				for _, f := range items {
 					byID[f.ID] = f
+				}
+				for fid, link := range links {
+					linksByID[fid] = link
 				}
 			}
 			for _, s := range factSlots {
@@ -147,6 +154,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				if err != nil {
 					cancel(err)
 					return
+				}
+				if link, ok := linksByID[s.ref.ID]; ok {
+					fields.ProjectLink = &link
 				}
 				if fields.matches(query, s.ref, a.discovery) {
 					hits[s.idx] = buildNoticeHit(s.ref, fields)
@@ -184,9 +194,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 	return allowed, nil
 }
 
-func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem) ([]dataapi.Fact, error) {
+func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem) ([]dataapi.Fact, map[string]dataapi.FactProjectLink, error) {
 	if len(items) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	basis := dataapi.Basis{View: dataapi.BasisViewCurrent}
 	basis.RecordedCutoff.SetToNull()
@@ -196,26 +206,37 @@ func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, 
 	})
 	if err == nil {
 		if resp == nil {
-			return nil, searchapi.ErrPublicUnavailable
+			return nil, nil, searchapi.ErrPublicUnavailable
 		}
-		return resp.Items, nil
+		var links map[string]dataapi.FactProjectLink
+		if rawLinks, ok := resp.ProjectLinks.Get(); ok {
+			links = map[string]dataapi.FactProjectLink(rawLinks)
+		}
+		return resp.Items, links, nil
 	}
 	var drErr *dataread.Error
 	isTooLarge := (errors.As(err, &drErr) && drErr.Status == http.StatusRequestEntityTooLarge) ||
 		strings.Contains(err.Error(), "exceeds limit")
 	if len(items) > 1 && isTooLarge {
 		mid := len(items) / 2
-		left, err := fetchBatchFactsSplit(ctx, reader, items[:mid])
+		left, leftLinks, err := fetchBatchFactsSplit(ctx, reader, items[:mid])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		right, err := fetchBatchFactsSplit(ctx, reader, items[mid:])
+		right, rightLinks, err := fetchBatchFactsSplit(ctx, reader, items[mid:])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return append(left, right...), nil
+		merged := make(map[string]dataapi.FactProjectLink, len(leftLinks)+len(rightLinks))
+		for k, v := range leftLinks {
+			merged[k] = v
+		}
+		for k, v := range rightLinks {
+			merged[k] = v
+		}
+		return append(left, right...), merged, nil
 	}
-	return nil, publicReaderError(err)
+	return nil, nil, publicReaderError(err)
 }
 
 func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.PublicQuery, ref searchapi.PublicRef) (searchapi.PublicHit, error) {
@@ -275,6 +296,7 @@ func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 		q.Category != "" || len(q.Categories) != 0 ||
 		q.Method != "" || len(q.Methods) != 0 ||
 		q.TradingSystem != "" || len(q.TradingSystems) != 0 ||
+		q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 ||
 		q.Buyer != "" || q.Agency != "" || q.ProjectOwner != "" ||
 		q.Winner != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
 		q.Brand != "" || q.Requirement != "" || q.SMEPolicy != "" ||
@@ -588,6 +610,7 @@ type publicFactFields struct {
 	Acceptance *struct {
 		Scope contracts.Text `json:"scope"`
 	} `json:"acceptance"`
+	ProjectLink *dataapi.FactProjectLink `json:"-"`
 }
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
@@ -1805,6 +1828,14 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	summary.SearchKeywords = f.searchKeywords()
 	summary.DecisionBrief = f.decisionBriefSummary()
 	summary.FlexibleAttributes = f.flexibleAttributes()
+	if f.ProjectLink != nil {
+		summary.ProjectID = f.ProjectLink.ProjectID
+		summary.ProjectStage = f.ProjectLink.Stage
+		if f.ProjectLink.NoticeCount > 0 {
+			cnt := f.ProjectLink.NoticeCount
+			summary.ProjectNoticeCount = &cnt
+		}
+	}
 
 	if summary.DecisionBrief != "" {
 		hit.Excerpt = summary.DecisionBrief
@@ -1845,7 +1876,8 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
-		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0
+		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0 ||
+		s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
 }
 
 func (f publicFactFields) searchableTexts(refID string, winnerNames []string, winnerUSCCs []string) []string {
@@ -1987,6 +2019,9 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		(len(q.Methods) != 0 && !slices.Contains(q.Methods, method)) ||
 		(q.TradingSystem != "" && q.TradingSystem != tradingSys) ||
 		(len(q.TradingSystems) != 0 && !slices.Contains(q.TradingSystems, tradingSys)) ||
+		(q.ProjectID != "" && (f.ProjectLink == nil || f.ProjectLink.ProjectID != q.ProjectID)) ||
+		(q.ProjectStage != "" && (f.ProjectLink == nil || f.ProjectLink.Stage != q.ProjectStage)) ||
+		(len(q.ProjectStages) != 0 && (f.ProjectLink == nil || !slices.Contains(q.ProjectStages, f.ProjectLink.Stage))) ||
 		(q.EvaluationMethod != "" && !f.hasEvaluationMethod(q.EvaluationMethod)) ||
 		(len(q.EvaluationMethods) != 0 && !f.hasAnyEvaluationMethod(q.EvaluationMethods)) {
 		return false

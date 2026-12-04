@@ -1540,6 +1540,9 @@ func (s *FactBatchItem) SetVersion(val int64) {
 type FactBatchRead struct {
 	Basis Basis  `json:"basis"`
 	Items []Fact `json:"items"`
+	// 当前已确认归属采购项目的汇总信息（以 notice_id
+	// 为键；未确认归属的公告不出现）。.
+	ProjectLinks OptFactBatchReadProjectLinks `json:"project_links"`
 }
 
 // GetBasis returns the value of Basis.
@@ -1552,6 +1555,11 @@ func (s *FactBatchRead) GetItems() []Fact {
 	return s.Items
 }
 
+// GetProjectLinks returns the value of ProjectLinks.
+func (s *FactBatchRead) GetProjectLinks() OptFactBatchReadProjectLinks {
+	return s.ProjectLinks
+}
+
 // SetBasis sets the value of Basis.
 func (s *FactBatchRead) SetBasis(val Basis) {
 	s.Basis = val
@@ -1560,6 +1568,24 @@ func (s *FactBatchRead) SetBasis(val Basis) {
 // SetItems sets the value of Items.
 func (s *FactBatchRead) SetItems(val []Fact) {
 	s.Items = val
+}
+
+// SetProjectLinks sets the value of ProjectLinks.
+func (s *FactBatchRead) SetProjectLinks(val OptFactBatchReadProjectLinks) {
+	s.ProjectLinks = val
+}
+
+// 当前已确认归属采购项目的汇总信息（以 notice_id
+// 为键；未确认归属的公告不出现）。.
+type FactBatchReadProjectLinks map[string]FactProjectLink
+
+func (s *FactBatchReadProjectLinks) init() FactBatchReadProjectLinks {
+	m := *s
+	if m == nil {
+		m = map[string]FactProjectLink{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/FactBatchRequest
@@ -1733,6 +1759,43 @@ func (s *FactPage) SetItems(val []Fact) {
 // SetNextCursor sets the value of NextCursor.
 func (s *FactPage) SetNextCursor(val NilString) {
 	s.NextCursor = val
+}
+
+// Ref: #/components/schemas/FactProjectLink
+type FactProjectLink struct {
+	ProjectID   string `json:"project_id"`
+	Stage       string `json:"stage"`
+	NoticeCount int64  `json:"notice_count"`
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *FactProjectLink) GetProjectID() string {
+	return s.ProjectID
+}
+
+// GetStage returns the value of Stage.
+func (s *FactProjectLink) GetStage() string {
+	return s.Stage
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *FactProjectLink) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *FactProjectLink) SetProjectID(val string) {
+	s.ProjectID = val
+}
+
+// SetStage sets the value of Stage.
+func (s *FactProjectLink) SetStage(val string) {
+	s.Stage = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *FactProjectLink) SetNoticeCount(val int64) {
+	s.NoticeCount = val
 }
 
 // Ref: #/components/schemas/FactRead
@@ -2719,6 +2782,52 @@ func (o OptDateTime) Get() (v time.Time, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptDateTime) Or(d time.Time) time.Time {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptFactBatchReadProjectLinks returns new OptFactBatchReadProjectLinks with value set to v.
+func NewOptFactBatchReadProjectLinks(v FactBatchReadProjectLinks) OptFactBatchReadProjectLinks {
+	return OptFactBatchReadProjectLinks{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFactBatchReadProjectLinks is optional FactBatchReadProjectLinks.
+type OptFactBatchReadProjectLinks struct {
+	Value FactBatchReadProjectLinks
+	Set   bool
+}
+
+// IsSet returns true if OptFactBatchReadProjectLinks was set.
+func (o OptFactBatchReadProjectLinks) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFactBatchReadProjectLinks) Reset() {
+	var v FactBatchReadProjectLinks
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFactBatchReadProjectLinks) SetTo(v FactBatchReadProjectLinks) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFactBatchReadProjectLinks) Get() (v FactBatchReadProjectLinks, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFactBatchReadProjectLinks) Or(d FactBatchReadProjectLinks) FactBatchReadProjectLinks {
 	if v, ok := o.Get(); ok {
 		return v
 	}

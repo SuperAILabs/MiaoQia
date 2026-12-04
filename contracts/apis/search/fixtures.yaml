@@ -58,6 +58,20 @@ fixtures:
     - op: add
       path: /sort
       value: deadline_asc
+  - name: 项目聚类与项目阶段组合筛选
+    valid: true
+    patch:
+    - op: replace
+      path: /query
+      value:
+        kind: notice
+        domain: INF-PROC
+        project_id: pp_00000000000000000000000001
+        project_stage: awarded
+        project_stages: [announced, awarded]
+    - op: add
+      path: /group_by
+      value: project
   - name: 意图排序与关键词列表组合校验
     valid: true
     patch:
@@ -111,6 +125,7 @@ fixtures:
       value:
         regions: [{value: '340100', label: 合肥市, count: 42}]
         notice_types: [{value: tender, label: 招标公告, count: 90}]
+        project_stages: [{value: awarded, label: 已中标, count: 15}]
         semantic_tags: [{value: 三甲医院, count: 12}]
   - name: 固定版本不能为空
     valid: false
@@ -152,6 +167,15 @@ fixtures:
     - op: add
       path: /candidates
       value: [第一中标候选人有限公司, 第二中标候选人有限公司]
+    - op: add
+      path: /project_id
+      value: pp_00000000000000000000000001
+    - op: add
+      path: /project_stage
+      value: candidate_published
+    - op: add
+      path: /project_notice_count
+      value: 2
   - name: 命中摘要拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]

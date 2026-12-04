@@ -42,10 +42,11 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 			return
 		}
 		var input struct {
-			Query    *searchapi.PublicQuery `json:"query"`
-			Sort     searchapi.PublicSort   `json:"sort"`
-			PageSize int                    `json:"page_size"`
-			Cursor   string                 `json:"cursor"`
+			Query    *searchapi.PublicQuery  `json:"query"`
+			Sort     searchapi.PublicSort    `json:"sort"`
+			GroupBy  searchapi.PublicGroupBy `json:"group_by"`
+			PageSize int                     `json:"page_size"`
+			Cursor   string                  `json:"cursor"`
 		}
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
 		if err := decodeStrictJSON(body, &input); err != nil {
@@ -61,7 +62,7 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 			return
 		}
 		req, conflictDetail := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
-			Query: *input.Query, Sort: input.Sort, PageSize: input.PageSize, Cursor: input.Cursor,
+			Query: *input.Query, Sort: input.Sort, GroupBy: input.GroupBy, PageSize: input.PageSize, Cursor: input.Cursor,
 		})
 		if detail := validatePublicSearchRequestDetail(req); detail != "" {
 			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", detail)
@@ -188,6 +189,10 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Categories            []string            `json:"categories"`
 			Method                string              `json:"method"`
 			TradingSystem         string              `json:"trading_system"`
+			ProjectID             string              `json:"project_id"`
+			ProjectGroupKey       string              `json:"project_group_key"`
+			ProjectStage          string              `json:"project_stage"`
+			ProjectNoticeCount    *int64              `json:"project_notice_count"`
 			Buyer                 string              `json:"buyer"`
 			Agency                string              `json:"agency"`
 			ProjectOwner          string              `json:"project_owner"`
@@ -244,7 +249,9 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			parent = chunk.FactID
 		}
 		hasRichMeta := row.ProcurementCategory != "" || len(row.Categories) != 0 || row.Method != "" ||
-			row.TradingSystem != "" || row.Buyer != "" || row.Agency != "" || row.ProjectOwner != "" ||
+			row.TradingSystem != "" || row.ProjectID != "" || row.ProjectGroupKey != "" ||
+			row.ProjectStage != "" || row.ProjectNoticeCount != nil ||
+			row.Buyer != "" || row.Agency != "" || row.ProjectOwner != "" ||
 			len(row.Winners) != 0 || len(row.Candidates) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
 			len(row.LotNames) != 0 || len(row.ItemNames) != 0 || len(row.ItemSpecs) != 0 ||
 			len(row.Brands) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
@@ -257,6 +264,8 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			(org && !orgPhase && (after != "" || payload.NextAfter != "")) ||
 			row.Revision < 1 || row.Withdrawn == nil ||
 			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 ||
+			len(row.ProjectID) > 128 || len(row.ProjectGroupKey) > 128 || len(row.ProjectStage) > 64 ||
+			(row.ProjectNoticeCount != nil && *row.ProjectNoticeCount < 1) ||
 			len(row.LotNames) > 32 || len(row.ItemNames) > 32 || len(row.ItemSpecs) > 32 ||
 			len(row.Brands) > 32 || len(row.Requirements) > 32 || len(row.Scopes) > 32 ||
 			len(row.SMEPolicies) > 32 || len(row.EvaluationMethods) > 16 ||
@@ -287,6 +296,10 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Categories:            row.Categories,
 			Method:                row.Method,
 			TradingSystem:         row.TradingSystem,
+			ProjectID:             row.ProjectID,
+			ProjectGroupKey:       row.ProjectGroupKey,
+			ProjectStage:          row.ProjectStage,
+			ProjectNoticeCount:    row.ProjectNoticeCount,
 			Buyer:                 row.Buyer,
 			Agency:                row.Agency,
 			ProjectOwner:          row.ProjectOwner,

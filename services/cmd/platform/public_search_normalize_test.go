@@ -365,4 +365,53 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 			t.Fatalf("%s: expected validation error containing %q, got %q", tc.name, tc.wantSubstr, detail)
 		}
 	}
+
+	// Stage 1: group_by=project & project_stage Chinese alias normalization, validation, and facet labels.
+	projReq, projConflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		GroupBy:  "project",
+		Query: searchapi.PublicQuery{
+			ProjectID:     "  pp_01JXYZ00000000000000000001  ",
+			ProjectStage:  "已中标",
+			ProjectStages: []string{"已中标", "候选人公示"},
+		},
+	})
+	if projConflict != "" {
+		t.Fatalf("unexpected project stage conflict: %s", projConflict)
+	}
+	if projReq.Query.Kind != searchapi.PublicNotice ||
+		projReq.Query.ProjectID != "pp_01JXYZ00000000000000000001" ||
+		projReq.Query.ProjectStage != "awarded" ||
+		!slices.Equal(projReq.Query.ProjectStages, []string{"awarded", "candidate_published"}) {
+		t.Fatalf("unexpected normalized project request: %+v", projReq)
+	}
+	if detail := validatePublicSearchRequestDetail(projReq); detail != "" {
+		t.Fatalf("valid project request failed detail check: %s", detail)
+	}
+	_, disjointStageConflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{ProjectStage: "已中标", ProjectStages: []string{"招标中"}},
+	})
+	if !strings.Contains(disjointStageConflict, "无交集") {
+		t.Fatalf("expected disjoint project_stage conflict, got %q", disjointStageConflict)
+	}
+	if d := validatePublicSearchRequestDetail(searchapi.PublicSearchRequest{
+		PageSize: 10, GroupBy: "invalid",
+	}); !strings.Contains(d, "group_by=") {
+		t.Fatalf("expected invalid group_by detail, got %q", d)
+	}
+	if d := validatePublicSearchRequestDetail(searchapi.PublicSearchRequest{
+		PageSize: 10, Query: searchapi.PublicQuery{ProjectID: "ntc_123"},
+	}); !strings.Contains(d, "query.project_id=") {
+		t.Fatalf("expected invalid project_id detail, got %q", d)
+	}
+	stagePage := searchapi.PublicSearchPage{
+		Facets: &searchapi.PublicSearchFacets{
+			ProjectStages: []searchapi.PublicFacetBucket{{Value: "awarded", Count: 4}},
+		},
+	}
+	enrichPublicSearchPageLabels(&stagePage)
+	if stagePage.Facets.ProjectStages[0].Label != "已中标/成交" {
+		t.Fatalf("unexpected project_stage facet label: %+v", stagePage.Facets.ProjectStages[0])
+	}
 }
