@@ -192,6 +192,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Agency                string              `json:"agency"`
 			ProjectOwner          string              `json:"project_owner"`
 			Winners               []string            `json:"winners"`
+			Candidates            []string            `json:"candidates"`
 			SingleSourceSupplier  string              `json:"single_source_supplier"`
 			FundingSource         string              `json:"funding_source"`
 			LotNames              []string            `json:"lot_names"`
@@ -213,6 +214,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			AwardAmountCNY        *float64            `json:"award_amount_cny"`
 			EffectiveAmountCNY    *float64            `json:"effective_amount_cny"`
 			PublishedAt           *time.Time          `json:"published_at"`
+			ObservedAt            *time.Time          `json:"observed_at"`
 			BidSubmissionAt       *time.Time          `json:"bid_submission_at"`
 			DocObtainEndAt        *time.Time          `json:"doc_obtain_end_at"`
 			Title                 string              `json:"title"`
@@ -243,7 +245,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 		}
 		hasRichMeta := row.ProcurementCategory != "" || len(row.Categories) != 0 || row.Method != "" ||
 			row.TradingSystem != "" || row.Buyer != "" || row.Agency != "" || row.ProjectOwner != "" ||
-			len(row.Winners) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
+			len(row.Winners) != 0 || len(row.Candidates) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
 			len(row.LotNames) != 0 || len(row.ItemNames) != 0 || len(row.ItemSpecs) != 0 ||
 			len(row.Brands) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
 			len(row.SMEPolicies) != 0 || len(row.EvaluationMethods) != 0 ||
@@ -254,7 +256,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 		if (!fact && !isChunk && !org) || (orgPhase && !org) ||
 			(org && !orgPhase && (after != "" || payload.NextAfter != "")) ||
 			row.Revision < 1 || row.Withdrawn == nil ||
-			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 ||
+			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 ||
 			len(row.LotNames) > 32 || len(row.ItemNames) > 32 || len(row.ItemSpecs) > 32 ||
 			len(row.Brands) > 32 || len(row.Requirements) > 32 || len(row.Scopes) > 32 ||
 			len(row.SMEPolicies) > 32 || len(row.EvaluationMethods) > 16 ||
@@ -265,9 +267,9 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			(isChunk && !*row.Withdrawn && (row.Text == "" || utf8.RuneCountInString(row.Text) > 768 || len(row.Identifiers) > 4 || hasRichMeta)) ||
 			(org && !*row.Withdrawn && (len(row.Identifiers) != 2 || row.Identifiers[0] != row.Ref.ID ||
 				len(row.Identifiers[1]) != 18 || strings.TrimSpace(row.Title) == "" ||
-				row.Region != "" || row.NoticeType != "" || row.PublishedAt != nil || hasRichMeta)) ||
+				row.Region != "" || row.NoticeType != "" || row.PublishedAt != nil || row.ObservedAt != nil || hasRichMeta)) ||
 			(*row.Withdrawn && (len(row.Identifiers) != 0 || row.Region != "" || row.NoticeType != "" ||
-				row.PublishedAt != nil || row.Title != "" || row.Text != "" || hasRichMeta)) {
+				row.PublishedAt != nil || row.ObservedAt != nil || row.Title != "" || row.Text != "" || hasRichMeta)) {
 			return page, errors.New("public search owner export returned an invalid mutation")
 		}
 		if parent <= previous || row.Ref.ID <= lastID || (bound != "" && parent > bound) {
@@ -289,6 +291,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Agency:                row.Agency,
 			ProjectOwner:          row.ProjectOwner,
 			Winners:               row.Winners,
+			Candidates:            row.Candidates,
 			SingleSourceSupplier:  row.SingleSourceSupplier,
 			FundingSource:         row.FundingSource,
 			LotNames:              row.LotNames,
@@ -310,6 +313,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			AwardAmountCNY:        row.AwardAmountCNY,
 			EffectiveAmountCNY:    row.EffectiveAmountCNY,
 			PublishedAt:           row.PublishedAt,
+			ObservedAt:            row.ObservedAt,
 			BidSubmissionAt:       row.BidSubmissionAt,
 			DocObtainEndAt:        row.DocObtainEndAt,
 			Title:                 row.Title,

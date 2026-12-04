@@ -244,6 +244,8 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	award := 1180000.0
 	eff := 1250000.5
 	ddl := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	obs := time.Date(2026, 11, 20, 4, 0, 0, 0, time.UTC)
+	pub := time.Date(2026, 11, 18, 4, 0, 0, 0, time.UTC)
 	docEnd := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	consortium := false
 	authReq := true
@@ -261,6 +263,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 		Agency:                "安徽测试招标代理有限公司",
 		ProjectOwner:          "蜀山区建设中心",
 		Winners:               []string{"中标科技股份有限公司"},
+		Candidates:            []string{"中标科技股份有限公司", "第二候选股份有限公司"},
 		SingleSourceSupplier:  "迈瑞医疗国际有限公司",
 		FundingSource:         "财政资金",
 		LotNames:              []string{"标包一"},
@@ -280,6 +283,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 		BudgetCNY:             &budget,
 		AwardAmountCNY:        &award,
 		EffectiveAmountCNY:    &eff,
+		ObservedAt:            &obs,
 		BidSubmissionAt:       &ddl,
 		DocObtainEndAt:        &docEnd,
 		Title:                 "智慧医疗系统采购公告",
@@ -290,9 +294,16 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	}
 	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget ||
 		len(doc.Brands) != 1 || doc.AuthorizationRequired == nil || !*doc.AuthorizationRequired ||
+		len(doc.Candidates) != 2 || doc.ObservedAt == nil || !doc.ObservedAt.Equal(obs) ||
+		doc.EffectivePublishedAt == nil || !doc.EffectivePublishedAt.Equal(obs) ||
 		len(doc.SemanticTags) != 2 || len(doc.SearchKeywords) != 3 || len(doc.FlexibleAttributes) != 1 || doc.DecisionBrief == "" ||
 		doc.EffectiveAmountCNY == nil || *doc.EffectiveAmountCNY != eff || doc.DocObtainEndAt == nil || doc.Digest == "" {
 		t.Fatalf("rich metadata missing from document: %+v", doc)
+	}
+	m.PublishedAt = &pub
+	docPub, err := m.document()
+	if err != nil || docPub.EffectivePublishedAt == nil || !docPub.EffectivePublishedAt.Equal(pub) {
+		t.Fatalf("published_at should take precedence for effective_published_at: %+v err=%v", docPub, err)
 	}
 	// Withdrawn tombstones must clear all metadata fields cleanly.
 	m.Withdrawn = true
@@ -302,7 +313,8 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	}
 	if !tomb.Withdrawn || len(tomb.Region) != 0 || tomb.Buyer != "" || tomb.BudgetCNY != nil ||
 		tomb.EffectiveAmountCNY != nil || tomb.BidSubmissionAt != nil || tomb.DocObtainEndAt != nil ||
-		len(tomb.Winners) != 0 || len(tomb.Brands) != 0 || len(tomb.Requirements) != 0 ||
+		tomb.ObservedAt != nil || tomb.EffectivePublishedAt != nil ||
+		len(tomb.Winners) != 0 || len(tomb.Candidates) != 0 || len(tomb.Brands) != 0 || len(tomb.Requirements) != 0 ||
 		len(tomb.SemanticTags) != 0 || len(tomb.SearchKeywords) != 0 || len(tomb.FlexibleAttributes) != 0 || tomb.DecisionBrief != "" ||
 		tomb.ConsortiumAllowed != nil || tomb.AuthorizationRequired != nil || tomb.Title != "" {
 		t.Fatalf("withdrawn tombstone retained metadata: %+v", tomb)
@@ -333,7 +345,10 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 	}
 	for _, needle := range []string{
 		`"brands":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"candidates":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
 		`"search_keywords":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
+		`"observed_at":{"type":"date"}`,
+		`"effective_published_at":{"type":"date"}`,
 		`"dynamic":"strict"`,
 	} {
 		compact := strings.NewReplacer("\n", "", "\t", "", " ", "").Replace(createdBody)

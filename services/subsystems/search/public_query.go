@@ -74,7 +74,7 @@ func openSearchSort(sort api.PublicSort) []any {
 	switch normalizePublicSort(sort) {
 	case api.PublicSortPublishedDesc:
 		return []any{
-			map[string]any{"published_at": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]any{"effective_published_at": map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]string{"key": "asc"},
 		}
 	case api.PublicSortBudgetDesc:
@@ -129,7 +129,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		filters = append(filters, term("authorization_required", *q.AuthorizationRequired))
 	}
 	if dates := timeRange(q.From, q.Before); len(dates) != 0 {
-		filters = append(filters, map[string]any{"range": map[string]any{"published_at": dates}})
+		filters = append(filters, map[string]any{"range": map[string]any{"effective_published_at": dates}})
 	}
 	if deadlines := timeRange(q.DeadlineFrom, q.DeadlineBefore); len(deadlines) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"bid_submission_at": deadlines}})
@@ -181,7 +181,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	if q.Text != "" {
 		multiMatch := map[string]any{"multi_match": map[string]any{
 			"query":    q.Text,
-			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "decision_brief", "scopes", "item_specs", "text"},
+			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "candidates", "decision_brief", "scopes", "item_specs", "text"},
 			"type":     "cross_fields",
 			"operator": "and",
 		}}
@@ -196,7 +196,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	}
 	for _, field := range []struct{ name, value string }{
 		{"buyer", q.Buyer}, {"agency", q.Agency}, {"project_owner", q.ProjectOwner},
-		{"winners", q.Winner}, {"single_source_supplier", q.SingleSourceSupplier},
+		{"single_source_supplier", q.SingleSourceSupplier},
 		{"funding_source", q.FundingSource}, {"brands", q.Brand},
 		{"requirements", q.Requirement}, {"sme_policies", q.SMEPolicy},
 	} {
@@ -205,6 +205,15 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 				field.name: map[string]any{"query": field.value, "operator": "and"},
 			}})
 		}
+	}
+	if q.Winner != "" {
+		must = append(must, map[string]any{"bool": map[string]any{
+			"should": []any{
+				map[string]any{"match": map[string]any{"winners": map[string]any{"query": q.Winner, "operator": "and"}}},
+				map[string]any{"match": map[string]any{"candidates": map[string]any{"query": q.Winner, "operator": "and"}}},
+			},
+			"minimum_should_match": 1,
+		}})
 	}
 	if len(must) == 1 {
 		query["must"] = must[0]
@@ -384,7 +393,7 @@ var keywordMatchFields = []string{
 	"title^4", "item_names^3", "brands^3", "search_keywords^2.5",
 	"lot_names^2", "decision_brief^1.8", "semantic_tags^1.8",
 	"requirements^1.5", "flexible_attributes^1.2",
-	"buyer", "winners", "scopes", "item_specs", "text",
+	"buyer", "winners", "candidates", "scopes", "item_specs", "text",
 }
 
 // keywordMatchClause treats each keyword/phrase atomically (exact keyword subfields + phrase match)
@@ -433,8 +442,8 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
-				map[string]any{"exp": map[string]any{"published_at": map[string]any{"origin": origin, "offset": "2d", "scale": "10d", "decay": 0.5}}},
-				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "published_at"}}}}}, "weight": 0.3},
+				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "2d", "scale": "10d", "decay": 0.5}}},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "effective_published_at"}}}}}, "weight": 0.3},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"gt": origin}}}, "weight": 1.35},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.55},
 				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "decision_brief"}}, "weight": 1.1},
@@ -447,8 +456,13 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
-				map[string]any{"exp": map[string]any{"published_at": map[string]any{"origin": origin, "offset": "30d", "scale": "180d", "decay": 0.85}}},
-				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "winners"}}, "weight": 1.2},
+				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "30d", "scale": "180d", "decay": 0.85}}},
+				map[string]any{"filter": terms("notice_type", []string{"award", "candidate", "contract"}), "weight": 2.5},
+				map[string]any{"filter": terms("notice_type", []string{"tender", "amendment", "intent"}), "weight": 0.4},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{
+					"should":               []any{map[string]any{"exists": map[string]any{"field": "winners"}}, map[string]any{"exists": map[string]any{"field": "candidates"}}},
+					"minimum_should_match": 1,
+				}}, "weight": 1.2},
 				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "award_amount_cny"}}, "weight": 1.15},
 				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "brands"}}, "weight": 1.15},
 				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "decision_brief"}}, "weight": 1.1},
@@ -476,8 +490,8 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			"boost_mode": "multiply",
 			"functions": []any{
 				map[string]any{"field_value_factor": map[string]any{"field": "effective_amount_cny", "factor": 0.0001, "modifier": "log2p", "missing": 0}},
-				map[string]any{"exp": map[string]any{"published_at": map[string]any{"origin": origin, "offset": "3d", "scale": "14d", "decay": 0.5}}},
-				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "published_at"}}}}}, "weight": 0.3},
+				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "3d", "scale": "14d", "decay": 0.5}}},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "effective_published_at"}}}}}, "weight": 0.3},
 			},
 		}}
 	default:

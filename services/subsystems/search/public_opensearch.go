@@ -75,6 +75,7 @@ type PublicMutation struct {
 	Agency                string
 	ProjectOwner          string
 	Winners               []string
+	Candidates            []string
 	SingleSourceSupplier  string
 	FundingSource         string
 	LotNames              []string
@@ -96,6 +97,7 @@ type PublicMutation struct {
 	AwardAmountCNY        *float64
 	EffectiveAmountCNY    *float64
 	PublishedAt           *time.Time
+	ObservedAt            *time.Time
 	BidSubmissionAt       *time.Time
 	DocObtainEndAt        *time.Time
 	Title                 string
@@ -117,6 +119,7 @@ type publicDocument struct {
 	Agency                string        `json:"agency,omitempty"`
 	ProjectOwner          string        `json:"project_owner,omitempty"`
 	Winners               []string      `json:"winners,omitempty"`
+	Candidates            []string      `json:"candidates,omitempty"`
 	SingleSourceSupplier  string        `json:"single_source_supplier,omitempty"`
 	FundingSource         string        `json:"funding_source,omitempty"`
 	LotNames              []string      `json:"lot_names,omitempty"`
@@ -138,6 +141,8 @@ type publicDocument struct {
 	AwardAmountCNY        *float64      `json:"award_amount_cny,omitempty"`
 	EffectiveAmountCNY    *float64      `json:"effective_amount_cny,omitempty"`
 	PublishedAt           *time.Time    `json:"published_at,omitempty"`
+	ObservedAt            *time.Time    `json:"observed_at,omitempty"`
+	EffectivePublishedAt  *time.Time    `json:"effective_published_at,omitempty"`
 	BidSubmissionAt       *time.Time    `json:"bid_submission_at,omitempty"`
 	DocObtainEndAt        *time.Time    `json:"doc_obtain_end_at,omitempty"`
 	Title                 string        `json:"title,omitempty"`
@@ -217,6 +222,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.Agency = m.Agency
 		doc.ProjectOwner = m.ProjectOwner
 		doc.Winners = m.Winners
+		doc.Candidates = m.Candidates
 		doc.SingleSourceSupplier = m.SingleSourceSupplier
 		doc.FundingSource = m.FundingSource
 		doc.LotNames = m.LotNames
@@ -238,6 +244,12 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.AwardAmountCNY = m.AwardAmountCNY
 		doc.EffectiveAmountCNY = m.EffectiveAmountCNY
 		doc.PublishedAt = m.PublishedAt
+		doc.ObservedAt = m.ObservedAt
+		if m.PublishedAt != nil {
+			doc.EffectivePublishedAt = m.PublishedAt
+		} else {
+			doc.EffectivePublishedAt = m.ObservedAt
+		}
 		doc.BidSubmissionAt = m.BidSubmissionAt
 		doc.DocObtainEndAt = m.DocObtainEndAt
 		doc.Title = m.Title
@@ -277,6 +289,7 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "agency": {"type": "text", "analyzer": "cjk"},
 	      "project_owner": {"type": "text", "analyzer": "cjk"},
 	      "winners": {"type": "text", "analyzer": "cjk"},
+	      "candidates": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "single_source_supplier": {"type": "text", "analyzer": "cjk"},
 	      "funding_source": {"type": "text", "analyzer": "cjk"},
 	      "lot_names": {"type": "text", "analyzer": "cjk"},
@@ -298,6 +311,8 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "published_at": {"type": "date"},
+	      "observed_at": {"type": "date"},
+	      "effective_published_at": {"type": "date"},
 	      "bid_submission_at": {"type": "date"},
 	      "doc_obtain_end_at": {"type": "date"},
 	      "title": {"type": "text", "analyzer": "cjk"},

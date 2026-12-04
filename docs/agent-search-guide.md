@@ -28,14 +28,14 @@
 底层中文文本索引采用 OpenSearch 内置 `cjk` 二元分词器。若将长串自然语言或多个无关词汇直接传入模糊检索，可能受双字切分（如 `"服务器"` 拆为 `"服务"` + `"务器"`）或强制全词共现影响。系统提供**面向 Agent 的词组列表精确/短语原语**，对列表内每个词项以**原子方式**匹配：
 
 - 对 `search_keywords.raw`、`brands.raw`、`semantic_tags.raw`（及单词项时的 `identifiers`）执行大小写不敏感**整词精确匹配**；
-- 同时对 `title`、`item_names`、`brands`、`search_keywords`、`lot_names`、`decision_brief`、`semantic_tags`、`requirements`、`flexible_attributes`、`buyer`、`winners`、`scopes`、`item_specs`、`text` 执行 **`phrase` 顺序短语匹配**（要求二元词元紧邻且有序），规避跨词误召，并在平台 Authority 层对同批结构化字段与标引词作严格对齐复核。
+- 同时对 `title`、`item_names`、`brands`、`search_keywords`、`lot_names`、`decision_brief`、`semantic_tags`、`requirements`、`flexible_attributes`、`buyer`、`winners`、`candidates`、`scopes`、`item_specs`、`text` 执行 **`phrase` 顺序短语匹配**（要求二元词元紧邻且有序），规避跨词误召，并在平台 Authority 层对同批结构化字段与标引词作严格对齐复核。
 
 | 参数 | 逻辑语义 | 覆盖字段与典型用途 |
 |---|---|---|
-| `keywords_any` | 任意命中其一（`OR`） | 传入同义词、上下位词、英文缩写与别称列表（如 `["磁共振", "核磁", "MRI"]`），用于高召回并发扩展 |
+| `keywords_any` | 任意命中其一（`OR`） | 传入同义词、上下位词、英文缩写与别称列表（如 `["磁共振", "核磁", "MRI"]`、`["彩超", "超声", "B超"]`），用于高召回并发扩展 |
 | `keywords_all` | 必须全部同时命中（`AND`） | 传入共现约束词列表（如 `["医院", "CT"]`），用于跨实体的精准确认 |
 | `title_keywords` | 标题任意命中其一（`title` 短语 `OR`） | 仅在公告 `title` 内做短语匹配，相当于高精准 `intitle:` 约束 |
-| `exclude_keywords` | 全部排除（`NOT` / `must_not`） | 排除明确无关的业态或干扰项（如 `["保安", "保洁", "物业", "食堂"]`） |
+| `exclude_keywords` | 全部排除（`NOT` / `must_not`） | 排除明确无关的业态或干扰项（如医疗排除 `["维保", "维修", "保养", "全保", "保修", "耗材"]`、安防排除 `["保安", "门卫", "押运", "物业"]`） |
 | `text` | 自由文本全词 `AND` | 兼容简单文本查询；单词项时自动附带 `identifiers` 精确兜底 |
 | `identifier` | 标识精确检索 | 大小写不敏感匹配公告号、项目编号、审批文号、事实 ID 或统一社会信用代码（USCC） |
 
@@ -45,19 +45,20 @@
 
 ## 3. 结构化过滤维度目录
 
-所有单值与多值字段**支持直接传标准枚举码或常见中文别名/区域名称**（如 `"安徽省"`、`"合肥"`、`"长三角"`、`"公开招标"`、`"医疗器械"`），平台层会自动规范化并在有冲突时返回可定位的 `400` 说明：
+所有单值与多值字段**支持直接传标准枚举码或常见中文别名/区域名称**（如 `"安徽省"`、`"合肥"`、`"长三角"`、`"公开招标"`、`"医疗器械"`），平台层会自动规范化；若参数存在冲突、未知字段或传递了**无法识别的枚举/区划名称**，平台直接返回包含合法枚举/格式提示的 **`HTTP 400`** 便于自愈修正：
 
 1. **主体类型与领域**：`kind`（`notice` | `chunk` | `fact` | `entity`）、`domain`（如 `INF-PROC`、`INF-ORG`）。
 2. **行政区划（支持层级向下包含）**：`region`（单值）、`regions`（多值 `OR`）。传入省级或地市代码/中文名时自动匹配其下辖市、区县级数据；支持大区缩写（如 `长三角`、`大湾区`、`京津冀`、`成渝`、`华东`、`华南` 等）。
 3. **招采业务分类与阶段**：
-   - `notice_type` / `notice_types`：`tender`、`award`、`candidate`、`contract`、`intent`、`amendment`、`clarification`、`inquiry`、`consultation`、`negotiation`、`single_source`、`framework`、`prequalification` 等；
+   - `notice_type` / `notice_types`：`intent`、`plan`、`prequalification`、`tender`、`negotiation`、`consultation`、`inquiry`、`single_source`、`framework`、`amendment`、`clarification`、`termination`、`candidate`、`award`、`failure`、`contract`、`acceptance`、`price_limit`、`supplier_enrollment`；
    - `procurement_category` / `procurement_categories`：`goods`（货物）、`works`（工程）、`services`（服务）；
-   - `category` / `categories`：19 个行业主题分类（18 个垂直行业分类如 `medical_equipment`、`it_software`、`security_weak_current`、`construction_engineering`、`municipal_infrastructure`、`property_service`、`education_research` 等，以及兜底分类 `other`）；
+   - `category` / `categories`：全部 **19 个行业主题分类完整枚举**：
+     - `construction_engineering`（房屋建筑工程）、`municipal_infrastructure`（市政基础设施）、`water_conservancy_agriculture`（水利农林）、`electrical_power`（电力电气）、`consulting_design`（勘察设计监理）、`property_service`（物业管理服务）、`environmental_protection`（环保环卫水务）、`transport_logistics`（交通运输物流）、`financial_legal_admin`（金融法律审计）、`it_software`（信息化软件）、`security_weak_current`（安防弱电集成）、`medical_equipment`（医疗器械设备）、`industrial_equipment`（工业机电设备）、`education_research`（教育科研仪器）、`building_materials`（建筑材料）、`office_supplies`（办公设备家具）、`food_catering`（食堂食材餐饮）、`vehicles_fuel`（车辆燃油）、`other`（其他）；
    - `method` / `methods`：采购方式（`open_tender`、`invited_tender`、`negotiation`、`consultation`、`inquiry`、`single_source`、`framework`、`comparison`、`direct`、`e_mall`、`selection`、`other`）；
    - `trading_system` / `trading_systems`：`government_procurement`（政采）、`construction_bidding`（工程）、`soe_procurement`（国企采购）；
    - `evaluation_method` / `evaluation_methods`：`comprehensive_scoring`（综合评分法）、`lowest_price`（最低评标价法）、`other`。
 4. **组织与文本专项过滤**（字段内按分词 `AND` 匹配）：
-   `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（中标人）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
+   `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（同时检索 `award` 中标人与 `candidate` 候选人）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌，建议做全量监控时与 `keywords_any` 配合）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
 5. **准入布尔标记**：
    - `consortium_allowed`（`true` | `false`）：是否允许联合体投标；
    - `authorization_required`（`true` | `false`）：是否明确要求原厂/品牌授权。
@@ -67,7 +68,7 @@
    - `min_award_cny` / `max_award_cny`（中标/合同金额）；
    - `min_amount_cny` / `max_amount_cny`（有效金额，按 `预算 -> 最高限价 -> 中标/合同额` 优先级归并）。
 7. **时间窗口（RFC 3339 时间戳，`*_from` 含边界，`*_before` 排除边界）**：
-   - `from` / `before`：发布时间 `published_at`；
+   - `from` / `before`：有效发布时间（优先 `published_at`，缺失时自动回退至采集观察时间 `observed_at`）；
    - `deadline_from` / `deadline_before`：投标/响应截止时间 `bid_submission_at`；
    - `doc_obtain_from` / `doc_obtain_before`：采购文件获取截止时间 `doc_obtain_end_at`。
 
@@ -79,12 +80,12 @@
 
 | `sort` 值 | 适用意图 | 排序规则 / 复合打分逻辑 |
 |---|---|---|
-| `opportunity` | 寻找可参与的最新商机线索 | 基础相关性 × 发布时间指数衰减（2 天内满权重，`scale=10d, decay=0.5`；无发布时间降权 `0.3`）× **仍在截标期内**（`bid_submission_at > anchor` 权重 `1.35`，已过截止期 `0.55`）× **信息完整度**（含 `decision_brief` `1.1`、含 `effective_amount_cny` `1.1`） |
-| `research` | 历史行情调研、中标复盘与竞品情报 | 基础相关性 × 极缓时间衰减（30 天内无衰减，`scale=180d, decay=0.85`）× **结果情报完整度**（含 `winners` `1.2`、含 `award_amount_cny` `1.15`、含 `brands` `1.15`、含 `decision_brief` `1.1`） |
-| `urgent` | 临近截标的紧急商机排查 | 基础相关性 × **距截标越近越靠前**（未截止标按 `bid_submission_at` 指数衰减 `offset=1d, scale=5d, decay=0.5, weight=2.0`；已过期或无截止日降权至 `0.15`） |
-| `high_value` | 高相关性下的大额项目发现 | 基础相关性 × **对数金额加权**（`log2p(effective_amount_cny * 0.0001)`，避免超大单完全压制文本不相关的结果）× 发布时间衰减（3 天内满权重，`scale=14d, decay=0.5`；无发布时间 `0.3`） |
+| `opportunity` | 寻找可参与的最新商机线索 | 基础相关性 × 有效发布时间指数衰减（优先 `published_at`，缺省自动回退 `observed_at`；2 天内满权重，`scale=10d, decay=0.5`）× **仍在截标期内**（`bid_submission_at > anchor` 权重 `1.35`，已过截止期 `0.55`）× **信息完整度**（`decision_brief` `1.1`、`effective_amount_cny` `1.1`） |
+| `research` | 历史行情调研、中标复盘与竞品情报 | 基础相关性 × 极缓时间衰减（30 天内无衰减，`scale=180d, decay=0.85`）× **结果阶段强加权**（`award`/`candidate`/`contract` `2.5`、`tender`/`amendment`/`intent` `0.4`；做纯中标统计仍可显式限 `notice_types`）× **结果情报完整度**（`winners` 或 `candidates` `1.2`、`award_amount_cny` `1.15`、`brands` `1.15`、`decision_brief` `1.1`） |
+| `urgent` | 临近截标的紧急商机排查 | 基础相关性 × **距截标越近越靠前**（未截止标按 `bid_submission_at` 指数衰减 `offset=0s, scale=5d, decay=0.5, weight=2.0`；已过期或无截止日降权至 `0.15`） |
+| `high_value` | 高相关性下的大额项目发现 | 基础相关性 × **对数金额加权**（`log2p(effective_amount_cny * 0.0001)`，避免超大单完全压制文本不相关的结果）× 有效发布时间衰减（3 天内满权重，`scale=14d, decay=0.5`） |
 | `relevance` | 默认纯文本相关性排序 | 按加权多字段相关性 `_score` 降序、文档键升序 |
-| `published_desc` | 纯最新公告浏览 | 按 `published_at` 降序（缺失置后） |
+| `published_desc` | 纯最新公告浏览 | 按有效发布时间 `effective_published_at` 降序（缺失置后） |
 | `budget_desc` | 纯金额规模排查 | 按 `effective_amount_cny` 降序（缺失置后） |
 | `deadline_asc` | 纯截标时间浏览 | 按 `bid_submission_at` 升序（缺失置后） |
 
@@ -101,3 +102,11 @@
 2. **分面（`facets`）与统计值**：
    - 首页响应返回的 `total_hits` 和 `facets` 反映当前条件下的全局分布，Agent 可据此判断是否需要补充同义词、收窄 `regions`/`categories` 或拆分子查询。
    - 当某页所有原始候选因权限或最新事实版本冲突被 Authority 全部拦截且未返回任何结果时，`total_hits` 会安全归零且不返回 `facets`。
+
+---
+
+## 6. 场景预设入口（`GET /v1/search/presets`）
+
+除直接构造 `POST /v1/search` 外，平台网关（`:8090`）还提供岗位化预制模板入口：
+- **接口**：`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`（角色支持 `ROLE-BIDDER`、`ROLE-MFR`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` / `tier=primary|enriched` 过滤）。
+- **用途**：Agent 可直接拉取可立即执行的 `request` 模板（如 `本周可投机会`、`百万级大额在招`、`刚中标总包（供货切入）`、`原厂授权与品牌监控` 等），并在此基础上叠加 `keywords_any` / `exclude_keywords` 或切换 `sort` 发起细粒度探查。

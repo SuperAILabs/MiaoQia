@@ -256,19 +256,23 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 		t.Fatalf("expected context_not_initialized to be cached for 30s, got %d calls", contextCalls)
 	}
 
-	// Verify ROLE-DEALER includes SP-TENDER-PRICE-BENCHMARK, and ROLE-INTEGRATOR includes SP-TENDER-AUTH-BRAND without required brand slot.
+	// Verify ROLE-DEALER includes SP-TENDER-PRICE-BENCHMARK and SP-TENDER-LARGE-BID, and ROLE-INTEGRATOR includes SP-TENDER-AUTH-BRAND without required brand slot.
 	resDealer, err := svc.ListSearchPresets(user, "ROLE-DEALER", "", "", false)
-	if err != nil || len(resDealer.Presets) != 8 {
-		t.Fatalf("expected 8 presets for ROLE-DEALER, got len=%d err=%v", len(resDealer.Presets), err)
+	if err != nil || len(resDealer.Presets) != 9 {
+		t.Fatalf("expected 9 presets for ROLE-DEALER, got len=%d err=%v", len(resDealer.Presets), err)
 	}
 	foundBench := false
+	foundLargeBid := false
 	for _, p := range resDealer.Presets {
 		if p.ID == "SP-TENDER-PRICE-BENCHMARK" {
 			foundBench = true
 		}
+		if p.ID == "SP-TENDER-LARGE-BID" {
+			foundLargeBid = true
+		}
 	}
-	if !foundBench {
-		t.Fatal("expected ROLE-DEALER presets to include SP-TENDER-PRICE-BENCHMARK")
+	if !foundBench || !foundLargeBid {
+		t.Fatalf("expected ROLE-DEALER presets to include SP-TENDER-PRICE-BENCHMARK and SP-TENDER-LARGE-BID (bench=%v large_bid=%v)", foundBench, foundLargeBid)
 	}
 
 	resInt, err := svc.ListSearchPresets(user, "ROLE-INTEGRATOR", "", "", false)

@@ -1365,4 +1365,62 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	}, chunkRef); err != nil || hit.Ref.ID != "" {
 		t.Fatalf("chunk keyword exclude parity failed: hit=%+v err=%v", hit, err)
 	}
+
+	// Slice 4A parity: Winner filter matches candidate notice's ranked bidders,
+	// observed_at satisfies From/Before when published_at is absent without leaking into Summary.PublishedAt,
+	// and mutation decode retains candidates + observed_at.
+	obsTime := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
+	obsRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:anhui"],
+		"notice_type": "candidate",
+		"observed_at": "2026-12-03T04:00:00Z",
+		"title": {"value": "某医院信息化项目候选人公示"},
+		"lots": [{
+			"lot_key": "1",
+			"bid_results": [
+				{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "山西一建集团有限公司"}}
+			]
+		}]
+	}`
+	var obsFields publicFactFields
+	if err := json.Unmarshal([]byte(obsRaw), &obsFields); err != nil {
+		t.Fatal(err)
+	}
+	fromCut := obsTime.Add(-time.Hour)
+	beforeCut := obsTime.Add(time.Hour)
+	obsRef := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	obsDisc := map[string]bool{"public:anhui": true}
+	if !obsFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Winner: "山西一建集团有限公司", From: &fromCut, Before: &beforeCut}, obsRef, obsDisc) {
+		t.Fatal("expected Slice 4A winner match on candidate notice and observed_at From/Before fallback")
+	}
+	obsHit := buildNoticeHit(obsRef, obsFields)
+	if obsHit.Summary == nil || obsHit.Summary.PublishedAt != nil || len(obsHit.Summary.Candidates) != 1 {
+		t.Fatalf("expected Summary.PublishedAt to remain nil when falling back to observed_at: %+v", obsHit.Summary)
+	}
+	mutJSON := `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":false,"notice_type":"candidate","candidates":["山西一建集团有限公司"],"observed_at":"2026-12-03T04:00:00Z","title":"候选人公示"}]}`
+	decodedPage, err := decodePublicMutationPage(strings.NewReader(mutJSON), "")
+	if err != nil || len(decodedPage.Mutations) != 1 || len(decodedPage.Mutations[0].Candidates) != 1 || decodedPage.Mutations[0].ObservedAt == nil {
+		t.Fatalf("expected decodePublicMutationPage to retain candidates & observed_at: %+v err=%v", decodedPage, err)
+	}
+	tooManyCands := make([]string, 65)
+	for i := range tooManyCands {
+		tooManyCands[i] = "cand"
+	}
+	tooManyCandsJSON, _ := json.Marshal(tooManyCands)
+	for _, neg := range []struct {
+		name string
+		raw  string
+	}{
+		{"too_many_candidates", `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":false,"candidates":` + string(tooManyCandsJSON) + `,"title":"x"}]}`},
+		{"withdrawn_observed_at", `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":true,"observed_at":"2026-12-03T04:00:00Z"}]}`},
+		{"withdrawn_candidates", `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":true,"candidates":["a"]}]}`},
+		{"entity_observed_at", `{"next_after":"","mutations":[{"ref":{"kind":"entity","domain":"INF-ORG","id":"` + testPublicOrg + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicOrg + `","91340100MA2ABCDEFG"],"observed_at":"2026-12-03T04:00:00Z","title":"测试企业"}]}`},
+		{"chunk_candidates", `{"next_after":"","mutations":[{"ref":{"kind":"chunk","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001~00","version":"1"},"revision":1,"withdrawn":false,"candidates":["a"],"text":"片段"}]}`},
+	} {
+		if _, err := decodePublicMutationPage(strings.NewReader(neg.raw), ""); err == nil {
+			t.Fatalf("%s: expected decodePublicMutationPage error, got nil", neg.name)
+		}
+	}
 }

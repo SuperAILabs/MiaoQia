@@ -27,7 +27,7 @@ search_presets:
       name: 百万级大额在招
       say: 有效金额 100 万元以上、尚在投标期内的重点公开招标与资审项目，按金额从高到低排序
       objective: APP-TENDER.A01
-      roles: [ROLE-BIDDER, ROLE-PRIME, ROLE-MFR]
+      roles: [ROLE-BIDDER, ROLE-PRIME, ROLE-MFR, ROLE-DEALER]
       tier: primary
       sort: budget_desc
       page_size: 20

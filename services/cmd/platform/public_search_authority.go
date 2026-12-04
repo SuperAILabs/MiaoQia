@@ -560,6 +560,7 @@ type publicFactFields struct {
 	AwardAmount          *publicMoneyField                      `json:"award_amount"`
 	ResultDetailsPending bool                                   `json:"result_details_pending"`
 	PublishedAt          *contracts.Instant                     `json:"published_at"`
+	ObservedAt           *time.Time                             `json:"observed_at"`
 	SubjectCategories    []struct {
 		Category publicCategoryCode `json:"category"`
 	} `json:"subject_categories"`
@@ -1806,8 +1807,14 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		!orgNameMatches(f.SingleSourceSupplier, q.SingleSourceSupplier) {
 		return false
 	}
-	if q.Winner != "" && !tokensMatchAny(winnerNames, q.Winner) {
-		return false
+	if q.Winner != "" {
+		cands := f.candidates()
+		competitors := make([]string, 0, len(winnerNames)+len(cands))
+		competitors = append(competitors, winnerNames...)
+		competitors = append(competitors, cands...)
+		if !tokensMatchAny(competitors, q.Winner) {
+			return false
+		}
 	}
 	if q.FundingSource != "" && !tokensMatchAny([]string{f.FundingSource.Value}, q.FundingSource) {
 		return false
@@ -1852,9 +1859,10 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		}
 	}
 	if q.From != nil || q.Before != nil {
-		if f.PublishedAt == nil || f.PublishedAt.Value.IsZero() ||
-			(q.From != nil && f.PublishedAt.Value.Before(*q.From)) ||
-			(q.Before != nil && !f.PublishedAt.Value.Before(*q.Before)) {
+		pubAt, hasPub := f.effectivePublishedAt()
+		if !hasPub ||
+			(q.From != nil && pubAt.Before(*q.From)) ||
+			(q.Before != nil && !pubAt.Before(*q.Before)) {
 			return false
 		}
 	}
@@ -1879,4 +1887,14 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		return false
 	}
 	return q.Text == "" || tokensMatchAny(searchable, q.Text)
+}
+
+func (f publicFactFields) effectivePublishedAt() (time.Time, bool) {
+	if f.PublishedAt != nil && !f.PublishedAt.Value.IsZero() {
+		return f.PublishedAt.Value, true
+	}
+	if f.ObservedAt != nil && !f.ObservedAt.IsZero() {
+		return *f.ObservedAt, true
+	}
+	return time.Time{}, false
 }

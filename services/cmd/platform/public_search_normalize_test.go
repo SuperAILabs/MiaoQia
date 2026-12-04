@@ -341,4 +341,28 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 	if detail := validatePublicSearchRequestDetail(blankKW); detail == "" {
 		t.Fatal("expected blank element in keywords_any to fail detail validation")
 	}
+
+	// Unknown enum codes or unmapped region strings return self-healing 400 validation details.
+	for _, tc := range []struct {
+		name       string
+		query      searchapi.PublicQuery
+		wantSubstr string
+	}{
+		{"unknown_categories", searchapi.PublicQuery{Categories: []string{"security_monitoring"}}, "security_weak_current"},
+		{"unknown_category", searchapi.PublicQuery{Category: "bad_cat"}, "query.category="},
+		{"unknown_notice_type", searchapi.PublicQuery{NoticeType: "bad_notice"}, "query.notice_type="},
+		{"unknown_notice_types", searchapi.PublicQuery{NoticeTypes: []string{"tender", "bad_notice"}}, "query.notice_types[1]="},
+		{"unknown_proc_cat", searchapi.PublicQuery{ProcurementCategory: "software"}, "goods, services, works"},
+		{"unknown_method", searchapi.PublicQuery{Method: "magic_bid"}, "open_tender"},
+		{"unknown_trading_system", searchapi.PublicQuery{TradingSystem: "private_bid"}, "government_procurement"},
+		{"unknown_eval_method", searchapi.PublicQuery{EvaluationMethod: "random"}, "comprehensive_scoring"},
+		{"unknown_region", searchapi.PublicQuery{Region: "火星省"}, "query.region="},
+		{"unknown_regions", searchapi.PublicQuery{Regions: []string{"340100", "火星市"}}, "query.regions[1]="},
+	} {
+		normInvalid, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{PageSize: 10, Query: tc.query})
+		detail := validatePublicSearchRequestDetail(normInvalid)
+		if detail == "" || !strings.Contains(detail, tc.wantSubstr) {
+			t.Fatalf("%s: expected validation error containing %q, got %q", tc.name, tc.wantSubstr, detail)
+		}
+	}
 }

@@ -103,7 +103,7 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 			}
 			for _, field := range []string{`"领航项目"`, `"identifiers":{"case_insensitive":true,"value":"P-01"}`, `"ref.kind":"fact"`,
 				`"ref.domain":"procurement"`, `"region":"340000"`, `"notice_type":"award"`,
-				`"withdrawn":false`, `"published_at":{"gte":"2026-11-01T00:00:00Z"}`} {
+				`"withdrawn":false`, `"effective_published_at":{"gte":"2026-11-01T00:00:00Z"}`} {
 				if !bytes.Contains(query.Query, []byte(field)) {
 					t.Errorf("missing query constraint %s in %s", field, query.Query)
 				}
@@ -625,7 +625,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 	// 4. published_desc and deadline_asc accept epoch-millis and MinInt64 missing sentinels cleanly.
 	sortVal = int64(-9223372036854775808)
 	for mode, expectedSort := range map[api.PublicSort]string{
-		api.PublicSortPublishedDesc: `"sort":[{"published_at":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
+		api.PublicSortPublishedDesc: `"sort":[{"effective_published_at":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
 		api.PublicSortDeadlineAsc:   `"sort":[{"bid_submission_at":{"missing":"_last","order":"asc"}},{"key":"asc"}]`,
 	} {
 		p, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 1, Sort: mode, Query: api.PublicQuery{Kind: api.PublicNotice}})
@@ -845,7 +845,8 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		`"search_keywords^2.5"`,
 		`"match_phrase":{"title":{"query":"设备采购"}}`,
 		`"must_not":[`,
-		`"offset":"2d","origin":"`,
+		`"effective_published_at":{"decay":0.5,"offset":"2d","origin":"`,
+		`"exists":{"field":"effective_published_at"}`,
 		`"scale":"10d"`,
 		`"weight":0.3`,
 		`"weight":1.35`,
@@ -893,8 +894,13 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		absent  []string
 	}{
 		{
-			sort:    api.PublicSortResearch,
-			needles: []string{`"function_score":`, `"offset":"30d"`, `"scale":"180d"`, `"exists":{"field":"winners"}`, `"exists":{"field":"award_amount_cny"}`},
+			sort: api.PublicSortResearch,
+			needles: []string{
+				`"function_score":`, `"effective_published_at":{"decay":0.85,"offset":"30d"`, `"scale":"180d"`,
+				`"notice_type":["award","candidate","contract"]`, `"weight":2.5`,
+				`"notice_type":["tender","amendment","intent"]`, `"weight":0.4`,
+				`"exists":{"field":"candidates"}`, `"exists":{"field":"winners"}`, `"exists":{"field":"award_amount_cny"}`,
+			},
 		},
 		{
 			sort:    api.PublicSortUrgent,
@@ -902,7 +908,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		},
 		{
 			sort:    api.PublicSortHighValue,
-			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":0,"modifier":"log2p"}`, `"offset":"3d"`, `"scale":"14d"`},
+			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":0,"modifier":"log2p"}`, `"effective_published_at":{"decay":0.5,"offset":"3d"`, `"exists":{"field":"effective_published_at"}`, `"scale":"14d"`},
 		},
 		{
 			sort:    api.PublicSortRelevance,
@@ -992,5 +998,19 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 	}
 	if dsl := capturedBodies[beforeLen]; bytes.Contains(dsl, []byte(`"match_all"`)) || !bytes.Contains(dsl, []byte(`"must":`)) {
 		t.Fatalf("keyword query should preserve keyword must without match_all: %s", dsl)
+	}
+
+	// 5. Winner filter matches both winners and candidates in OpenSearch DSL.
+	beforeLen = len(capturedBodies)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 2,
+		Sort:     api.PublicSortResearch,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Winner: "山西一建集团有限公司"},
+	}); err != nil {
+		t.Fatalf("winner search failed: %v", err)
+	}
+	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"winners":{"operator":"and","query":"山西一建集团有限公司"}`)) ||
+		!bytes.Contains(dsl, []byte(`"candidates":{"operator":"and","query":"山西一建集团有限公司"}`)) {
+		t.Fatalf("winner search missing dual winners/candidates should clause: %s", dsl)
 	}
 }

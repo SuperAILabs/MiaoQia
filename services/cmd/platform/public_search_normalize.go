@@ -777,10 +777,71 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 			}
 		}
 	}
+	if q.Region != "" && !isSixDigits(q.Region) {
+		return fmt.Sprintf("query.region=%q 无效，请传入6位行政区划代码或有效的省/市/区县/大区名称（如 安徽省、合肥、长三角）", q.Region)
+	}
+	for idx, reg := range q.Regions {
+		if !isSixDigits(reg) {
+			return fmt.Sprintf("query.regions[%d]=%q 无效，请传入6位行政区划代码或有效的省/市/区县/大区名称（如 安徽省、合肥、长三角）", idx, reg)
+		}
+	}
+	for _, spec := range []struct {
+		singleName string
+		singleVal  string
+		sliceName  string
+		sliceVals  []string
+		allowed    string
+		has        func(string) bool
+	}{
+		{"query.notice_type", q.NoticeType, "query.notice_types", q.NoticeTypes, sortedMapKeys(noticeTypeCodeLabels), func(v string) bool { return noticeTypeCodeLabels[v] != "" }},
+		{"query.procurement_category", q.ProcurementCategory, "query.procurement_categories", q.ProcurementCategories, sortedMapKeys(procurementCategoryCodeLabels), func(v string) bool { return procurementCategoryCodeLabels[v] != "" }},
+		{"query.category", q.Category, "query.categories", q.Categories, sortedMapKeys(subjectCategoryCodeLabels), func(v string) bool { return subjectCategoryCodeLabels[v] != "" }},
+		{"query.method", q.Method, "query.methods", q.Methods, sortedBoolKeys(validMethodCodes), func(v string) bool { return validMethodCodes[v] }},
+		{"query.trading_system", q.TradingSystem, "query.trading_systems", q.TradingSystems, sortedBoolKeys(validTradingSystemCodes), func(v string) bool { return validTradingSystemCodes[v] }},
+		{"query.evaluation_method", q.EvaluationMethod, "query.evaluation_methods", q.EvaluationMethods, sortedBoolKeys(validEvaluationMethodCodes), func(v string) bool { return validEvaluationMethodCodes[v] }},
+	} {
+		if spec.singleVal != "" && !spec.has(spec.singleVal) {
+			return fmt.Sprintf("%s=%q 无效，支持: %s", spec.singleName, spec.singleVal, spec.allowed)
+		}
+		for idx, val := range spec.sliceVals {
+			if !spec.has(val) {
+				return fmt.Sprintf("%s[%d]=%q 无效，支持: %s", spec.sliceName, idx, val, spec.allowed)
+			}
+		}
+	}
 	return ""
 }
 
+func sortedMapKeys(m map[string]string) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, ", ")
+}
+
+func sortedBoolKeys(m map[string]bool) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, ", ")
+}
+
 var (
+	validMethodCodes = map[string]bool{
+		"open_tender": true, "invited_tender": true, "negotiation": true, "consultation": true,
+		"inquiry": true, "single_source": true, "framework": true, "comparison": true,
+		"direct": true, "e_mall": true, "other": true, "selection": true,
+	}
+	validTradingSystemCodes = map[string]bool{
+		"government_procurement": true, "construction_bidding": true, "soe_procurement": true,
+	}
+	validEvaluationMethodCodes = map[string]bool{
+		"lowest_price": true, "comprehensive_scoring": true, "other": true,
+	}
 	noticeTypeCodeLabels = map[string]string{
 		"intent": "采购意向", "plan": "招标计划", "prequalification": "资格预审",
 		"tender": "招标公告", "negotiation": "竞争性谈判", "consultation": "竞争性磋商",
