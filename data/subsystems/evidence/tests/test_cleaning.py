@@ -1745,3 +1745,263 @@ def test_slice4b_priority0_fast_lane_adaptive_effort_and_validation_label(cleani
         label = _sanitize_exception_label(exc)
         assert label == "ValidationError:title_quote"
         assert "12345" not in label
+
+
+def test_llm_proposer_validation_error_bounded_retry_and_sanitized_logs(caplog):
+    import logging
+    from pydantic import BaseModel, ConfigDict, ValidationError
+    from miaoqia.evidence.infrastructure.llm_proposer import (
+        _sanitize_exception_label,
+        _validation_error_diagnostic,
+    )
+
+    class _DummySchema(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        title_quote: str
+
+    try:
+        _DummySchema.model_validate_json("{SECRET_RAW_TEXT")
+    except ValidationError as exc:
+        assert _sanitize_exception_label(exc) == "ValidationError:json_invalid"
+        schema_title, loc, err_type = _validation_error_diagnostic(exc)
+        assert schema_title == "_DummySchema"
+        assert loc == "root"
+        assert err_type == "json_invalid"
+        assert "SECRET_RAW_TEXT" not in schema_title + loc + err_type
+
+    ok_payload = {
+        "is_procurement_notice": False, "notice_type": None,
+        "procurement_category": None, "trading_system": None, "method": None,
+        "title_quote": None, "amendment_summary_quote": None,
+        "notice_code_quote": None, "project_code_quote": None,
+        "approval_code_quote": None, "funding_source_quote": None,
+        "buyer_quote": None, "buyer_uscc_quote": None,
+        "agency_quote": None, "agency_uscc_quote": None,
+        "project_owner_quote": None, "project_owner_uscc_quote": None,
+        "single_source_supplier_quote": None, "single_source_supplier_uscc_quote": None,
+        "budget_quote": None, "max_price_quote": None, "award_amount_quote": None,
+        "published_at_quote": None, "location_quote": None,
+        "result_details_pending_quote": None,
+        "contacts": [], "subject_categories": [], "flexible_attributes": [],
+        "semantic_tags": [], "search_keywords": [], "decision_brief": None,
+        "contract": None, "lots": [],
+    }
+    resp_ok = {
+        "id": "resp_val_ok",
+        "object": "response",
+        "created_at": 1700000000,
+        "model": "gpt-6-luna",
+        "status": "completed",
+        "output": [{
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": json.dumps(ok_payload), "annotations": []}],
+        }],
+    }
+    state = {"calls": 0, "fail_until": 1}
+
+    class ValidationHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(ln)
+            state["calls"] += 1
+            if state["calls"] <= state["fail_until"]:
+                bad_resp = {
+                    "id": "resp_val_ok",
+                    "object": "response",
+                    "created_at": 1700000000,
+                    "model": "gpt-6-luna",
+                    "status": "completed",
+                    "output": [{
+                        "id": "msg_bad",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": '{"truncated_SENSITIVE_LEAK": 1', "annotations": []}],
+                    }],
+                }
+                body = (
+                    f"event: response.created\ndata: {json.dumps({'type': 'response.created', 'sequence_number': 0, 'response': {**resp_ok, 'status': 'in_progress', 'output': []}})}\n\n"
+                    f"event: response.completed\ndata: {json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': bad_resp})}\n\n"
+                ).encode("utf-8")
+            else:
+                body = (
+                    f"event: response.created\ndata: {json.dumps({'type': 'response.created', 'sequence_number': 0, 'response': {**resp_ok, 'status': 'in_progress', 'output': []}})}\n\n"
+                    f"event: response.completed\ndata: {json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': resp_ok})}\n\n"
+                ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), ValidationHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        doc = Document({
+            "snapshot_ref": "snp_" + "E" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{"index": 0, "kind": "heading", "text": "采购公告 SENSITIVE_DOC_BODY"}],
+        })
+        proposer = OpenAICompatibleProposer(
+            base_url=f"http://127.0.0.1:{srv.server_port}/v1",
+            api_key="secret-api-key",
+            model="gpt-6-luna",
+            timeout_seconds=10.0,
+            reasoning_effort="low",
+            max_retries=4,
+            retry_backoff_seconds=0.0,
+            min_interval_seconds=0.0,
+        )
+        with caplog.at_level(logging.WARNING, logger="miaoqia.evidence.llm_proposer"):
+            out = proposer.propose_with_usage(doc)
+        assert out.status == "ok"
+        assert state["calls"] == 2
+        assert any("responses stream validation error" in r.message and "last_event=response.created" in r.message for r in caplog.records)
+        combined = "\n".join(r.message for r in caplog.records)
+        assert "SENSITIVE_LEAK" not in combined
+        assert "SENSITIVE_DOC_BODY" not in combined
+        assert "secret-api-key" not in combined
+
+        # Persistent ValidationError is bounded at min(2, max_retries) = 2 retries -> 3 total attempts.
+        caplog.clear()
+        state["calls"] = 0
+        state["fail_until"] = 99
+        out_err = proposer.propose_with_usage(doc)
+        assert out_err.status == "error"
+        assert out_err.error.startswith("ValidationError:")
+        assert state["calls"] == 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(5)
+
+
+def test_reextract_rule_upgrades_include_unmatched_and_cli_flags(cleaning_env, monkeypatch):
+    from datetime import timedelta
+    from miaoqia.evidence import clean as clean_cli
+    from miaoqia.kernel import ids
+
+    database, store, pipeline, _dsns = cleaning_env
+    bare_pipeline = Pipeline(store, [])
+    base_time = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+
+    # 1) Unmatched 0-revision snapshot -> must be skipped when include_unmatched=False.
+    snap_zero = _ingest(
+        database,
+        bare_pipeline,
+        Artifact(
+            source_id="bfjsjt-tender",
+            source_key="notice:unmatched-zero",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>三利房屋-测试物资集采任务 去报名</h1>
+              <p>需求单位：新疆三利建筑有限责任公司->施工部</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=base_time,
+            source_url="https://zb.bfjsjt.com/zero",
+        ),
+    )
+
+    # 2) Snapshot having ONLY a proc.llm-cleaner@0.7.0 revision -> must ALSO be skipped when include_unmatched=False.
+    snap_llm_only = _ingest(
+        database,
+        bare_pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:llm-only-skip",
+            media_type="text/html",
+            raw="<html><body><h1>系统维护公告</h1><p>停机维护。</p></body></html>".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=base_time + timedelta(minutes=1),
+            source_url="https://example.gov.cn/llm-only",
+        ),
+    )
+
+    # 3) Snapshot having an older deterministic rule extractor (proc.tender-notice@0.5.0) -> MUST be scanned & upgraded!
+    snap_old_rule = _ingest(
+        database,
+        bare_pipeline,
+        Artifact(
+            source_id="bfjsjt-tender",
+            source_key="notice:old-rule-upgrade",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>三利房屋-胡杨河市老规则升级建设项目物资集采钢材任务 去报名</h1>
+              <p>招标编号：CGRW-2026-009999</p>
+              <p>需求单位：新疆三利建筑有限责任公司->物资部</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=base_time + timedelta(minutes=2),
+            source_url="https://zb.bfjsjt.com/detail/999",
+        ),
+    )
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        for sid, extractor_ref, doc_key in (
+            (snap_llm_only.snapshot_ref, "proc.llm-cleaner@0.7.0", "notice:llm-only-skip"),
+            (snap_old_rule.snapshot_ref, "proc.tender-notice@0.5.0", "notice:old-rule-upgrade"),
+        ):
+            payload = {
+                "info_domain": "INF-PROC",
+                "notice_type": "tender",
+                "title": {"value": f"占位标题-{doc_key}"},
+            }
+            conn.execute(
+                text("""
+                    INSERT INTO evd_extraction_revisions (
+                        id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings
+                    ) VALUES (
+                        :id, :sid, :ext, 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb
+                    )
+                """),
+                {
+                    "id": ids.new("exr"),
+                    "sid": sid,
+                    "ext": extractor_ref,
+                    "facts": json.dumps([payload]),
+                },
+            )
+
+    summary = reextract_rule_upgrades(database, store, pipeline, limit=20, include_unmatched=False)
+    assert summary.scanned == 1
+    assert summary.reextracted == 1
+    assert summary.new_revisions == 1
+
+    # Second run with include_unmatched=False immediately scans 0 snapshots!
+    second = reextract_rule_upgrades(database, store, pipeline, limit=20, include_unmatched=False)
+    assert second.scanned == 0
+    assert second.reextracted == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        zero_cnt = conn.execute(
+            text("SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = :sid"),
+            {"sid": snap_zero.snapshot_ref},
+        ).scalar_one()
+        llm_only_exts = conn.execute(
+            text("SELECT extractor FROM evd_extraction_revisions WHERE snapshot_id = :sid"),
+            {"sid": snap_llm_only.snapshot_ref},
+        ).scalars().all()
+    assert zero_cnt == 0
+    assert llm_only_exts == ["proc.llm-cleaner@0.7.0"]
+
+    # CLI defaults include_unmatched=False and respects --include-unmatched.
+    seen_flags: list[bool] = []
+    monkeypatch.setenv("MIAOQIA_EVIDENCE_DB_DSN", _dsns["app"])
+    monkeypatch.setenv("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR", str(store.root))
+    monkeypatch.setattr(
+        clean_cli,
+        "reextract_rule_upgrades",
+        lambda *_args, **kwargs: (seen_flags.append(bool(kwargs.get("include_unmatched"))), summary)[1],
+    )
+    assert clean_cli.main(["--reextract-rules", "--limit", "10"]) == 0
+    assert clean_cli.main(["--reextract-rules", "--limit", "10", "--include-unmatched"]) == 0
+    assert seen_flags == [False, True]

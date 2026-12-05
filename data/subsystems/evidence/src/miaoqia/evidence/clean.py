@@ -2,7 +2,7 @@
 
 用法：
   mq-evidence-clean --reextract-legacy [--limit 200] [--source-id SOURCE_ID]
-  mq-evidence-clean --reextract-rules  [--limit 500] [--source-id SOURCE_ID]
+  mq-evidence-clean --reextract-rules  [--limit 500] [--source-id SOURCE_ID] [--include-unmatched]
   mq-evidence-clean --clean-llm        [--limit 25]  [--workers 4] [--lease-ttl-seconds 300] [--source-id SOURCE_ID] [--retry-errors] [--daily-token-budget 2000000]
   mq-evidence-clean --stats
 
@@ -90,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 0A: deterministically re-normalize and re-extract doc.html-dev@0.1.0 snapshots (0 tokens)")
     ap.add_argument("--reextract-rules", action="store_true",
                     help="Stage 0B: run newly added/updated deterministic extractors on existing snapshots (0 tokens)")
+    ap.add_argument("--include-unmatched", action="store_true",
+                    help="With --reextract-rules, also scan snapshots without prior deterministic rule revisions")
     ap.add_argument("--clean-llm", action="store_true",
                     help="Stage 1: run decoupled Extract-then-Verify full-field LLM cleaning via OpenAI Responses API")
     ap.add_argument("--stats", action="store_true",
@@ -159,7 +161,12 @@ def main(argv: list[str] | None = None) -> int:
             store = open_object_store(objects, read_only=True)
             pipeline = Pipeline(store, packs.load(args.packs))
             summary = reextract_rule_upgrades(
-                database, store, pipeline, limit=limit, source_id=args.source_id
+                database,
+                store,
+                pipeline,
+                limit=limit,
+                source_id=args.source_id,
+                include_unmatched=args.include_unmatched,
             )
         finally:
             database.close()

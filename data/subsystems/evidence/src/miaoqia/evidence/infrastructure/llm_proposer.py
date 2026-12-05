@@ -488,8 +488,23 @@ def _sanitize_exception_label(exc: BaseException) -> str:
             loc = "/".join(str(part) for part in errs[0].get("loc", ()))
             if loc:
                 return f"ValidationError:{loc}"[:100]
+            err_type = str(errs[0].get("type", "")).strip()
+            if err_type:
+                return f"ValidationError:{err_type}"[:100]
         return "ValidationError"
     return type(exc).__name__[:100]
+
+
+def _validation_error_diagnostic(exc: ValidationError) -> tuple[str, str, str]:
+    """Return sanitized (schema_title, err_loc, err_type) without raw input/msg payloads."""
+    schema_title = (getattr(exc, "title", None) or "unknown")[:64]
+    errs = exc.errors()
+    if not errs:
+        return schema_title, "root", "validation_error"
+    first = errs[0]
+    loc = "/".join(str(part) for part in first.get("loc", ())) or "root"
+    err_type = str(first.get("type", "") or "validation_error").strip()
+    return schema_title, loc[:64], err_type[:64]
 
 
 def _resolve_reasoning_effort(configured: str, rendered: str, doc: Document) -> str:
@@ -612,6 +627,7 @@ class OpenAIResponsesProposer:
                 stream_error: object = None
                 event_count = 0
                 stream_chars = 0
+                last_event_type = "none"
                 with client.responses.stream(
                     model=self.model,
                     instructions=_SYSTEM_INSTRUCTIONS,
@@ -642,6 +658,8 @@ class OpenAIResponsesProposer:
                                     error="response_too_large",
                                 )
                         etype = getattr(event, "type", "")
+                        if etype:
+                            last_event_type = str(etype)[:64]
                         if etype == "error":
                             stream_error = getattr(event, "error", event)
                         elif etype == "response.failed":
@@ -716,6 +734,30 @@ class OpenAIResponsesProposer:
                     model=self.model,
                     latency_ms=max(0, int((time.monotonic() - started) * 1000)),
                     error=label,
+                )
+            except ValidationError as exc:
+                last_error = _sanitize_exception_label(exc)
+                schema_title, err_loc, err_type = _validation_error_diagnostic(exc)
+                max_val_retries = min(2, self.max_retries)
+                if attempt < max_val_retries:
+                    log.warning(
+                        "responses stream validation error model=%s error=%s schema=%s loc=%s err_type=%s last_event=%s events=%d attempt=%d/%d retrying",
+                        self.model, last_error, schema_title, err_loc, err_type,
+                        last_event_type, event_count, attempt + 1, max_val_retries + 1,
+                    )
+                    self._backoff(attempt)
+                    continue
+                log.warning(
+                    "responses call failed model=%s error=%s schema=%s loc=%s err_type=%s last_event=%s events=%d",
+                    self.model, last_error, schema_title, err_loc, err_type,
+                    last_event_type, event_count,
+                )
+                return ProposalOutcome(
+                    candidate=None,
+                    status="error",
+                    model=self.model,
+                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+                    error=last_error,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = _sanitize_exception_label(exc)

@@ -255,11 +255,13 @@ def reextract_rule_upgrades(
     limit: int = 500,
     source_id: str | None = None,
     max_scan: int | None = None,
+    include_unmatched: bool = True,
 ) -> ReextractSummary:
     """阶段 0 确定性规则补跑（零 Token）：对现有最新快照中尚未运行当前规则版本的快照执行确定性提取。
 
-    按优先级（已有旧版修订优先于从未匹配快照）配合键集游标分批扫描，避免新入库的未匹配快照饿死
-    较早的待升级快照；直接读取既有规范化文档并追加新修订，无需重抓原件、无需新建快照、消耗零 Token。
+    当 ``include_unmatched=False`` 时，仅扫描已有非 LLM（确定性规则）历史修订、需要升级到新版规则的快照，
+    跳过 0 修订或仅含 ``proc.llm-cleaner@*`` 修订的历史无匹配快照；直接读取既有规范化文档并追加新修订，
+    无需重抓原件、无需新建快照、消耗零 Token。
     """
     summary = ReextractSummary()
     if limit <= 0 or not pipeline.extractors:
@@ -291,12 +293,21 @@ def reextract_rule_upgrades(
                                    CASE WHEN EXISTS (
                                        SELECT 1 FROM evd_extraction_revisions r0
                                        WHERE r0.snapshot_id = l.id
+                                         AND r0.extractor NOT LIKE 'proc.llm-cleaner@%'
                                    ) THEN 0 ELSE 1 END AS prio
                             FROM latest l
                             WHERE NOT EXISTS (
                                 SELECT 1 FROM evd_extraction_revisions r
                                 WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
                             )
+                              AND (
+                                  :include_unmatched
+                                  OR EXISTS (
+                                      SELECT 1 FROM evd_extraction_revisions r0
+                                      WHERE r0.snapshot_id = l.id
+                                        AND r0.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                  )
+                              )
                         )
                         SELECT id, source_id, source_key, document_ref, media_type, rights_tags, observed_at, prio
                         FROM pending
@@ -312,6 +323,7 @@ def reextract_rule_upgrades(
                     {
                         "source_id": source_id,
                         "refs": current_refs,
+                        "include_unmatched": include_unmatched,
                         "c_prio": cursor_prio,
                         "c_obs": cursor_obs,
                         "c_id": cursor_id,
