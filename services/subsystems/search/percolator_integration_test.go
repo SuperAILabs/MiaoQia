@@ -366,4 +366,89 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err != nil || len(hitsPageB.Hits) != 0 {
 		t.Fatalf("tenant B should have 0 hits from tenant A call, got %#v err=%v", hitsPageB, err)
 	}
+
+	// Wave 3 PG-backed check: tendering.lot_opportunity with SubjectCategories + budget + items.brand_required hits activeSavedA,
+	// while a sparse opportunity unit missing amount/region/categories still passes through to Objective queryB (never SavedSearch).
+	oppSavedA, err := watchSvc.Create(userCtxA, createWatchInput{
+		Name: "医疗器械招标监控",
+		Query: savedWatchQuery{
+			NoticeTypes: []string{"tender"},
+			Categories:  []string{"medical_equipment"},
+			KeywordsAny: []string{"超声"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oppFact := api.Fact{
+		Cell:    "cell-01",
+		FactID:  "ntc_01JA8ZXXXXXXXXXXXXXXXXXXO2",
+		Version: 1,
+		Units: []api.FactUnit{
+			{
+				FactType:          "tendering.lot_opportunity",
+				Domain:            "INF-PROC",
+				Region:            "330100",
+				SubjectCategories: []string{"medical_equipment"},
+				Fields: map[string]any{
+					"notice_type": "tender",
+					"budget":      map[string]any{"value": "1500000", "currency": "CNY"},
+					"items": []any{map[string]any{
+						"name":           map[string]any{"value": "便携式彩色多普勒超声（彩超）"},
+						"brand_required": map[string]any{"value": "迈瑞"},
+					}},
+				},
+			},
+		},
+	}
+	oppMatches, err := recovered.MatchWatches(percolatorContext(queryA.Tenant, "svc:detection", "service"), oppFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oppMatchedIDs := map[string]bool{}
+	for _, m := range oppMatches {
+		oppMatchedIDs[m.WatchID] = true
+	}
+	if !oppMatchedIDs[oppSavedA.ID] || !oppMatchedIDs[activeSavedA.ID] {
+		t.Fatalf("expected lot_opportunity to match both oppSavedA and activeSavedA, got %#v", oppMatches)
+	}
+
+	// Sparse objective pass-through via PG prefilter: missing region & categories on tenant B's objective query (which requires 330000 + CAT-MED),
+	// while SavedSearch activeSavedB stays strict fail-closed on missing region.
+	objPassB := api.WatchQuery{
+		ID:         "obj_01JA8ZXXXXXXXXXXXXXXXXXXX9",
+		Tenant:     queryB.Tenant,
+		Cell:       "cell-01",
+		FactTypes:  []string{"tendering.lot_opportunity"},
+		Regions:    []string{"330000"},
+		Categories: []string{"CAT-MED"},
+	}
+	if err := recovered.Register(percolatorContext(queryB.Tenant, "svc:detection", "service"), objPassB); err != nil {
+		t.Fatal(err)
+	}
+	sparseMatchesB, err := recovered.MatchWatches(percolatorContext(queryB.Tenant, "svc:detection", "service"), api.Fact{
+		Cell:    "cell-01",
+		FactID:  "ntc_01JA8ZXXXXXXXXXXXXXXXXXXO3",
+		Version: 1,
+		Units: []api.FactUnit{{
+			FactType: "tendering.lot_opportunity",
+			Domain:   "INF-PROC",
+			Fields:   map[string]any{"notice_type": "tender"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundObjB := false
+	for _, m := range sparseMatchesB {
+		if m.WatchID == objPassB.ID && m.Kind == api.WatchKindObjective {
+			foundObjB = true
+		}
+		if m.WatchID == activeSavedB.ID {
+			t.Fatalf("SavedSearch activeSavedB must stay strict fail-closed on missing region, got %#v", sparseMatchesB)
+		}
+	}
+	if !foundObjB {
+		t.Fatalf("expected sparse unit to pass through to Objective objPassB, got %#v", sparseMatchesB)
+	}
 }

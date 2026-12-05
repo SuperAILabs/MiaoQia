@@ -23,6 +23,7 @@ import (
 	customercontext "github.com/superailabs/miaoqia/services/subsystems/customercontext/api"
 	"github.com/superailabs/miaoqia/services/subsystems/detection/api"
 	"github.com/superailabs/miaoqia/services/subsystems/detection/migrations"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -184,7 +185,8 @@ func (f *dualStageFacts) Units(_ context.Context, ref api.FactRef) ([]api.Unit, 
 	return f.units[ref.Version], nil
 }
 
-func TestDualStageReevaluationAndPriorityZeroUpgradePG(t *testing.T) {
+func openTestDetectionDB(t *testing.T) *db.DB {
+	t.Helper()
 	admin := os.Getenv("MIAOQIA_TEST_PG")
 	if admin == "" {
 		t.Skip("未设置 MIAOQIA_TEST_PG")
@@ -245,7 +247,13 @@ func TestDualStageReevaluationAndPriorityZeroUpgradePG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handle.Close()
+	t.Cleanup(handle.Close)
+	return handle
+}
+
+func TestDualStageReevaluationAndPriorityZeroUpgradePG(t *testing.T) {
+	ctx := context.Background()
+	handle := openTestDetectionDB(t)
 
 	packsDir, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "packs"))
 	if err != nil {
@@ -624,5 +632,210 @@ func TestDualStageReevaluationAndPriorityZeroUpgradePG(t *testing.T) {
 				t.Fatalf("replay mutated closed signal state_version: %#v err=%v", detailAfterReplay, err)
 			}
 		})
+	}
+}
+
+type stubEntitiesContext struct {
+	version    int64
+	qualStatus cc.EntityQualificationsQualificationsItem
+}
+
+func (s *stubEntitiesContext) ContextVersion(context.Context) (*customercontext.Version, error) {
+	return &customercontext.Version{ContextVersion: s.version}, nil
+}
+
+func (s *stubEntitiesContext) ContextSnapshot(_ context.Context, unit string, version int64) (*customercontext.Snapshot, error) {
+	var entities cc.OptContextPolicyViewEntities
+	entities.SetTo(cc.ContextPolicyViewEntities{
+		"org_self": {
+			Qualifications:         cc.EntityQualificationsQualifications{"Q-A": s.qualStatus},
+			QualificationsPending:  []string{},
+			QualificationsComplete: true,
+		},
+	})
+	return &customercontext.Snapshot{
+		OrgUnitID:      unit,
+		ContextVersion: version,
+		PolicyView: cc.ContextPolicyView{
+			ServiceRegions:     []string{"330000"},
+			OfferingCategories: []string{"CAT-MED"},
+			OrgIds:             []string{"org_self"},
+			Entities:           entities,
+		},
+	}, nil
+}
+
+func TestFactUpsertedShortCircuitsNonNoticeINFPROC(t *testing.T) {
+	candidates, facts := &tenantCandidates{}, &tenantFacts{}
+	s := &Service{Candidates: candidates, Facts: facts, Cell: "cell-01"}
+	data, _ := json.Marshal(map[string]any{
+		"fact_id": "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1", "fact_version": 1,
+		"object_type": "tendering.procurement_project", "info_domain": "INF-PROC",
+	})
+	consumer := reqctx.Service(context.Background(), api.Name)
+	if err := s.FactUpserted(consumer, nil, &outbox.Envelope{ID: "evt_pp_1", Time: time.Now(), Data: data}); err != nil {
+		t.Fatalf("expected non-notice INF-PROC event to short-circuit cleanly, got err=%v", err)
+	}
+	if len(candidates.coarse) != 0 || len(facts.reads) != 0 {
+		t.Fatalf("expected zero Candidates/Facts calls for pp_ event, got coarse=%d reads=%d", len(candidates.coarse), len(facts.reads))
+	}
+}
+
+func TestA01LotOpportunityLifecycleReopenAndSameLotCountPG(t *testing.T) {
+	ctx := context.Background()
+	handle := openTestDetectionDB(t)
+	packsDir, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "packs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedPacks, err := LoadPacks(packsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a01YAML, err := os.ReadFile(filepath.Join(packsDir, "application_domains", "tendering", "policy", "templates", "a01-direct-bid.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a01File struct {
+		Template map[string]any `yaml:"template"`
+	}
+	if err := yaml.Unmarshal(a01YAML, &a01File); err != nil {
+		t.Fatal(err)
+	}
+	a01Doc := a01File.Template
+	const (
+		tenantID = "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2"
+		objID    = "obj_01JA8ZXXXXXXXXXXXXXXXXXXA1"
+		polID    = "pol_01JA8ZXXXXXXXXXXXXXXXXXXA1"
+		userID   = "usr_01JA8ZXXXXXXXXXXXXXXXXXXA1"
+	)
+	polRaw, err := json.Marshal(map[string]any{
+		"objective_id":     objID,
+		"objective_code":   "A01",
+		"objective_state":  "active",
+		"org_unit_id":      "root",
+		"policy_id":        polID,
+		"generation":       1,
+		"version":          1,
+		"template_id":      "TPL-TENDER-A01-BID",
+		"template_version": "0.3.0",
+		"enabled_domains":  []string{"INF-PROC"},
+		"effective_at":     "2026-10-01T00:00:00Z",
+		"document": map[string]any{
+			"id": a01Doc["id"], "version": a01Doc["version"], "scope": a01Doc["scope"], "params": a01Doc["params"],
+			"require": a01Doc["require"], "exclude": a01Doc["exclude"], "watch": a01Doc["watch"],
+			"boost": a01Doc["boost"], "penalize": a01Doc["penalize"], "thresholds": a01Doc["thresholds"],
+			"evidence_policy": a01Doc["evidence_policy"],
+			"param_values": map[string]any{
+				"regions": []string{"330000"}, "categories": []string{"CAT-MED"},
+				"min_prep_days": 5, "min_budget_cny": 500000, "large_budget_cny": 1000000,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var activePol cc.ActivePolicy
+	if err := json.Unmarshal(polRaw, &activePol); err != nil {
+		t.Fatal(err)
+	}
+	nowTime := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	facts := &dualStageFacts{units: map[int64][]api.Unit{}}
+	ctxReader := &stubEntitiesContext{version: 5, qualStatus: cc.EntityQualificationsQualificationsItemValid}
+	svc := &Service{
+		DB:         handle,
+		Access:     dualStageAccess{},
+		Context:    ctxReader,
+		Policies:   activePolicyReader{pages: []*cc.ActivePolicyList{{Policies: []cc.ActivePolicy{activePol}}}},
+		Facts:      facts,
+		Candidates: dualStageCandidates{tenant: tenantID},
+		Packs:      loadedPacks,
+		Cell:       "cell-01",
+		Now:        func() time.Time { return nowTime },
+	}
+	consumerCtx := reqctx.Service(ctx, api.Name)
+	userCtx := reqctx.With(ctx, reqctx.Context{
+		Tenant: tenantID, Cell: "cell-01", Principal: reqctx.Principal{ID: userID, Kind: "user"}, Purpose: "interactive",
+	})
+	deliver := func(factID string, version int64, evt string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"fact_id": factID, "fact_version": version, "object_type": "tendering.notice", "info_domain": "INF-PROC"})
+		if err := svc.FactUpserted(consumerCtx, nil, &outbox.Envelope{ID: evt, Time: nowTime, Data: payload}); err != nil {
+			t.Fatalf("FactUpserted(%s v%d): %v", factID, version, err)
+		}
+	}
+	makeOppUnit := func(factID string, version int64, location string) api.Unit {
+		amt := int64(1800000)
+		return api.Unit{
+			Key: "tendering.lot_opportunity:" + factID + ":1", FactType: "tendering.lot_opportunity", Domain: "INF-PROC",
+			Subject: api.Subject{ID: factID, Version: version}, // empty PartID must be accepted cleanly
+			Event:   "tendering.notice.published.v1",
+			Fields: map[string]any{
+				"stage": "announced", "method": "open_tender", "notice_type": "tender", "location": location,
+				"categories":   []any{map[string]any{"scheme": "industry:med", "code": "CAT-MED"}},
+				"requirements": []any{map[string]any{"kind": "qualification", "code": "Q-A"}},
+				"bid_deadline": "2026-12-20T09:30:00+08:00",
+				"budget":       map[string]any{"value": "1800000", "currency": "CNY"},
+				"buyer":        map[string]any{"org_id": "org_buyer_1", "name_raw": "杭州市第一人民医院"},
+				"org_ids":      []any{"org_buyer_1"},
+			},
+			Evidence: map[string]api.Evidence{
+				"fact.bid_deadline": {Confidence: 0.97, Method: "rule"},
+				"fact.budget":       {Confidence: 0.96, Method: "rule"},
+				"fact.categories":   {Confidence: 0.95, Method: "rule"},
+			},
+			Display: api.Display{
+				Title: "超声招标A01", Location: location, Categories: []string{"CAT-MED"}, LotKey: "1",
+				NoticeType: "tender", Stage: "announced", Method: "open_tender",
+				AmountValue: "1800000", AmountCurrency: "CNY", AmountCNY: &amt, BuyerName: "杭州市第一人民医院",
+			},
+		}
+	}
+
+	const factA = "ntc_01JA8ZXXXXXXXXXXXXXXXXXXA1"
+	const factB = "ntc_01JA8ZXXXXXXXXXXXXXXXXXXA2"
+	// v1: valid Q-A qualification -> pursues with empty PartID; also test second notice with same lot_key="1" -> same_lot_count=1 each.
+	facts.units[1] = []api.Unit{makeOppUnit(factA, 1, "330106")}
+	deliver(factA, 1, "evt_a01_1")
+	facts.units[1] = []api.Unit{makeOppUnit(factB, 1, "330106")}
+	deliver(factB, 1, "evt_a01_b1")
+	inboxPage, err := svc.ListSignals(userCtx, objID, Filter{}, "", 50, "")
+	if err != nil || len(inboxPage.Signals) != 2 {
+		t.Fatalf("expected 2 signals, got %#v err=%v", inboxPage, err)
+	}
+	var sigIDA string
+	for _, r := range inboxPage.Signals {
+		if r.SameLotCount != 1 {
+			t.Fatalf("cross-notice same_lot_count bleed: expected 1 for lot_key='1' across different notices, got %d (%+v)", r.SameLotCount, r)
+		}
+		if r.Subject.ID == factA {
+			sigIDA = r.ID
+			if r.Disposition != string(policy.PursueCandidate) || r.Subject.PartID != "" {
+				t.Fatalf("unexpected A01 signal: %+v", r)
+			}
+		}
+	}
+
+	// v2 moves factA out of service region -> NoSignal -> signal closes cleanly.
+	facts.units[2] = []api.Unit{makeOppUnit(factA, 2, "440100")}
+	deliver(factA, 2, "evt_a01_2")
+	detClosed, err := svc.GetSignal(userCtx, sigIDA)
+	if err != nil || detClosed.Signal.Status != "closed" {
+		t.Fatalf("expected closed status after out-of-region v2, got %#v err=%v", detClosed, err)
+	}
+	closedStateVer := detClosed.Signal.StateVersion
+
+	// v3 moves factA back in region AND expired Q-A (new ContextVersion=6) -> MUST reopen closed -> open with bumped state_version and P-QUAL-GAP (-15) applied.
+	ctxReader.version = 6
+	ctxReader.qualStatus = cc.EntityQualificationsQualificationsItemExpired
+	facts.units[3] = []api.Unit{makeOppUnit(factA, 3, "330106")}
+	deliver(factA, 3, "evt_a01_3")
+	detReopened, err := svc.GetSignal(userCtx, sigIDA)
+	if err != nil || detReopened.Signal.Status != "open" || detReopened.Signal.StateVersion != closedStateVer+1 {
+		t.Fatalf("expected reopened open status and state_version=%d, got %#v err=%v", closedStateVer+1, detReopened, err)
+	}
+	// Verify P-QUAL-GAP executed (base 50 + B-LARGE 10 - P-QUAL-GAP 15 = 45 -> review_candidate < pursue_at 50).
+	if detReopened.Signal.Score != 45 {
+		t.Fatalf("expected score=45 after P-QUAL-GAP penalty (-15), got %d", detReopened.Signal.Score)
 	}
 }

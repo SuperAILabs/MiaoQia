@@ -175,7 +175,7 @@ def test_unlocked_namespaces_lifecycle_stages_and_v2_linking(plane):
     assert projects.compute_project_stage([{"notice_type": "tender"}]) == "announced"
     assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "amendment"}]) == "amended"
     assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "candidate"}]) == "candidate_published"
-    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "framework"}]) == "shortlisted"
+    assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "framework"}]) == "announced"
     assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "failure"}]) == "failed"
     assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "termination"}]) == "terminated"
     assert projects.compute_project_stage([{"notice_type": "tender"}, {"notice_type": "candidate"}, {"notice_type": "award"}]) == "awarded"

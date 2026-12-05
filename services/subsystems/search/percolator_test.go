@@ -55,11 +55,12 @@ func TestPercolatorSearchParityFilters(t *testing.T) {
 	maxAmt := int64(5_000_000)
 	authReq := true
 
-	// Rich search-parity watch for tenant A: Anqing (340800), award, medical_equipment,
+	// Watch for tenant A using SavedSearchWatch (strict fail-closed semantics) —
+	// Anqing (340800), award, medical_equipment,
 	// keywords_any=[彩超,MRI], keywords_all=[三甲,GE], exclude=[维保], brands=[GE],
 	// buyers=[人民医院], winners=[恒信医疗], 50w..500w, authorization_required=true.
 	if err := p.Register(ctx, api.WatchQuery{
-		ID:                    "obj_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		ID:                    "swt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
 		Tenant:                "tnt_a",
 		Cell:                  "cell-01",
 		FactTypes:             []string{"tendering.bid_result"},
@@ -211,5 +212,106 @@ func TestPercolatorRejectsInvalidAmountBounds(t *testing.T) {
 	lo, hi := int64(200), int64(100)
 	if err := p.Register(ctx, api.WatchQuery{ID: "obj_1", Tenant: "tnt_a", Cell: "cell-01", MinAmountCNY: &lo, MaxAmountCNY: &hi}); err == nil {
 		t.Fatal("min > max accepted")
+	}
+}
+
+func TestPercolatorObjectivePermissiveVsSavedSearchStrict(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+	minAmt := int64(500_000)
+
+	// Objective watch: must pass missing region/categories/amount through to A01 CEL, and must ignore SubjectCategories.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:           "obj_01JA8ZXXXXXXXXXXXXXXXXXXX9",
+		Tenant:       "tnt_obj",
+		Cell:         "cell-01",
+		FactTypes:    []string{"tendering.lot_opportunity"},
+		Regions:      []string{"330000"},
+		Categories:   []string{"CAT-MED"},
+		MinAmountCNY: &minAmt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// SavedSearch watch: must stay fail-closed on missing region/categories/amount, match SubjectCategories, and read items/budget/notice_type from Fields.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:           "swt_01JA8ZXXXXXXXXXXXXXXXXXXX9",
+		Tenant:       "tnt_swt",
+		Cell:         "cell-01",
+		FactTypes:    []string{"tendering.lot_opportunity"},
+		Regions:      []string{"330000"},
+		Categories:   []string{"medical_equipment"},
+		NoticeTypes:  []string{"tender"},
+		KeywordsAny:  []string{"超声诊断仪"},
+		Brands:       []string{"迈瑞"},
+		MinAmountCNY: &minAmt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sparse opportunity unit (no region, no categories, no amount): hits Objective ONLY.
+	sparseOpp := api.FactUnit{
+		FactType: "tendering.lot_opportunity",
+		Domain:   "INF-PROC",
+		Fields:   map[string]any{"notice_type": "tender"},
+	}
+	got, err := p.Percolate(ctx, api.Fact{Cell: "cell-01", FactID: "ntc_s1", Version: 1, Units: []api.FactUnit{sparseOpp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "tnt_obj" {
+		t.Fatalf("expected sparse unit to pass through to tnt_obj only, got %v", got)
+	}
+
+	// Objective watch configured only for SubjectCategories code must NOT treat SubjectCategories as CAT-* match when wrong CAT-* is present,
+	// whereas full tender unit with SubjectCategories + Fields.items + Fields.budget matches SavedSearchWatch!
+	fullOpp := api.FactUnit{
+		FactType:          "tendering.lot_opportunity",
+		Domain:            "INF-PROC",
+		Region:            "330106",
+		SubjectCategories: []string{"medical_equipment"},
+		Fields: map[string]any{
+			"notice_type": "tender",
+			"budget":      map[string]any{"value": "1200000", "currency": "CNY"},
+			"categories":  []any{map[string]any{"scheme": "industry:med", "code": "CAT-MED"}},
+			"items": []any{map[string]any{
+				"name":           map[string]any{"value": "高端超声诊断仪"},
+				"brand_required": map[string]any{"value": "迈瑞"},
+			}},
+			"requirements": []any{map[string]any{"kind": "qualification", "text": "具备二类医疗器械经营备案"}},
+		},
+	}
+	matches, err := p.MatchWatches(ctx, api.Fact{Cell: "cell-01", FactID: "ntc_s2", Version: 1, Units: []api.FactUnit{fullOpp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected both tnt_obj and tnt_swt to match fullOpp, got %#v", matches)
+	}
+
+	// Budget absent + max_price below min_budget_cny (even when Display.AmountCNY mirrors max_price via views.py):
+	// Objective MUST NOT be dropped (A01 checks fact.budget only), whereas SavedSearchWatch rejects it.
+	lowMaxCNY := int64(200_000)
+	maxPriceLow := api.FactUnit{
+		FactType:          "tendering.lot_opportunity",
+		Domain:            "INF-PROC",
+		Region:            "330106",
+		Categories:        []string{"CAT-MED"},
+		SubjectCategories: []string{"medical_equipment"},
+		AmountCNY:         &lowMaxCNY,
+		Fields: map[string]any{
+			"notice_type": "tender",
+			"max_price":   map[string]any{"value": "200000", "currency": "CNY"},
+			"items": []any{map[string]any{
+				"name":           map[string]any{"value": "高端超声诊断仪"},
+				"brand_required": map[string]any{"value": "迈瑞"},
+			}},
+		},
+	}
+	maxMatches, err := p.MatchWatches(ctx, api.Fact{Cell: "cell-01", FactID: "ntc_s3", Version: 1, Units: []api.FactUnit{maxPriceLow}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maxMatches) != 1 || maxMatches[0].TenantID != "tnt_obj" || maxMatches[0].Kind != api.WatchKindObjective {
+		t.Fatalf("expected max_price<min_budget to pass through to tnt_obj only, got %#v", maxMatches)
 	}
 }

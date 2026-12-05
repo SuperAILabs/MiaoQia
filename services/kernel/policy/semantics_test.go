@@ -438,3 +438,37 @@ func traceOf(r *Result, id string) *RuleTrace {
 	}
 	return nil
 }
+
+func TestFeatureBelowEvidencePropagatesToRuleUnknownFields(t *testing.T) {
+	c := compileA01(t)
+	in := Input{
+		FactType: "tendering.lot_opportunity",
+		Fact:     a01Fact(nil),
+		Profile:  baseProfile([]any{"org_me"}),
+		Lists:    map[string]any{"customers": []any{}, "blocked": []any{}},
+		Vocab:    map[string]any{"exclude_terms": []any{}},
+		Now:      time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		Evidence: map[string]Evidence{
+			"fact.bid_deadline": {Confidence: 0.85, Method: "model", Suspect: false},
+		},
+	}
+	r, err := c.Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := traceOf(r, "R-DEADLINE")
+	if rt == nil || rt.Result != Unknown {
+		t.Fatalf("expected R-DEADLINE unknown when fact.bid_deadline confidence=0.85 (<0.95), got %#v", rt)
+	}
+	found := false
+	for _, f := range rt.Unknown {
+		if f == "fact.bid_deadline" {
+			found = true
+			break
+		}
+	}
+	if !found || r.Disposition != ReviewCandidate || !r.NeedsReview {
+		t.Fatalf("expected fact.bid_deadline propagated to R-DEADLINE Unknown and review_candidate, got fields=%v disp=%s review=%v",
+			rt.Unknown, r.Disposition, r.NeedsReview)
+	}
+}

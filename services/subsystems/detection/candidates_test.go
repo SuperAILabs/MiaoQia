@@ -121,7 +121,8 @@ func TestSearchCandidatesTenantsForProjectsRichDisplayFields(t *testing.T) {
 			WinnerName:            "杭州示例医疗",
 			BuyerName:             "某市第一人民医院",
 			Location:              "330100",
-			Categories:            []string{"medical_equipment"},
+			Categories:            []string{"CAT-MED"},
+			SubjectCategories:     []string{"medical_equipment"},
 			AmountCNY:             &amt,
 			NoticeType:            "award",
 			Brands:                []string{"迈瑞"},
@@ -140,6 +141,7 @@ func TestSearchCandidatesTenantsForProjectsRichDisplayFields(t *testing.T) {
 	}
 	u := spy.facts[0].Units[0]
 	if u.Title != "某院彩超采购中标结果" || u.NoticeType != "award" || u.BuyerName != "某市第一人民医院" ||
+		!slices.Equal(u.Categories, []string{"CAT-MED"}) || !slices.Equal(u.SubjectCategories, []string{"medical_equipment"}) ||
 		u.WinnerName != "杭州示例医疗" || !slices.Equal(u.Candidates, []string{"杭州示例医疗", "候选乙公司"}) ||
 		!slices.Equal(u.Brands, []string{"迈瑞"}) || !slices.Equal(u.SearchKeywords, []string{"彩超"}) ||
 		!slices.Equal(u.SemanticTags, []string{"三甲医院"}) || u.DecisionBrief != "三甲医院采购迈瑞彩超" ||

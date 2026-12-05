@@ -23,12 +23,12 @@ PLATFORM_API, PLATFORM_CONSUMER = SPIFFE + "platform-api", SPIFFE + "platform-co
 DATA_API, ACQ_ADMIN, HARNESS = SPIFFE + "data-api", SPIFFE + "acq-admin", SPIFFE + "e2e-harness"
 DATA_LISTEN, RIGHTS_LISTEN, PLATFORM_INTERNAL = "127.0.0.1:8094", "127.0.0.1:8095", "127.0.0.1:8091"
 DATA_URL = f"https://{DATA_LISTEN}"
-DATA_OPERATIONS = ("data.get_fact", "data.fact_history", "data.query_facts", "data.bid_result_units", "data.resolve_evidence")
+DATA_OPERATIONS = ("data.get_fact", "data.fact_history", "data.query_facts", "data.bid_result_units", "data.fact_units", "data.resolve_evidence")
 RIGHTS_OPERATIONS = ("rights.resolve", "rights.confirm", "rights.status")
 # Service reads are tenant-scoped and name the exact service principal
 # (docs/03-architecture/subsystems/source-rights-runtime.md).
 SERVICE_READS = (
-    ("monitoring", "svc:detection", ("data.bid_result_units",)),
+    ("monitoring", "svc:detection", ("data.bid_result_units", "data.fact_units")),
     ("simulation", "svc:learning", ("data.query_facts", "data.bid_result_units")),
 )
 READER, OPERATOR = "acq_rights_reader", "acq_rights_operator"

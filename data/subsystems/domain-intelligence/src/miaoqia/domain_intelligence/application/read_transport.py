@@ -23,7 +23,8 @@ _GET_PUBLIC_ORGANIZATION = "data.get_public_organization"
 RIGHTS_OPERATIONS = {
     "data.get_fact": "fact_read", "data.get_facts_batch": "fact_read",
     "data.fact_history": "fact_read", "data.query_facts": "fact_read",
-    "data.bid_result_units": "fact_read", "data.resolve_evidence": "evidence_resolve",
+    "data.bid_result_units": "fact_read", "data.fact_units": "fact_read",
+    "data.resolve_evidence": "evidence_resolve",
     "data.get_notice_chunk": "evidence_resolve",
     _GET_PUBLIC_ORGANIZATION: "evidence_resolve",
 }
@@ -317,6 +318,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             lambda query: query.bid_result_units(fact_id, basis, version=version, deadline=deadline),
                             _page, deadline)
 
+    def unified_units(body, deadline):
+        fact_id, basis, version = _fact_request(body)
+        return prepare_fact("data.fact_units",
+                            lambda query: query.fact_units(fact_id, basis, version=version, deadline=deadline),
+                            _page, deadline)
+
     def resolve(body, deadline):
         ref = _identifier(closed(body, {"evidence_ref"})["evidence_ref"], _EVIDENCE_ID)
         token = _admitted.set((frozenset(), "none"))
@@ -408,6 +415,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         "/internal/v1/data/fact-history": ("data.fact_history", history),
         "/internal/v1/data/query-facts": ("data.query_facts", query_facts),
         "/internal/v1/data/bid-result-units": ("data.bid_result_units", units),
+        "/internal/v1/data/fact-units": ("data.fact_units", unified_units),
         "/internal/v1/data/resolve-evidence": ("data.resolve_evidence", resolve),
     }
     if notice_chunks is not None:

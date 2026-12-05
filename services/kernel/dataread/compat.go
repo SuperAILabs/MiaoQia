@@ -51,6 +51,11 @@ func (c *Client) BidResultUnits(ctx context.Context, factID string, basis Basis,
 	return decodeForConsumer(value, err, out)
 }
 
+func (c *Client) FactUnits(ctx context.Context, factID string, basis Basis, version *int, out any) error {
+	value, err := c.ReadFactUnits(ctx, factRequest(factID, basis, version))
+	return decodeForConsumer(value, err, out)
+}
+
 func (c *Client) ResolveEvidence(ctx context.Context, evidenceRef string, out any) error {
 	value, err := c.ReadEvidence(ctx, dataapi.EvidenceRequest{EvidenceRef: evidenceRef})
 	return decodeForConsumer(value, err, out)

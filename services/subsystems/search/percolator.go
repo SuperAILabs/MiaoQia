@@ -475,7 +475,7 @@ func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, ma
 				winnerName = truncateRunes(winners[0], 512)
 			}
 			var amountCNY *int64
-			if amt, ok := unitAmountCNY(unit); ok && amt >= 0 && amt <= maxWatchAmountCNY {
+			if amt, ok := unitAmountCNY(unit, true); ok && amt >= 0 && amt <= maxWatchAmountCNY {
 				amountCNY = &amt
 			}
 			decisionBrief := truncateRunes(strings.TrimSpace(unit.DecisionBrief), 1536)
@@ -610,7 +610,7 @@ func matchCandidates(candidates []watchCandidate, fact api.Fact) []api.WatchMatc
 			})
 			continue
 		}
-		if idx := firstMatchingUnitIndex(c.query, fact.Units); idx >= 0 {
+		if idx := firstMatchingUnitIndex(c.kind, c.query, fact.Units); idx >= 0 {
 			out = append(out, api.WatchMatch{
 				TenantID:  c.query.Tenant,
 				WatchID:   c.query.ID,
@@ -623,24 +623,38 @@ func matchCandidates(candidates []watchCandidate, fact api.Fact) []api.WatchMatc
 	return out
 }
 
-func firstMatchingUnitIndex(query api.WatchQuery, units []api.FactUnit) int {
+func firstMatchingUnitIndex(kind api.WatchKind, query api.WatchQuery, units []api.FactUnit) int {
 	for i, unit := range units {
-		if unitMatchesQuery(query, unit) {
+		if unitMatchesQuery(kind, query, unit) {
 			return i
 		}
 	}
 	return -1
 }
 
-func unitMatchesQuery(query api.WatchQuery, unit api.FactUnit) bool {
+func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUnit) bool {
 	if len(query.FactTypes) > 0 && !slices.Contains(query.FactTypes, unit.FactType) {
 		return false
 	}
-	if len(query.Regions) > 0 && !anyRegionWithin(query.Regions, unitRegion(unit)) {
-		return false
+	if len(query.Regions) > 0 {
+		region := unitRegion(unit)
+		if kind == api.WatchKindObjective {
+			if region != "" && !anyRegionWithin(query.Regions, region) {
+				return false
+			}
+		} else if !anyRegionWithin(query.Regions, region) {
+			return false
+		}
 	}
-	if len(query.Categories) > 0 && !anyCategoryMatch(query.Categories, unitCategories(unit)) {
-		return false
+	if len(query.Categories) > 0 {
+		cats := unitCategories(unit, kind == api.WatchKindSavedSearch)
+		if kind == api.WatchKindObjective {
+			if len(cats) > 0 && !anyCategoryMatch(query.Categories, cats) {
+				return false
+			}
+		} else if !anyCategoryMatch(query.Categories, cats) {
+			return false
+		}
 	}
 	if len(query.NoticeTypes) > 0 {
 		nt := unitNoticeType(unit)
@@ -705,15 +719,18 @@ func unitMatchesQuery(query api.WatchQuery, unit api.FactUnit) bool {
 		}
 	}
 	if query.MinAmountCNY != nil || query.MaxAmountCNY != nil {
-		amt, ok := unitAmountCNY(unit)
+		amt, ok := unitAmountCNY(unit, kind == api.WatchKindSavedSearch)
 		if !ok {
-			return false
-		}
-		if query.MinAmountCNY != nil && amt < *query.MinAmountCNY {
-			return false
-		}
-		if query.MaxAmountCNY != nil && amt > *query.MaxAmountCNY {
-			return false
+			if kind != api.WatchKindObjective {
+				return false
+			}
+		} else {
+			if query.MinAmountCNY != nil && amt < *query.MinAmountCNY {
+				return false
+			}
+			if query.MaxAmountCNY != nil && amt > *query.MaxAmountCNY {
+				return false
+			}
 		}
 	}
 	if query.AuthorizationRequired != nil {
@@ -874,7 +891,7 @@ func unitRegion(unit api.FactUnit) string {
 	return stringField(unit.Fields, "location")
 }
 
-func unitCategories(unit api.FactUnit) []string {
+func unitCategories(unit api.FactUnit, includeSubject bool) []string {
 	var out []string
 	seen := map[string]struct{}{}
 	add := func(s string) {
@@ -890,16 +907,40 @@ func unitCategories(unit api.FactUnit) []string {
 	for _, c := range unit.Categories {
 		add(c)
 	}
+	if includeSubject {
+		for _, c := range unit.SubjectCategories {
+			add(c)
+		}
+	}
 	if unit.Fields != nil {
 		switch raw := unit.Fields["categories"].(type) {
 		case []string:
 			for _, c := range raw {
 				add(c)
 			}
+		case []map[string]any:
+			for _, m := range raw {
+				code := stringField(m, "code")
+				if code == "" {
+					continue
+				}
+				if includeSubject || stringField(m, "scheme") != "miaoqia:procurement-subject" {
+					add(code)
+				}
+			}
 		case []any:
 			for _, item := range raw {
-				if s, ok := item.(string); ok {
-					add(s)
+				switch v := item.(type) {
+				case string:
+					add(v)
+				case map[string]any:
+					code := stringField(v, "code")
+					if code == "" {
+						continue
+					}
+					if includeSubject || stringField(v, "scheme") != "miaoqia:procurement-subject" {
+						add(code)
+					}
 				}
 			}
 		}
@@ -909,6 +950,9 @@ func unitCategories(unit api.FactUnit) []string {
 
 func unitNoticeType(unit api.FactUnit) string {
 	if nt := strings.TrimSpace(unit.NoticeType); nt != "" {
+		return nt
+	}
+	if nt := stringField(unit.Fields, "notice_type"); nt != "" {
 		return nt
 	}
 	switch stringField(unit.Fields, "result_type") {
@@ -993,14 +1037,22 @@ func unitBrands(unit api.FactUnit) []string {
 	for _, item := range awardedItemsMaps(unit.Fields) {
 		add(textOrStringValue(item["brand"]))
 	}
+	for _, item := range itemMaps(unit.Fields, "items") {
+		add(textOrStringValue(item["brand_required"]))
+		add(textOrStringValue(item["brand"]))
+	}
 	return out
 }
 
 func awardedItemsMaps(fields map[string]any) []map[string]any {
+	return itemMaps(fields, "awarded_items")
+}
+
+func itemMaps(fields map[string]any, key string) []map[string]any {
 	if fields == nil {
 		return nil
 	}
-	switch items := fields["awarded_items"].(type) {
+	switch items := fields[key].(type) {
 	case []map[string]any:
 		return items
 	case []any:
@@ -1016,29 +1068,48 @@ func awardedItemsMaps(fields map[string]any) []map[string]any {
 	}
 }
 
-func unitAmountCNY(unit api.FactUnit) (int64, bool) {
+func parseAmountKeys(fields map[string]any, keys ...string) (int64, bool) {
+	if fields == nil {
+		return 0, false
+	}
+	for _, key := range keys {
+		amount, ok := fields[key].(map[string]any)
+		if !ok || stringField(amount, "currency") != "CNY" {
+			continue
+		}
+		raw := stringField(amount, "value")
+		if raw == "" {
+			continue
+		}
+		if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return i, true
+		}
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			continue
+		}
+		return int64(math.Round(f)), true
+	}
+	return 0, false
+}
+
+func unitAmountCNY(unit api.FactUnit, includeMaxPrice bool) (int64, bool) {
+	if !includeMaxPrice {
+		// Objective watches check fact.amount / fact.budget only (never max_price).
+		// For tendering.lot_opportunity, display.amount_cny falls back to max_price when budget is absent,
+		// so read amount/budget directly and never fall back to unit.AmountCNY for lot_opportunity when max_price is present.
+		if amt, ok := parseAmountKeys(unit.Fields, "amount", "budget"); ok {
+			return amt, true
+		}
+		if unit.FactType != "tendering.lot_opportunity" && unit.AmountCNY != nil && (unit.Fields == nil || unit.Fields["max_price"] == nil) {
+			return *unit.AmountCNY, true
+		}
+		return 0, false
+	}
 	if unit.AmountCNY != nil {
 		return *unit.AmountCNY, true
 	}
-	if unit.Fields == nil {
-		return 0, false
-	}
-	amount, ok := unit.Fields["amount"].(map[string]any)
-	if !ok || stringField(amount, "currency") != "CNY" {
-		return 0, false
-	}
-	raw := stringField(amount, "value")
-	if raw == "" {
-		return 0, false
-	}
-	if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		return i, true
-	}
-	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0, false
-	}
-	return int64(math.Round(f)), true
+	return parseAmountKeys(unit.Fields, "amount", "budget", "max_price")
 }
 
 func buildUnitCorpus(unit api.FactUnit) []string {
@@ -1070,6 +1141,16 @@ func buildUnitCorpus(unit api.FactUnit) []string {
 	for _, item := range awardedItemsMaps(unit.Fields) {
 		for _, k := range []string{"name", "brand", "model", "spec"} {
 			add(textOrStringValue(item[k]))
+		}
+	}
+	for _, item := range itemMaps(unit.Fields, "items") {
+		for _, k := range []string{"name", "brand_required", "brand", "model_required", "model", "spec"} {
+			add(textOrStringValue(item[k]))
+		}
+	}
+	for _, req := range itemMaps(unit.Fields, "requirements") {
+		for _, k := range []string{"text", "code"} {
+			add(textOrStringValue(req[k]))
 		}
 	}
 	return parts

@@ -224,6 +224,33 @@ func (c *Client) ReadBidResultUnits(ctx context.Context, request dataapi.FactReq
 	})
 }
 
+func (c *Client) ReadFactUnits(ctx context.Context, request dataapi.FactRequest) (*dataapi.FactUnitsPage, error) {
+	if err := validateBasis(request.Basis); err != nil {
+		return nil, err
+	}
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	return invoke(ctx, c, "FactUnits", func(ctx context.Context) (*dataapi.FactUnitsPage, error) {
+		page, err := c.invoker.FactUnits(ctx, &request)
+		if err != nil {
+			return nil, err
+		}
+		if page == nil || !equalBasis(request.Basis, page.Basis) {
+			return nil, errMismatch
+		}
+		if err := page.Validate(); err != nil {
+			return nil, err
+		}
+		for _, unit := range page.Items {
+			if !matchesFact(request, unit.Subject.ID, unit.Subject.Version) {
+				return nil, errMismatch
+			}
+		}
+		return page, nil
+	})
+}
+
 func (c *Client) ReadEvidence(ctx context.Context, request dataapi.EvidenceRequest) (*dataapi.EvidenceRead, error) {
 	if err := request.Validate(); err != nil {
 		return nil, err

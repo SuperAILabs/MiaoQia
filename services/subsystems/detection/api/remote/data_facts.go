@@ -79,11 +79,15 @@ type wireDisplay struct {
 	AmountCNY             *int64   `json:"amount_cny"`
 	Location              string   `json:"location"`
 	Categories            []string `json:"categories"`
+	SubjectCategories     []string `json:"subject_categories"`
 	LotKey                string   `json:"lot_key"`
 	ProcurementProjectID  string   `json:"procurement_project_id"`
 	BuyerOrgID            string   `json:"buyer_org_id"`
 	BuyerName             string   `json:"buyer_name"`
 	NoticeType            string   `json:"notice_type"`
+	DeadlineAt            string   `json:"deadline_at"`
+	Stage                 string   `json:"stage"`
+	Method                string   `json:"method"`
 	Brands                []string `json:"brands"`
 	SearchKeywords        []string `json:"search_keywords"`
 	SemanticTags          []string `json:"semantic_tags"`
@@ -98,9 +102,9 @@ func (c factsClient) Units(ctx context.Context, ref api.FactRef) ([]api.Unit, er
 	}
 	version := int(ref.Version)
 	var page wirePage
-	if err := c.client.BidResultUnits(ctx, ref.ID, dataread.Basis{View: datareadBasisCurrent}, &version, &page); err != nil {
+	if err := c.client.FactUnits(ctx, ref.ID, dataread.Basis{View: datareadBasisCurrent}, &version, &page); err != nil {
 		var denied *dataread.Error
-		if errors.As(err, &denied) && denied.Status == http.StatusForbidden {
+		if errors.As(err, &denied) && denied.Status == http.StatusForbidden && denied.Code != "delegation_denied" {
 			return nil, fmt.Errorf("%w: %w", api.ErrReadDenied, err)
 		}
 		return nil, err
@@ -109,20 +113,19 @@ func (c factsClient) Units(ctx context.Context, ref api.FactRef) ([]api.Unit, er
 	for i, item := range page.Items {
 		unit, err := item.convert()
 		if err != nil {
-			return nil, fmt.Errorf("data-api bid-result unit %d: %w", i, err)
+			return nil, fmt.Errorf("data-api fact unit %d: %w", i, err)
 		}
 		if unit.Subject.ID != ref.ID || unit.Subject.Version != ref.Version {
-			return nil, fmt.Errorf("data-api bid-result unit %d has mismatched subject", i)
+			return nil, fmt.Errorf("data-api fact unit %d has mismatched subject", i)
 		}
 		// domain.fact.upserted carries the source notice object type while the
-		// data-api projection exposes the evaluation unit type (bid_result).
-		// Keep rejecting unrelated projections, but allow this intentional
-		// notice → bid_result view boundary.
-		if ref.ObjectType != "" && unit.FactType != ref.ObjectType && !(ref.ObjectType == "tendering.notice" && unit.FactType == "tendering.bid_result") {
-			return nil, fmt.Errorf("data-api bid-result unit %d has mismatched fact type", i)
+		// data-api projection exposes evaluation unit types (bid_result, lot_opportunity).
+		if ref.ObjectType != "" && unit.FactType != ref.ObjectType &&
+			!(ref.ObjectType == "tendering.notice" && (unit.FactType == "tendering.bid_result" || unit.FactType == "tendering.lot_opportunity")) {
+			return nil, fmt.Errorf("data-api fact unit %d has mismatched fact type", i)
 		}
 		if ref.InfoDomain != "" && unit.Domain != ref.InfoDomain {
-			return nil, fmt.Errorf("data-api bid-result unit %d has mismatched information domain", i)
+			return nil, fmt.Errorf("data-api fact unit %d has mismatched information domain", i)
 		}
 		units = append(units, unit)
 	}
@@ -132,7 +135,7 @@ func (c factsClient) Units(ctx context.Context, ref api.FactRef) ([]api.Unit, er
 const datareadBasisCurrent = "current"
 
 func (w wireUnit) convert() (api.Unit, error) {
-	if w.Key == "" || w.FactType == "" || w.Domain == "" || w.Subject.ID == "" || w.Subject.Version < 1 || w.Subject.PartID == "" {
+	if w.Key == "" || w.FactType == "" || w.Domain == "" || w.Subject.ID == "" || w.Subject.Version < 1 || (w.FactType == "tendering.bid_result" && w.Subject.PartID == "") {
 		return api.Unit{}, fmt.Errorf("incomplete unit")
 	}
 	evidence := make(map[string]api.Evidence, len(w.Evidence))
@@ -163,8 +166,12 @@ func (w wireUnit) convert() (api.Unit, error) {
 			AmountCNY:             w.Display.AmountCNY,
 			Location:              w.Display.Location,
 			Categories:            w.Display.Categories,
+			SubjectCategories:     w.Display.SubjectCategories,
 			LotKey:                w.Display.LotKey,
 			NoticeType:            w.Display.NoticeType,
+			DeadlineAt:            w.Display.DeadlineAt,
+			Stage:                 w.Display.Stage,
+			Method:                w.Display.Method,
 			Brands:                w.Display.Brands,
 			SearchKeywords:        w.Display.SearchKeywords,
 			SemanticTags:          w.Display.SemanticTags,

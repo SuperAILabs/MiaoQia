@@ -128,3 +128,38 @@ def test_certificate_service_derives_unscoped_identity_and_rejects_request_conte
     assert post("/other", {})[0] == 403
     forged = Context(Principal("usr_test", "user"), "tnt_test", "cell-01", "interactive")
     assert post("/mutations", {"Miaoqia-Context": forged.encode()})[0] == 400
+
+
+def test_problem_code_emits_distinct_delegation_vs_source_rights_codes(tls_factory, running_server):
+    import http.client
+    import json
+
+    from miaoqia.kernel.internal_http import Server
+
+    def denied_handler(body, deadline):
+        raise PermissionError("source denied")
+
+    server = Server(
+        ("127.0.0.1", 0),
+        tls_factory("server", DATA),
+        {delegation(CONSUMER, "data.allowed", "monitoring", "svc:detection")},
+        object(),
+        {"/allowed": ("data.allowed", denied_handler), "/other": ("data.fact_units", denied_handler)},
+    )
+    running_server(server)
+    credentials = tls_factory("consumer", CONSUMER)
+    hdrs = {"Miaoqia-Context": Context(Principal("svc:detection", "service"), "tnt_a", "cell-01", "monitoring").encode()}
+
+    def post(path):
+        client = http.client.HTTPSConnection("127.0.0.1", server.server_port, context=credentials.context(), timeout=5)
+        try:
+            client.request("POST", path, body=b"{}", headers=hdrs)
+            resp = client.getresponse()
+            return resp.status, json.loads(resp.read())
+        finally:
+            client.close()
+
+    st_del, body_del = post("/other")
+    assert st_del == 403 and body_del["code"] == "delegation_denied"
+    st_src, body_src = post("/allowed")
+    assert st_src == 403 and body_src["code"] == "source_rights_denied"

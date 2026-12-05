@@ -425,7 +425,8 @@ def test_bid_result_units_enrich_display_without_mutating_fields():
     assert not {"project_id", "categories", "org_ids"} & set(unit["fields"])
     disp = unit["display"]
     assert disp["notice_type"] == "award"
-    assert disp["categories"] == ["medical_equipment"]
+    assert disp["subject_categories"] == ["medical_equipment"]
+    assert "categories" not in disp
     assert "迈瑞" in disp["brands"]
     assert disp["search_keywords"] == ["彩超", "迈瑞医疗"]
     assert disp["semantic_tags"] == ["三甲医院"]
@@ -450,7 +451,7 @@ def test_bid_result_units_enrich_display_without_mutating_fields():
     assert cand_units[0]["display"]["notice_type"] == "candidate"
     assert cand_units[0]["display"]["candidates"] == ["候选甲公司", "候选乙公司"]
     for u in cand_units:
-        for absent in ("brands", "search_keywords", "semantic_tags", "decision_brief", "categories", "authorization_required"):
+        for absent in ("brands", "search_keywords", "semantic_tags", "decision_brief", "categories", "subject_categories", "authorization_required"):
             assert absent not in u["display"]
 
     openapi_doc = yaml.safe_load((REPO / "contracts/apis/data-api/openapi.yaml").read_text())
@@ -495,3 +496,111 @@ def test_bid_result_cny_rounds_decimals_and_guards_anomalies():
     (u,) = bid_result_units(fact)
     assert u["display"]["amount_value"] == "512000.80"
     assert u["display"]["amount_cny"] == 512001
+
+
+def test_lot_opportunity_units_and_fact_units_dispatcher():
+    import jsonschema
+    import yaml
+
+    from miaoqia.domain_intelligence.domain.views import _OPPORTUNITY_NOTICE_MAP, fact_units, lot_opportunity_units
+
+    base_notice = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXO1",
+        "version": 1,
+        "notice_type": "tender",
+        "published_at": {"value": "2026-12-01T08:00:00+08:00"},
+        "title": {"value": "超声诊断仪采购招标公告"},
+        "location": {"code": "330106"},
+        "buyer": {"name_raw": "杭州市第一人民医院", "org_id": "org_01JA8ZXXXXXXXXXXXXXXXXXXX1"},
+        "method": "open_tender",
+        "subject_categories": [{"category": {"code": "medical_equipment"}, "prov": {"confidence": 0.9, "method": "rule"}}],
+        "search_keywords": [{"keyword": "彩超"}],
+        "semantic_tags": [{"tag": "三甲医院"}],
+        "decision_brief": {"summary": "西湖区三甲医院招标彩超。"},
+        "lots": [
+            {
+                "lot_key": "01",
+                "lot_id": "lot_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+                "lot_name": {"value": "第一标包"},
+                "budget": {"value": "1800000", "currency": "CNY", "prov": {"confidence": 0.96, "method": "rule"}},
+                "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-20T09:30:00+08:00", "prov": {"confidence": 0.97, "method": "rule"}}}],
+                "items": [{
+                    "name": {"value": "彩色多普勒超声系统"},
+                    "brand_required": {"value": "迈瑞"},
+                    "categories": [{"category": {"scheme": "industry:med", "code": "CAT-MED-US"}, "prov": {"confidence": 0.92, "method": "rule"}}],
+                }],
+                "requirements": [
+                    {"kind": "qualification", "code": "Q-MED-2", "text": {"value": "二类医疗器械备案"}},
+                    {"kind": "qualification", "code": "Q-X", "grade_required": "一级", "text": {"value": "未换算分级要求"}},
+                ],
+            },
+            {
+                "lot_key": "02",
+                "lot_name": {"value": "第二标包"},
+                "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-22T09:30:00+08:00"}}],
+            },
+        ],
+    }
+
+    # Even if linked pp_ is "failed", notice stage MUST remain notice-derived ("announced").
+    units = lot_opportunity_units(base_notice, {"id": "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1", "stage": "failed", "project_name": {"value": "项目甲"}})
+    assert len(units) == 2
+    u1, u2 = units
+    assert u1["fact_type"] == "tendering.lot_opportunity"
+    assert u1["subject"] == {"id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXO1", "version": 1, "part_id": "lot_01JA8ZXXXXXXXXXXXXXXXXXXX1"}
+    assert "part_id" not in u2["subject"] and u2["display"]["lot_key"] == "02"
+    assert u1["fields"]["stage"] == "announced" and u1["display"]["stage"] == "announced"
+    assert u1["fields"]["method"] == "open_tender" and u1["display"]["method"] == "open_tender"
+    assert u1["display"]["deadline_at"] == "2026-12-20T09:30:00+08:00"
+    assert u1["fields"]["categories"] == [{"scheme": "industry:med", "code": "CAT-MED-US"}]
+    assert u1["display"]["categories"] == ["CAT-MED-US"]
+    assert u1["display"]["subject_categories"] == ["medical_equipment"]
+    # Unmapped grade_required must omit code on u1.fields.requirements[1]; single-lot leakage absent on u2.
+    assert u1["fields"]["requirements"][0]["code"] == "Q-MED-2" and "code" not in u1["fields"]["requirements"][1]
+    assert "categories" not in u2["fields"] and "budget" not in u2["fields"]
+
+    # Every one of the 13 opportunity notice types produces units with its _OPPORTUNITY_NOTICE_MAP stage; 'ending' yields [].
+    single_lot = {**base_notice, "lots": [base_notice["lots"][0]]}
+    for ntype, (expected_stage, _evt) in _OPPORTUNITY_NOTICE_MAP.items():
+        u = lot_opportunity_units({**single_lot, "notice_type": ntype})
+        assert len(u) == 1 and u[0]["fields"]["stage"] == expected_stage and u[0]["display"]["notice_type"] == ntype
+    assert lot_opportunity_units({**single_lot, "notice_type": "ending"}) == []
+
+    # Dispatcher covers both opportunity notices and bid_result notices cleanly.
+    assert len(fact_units(base_notice, topic_context={}, project_context={"id": "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1"})) == 2
+    assert fact_units({"id": "ntc_x", "version": 1, "notice_type": "award", "lots": []}) == []
+
+    # Full FactUnitsPage schema validation against openapi.yaml.
+    openapi_doc = yaml.safe_load((REPO / "contracts/apis/data-api/openapi.yaml").read_text())
+    page_schema = copy.deepcopy(openapi_doc["components"]["schemas"]["FactUnitsPage"])
+    page_schema["components"] = copy.deepcopy(openapi_doc["components"])
+    page_payload = {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": units}
+    assert not list(jsonschema.Draft202012Validator(page_schema).iter_errors(page_payload))
+
+    # Schema-compliant notice.schema.json shape ($defs/lot_section.name & $defs/category without prov):
+    schema_compliant = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXO2",
+        "version": 1,
+        "notice_type": "tender",
+        "published_at": {"value": "2026-12-01T08:00:00+08:00"},
+        "title": {"value": "规范结构多包招标公告"},
+        "location": {"code": "330106"},
+        "lots": [
+            {
+                "lot_key": "01",
+                "name": {"value": "检验设备标段"},
+                "items": [{
+                    "name": {"value": "全自动生化分析仪", "prov": {"confidence": 0.95, "method": "model", "suspect": True}},
+                    "categories": [{"scheme": "industry:med", "scheme_version": "1.0", "code": "CAT-MED-LAB", "confidence": 0.88}],
+                }],
+            },
+            {"lot_key": "02", "name": {"value": "影像设备标段"}},
+        ],
+    }
+    schema_units = lot_opportunity_units(schema_compliant)
+    assert len(schema_units) == 2
+    assert schema_units[0]["display"]["title"] == "规范结构多包招标公告（检验设备标段）"
+    assert schema_units[0]["evidence"]["fact.categories"] == {"confidence": 0.88, "method": "model", "suspect": True}
+    assert not list(jsonschema.Draft202012Validator(page_schema).iter_errors(
+        {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": schema_units}
+    ))

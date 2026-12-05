@@ -33,6 +33,38 @@ func (localFixture) GetFact(ctx context.Context, req *dataapi.FactRequest) (data
 	return result, nil
 }
 
+func (localFixture) FactUnits(ctx context.Context, req *dataapi.FactRequest) (*dataapi.FactUnitsPage, error) {
+	if _, exists := reqctx.From(ctx); !exists {
+		return nil, errors.New("fixture missing request context")
+	}
+	if req.FactID == "ntc_denied" {
+		return nil, &dataapi.ProblemStatusCode{
+			StatusCode: http.StatusForbidden,
+			Response: dataapi.Problem{
+				Title:  "request rejected",
+				Status: 403,
+				Code:   dataapi.NewOptString("delegation_denied"),
+			},
+		}
+	}
+	return &dataapi.FactUnitsPage{
+		Basis: req.Basis,
+		Items: []dataapi.FactUnitsPageItemsItem{{
+			Key:         "tendering.lot_opportunity:" + req.FactID + ":lot-1",
+			FactType:    "tendering.lot_opportunity",
+			Domain:      "INF-PROC",
+			Subject:     dataapi.FactUnitsPageItemsItemSubject{ID: req.FactID, Version: 2},
+			Event:       "tendering.notice.published.v1",
+			Fields:      dataapi.FactUnitsPageItemsItemFields{},
+			Items:       dataapi.FactUnitsPageItemsItemItems{},
+			ItemDomains: dataapi.FactUnitsPageItemsItemItemDomains{},
+			ItemRefs:    []dataapi.FactUnitsPageItemsItemItemRefsItem{},
+			Evidence:    dataapi.FactUnitsPageItemsItemEvidence{},
+			Display:     dataapi.FactUnitsPageItemsItemDisplay{Title: "招标测试公告", LotKey: "lot-1"},
+		}},
+	}, nil
+}
+
 func (localFixture) NewError(_ context.Context, err error) *dataapi.ProblemStatusCode {
 	var problem *dataapi.ProblemStatusCode
 	if errors.As(err, &problem) {
@@ -84,6 +116,14 @@ func TestLocalAndRemoteUseSameReadContract(t *testing.T) {
 			_, err = reader.ReadFact(ctx, factRequest("ntc_fixture", Basis{View: "known_at"}, nil))
 			if err == nil {
 				t.Fatal("accepted known_at without cutoff")
+			}
+			unitsPage, err := reader.ReadFactUnits(ctx, factRequest("ntc_fixture", basis, nil))
+			if err != nil || unitsPage == nil || len(unitsPage.Items) != 1 || unitsPage.Items[0].FactType != "tendering.lot_opportunity" || unitsPage.Items[0].Subject.PartID.Set {
+				t.Fatalf("expected lot_opportunity unit, got %#v, %v", unitsPage, err)
+			}
+			_, err = reader.ReadFactUnits(ctx, factRequest("ntc_denied", basis, nil))
+			if !errors.As(err, &problem) || problem.Status != http.StatusForbidden || problem.Code != "delegation_denied" {
+				t.Fatalf("expected delegation_denied 403, got %v", err)
 			}
 		})
 	}

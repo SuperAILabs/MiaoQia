@@ -30,8 +30,9 @@ PURPOSES = frozenset({INTERACTIVE}) | SERVICE_PURPOSES
 
 
 class Problem(Exception):
-    def __init__(self, status: int):
+    def __init__(self, status: int, code: str | None = None):
         self.status = status
+        self.code = code
         super().__init__("internal request rejected")
 
 
@@ -62,7 +63,7 @@ def peer(cert, allowed):
         or not uris[0].startswith("spiffe://miaoqia/service/")
         or uris[0] not in allowed
     ):
-        raise Problem(403)
+        raise Problem(403, code="delegation_denied")
     return uris[0]
 
 
@@ -255,16 +256,16 @@ def admit(context, peer, operation, allowed):
     matches the purpose. Service reads must name a tenant/cell like user reads.
     """
     if not context.tenant or not context.cell or context.purpose not in PURPOSES:
-        raise Problem(403)
+        raise Problem(403, code="delegation_denied")
     if context.purpose == INTERACTIVE:
         if context.principal.kind != "user" or (peer, operation, INTERACTIVE, None) not in allowed:
-            raise Problem(403)
+            raise Problem(403, code="delegation_denied")
         return True
     if (
         context.principal.kind != "service"
         or (peer, operation, context.purpose, context.principal.id) not in allowed
     ):
-        raise Problem(403)
+        raise Problem(403, code="delegation_denied")
     return False
 
 
@@ -363,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
         self._post(self.connection.request_deadline)
 
     def _post(self, deadline):
-        status, result = 503, {"title": "unavailable", "status": 503}
+        status, code, result = 503, None, {"title": "unavailable", "status": 503}
         finalizer = None
         context = None
         try:
@@ -388,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
                 interactive = admit(c, certificate, op, self.server.delegations)
             else:
                 if (certificate, op) not in grants:
-                    raise Problem(403)
+                    raise Problem(403, code="delegation_denied")
                 interactive = False
             context = reqctx.use(c)
             context.__enter__()
@@ -410,10 +411,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(503)
             status = 200
         except Problem as e:
-            status = e.status
+            status, code = e.status, e.code
         except PermissionError:
             # Scope/purpose/source-rights denial is a stable 403, never a retryable 503.
-            status = 403
+            status, code = 403, "source_rights_denied"
         except (ValueError, TypeError, RecursionError):
             status = 400
         except Exception:
@@ -422,6 +423,7 @@ class Handler(BaseHTTPRequestHandler):
             result = {
                 "title": "unavailable" if status == 503 else "request rejected",
                 "status": status,
+                **({"code": code} if code is not None else {}),
             }
         # Serialize and validate exactly once before any header.  Re-parse with
         # the strict codec to reject NaN, duplicate keys, and excessive depth.
@@ -443,10 +445,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(503)
         except Problem as e:
             status = e.status
-            result = {"title": "unavailable" if e.status == 503 else "request rejected", "status": e.status}
+            result = {
+                "title": "unavailable" if e.status == 503 else "request rejected",
+                "status": e.status,
+                **({"code": e.code} if e.code is not None else {}),
+            }
             raw = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
         except PermissionError:
-            status, result = 403, {"title": "request rejected", "status": 403}
+            status, result = 403, {"title": "request rejected", "status": 403, "code": "source_rights_denied"}
             raw = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
         except (ValueError, TypeError, RecursionError, OverflowError):
             status, result = 503, {"title": "unavailable", "status": 503}

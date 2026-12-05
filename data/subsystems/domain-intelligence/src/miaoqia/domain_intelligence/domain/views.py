@@ -1,28 +1,105 @@
-"""A02 采购结果视图投影：公告事实版本 → 求值单位（packs/application_domains/tendering/policy/views.yaml 的 tendering.bid_result）。
+"""采购视图投影：A02 采购结果视图（tendering.bid_result）与 A01 商机视图（tendering.lot_opportunity）。
 
-形状与 detection 的求值单位一致（services/subsystems/detection/api/ports.go 的 Unit），供 data-api 的视图读取原样返回。
-规则（与 views.yaml 一致，不推断）：
-  - 每包每条结果独立求值：候选人公示的每名候选人；中标公告中 is_winner 为真、且非框架入围的每家中标人；
-  - 框架第一阶段入围、未中标的投标人、只在附件中的结果不产生求值单位；
-  - amount 只取 price_kind=total 的报价，年单价合计、单价、估算与未标明含义的报价都不进入金额；
-  - 来源字段为空时视图中不出现该字段（表达式读取为未知）：采购项目、标的与品类来自项目聚合与品类增强，location 来自
-    行政区划解析，org_id 来自 entity-graph 组织解析。固定标题主题只在查询已验证receipt/pp范围后回退，明确notice_subject，不表示实际供货。
+规则（与 packs/application_domains/tendering/policy/views.yaml 一致，不推断、不伪造）：
+  - A02 tendering.bid_result：候选人公示的每名候选人、中标公告中 is_winner 为真且非框架入围的每家中标人；
+    amount 只取 price_kind=total 的报价。
+  - A01 tendering.lot_opportunity：处于 intent / announced / amended 阶段的未结束标包逐一投影；
+    budget 严格区分于 max_price（不拿最高限价替代预算）；多包公告按各包自身标的/期限/品牌/授权独立投影，
+    不跨包串污；miaoqia:procurement-subject 主题分类放入 display.subject_categories，不混入
+    A01 策略与 SignalRow 使用的 industry CAT-* 编码。
 """
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 
-from .notice_projection import _cny_decimal, extract_search_metadata_fields
+from .notice_projection import (
+    MAX_CNY_AMOUNT,
+    _BRAND_ALIAS_PATTERNS,
+    _STRONG_TEXT_BRAND_PATTERNS,
+    _cny_decimal,
+    _instant_dt,
+    _is_inverted_deadline,
+    _is_junk_brand,
+    _matching_brands,
+    _safe_buyer_name,
+    _split_brands_safe,
+    _text_value,
+    extract_search_metadata_fields,
+    sanitize_published_at,
+)
 
 FACT_TYPE = "tendering.bid_result"
 EVENT = "tendering.result.published.v1"
+LOT_OPPORTUNITY_FACT_TYPE = "tendering.lot_opportunity"
 DOMAIN = "INF-PROC"
+
+_CAT_CODE_RE = re.compile(r"^CAT-[A-Z0-9-]{1,60}$")
+_LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
+_PP_ID_RE = re.compile(r"^pp_[0-9A-HJKMNP-TV-Z]{26}$")
+_REGION_6_RE = re.compile(r"^[0-9]{6}$")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_AMOUNT_VAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]{1,2})?$")
+
+_OPPORTUNITY_NOTICE_MAP: dict[str, tuple[str, str]] = {
+    "intent": ("intent", "tendering.notice.published.v1"),
+    "plan": ("intent", "tendering.notice.published.v1"),
+    "supplier_enrollment": ("intent", "tendering.notice.published.v1"),
+    "tender": ("announced", "tendering.notice.published.v1"),
+    "prequalification": ("announced", "tendering.notice.published.v1"),
+    "inquiry": ("announced", "tendering.notice.published.v1"),
+    "consultation": ("announced", "tendering.notice.published.v1"),
+    "negotiation": ("announced", "tendering.notice.published.v1"),
+    "single_source": ("announced", "tendering.notice.published.v1"),
+    "framework": ("announced", "tendering.notice.published.v1"),
+    "price_limit": ("announced", "tendering.notice.published.v1"),
+    "amendment": ("amended", "tendering.notice.amended.v1"),
+    "clarification": ("amended", "tendering.notice.amended.v1"),
+}
+
+
+def _safe_instant_dt(obj: object):
+    try:
+        return _instant_dt(obj)
+    except (ValueError, TypeError):
+        return None
+
+
+def _category_evidence(cat: dict, cat_obj: dict, item: dict) -> dict:
+    if isinstance(cat.get("prov"), dict):
+        return _evidence_strict(cat.get("prov"))
+    raw_conf = cat_obj.get("confidence")
+    if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool):
+        conf = min(1.0, max(0.0, float(raw_conf)))
+        item_prov = item.get("name", {}).get("prov") if isinstance(item.get("name"), dict) else None
+        raw_method = cat_obj.get("method")
+        if not (isinstance(raw_method, str) and raw_method.strip()) and isinstance(item_prov, dict):
+            raw_method = item_prov.get("method")
+        method = raw_method.strip() if isinstance(raw_method, str) and raw_method.strip() else "rule"
+        suspect = bool(item_prov.get("suspect", False)) if isinstance(item_prov, dict) else False
+        return {"confidence": conf, "method": method, "suspect": suspect}
+    return {"confidence": 0.0, "method": "unknown", "suspect": False}
 
 
 def _evidence(prov: dict | None) -> dict | None:
     if not prov:
         return None
     return {"confidence": prov.get("confidence", 0), "method": prov.get("method", "rule"), "suspect": False}
+
+
+def _evidence_strict(prov: dict | None) -> dict:
+    """Explicit evidence metadata for present A01 fields (never omit key on missing prov)."""
+    if not isinstance(prov, dict):
+        return {"confidence": 0.0, "method": "unknown", "suspect": False}
+    raw_conf = prov.get("confidence", 0.0)
+    try:
+        conf = float(raw_conf)
+    except (TypeError, ValueError):
+        conf = 0.0
+    conf = min(1.0, max(0.0, conf))
+    raw_method = prov.get("method")
+    method = str(raw_method).strip() if isinstance(raw_method, str) and raw_method.strip() else "unknown"
+    return {"confidence": conf, "method": method, "suspect": bool(prov.get("suspect", False))}
 
 
 def _org(ref: dict) -> dict:
@@ -33,6 +110,13 @@ def _org(ref: dict) -> dict:
     return out
 
 
+def _truncate_chars(text: str, max_chars: int) -> str:
+    cleaned = " ".join(text.split()).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars].strip()
+
+
 def _cny(money: dict) -> int | None:
     value = _cny_decimal(money)
     if value is None:
@@ -40,11 +124,100 @@ def _cny(money: dict) -> int | None:
     return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _format_money_display(money: dict | None) -> tuple[str | None, str | None, int | None]:
+    if not isinstance(money, dict):
+        return None, None, None
+    currency = money.get("currency")
+    if not isinstance(currency, str) or not _CURRENCY_RE.match(currency.strip()):
+        return None, None, None
+    currency = currency.strip()
+    if currency == "CNY":
+        val = _cny_decimal(money)
+        if val is None:
+            return None, None, None
+        cny_int = int(val.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    else:
+        raw = money.get("value")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, None, None
+        try:
+            val = Decimal(raw.strip())
+        except InvalidOperation:
+            return None, None, None
+        if not val.is_finite() or val < Decimal(0):
+            return None, None, None
+        cny_int = None
+
+    raw_str = str(money.get("value", "")).strip()
+    if _AMOUNT_VAL_RE.match(raw_str):
+        val_str = raw_str
+    else:
+        q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        val_str = str(q.to_integral_value()) if q == q.to_integral_value() else f"{q:f}".rstrip("0").rstrip(".")
+    return val_str, currency, cny_int
+
+
+def _money_field(money: dict | None) -> dict | None:
+    if not isinstance(money, dict):
+        return None
+    val = money.get("value")
+    currency = money.get("currency")
+    if not isinstance(val, str) or not val.strip() or not isinstance(currency, str) or not currency.strip():
+        return None
+    if currency.strip() == "CNY" and _cny_decimal(money) is None:
+        return None
+    return {"value": val.strip(), "currency": currency.strip()}
+
+
+def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
+    brands: list[str] = []
+    seen: set[str] = set()
+
+    def add(b: str) -> None:
+        if b and b not in seen and len(brands) < 8:
+            seen.add(b)
+            brands.append(b)
+
+    title_str = _text_value(fact.get("title")) or ""
+    if title_str:
+        for parent in _matching_brands(title_str, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+            add(parent)
+
+    for item in lot.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        brand_val = _text_value(item.get("brand_required"))
+        if brand_val and not _is_junk_brand(brand_val):
+            for part in _split_brands_safe(brand_val):
+                add(part)
+                for parent in _matching_brands(part, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+                    add(parent)
+        iname = _text_value(item.get("name"))
+        if iname:
+            for parent in _matching_brands(iname, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+                add(parent)
+
+    for sk in fact.get("search_keywords") or []:
+        if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip():
+            for parent in _matching_brands(sk["keyword"].strip(), _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+                add(parent)
+
+    brief_summary = ""
+    if isinstance(fact.get("decision_brief"), dict) and isinstance(fact["decision_brief"].get("summary"), str):
+        brief_summary = fact["decision_brief"]["summary"].strip()
+    if brief_summary:
+        for parent in _matching_brands(brief_summary, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+            add(parent)
+
+    return brands
+
+
 def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict]:
     notice_type = fact.get("notice_type")
     if notice_type not in ("award", "candidate"):
         return []
     search_meta = extract_search_metadata_fields(fact)
+    subject_cats = [c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c]
     all_results = [r for lot in fact.get("lots", []) for r in lot.get("bid_results", [])]
     topic = (topic_context if notice_type == "award" and len(fact.get("lots", [])) == 1 and len(all_results) == 1
              and all_results[0].get("stage") == "award" and all_results[0].get("is_winner") is True
@@ -64,8 +237,8 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
             evidence = {}
             if (e := _evidence(result["bidder"].get("prov"))) is not None:
                 evidence["fact.winner"] = e
-            display = {"title": fact.get("title", {}).get("value", ""), "winner_name": result["bidder"]["name_raw"],
-                       "lot_key": lot["lot_key"], "notice_type": notice_type}
+            display: dict = {"title": fact.get("title", {}).get("value", ""), "winner_name": result["bidder"]["name_raw"],
+                             "lot_key": lot["lot_key"], "notice_type": notice_type}
             for key in ("brands", "search_keywords", "semantic_tags", "candidates"):
                 if search_meta.get(key):
                     display[key] = list(search_meta[key])
@@ -73,7 +246,9 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 display["decision_brief"] = search_meta["decision_brief"]
             if "authorization_required" in search_meta and isinstance(search_meta["authorization_required"], bool):
                 display["authorization_required"] = search_meta["authorization_required"]
-            display_categories = list(dict.fromkeys(c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c))
+            if subject_cats:
+                display["subject_categories"] = list(subject_cats)
+            display_categories: list[str] = []
             if "org_id" in result["bidder"]:
                 display["winner_org_id"] = result["bidder"]["org_id"]
             price = result.get("price")
@@ -81,9 +256,13 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 fields["amount"] = {"value": price["value"], "currency": price["currency"]}
                 if (e := _evidence(price.get("prov"))) is not None:
                     evidence["fact.amount"] = e
-                display.update(amount_value=price["value"], amount_currency=price["currency"])
-                if (cny := _cny(price)) is not None:
-                    display["amount_cny"] = cny
+                val_str, cur_str, cny_int = _format_money_display(price)
+                if val_str and cur_str:
+                    display.update(amount_value=val_str, amount_currency=cur_str)
+                else:
+                    display.update(amount_value=price["value"], amount_currency=price["currency"])
+                if cny_int is not None:
+                    display["amount_cny"] = cny_int
             if "buyer" in fact:
                 fields["buyer"] = _org(fact["buyer"])
                 display["buyer_name"] = fact["buyer"]["name_raw"]
@@ -108,7 +287,7 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 categories = topic["categories"]
                 topic_codes = [c["category"]["code"] for c in categories]
                 fields["categories"] = topic_codes
-                display_categories = list(dict.fromkeys([*display_categories, *topic_codes]))
+                display_categories = list(dict.fromkeys(c for c in topic_codes if isinstance(c, str) and _CAT_CODE_RE.match(c)))
                 fields["categories_scope"] = "notice_subject"
                 evidence["fact.categories"] = {"confidence": min(c["prov"]["confidence"] for c in categories), "method": "rule", "suspect": False}
                 project = topic["project"]
@@ -123,3 +302,289 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 "fields": fields, "items": {}, "item_domains": {}, "item_refs": refs, "evidence": evidence, "display": display,
             })
     return units
+
+
+def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> list[dict]:
+    """A01 招标机会视图投影：未结束标包的商机状态投影，兼顾 A01 CEL 求值与 SavedSearchWatch 过滤。"""
+    notice_type = fact.get("notice_type")
+    mapped = _OPPORTUNITY_NOTICE_MAP.get(notice_type)
+    if mapped is None:
+        return []
+    stage, event = mapped
+
+    ending = fact.get("ending")
+    ended_keys: set[str] = set()
+    if ending:
+        raw_ended_keys = ending.get("lot_keys") if isinstance(ending, dict) else None
+        if isinstance(raw_ended_keys, list) and raw_ended_keys:
+            ended_keys = {str(k).strip() for k in raw_ended_keys if k is not None and str(k).strip()}
+        else:
+            return []
+
+    all_lots = [lot for lot in (fact.get("lots") or []) if isinstance(lot, dict)]
+    if not all_lots:
+        return []
+    single_lot = len(all_lots) == 1
+
+    search_meta = extract_search_metadata_fields(fact)
+    subject_cats = [c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c]
+    is_medical = "medical_equipment" in subject_cats
+
+    published_at_raw = _safe_instant_dt(fact.get("published_at"))
+    observed_at_raw = _safe_instant_dt(fact.get("observed_at"))
+    published_at = sanitize_published_at(published_at_raw, observed_at_raw)
+
+    notice_title = (_text_value(fact.get("title")) or "").strip()
+    project_id = None
+    if isinstance(project_context, dict) and isinstance(project_context.get("id"), str) and _PP_ID_RE.match(project_context["id"]):
+        project_id = project_context["id"]
+    elif isinstance(fact.get("project_id"), str) and _PP_ID_RE.match(fact["project_id"]):
+        project_id = fact["project_id"]
+
+    seen_lot_keys: dict[str, int] = {}
+    units: list[dict] = []
+    for idx, lot in enumerate(all_lots):
+        if lot.get("ending"):
+            continue
+        raw_key = str(lot.get("lot_key") or "1").strip() or "1"
+        if raw_key in ended_keys:
+            continue
+
+        occ = seen_lot_keys.get(raw_key, 0)
+        seen_lot_keys[raw_key] = occ + 1
+        disambig_key = raw_key if occ == 0 else f"{raw_key}#{idx}"
+
+        raw_lot_id = lot.get("lot_id")
+        lot_id = raw_lot_id if isinstance(raw_lot_id, str) and _LOT_ID_RE.match(raw_lot_id) else None
+        subject = {"id": fact["id"], "version": fact["version"], **({"part_id": lot_id} if lot_id else {})}
+        unit_key = f"{LOT_OPPORTUNITY_FACT_TYPE}:{fact['id']}:{lot_id or ('lot:' + disambig_key)}"
+
+        fields: dict = {"stage": stage}
+        if notice_title:
+            fields["title"] = notice_title
+        method = fact.get("method")
+        if isinstance(method, str) and method.strip():
+            fields["method"] = method.strip()
+        loc_code = (fact.get("location") or {}).get("code") if isinstance(fact.get("location"), dict) else None
+        if isinstance(loc_code, str) and _REGION_6_RE.match(loc_code.strip()):
+            loc_code = loc_code.strip()
+            fields["location"] = loc_code
+        else:
+            loc_code = None
+        if project_id:
+            fields["project_id"] = project_id
+        if lot_id:
+            fields["lot_id"] = lot_id
+
+        evidence: dict = {}
+
+        if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("name_raw"), str):
+            fields["buyer"] = _org(fact["buyer"])
+        if isinstance(fact.get("single_source_supplier"), dict) and isinstance(fact["single_source_supplier"].get("name_raw"), str):
+            fields["single_source_supplier"] = _org(fact["single_source_supplier"])
+
+        org_ids = list(dict.fromkeys(
+            o["org_id"] for o in (fact.get("buyer") or {}, fact.get("agency") or {}, fact.get("single_source_supplier") or {})
+            if isinstance(o, dict) and isinstance(o.get("org_id"), str) and o["org_id"]
+        ))
+        if org_ids:
+            fields["org_ids"] = org_ids
+
+        if isinstance(lot.get("consortium_allowed"), bool):
+            fields["consortium_allowed"] = lot["consortium_allowed"]
+
+        # Money: strictly separate fields.budget from fields.max_price (never substitute max_price into budget).
+        raw_budget = lot.get("budget")
+        if raw_budget is None and single_lot:
+            raw_budget = fact.get("budget")
+        budget_field = _money_field(raw_budget)
+        if budget_field is not None:
+            fields["budget"] = budget_field
+            evidence["fact.budget"] = _evidence_strict(raw_budget.get("prov") if isinstance(raw_budget, dict) else None)
+
+        raw_max_price = lot.get("max_price")
+        if raw_max_price is None and single_lot:
+            raw_max_price = fact.get("max_price")
+        max_price_field = _money_field(raw_max_price)
+        if max_price_field is not None:
+            keep_max = True
+            if budget_field is not None and budget_field["currency"] == "CNY" and max_price_field["currency"] == "CNY":
+                b_dec = _cny_decimal(budget_field)
+                m_dec = _cny_decimal(max_price_field)
+                if b_dec is not None and b_dec > 0 and m_dec is not None and m_dec < b_dec * Decimal("0.05"):
+                    keep_max = False
+            if keep_max:
+                fields["max_price"] = max_price_field
+
+        # Bid submission deadline: earliest valid non-inverted deadline on this lot.
+        best_ddl_dt = None
+        best_ddl_obj = None
+        for ddl in lot.get("deadlines") or []:
+            if not isinstance(ddl, dict) or ddl.get("type") != "bid_submission":
+                continue
+            at_obj = ddl.get("at")
+            at_dt = _safe_instant_dt(at_obj)
+            if at_dt is None or at_dt.tzinfo is None or _is_inverted_deadline(at_dt, published_at):
+                continue
+            if best_ddl_dt is None or at_dt < best_ddl_dt:
+                best_ddl_dt = at_dt
+                best_ddl_obj = at_obj
+        if isinstance(best_ddl_obj, dict) and isinstance(best_ddl_obj.get("value"), str):
+            fields["bid_deadline"] = best_ddl_obj["value"].strip()
+            evidence["fact.bid_deadline"] = _evidence_strict(best_ddl_obj.get("prov"))
+
+        # Items (preserving brand_required: {value: ...} shape expected by features.yaml; omitting junk brands) & industry categories.
+        projected_items: list[dict] = []
+        industry_cats: list[dict] = []
+        seen_cat_pairs: set[tuple[str, str]] = set()
+        display_cat_codes: list[str] = []
+        seen_disp_cats: set[str] = set()
+        cat_confs: list[float] = []
+        cat_methods: list[str] = []
+        cat_suspects: list[bool] = []
+        for item in lot.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            p_item: dict = {}
+            if isinstance(item.get("name"), dict) and isinstance(item["name"].get("value"), str):
+                p_item["name"] = {"value": item["name"]["value"]}
+            raw_brand = _text_value(item.get("brand_required"))
+            if raw_brand and not _is_junk_brand(raw_brand):
+                p_item["brand_required"] = {"value": raw_brand}
+            if isinstance(item.get("model_required"), dict) and isinstance(item["model_required"].get("value"), str):
+                p_item["model_required"] = {"value": item["model_required"]["value"]}
+            if isinstance(item.get("spec"), dict) and isinstance(item["spec"].get("value"), str):
+                p_item["spec"] = {"value": item["spec"]["value"]}
+            if p_item:
+                projected_items.append(p_item)
+
+            for cat in item.get("categories") or []:
+                if not isinstance(cat, dict):
+                    continue
+                cat_obj = cat.get("category") if isinstance(cat.get("category"), dict) else cat
+                scheme = cat_obj.get("scheme")
+                code = cat_obj.get("code")
+                if not isinstance(scheme, str) or not scheme.startswith("industry:") or not isinstance(code, str) or not code.strip():
+                    continue
+                code = code.strip()
+                if (scheme, code) not in seen_cat_pairs:
+                    seen_cat_pairs.add((scheme, code))
+                    industry_cats.append({"scheme": scheme, "code": code})
+                    if _CAT_CODE_RE.match(code) and code not in seen_disp_cats:
+                        seen_disp_cats.add(code)
+                        display_cat_codes.append(code)
+                    ev = _category_evidence(cat, cat_obj, item)
+                    cat_confs.append(ev["confidence"])
+                    cat_methods.append(ev["method"])
+                    cat_suspects.append(bool(ev["suspect"]))
+
+        if projected_items:
+            fields["items"] = projected_items
+        # Never emit empty [] into fields.categories; omit when absent so CEL evaluates to unknown -> review.
+        if industry_cats:
+            fields["categories"] = industry_cats
+            eff_method = "model" if "model" in cat_methods else ("unknown" if "unknown" in cat_methods else "rule")
+            evidence["fact.categories"] = {
+                "confidence": min(cat_confs),
+                "method": eff_method,
+                "suspect": any(cat_suspects),
+            }
+
+        # Requirements: omit unmapped code or grade_required so qualification_gap stays unknown per views.yaml:11-14.
+        projected_reqs: list[dict] = []
+        for req in lot.get("requirements") or []:
+            if not isinstance(req, dict):
+                continue
+            r_kind = req.get("kind")
+            r_text = _text_value(req.get("text"))
+            if not isinstance(r_kind, str) or not r_text:
+                continue
+            p_req: dict = {"kind": r_kind, "text": r_text}
+            if req.get("code") and not req.get("grade_required") and isinstance(req["code"], str):
+                p_req["code"] = req["code"].strip()
+            projected_reqs.append(p_req)
+        if projected_reqs:
+            fields["requirements"] = projected_reqs
+
+        # Display metadata (bounded lengths per detection/openapi.yaml, zero cross-lot bleed).
+        disp_title = notice_title or fact["id"]
+        if not single_lot:
+            lot_label = (_text_value(lot.get("name")) or _text_value(lot.get("lot_name")) or "").strip() or raw_key
+            disp_title = f"{disp_title}（{lot_label}）"
+        disp_title = _truncate_chars(disp_title, 500)
+
+        display: dict = {
+            "title": disp_title,
+            "lot_key": raw_key,
+            "notice_type": notice_type,
+            "stage": stage,
+        }
+        if "method" in fields:
+            display["method"] = fields["method"]
+        if "bid_deadline" in fields:
+            display["deadline_at"] = fields["bid_deadline"]
+        if loc_code:
+            display["location"] = loc_code
+        if project_id:
+            display["procurement_project_id"] = project_id
+
+        safe_buyer = _safe_buyer_name(fact.get("buyer"))
+        if safe_buyer:
+            display["buyer_name"] = _truncate_chars(safe_buyer, 200)
+        if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("org_id"), str) and fact["buyer"]["org_id"]:
+            display["buyer_org_id"] = fact["buyer"]["org_id"]
+
+        # Display amount: budget first, then max_price (search/inbox effective amount parity without mutating fields.budget).
+        disp_money = raw_budget if budget_field is not None else (raw_max_price if max_price_field is not None else None)
+        if disp_money is not None:
+            val_str, cur_str, cny_int = _format_money_display(disp_money)
+            if val_str and cur_str:
+                display["amount_value"] = val_str
+                display["amount_currency"] = cur_str
+            if cny_int is not None:
+                display["amount_cny"] = cny_int
+
+        if display_cat_codes:
+            display["categories"] = display_cat_codes
+        if subject_cats:
+            display["subject_categories"] = list(subject_cats)
+
+        lot_brands = _lot_brands(lot, fact, is_medical)
+        if lot_brands:
+            display["brands"] = lot_brands
+        if isinstance(lot.get("authorization_required"), bool):
+            display["authorization_required"] = lot["authorization_required"]
+        for key in ("search_keywords", "semantic_tags"):
+            if search_meta.get(key):
+                display[key] = list(search_meta[key])
+        if search_meta.get("decision_brief"):
+            display["decision_brief"] = search_meta["decision_brief"]
+
+        refs = [{"name": "fact", "id": fact["id"], "version": fact["version"], "domain": DOMAIN}]
+        if isinstance(project_context, dict) and project_context.get("id") and project_context.get("version"):
+            refs.append({"name": "project", "id": project_context["id"], "version": project_context["version"], "domain": DOMAIN})
+
+        units.append({
+            "key": unit_key,
+            "fact_type": LOT_OPPORTUNITY_FACT_TYPE,
+            "domain": DOMAIN,
+            "subject": subject,
+            "event": event,
+            "fields": fields,
+            "items": {},
+            "item_domains": {},
+            "item_refs": refs,
+            "evidence": evidence,
+            "display": display,
+        })
+    return units
+
+
+def fact_units(fact: dict, *, topic_context: dict | None = None, project_context: dict | None = None) -> list[dict]:
+    """Dispatch validated notice fact to its A02 bid_result or A01 lot_opportunity evaluation units."""
+    notice_type = fact.get("notice_type")
+    if notice_type in ("award", "candidate"):
+        return bid_result_units(fact, topic_context)
+    if notice_type in _OPPORTUNITY_NOTICE_MAP:
+        return lot_opportunity_units(fact, project_context)
+    return []

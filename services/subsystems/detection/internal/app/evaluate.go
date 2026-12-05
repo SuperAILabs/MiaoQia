@@ -52,6 +52,9 @@ func (s *Service) FactUpserted(ctx context.Context, _ pgx.Tx, env *outbox.Envelo
 	if err := json.Unmarshal(env.Data, &d); err != nil {
 		return err
 	}
+	if d.InfoDomain == "INF-PROC" && d.ObjectType != "" && d.ObjectType != "tendering.notice" {
+		return nil
+	}
 	ref := api.FactRef{ID: d.FactID, Version: d.FactVersion, ObjectType: d.ObjectType, InfoDomain: d.InfoDomain, ChangedFields: d.ChangedFields,
 		EventID: env.ID, EventTime: env.Time.UTC()}
 	if s.Candidates == nil || s.Facts == nil {
@@ -256,6 +259,21 @@ func profileOf(s *customercontext.Snapshot) map[string]any {
 	out := map[string]any{"offering_categories": list(v.OfferingCategories), "service_regions": list(v.ServiceRegions), "brands": list(v.Brands)}
 	if v.OrgIds != nil {
 		out["org_ids"] = list(v.OrgIds)
+	}
+	if v.Entities.Set && len(v.Entities.Value) > 0 {
+		entities := make(map[string]any, len(v.Entities.Value))
+		for orgID, eq := range v.Entities.Value {
+			quals := make(map[string]any, len(eq.Qualifications))
+			for code, status := range eq.Qualifications {
+				quals[code] = string(status)
+			}
+			entities[orgID] = map[string]any{
+				"qualifications":          quals,
+				"qualifications_pending":  list(eq.QualificationsPending),
+				"qualifications_complete": eq.QualificationsComplete,
+			}
+		}
+		out["entities"] = entities
 	}
 	return out
 }
@@ -556,7 +574,7 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			evidence[path] = policy.Evidence{Confidence: e.Confidence, Method: e.Method, Suspect: e.Suspect}
 		}
 		res, err := a.compiled.Evaluate(policy.Input{FactType: u.FactType, Fact: v.Fact, Event: map[string]any{"type": u.Event}, Profile: profile,
-			Lists: lists, Vocab: map[string]any{}, Now: ref.EventTime, Evidence: evidence})
+			Lists: lists, Vocab: map[string]any{"exclude_terms": []any{}}, Now: ref.EventTime, Evidence: evidence})
 		if errors.Is(err, policy.ErrCostExceeded) {
 			s.logger().WarnContext(ctx, "求值成本超过上限，不产生信号", "objective", p.ObjectiveID, "unit", u.Key)
 			var existingID *string
@@ -611,16 +629,21 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 		features, _ := json.Marshal(res.Features)
 		reasonCode := res.Reason
 		if reasonCode == "" && res.Disposition == policy.Excluded {
-			reasonCode = "excluded"
+			reasonCode = "EXCLUDED"
 		}
 		var reason *string
 		if reasonCode != "" {
 			reason = &reasonCode
 		}
 		d := u.Display
-		title := d.Title
+		title := truncateRunes(d.Title, 500)
 		if title == "" {
 			title = u.Subject.ID
+		}
+		buyerName := truncateRunes(d.BuyerName, 200)
+		location := strings.TrimSpace(d.Location)
+		if !locationCodePattern.MatchString(location) {
+			location = ""
 		}
 		var part, lot *string
 		if u.Subject.PartID != "" {
@@ -635,14 +658,19 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			}
 			return &s
 		}
-		categories := d.Categories
-		if categories == nil {
-			categories = []string{}
+		categories := make([]string, 0, min(len(d.Categories), 64))
+		for _, cat := range d.Categories {
+			if len(categories) >= 64 {
+				break
+			}
+			if catCodePattern.MatchString(cat) {
+				categories = append(categories, cat)
+			}
 		}
 		// 候选负责人（C-14）：按同一次读取的分派规则与负责人、参与人计算；分派规则不可用时两列为空
 		var candidate *string
 		var assignmentVersion *int64
-		if owner, version, ok := candidateOwner(p, d.Location, categories); ok {
+		if owner, version, ok := candidateOwner(p, location, categories); ok {
 			assignmentVersion = &version
 			if owner != "" {
 				candidate = &owner
@@ -652,7 +680,8 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 		reasonsList := rowReasons(trace, res.Disposition)
 
 		if hasExisting {
-			if hash == existing.viewSnapshotHash &&
+			if existing.status != "closed" &&
+				hash == existing.viewSnapshotHash &&
 				string(res.Disposition) == existing.disposition &&
 				res.Score == existing.score &&
 				res.NeedsReview == existing.needsReview &&
@@ -660,7 +689,7 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 				title == existing.title &&
 				d.WinnerName == existing.winnerName &&
 				d.AmountValue == existing.amountValue &&
-				d.Location == existing.location &&
+				location == existing.location &&
 				slices.Equal(categories, existing.categories) {
 				return record("not_triggered", &existing.id)
 			}
@@ -672,7 +701,8 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			}
 			nextContentVersion := existing.contentVersion + 1
 			now := s.now()
-			material := string(res.Disposition) != existing.disposition || res.Score != existing.score || res.NeedsReview != existing.needsReview || hasMaterialChangedField(ref.ChangedFields)
+			reopen := existing.status == "closed"
+			material := reopen || string(res.Disposition) != existing.disposition || res.Score != existing.score || res.NeedsReview != existing.needsReview || hasMaterialChangedField(ref.ChangedFields)
 			clearManual := res.Disposition == policy.Excluded && existing.manualDisposition != nil
 			if _, err := tx.Exec(ctx, `UPDATE det_signals SET
  policy_id = $2, policy_version = $3, generation = $4, template_id = $5, template_version = $6, enabled_domains = $7,
@@ -685,16 +715,16 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
  material_updated_at = CASE WHEN $38 THEN $39 ELSE material_updated_at END,
  manual_disposition = CASE WHEN $40 THEN NULL ELSE manual_disposition END,
  manual_reason = CASE WHEN $40 THEN NULL ELSE manual_reason END,
- status = CASE WHEN $40 AND status = 'triaged' THEN 'open' ELSE status END,
- state_version = CASE WHEN $40 THEN state_version + 1 ELSE state_version END
+ status = CASE WHEN $41 OR ($40 AND status = 'triaged') THEN 'open' ELSE status END,
+ state_version = CASE WHEN $41 OR $40 THEN state_version + 1 ELSE state_version END
  WHERE id = $1`,
 				existing.id, p.PolicyID, p.Version, p.Generation, p.TemplateID, p.TemplateVersion, enabled,
 				u.Subject.Version, part, title, null(d.WinnerOrgID), null(d.WinnerName),
-				null(d.AmountValue), null(d.AmountCurrency), d.AmountCNY, null(d.Location), categories, lot,
+				null(d.AmountValue), null(d.AmountCurrency), d.AmountCNY, null(location), categories, lot,
 				string(res.Disposition), res.Score, res.NeedsReview, reason, summaryConclusion, reasonsList,
 				unknown, traceJSON, features, hash, snap.ContextVersion, ref.EventID, ref.EventTime,
-				idOrNil(d.ProcurementProjectID, "pp"), idOrNil(d.BuyerOrgID, "org"), null(d.BuyerName), candidate, assignmentVersion,
-				nextContentVersion, material, now, clearManual); err != nil {
+				idOrNil(d.ProcurementProjectID, "pp"), idOrNil(d.BuyerOrgID, "org"), null(buyerName), candidate, assignmentVersion,
+				nextContentVersion, material, now, clearManual, reopen); err != nil {
 				return err
 			}
 			trigger := u.Event
@@ -727,9 +757,9 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
  $40,$41,$42,$43,$44)`,
 			id, rc.Tenant, p.ObjectiveID, p.ObjectiveCode, p.OrgUnitID, p.PolicyID, p.Version, p.Generation, p.TemplateID, p.TemplateVersion, enabled,
 			u.Key, u.FactType, u.Subject.ID, u.Subject.Version, part, title, null(d.WinnerOrgID), null(d.WinnerName), null(d.AmountValue),
-			null(d.AmountCurrency), d.AmountCNY, null(d.Location), categories, lot, string(res.Disposition), res.Score, res.NeedsReview, reason,
+			null(d.AmountCurrency), d.AmountCNY, null(location), categories, lot, string(res.Disposition), res.Score, res.NeedsReview, reason,
 			summaryConclusion, reasonsList, unknown, traceJSON, features, hash, snap.ContextVersion,
-			ref.EventID, ref.EventTime, created, idOrNil(d.ProcurementProjectID, "pp"), idOrNil(d.BuyerOrgID, "org"), null(d.BuyerName),
+			ref.EventID, ref.EventTime, created, idOrNil(d.ProcurementProjectID, "pp"), idOrNil(d.BuyerOrgID, "org"), null(buyerName),
 			candidate, assignmentVersion); err != nil {
 			return err
 		}
@@ -766,7 +796,23 @@ func hasMaterialChangedField(changed []string) bool {
 	return false
 }
 
-var typedID = regexp.MustCompile(`^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$`)
+var (
+	typedID             = regexp.MustCompile(`^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$`)
+	locationCodePattern = regexp.MustCompile(`^[0-9]{6}$`)
+	catCodePattern      = regexp.MustCompile(`^CAT-[A-Z0-9-]{1,60}$`)
+)
+
+func truncateRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:max]))
+}
 
 // idOrNil 返回符合登记前缀格式的标识；视图中缺失或格式不符的标识不记录（不让展示字段的问题阻断信号写入）。
 func idOrNil(id, prefix string) *string {

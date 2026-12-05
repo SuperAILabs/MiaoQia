@@ -340,16 +340,14 @@ def derive_fallback_project_stage(fact: dict) -> str:
         return "failed"
     if nt == "candidate":
         return "candidate_published"
-    if nt == "framework":
-        return "shortlisted"
     if nt in ("amendment", "clarification"):
         return "amended"
     if nt in (
         "tender", "prequalification", "inquiry", "consultation",
-        "negotiation", "single_source", "price_limit", "supplier_enrollment",
+        "negotiation", "single_source", "framework", "price_limit",
     ):
         return "announced"
-    if nt in ("intent", "plan"):
+    if nt in ("intent", "plan", "supplier_enrollment"):
         return "intent"
     return ""
 

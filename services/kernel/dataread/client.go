@@ -39,12 +39,18 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("data-api: %s: %s", e.Code, e.Detail)
 }
 
+// FactUnitsReader reads fact units for a single fact revision.
+type FactUnitsReader interface {
+	ReadFactUnits(context.Context, dataapi.FactRequest) (*dataapi.FactUnitsPage, error)
+}
+
 // Reader exposes the owner DTOs independently of the binding mode.
 type Reader interface {
 	ReadFact(context.Context, dataapi.FactRequest) (*dataapi.FactRead, error)
 	ReadFactHistory(context.Context, dataapi.FactHistoryRequest) (*dataapi.FactHistoryPage, error)
 	ReadFacts(context.Context, dataapi.QueryFactsRequest) (*dataapi.FactPage, error)
 	ReadBidResultUnits(context.Context, dataapi.FactRequest) (*dataapi.BidResultPage, error)
+	ReadFactUnits(context.Context, dataapi.FactRequest) (*dataapi.FactUnitsPage, error)
 	ReadEvidence(context.Context, dataapi.EvidenceRequest) (*dataapi.EvidenceRead, error)
 }
 

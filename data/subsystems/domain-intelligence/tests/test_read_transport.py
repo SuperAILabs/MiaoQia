@@ -38,6 +38,10 @@ class Facts:
         self.calls.append(("bid", fact_id, basis, version))
         return Page(basis, ({"key": "lot-1"},), None)
 
+    def fact_units(self, fact_id, basis, *, version=None, deadline=None):
+        self.calls.append(("fact_units", fact_id, basis, version))
+        return Page(basis, ({"key": "lot-1"},), None)
+
 
 class Evidence:
     def resolve(self, evidence_ref, *, deadline=None):
@@ -68,6 +72,7 @@ def test_all_five_routes_prepare_and_finalize():
         ("/internal/v1/data/fact-history", {"fact_id": "ntc_1", "basis": basis, "after": 0, "limit": 10}),
         ("/internal/v1/data/query-facts", {"info_domain": "procurement", "object_type": "notice", "basis": basis, "after": "cursor", "limit": 10}),
         ("/internal/v1/data/bid-result-units", {"fact_id": "ntc_1", "basis": basis, "version": None}),
+        ("/internal/v1/data/fact-units", {"fact_id": "ntc_1", "basis": basis, "version": None}),
         ("/internal/v1/data/resolve-evidence", {"evidence_ref": "ev_1"}),
     ]
     with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):

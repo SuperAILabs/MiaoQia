@@ -15,7 +15,7 @@ import (
 
 func TestFactsReadsAndValidatesBidResultUnits(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/internal/v1/data/bid-result-units" || r.Method != http.MethodPost {
+		if r.URL.Path != "/internal/v1/data/fact-units" || r.Method != http.MethodPost {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -74,12 +74,17 @@ func TestFactsRejectsMismatchedSubject(t *testing.T) {
 func TestFactsMapsForbiddenToReadDeniedAndKeepsUnavailableRetryable(t *testing.T) {
 	for _, tc := range []struct {
 		status int
+		code   string
 		denied bool
-	}{{http.StatusForbidden, true}, {http.StatusServiceUnavailable, false}} {
+	}{
+		{http.StatusForbidden, "source_rights_denied", true},
+		{http.StatusForbidden, "delegation_denied", false},
+		{http.StatusServiceUnavailable, "", false},
+	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(tc.status)
-			_, _ = fmt.Fprintf(w, `{"title":"request rejected","status":%d}`, tc.status)
+			_, _ = fmt.Fprintf(w, `{"title":"request rejected","status":%d,"code":%q}`, tc.status, tc.code)
 		}))
 		facts, err := NewFactsWithHTTPClient(server.URL, http.DefaultClient)
 		if err != nil {
@@ -89,7 +94,47 @@ func TestFactsMapsForbiddenToReadDeniedAndKeepsUnavailableRetryable(t *testing.T
 		_, err = facts.Units(ctx, api.FactRef{ID: "pp_abc", Version: 1})
 		server.Close()
 		if err == nil || errors.Is(err, api.ErrReadDenied) != tc.denied {
-			t.Fatalf("status %d: err=%v", tc.status, err)
+			t.Fatalf("status=%d code=%s: err=%v (want denied=%v)", tc.status, tc.code, err, tc.denied)
 		}
+	}
+}
+
+func TestFactsReadsLotOpportunityWithEmptyPartID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/data/fact-units" || r.Method != http.MethodPost {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"basis":       map[string]any{"view": "current", "recorded_cutoff": nil},
+			"next_cursor": nil,
+			"items": []any{map[string]any{
+				"key": "tendering.lot_opportunity:ntc_abc:lot-1", "fact_type": "tendering.lot_opportunity", "domain": "INF-PROC",
+				"subject": map[string]any{"id": "ntc_abc", "version": 1}, "event": "tendering.notice.published.v1",
+				"fields": map[string]any{"notice_type": "tender", "categories": []any{map[string]any{"scheme": "industry:med", "code": "CAT-MED"}}},
+				"items":  map[string]any{}, "item_domains": map[string]string{},
+				"item_refs": []any{}, "evidence": map[string]any{"fact.bid_deadline": map[string]any{"confidence": 0.96, "method": "rule", "suspect": false}},
+				"display": map[string]any{
+					"title": "超声采购招标公告", "lot_key": "lot-1",
+					"notice_type": "tender", "stage": "announced", "method": "open_tender",
+					"deadline_at": "2026-12-20T09:30:00+08:00",
+					"categories":  []string{"CAT-MED"}, "subject_categories": []string{"medical_equipment"},
+				},
+			}}})
+	}))
+	defer server.Close()
+	facts, err := NewFactsWithHTTPClient(server.URL, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_a", Cell: "cell-01", Principal: reqctx.Principal{ID: "svc:detection", Kind: "service"}, Purpose: "monitoring"})
+	units, err := facts.Units(ctx, api.FactRef{ID: "ntc_abc", Version: 1, ObjectType: "tendering.notice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(units) != 1 || units[0].Subject.PartID != "" || units[0].FactType != "tendering.lot_opportunity" ||
+		units[0].Display.Stage != "announced" || units[0].Display.DeadlineAt != "2026-12-20T09:30:00+08:00" ||
+		len(units[0].Display.SubjectCategories) != 1 || units[0].Display.SubjectCategories[0] != "medical_equipment" {
+		t.Fatalf("unexpected lot_opportunity unit: %#v", units)
 	}
 }

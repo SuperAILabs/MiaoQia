@@ -26,6 +26,7 @@ func projectFactUnits(units []api.Unit) []searchapi.FactUnit {
 			Fields:                unit.Fields,
 			Region:                unit.Display.Location,
 			Categories:            unit.Display.Categories,
+			SubjectCategories:     unit.Display.SubjectCategories,
 			Title:                 unit.Display.Title,
 			NoticeType:            unit.Display.NoticeType,
 			BuyerName:             unit.Display.BuyerName,

@@ -133,7 +133,7 @@ const rowColumns = `s.id, s.tenant_id, s.objective_id, s.objective_code, s.org_u
  s.material_updated_at, s.policy_id, s.policy_version, s.generation, s.template_id, s.template_version, s.enabled_domains,
  s.evaluated_at, s.created_at, s.conclusion, s.trace, s.features, s.view_snapshot_hash, s.context_version, s.trigger_event_id,
  s.procurement_project_id, s.buyer_org_id, s.buyer_name,
- CASE WHEN s.lot_key IS NULL THEN 1 ELSE (SELECT count(*) FROM det_signals l WHERE l.objective_id = s.objective_id AND l.lot_key = s.lot_key) END,
+ CASE WHEN s.lot_key IS NULL THEN 1 ELSE (SELECT count(*) FROM det_signals l WHERE l.objective_id = s.objective_id AND l.subject_id = s.subject_id AND l.lot_key = s.lot_key) END,
  f.result, f.reasons, f.note, f.based_on_content_version, f.version`
 
 // rowFrom 是行查询的 FROM 子句：$1 为查看者（本人反馈）。

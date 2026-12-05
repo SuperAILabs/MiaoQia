@@ -256,6 +256,7 @@ type BidResultPageItemsItemDisplay struct {
 	AmountCny             OptInt64  `json:"amount_cny"`
 	NoticeType            OptString `json:"notice_type"`
 	Categories            []string  `json:"categories"`
+	SubjectCategories     []string  `json:"subject_categories"`
 	Brands                []string  `json:"brands"`
 	SearchKeywords        []string  `json:"search_keywords"`
 	SemanticTags          []string  `json:"semantic_tags"`
@@ -327,6 +328,11 @@ func (s *BidResultPageItemsItemDisplay) GetNoticeType() OptString {
 // GetCategories returns the value of Categories.
 func (s *BidResultPageItemsItemDisplay) GetCategories() []string {
 	return s.Categories
+}
+
+// GetSubjectCategories returns the value of SubjectCategories.
+func (s *BidResultPageItemsItemDisplay) GetSubjectCategories() []string {
+	return s.SubjectCategories
 }
 
 // GetBrands returns the value of Brands.
@@ -422,6 +428,11 @@ func (s *BidResultPageItemsItemDisplay) SetNoticeType(val OptString) {
 // SetCategories sets the value of Categories.
 func (s *BidResultPageItemsItemDisplay) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetSubjectCategories sets the value of SubjectCategories.
+func (s *BidResultPageItemsItemDisplay) SetSubjectCategories(val []string) {
+	s.SubjectCategories = val
 }
 
 // SetBrands sets the value of Brands.
@@ -1949,6 +1960,730 @@ func (s *FactRequest) SetVersion(val NilInt64) {
 	s.Version = val
 }
 
+// Ref: #/components/schemas/FactUnitsPage
+type FactUnitsPage struct {
+	Basis      Basis                    `json:"basis"`
+	NextCursor struct{}                 `json:"next_cursor"`
+	Items      []FactUnitsPageItemsItem `json:"items"`
+}
+
+// GetBasis returns the value of Basis.
+func (s *FactUnitsPage) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *FactUnitsPage) GetNextCursor() struct{} {
+	return s.NextCursor
+}
+
+// GetItems returns the value of Items.
+func (s *FactUnitsPage) GetItems() []FactUnitsPageItemsItem {
+	return s.Items
+}
+
+// SetBasis sets the value of Basis.
+func (s *FactUnitsPage) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *FactUnitsPage) SetNextCursor(val struct{}) {
+	s.NextCursor = val
+}
+
+// SetItems sets the value of Items.
+func (s *FactUnitsPage) SetItems(val []FactUnitsPageItemsItem) {
+	s.Items = val
+}
+
+type FactUnitsPageItemsItem struct {
+	Key         string                               `json:"key"`
+	FactType    FactUnitsPageItemsItemFactType       `json:"fact_type"`
+	Domain      FactUnitsPageItemsItemDomain         `json:"domain"`
+	Event       FactUnitsPageItemsItemEvent          `json:"event"`
+	Subject     FactUnitsPageItemsItemSubject        `json:"subject"`
+	Fields      FactUnitsPageItemsItemFields         `json:"fields"`
+	Items       FactUnitsPageItemsItemItems          `json:"items"`
+	ItemDomains FactUnitsPageItemsItemItemDomains    `json:"item_domains"`
+	ItemRefs    []FactUnitsPageItemsItemItemRefsItem `json:"item_refs"`
+	Evidence    FactUnitsPageItemsItemEvidence       `json:"evidence"`
+	Display     FactUnitsPageItemsItemDisplay        `json:"display"`
+}
+
+// GetKey returns the value of Key.
+func (s *FactUnitsPageItemsItem) GetKey() string {
+	return s.Key
+}
+
+// GetFactType returns the value of FactType.
+func (s *FactUnitsPageItemsItem) GetFactType() FactUnitsPageItemsItemFactType {
+	return s.FactType
+}
+
+// GetDomain returns the value of Domain.
+func (s *FactUnitsPageItemsItem) GetDomain() FactUnitsPageItemsItemDomain {
+	return s.Domain
+}
+
+// GetEvent returns the value of Event.
+func (s *FactUnitsPageItemsItem) GetEvent() FactUnitsPageItemsItemEvent {
+	return s.Event
+}
+
+// GetSubject returns the value of Subject.
+func (s *FactUnitsPageItemsItem) GetSubject() FactUnitsPageItemsItemSubject {
+	return s.Subject
+}
+
+// GetFields returns the value of Fields.
+func (s *FactUnitsPageItemsItem) GetFields() FactUnitsPageItemsItemFields {
+	return s.Fields
+}
+
+// GetItems returns the value of Items.
+func (s *FactUnitsPageItemsItem) GetItems() FactUnitsPageItemsItemItems {
+	return s.Items
+}
+
+// GetItemDomains returns the value of ItemDomains.
+func (s *FactUnitsPageItemsItem) GetItemDomains() FactUnitsPageItemsItemItemDomains {
+	return s.ItemDomains
+}
+
+// GetItemRefs returns the value of ItemRefs.
+func (s *FactUnitsPageItemsItem) GetItemRefs() []FactUnitsPageItemsItemItemRefsItem {
+	return s.ItemRefs
+}
+
+// GetEvidence returns the value of Evidence.
+func (s *FactUnitsPageItemsItem) GetEvidence() FactUnitsPageItemsItemEvidence {
+	return s.Evidence
+}
+
+// GetDisplay returns the value of Display.
+func (s *FactUnitsPageItemsItem) GetDisplay() FactUnitsPageItemsItemDisplay {
+	return s.Display
+}
+
+// SetKey sets the value of Key.
+func (s *FactUnitsPageItemsItem) SetKey(val string) {
+	s.Key = val
+}
+
+// SetFactType sets the value of FactType.
+func (s *FactUnitsPageItemsItem) SetFactType(val FactUnitsPageItemsItemFactType) {
+	s.FactType = val
+}
+
+// SetDomain sets the value of Domain.
+func (s *FactUnitsPageItemsItem) SetDomain(val FactUnitsPageItemsItemDomain) {
+	s.Domain = val
+}
+
+// SetEvent sets the value of Event.
+func (s *FactUnitsPageItemsItem) SetEvent(val FactUnitsPageItemsItemEvent) {
+	s.Event = val
+}
+
+// SetSubject sets the value of Subject.
+func (s *FactUnitsPageItemsItem) SetSubject(val FactUnitsPageItemsItemSubject) {
+	s.Subject = val
+}
+
+// SetFields sets the value of Fields.
+func (s *FactUnitsPageItemsItem) SetFields(val FactUnitsPageItemsItemFields) {
+	s.Fields = val
+}
+
+// SetItems sets the value of Items.
+func (s *FactUnitsPageItemsItem) SetItems(val FactUnitsPageItemsItemItems) {
+	s.Items = val
+}
+
+// SetItemDomains sets the value of ItemDomains.
+func (s *FactUnitsPageItemsItem) SetItemDomains(val FactUnitsPageItemsItemItemDomains) {
+	s.ItemDomains = val
+}
+
+// SetItemRefs sets the value of ItemRefs.
+func (s *FactUnitsPageItemsItem) SetItemRefs(val []FactUnitsPageItemsItemItemRefsItem) {
+	s.ItemRefs = val
+}
+
+// SetEvidence sets the value of Evidence.
+func (s *FactUnitsPageItemsItem) SetEvidence(val FactUnitsPageItemsItemEvidence) {
+	s.Evidence = val
+}
+
+// SetDisplay sets the value of Display.
+func (s *FactUnitsPageItemsItem) SetDisplay(val FactUnitsPageItemsItemDisplay) {
+	s.Display = val
+}
+
+type FactUnitsPageItemsItemDisplay struct {
+	Title                 string      `json:"title"`
+	WinnerName            OptString   `json:"winner_name"`
+	LotKey                string      `json:"lot_key"`
+	WinnerOrgID           OptString   `json:"winner_org_id"`
+	BuyerName             OptString   `json:"buyer_name"`
+	BuyerOrgID            OptString   `json:"buyer_org_id"`
+	Location              OptString   `json:"location"`
+	ProcurementProjectID  OptString   `json:"procurement_project_id"`
+	AmountValue           OptString   `json:"amount_value"`
+	AmountCurrency        OptString   `json:"amount_currency"`
+	AmountCny             OptInt64    `json:"amount_cny"`
+	NoticeType            OptString   `json:"notice_type"`
+	Categories            []string    `json:"categories"`
+	SubjectCategories     []string    `json:"subject_categories"`
+	Brands                []string    `json:"brands"`
+	SearchKeywords        []string    `json:"search_keywords"`
+	SemanticTags          []string    `json:"semantic_tags"`
+	DecisionBrief         OptString   `json:"decision_brief"`
+	Candidates            []string    `json:"candidates"`
+	AuthorizationRequired OptBool     `json:"authorization_required"`
+	DeadlineAt            OptDateTime `json:"deadline_at"`
+	Stage                 OptString   `json:"stage"`
+	Method                OptString   `json:"method"`
+}
+
+// GetTitle returns the value of Title.
+func (s *FactUnitsPageItemsItemDisplay) GetTitle() string {
+	return s.Title
+}
+
+// GetWinnerName returns the value of WinnerName.
+func (s *FactUnitsPageItemsItemDisplay) GetWinnerName() OptString {
+	return s.WinnerName
+}
+
+// GetLotKey returns the value of LotKey.
+func (s *FactUnitsPageItemsItemDisplay) GetLotKey() string {
+	return s.LotKey
+}
+
+// GetWinnerOrgID returns the value of WinnerOrgID.
+func (s *FactUnitsPageItemsItemDisplay) GetWinnerOrgID() OptString {
+	return s.WinnerOrgID
+}
+
+// GetBuyerName returns the value of BuyerName.
+func (s *FactUnitsPageItemsItemDisplay) GetBuyerName() OptString {
+	return s.BuyerName
+}
+
+// GetBuyerOrgID returns the value of BuyerOrgID.
+func (s *FactUnitsPageItemsItemDisplay) GetBuyerOrgID() OptString {
+	return s.BuyerOrgID
+}
+
+// GetLocation returns the value of Location.
+func (s *FactUnitsPageItemsItemDisplay) GetLocation() OptString {
+	return s.Location
+}
+
+// GetProcurementProjectID returns the value of ProcurementProjectID.
+func (s *FactUnitsPageItemsItemDisplay) GetProcurementProjectID() OptString {
+	return s.ProcurementProjectID
+}
+
+// GetAmountValue returns the value of AmountValue.
+func (s *FactUnitsPageItemsItemDisplay) GetAmountValue() OptString {
+	return s.AmountValue
+}
+
+// GetAmountCurrency returns the value of AmountCurrency.
+func (s *FactUnitsPageItemsItemDisplay) GetAmountCurrency() OptString {
+	return s.AmountCurrency
+}
+
+// GetAmountCny returns the value of AmountCny.
+func (s *FactUnitsPageItemsItemDisplay) GetAmountCny() OptInt64 {
+	return s.AmountCny
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *FactUnitsPageItemsItemDisplay) GetNoticeType() OptString {
+	return s.NoticeType
+}
+
+// GetCategories returns the value of Categories.
+func (s *FactUnitsPageItemsItemDisplay) GetCategories() []string {
+	return s.Categories
+}
+
+// GetSubjectCategories returns the value of SubjectCategories.
+func (s *FactUnitsPageItemsItemDisplay) GetSubjectCategories() []string {
+	return s.SubjectCategories
+}
+
+// GetBrands returns the value of Brands.
+func (s *FactUnitsPageItemsItemDisplay) GetBrands() []string {
+	return s.Brands
+}
+
+// GetSearchKeywords returns the value of SearchKeywords.
+func (s *FactUnitsPageItemsItemDisplay) GetSearchKeywords() []string {
+	return s.SearchKeywords
+}
+
+// GetSemanticTags returns the value of SemanticTags.
+func (s *FactUnitsPageItemsItemDisplay) GetSemanticTags() []string {
+	return s.SemanticTags
+}
+
+// GetDecisionBrief returns the value of DecisionBrief.
+func (s *FactUnitsPageItemsItemDisplay) GetDecisionBrief() OptString {
+	return s.DecisionBrief
+}
+
+// GetCandidates returns the value of Candidates.
+func (s *FactUnitsPageItemsItemDisplay) GetCandidates() []string {
+	return s.Candidates
+}
+
+// GetAuthorizationRequired returns the value of AuthorizationRequired.
+func (s *FactUnitsPageItemsItemDisplay) GetAuthorizationRequired() OptBool {
+	return s.AuthorizationRequired
+}
+
+// GetDeadlineAt returns the value of DeadlineAt.
+func (s *FactUnitsPageItemsItemDisplay) GetDeadlineAt() OptDateTime {
+	return s.DeadlineAt
+}
+
+// GetStage returns the value of Stage.
+func (s *FactUnitsPageItemsItemDisplay) GetStage() OptString {
+	return s.Stage
+}
+
+// GetMethod returns the value of Method.
+func (s *FactUnitsPageItemsItemDisplay) GetMethod() OptString {
+	return s.Method
+}
+
+// SetTitle sets the value of Title.
+func (s *FactUnitsPageItemsItemDisplay) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetWinnerName sets the value of WinnerName.
+func (s *FactUnitsPageItemsItemDisplay) SetWinnerName(val OptString) {
+	s.WinnerName = val
+}
+
+// SetLotKey sets the value of LotKey.
+func (s *FactUnitsPageItemsItemDisplay) SetLotKey(val string) {
+	s.LotKey = val
+}
+
+// SetWinnerOrgID sets the value of WinnerOrgID.
+func (s *FactUnitsPageItemsItemDisplay) SetWinnerOrgID(val OptString) {
+	s.WinnerOrgID = val
+}
+
+// SetBuyerName sets the value of BuyerName.
+func (s *FactUnitsPageItemsItemDisplay) SetBuyerName(val OptString) {
+	s.BuyerName = val
+}
+
+// SetBuyerOrgID sets the value of BuyerOrgID.
+func (s *FactUnitsPageItemsItemDisplay) SetBuyerOrgID(val OptString) {
+	s.BuyerOrgID = val
+}
+
+// SetLocation sets the value of Location.
+func (s *FactUnitsPageItemsItemDisplay) SetLocation(val OptString) {
+	s.Location = val
+}
+
+// SetProcurementProjectID sets the value of ProcurementProjectID.
+func (s *FactUnitsPageItemsItemDisplay) SetProcurementProjectID(val OptString) {
+	s.ProcurementProjectID = val
+}
+
+// SetAmountValue sets the value of AmountValue.
+func (s *FactUnitsPageItemsItemDisplay) SetAmountValue(val OptString) {
+	s.AmountValue = val
+}
+
+// SetAmountCurrency sets the value of AmountCurrency.
+func (s *FactUnitsPageItemsItemDisplay) SetAmountCurrency(val OptString) {
+	s.AmountCurrency = val
+}
+
+// SetAmountCny sets the value of AmountCny.
+func (s *FactUnitsPageItemsItemDisplay) SetAmountCny(val OptInt64) {
+	s.AmountCny = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *FactUnitsPageItemsItemDisplay) SetNoticeType(val OptString) {
+	s.NoticeType = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *FactUnitsPageItemsItemDisplay) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetSubjectCategories sets the value of SubjectCategories.
+func (s *FactUnitsPageItemsItemDisplay) SetSubjectCategories(val []string) {
+	s.SubjectCategories = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *FactUnitsPageItemsItemDisplay) SetBrands(val []string) {
+	s.Brands = val
+}
+
+// SetSearchKeywords sets the value of SearchKeywords.
+func (s *FactUnitsPageItemsItemDisplay) SetSearchKeywords(val []string) {
+	s.SearchKeywords = val
+}
+
+// SetSemanticTags sets the value of SemanticTags.
+func (s *FactUnitsPageItemsItemDisplay) SetSemanticTags(val []string) {
+	s.SemanticTags = val
+}
+
+// SetDecisionBrief sets the value of DecisionBrief.
+func (s *FactUnitsPageItemsItemDisplay) SetDecisionBrief(val OptString) {
+	s.DecisionBrief = val
+}
+
+// SetCandidates sets the value of Candidates.
+func (s *FactUnitsPageItemsItemDisplay) SetCandidates(val []string) {
+	s.Candidates = val
+}
+
+// SetAuthorizationRequired sets the value of AuthorizationRequired.
+func (s *FactUnitsPageItemsItemDisplay) SetAuthorizationRequired(val OptBool) {
+	s.AuthorizationRequired = val
+}
+
+// SetDeadlineAt sets the value of DeadlineAt.
+func (s *FactUnitsPageItemsItemDisplay) SetDeadlineAt(val OptDateTime) {
+	s.DeadlineAt = val
+}
+
+// SetStage sets the value of Stage.
+func (s *FactUnitsPageItemsItemDisplay) SetStage(val OptString) {
+	s.Stage = val
+}
+
+// SetMethod sets the value of Method.
+func (s *FactUnitsPageItemsItemDisplay) SetMethod(val OptString) {
+	s.Method = val
+}
+
+type FactUnitsPageItemsItemDomain string
+
+const (
+	FactUnitsPageItemsItemDomainINFPROC FactUnitsPageItemsItemDomain = "INF-PROC"
+)
+
+// AllValues returns all FactUnitsPageItemsItemDomain values.
+func (FactUnitsPageItemsItemDomain) AllValues() []FactUnitsPageItemsItemDomain {
+	return []FactUnitsPageItemsItemDomain{
+		FactUnitsPageItemsItemDomainINFPROC,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactUnitsPageItemsItemDomain) MarshalText() ([]byte, error) {
+	switch s {
+	case FactUnitsPageItemsItemDomainINFPROC:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactUnitsPageItemsItemDomain) UnmarshalText(data []byte) error {
+	switch FactUnitsPageItemsItemDomain(data) {
+	case FactUnitsPageItemsItemDomainINFPROC:
+		*s = FactUnitsPageItemsItemDomainINFPROC
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type FactUnitsPageItemsItemEvent string
+
+const (
+	FactUnitsPageItemsItemEventTenderingResultPublishedV1 FactUnitsPageItemsItemEvent = "tendering.result.published.v1"
+	FactUnitsPageItemsItemEventTenderingNoticePublishedV1 FactUnitsPageItemsItemEvent = "tendering.notice.published.v1"
+	FactUnitsPageItemsItemEventTenderingNoticeAmendedV1   FactUnitsPageItemsItemEvent = "tendering.notice.amended.v1"
+)
+
+// AllValues returns all FactUnitsPageItemsItemEvent values.
+func (FactUnitsPageItemsItemEvent) AllValues() []FactUnitsPageItemsItemEvent {
+	return []FactUnitsPageItemsItemEvent{
+		FactUnitsPageItemsItemEventTenderingResultPublishedV1,
+		FactUnitsPageItemsItemEventTenderingNoticePublishedV1,
+		FactUnitsPageItemsItemEventTenderingNoticeAmendedV1,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactUnitsPageItemsItemEvent) MarshalText() ([]byte, error) {
+	switch s {
+	case FactUnitsPageItemsItemEventTenderingResultPublishedV1:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemEventTenderingNoticePublishedV1:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemEventTenderingNoticeAmendedV1:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactUnitsPageItemsItemEvent) UnmarshalText(data []byte) error {
+	switch FactUnitsPageItemsItemEvent(data) {
+	case FactUnitsPageItemsItemEventTenderingResultPublishedV1:
+		*s = FactUnitsPageItemsItemEventTenderingResultPublishedV1
+		return nil
+	case FactUnitsPageItemsItemEventTenderingNoticePublishedV1:
+		*s = FactUnitsPageItemsItemEventTenderingNoticePublishedV1
+		return nil
+	case FactUnitsPageItemsItemEventTenderingNoticeAmendedV1:
+		*s = FactUnitsPageItemsItemEventTenderingNoticeAmendedV1
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type FactUnitsPageItemsItemEvidence map[string]UnitEvidence
+
+func (s *FactUnitsPageItemsItemEvidence) init() FactUnitsPageItemsItemEvidence {
+	m := *s
+	if m == nil {
+		m = map[string]UnitEvidence{}
+		*s = m
+	}
+	return m
+}
+
+type FactUnitsPageItemsItemFactType string
+
+const (
+	FactUnitsPageItemsItemFactTypeTenderingBidResult      FactUnitsPageItemsItemFactType = "tendering.bid_result"
+	FactUnitsPageItemsItemFactTypeTenderingLotOpportunity FactUnitsPageItemsItemFactType = "tendering.lot_opportunity"
+)
+
+// AllValues returns all FactUnitsPageItemsItemFactType values.
+func (FactUnitsPageItemsItemFactType) AllValues() []FactUnitsPageItemsItemFactType {
+	return []FactUnitsPageItemsItemFactType{
+		FactUnitsPageItemsItemFactTypeTenderingBidResult,
+		FactUnitsPageItemsItemFactTypeTenderingLotOpportunity,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactUnitsPageItemsItemFactType) MarshalText() ([]byte, error) {
+	switch s {
+	case FactUnitsPageItemsItemFactTypeTenderingBidResult:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemFactTypeTenderingLotOpportunity:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactUnitsPageItemsItemFactType) UnmarshalText(data []byte) error {
+	switch FactUnitsPageItemsItemFactType(data) {
+	case FactUnitsPageItemsItemFactTypeTenderingBidResult:
+		*s = FactUnitsPageItemsItemFactTypeTenderingBidResult
+		return nil
+	case FactUnitsPageItemsItemFactTypeTenderingLotOpportunity:
+		*s = FactUnitsPageItemsItemFactTypeTenderingLotOpportunity
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type FactUnitsPageItemsItemFields map[string]jx.Raw
+
+func (s *FactUnitsPageItemsItemFields) init() FactUnitsPageItemsItemFields {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type FactUnitsPageItemsItemItemDomains struct{}
+
+type FactUnitsPageItemsItemItemRefsItem struct {
+	Name    FactUnitsPageItemsItemItemRefsItemName   `json:"name"`
+	ID      string                                   `json:"id"`
+	Version int64                                    `json:"version"`
+	Domain  FactUnitsPageItemsItemItemRefsItemDomain `json:"domain"`
+}
+
+// GetName returns the value of Name.
+func (s *FactUnitsPageItemsItemItemRefsItem) GetName() FactUnitsPageItemsItemItemRefsItemName {
+	return s.Name
+}
+
+// GetID returns the value of ID.
+func (s *FactUnitsPageItemsItemItemRefsItem) GetID() string {
+	return s.ID
+}
+
+// GetVersion returns the value of Version.
+func (s *FactUnitsPageItemsItemItemRefsItem) GetVersion() int64 {
+	return s.Version
+}
+
+// GetDomain returns the value of Domain.
+func (s *FactUnitsPageItemsItemItemRefsItem) GetDomain() FactUnitsPageItemsItemItemRefsItemDomain {
+	return s.Domain
+}
+
+// SetName sets the value of Name.
+func (s *FactUnitsPageItemsItemItemRefsItem) SetName(val FactUnitsPageItemsItemItemRefsItemName) {
+	s.Name = val
+}
+
+// SetID sets the value of ID.
+func (s *FactUnitsPageItemsItemItemRefsItem) SetID(val string) {
+	s.ID = val
+}
+
+// SetVersion sets the value of Version.
+func (s *FactUnitsPageItemsItemItemRefsItem) SetVersion(val int64) {
+	s.Version = val
+}
+
+// SetDomain sets the value of Domain.
+func (s *FactUnitsPageItemsItemItemRefsItem) SetDomain(val FactUnitsPageItemsItemItemRefsItemDomain) {
+	s.Domain = val
+}
+
+type FactUnitsPageItemsItemItemRefsItemDomain string
+
+const (
+	FactUnitsPageItemsItemItemRefsItemDomainINFPROC FactUnitsPageItemsItemItemRefsItemDomain = "INF-PROC"
+)
+
+// AllValues returns all FactUnitsPageItemsItemItemRefsItemDomain values.
+func (FactUnitsPageItemsItemItemRefsItemDomain) AllValues() []FactUnitsPageItemsItemItemRefsItemDomain {
+	return []FactUnitsPageItemsItemItemRefsItemDomain{
+		FactUnitsPageItemsItemItemRefsItemDomainINFPROC,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactUnitsPageItemsItemItemRefsItemDomain) MarshalText() ([]byte, error) {
+	switch s {
+	case FactUnitsPageItemsItemItemRefsItemDomainINFPROC:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactUnitsPageItemsItemItemRefsItemDomain) UnmarshalText(data []byte) error {
+	switch FactUnitsPageItemsItemItemRefsItemDomain(data) {
+	case FactUnitsPageItemsItemItemRefsItemDomainINFPROC:
+		*s = FactUnitsPageItemsItemItemRefsItemDomainINFPROC
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type FactUnitsPageItemsItemItemRefsItemName string
+
+const (
+	FactUnitsPageItemsItemItemRefsItemNameFact    FactUnitsPageItemsItemItemRefsItemName = "fact"
+	FactUnitsPageItemsItemItemRefsItemNameProject FactUnitsPageItemsItemItemRefsItemName = "project"
+)
+
+// AllValues returns all FactUnitsPageItemsItemItemRefsItemName values.
+func (FactUnitsPageItemsItemItemRefsItemName) AllValues() []FactUnitsPageItemsItemItemRefsItemName {
+	return []FactUnitsPageItemsItemItemRefsItemName{
+		FactUnitsPageItemsItemItemRefsItemNameFact,
+		FactUnitsPageItemsItemItemRefsItemNameProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactUnitsPageItemsItemItemRefsItemName) MarshalText() ([]byte, error) {
+	switch s {
+	case FactUnitsPageItemsItemItemRefsItemNameFact:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemItemRefsItemNameProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactUnitsPageItemsItemItemRefsItemName) UnmarshalText(data []byte) error {
+	switch FactUnitsPageItemsItemItemRefsItemName(data) {
+	case FactUnitsPageItemsItemItemRefsItemNameFact:
+		*s = FactUnitsPageItemsItemItemRefsItemNameFact
+		return nil
+	case FactUnitsPageItemsItemItemRefsItemNameProject:
+		*s = FactUnitsPageItemsItemItemRefsItemNameProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type FactUnitsPageItemsItemItems struct{}
+
+type FactUnitsPageItemsItemSubject struct {
+	ID      string    `json:"id"`
+	Version int64     `json:"version"`
+	PartID  OptString `json:"part_id"`
+}
+
+// GetID returns the value of ID.
+func (s *FactUnitsPageItemsItemSubject) GetID() string {
+	return s.ID
+}
+
+// GetVersion returns the value of Version.
+func (s *FactUnitsPageItemsItemSubject) GetVersion() int64 {
+	return s.Version
+}
+
+// GetPartID returns the value of PartID.
+func (s *FactUnitsPageItemsItemSubject) GetPartID() OptString {
+	return s.PartID
+}
+
+// SetID sets the value of ID.
+func (s *FactUnitsPageItemsItemSubject) SetID(val string) {
+	s.ID = val
+}
+
+// SetVersion sets the value of Version.
+func (s *FactUnitsPageItemsItemSubject) SetVersion(val int64) {
+	s.Version = val
+}
+
+// SetPartID sets the value of PartID.
+func (s *FactUnitsPageItemsItemSubject) SetPartID(val OptString) {
+	s.PartID = val
+}
+
 // NewNilDateTime returns new NilDateTime with value set to v.
 func NewNilDateTime(v time.Time) NilDateTime {
 	return NilDateTime{
@@ -3324,4 +4059,41 @@ func (s *QueryFactsRequest) SetAfter(val string) {
 // SetLimit sets the value of Limit.
 func (s *QueryFactsRequest) SetLimit(val int) {
 	s.Limit = val
+}
+
+// Ref: #/components/schemas/UnitEvidence
+type UnitEvidence struct {
+	Confidence float64 `json:"confidence"`
+	Method     string  `json:"method"`
+	Suspect    bool    `json:"suspect"`
+}
+
+// GetConfidence returns the value of Confidence.
+func (s *UnitEvidence) GetConfidence() float64 {
+	return s.Confidence
+}
+
+// GetMethod returns the value of Method.
+func (s *UnitEvidence) GetMethod() string {
+	return s.Method
+}
+
+// GetSuspect returns the value of Suspect.
+func (s *UnitEvidence) GetSuspect() bool {
+	return s.Suspect
+}
+
+// SetConfidence sets the value of Confidence.
+func (s *UnitEvidence) SetConfidence(val float64) {
+	s.Confidence = val
+}
+
+// SetMethod sets the value of Method.
+func (s *UnitEvidence) SetMethod(val string) {
+	s.Method = val
+}
+
+// SetSuspect sets the value of Suspect.
+func (s *UnitEvidence) SetSuspect(val bool) {
+	s.Suspect = val
 }

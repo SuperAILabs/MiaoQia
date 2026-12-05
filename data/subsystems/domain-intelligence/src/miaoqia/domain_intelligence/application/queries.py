@@ -15,7 +15,7 @@ from miaoqia.sdk.derivation import fingerprint
 
 from ..api import Basis, FactRead, Page
 from ..domain.notice_projection import is_junk_project_code
-from ..domain.views import bid_result_units
+from ..domain.views import _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
 
 
@@ -352,6 +352,63 @@ class Queries:
             links[notice_id] = {"project_id": project_id, "stage": stage, "notice_count": cnt}
         return links
 
+    def _opportunity_project_context(self, conn, fact, basis, *, deadline=None):
+        """Resolve confirmed public ProcurementProject link for opportunity notices without N+1 scans or poisoning rights."""
+        from miaoqia.evidence.api.provenance import Unbound
+        from . import requirements
+
+        notice_id, notice_ver = fact["id"], fact["version"]
+        project_id = None
+        has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+        if has_res:
+            project_id = conn.execute(
+                text("""
+                    SELECT project_id FROM dom_notice_link_resolutions
+                    WHERE notice_id = :n AND notice_version = :v AND status = 'confirmed' AND project_id IS NOT NULL
+                      AND (CAST(:r AS timestamptz) IS NULL OR recorded_at <= :r)
+                    ORDER BY recorded_at DESC LIMIT 1
+                """),
+                {"n": notice_id, "v": notice_ver, "r": basis.recorded_cutoff},
+            ).scalar_one_or_none()
+        if project_id is None:
+            project_id = conn.execute(
+                text("""
+                    SELECT project_id FROM dom_notice_links
+                    WHERE notice_id = :n AND notice_version = :v AND status = 'confirmed' AND project_id IS NOT NULL
+                    LIMIT 1
+                """),
+                {"n": notice_id, "v": notice_ver},
+            ).scalar_one_or_none()
+        if not project_id:
+            return None
+
+        if basis.view == "current":
+            project = fact_version(conn, project_id)
+        else:
+            project = conn.execute(
+                text("SELECT content FROM dom_fact_versions WHERE fact_id = :p AND recorded_at <= :r ORDER BY version DESC LIMIT 1"),
+                {"p": project_id, "r": basis.recorded_cutoff},
+            ).scalar_one_or_none()
+        if not isinstance(project, dict) or project.get("classification") != "public":
+            return None
+        if is_junk_project_code((project.get("project_code") or {}).get("value")):
+            return None
+
+        if self._collect_requirements is not None:
+            try:
+                notice_closure = requirements.read(conn, fact)
+                pp_closure = requirements.read(conn, project)
+            except Unbound:
+                return None
+            if not (frozenset(pp_closure.sources).issubset(notice_closure.sources)
+                    and frozenset(pp_closure.references).issubset(notice_closure.references)):
+                return None
+            self._collect_requirements(pp_closure)
+        elif not self._allowed(conn, project, deadline=deadline):
+            return None
+
+        return {"id": project["id"], "version": project["version"]}
+
     def bid_result_units(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> Page:
         self._require_access()
         with self.database.tx(deadline=deadline) as conn:
@@ -359,3 +416,19 @@ class Queries:
             fact = self._select_fact(conn, fact_id, basis, version, deadline=deadline)
             context = self._topic_context(conn, fact, basis, deadline=deadline) if fact else None
             return Page(basis, tuple(bid_result_units(fact, context)) if fact is not None else ())
+
+    def fact_units(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> Page:
+        self._require_access()
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            fact = self._select_fact(conn, fact_id, basis, version, deadline=deadline)
+            if fact is None:
+                return Page(basis, ())
+            notice_type = fact.get("notice_type")
+            if notice_type in ("award", "candidate"):
+                topic_ctx = self._topic_context(conn, fact, basis, deadline=deadline)
+                return Page(basis, tuple(fact_units(fact, topic_context=topic_ctx)))
+            if notice_type not in _OPPORTUNITY_NOTICE_MAP:
+                return Page(basis, ())
+            project_ctx = self._opportunity_project_context(conn, fact, basis, deadline=deadline)
+            return Page(basis, tuple(lot_opportunity_units(fact, project_ctx)))

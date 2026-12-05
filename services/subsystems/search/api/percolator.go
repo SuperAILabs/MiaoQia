@@ -18,6 +18,7 @@ type FactUnit struct {
 	Fields                map[string]any `json:"fields"`
 	Region                string         `json:"region"`
 	Categories            []string       `json:"categories"`
+	SubjectCategories     []string       `json:"subject_categories,omitempty"`
 	Title                 string         `json:"title,omitempty"`
 	NoticeType            string         `json:"notice_type,omitempty"`
 	BuyerName             string         `json:"buyer_name,omitempty"`

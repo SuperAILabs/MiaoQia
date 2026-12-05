@@ -141,6 +141,20 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/BidResultPage'}
         default: *problem
+  /internal/v1/data/fact-units:
+    post:
+      operationId: factUnits
+      summary: 读取固定事实版本的统一求值单位（按公告类型分发 bid_result 与 lot_opportunity）
+      x-timeout-ms: 5000
+      x-idempotent: true
+      requestBody: *factRequest
+      responses:
+        '200':
+          description: 同一事实版本的求值单位投影；无求值单位或非适用公告类型时 items 为空，next_cursor 始终为 null。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FactUnitsPage'}
+        default: *problem
   /internal/v1/data/resolve-evidence:
     post:
       operationId: resolveEvidence
@@ -411,12 +425,87 @@ components:
                   amount_cny: {type: integer, format: int64}
                   notice_type: {type: string, minLength: 1}
                   categories: *strings
+                  subject_categories: *strings
                   brands: *strings
                   search_keywords: *strings
                   semantic_tags: *strings
                   decision_brief: {type: string}
                   candidates: *strings
                   authorization_required: {type: boolean}
+    UnitEvidence: *confidence
+    FactUnitsPage:
+      type: object
+      additionalProperties: false
+      required: [basis, items, next_cursor]
+      properties:
+        basis: *basis
+        next_cursor: {type: 'null'}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, fact_type, domain, subject, event, fields, items, item_domains, item_refs, evidence, display]
+            properties:
+              key: *nonempty
+              fact_type: {type: string, enum: [tendering.bid_result, tendering.lot_opportunity]}
+              domain: {type: string, enum: [INF-PROC]}
+              event: {type: string, enum: [tendering.result.published.v1, tendering.notice.published.v1, tendering.notice.amended.v1]}
+              subject:
+                type: object
+                additionalProperties: false
+                required: [id, version]
+                properties:
+                  id: *factID
+                  version: *positive
+                  part_id: *nonempty
+              fields:
+                type: object
+                additionalProperties: true
+              items: *empty
+              item_domains: *empty
+              item_refs:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [name, id, version, domain]
+                  properties:
+                    name: {type: string, enum: [fact, project]}
+                    id: *factID
+                    version: *positive
+                    domain: {type: string, enum: [INF-PROC]}
+              evidence:
+                type: object
+                additionalProperties: {$ref: '#/components/schemas/UnitEvidence'}
+              display:
+                type: object
+                additionalProperties: false
+                required: [title, lot_key]
+                properties:
+                  title: {type: string}
+                  winner_name: {type: string}
+                  lot_key: {type: string}
+                  winner_org_id: *nonempty
+                  buyer_name: {type: string}
+                  buyer_org_id: *nonempty
+                  location: {type: string}
+                  procurement_project_id: *factID
+                  amount_value: {type: string}
+                  amount_currency: {type: string}
+                  amount_cny: {type: integer, format: int64}
+                  notice_type: {type: string, minLength: 1}
+                  categories: *strings
+                  subject_categories: *strings
+                  brands: *strings
+                  search_keywords: *strings
+                  semantic_tags: *strings
+                  decision_brief: {type: string}
+                  candidates: *strings
+                  authorization_required: {type: boolean}
+                  deadline_at: {type: string, format: date-time}
+                  stage: *nonempty
+                  method: *nonempty
     EvidenceRead:
       type: [object, 'null']
       additionalProperties: false

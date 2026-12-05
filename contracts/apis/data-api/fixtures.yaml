@@ -276,6 +276,67 @@ fixtures:
   - name: 批量返回拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: true}]
+- schema: UnitEvidence
+  base: {confidence: 0.95, method: rule, suspect: false}
+  cases:
+  - name: 置信度不能大于1
+    valid: false
+    patch: [{op: replace, path: /confidence, value: 1.5}]
+  - name: 缺少method被拒绝
+    valid: false
+    patch: [{op: remove, path: /method}]
+- schema: FactUnitsPage
+  base:
+    basis: *current
+    next_cursor: null
+    items:
+    - key: tendering.lot_opportunity:ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1:lot:1
+      fact_type: tendering.lot_opportunity
+      domain: INF-PROC
+      subject: {id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1, version: 1}
+      event: tendering.notice.published.v1
+      fields:
+        stage: announced
+        title: 某医院彩超设备采购招标公告
+        location: '330100'
+        budget: {value: '2500000', currency: CNY}
+        bid_deadline: '2026-12-20T09:00:00+08:00'
+      items: {}
+      item_domains: {}
+      item_refs: [{name: fact, id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1, version: 1, domain: INF-PROC}]
+      evidence:
+        fact.bid_deadline: {confidence: 0.95, method: rule, suspect: false}
+        fact.budget: {confidence: 0.9, method: rule, suspect: false}
+      display:
+        title: 某医院彩超设备采购招标公告
+        lot_key: '1'
+        location: '330100'
+        buyer_name: 杭州市第一人民医院
+        amount_value: '2500000'
+        amount_currency: CNY
+        amount_cny: 2500000
+        notice_type: tender
+        subject_categories: [medical_equipment]
+        brands: [迈瑞]
+        search_keywords: [彩超]
+        decision_brief: 三甲医院采购彩超
+        deadline_at: '2026-12-20T09:00:00+08:00'
+        stage: announced
+        method: open_tender
+        authorization_required: true
+  cases:
+  - name: 统一求值单位为空数组合法
+    valid: true
+    patch: [{op: replace, path: /items, value: []}]
+  - name: 未知fact_type被拒绝
+    valid: false
+    patch: [{op: replace, path: /items/0/fact_type, value: tendering.unknown}]
+  - name: display缺少lot_key被拒绝
+    valid: false
+    patch: [{op: remove, path: /items/0/display/lot_key}]
+  - name: display拒收未知字段
+    valid: false
+    patch: [{op: add, path: /items/0/display/extra_field, value: 1}]
 - schema: Problem
   base: {title: request rejected, status: 400}
   cases:

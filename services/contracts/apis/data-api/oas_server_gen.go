@@ -20,6 +20,13 @@ type Handler interface {
 	//
 	// POST /internal/v1/data/fact-history
 	FactHistory(ctx context.Context, req *FactHistoryRequest) (*FactHistoryPage, error)
+	// FactUnits implements factUnits operation.
+	//
+	// 读取固定事实版本的统一求值单位（按公告类型分发 bid_result 与
+	// lot_opportunity）.
+	//
+	// POST /internal/v1/data/fact-units
+	FactUnits(ctx context.Context, req *FactRequest) (*FactUnitsPage, error)
 	// GetFact implements getFact operation.
 	//
 	// 读取事实的当前、截至时点或固定版本.

@@ -428,3 +428,26 @@ def test_prepared_read_receipt_covers_page_lookahead_and_derived_dependencies(pl
                 "items": [{"fact_id": award["id"], "version": 2}, {"fact_id": tender_fact["id"], "version": tender_fact["version"]}],
             })
         rights.deny_tender = False
+
+        # Real-PG /internal/v1/data/fact-units on tender_fact returns tendering.lot_opportunity and
+        # attaches linked pp_ metadata without poisoning notice closure with award-source dependencies.
+        tender_units = read("fact-units", {"fact_id": tender_fact["id"], "basis": basis, "version": tender_fact["version"]})["items"]
+        assert len(tender_units) >= 1 and all(u["fact_type"] == "tendering.lot_opportunity" for u in tender_units)
+        assert any(tender in g["tags"] for g in decisions[-1]["inputs"])
+        # Even if an unrelated award source is denied, tender fact-units remains readable (pp_closure <= notice_closure).
+        deny_award = lambda *args: None  # noqa: E731
+        del deny_award
+        tender_only_rights = Rights()
+        tender_only_rights.resolve = lambda req, *, deadline: (
+            decisions.append(req) or {
+                "allowed": all("official-building-award" not in t and "official-qzygjy" not in t for g in req["inputs"] for t in g["tags"]),
+                "display": "excerpt",
+                "receipt": "fixture",
+            }
+        )
+        tender_routes = read_routes(plane[1], plane[0], plane[2].store, tender_only_rights, Identity())
+        resp_opp = tender_routes["/internal/v1/data/fact-units"][1](
+            {"fact_id": tender_fact["id"], "basis": basis, "version": tender_fact["version"]}, monotonic() + 5,
+        )
+        resp_opp.before_send(monotonic() + 5)
+        assert len(resp_opp.payload["items"]) == len(tender_units)

@@ -76,7 +76,7 @@ func (s *Service) BriefingSignals(ctx context.Context, objective string, from, t
 		}
 		// 组装时待处理的才列出；更正类在前，其次排序分降序、同分按发现时间新到旧
 		correction := `EXISTS (SELECT 1 FROM det_signal_updates u, unnest(u.changed_fields) f WHERE u.signal_id = s.id AND u.material
- AND u.recorded_at >= $3 AND u.recorded_at < $4 AND (lower(f) LIKE '%winner%' OR lower(f) LIKE '%amount%' OR lower(f) LIKE '%categor%'))`
+ AND u.recorded_at >= $3 AND u.recorded_at < $4 AND (lower(f) LIKE '%winner%' OR lower(f) LIKE '%amount%' OR lower(f) LIKE '%categor%' OR lower(f) LIKE '%budget%' OR lower(f) LIKE '%deadline%'))`
 		rows, err := tx.Query(ctx, `SELECT `+rowColumns+`, CASE WHEN `+correction+` THEN 1 ELSE 0 END`+rowFrom+` WHERE `+inWindow+
 			` AND s.status IN ('open','triaged') ORDER BY CASE WHEN `+correction+` THEN 0 ELSE 1 END, s.score DESC, s.created_at DESC, s.id DESC`+
 			fmt.Sprintf(` LIMIT %d`, briefingRowLimit), rc.Principal.ID, objective, from, to)

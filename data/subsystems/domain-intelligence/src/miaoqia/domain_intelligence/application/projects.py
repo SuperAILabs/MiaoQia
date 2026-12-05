@@ -151,13 +151,11 @@ def compute_project_stage(members) -> str:
         return "failed"
     if "candidate" in types:
         return "candidate_published"
-    if "framework" in types:
-        return "shortlisted"
     if types & {"amendment", "clarification"}:
         return "amended"
     if types & {
         "tender", "prequalification", "inquiry", "consultation",
-        "negotiation", "single_source", "price_limit", "supplier_enrollment",
+        "negotiation", "single_source", "framework", "price_limit",
     }:
         return "announced"
     return "intent"

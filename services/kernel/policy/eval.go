@@ -78,12 +78,13 @@ var (
 )
 
 type evalState struct {
-	c        *Compiled
-	vars     map[string]any
-	patterns []*cel.AttributePatternType
-	failed   []string // 证据不达标的路径
-	cost     uint64
-	alerts   []string
+	c             *Compiled
+	vars          map[string]any
+	patterns      []*cel.AttributePatternType
+	failed        []string // 证据不达标的路径
+	featureFailed map[string][]string
+	cost          uint64
+	alerts        []string
 }
 
 func (s *evalState) run(pr *program) (Truth, ref.Val, []string, string, uint64, error) {
@@ -111,12 +112,28 @@ func (s *evalState) run(pr *program) (Truth, ref.Val, []string, string, uint64, 
 		return Unknown, nil, nil, msg, cost, nil
 	}
 	if types.IsUnknown(out) {
+		seen := map[string]struct{}{}
 		var fields []string
+		addField := func(f string) {
+			if _, ok := seen[f]; ok {
+				return
+			}
+			seen[f] = struct{}{}
+			fields = append(fields, f)
+		}
 		for _, f := range s.failed {
-			if strings.Contains(pr.expr, f) {
-				fields = append(fields, f)
+			if containsPath(pr.expr, f) {
+				addField(f)
 			}
 		}
+		for featPath, underlying := range s.featureFailed {
+			if containsPath(pr.expr, featPath) {
+				for _, f := range underlying {
+					addField(f)
+				}
+			}
+		}
+		slices.Sort(fields)
 		return Unknown, out, fields, "", cost, nil
 	}
 	if b, ok := out.(types.Bool); ok {
@@ -126,6 +143,30 @@ func (s *evalState) run(pr *program) (Truth, ref.Val, []string, string, uint64, 
 		return False, out, nil, "", cost, nil
 	}
 	return Unknown, out, nil, "", cost, nil
+}
+
+func containsPath(expr, path string) bool {
+	if path == "" || expr == "" {
+		return false
+	}
+	isIdent := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	for offset := 0; offset < len(expr); {
+		idx := strings.Index(expr[offset:], path)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(path)
+		prevOK := start == 0 || !isIdent(expr[start-1])
+		nextOK := end == len(expr) || !isIdent(expr[end])
+		if prevOK && nextOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
 }
 
 // Evaluate 对一条事实求值（第 4 节）。返回 ErrCostExceeded 时 Result 含已求值部分的轨迹。
@@ -173,7 +214,7 @@ func (c *Compiled) Evaluate(in Input) (*Result, error) {
 	// 特征：只计算规则引用到的特征，本次求值内缓存
 	feats := map[string]any{}
 	for name, f := range c.features {
-		t, out, _, msg, _, err := st.run(&f.program)
+		t, out, featFields, msg, _, err := st.run(&f.program)
 		if err != nil {
 			return finish(err)
 		}
@@ -182,6 +223,12 @@ func (c *Compiled) Evaluate(in Input) (*Result, error) {
 			st.alerts = append(st.alerts, "features."+name+"："+msg)
 		case out != nil && types.IsUnknown(out):
 			st.patterns = append(st.patterns, cel.AttributePattern("features").QualString(name))
+			if len(featFields) > 0 {
+				if st.featureFailed == nil {
+					st.featureFailed = map[string][]string{}
+				}
+				st.featureFailed["features."+name] = featFields
+			}
 		case out != nil:
 			v := out.Value()
 			if f.def.Type == "bool" {

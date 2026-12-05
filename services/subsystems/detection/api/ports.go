@@ -65,8 +65,12 @@ type Display struct {
 	AmountCNY             *int64 // 人民币元（整数），用于金额筛选与排序；非人民币或未公布为空
 	Location              string
 	Categories            []string
+	SubjectCategories     []string
 	LotKey                string // 同一标包的键（同标包多家中标时相同）
 	NoticeType            string
+	DeadlineAt            string
+	Stage                 string
+	Method                string
 	Brands                []string
 	SearchKeywords        []string
 	SemanticTags          []string
