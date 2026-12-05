@@ -49,6 +49,145 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/Problem'}
+  /v1/search/watches:
+    get:
+      operationId: listSavedSearchWatches
+      x-timeout-ms: 5000
+      x-idempotent: true
+      description: 列出当前租户的检索订阅（SavedSearchWatch）。支持按 status 过滤（active/paused）。
+      security: [{bearer: []}]
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema: {$ref: '#/components/schemas/SavedSearchWatchStatus'}
+      responses:
+        '200':
+          description: 当前租户检索订阅列表
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedSearchWatchList'}
+        default:
+          description: 认证、权限或输入错误
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+    post:
+      operationId: createSavedSearchWatch
+      x-timeout-ms: 5000
+      x-idempotent: false
+      description: 为当前租户创建一条结构化检索订阅（SavedSearchWatch），后续新公告入库命中后自动写入订阅命中流。
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSavedSearchWatchRequest'}
+      responses:
+        '201':
+          description: 已创建的检索订阅
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedSearchWatch'}
+        default:
+          description: 认证、参数、配额或内部错误
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /v1/search/watches/{watchID}:
+    get:
+      operationId: getSavedSearchWatch
+      x-timeout-ms: 5000
+      x-idempotent: true
+      description: 按 ID 获取当前租户的单条检索订阅详情。不属于本租户或不存在时返回 404 watch_not_found。
+      security: [{bearer: []}]
+      parameters:
+      - &watchID
+        name: watchID
+        in: path
+        required: true
+        schema: {type: string, pattern: '^swt_[0-9A-HJKMNP-TV-Z]{26}$'}
+      responses:
+        '200':
+          description: 检索订阅详情
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedSearchWatch'}
+        default:
+          description: 认证、不存在或内部错误
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+    patch:
+      operationId: updateSavedSearchWatch
+      x-timeout-ms: 5000
+      x-idempotent: true
+      description: 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入 query 时完整替换过滤条件。
+      security: [{bearer: []}]
+      parameters: [*watchID]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSavedSearchWatchRequest'}
+      responses:
+        '200':
+          description: 更新后的检索订阅
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedSearchWatch'}
+        default:
+          description: 认证、不存在或输入错误
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+    delete:
+      operationId: deleteSavedSearchWatch
+      x-timeout-ms: 5000
+      x-idempotent: true
+      description: 删除当前租户的检索订阅（级联清理命中记录）。不属于本租户或不存在时返回 404 watch_not_found。
+      security: [{bearer: []}]
+      parameters: [*watchID]
+      responses:
+        '204':
+          description: 已删除
+        default:
+          description: 认证、不存在或内部错误
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  /v1/search/watches/{watchID}/hits:
+    get:
+      operationId: listSavedSearchWatchHits
+      x-timeout-ms: 5000
+      x-idempotent: true
+      description: 按命中时间倒序分页读取指定检索订阅的新增命中公告流，支持游标翻页与 since 增量拉取。
+      security: [{bearer: []}]
+      parameters:
+      - *watchID
+      - name: limit
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 50}
+      - name: cursor
+        in: query
+        required: false
+        schema: {type: string, maxLength: 512}
+      - name: since
+        in: query
+        required: false
+        schema: {type: string, format: date-time}
+      responses:
+        '200':
+          description: 订阅命中公告分页
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SavedSearchWatchHitPage'}
+        default:
+          description: 认证、游标、不存在或内部错误
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
@@ -322,6 +461,94 @@ components:
           type: array
           maxItems: 1000
           items: {$ref: '#/components/schemas/PublicAnalyticsTrendPoint'}
+    SavedSearchWatchStatus:
+      type: string
+      enum: [active, paused]
+    SavedSearchWatchQuery:
+      type: object
+      additionalProperties: false
+      description: 检索订阅结构化过滤条件，各列表字段最多 32 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。
+      properties:
+        fact_types: *queryStringList
+        regions: *queryStringList
+        categories: *queryStringList
+        notice_types: *queryStringList
+        keywords_any: *queryStringList
+        keywords_all: *queryStringList
+        exclude_keywords: *queryStringList
+        brands: *queryStringList
+        buyers: *queryStringList
+        winners: *queryStringList
+        min_amount_cny: &watchAmountCny {type: integer, format: int64, minimum: 0, maximum: 50000000000}
+        max_amount_cny: *watchAmountCny
+        authorization_required: {type: boolean}
+    CreateSavedSearchWatchRequest:
+      type: object
+      additionalProperties: false
+      required: [name, query]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        description: {type: string, maxLength: 512}
+        query: {$ref: '#/components/schemas/SavedSearchWatchQuery'}
+    UpdateSavedSearchWatchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 128}
+        description: {type: string, maxLength: 512}
+        status: {$ref: '#/components/schemas/SavedSearchWatchStatus'}
+        query: {$ref: '#/components/schemas/SavedSearchWatchQuery'}
+    SavedSearchWatch:
+      type: object
+      additionalProperties: false
+      required: [id, name, status, query, created_by, created_at, updated_at]
+      properties:
+        id: {type: string, pattern: '^swt_[0-9A-HJKMNP-TV-Z]{26}$'}
+        name: {type: string, minLength: 1, maxLength: 128}
+        description: {type: string, maxLength: 512}
+        status: {$ref: '#/components/schemas/SavedSearchWatchStatus'}
+        query: {$ref: '#/components/schemas/SavedSearchWatchQuery'}
+        created_by: {type: string, minLength: 1, maxLength: 128}
+        created_at: *instant
+        updated_at: *instant
+    SavedSearchWatchList:
+      type: object
+      additionalProperties: false
+      required: [watches]
+      properties:
+        watches:
+          type: array
+          maxItems: 200
+          items: {$ref: '#/components/schemas/SavedSearchWatch'}
+    SavedSearchWatchHit:
+      type: object
+      additionalProperties: false
+      required: [id, watch_id, fact_id, fact_version, matched_at]
+      properties:
+        id: {type: string, pattern: '^swh_[0-9A-HJKMNP-TV-Z]{26}$'}
+        watch_id: {type: string, pattern: '^swt_[0-9A-HJKMNP-TV-Z]{26}$'}
+        fact_id: {type: string, minLength: 1, maxLength: 128}
+        fact_version: {type: integer, format: int64, minimum: 1}
+        fact_type: {type: string, maxLength: 128}
+        notice_type: {type: string, maxLength: 64}
+        title: {type: string, maxLength: 512}
+        region: {type: string, maxLength: 64}
+        buyer_name: {type: string, maxLength: 512}
+        winner_name: {type: string, maxLength: 512}
+        amount_cny: *watchAmountCny
+        decision_brief: {type: string, maxLength: 1536}
+        procurement_project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
+        matched_at: *instant
+    SavedSearchWatchHitPage:
+      type: object
+      additionalProperties: false
+      required: [hits]
+      properties:
+        hits:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/SavedSearchWatchHit'}
+        next_cursor: {type: string, maxLength: 512}
     Problem:
       type: object
       required: [title, status]

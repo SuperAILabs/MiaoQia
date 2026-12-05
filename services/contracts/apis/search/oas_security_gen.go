@@ -34,8 +34,14 @@ func findAuthorization(h http.Header, prefix string) (string, bool) {
 
 // operationRolesBearer is a private map storing roles per operation.
 var operationRolesBearer = map[string][]string{
-	AnalyzePublicSearchOperation: []string{},
-	SearchPublicOperation:        []string{},
+	AnalyzePublicSearchOperation:      []string{},
+	CreateSavedSearchWatchOperation:   []string{},
+	DeleteSavedSearchWatchOperation:   []string{},
+	GetSavedSearchWatchOperation:      []string{},
+	ListSavedSearchWatchHitsOperation: []string{},
+	ListSavedSearchWatchesOperation:   []string{},
+	SearchPublicOperation:             []string{},
+	UpdateSavedSearchWatchOperation:   []string{},
 }
 
 // GetRolesForBearer returns the required roles for the given operation.

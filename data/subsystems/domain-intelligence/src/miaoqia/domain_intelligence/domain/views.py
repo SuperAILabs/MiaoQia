@@ -10,9 +10,9 @@
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, ROUND_HALF_UP
 
-from .notice_projection import extract_search_metadata_fields
+from .notice_projection import _cny_decimal, extract_search_metadata_fields
 
 FACT_TYPE = "tendering.bid_result"
 EVENT = "tendering.result.published.v1"
@@ -34,13 +34,10 @@ def _org(ref: dict) -> dict:
 
 
 def _cny(money: dict) -> int | None:
-    if money.get("currency") != "CNY":
+    value = _cny_decimal(money)
+    if value is None:
         return None
-    try:
-        value = Decimal(money["value"])
-    except (InvalidOperation, KeyError):
-        return None
-    return int(value) if value == value.to_integral_value() else None
+    return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict]:

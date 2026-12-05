@@ -1,6 +1,12 @@
 package api
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrPercolatorNotReady 表示订阅反查索引尚未就绪（本 cell/租户没有任何已登记订阅）。
+var ErrPercolatorNotReady = errors.New("search：订阅反查索引尚未就绪")
 
 // PercolatorBinding 是 detection 使用的订阅反查接口。
 const PercolatorBinding = "search.Percolator"
@@ -23,6 +29,7 @@ type FactUnit struct {
 	DecisionBrief         string         `json:"decision_brief,omitempty"`
 	AmountCNY             *int64         `json:"amount_cny,omitempty"`
 	AuthorizationRequired *bool          `json:"authorization_required,omitempty"`
+	ProcurementProjectID  string         `json:"procurement_project_id,omitempty"`
 }
 
 // Fact 是反查输入。Units 为 nil 时是不读事实内容的粗筛（只按 cell）；非 nil 时按单位过滤。
@@ -55,8 +62,30 @@ type WatchQuery struct {
 	AuthorizationRequired *bool    `json:"authorization_required,omitempty"`
 }
 
+type WatchKind string
+
+const (
+	WatchKindObjective   WatchKind = "objective"
+	WatchKindSavedSearch WatchKind = "saved_search"
+)
+
+type WatchMatch struct {
+	TenantID  string
+	WatchID   string
+	Kind      WatchKind
+	UnitIndex int // coarse match 为 -1，unit 精确匹配时为首个命中的 unit 下标
+}
+
 type Percolator interface {
 	Register(context.Context, WatchQuery) error
 	Remove(context.Context, string) error
 	Percolate(context.Context, Fact) ([]string, error)
+}
+
+// WatchPercolator 扩展 Percolator：按租户隔离返回命中明细（目标订阅 obj_* 与检索订阅 swt_*），
+// 并幂等记录 SavedSearchWatch 命中流（sea_watch_hits / swh_*）。
+type WatchPercolator interface {
+	Percolator
+	MatchWatches(context.Context, Fact) ([]WatchMatch, error)
+	RecordSavedWatchHits(context.Context, Fact, []WatchMatch) error
 }

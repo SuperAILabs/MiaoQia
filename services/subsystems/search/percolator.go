@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,10 +14,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/superailabs/miaoqia/services/kernel/db"
+	"github.com/superailabs/miaoqia/services/kernel/ids"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
 
-var ErrPercolatorNotReady = errors.New("search：订阅反查索引尚未就绪")
+const maxWatchAmountCNY int64 = 50_000_000_000
+
+var ErrPercolatorNotReady = api.ErrPercolatorNotReady
+
+var ppIDPattern = regexp.MustCompile(`^pp_[0-9A-HJKMNP-TV-Z]{26}$`)
 
 type percolator struct {
 	db      *db.DB
@@ -24,7 +31,7 @@ type percolator struct {
 	queries map[string]api.WatchQuery
 }
 
-func newPercolator(database ...*db.DB) api.Percolator {
+func newPercolator(database ...*db.DB) api.WatchPercolator {
 	var handle *db.DB
 	if len(database) > 0 {
 		handle = database[0]
@@ -210,30 +217,105 @@ func regionAncestors(code string) []string {
 	return []string{"000000", code[:2], code[:2] + "0000", code[:4], code[:4] + "00", code}
 }
 
+func scopedTenantFromContext(ctx context.Context) string {
+	if rc, ok := reqctx.From(ctx); ok && strings.TrimSpace(rc.Tenant) != "" {
+		return strings.TrimSpace(rc.Tenant)
+	}
+	return ""
+}
+
+func sortWatchMatches(matches []api.WatchMatch) {
+	slices.SortFunc(matches, func(a, b api.WatchMatch) int {
+		if c := strings.Compare(a.TenantID, b.TenantID); c != 0 {
+			return c
+		}
+		if c := strings.Compare(string(a.Kind), string(b.Kind)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.WatchID, b.WatchID)
+	})
+}
+
 func (p *percolator) Percolate(ctx context.Context, fact api.Fact) ([]string, error) {
+	matches, err := p.MatchWatches(ctx, fact)
+	if err != nil {
+		return nil, err
+	}
+	if len(matches) == 0 {
+		return []string{}, nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if _, ok := seen[m.TenantID]; ok {
+			continue
+		}
+		seen[m.TenantID] = struct{}{}
+		out = append(out, m.TenantID)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+type watchCandidate struct {
+	kind  api.WatchKind
+	query api.WatchQuery
+}
+
+func (p *percolator) MatchWatches(ctx context.Context, fact api.Fact) ([]api.WatchMatch, error) {
+	scopedTenant := scopedTenantFromContext(ctx)
 	if p.db != nil {
 		var exists bool
-		var coarse []string
-		var queries []api.WatchQuery
+		var matches []api.WatchMatch
+		var candidates []watchCandidate
 		err := p.db.Tx(ctx, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sea_watch_queries WHERE cell = $1)`, fact.Cell).Scan(&exists); err != nil {
-				return err
+			if scopedTenant != "" {
+				if err := tx.QueryRow(ctx, `SELECT
+	EXISTS(SELECT 1 FROM sea_watch_queries WHERE cell = $1 AND tenant_id = $2)
+	OR EXISTS(SELECT 1 FROM sea_saved_watches WHERE cell = $1 AND tenant_id = $2 AND status = 'active')`,
+					fact.Cell, scopedTenant).Scan(&exists); err != nil {
+					return err
+				}
+			} else {
+				if err := tx.QueryRow(ctx, `SELECT
+	EXISTS(SELECT 1 FROM sea_watch_queries WHERE cell = $1)
+	OR EXISTS(SELECT 1 FROM sea_saved_watches WHERE cell = $1 AND status = 'active')`,
+					fact.Cell).Scan(&exists); err != nil {
+					return err
+				}
 			}
 			if !exists {
 				return nil
 			}
 			if fact.Units == nil {
-				rows, err := tx.Query(ctx, `SELECT DISTINCT tenant_id FROM sea_watch_queries WHERE cell = $1 ORDER BY tenant_id`, fact.Cell)
+				var rows pgx.Rows
+				var err error
+				if scopedTenant != "" {
+					rows, err = tx.Query(ctx, `
+SELECT tenant_id, id, 'objective'::text AS kind FROM sea_watch_queries WHERE cell = $1 AND tenant_id = $2
+UNION ALL
+SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE cell = $1 AND tenant_id = $2 AND status = 'active'`,
+						fact.Cell, scopedTenant)
+				} else {
+					rows, err = tx.Query(ctx, `
+SELECT tenant_id, id, 'objective'::text AS kind FROM sea_watch_queries WHERE cell = $1
+UNION ALL
+SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE cell = $1 AND status = 'active'`,
+						fact.Cell)
+				}
 				if err != nil {
 					return err
 				}
 				defer rows.Close()
 				for rows.Next() {
-					var tenant string
-					if err := rows.Scan(&tenant); err != nil {
+					var m api.WatchMatch
+					var kindStr string
+					if err := rows.Scan(&m.TenantID, &m.WatchID, &kindStr); err != nil {
 						return err
 					}
-					coarse = append(coarse, tenant)
+					m.Kind = api.WatchKind(kindStr)
+					m.UnitIndex = -1
+					matches = append(matches, m)
 				}
 				return rows.Err()
 			}
@@ -242,8 +324,11 @@ func (p *percolator) Percolate(ctx context.Context, fact api.Fact) ([]string, er
 			}
 
 			args := []any{fact.Cell}
-			var conds []string
-			conds = append(conds, "cell = $1")
+			conds := []string{"cell = $1"}
+			if scopedTenant != "" {
+				args = append(args, scopedTenant)
+				conds = append(conds, fmt.Sprintf("tenant_id = $%d", len(args)))
+			}
 
 			factTypes, allHaveTypes := collectAllUnitFactTypes(fact.Units)
 			if allHaveTypes {
@@ -256,21 +341,38 @@ func (p *percolator) Percolate(ctx context.Context, fact api.Fact) ([]string, er
 				conds = append(conds, fmt.Sprintf("(regions = '[]'::jsonb OR regions ?| $%d)", len(args)))
 			}
 
-			sqlQuery := `SELECT id, tenant_id, cell, fact_types, regions, categories,
+			whereClause := strings.Join(conds, " AND ")
+			sqlQuery := `SELECT kind, id, tenant_id, cell, fact_types, regions, categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
 	brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required
-FROM sea_watch_queries WHERE ` + strings.Join(conds, " AND ")
+FROM (
+	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories,
+		notice_types, keywords_any, keywords_all, exclude_keywords,
+		brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required
+	FROM sea_watch_queries
+	WHERE ` + whereClause + `
+	UNION ALL
+	SELECT 'saved_search'::text AS kind, id, tenant_id, cell, fact_types, regions, categories,
+		notice_types, keywords_any, keywords_all, exclude_keywords,
+		brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required
+	FROM sea_saved_watches
+	WHERE status = 'active' AND ` + whereClause + `
+) w`
 			rows, err := tx.Query(ctx, sqlQuery, args...)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				query, err := scanWatchQuery(rows)
+				var kindStr string
+				query, err := scanWatchQueryWithKind(rows, &kindStr)
 				if err != nil {
 					return err
 				}
-				queries = append(queries, query)
+				candidates = append(candidates, watchCandidate{
+					kind:  api.WatchKind(kindStr),
+					query: query,
+				})
 			}
 			return rows.Err()
 		})
@@ -281,15 +383,16 @@ FROM sea_watch_queries WHERE ` + strings.Join(conds, " AND ")
 			return nil, ErrPercolatorNotReady
 		}
 		if fact.Units == nil {
-			if coarse == nil {
-				coarse = []string{}
+			if matches == nil {
+				matches = []api.WatchMatch{}
 			}
-			return coarse, nil
+			sortWatchMatches(matches)
+			return matches, nil
 		}
 		if len(fact.Units) == 0 {
-			return []string{}, nil
+			return []api.WatchMatch{}, nil
 		}
-		return matchQueries(queries, fact), nil
+		return matchCandidates(candidates, fact), nil
 	}
 
 	p.mu.RLock()
@@ -297,18 +400,127 @@ FROM sea_watch_queries WHERE ` + strings.Join(conds, " AND ")
 	if len(p.queries) == 0 {
 		return nil, ErrPercolatorNotReady
 	}
-	queries := make([]api.WatchQuery, 0, len(p.queries))
+	candidates := make([]watchCandidate, 0, len(p.queries))
 	cellExists := false
 	for _, query := range p.queries {
-		if query.Cell == fact.Cell {
-			cellExists = true
+		if query.Cell != fact.Cell {
+			continue
 		}
-		queries = append(queries, query)
+		if scopedTenant != "" && query.Tenant != scopedTenant {
+			continue
+		}
+		cellExists = true
+		kind := api.WatchKindObjective
+		if strings.HasPrefix(query.ID, "swt_") {
+			kind = api.WatchKindSavedSearch
+		}
+		candidates = append(candidates, watchCandidate{kind: kind, query: query})
 	}
 	if !cellExists {
 		return nil, ErrPercolatorNotReady
 	}
-	return matchQueries(queries, fact), nil
+	return matchCandidates(candidates, fact), nil
+}
+
+func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, matches []api.WatchMatch) error {
+	if p.db == nil {
+		return nil
+	}
+	rc, ok := reqctx.From(ctx)
+	if !ok || strings.TrimSpace(rc.Tenant) == "" {
+		return reqctx.ErrMissing
+	}
+	if strings.TrimSpace(fact.FactID) == "" || fact.Version < 1 {
+		return errors.New("search：写入订阅命中缺少合法 fact_id 或 fact_version")
+	}
+	seen := make(map[string]struct{}, len(matches))
+	filtered := make([]api.WatchMatch, 0, len(matches))
+	for _, m := range matches {
+		if m.Kind != api.WatchKindSavedSearch || m.TenantID != rc.Tenant || strings.TrimSpace(m.WatchID) == "" {
+			continue
+		}
+		if _, exists := seen[m.WatchID]; exists {
+			continue
+		}
+		seen[m.WatchID] = struct{}{}
+		filtered = append(filtered, m)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return p.db.Tx(ctx, func(tx pgx.Tx) error {
+		for _, m := range filtered {
+			var unit api.FactUnit
+			if len(fact.Units) > 0 {
+				idx := m.UnitIndex
+				if idx < 0 || idx >= len(fact.Units) {
+					idx = 0
+				}
+				unit = fact.Units[idx]
+			}
+			factType := strings.TrimSpace(unit.FactType)
+			noticeType := truncateRunes(unitNoticeType(unit), 64)
+			title := strings.TrimSpace(unit.Title)
+			if title == "" {
+				title = stringField(unit.Fields, "title")
+			}
+			if title == "" {
+				title = strings.TrimSpace(fact.FactID)
+			}
+			title = truncateRunes(title, 512)
+			region := truncateRunes(unitRegion(unit), 64)
+			buyerName := truncateRunes(unitBuyerName(unit), 512)
+			winnerName := ""
+			if winners := unitWinnerNames(unit); len(winners) > 0 {
+				winnerName = truncateRunes(winners[0], 512)
+			}
+			var amountCNY *int64
+			if amt, ok := unitAmountCNY(unit); ok && amt >= 0 && amt <= maxWatchAmountCNY {
+				amountCNY = &amt
+			}
+			decisionBrief := truncateRunes(strings.TrimSpace(unit.DecisionBrief), 1536)
+			var ppID *string
+			candidatePP := strings.TrimSpace(unit.ProcurementProjectID)
+			if candidatePP == "" {
+				candidatePP = stringField(unit.Fields, "project_id")
+			}
+			if ppIDPattern.MatchString(candidatePP) {
+				ppID = &candidatePP
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO sea_watch_hits (
+	id, tenant_id, watch_id, fact_id, fact_version,
+	fact_type, notice_type, title, region, buyer_name, winner_name,
+	amount_cny, decision_brief, procurement_project_id, matched_at
+)
+SELECT
+	$1, $2, $3, $4, $5,
+	$6, $7, $8, $9, $10, $11,
+	$12, $13, $14, now()
+WHERE EXISTS (
+	SELECT 1 FROM sea_saved_watches
+	WHERE id = $3 AND tenant_id = $2 AND status = 'active'
+)
+ON CONFLICT (watch_id, fact_id, fact_version) DO NOTHING`,
+				ids.New("swh"), rc.Tenant, m.WatchID, strings.TrimSpace(fact.FactID), fact.Version,
+				factType, noticeType, title, region, buyerName, winnerName,
+				amountCNY, decisionBrief, ppID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func collectAllUnitFactTypes(units []api.FactUnit) ([]string, bool) {
@@ -345,12 +557,13 @@ func collectAllUnitRegionAncestors(units []api.FactUnit) ([]string, bool) {
 	return out, len(out) > 0
 }
 
-func scanWatchQuery(rows pgx.Rows) (api.WatchQuery, error) {
+func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error) {
 	var query api.WatchQuery
 	var rawTypes, rawRegions, rawCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
 	if err := rows.Scan(
+		kind,
 		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories,
 		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
 		&rawBrands, &rawBuyers, &rawWinners, &query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired,
@@ -382,30 +595,41 @@ func scanWatchQuery(rows pgx.Rows) (api.WatchQuery, error) {
 	return query, nil
 }
 
-// matchQueries 在没有求值单位时（Units 为 nil）只按 cell 粗筛：返回 cell 内登记了订阅的全部租户，不读取事实内容；
-// 带求值单位时按多维搜索口径条件过滤。
-func matchQueries(queries []api.WatchQuery, fact api.Fact) []string {
-	matched := map[string]struct{}{}
-	for _, query := range queries {
-		if query.Cell == fact.Cell && (fact.Units == nil || anyUnitMatches(query, fact)) {
-			matched[query.Tenant] = struct{}{}
+func matchCandidates(candidates []watchCandidate, fact api.Fact) []api.WatchMatch {
+	out := make([]api.WatchMatch, 0, len(candidates))
+	for _, c := range candidates {
+		if c.query.Cell != fact.Cell {
+			continue
+		}
+		if fact.Units == nil {
+			out = append(out, api.WatchMatch{
+				TenantID:  c.query.Tenant,
+				WatchID:   c.query.ID,
+				Kind:      c.kind,
+				UnitIndex: -1,
+			})
+			continue
+		}
+		if idx := firstMatchingUnitIndex(c.query, fact.Units); idx >= 0 {
+			out = append(out, api.WatchMatch{
+				TenantID:  c.query.Tenant,
+				WatchID:   c.query.ID,
+				Kind:      c.kind,
+				UnitIndex: idx,
+			})
 		}
 	}
-	out := make([]string, 0, len(matched))
-	for tenant := range matched {
-		out = append(out, tenant)
-	}
-	slices.Sort(out)
+	sortWatchMatches(out)
 	return out
 }
 
-func anyUnitMatches(query api.WatchQuery, fact api.Fact) bool {
-	for _, unit := range fact.Units {
+func firstMatchingUnitIndex(query api.WatchQuery, units []api.FactUnit) int {
+	for i, unit := range units {
 		if unitMatchesQuery(query, unit) {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 func unitMatchesQuery(query api.WatchQuery, unit api.FactUnit) bool {

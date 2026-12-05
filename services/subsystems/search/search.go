@@ -3,11 +3,22 @@ package search
 
 import (
 	"context"
+	"net/http"
 
+	searchcontract "github.com/superailabs/miaoqia/services/contracts/apis/search"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
 	"github.com/superailabs/miaoqia/services/subsystems/search/migrations"
 )
+
+var savedWatchRoutes = []string{
+	"GET /v1/search/watches",
+	"POST /v1/search/watches",
+	"GET /v1/search/watches/{watchID}",
+	"PATCH /v1/search/watches/{watchID}",
+	"DELETE /v1/search/watches/{watchID}",
+	"GET /v1/search/watches/{watchID}/hits",
+}
 
 // Module 返回 search 的模块定义。
 func Module() runtime.Module {
@@ -16,6 +27,26 @@ func Module() runtime.Module {
 		Start: func(_ context.Context, env *runtime.Env) error {
 			env.Bindings.Provide(api.PercolatorBinding, newPercolator(env.DB))
 			return nil
+		},
+		Routes: func(env *runtime.Env, public, _ *http.ServeMux) {
+			if env.DataScope != "tenant" || env.DB == nil {
+				return
+			}
+			srv, err := searchcontract.NewServer(
+				&watchServer{svc: newSavedWatchService(env.DB)},
+				watchSecurity{},
+				searchcontract.WithErrorHandler(writeWatchProtocolError),
+			)
+			if err != nil {
+				panic(err)
+			}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				srv.ServeHTTP(w, r)
+			})
+			for _, pattern := range savedWatchRoutes {
+				public.Handle(pattern, handler)
+			}
 		},
 	}
 }

@@ -6,6 +6,12 @@ package searchapi
 type OperationName = string
 
 const (
-	AnalyzePublicSearchOperation OperationName = "AnalyzePublicSearch"
-	SearchPublicOperation        OperationName = "SearchPublic"
+	AnalyzePublicSearchOperation      OperationName = "AnalyzePublicSearch"
+	CreateSavedSearchWatchOperation   OperationName = "CreateSavedSearchWatch"
+	DeleteSavedSearchWatchOperation   OperationName = "DeleteSavedSearchWatch"
+	GetSavedSearchWatchOperation      OperationName = "GetSavedSearchWatch"
+	ListSavedSearchWatchHitsOperation OperationName = "ListSavedSearchWatchHits"
+	ListSavedSearchWatchesOperation   OperationName = "ListSavedSearchWatches"
+	SearchPublicOperation             OperationName = "SearchPublic"
+	UpdateSavedSearchWatchOperation   OperationName = "UpdateSavedSearchWatch"
 )

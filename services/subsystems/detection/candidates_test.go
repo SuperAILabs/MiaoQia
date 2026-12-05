@@ -5,9 +5,19 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/detection/api"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
+
+func ctxWithTenant(tenant string) context.Context {
+	return reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    tenant,
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "svc:detection", Kind: "service"},
+		Purpose:   "monitoring",
+	})
+}
 
 type spyPercolator struct {
 	facts []searchapi.Fact
@@ -18,6 +28,83 @@ func (s *spyPercolator) Remove(context.Context, string) error                 { 
 func (s *spyPercolator) Percolate(_ context.Context, fact searchapi.Fact) ([]string, error) {
 	s.facts = append(s.facts, fact)
 	return []string{"tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1"}, nil
+}
+
+type spyWatchPercolator struct {
+	spyPercolator
+	matches      []searchapi.WatchMatch
+	matchErr     error
+	recordedFact []searchapi.Fact
+	recordedHits [][]searchapi.WatchMatch
+	recordErr    error
+}
+
+func (s *spyWatchPercolator) MatchWatches(_ context.Context, fact searchapi.Fact) ([]searchapi.WatchMatch, error) {
+	s.facts = append(s.facts, fact)
+	if s.matchErr != nil {
+		return nil, s.matchErr
+	}
+	return s.matches, nil
+}
+
+func (s *spyWatchPercolator) RecordSavedWatchHits(_ context.Context, fact searchapi.Fact, matches []searchapi.WatchMatch) error {
+	if s.recordErr != nil {
+		return s.recordErr
+	}
+	s.recordedFact = append(s.recordedFact, fact)
+	s.recordedHits = append(s.recordedHits, matches)
+	return nil
+}
+
+func TestSearchCandidatesMatchAndRecordWatches(t *testing.T) {
+	const (
+		tntA = "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1"
+		tntB = "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2"
+	)
+	spy := &spyWatchPercolator{
+		matches: []searchapi.WatchMatch{
+			{TenantID: tntA, WatchID: "swt_01JA8ZXXXXXXXXXXXXXXXXXXX1", Kind: searchapi.WatchKindSavedSearch, UnitIndex: 0},
+			{TenantID: tntB, WatchID: "obj_01JA8ZXXXXXXXXXXXXXXXXXXX2", Kind: searchapi.WatchKindObjective, UnitIndex: 0},
+		},
+	}
+	c := searchCandidates{percolator: spy}
+	ref := api.FactRef{ID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1", Version: 1, ObjectType: "tendering.notice", InfoDomain: "INF-PROC"}
+	units := []api.Unit{{
+		FactType: "tendering.bid_result",
+		Domain:   "INF-PROC",
+		Display:  api.Display{Title: "SavedWatch 命中测试", ProcurementProjectID: "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1"},
+	}}
+	// Using tenantA context: must record only tenantA's SavedSearchWatch hit, ignore tenantB's objective, and return evalObjectives=false.
+	ctxA := ctxWithTenant(tntA)
+	evalObj, err := c.MatchAndRecordWatches(ctxA, "cell-01", ref, units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evalObj {
+		t.Fatal("expected evaluateObjectives=false for SavedSearchWatch-only tenant")
+	}
+	if len(spy.recordedHits) != 1 || len(spy.recordedHits[0]) != 1 || spy.recordedHits[0][0].WatchID != "swt_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
+		t.Fatalf("unexpected recorded hits: %#v", spy.recordedHits)
+	}
+	if spy.recordedFact[0].Units[0].ProcurementProjectID != "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
+		t.Fatalf("expected ProcurementProjectID to be projected, got %#v", spy.recordedFact[0].Units[0])
+	}
+
+	// Using tenantB context: has Objective match, no SavedSearchWatch hits -> evalObjectives=true, no extra recordedHits.
+	evalObj, err = c.MatchAndRecordWatches(ctxWithTenant(tntB), "cell-01", ref, units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !evalObj || len(spy.recordedHits) != 1 {
+		t.Fatalf("expected evaluateObjectives=true and no new saved watch hits, evalObj=%v hits=%d", evalObj, len(spy.recordedHits))
+	}
+
+	// ErrPercolatorNotReady returns (false, nil) cleanly.
+	spy.matchErr = searchapi.ErrPercolatorNotReady
+	evalObj, err = c.MatchAndRecordWatches(ctxA, "cell-01", ref, units)
+	if err != nil || evalObj {
+		t.Fatalf("expected (false, nil) on ErrPercolatorNotReady, got (%v, %v)", evalObj, err)
+	}
 }
 
 func TestSearchCandidatesTenantsForProjectsRichDisplayFields(t *testing.T) {

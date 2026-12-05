@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/superailabs/miaoqia/services/kernel/db"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
@@ -21,29 +23,31 @@ func percolatorContext(tenant, principal, kind string) context.Context {
 		Principal: reqctx.Principal{ID: principal, Kind: kind}, Purpose: "monitoring"})
 }
 
-func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
+func setupSearchTestDB(t *testing.T) (adminConn *pgx.Conn, ownerDSN, appDSN string, handle *db.DB) {
+	t.Helper()
 	admin := os.Getenv("MIAOQIA_TEST_PG")
 	if admin == "" {
 		t.Skip("未设置 MIAOQIA_TEST_PG（例如 postgres://postgres:postgres@localhost:5432/postgres）")
 	}
 	ctx := context.Background()
-	adminConn, err := pgx.Connect(ctx, admin)
+	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer adminConn.Close(ctx)
 	name := fmt.Sprintf("sea%d_%04d", time.Now().Unix()%100000, rand.IntN(10000))
 	for _, stmt := range []string{
 		fmt.Sprintf(`CREATE ROLE %s_owner LOGIN PASSWORD 'pw'`, name),
 		fmt.Sprintf(`CREATE ROLE %s_app LOGIN PASSWORD 'pw' NOBYPASSRLS`, name),
 		fmt.Sprintf(`CREATE DATABASE %s OWNER %s_owner`, name, name),
 	} {
-		if _, err := adminConn.Exec(ctx, stmt); err != nil {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			conn.Close(ctx)
 			t.Fatal(err)
 		}
 	}
 	adminURL, err := url.Parse(admin)
 	if err != nil {
+		conn.Close(ctx)
 		t.Fatal(err)
 	}
 	dsn := func(user string) string {
@@ -52,8 +56,11 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 		u.Path = "/" + name
 		return u.String()
 	}
-	owner, err := pgx.Connect(ctx, dsn(name+"_owner"))
+	ownerDSN = dsn(name + "_owner")
+	appDSN = dsn(name + "_app")
+	owner, err := pgx.Connect(ctx, ownerDSN)
 	if err != nil {
+		conn.Close(ctx)
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
@@ -63,11 +70,13 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	} {
 		if _, err := owner.Exec(ctx, stmt); err != nil {
 			owner.Close(ctx)
+			conn.Close(ctx)
 			t.Fatal(err)
 		}
 	}
 	owner.Close(ctx)
 	t.Cleanup(func() {
+		conn.Close(context.Background())
 		if c, err := pgx.Connect(context.Background(), admin); err == nil {
 			defer c.Close(context.Background())
 			_, _ = c.Exec(context.Background(), fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, name))
@@ -75,15 +84,41 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 			_, _ = c.Exec(context.Background(), fmt.Sprintf(`DROP ROLE IF EXISTS %s_owner`, name))
 		}
 	})
-	dbDSN := dsn(name + "_app")
-	if err := db.Migrate(ctx, dsn(name+"_owner"), name+"_app", migrations.FS); err != nil {
+	if err := db.Migrate(ctx, ownerDSN, name+"_app", migrations.FS); err != nil {
 		t.Fatal(err)
 	}
-	handle, err := db.Open(ctx, dbDSN)
+	// Verify DownTo(2) + Up() round-trip for 00003 migration cleanly.
+	cfg, err := pgx.ParseConfig(ownerDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handle.Close()
+	sqlDB := stdlib.OpenDB(*cfg)
+	defer sqlDB.Close()
+	if err := os.Setenv("MIAOQIA_DB_APP_ROLE", name+"_app"); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 2); err != nil {
+		t.Fatalf("00003 down failed: %v", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("00003 re-up failed: %v", err)
+	}
+
+	h, err := db.Open(ctx, appDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	return conn, ownerDSN, appDSN, h
+}
+
+func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, handle := setupSearchTestDB(t)
 
 	queryA := api.WatchQuery{ID: "obj_01JA8ZXXXXXXXXXXXXXXXXXXX1", Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1", Cell: "cell-01", FactTypes: []string{"tendering.bid_result"}}
 	queryB := api.WatchQuery{ID: "obj_01JA8ZXXXXXXXXXXXXXXXXXXX2", Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2", Cell: "cell-01", FactTypes: []string{"tendering.bid_result"}}
@@ -103,14 +138,20 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err != nil || len(matched) != 1 || matched[0] != queryA.Tenant {
 		t.Fatalf("tenant A visibility matched=%v err=%v", matched, err)
 	}
+	// svc:detection with non-empty tenant MUST be strictly isolated to that single tenant!
 	matched, err = p.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), fact)
+	if err != nil || len(matched) != 1 || matched[0] != queryA.Tenant {
+		t.Fatalf("tenant-scoped svc:detection leaked other tenant matched=%v err=%v", matched, err)
+	}
+	// svc:detection with empty tenant (public event coarse/multi-tenant lookup) sees both tenants.
+	matched, err = p.Percolate(reqctx.Service(ctx, "detection"), fact)
 	if err != nil || len(matched) != 2 || matched[0] != queryA.Tenant || matched[1] != queryB.Tenant {
 		t.Fatalf("service cross-tenant visibility matched=%v err=%v", matched, err)
 	}
 	if err := p.Remove(percolatorContext(queryA.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX1", "user"), queryB.ID); err != nil {
 		t.Fatal(err)
 	}
-	matched, err = p.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), fact)
+	matched, err = p.Percolate(reqctx.Service(ctx, "detection"), fact)
 	if err != nil || len(matched) != 2 {
 		t.Fatalf("cross-tenant remove changed another tenant query matched=%v err=%v", matched, err)
 	}
@@ -118,30 +159,35 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err := p.Remove(percolatorContext(queryA.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX1", "user"), queryA.ID); err != nil {
 		t.Fatal(err)
 	}
-	matched, err = p.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), fact)
+	matched, err = p.Percolate(reqctx.Service(ctx, "detection"), fact)
 	if err != nil || len(matched) != 1 || matched[0] != queryB.Tenant {
 		t.Fatalf("removed query still visible matched=%v err=%v", matched, err)
 	}
 
-	handle.Close()
-	handle, err = db.Open(ctx, dbDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.Close()
 	recovered := newPercolator(handle)
 	matched, err = recovered.Percolate(percolatorContext(queryB.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX2", "user"), fact)
 	if err != nil || len(matched) != 1 || matched[0] != queryB.Tenant {
 		t.Fatalf("restart recovery matched=%v err=%v", matched, err)
 	}
 
-	// Verify 00002 migration GIN indexes, full extended columns persistence, and ErrPercolatorNotReady vs empty filtered slice.
+	// Verify 00002 + 00003 GIN indexes and TRUNCATE revocation.
 	var ginCount int
 	if err := handle.Tx(percolatorContext(queryB.Tenant, "svc:detection", "service"), func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename = 'sea_watch_queries'
- AND indexname IN ('sea_watch_queries_fact_types_gin','sea_watch_queries_regions_gin','sea_watch_queries_categories_gin')`).Scan(&ginCount)
-	}); err != nil || ginCount != 3 {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename IN ('sea_watch_queries', 'sea_saved_watches')
+ AND indexname IN (
+  'sea_watch_queries_fact_types_gin','sea_watch_queries_regions_gin','sea_watch_queries_categories_gin',
+  'sea_saved_watches_fact_types_gin','sea_saved_watches_regions_gin','sea_saved_watches_categories_gin'
+ )`).Scan(&ginCount)
+	}); err != nil || ginCount != 6 {
 		t.Fatalf("ginCount=%d err=%v", ginCount, err)
+	}
+	for _, tbl := range []string{"sea_saved_watches", "sea_watch_hits"} {
+		if err := handle.Tx(percolatorContext(queryB.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX2", "user"), func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `TRUNCATE TABLE `+tbl)
+			return err
+		}); err == nil {
+			t.Fatalf("app role was allowed to TRUNCATE %s", tbl)
+		}
 	}
 
 	minAmt, maxAmt := int64(100_000), int64(2_000_000)
@@ -167,7 +213,6 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err := recovered.Register(percolatorContext(queryA.Tenant, "svc:detection", "service"), richWatch); err != nil {
 		t.Fatal(err)
 	}
-	// Remove queryB so only richWatch exists in cell-01.
 	if err := recovered.Remove(percolatorContext(queryB.Tenant, "svc:detection", "service"), queryB.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +236,6 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err != nil || len(matched) != 1 || matched[0] != queryA.Tenant {
 		t.Fatalf("richWatch PG match=%v err=%v", matched, err)
 	}
-	// Region filtered out at SQL GIN pre-filter: cell HAS watches, so must return ([], nil), NOT ErrPercolatorNotReady!
 	matched, err = recovered.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), api.Fact{
 		Cell: "cell-01",
 		Units: []api.FactUnit{{
@@ -203,11 +247,123 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err != nil || len(matched) != 0 {
 		t.Fatalf("SQL pre-filtered cell-with-watches must return ([], nil), got matched=%v err=%v", matched, err)
 	}
-	// Unregistered cell must still fail closed with ErrPercolatorNotReady.
 	if _, err := recovered.Percolate(percolatorContext(queryA.Tenant, "svc:detection", "service"), api.Fact{
 		Cell:  "cell-empty",
 		Units: []api.FactUnit{{FactType: "tendering.bid_result", Region: "330100"}},
 	}); err != ErrPercolatorNotReady {
 		t.Fatalf("empty cell err=%v want ErrPercolatorNotReady", err)
+	}
+
+	// SavedSearchWatch union + paused exclusion + MatchWatches UnitIndex + idempotent RecordSavedWatchHits + cross-tenant protection.
+	watchSvc := newSavedWatchService(handle)
+	userCtxA := percolatorContext(queryA.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX1", "user")
+	userCtxB := percolatorContext(queryB.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX2", "user")
+	activeSavedA, err := watchSvc.Create(userCtxA, createWatchInput{
+		Name: "超声监控",
+		Query: savedWatchQuery{
+			Regions:     []string{"330000"},
+			KeywordsAny: []string{"彩超"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeSavedB, err := watchSvc.Create(userCtxB, createWatchInput{
+		Name: "租户B监控",
+		Query: savedWatchQuery{
+			Regions:     []string{"330000"},
+			KeywordsAny: []string{"彩超"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedStatus := "paused"
+	pausedSavedA, err := watchSvc.Create(userCtxA, createWatchInput{
+		Name: "暂停监控",
+		Query: savedWatchQuery{
+			Regions:     []string{"330000"},
+			KeywordsAny: []string{"彩超"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watchSvc.Update(userCtxA, pausedSavedA.ID, updateWatchInput{Status: &pausedStatus}); err != nil {
+		t.Fatal(err)
+	}
+
+	coarseMatches, err := recovered.MatchWatches(reqctx.Service(ctx, "detection"), api.Fact{Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXS1", Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenIDs := map[string]api.WatchKind{}
+	for _, m := range coarseMatches {
+		seenIDs[m.WatchID] = m.Kind
+	}
+	if seenIDs[activeSavedA.ID] != api.WatchKindSavedSearch || seenIDs[activeSavedB.ID] != api.WatchKindSavedSearch {
+		t.Fatalf("coarse matches missing active saved watches: %#v", coarseMatches)
+	}
+	if _, ok := seenIDs[pausedSavedA.ID]; ok {
+		t.Fatalf("paused saved watch should NOT appear in coarse MatchWatches: %#v", coarseMatches)
+	}
+
+	// Multi-unit fact: unit[0] doesn't match, unit[1] matches activeSavedA -> UnitIndex must equal 1.
+	amtUnit := int64(950_000)
+	multiFact := api.Fact{
+		Cell:    "cell-01",
+		FactID:  "ntc_01JA8ZXXXXXXXXXXXXXXXXXXS2",
+		Version: 2,
+		Units: []api.FactUnit{
+			{
+				FactType:   "tendering.bid_result",
+				Region:     "440100",
+				Title:      "无关标包办公桌采购",
+				NoticeType: "award",
+			},
+			{
+				FactType:             "tendering.bid_result",
+				Region:               "330100",
+				Title:                "杭州市某医院彩色多普勒超声采购",
+				NoticeType:           "award",
+				BuyerName:            "杭州市第二人民医院",
+				WinnerName:           "杭州康泰医疗",
+				SearchKeywords:       []string{"彩超"},
+				DecisionBrief:        "二院采购彩超中标",
+				AmountCNY:            &amtUnit,
+				ProcurementProjectID: "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+			},
+		},
+	}
+	matchesA, err := recovered.MatchWatches(percolatorContext(queryA.Tenant, "svc:detection", "service"), multiFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matchesA) != 1 || matchesA[0].WatchID != activeSavedA.ID || matchesA[0].Kind != api.WatchKindSavedSearch || matchesA[0].UnitIndex != 1 {
+		t.Fatalf("expected activeSavedA match with UnitIndex=1 only, got %#v", matchesA)
+	}
+	// Cross-tenant hit recording attempt targeting activeSavedB inside tenant A context must be ignored safely.
+	matchesWithForgedB := append(matchesA, api.WatchMatch{
+		TenantID: queryB.Tenant, WatchID: activeSavedB.ID, Kind: api.WatchKindSavedSearch, UnitIndex: 1,
+	})
+	if err := recovered.RecordSavedWatchHits(percolatorContext(queryA.Tenant, "svc:detection", "service"), multiFact, matchesWithForgedB); err != nil {
+		t.Fatal(err)
+	}
+	// Re-recording same fact_id + fact_version is idempotent.
+	if err := recovered.RecordSavedWatchHits(percolatorContext(queryA.Tenant, "svc:detection", "service"), multiFact, matchesA); err != nil {
+		t.Fatal(err)
+	}
+	hitsPageA, err := watchSvc.ListHits(userCtxA, activeSavedA.ID, 20, "", nil)
+	if err != nil || len(hitsPageA.Hits) != 1 {
+		t.Fatalf("hitsPageA=%#v err=%v", hitsPageA, err)
+	}
+	h := hitsPageA.Hits[0]
+	if h.FactID != multiFact.FactID || h.FactVersion != 2 || h.Title != "杭州市某医院彩色多普勒超声采购" ||
+		h.AmountCNY == nil || *h.AmountCNY != 950_000 || h.ProcurementProjectID != "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
+		t.Fatalf("recorded hit fields mismatch: %#v", h)
+	}
+	hitsPageB, err := watchSvc.ListHits(userCtxB, activeSavedB.ID, 20, "", nil)
+	if err != nil || len(hitsPageB.Hits) != 0 {
+		t.Fatalf("tenant B should have 0 hits from tenant A call, got %#v err=%v", hitsPageB, err)
 	}
 }

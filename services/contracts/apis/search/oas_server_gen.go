@@ -15,12 +15,53 @@ type Handler interface {
 	//
 	// POST /v1/search/analytics
 	AnalyzePublicSearch(ctx context.Context, req *PublicAnalyticsRequest) (*PublicAnalyticsResponse, error)
+	// CreateSavedSearchWatch implements createSavedSearchWatch operation.
+	//
+	// 为当前租户创建一条结构化检索订阅（SavedSearchWatch），后续新公告入库命中后自动写入订阅命中流。.
+	//
+	// POST /v1/search/watches
+	CreateSavedSearchWatch(ctx context.Context, req *CreateSavedSearchWatchRequest) (*SavedSearchWatch, error)
+	// DeleteSavedSearchWatch implements deleteSavedSearchWatch operation.
+	//
+	// 删除当前租户的检索订阅（级联清理命中记录）。不属于本租户或不存在时返回
+	// 404 watch_not_found。.
+	//
+	// DELETE /v1/search/watches/{watchID}
+	DeleteSavedSearchWatch(ctx context.Context, params DeleteSavedSearchWatchParams) error
+	// GetSavedSearchWatch implements getSavedSearchWatch operation.
+	//
+	// 按 ID 获取当前租户的单条检索订阅详情。不属于本租户或不存在时返回 404
+	// watch_not_found。.
+	//
+	// GET /v1/search/watches/{watchID}
+	GetSavedSearchWatch(ctx context.Context, params GetSavedSearchWatchParams) (*SavedSearchWatch, error)
+	// ListSavedSearchWatchHits implements listSavedSearchWatchHits operation.
+	//
+	// 按命中时间倒序分页读取指定检索订阅的新增命中公告流，支持游标翻页与
+	// since 增量拉取。.
+	//
+	// GET /v1/search/watches/{watchID}/hits
+	ListSavedSearchWatchHits(ctx context.Context, params ListSavedSearchWatchHitsParams) (*SavedSearchWatchHitPage, error)
+	// ListSavedSearchWatches implements listSavedSearchWatches operation.
+	//
+	// 列出当前租户的检索订阅（SavedSearchWatch）。支持按 status
+	// 过滤（active/paused）。.
+	//
+	// GET /v1/search/watches
+	ListSavedSearchWatches(ctx context.Context, params ListSavedSearchWatchesParams) (*SavedSearchWatchList, error)
 	// SearchPublic implements searchPublic operation.
 	//
 	// 使用当前租户会话与来源权利核验候选。续页绑定查询、已认证身份和活动索引。.
 	//
 	// POST /v1/search
 	SearchPublic(ctx context.Context, req *PublicSearchRequest) (*PublicSearchPage, error)
+	// UpdateSavedSearchWatch implements updateSavedSearchWatch operation.
+	//
+	// 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入
+	// query 时完整替换过滤条件。.
+	//
+	// PATCH /v1/search/watches/{watchID}
+	UpdateSavedSearchWatch(ctx context.Context, req *UpdateSavedSearchWatchRequest, params UpdateSavedSearchWatchParams) (*SavedSearchWatch, error)
 	// NewError creates *ProblemStatusCode from error returned by handler.
 	//
 	// Used for common default response.

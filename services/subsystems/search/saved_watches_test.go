@@ -1,0 +1,260 @@
+package search
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	searchcontract "github.com/superailabs/miaoqia/services/contracts/apis/search"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	"github.com/superailabs/miaoqia/services/kernel/runtime"
+	"github.com/superailabs/miaoqia/services/subsystems/search/api"
+)
+
+func mountSearchRoutesForScope(handle *runtime.Env) *http.ServeMux {
+	mux := http.NewServeMux()
+	m := Module()
+	m.Routes(handle, mux, nil)
+	return mux
+}
+
+func doWatchHTTP(mux http.Handler, ctx context.Context, withAuth bool, method, target string, body any) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, target, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if withAuth {
+		req.Header.Set("Authorization", "Bearer test-token")
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSearchModuleRoutesMountOnlyForTenantScope(t *testing.T) {
+	pubMux := mountSearchRoutesForScope(&runtime.Env{DataScope: "public"})
+	rec := doWatchHTTP(pubMux, context.Background(), true, http.MethodGet, "/v1/search/watches", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("public scope mounted watch routes unexpectedly: status=%d", rec.Code)
+	}
+}
+
+func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
+	_, _, _, handle := setupSearchTestDB(t)
+	mux := mountSearchRoutesForScope(&runtime.Env{DataScope: "tenant", Cell: "cell-01", DB: handle})
+
+	tenantA := "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1"
+	tenantB := "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2"
+	ctxA := reqctx.With(context.Background(), reqctx.Context{
+		Tenant: tenantA, Cell: "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JA8ZXXXXXXXXXXXXXXXXXXX1", Kind: "user"}, Purpose: "interactive",
+	})
+	ctxB := reqctx.With(context.Background(), reqctx.Context{
+		Tenant: tenantB, Cell: "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JA8ZXXXXXXXXXXXXXXXXXXX2", Kind: "user"}, Purpose: "interactive",
+	})
+
+	// 1. Missing auth / context -> 401.
+	rec := doWatchHTTP(mux, context.Background(), false, http.MethodGet, "/v1/search/watches", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Empty filter rejected -> 400.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "空条件订阅",
+		"query": map[string]any{"fact_types": []string{"tendering.bid_result"}},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty effective filter, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. min > max rejected -> 400; >500亿 rejected -> 400 (ogen validator).
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "金额倒挂",
+		"query": map[string]any{"min_amount_cny": 5000000, "max_amount_cny": 1000000},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for min > max, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "金额超500亿",
+		"query": map[string]any{"max_amount_cny": 50000000001},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >500e amount, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Create valid watch -> 201 + Cache-Control: no-store.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":        "安徽彩超监控",
+		"description": "关注安徽医疗彩超中标结果",
+		"query": map[string]any{
+			"regions":          []string{"340000"},
+			"notice_types":     []string{"award"},
+			"keywords_any":     []string{"彩超"},
+			"exclude_keywords": []string{"维保"},
+			"min_amount_cny":   500000,
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing Cache-Control: no-store header, got %q", rec.Header().Get("Cache-Control"))
+	}
+	var created searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(created.ID, "swt_") || created.Status != searchcontract.SavedSearchWatchStatusActive {
+		t.Fatalf("unexpected created watch: %#v", created)
+	}
+
+	// 5. Cross-tenant GET/PATCH/DELETE/hits MUST fail with 404 watch_not_found.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/v1/search/watches/" + created.ID, nil},
+		{http.MethodPatch, "/v1/search/watches/" + created.ID, map[string]any{"status": "paused"}},
+		{http.MethodDelete, "/v1/search/watches/" + created.ID, nil},
+		{http.MethodGet, "/v1/search/watches/" + created.ID + "/hits", nil},
+	} {
+		r := doWatchHTTP(mux, ctxB, true, tc.method, tc.path, tc.body)
+		if r.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant %s %s expected 404, got %d body=%s", tc.method, tc.path, r.Code, r.Body.String())
+		}
+	}
+
+	// 6. List with status filter + GET + PATCH (pause -> resume + query replace).
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches?status=active", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list active failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var listed searchcontract.SavedSearchWatchList
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed.Watches) != 1 || listed.Watches[0].ID != created.ID {
+		t.Fatalf("listed=%#v err=%v", listed, err)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+created.ID, map[string]any{
+		"status": "paused",
+		"name":   "已暂停彩超监控",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var patched searchcontract.SavedSearchWatch
+	_ = json.Unmarshal(rec.Body.Bytes(), &patched)
+	if patched.Status != searchcontract.SavedSearchWatchStatusPaused || patched.Name != "已暂停彩超监控" || len(patched.Query.KeywordsAny) != 1 {
+		t.Fatalf("patch did not preserve query cleanly: %#v", patched)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches?status=active", nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &listed)
+	if len(listed.Watches) != 0 {
+		t.Fatalf("expected 0 active watches after pause, got %#v", listed)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+created.ID, map[string]any{
+		"status": "active",
+		"query": map[string]any{
+			"regions":      []string{"340000"},
+			"keywords_any": []string{"彩超", "MRI"},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume patch failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Record 3 hits via Percolator and verify limit/cursor/since/invalid_cursor pagination.
+	perc := newPercolator(handle)
+	detCtxA := percolatorContext(tenantA, "svc:detection", "service")
+	for i := 1; i <= 3; i++ {
+		amt := int64(800_000 + i*100_000)
+		fact := api.Fact{
+			Cell:    "cell-01",
+			FactID:  fmt.Sprintf("ntc_01JA8ZXXXXXXXXXXXXXXXXXX%02d", i),
+			Version: 1,
+			Units: []api.FactUnit{{
+				FactType:       "tendering.bid_result",
+				Region:         "340100",
+				Title:          fmt.Sprintf("合肥医院彩超项目第%d包", i),
+				NoticeType:     "award",
+				SearchKeywords: []string{"MRI"},
+				AmountCNY:      &amt,
+			}},
+		}
+		matches, err := perc.MatchWatches(detCtxA, fact)
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("match %d err=%v matches=%#v", i, err, matches)
+		}
+		if err := perc.RecordSavedWatchHits(detCtxA, fact, matches); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches/"+created.ID+"/hits?limit=2", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hits page1 failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var page1 searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(rec.Body.Bytes(), &page1)
+	cursor, hasCursor := page1.NextCursor.Get()
+	if len(page1.Hits) != 2 || !hasCursor || cursor == "" {
+		t.Fatalf("page1 expected 2 hits + cursor, got %#v", page1)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches/"+created.ID+"/hits?limit=2&cursor="+cursor, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hits page2 failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var page2 searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(rec.Body.Bytes(), &page2)
+	if len(page2.Hits) != 1 || page2.NextCursor.IsSet() {
+		t.Fatalf("page2 expected 1 hit and no next_cursor, got %#v", page2)
+	}
+
+	// Invalid cursor -> 400 invalid_cursor.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches/"+created.ID+"/hits?cursor=not-a-valid-cursor", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid cursor, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Future since -> 0 hits.
+	futureSince := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches/"+created.ID+"/hits?since="+futureSince, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hits with since failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var pageSince searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(rec.Body.Bytes(), &pageSince)
+	if len(pageSince.Hits) != 0 {
+		t.Fatalf("expected 0 hits for future since, got %#v", pageSince)
+	}
+
+	// 8. DELETE cascade cleans watch and hits -> subsequent GET returns 404.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodDelete, "/v1/search/watches/"+created.ID, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches/"+created.ID, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after delete, got %d", rec.Code)
+	}
+}

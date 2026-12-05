@@ -38,6 +38,46 @@ func (s *Bearer) SetRoles(val []string) {
 	s.Roles = val
 }
 
+// Ref: #/components/schemas/CreateSavedSearchWatchRequest
+type CreateSavedSearchWatchRequest struct {
+	Name        string                `json:"name"`
+	Description OptString             `json:"description"`
+	Query       SavedSearchWatchQuery `json:"query"`
+}
+
+// GetName returns the value of Name.
+func (s *CreateSavedSearchWatchRequest) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *CreateSavedSearchWatchRequest) GetDescription() OptString {
+	return s.Description
+}
+
+// GetQuery returns the value of Query.
+func (s *CreateSavedSearchWatchRequest) GetQuery() SavedSearchWatchQuery {
+	return s.Query
+}
+
+// SetName sets the value of Name.
+func (s *CreateSavedSearchWatchRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *CreateSavedSearchWatchRequest) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetQuery sets the value of Query.
+func (s *CreateSavedSearchWatchRequest) SetQuery(val SavedSearchWatchQuery) {
+	s.Query = val
+}
+
+// DeleteSavedSearchWatchNoContent is response for DeleteSavedSearchWatch operation.
+type DeleteSavedSearchWatchNoContent struct{}
+
 // NewOptBool returns new OptBool with value set to v.
 func NewOptBool(v bool) OptBool {
 	return OptBool{
@@ -768,6 +808,98 @@ func (o OptPublicSearchRequestSort) Get() (v PublicSearchRequestSort, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptPublicSearchRequestSort) Or(d PublicSearchRequestSort) PublicSearchRequestSort {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptSavedSearchWatchQuery returns new OptSavedSearchWatchQuery with value set to v.
+func NewOptSavedSearchWatchQuery(v SavedSearchWatchQuery) OptSavedSearchWatchQuery {
+	return OptSavedSearchWatchQuery{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSavedSearchWatchQuery is optional SavedSearchWatchQuery.
+type OptSavedSearchWatchQuery struct {
+	Value SavedSearchWatchQuery
+	Set   bool
+}
+
+// IsSet returns true if OptSavedSearchWatchQuery was set.
+func (o OptSavedSearchWatchQuery) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSavedSearchWatchQuery) Reset() {
+	var v SavedSearchWatchQuery
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSavedSearchWatchQuery) SetTo(v SavedSearchWatchQuery) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSavedSearchWatchQuery) Get() (v SavedSearchWatchQuery, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSavedSearchWatchQuery) Or(d SavedSearchWatchQuery) SavedSearchWatchQuery {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptSavedSearchWatchStatus returns new OptSavedSearchWatchStatus with value set to v.
+func NewOptSavedSearchWatchStatus(v SavedSearchWatchStatus) OptSavedSearchWatchStatus {
+	return OptSavedSearchWatchStatus{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSavedSearchWatchStatus is optional SavedSearchWatchStatus.
+type OptSavedSearchWatchStatus struct {
+	Value SavedSearchWatchStatus
+	Set   bool
+}
+
+// IsSet returns true if OptSavedSearchWatchStatus was set.
+func (o OptSavedSearchWatchStatus) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSavedSearchWatchStatus) Reset() {
+	var v SavedSearchWatchStatus
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSavedSearchWatchStatus) SetTo(v SavedSearchWatchStatus) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSavedSearchWatchStatus) Get() (v SavedSearchWatchStatus, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSavedSearchWatchStatus) Or(d SavedSearchWatchStatus) SavedSearchWatchStatus {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -3979,4 +4111,534 @@ func (s *PublicSearchRequestSort) UnmarshalText(data []byte) error {
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
+}
+
+// Ref: #/components/schemas/SavedSearchWatch
+type SavedSearchWatch struct {
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Description OptString              `json:"description"`
+	Status      SavedSearchWatchStatus `json:"status"`
+	Query       SavedSearchWatchQuery  `json:"query"`
+	CreatedBy   string                 `json:"created_by"`
+	CreatedAt   time.Time              `json:"created_at"`
+	UpdatedAt   time.Time              `json:"updated_at"`
+}
+
+// GetID returns the value of ID.
+func (s *SavedSearchWatch) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *SavedSearchWatch) GetName() string {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *SavedSearchWatch) GetDescription() OptString {
+	return s.Description
+}
+
+// GetStatus returns the value of Status.
+func (s *SavedSearchWatch) GetStatus() SavedSearchWatchStatus {
+	return s.Status
+}
+
+// GetQuery returns the value of Query.
+func (s *SavedSearchWatch) GetQuery() SavedSearchWatchQuery {
+	return s.Query
+}
+
+// GetCreatedBy returns the value of CreatedBy.
+func (s *SavedSearchWatch) GetCreatedBy() string {
+	return s.CreatedBy
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *SavedSearchWatch) GetCreatedAt() time.Time {
+	return s.CreatedAt
+}
+
+// GetUpdatedAt returns the value of UpdatedAt.
+func (s *SavedSearchWatch) GetUpdatedAt() time.Time {
+	return s.UpdatedAt
+}
+
+// SetID sets the value of ID.
+func (s *SavedSearchWatch) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *SavedSearchWatch) SetName(val string) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *SavedSearchWatch) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetStatus sets the value of Status.
+func (s *SavedSearchWatch) SetStatus(val SavedSearchWatchStatus) {
+	s.Status = val
+}
+
+// SetQuery sets the value of Query.
+func (s *SavedSearchWatch) SetQuery(val SavedSearchWatchQuery) {
+	s.Query = val
+}
+
+// SetCreatedBy sets the value of CreatedBy.
+func (s *SavedSearchWatch) SetCreatedBy(val string) {
+	s.CreatedBy = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *SavedSearchWatch) SetCreatedAt(val time.Time) {
+	s.CreatedAt = val
+}
+
+// SetUpdatedAt sets the value of UpdatedAt.
+func (s *SavedSearchWatch) SetUpdatedAt(val time.Time) {
+	s.UpdatedAt = val
+}
+
+// Ref: #/components/schemas/SavedSearchWatchHit
+type SavedSearchWatchHit struct {
+	ID                   string    `json:"id"`
+	WatchID              string    `json:"watch_id"`
+	FactID               string    `json:"fact_id"`
+	FactVersion          int64     `json:"fact_version"`
+	FactType             OptString `json:"fact_type"`
+	NoticeType           OptString `json:"notice_type"`
+	Title                OptString `json:"title"`
+	Region               OptString `json:"region"`
+	BuyerName            OptString `json:"buyer_name"`
+	WinnerName           OptString `json:"winner_name"`
+	AmountCny            OptInt64  `json:"amount_cny"`
+	DecisionBrief        OptString `json:"decision_brief"`
+	ProcurementProjectID OptString `json:"procurement_project_id"`
+	MatchedAt            time.Time `json:"matched_at"`
+}
+
+// GetID returns the value of ID.
+func (s *SavedSearchWatchHit) GetID() string {
+	return s.ID
+}
+
+// GetWatchID returns the value of WatchID.
+func (s *SavedSearchWatchHit) GetWatchID() string {
+	return s.WatchID
+}
+
+// GetFactID returns the value of FactID.
+func (s *SavedSearchWatchHit) GetFactID() string {
+	return s.FactID
+}
+
+// GetFactVersion returns the value of FactVersion.
+func (s *SavedSearchWatchHit) GetFactVersion() int64 {
+	return s.FactVersion
+}
+
+// GetFactType returns the value of FactType.
+func (s *SavedSearchWatchHit) GetFactType() OptString {
+	return s.FactType
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *SavedSearchWatchHit) GetNoticeType() OptString {
+	return s.NoticeType
+}
+
+// GetTitle returns the value of Title.
+func (s *SavedSearchWatchHit) GetTitle() OptString {
+	return s.Title
+}
+
+// GetRegion returns the value of Region.
+func (s *SavedSearchWatchHit) GetRegion() OptString {
+	return s.Region
+}
+
+// GetBuyerName returns the value of BuyerName.
+func (s *SavedSearchWatchHit) GetBuyerName() OptString {
+	return s.BuyerName
+}
+
+// GetWinnerName returns the value of WinnerName.
+func (s *SavedSearchWatchHit) GetWinnerName() OptString {
+	return s.WinnerName
+}
+
+// GetAmountCny returns the value of AmountCny.
+func (s *SavedSearchWatchHit) GetAmountCny() OptInt64 {
+	return s.AmountCny
+}
+
+// GetDecisionBrief returns the value of DecisionBrief.
+func (s *SavedSearchWatchHit) GetDecisionBrief() OptString {
+	return s.DecisionBrief
+}
+
+// GetProcurementProjectID returns the value of ProcurementProjectID.
+func (s *SavedSearchWatchHit) GetProcurementProjectID() OptString {
+	return s.ProcurementProjectID
+}
+
+// GetMatchedAt returns the value of MatchedAt.
+func (s *SavedSearchWatchHit) GetMatchedAt() time.Time {
+	return s.MatchedAt
+}
+
+// SetID sets the value of ID.
+func (s *SavedSearchWatchHit) SetID(val string) {
+	s.ID = val
+}
+
+// SetWatchID sets the value of WatchID.
+func (s *SavedSearchWatchHit) SetWatchID(val string) {
+	s.WatchID = val
+}
+
+// SetFactID sets the value of FactID.
+func (s *SavedSearchWatchHit) SetFactID(val string) {
+	s.FactID = val
+}
+
+// SetFactVersion sets the value of FactVersion.
+func (s *SavedSearchWatchHit) SetFactVersion(val int64) {
+	s.FactVersion = val
+}
+
+// SetFactType sets the value of FactType.
+func (s *SavedSearchWatchHit) SetFactType(val OptString) {
+	s.FactType = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *SavedSearchWatchHit) SetNoticeType(val OptString) {
+	s.NoticeType = val
+}
+
+// SetTitle sets the value of Title.
+func (s *SavedSearchWatchHit) SetTitle(val OptString) {
+	s.Title = val
+}
+
+// SetRegion sets the value of Region.
+func (s *SavedSearchWatchHit) SetRegion(val OptString) {
+	s.Region = val
+}
+
+// SetBuyerName sets the value of BuyerName.
+func (s *SavedSearchWatchHit) SetBuyerName(val OptString) {
+	s.BuyerName = val
+}
+
+// SetWinnerName sets the value of WinnerName.
+func (s *SavedSearchWatchHit) SetWinnerName(val OptString) {
+	s.WinnerName = val
+}
+
+// SetAmountCny sets the value of AmountCny.
+func (s *SavedSearchWatchHit) SetAmountCny(val OptInt64) {
+	s.AmountCny = val
+}
+
+// SetDecisionBrief sets the value of DecisionBrief.
+func (s *SavedSearchWatchHit) SetDecisionBrief(val OptString) {
+	s.DecisionBrief = val
+}
+
+// SetProcurementProjectID sets the value of ProcurementProjectID.
+func (s *SavedSearchWatchHit) SetProcurementProjectID(val OptString) {
+	s.ProcurementProjectID = val
+}
+
+// SetMatchedAt sets the value of MatchedAt.
+func (s *SavedSearchWatchHit) SetMatchedAt(val time.Time) {
+	s.MatchedAt = val
+}
+
+// Ref: #/components/schemas/SavedSearchWatchHitPage
+type SavedSearchWatchHitPage struct {
+	Hits       []SavedSearchWatchHit `json:"hits"`
+	NextCursor OptString             `json:"next_cursor"`
+}
+
+// GetHits returns the value of Hits.
+func (s *SavedSearchWatchHitPage) GetHits() []SavedSearchWatchHit {
+	return s.Hits
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *SavedSearchWatchHitPage) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// SetHits sets the value of Hits.
+func (s *SavedSearchWatchHitPage) SetHits(val []SavedSearchWatchHit) {
+	s.Hits = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *SavedSearchWatchHitPage) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// Ref: #/components/schemas/SavedSearchWatchList
+type SavedSearchWatchList struct {
+	Watches []SavedSearchWatch `json:"watches"`
+}
+
+// GetWatches returns the value of Watches.
+func (s *SavedSearchWatchList) GetWatches() []SavedSearchWatch {
+	return s.Watches
+}
+
+// SetWatches sets the value of Watches.
+func (s *SavedSearchWatchList) SetWatches(val []SavedSearchWatch) {
+	s.Watches = val
+}
+
+// 检索订阅结构化过滤条件，各列表字段最多 32
+// 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。.
+// Ref: #/components/schemas/SavedSearchWatchQuery
+type SavedSearchWatchQuery struct {
+	FactTypes             []string `json:"fact_types"`
+	Regions               []string `json:"regions"`
+	Categories            []string `json:"categories"`
+	NoticeTypes           []string `json:"notice_types"`
+	KeywordsAny           []string `json:"keywords_any"`
+	KeywordsAll           []string `json:"keywords_all"`
+	ExcludeKeywords       []string `json:"exclude_keywords"`
+	Brands                []string `json:"brands"`
+	Buyers                []string `json:"buyers"`
+	Winners               []string `json:"winners"`
+	MinAmountCny          OptInt64 `json:"min_amount_cny"`
+	MaxAmountCny          OptInt64 `json:"max_amount_cny"`
+	AuthorizationRequired OptBool  `json:"authorization_required"`
+}
+
+// GetFactTypes returns the value of FactTypes.
+func (s *SavedSearchWatchQuery) GetFactTypes() []string {
+	return s.FactTypes
+}
+
+// GetRegions returns the value of Regions.
+func (s *SavedSearchWatchQuery) GetRegions() []string {
+	return s.Regions
+}
+
+// GetCategories returns the value of Categories.
+func (s *SavedSearchWatchQuery) GetCategories() []string {
+	return s.Categories
+}
+
+// GetNoticeTypes returns the value of NoticeTypes.
+func (s *SavedSearchWatchQuery) GetNoticeTypes() []string {
+	return s.NoticeTypes
+}
+
+// GetKeywordsAny returns the value of KeywordsAny.
+func (s *SavedSearchWatchQuery) GetKeywordsAny() []string {
+	return s.KeywordsAny
+}
+
+// GetKeywordsAll returns the value of KeywordsAll.
+func (s *SavedSearchWatchQuery) GetKeywordsAll() []string {
+	return s.KeywordsAll
+}
+
+// GetExcludeKeywords returns the value of ExcludeKeywords.
+func (s *SavedSearchWatchQuery) GetExcludeKeywords() []string {
+	return s.ExcludeKeywords
+}
+
+// GetBrands returns the value of Brands.
+func (s *SavedSearchWatchQuery) GetBrands() []string {
+	return s.Brands
+}
+
+// GetBuyers returns the value of Buyers.
+func (s *SavedSearchWatchQuery) GetBuyers() []string {
+	return s.Buyers
+}
+
+// GetWinners returns the value of Winners.
+func (s *SavedSearchWatchQuery) GetWinners() []string {
+	return s.Winners
+}
+
+// GetMinAmountCny returns the value of MinAmountCny.
+func (s *SavedSearchWatchQuery) GetMinAmountCny() OptInt64 {
+	return s.MinAmountCny
+}
+
+// GetMaxAmountCny returns the value of MaxAmountCny.
+func (s *SavedSearchWatchQuery) GetMaxAmountCny() OptInt64 {
+	return s.MaxAmountCny
+}
+
+// GetAuthorizationRequired returns the value of AuthorizationRequired.
+func (s *SavedSearchWatchQuery) GetAuthorizationRequired() OptBool {
+	return s.AuthorizationRequired
+}
+
+// SetFactTypes sets the value of FactTypes.
+func (s *SavedSearchWatchQuery) SetFactTypes(val []string) {
+	s.FactTypes = val
+}
+
+// SetRegions sets the value of Regions.
+func (s *SavedSearchWatchQuery) SetRegions(val []string) {
+	s.Regions = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *SavedSearchWatchQuery) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetNoticeTypes sets the value of NoticeTypes.
+func (s *SavedSearchWatchQuery) SetNoticeTypes(val []string) {
+	s.NoticeTypes = val
+}
+
+// SetKeywordsAny sets the value of KeywordsAny.
+func (s *SavedSearchWatchQuery) SetKeywordsAny(val []string) {
+	s.KeywordsAny = val
+}
+
+// SetKeywordsAll sets the value of KeywordsAll.
+func (s *SavedSearchWatchQuery) SetKeywordsAll(val []string) {
+	s.KeywordsAll = val
+}
+
+// SetExcludeKeywords sets the value of ExcludeKeywords.
+func (s *SavedSearchWatchQuery) SetExcludeKeywords(val []string) {
+	s.ExcludeKeywords = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *SavedSearchWatchQuery) SetBrands(val []string) {
+	s.Brands = val
+}
+
+// SetBuyers sets the value of Buyers.
+func (s *SavedSearchWatchQuery) SetBuyers(val []string) {
+	s.Buyers = val
+}
+
+// SetWinners sets the value of Winners.
+func (s *SavedSearchWatchQuery) SetWinners(val []string) {
+	s.Winners = val
+}
+
+// SetMinAmountCny sets the value of MinAmountCny.
+func (s *SavedSearchWatchQuery) SetMinAmountCny(val OptInt64) {
+	s.MinAmountCny = val
+}
+
+// SetMaxAmountCny sets the value of MaxAmountCny.
+func (s *SavedSearchWatchQuery) SetMaxAmountCny(val OptInt64) {
+	s.MaxAmountCny = val
+}
+
+// SetAuthorizationRequired sets the value of AuthorizationRequired.
+func (s *SavedSearchWatchQuery) SetAuthorizationRequired(val OptBool) {
+	s.AuthorizationRequired = val
+}
+
+// Ref: #/components/schemas/SavedSearchWatchStatus
+type SavedSearchWatchStatus string
+
+const (
+	SavedSearchWatchStatusActive SavedSearchWatchStatus = "active"
+	SavedSearchWatchStatusPaused SavedSearchWatchStatus = "paused"
+)
+
+// AllValues returns all SavedSearchWatchStatus values.
+func (SavedSearchWatchStatus) AllValues() []SavedSearchWatchStatus {
+	return []SavedSearchWatchStatus{
+		SavedSearchWatchStatusActive,
+		SavedSearchWatchStatusPaused,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SavedSearchWatchStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case SavedSearchWatchStatusActive:
+		return []byte(s), nil
+	case SavedSearchWatchStatusPaused:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SavedSearchWatchStatus) UnmarshalText(data []byte) error {
+	switch SavedSearchWatchStatus(data) {
+	case SavedSearchWatchStatusActive:
+		*s = SavedSearchWatchStatusActive
+		return nil
+	case SavedSearchWatchStatusPaused:
+		*s = SavedSearchWatchStatusPaused
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/UpdateSavedSearchWatchRequest
+type UpdateSavedSearchWatchRequest struct {
+	Name        OptString                 `json:"name"`
+	Description OptString                 `json:"description"`
+	Status      OptSavedSearchWatchStatus `json:"status"`
+	Query       OptSavedSearchWatchQuery  `json:"query"`
+}
+
+// GetName returns the value of Name.
+func (s *UpdateSavedSearchWatchRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetDescription returns the value of Description.
+func (s *UpdateSavedSearchWatchRequest) GetDescription() OptString {
+	return s.Description
+}
+
+// GetStatus returns the value of Status.
+func (s *UpdateSavedSearchWatchRequest) GetStatus() OptSavedSearchWatchStatus {
+	return s.Status
+}
+
+// GetQuery returns the value of Query.
+func (s *UpdateSavedSearchWatchRequest) GetQuery() OptSavedSearchWatchQuery {
+	return s.Query
+}
+
+// SetName sets the value of Name.
+func (s *UpdateSavedSearchWatchRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetDescription sets the value of Description.
+func (s *UpdateSavedSearchWatchRequest) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetStatus sets the value of Status.
+func (s *UpdateSavedSearchWatchRequest) SetStatus(val OptSavedSearchWatchStatus) {
+	s.Status = val
+}
+
+// SetQuery sets the value of Query.
+func (s *UpdateSavedSearchWatchRequest) SetQuery(val OptSavedSearchWatchQuery) {
+	s.Query = val
 }

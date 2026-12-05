@@ -138,3 +138,12 @@
 - **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口；
 - **`GET /v1/objects/{objectID}`**：按检索命中返回的 `summary.project_id` / 对象 ID 获取深度聚合对象页与证据面板；
 - **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（角色支持 `ROLE-BIDDER`、`ROLE-MFR`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` / `tier=primary|enriched` 过滤）。Agent 可直接拉取可立即执行的 `request` 模板（如 `本周可投机会`、`百万级大额在招`、`刚中标总包（供货切入）`、`原厂授权与品牌监控` 等），并在此基础上叠加 `keywords_any` / `exclude_keywords` 或切换 `sort` 发起细粒度探查。
+
+## 8. 持久检索订阅（SavedSearchWatch）与新增命中流
+
+当需要将高价值搜索条件固化为长期自动监控（无需 Agent 每次全量轮询 `POST /v1/search`）时，可使用 `:8090` 网关上的租户级检索订阅接口：
+
+- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`notice_types`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`min_amount_cny`、`max_amount_cny`、`authorization_required`，除 `fact_types` 与 `exclude_keywords` 外至少须指定一个有效过滤维度；单租户上限 100 条）。
+- **`GET /v1/search/watches`**：列出当前租户的检索订阅（可选 `?status=active|paused`）。
+- **`GET /v1/search/watches/{watchID}` / `PATCH /v1/search/watches/{watchID}` / `DELETE /v1/search/watches/{watchID}`**：查看详情、暂停/恢复监控（`status: "paused" | "active"`）或更新过滤条件（传入 `query` 时完整替换）、删除订阅（同时级联清理命中流）。
+- **`GET /v1/search/watches/{watchID}/hits`**：按 `matched_at DESC` 倒序分页拉取新入库公告命中结果（`limit` 默认 20/最大 50、支持 `next_cursor` 游标翻页以及 `since` RFC3339 时间戳增量拉取），返回公告标题、类型、区域、采购人、中标人、金额、决策简报与所属项目 `procurement_project_id`。

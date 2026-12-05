@@ -356,6 +356,135 @@ fixtures:
   - name: 趋势点公告数不能为负
     valid: false
     patch: [{op: replace, path: /notice_count, value: -1}]
+- schema: SavedSearchWatchStatus
+  base: active
+  cases:
+  - name: 启用状态合法
+    valid: true
+  - name: 非法订阅状态被拒绝
+    valid: false
+    instance: deleted
+- schema: SavedSearchWatchQuery
+  base:
+    regions: ['330000']
+    notice_types: [award]
+    keywords_any: [彩超]
+    min_amount_cny: 100000
+    max_amount_cny: 5000000
+  cases:
+  - name: 订阅过滤条件合法
+    valid: true
+  - name: 订阅过滤金额超限被拒绝
+    valid: false
+    patch: [{op: replace, path: /max_amount_cny, value: 50000000001}]
+- schema: CreateSavedSearchWatchRequest
+  base:
+    name: 华东医疗彩超订阅
+    description: 跟踪浙江江苏彩超与监护仪中标公告
+    query:
+      regions: ['330000', '320000']
+      notice_types: [award]
+      keywords_any: [彩超, MRI]
+      exclude_keywords: [维保]
+      min_amount_cny: 100000
+      max_amount_cny: 50000000
+      authorization_required: true
+  cases:
+  - name: 创建检索订阅请求合法
+    valid: true
+  - name: 订阅名称不能为空
+    valid: false
+    patch: [{op: replace, path: /name, value: ''}]
+  - name: 订阅金额上限超500亿被拒绝
+    valid: false
+    patch: [{op: replace, path: /query/max_amount_cny, value: 50000000001}]
+  - name: 禁止创建订阅请求体传租户
+    valid: false
+    patch: [{op: add, path: /tenant, value: forged}]
+- schema: UpdateSavedSearchWatchRequest
+  base:
+    status: paused
+    name: 已暂停订阅
+  cases:
+  - name: 暂停或重命名订阅请求合法
+    valid: true
+  - name: 无效订阅状态被拒绝
+    valid: false
+    patch: [{op: replace, path: /status, value: deleted}]
+- schema: SavedSearchWatch
+  base:
+    id: swt_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    name: 华东医疗彩超订阅
+    description: 跟踪浙江江苏彩超中标公告
+    status: active
+    query:
+      regions: ['330000']
+      keywords_any: [彩超]
+    created_by: usr_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    created_at: '2026-12-05T00:00:00Z'
+    updated_at: '2026-12-05T00:00:00Z'
+  cases:
+  - name: 检索订阅对象合法
+    valid: true
+  - name: 错误的订阅ID前缀被拒绝
+    valid: false
+    patch: [{op: replace, path: /id, value: obj_01JA8ZXXXXXXXXXXXXXXXXXXX1}]
+- schema: SavedSearchWatchList
+  base:
+    watches:
+    - id: swt_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      name: 华东医疗彩超订阅
+      status: active
+      query: {regions: ['330000']}
+      created_by: usr_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      created_at: '2026-12-05T00:00:00Z'
+      updated_at: '2026-12-05T00:00:00Z'
+  cases:
+  - name: 订阅列表响应合法
+    valid: true
+  - name: 订阅列表拒收未知字段
+    valid: false
+    patch: [{op: add, path: /total, value: 1}]
+- schema: SavedSearchWatchHit
+  base:
+    id: swh_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    watch_id: swt_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    fact_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    fact_version: 2
+    fact_type: tendering.bid_result
+    notice_type: award
+    title: 某院彩超采购中标结果
+    region: '330100'
+    buyer_name: 杭州市第一人民医院
+    winner_name: 杭州示例医疗科技有限公司
+    amount_cny: 1800000
+    decision_brief: 三甲医院采购彩超
+    procurement_project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    matched_at: '2026-12-05T00:05:00Z'
+  cases:
+  - name: 订阅命中记录合法
+    valid: true
+  - name: 错误的命中ID前缀被拒绝
+    valid: false
+    patch: [{op: replace, path: /id, value: swt_01JA8ZXXXXXXXXXXXXXXXXXXX1}]
+  - name: 负金额命中记录被拒绝
+    valid: false
+    patch: [{op: replace, path: /amount_cny, value: -1}]
+- schema: SavedSearchWatchHitPage
+  base:
+    hits:
+    - id: swh_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      watch_id: swt_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      fact_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      fact_version: 1
+      matched_at: '2026-12-05T00:05:00Z'
+    next_cursor: cursor_opaque
+  cases:
+  - name: 订阅命中分页响应合法
+    valid: true
+  - name: 订阅命中分页拒收未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
 - schema: Problem
   base: {title: search_denied, status: 403, code: search_denied, detail: 未获公开检索授权}
   cases:

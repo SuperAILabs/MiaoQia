@@ -114,6 +114,13 @@ type CandidateResolver interface {
 	TenantsFor(ctx context.Context, cell string, ref FactRef, units []Unit) ([]string, error)
 }
 
+// TenantWatchMatcher 在单租户边界内同时核对目标策略订阅与 SavedSearchWatch 检索订阅，
+// 幂等写入 SavedSearchWatch 命中流（swh_*），并告知是否仍需执行目标策略求值（evaluateObjectives）。
+type TenantWatchMatcher interface {
+	Candidates
+	MatchAndRecordWatches(ctx context.Context, cell string, ref FactRef, units []Unit) (evaluateObjectives bool, err error)
+}
+
 // ProjectLinks 是项目（prj_）到采购项目（pp_）的归属边读取（entity-graph 的 part_of，当前有效且已确认或置信度不低于 0.9 的边，
 // PRD 第4段第13节第8项）：对象页按项目列出本租户信号时展开到采购项目。生产适配器尚未接入（NotWired 返回 ErrNotWired，调用方 503）。
 type ProjectLinks interface {

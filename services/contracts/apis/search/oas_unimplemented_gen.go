@@ -23,12 +23,71 @@ func (UnimplementedHandler) AnalyzePublicSearch(ctx context.Context, req *Public
 	return r, ht.ErrNotImplemented
 }
 
+// CreateSavedSearchWatch implements createSavedSearchWatch operation.
+//
+// 为当前租户创建一条结构化检索订阅（SavedSearchWatch），后续新公告入库命中后自动写入订阅命中流。.
+//
+// POST /v1/search/watches
+func (UnimplementedHandler) CreateSavedSearchWatch(ctx context.Context, req *CreateSavedSearchWatchRequest) (r *SavedSearchWatch, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// DeleteSavedSearchWatch implements deleteSavedSearchWatch operation.
+//
+// 删除当前租户的检索订阅（级联清理命中记录）。不属于本租户或不存在时返回
+// 404 watch_not_found。.
+//
+// DELETE /v1/search/watches/{watchID}
+func (UnimplementedHandler) DeleteSavedSearchWatch(ctx context.Context, params DeleteSavedSearchWatchParams) error {
+	return ht.ErrNotImplemented
+}
+
+// GetSavedSearchWatch implements getSavedSearchWatch operation.
+//
+// 按 ID 获取当前租户的单条检索订阅详情。不属于本租户或不存在时返回 404
+// watch_not_found。.
+//
+// GET /v1/search/watches/{watchID}
+func (UnimplementedHandler) GetSavedSearchWatch(ctx context.Context, params GetSavedSearchWatchParams) (r *SavedSearchWatch, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListSavedSearchWatchHits implements listSavedSearchWatchHits operation.
+//
+// 按命中时间倒序分页读取指定检索订阅的新增命中公告流，支持游标翻页与
+// since 增量拉取。.
+//
+// GET /v1/search/watches/{watchID}/hits
+func (UnimplementedHandler) ListSavedSearchWatchHits(ctx context.Context, params ListSavedSearchWatchHitsParams) (r *SavedSearchWatchHitPage, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// ListSavedSearchWatches implements listSavedSearchWatches operation.
+//
+// 列出当前租户的检索订阅（SavedSearchWatch）。支持按 status
+// 过滤（active/paused）。.
+//
+// GET /v1/search/watches
+func (UnimplementedHandler) ListSavedSearchWatches(ctx context.Context, params ListSavedSearchWatchesParams) (r *SavedSearchWatchList, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // SearchPublic implements searchPublic operation.
 //
 // 使用当前租户会话与来源权利核验候选。续页绑定查询、已认证身份和活动索引。.
 //
 // POST /v1/search
 func (UnimplementedHandler) SearchPublic(ctx context.Context, req *PublicSearchRequest) (r *PublicSearchPage, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// UpdateSavedSearchWatch implements updateSavedSearchWatch operation.
+//
+// 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入
+// query 时完整替换过滤条件。.
+//
+// PATCH /v1/search/watches/{watchID}
+func (UnimplementedHandler) UpdateSavedSearchWatch(ctx context.Context, req *UpdateSavedSearchWatchRequest, params UpdateSavedSearchWatchParams) (r *SavedSearchWatch, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

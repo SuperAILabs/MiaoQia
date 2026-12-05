@@ -63,6 +63,7 @@ func (s *Service) FactUpserted(ctx context.Context, _ pgx.Tx, env *outbox.Envelo
 	if err != nil {
 		return fmt.Errorf("订阅反查：%w", err)
 	}
+	watchMatcher, hasWatchMatcher := s.Candidates.(api.TenantWatchMatcher)
 	resolver, filtered := s.Candidates.(api.CandidateResolver)
 	slices.Sort(tenants)
 	for _, tenant := range slices.Compact(tenants) {
@@ -83,7 +84,15 @@ func (s *Service) FactUpserted(ctx context.Context, _ pgx.Tx, env *outbox.Envelo
 		if len(units) == 0 {
 			continue
 		}
-		if filtered {
+		if hasWatchMatcher {
+			evaluateObjectives, err := watchMatcher.MatchAndRecordWatches(tctx, s.Cell, ref, units)
+			if err != nil {
+				return fmt.Errorf("租户 %s 订阅过滤：%w", tenant, err)
+			}
+			if !evaluateObjectives {
+				continue
+			}
+		} else if filtered {
 			matched, err := resolver.TenantsFor(tctx, s.Cell, ref, units)
 			if err != nil {
 				return fmt.Errorf("租户 %s 订阅过滤：%w", tenant, err)
@@ -503,6 +512,7 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 
 		type existingSignal struct {
 			id                string
+			status            string
 			disposition       string
 			score             int
 			needsReview       bool
@@ -517,10 +527,10 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			categories        []string
 		}
 		var existing existingSignal
-		sigErr := tx.QueryRow(ctx, `SELECT id, disposition, score, needs_review, COALESCE(reason_code, ''), view_snapshot_hash, content_version,
+		sigErr := tx.QueryRow(ctx, `SELECT id, status, disposition, score, needs_review, COALESCE(reason_code, ''), view_snapshot_hash, content_version,
  manual_disposition, title, COALESCE(winner_name, ''), COALESCE(amount_value, ''), COALESCE(location, ''), categories
  FROM det_signals WHERE objective_id = $1 AND unit_key = $2`, p.ObjectiveID, u.Key).Scan(
-			&existing.id, &existing.disposition, &existing.score, &existing.needsReview, &existing.reasonCode,
+			&existing.id, &existing.status, &existing.disposition, &existing.score, &existing.needsReview, &existing.reasonCode,
 			&existing.viewSnapshotHash, &existing.contentVersion, &existing.manualDisposition,
 			&existing.title, &existing.winnerName, &existing.amountValue, &existing.location, &existing.categories,
 		)
@@ -565,6 +575,20 @@ func (s *Service) match(ctx context.Context, ref api.FactRef, a active, snap *cu
 			var existingID *string
 			if hasExisting {
 				existingID = &existing.id
+				if existing.status != "closed" {
+					now := s.now()
+					if _, err := tx.Exec(ctx, `UPDATE det_signals SET
+ status = 'closed',
+ subject_version = $2,
+ trigger_event_id = $3,
+ evaluated_at = $4,
+ material_updated_at = $5,
+ state_version = state_version + 1
+ WHERE id = $1`,
+						existing.id, u.Subject.Version, ref.EventID, ref.EventTime, now); err != nil {
+						return err
+					}
+				}
 			}
 			return record("no_signal", existingID)
 		}

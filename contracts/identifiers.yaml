@@ -42,6 +42,9 @@ prefixes:
   brd: { object: Brand, owner: entity-graph }
   rel: { object: Relationship, owner: entity-graph }
   prg: { object: Program, owner: entity-graph }         # 计划与资金目标对象（草案）
+  # search
+  swt: { object: SavedSearchWatch, owner: search }
+  swh: { object: SavedSearchWatchHit, owner: search }
   # 客户智能平面
   obj: { object: TenantObjective, owner: customer-context }
   pol: { object: Policy, owner: customer-context }

@@ -56,19 +56,7 @@ func (s *Service) PolicyChanged(ctx context.Context, _ pgx.Tx, _ *outbox.Envelop
 		}
 		regions := stringList(document.ParamValues["regions"])
 		categories := stringList(document.ParamValues["categories"])
-		noticeTypes := stringList(document.ParamValues["notice_types"])
-		keywordsAny := stringList(document.ParamValues["keywords_any"])
-		keywordsAll := stringList(document.ParamValues["keywords_all"])
-		excludeKeywords := mergeUniqueStrings(
-			stringList(document.ParamValues["exclude_keywords"]),
-			stringList(document.ParamValues["exclude_terms"]),
-		)
-		brands := stringList(document.ParamValues["brands"])
-		buyers := stringList(document.ParamValues["buyers"])
-		winners := stringList(document.ParamValues["winners"])
 		minAmountCNY := positiveInt64Ptr(document.ParamValues, "min_amount_cny", "min_budget_cny")
-		maxAmountCNY := positiveInt64Ptr(document.ParamValues, "max_amount_cny", "max_budget_cny")
-		authRequired := boolPtr(document.ParamValues, "authorization_required")
 		if (len(regions) == 0 || len(categories) == 0) && s.Context != nil {
 			if profileVersion == nil {
 				var err error
@@ -94,22 +82,13 @@ func (s *Service) PolicyChanged(ctx context.Context, _ pgx.Tx, _ *outbox.Envelop
 			}
 		}
 		if err := s.Watches.Register(ctx, searchapi.WatchQuery{
-			ID:                    active.ObjectiveID,
-			Tenant:                rc.Tenant,
-			Cell:                  rc.Cell,
-			FactTypes:             factTypes,
-			Regions:               regions,
-			Categories:            categories,
-			NoticeTypes:           noticeTypes,
-			KeywordsAny:           keywordsAny,
-			KeywordsAll:           keywordsAll,
-			ExcludeKeywords:       excludeKeywords,
-			Brands:                brands,
-			Buyers:                buyers,
-			Winners:               winners,
-			MinAmountCNY:          minAmountCNY,
-			MaxAmountCNY:          maxAmountCNY,
-			AuthorizationRequired: authRequired,
+			ID:           active.ObjectiveID,
+			Tenant:       rc.Tenant,
+			Cell:         rc.Cell,
+			FactTypes:    factTypes,
+			Regions:      regions,
+			Categories:   categories,
+			MinAmountCNY: minAmountCNY,
 		}); err != nil {
 			return fmt.Errorf("目标 %s 订阅注册失败：%w", active.ObjectiveID, err)
 		}
@@ -185,21 +164,6 @@ func stringList(value any) []string {
 	return out
 }
 
-func mergeUniqueStrings(groups ...[]string) []string {
-	var out []string
-	seen := map[string]struct{}{}
-	for _, group := range groups {
-		for _, item := range group {
-			if _, ok := seen[item]; ok {
-				continue
-			}
-			seen[item] = struct{}{}
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
 func positiveInt64Ptr(params map[string]any, keys ...string) *int64 {
 	for _, key := range keys {
 		raw, ok := params[key]
@@ -224,20 +188,6 @@ func positiveInt64Ptr(params map[string]any, keys ...string) *int64 {
 			continue
 		}
 		if val > 0 {
-			return &val
-		}
-	}
-	return nil
-}
-
-func boolPtr(params map[string]any, keys ...string) *bool {
-	for _, key := range keys {
-		raw, ok := params[key]
-		if !ok || raw == nil {
-			continue
-		}
-		if b, ok := raw.(bool); ok {
-			val := b
 			return &val
 		}
 	}

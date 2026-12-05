@@ -459,3 +459,39 @@ def test_bid_result_units_enrich_display_without_mutating_fields():
     validator = jsonschema.Draft202012Validator(display_schema)
     for u in [unit, *cand_units]:
         assert not list(validator.iter_errors(u["display"]))
+
+
+def test_bid_result_cny_rounds_decimals_and_guards_anomalies():
+    from miaoqia.domain_intelligence.domain.views import _cny
+
+    assert _cny({"value": "512000.80", "currency": "CNY"}) == 512001
+    assert _cny({"value": "512000.50", "currency": "CNY"}) == 512001
+    assert _cny({"value": "512000.40", "currency": "CNY"}) == 512000
+    assert _cny({"value": "0.00", "currency": "CNY"}) == 0
+    assert _cny({"value": "18000000", "currency": "CNY"}) == 18000000
+    assert _cny({"value": "50000000000", "currency": "CNY"}) == 50000000000
+    assert _cny({"value": "50000000001", "currency": "CNY"}) is None
+    assert _cny({"value": "152445376900", "currency": "CNY", "raw": "15244537.69万元"}) is None
+    assert _cny({"value": "50000", "currency": "USD"}) is None
+
+    fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXX3",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "小数金额测试"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "bdr_01JA8ZXXXXXXXXXXXXXXXXXXX9",
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "bidder": {"name_raw": "杭州示例公司"},
+                "price_kind": "total",
+                "price": {"value": "512000.80", "currency": "CNY"},
+            }],
+        }],
+    }
+    (u,) = bid_result_units(fact)
+    assert u["display"]["amount_value"] == "512000.80"
+    assert u["display"]["amount_cny"] == 512001

@@ -102,6 +102,47 @@ func TestFactUpsertedReadsPerCandidateTenantWithMonitoringPurpose(t *testing.T) 
 	}
 }
 
+type watchOnlyCandidates struct {
+	mu      sync.Mutex
+	tenants []string
+}
+
+func (w *watchOnlyCandidates) Tenants(context.Context, string, api.FactRef) ([]string, error) {
+	return []string{deniedTenant, matchedTenant}, nil
+}
+
+func (w *watchOnlyCandidates) MatchAndRecordWatches(ctx context.Context, _ string, _ api.FactRef, units []api.Unit) (bool, error) {
+	rc, _ := reqctx.From(ctx)
+	w.mu.Lock()
+	w.tenants = append(w.tenants, rc.Tenant)
+	w.mu.Unlock()
+	if len(units) == 0 {
+		return false, fmt.Errorf("missing units")
+	}
+	return false, nil
+}
+
+func TestFactUpsertedSavedSearchWatchOnlySkipsEvaluateTenant(t *testing.T) {
+	candidates := &watchOnlyCandidates{}
+	facts := &tenantFacts{}
+	// Policies is nil: if FactUpserted called evaluateTenant, it would fail with "生效策略读取未组装".
+	s := &Service{Candidates: candidates, Facts: facts, Cell: "cell-01"}
+	data, _ := json.Marshal(map[string]any{
+		"fact_id":      "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW1",
+		"fact_version": 1,
+		"object_type":  "tendering.notice",
+		"info_domain":  "INF-PROC",
+	})
+	consumer := reqctx.Service(context.Background(), api.Name)
+	if err := s.FactUpserted(consumer, nil, &outbox.Envelope{ID: "evt_w1", Time: time.Now(), Data: data}); err != nil {
+		t.Fatalf("unexpected error for SavedSearchWatch-only tenant: %v", err)
+	}
+	// Only matchedTenant (non-denied) passed to MatchAndRecordWatches.
+	if !slices.Equal(candidates.tenants, []string{matchedTenant}) {
+		t.Fatalf("expected only %s to be matched/recorded, got %v", matchedTenant, candidates.tenants)
+	}
+}
+
 type dualStageAccess struct{}
 
 func (dualStageAccess) Access(_ context.Context, _ string, relations []string) ([]string, error) {
@@ -479,5 +520,109 @@ func TestDualStageReevaluationAndPriorityZeroUpgradePG(t *testing.T) {
 		return tx.QueryRow(ctx, `SELECT outcome FROM det_matches WHERE objective_id = $1 AND unit_key = $2 AND subject_version = 1`, objID, unitLate).Scan(&lateOutcome)
 	}); err != nil || lateOutcome != "not_triggered" {
 		t.Fatalf("expected stale v1 outcome=not_triggered, got %q err=%v", lateOutcome, err)
+	}
+
+	// Scenario 5: Open & triaged signals receiving v2 NoSignal transition cleanly to status='closed'.
+	for _, tc := range []struct {
+		name     string
+		factID   string
+		preState string
+	}{
+		{name: "open", factID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXC1", preState: "open"},
+		{name: "triaged", factID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXC2", preState: "triaged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unitKey := "tendering.bid_result:" + tc.factID + ":bdr_c1"
+			facts.units[1] = []api.Unit{{
+				Key: unitKey, FactType: "tendering.bid_result", Domain: "INF-PROC",
+				Subject: api.Subject{ID: tc.factID, Version: 1, PartID: "bdr_c1"},
+				Event:   "tendering.result.published.v1",
+				Fields: map[string]any{
+					"location":   "330100",
+					"categories": catList,
+					"amount":     map[string]any{"value": "2000000", "currency": "CNY"},
+					"winner":     map[string]any{"name_raw": "杭州器械", "org_id": "org_other"},
+				},
+				Display: api.Display{Title: "将被更正为NoSignal的公告", WinnerName: "杭州器械", Location: "330100", Categories: []string{"CAT-MED"}, LotKey: "1"},
+			}}
+			deliverFact(tc.factID, 1, "evt_close_1_"+tc.name, []string{"/lots"})
+
+			// Look up signal ID and pre-state.
+			var sigID string
+			var beforeVer int64
+			if err := handle.Tx(userCtx, func(tx pgx.Tx) error {
+				if err := tx.QueryRow(ctx, `SELECT id, state_version FROM det_signals WHERE objective_id = $1 AND unit_key = $2`, objID, unitKey).Scan(&sigID, &beforeVer); err != nil {
+					return err
+				}
+				if tc.preState == "triaged" {
+					_, err := tx.Exec(ctx, `UPDATE det_signals SET status = 'triaged', manual_disposition = 'watch_signal' WHERE id = $1`, sigID)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// v2 moves location out of service region -> policy returns NoSignal -> signal closes cleanly.
+			facts.units[2] = []api.Unit{{
+				Key: unitKey, FactType: "tendering.bid_result", Domain: "INF-PROC",
+				Subject: api.Subject{ID: tc.factID, Version: 2, PartID: "bdr_c1"},
+				Event:   "tendering.result.published.v1",
+				Fields: map[string]any{
+					"location":   "440100",
+					"categories": catList,
+					"amount":     map[string]any{"value": "2000000", "currency": "CNY"},
+					"winner":     map[string]any{"name_raw": "杭州器械", "org_id": "org_other"},
+				},
+				Display: api.Display{Title: "更正后已出区划", WinnerName: "杭州器械", Location: "440100", Categories: []string{"CAT-MED"}, LotKey: "1"},
+			}}
+			deliverFact(tc.factID, 2, "evt_close_2_"+tc.name, []string{"/location"})
+
+			// Assert status='closed', state_version incremented once, open tab excludes it, closed tab includes it,
+			// GetSignal works cleanly without invalid 'no_signal' updates, and Triage fails with 409 signal_closed.
+			detail, err := svc.GetSignal(userCtx, sigID)
+			if err != nil {
+				t.Fatalf("GetSignal(closed) err=%v", err)
+			}
+			if detail.Signal.Status != "closed" || detail.Signal.StateVersion != beforeVer+1 || len(detail.Updates) != 0 {
+				t.Fatalf("closed signal state mismatch: %#v (beforeVer=%d)", detail, beforeVer)
+			}
+			openPage, err := svc.ListSignals(userCtx, objID, Filter{Tab: "open"}, "", 50, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range openPage.Signals {
+				if r.ID == sigID {
+					t.Fatalf("closed signal still appeared in open tab: %#v", r)
+				}
+			}
+			closedPage, err := svc.ListSignals(userCtx, objID, Filter{Tab: "closed"}, "", 50, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundClosed := false
+			for _, r := range closedPage.Signals {
+				if r.ID == sigID {
+					foundClosed = true
+				}
+			}
+			if !foundClosed {
+				t.Fatalf("closed signal missing from closed tab: %#v", closedPage.Signals)
+			}
+			if _, triageErr := svc.TriageSignal(userCtx, sigID, "idem_close_"+tc.name, Request{
+				OperationID:  "op_close_" + tc.name,
+				Action:       "dismiss",
+				SeenContent:  detail.Signal.ContentVersion,
+				StateVersion: detail.Signal.StateVersion,
+			}); triageErr == nil || !strings.Contains(triageErr.Error(), "signal_closed") {
+				t.Fatalf("expected signal_closed on triage of closed signal, got %v", triageErr)
+			}
+			// Replaying v2 event must be an idempotent no-op.
+			deliverFact(tc.factID, 2, "evt_close_2_dup_"+tc.name, []string{"/location"})
+			detailAfterReplay, err := svc.GetSignal(userCtx, sigID)
+			if err != nil || detailAfterReplay.Signal.StateVersion != beforeVer+1 {
+				t.Fatalf("replay mutated closed signal state_version: %#v err=%v", detailAfterReplay, err)
+			}
+		})
 	}
 }
