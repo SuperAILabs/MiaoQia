@@ -74,10 +74,17 @@ func TestSearchCandidatesMatchAndRecordWatches(t *testing.T) {
 	}
 	c := searchCandidates{percolator: spy}
 	ref := api.FactRef{ID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1", Version: 1, ObjectType: "tendering.notice", InfoDomain: "INF-PROC"}
+	consortiumTrue := true
 	units := []api.Unit{{
 		FactType: "tendering.bid_result",
 		Domain:   "INF-PROC",
-		Display:  api.Display{Title: "SavedWatch 命中测试", ProcurementProjectID: "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1"},
+		Display: api.Display{
+			Title:                "SavedWatch 命中测试",
+			ProcurementProjectID: "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+			ProcurementCategory:  "works",
+			ProjectStage:         "announced",
+			ConsortiumAllowed:    &consortiumTrue,
+		},
 	}}
 	// Using tenantA context: must record only tenantA's SavedSearchWatch hit, ignore tenantB's objective, and return empty objectiveIDs.
 	ctxA := ctxWithTenant(tntA)
@@ -91,8 +98,11 @@ func TestSearchCandidatesMatchAndRecordWatches(t *testing.T) {
 	if len(spy.recordedHits) != 1 || len(spy.recordedHits[0]) != 1 || spy.recordedHits[0][0].WatchID != "swt_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
 		t.Fatalf("unexpected recorded hits: %#v", spy.recordedHits)
 	}
-	if spy.recordedFact[0].Units[0].ProcurementProjectID != "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
-		t.Fatalf("expected ProcurementProjectID to be projected, got %#v", spy.recordedFact[0].Units[0])
+	projUnit := spy.recordedFact[0].Units[0]
+	if projUnit.ProcurementProjectID != "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1" ||
+		projUnit.ProcurementCategory != "works" || projUnit.ProjectStage != "announced" ||
+		projUnit.ConsortiumAllowed == nil || !*projUnit.ConsortiumAllowed {
+		t.Fatalf("expected Watch filter display fields to be projected, got %#v", projUnit)
 	}
 
 	// Using tenantB context: has Objective match, no SavedSearchWatch hits -> objectiveIDs=["obj_...2"], RecordSavedWatchHits still called (empty) for v2 retraction!

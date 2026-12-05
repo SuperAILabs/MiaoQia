@@ -9,16 +9,17 @@ from miaoqia.contracts import models
 
 from .source import validate_source
 from ..domain.notice_projection import is_junk_project_code
+from ..domain.versions import META
 from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
 from .projects import (
     RULE,
+    _build_project_body,
     _emit,
     _selected_title_member,
     _sync_notices_current_project,
     _write_project,
     aggregate_notice,
-    compute_project_stage,
     lock_identities,
 )
 
@@ -238,7 +239,7 @@ def _sorted_project_members(members: list[dict]) -> list[dict]:
     )
 
 
-def _project_needs_refresh(prev: dict, members: list[dict]) -> tuple[bool, dict | None]:
+def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> tuple[bool, dict | None]:
     if not members or is_junk_project_code((prev.get("project_code") or {}).get("value")):
         return False, None
     ordered = _sorted_project_members(members)
@@ -250,14 +251,9 @@ def _project_needs_refresh(prev: dict, members: list[dict]) -> tuple[bool, dict 
         and isinstance(selected.get("revision_ref"), str)
     ):
         return False, None
-    new_stage = compute_project_stage(ordered)
-    new_refs = [{"id": m["id"], "version": m["version"]} for m in ordered]
-    changed = (
-        new_stage != prev.get("stage")
-        or selected["title"] != prev.get("title")
-        or new_refs != (prev.get("notice_refs") or [])
-    )
-    return changed, selected
+    new_body = _build_project_body(ordered, project_id)
+    old_body = {k: v for k, v in prev.items() if k not in META}
+    return new_body != old_body, selected
 
 
 def refresh_projects(
@@ -321,7 +317,7 @@ def refresh_projects(
         candidates = []
         ref_ids: set[str] = set()
         for row in proj_rows:
-            changed, selected = _project_needs_refresh(row.content, members_by_pv.get((row.id, row.current_version), []))
+            changed, selected = _project_needs_refresh(row.content, members_by_pv.get((row.id, row.current_version), []), row.id)
             if changed and selected is not None:
                 candidates.append(row)
                 ref_ids.add(selected["revision_ref"])
@@ -352,7 +348,7 @@ def refresh_projects(
                     """),
                     {"pid": row.id, "pver": prev["version"]},
                 ).scalars().all()
-                changed, selected = _project_needs_refresh(prev, list(members_now))
+                changed, selected = _project_needs_refresh(prev, list(members_now), row.id)
                 if not changed or selected is None:
                     continue
                 rev = revisions.get(selected["revision_ref"])

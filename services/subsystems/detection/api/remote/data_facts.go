@@ -94,6 +94,9 @@ type wireDisplay struct {
 	DecisionBrief         string   `json:"decision_brief"`
 	Candidates            []string `json:"candidates"`
 	AuthorizationRequired *bool    `json:"authorization_required"`
+	ProcurementCategory   string   `json:"procurement_category"`
+	ProjectStage          string   `json:"project_stage"`
+	ConsortiumAllowed     *bool    `json:"consortium_allowed"`
 }
 
 func (c factsClient) Units(ctx context.Context, ref api.FactRef) ([]api.Unit, error) {
@@ -178,6 +181,9 @@ func (w wireUnit) convert() (api.Unit, error) {
 			DecisionBrief:         w.Display.DecisionBrief,
 			Candidates:            w.Display.Candidates,
 			AuthorizationRequired: w.Display.AuthorizationRequired,
+			ProcurementCategory:   w.Display.ProcurementCategory,
+			ProjectStage:          w.Display.ProjectStage,
+			ConsortiumAllowed:     w.Display.ConsortiumAllowed,
 			ProcurementProjectID:  w.Display.ProcurementProjectID,
 			BuyerOrgID:            w.Display.BuyerOrgID,
 			BuyerName:             w.Display.BuyerName,

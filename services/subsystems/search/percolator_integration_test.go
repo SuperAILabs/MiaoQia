@@ -570,4 +570,58 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if !foundV4 {
 		t.Fatalf("expected v4 reactivated hit in ListHits, got %#v", hitsV4.Hits)
 	}
+
+	// Wave 4B PG-backed SavedSearchWatch + Objective percolator roundtrip with procurement_categories, exclude_project_stages, consortium_allowed.
+	consortiumTrue := true
+	consortiumFalse := false
+	epcSaved, err := watchSvc.Create(userCtxA, createWatchInput{
+		Name: "PG工程联合体订阅",
+		Query: savedWatchQuery{
+			ProcurementCategories: []string{"works"},
+			ExcludeProjectStages:  []string{"terminated", "failed"},
+			ConsortiumAllowed:     &consortiumTrue,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epcObj := api.WatchQuery{
+		ID:                    "obj_01JA8ZXXXXXXXXXXXXXXXXXXX9",
+		Tenant:                queryB.Tenant,
+		Cell:                  "cell-01",
+		ProcurementCategories: []string{"works"},
+		ExcludeProjectStages:  []string{"awarded"},
+		ConsortiumAllowed:     &consortiumFalse,
+	}
+	if err := recovered.Register(percolatorContext(queryB.Tenant, "svc:detection", "service"), epcObj); err != nil {
+		t.Fatal(err)
+	}
+	mEPCHit, err := recovered.MatchWatches(svcDetCtx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXE1", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:            "tendering.lot_opportunity",
+			Domain:              "INF-PROC",
+			NoticeType:          "tender",
+			ProcurementCategory: "works",
+			ProjectStage:        "announced",
+			ConsortiumAllowed:   &consortiumTrue,
+		}},
+	})
+	if err != nil || len(mEPCHit) != 1 || mEPCHit[0].WatchID != epcSaved.ID {
+		t.Fatalf("expected only epcSaved match for announced consortium=true works unit, got %#v err=%v", mEPCHit, err)
+	}
+	mEPCExcluded, err := recovered.MatchWatches(svcDetCtx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXE2", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:            "tendering.lot_opportunity",
+			Domain:              "INF-PROC",
+			NoticeType:          "tender",
+			ProcurementCategory: "works",
+			ProjectStage:        "terminated",
+			ConsortiumAllowed:   &consortiumTrue,
+		}},
+	})
+	if err != nil || len(mEPCExcluded) != 0 {
+		t.Fatalf("expected excluded stage terminated to yield 0 matches, got %#v err=%v", mEPCExcluded, err)
+	}
 }

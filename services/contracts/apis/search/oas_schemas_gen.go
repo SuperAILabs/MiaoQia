@@ -4421,6 +4421,9 @@ type SavedSearchWatchQuery struct {
 	MinAmountCny          OptInt64 `json:"min_amount_cny"`
 	MaxAmountCny          OptInt64 `json:"max_amount_cny"`
 	AuthorizationRequired OptBool  `json:"authorization_required"`
+	ProcurementCategories []string `json:"procurement_categories"`
+	ExcludeProjectStages  []string `json:"exclude_project_stages"`
+	ConsortiumAllowed     OptBool  `json:"consortium_allowed"`
 }
 
 // GetFactTypes returns the value of FactTypes.
@@ -4488,6 +4491,21 @@ func (s *SavedSearchWatchQuery) GetAuthorizationRequired() OptBool {
 	return s.AuthorizationRequired
 }
 
+// GetProcurementCategories returns the value of ProcurementCategories.
+func (s *SavedSearchWatchQuery) GetProcurementCategories() []string {
+	return s.ProcurementCategories
+}
+
+// GetExcludeProjectStages returns the value of ExcludeProjectStages.
+func (s *SavedSearchWatchQuery) GetExcludeProjectStages() []string {
+	return s.ExcludeProjectStages
+}
+
+// GetConsortiumAllowed returns the value of ConsortiumAllowed.
+func (s *SavedSearchWatchQuery) GetConsortiumAllowed() OptBool {
+	return s.ConsortiumAllowed
+}
+
 // SetFactTypes sets the value of FactTypes.
 func (s *SavedSearchWatchQuery) SetFactTypes(val []string) {
 	s.FactTypes = val
@@ -4551,6 +4569,21 @@ func (s *SavedSearchWatchQuery) SetMaxAmountCny(val OptInt64) {
 // SetAuthorizationRequired sets the value of AuthorizationRequired.
 func (s *SavedSearchWatchQuery) SetAuthorizationRequired(val OptBool) {
 	s.AuthorizationRequired = val
+}
+
+// SetProcurementCategories sets the value of ProcurementCategories.
+func (s *SavedSearchWatchQuery) SetProcurementCategories(val []string) {
+	s.ProcurementCategories = val
+}
+
+// SetExcludeProjectStages sets the value of ExcludeProjectStages.
+func (s *SavedSearchWatchQuery) SetExcludeProjectStages(val []string) {
+	s.ExcludeProjectStages = val
+}
+
+// SetConsortiumAllowed sets the value of ConsortiumAllowed.
+func (s *SavedSearchWatchQuery) SetConsortiumAllowed(val OptBool) {
+	s.ConsortiumAllowed = val
 }
 
 // Ref: #/components/schemas/SavedSearchWatchStatus

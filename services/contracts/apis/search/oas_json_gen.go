@@ -7782,9 +7782,35 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 			s.AuthorizationRequired.Encode(e)
 		}
 	}
+	{
+		if s.ProcurementCategories != nil {
+			e.FieldStart("procurement_categories")
+			e.ArrStart()
+			for _, elem := range s.ProcurementCategories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ExcludeProjectStages != nil {
+			e.FieldStart("exclude_project_stages")
+			e.ArrStart()
+			for _, elem := range s.ExcludeProjectStages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ConsortiumAllowed.Set {
+			e.FieldStart("consortium_allowed")
+			s.ConsortiumAllowed.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfSavedSearchWatchQuery = [13]string{
+var jsonFieldsNameOfSavedSearchWatchQuery = [16]string{
 	0:  "fact_types",
 	1:  "regions",
 	2:  "categories",
@@ -7798,6 +7824,9 @@ var jsonFieldsNameOfSavedSearchWatchQuery = [13]string{
 	10: "min_amount_cny",
 	11: "max_amount_cny",
 	12: "authorization_required",
+	13: "procurement_categories",
+	14: "exclude_project_stages",
+	15: "consortium_allowed",
 }
 
 // Decode decodes SavedSearchWatchQuery from json.
@@ -8027,6 +8056,54 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"authorization_required\"")
+			}
+		case "procurement_categories":
+			if err := func() error {
+				s.ProcurementCategories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ProcurementCategories = append(s.ProcurementCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"procurement_categories\"")
+			}
+		case "exclude_project_stages":
+			if err := func() error {
+				s.ExcludeProjectStages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeProjectStages = append(s.ExcludeProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_project_stages\"")
+			}
+		case "consortium_allowed":
+			if err := func() error {
+				s.ConsortiumAllowed.Reset()
+				if err := s.ConsortiumAllowed.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_allowed\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ from miaoqia.kernel import ids, outbox, payloads
 from ..domain.notice_projection import _instant_dt, is_junk_project_code, sanitize_published_at
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.3.1"
+RULE = "procurement-project@0.4.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -137,12 +138,294 @@ _ACTIVE_REOPEN_TYPES = frozenset({
     "negotiation", "single_source", "framework", "price_limit",
     "amendment", "clarification", "candidate",
 })
+_TENDER_STAGE_TYPES = frozenset({
+    "tender", "prequalification", "inquiry", "consultation",
+    "negotiation", "single_source", "framework", "price_limit",
+})
+_LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_PLACEHOLDER_LOT_NAME_RE = re.compile(
+    r"^(?:默认(?:标[包段])?|标[包段]?\s*[1一]|第[1一]标[包段]?|包\s*[1一]|分包\s*[1一]|本项目|全部|无|/|—|-)$"
+)
 
 
 def _valid_member_pub_dt(m: dict) -> datetime | None:
     pub_raw = (m.get("published_at") or {}).get("value") if isinstance(m.get("published_at"), dict) else None
     obs_raw = m.get("observed_at")
     return sanitize_published_at(_instant_dt({"value": pub_raw} if pub_raw else None), _instant_dt(obs_raw))
+
+
+def _deterministic_lot_id(key: str) -> str:
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    val = int.from_bytes(digest[:17], "big") >> 6
+    chars = [_CROCKFORD[(val >> (5 * i)) & 31] for i in range(25, -1, -1)]
+    return "lot_" + "".join(chars)
+
+
+def _is_confirmed_notice_lot(lot: dict, total_lots: int) -> bool:
+    if total_lots > 1:
+        return True
+    lot_key = str(lot.get("lot_key") or "1").strip() or "1"
+    if lot_key != "1":
+        return True
+    lot_id = lot.get("lot_id")
+    if isinstance(lot_id, str) and _LOT_ID_RE.fullmatch(lot_id):
+        return True
+    name = lot.get("name")
+    name_val = name.get("value") if isinstance(name, dict) else None
+    if isinstance(name_val, str):
+        trimmed = name_val.strip()
+        if trimmed and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(trimmed):
+            return True
+    return False
+
+
+def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
+    """Split chronologically sorted members at reopened termination/failure boundaries."""
+    round_start = 0
+    round_idx = 0
+    last_term_idx = -1
+    last_term_dt: datetime | None = None
+    for idx, m in enumerate(ordered):
+        nt = m.get("notice_type")
+        mdt = _valid_member_pub_dt(m)
+        if nt in ("termination", "failure") and mdt is not None:
+            last_term_idx = idx
+            last_term_dt = mdt
+        elif last_term_idx >= 0 and last_term_dt is not None and nt in _ACTIVE_REOPEN_TYPES and mdt is not None:
+            if mdt > last_term_dt or (
+                mdt.date() == last_term_dt.date()
+                and _REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or ""))
+            ):
+                round_start = last_term_idx + 1
+                round_idx += 1
+                last_term_idx = -1
+                last_term_dt = None
+    return round_idx, ordered[round_start:] or ordered
+
+
+def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:
+    def _key(n: dict) -> tuple[int, int, str, str]:
+        is_sel = 0 if n["id"] == selected["id"] else 1
+        is_anc = 1 if _ANCILLARY_SERVICE_TITLE_RE.search(((n.get("title") or {}).get("value") or "")) else 0
+        is_tender = 0 if n.get("notice_type") in _TENDER_STAGE_TYPES else 1
+        return (is_sel, is_anc, is_tender, n["id"])
+    return sorted(members, key=_key)
+
+
+def _derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> str | None:
+    types = {n.get("notice_type") for n in touching_notices}
+    if "acceptance" in types:
+        results = {((n.get("acceptance") or {}).get("result") or "") for n in touching_notices if n.get("notice_type") == "acceptance"}
+        if "failed" in results:
+            return "acceptance_failed"
+        if "partial" in results:
+            return "partially_accepted"
+        return "accepted"
+    if "contract" in types:
+        return "contracted"
+    if isinstance(lot_ending, dict):
+        et = lot_ending.get("ending_type")
+        if et in ("cancelled", "terminated"):
+            return "terminated"
+        if et in ("failed_bid", "abandoned", "failed"):
+            return "failed"
+    if "award" in types:
+        return "awarded"
+    if "termination" in types:
+        return "terminated"
+    if "failure" in types:
+        return "failed"
+    if "candidate" in types:
+        return "candidate_published"
+    if types & _TENDER_STAGE_TYPES or types & {"amendment", "clarification"}:
+        return "open"
+    return None
+
+
+def _lot_award_amount(winners: list[dict], active_lot_count: int, notice_award: dict | None) -> dict | None:
+    if winners:
+        currencies = {(w.get("price") or {}).get("currency") for w in winners if isinstance(w.get("price"), dict)}
+        kinds = {w.get("price_kind") for w in winners}
+        if len(currencies) == 1 and None not in currencies and kinds == {"total"}:
+            if len(winners) == 1:
+                return winners[0]["price"]
+            cur = next(iter(currencies))
+            try:
+                total = sum(Decimal(str(w["price"]["value"])) for w in winners)
+            except (InvalidOperation, KeyError, TypeError):
+                total = None
+            if total is not None and total >= 0:
+                val_str = format(total.normalize(), "f")
+                if "." in val_str:
+                    val_str = val_str.rstrip("0").rstrip(".") or "0"
+                return {"value": val_str, "currency": cur, "prov": winners[0]["price"]["prov"]}
+    if active_lot_count == 1 and isinstance(notice_award, dict):
+        return notice_award
+    return None
+
+
+def _merge_project_lots(round_members: list[dict], project_id: str, round_idx: int) -> list[dict]:
+    """Merge confirmed explicit lots within one active chronological round."""
+    # Preserve deterministic insertion order across tender -> amendment -> candidate -> award
+    grouped: dict[str, dict] = {}
+    touching: dict[str, list[dict]] = {}
+    has_confirmed = False
+    for m in round_members:
+        m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+        if any(_is_confirmed_notice_lot(l, len(m_lots)) for l in m_lots):
+            has_confirmed = True
+            break
+    if not has_confirmed:
+        return []
+
+    for m in round_members:
+        m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+        for l in m_lots:
+            if not _is_confirmed_notice_lot(l, len(m_lots)):
+                continue
+            raw_id = l.get("lot_id")
+            norm_key = str(l.get("lot_key") or "1").strip() or "1"
+            gkey = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else f"k:{norm_key}"
+            entry = grouped.get(gkey)
+            if entry is None:
+                lot_id = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else _deterministic_lot_id(
+                    f"{project_id}|{round_idx}|{gkey}"
+                )
+                entry = {
+                    "id": lot_id,
+                    "lot_key": norm_key,
+                    "_deadlines": {},
+                    "_candidates": [],
+                    "_cand_seen": set(),
+                    "_winners": [],
+                    "_win_seen": set(),
+                    "_shortlist": [],
+                    "_short_seen": set(),
+                    "_notice_award": None,
+                }
+                grouped[gkey] = entry
+                touching[gkey] = []
+            touching[gkey].append(m)
+
+            # Single-value descriptive fields: set once from earliest/tender unless missing (amendments can fill/update name or deadlines)
+            if isinstance(l.get("name"), dict) and ((l["name"].get("value") or "").strip()) and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(l["name"]["value"].strip()):
+                if "name" not in entry or m.get("notice_type") == "amendment":
+                    entry["name"] = l["name"]
+            for field in (
+                "procurement_category", "budget", "max_price", "consortium_allowed", "authorization_required",
+                "conditions", "project_name", "project_code", "project_owner", "estimated_contract_amount",
+            ):
+                val = l.get(field)
+                if val is not None and (field not in entry or m.get("notice_type") == "amendment"):
+                    entry[field] = val
+            for list_field in ("items", "requirements"):
+                vals = l.get(list_field)
+                if isinstance(vals, list) and vals and (list_field not in entry or m.get("notice_type") == "amendment"):
+                    entry[list_field] = vals
+            for ddl in l.get("deadlines") or ():
+                if isinstance(ddl, dict) and isinstance(ddl.get("type"), str):
+                    entry["_deadlines"][ddl["type"]] = ddl
+            if isinstance(l.get("ending"), dict):
+                entry["ending"] = l["ending"]
+            for br in l.get("bid_results") or ():
+                if not isinstance(br, dict):
+                    continue
+                bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
+                br_key = (br.get("stage"), bidder_name, br.get("rank"))
+                if br.get("stage") == "candidate":
+                    if br_key not in entry["_cand_seen"]:
+                        entry["_cand_seen"].add(br_key)
+                        entry["_candidates"].append(br)
+                elif br.get("stage") == "award" and br.get("result_kind") == "framework_shortlist":
+                    if br_key not in entry["_short_seen"]:
+                        entry["_short_seen"].add(br_key)
+                        entry["_shortlist"].append(br)
+                elif br.get("stage") == "award" and br.get("is_winner", True):
+                    if br_key not in entry["_win_seen"]:
+                        entry["_win_seen"].add(br_key)
+                        entry["_winners"].append(br)
+            if isinstance(m.get("award_amount"), dict) and entry["_notice_award"] is None:
+                entry["_notice_award"] = m["award_amount"]
+
+    out: list[dict] = []
+    total_active = len(grouped)
+    for gkey, entry in grouped.items():
+        ddls = list(entry.pop("_deadlines").values())
+        cands = entry.pop("_candidates")
+        entry.pop("_cand_seen")
+        wins = entry.pop("_winners")
+        entry.pop("_win_seen")
+        shorts = entry.pop("_shortlist")
+        entry.pop("_short_seen")
+        notice_award = entry.pop("_notice_award")
+        if ddls:
+            entry["deadlines"] = ddls
+        if cands:
+            entry["candidates"] = cands
+        if wins:
+            entry["winners"] = wins
+        if shorts:
+            entry["shortlisted_suppliers"] = shorts
+        status = _derive_lot_status(touching[gkey], entry.get("ending"))
+        if status is not None:
+            entry["status"] = status
+        award_amt = _lot_award_amount(wins, total_active, notice_award)
+        if award_amt is not None:
+            entry["award_amount"] = award_amt
+        out.append(entry)
+    return out
+
+
+def _build_project_body(members: list[dict], project_id: str) -> dict:
+    ordered = sorted(
+        {m["id"]: m for m in members}.values(),
+        key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]),
+    )
+    selected = _selected_title_member(ordered)
+    stage = compute_project_stage(ordered)
+    body: dict = {
+        "stage": stage,
+        "title": selected["title"],
+        "buyer": selected["buyer"],
+        "project_code": selected["project_code"],
+        "notice_ids": [n["id"] for n in ordered],
+        "notice_refs": [{"id": n["id"], "version": n["version"]} for n in ordered],
+    }
+    first_pub = next(
+        (n["published_at"] for n in ordered if isinstance(n.get("published_at"), dict) and _valid_member_pub_dt(n) is not None),
+        None,
+    )
+    if first_pub is not None:
+        body["first_published_at"] = first_pub
+
+    prio = _prioritized_members(ordered, selected)
+    for field in ("trading_system", "method", "procurement_category", "approval_code", "agency", "project_owner", "location"):
+        val = next((m[field] for m in prio if m.get(field) is not None), None)
+        if val is not None:
+            body[field] = val
+
+    # Budget: prefer main tender-stage notices; never take budget from ancillary supervision notice when main exists
+    main_budget_members = sorted(
+        ordered,
+        key=lambda n: (
+            0 if not _ANCILLARY_SERVICE_TITLE_RE.search(((n.get("title") or {}).get("value") or "")) else 1,
+            0 if n.get("notice_type") in _TENDER_STAGE_TYPES else 1,
+            0 if n["id"] == selected["id"] else 1,
+            n["id"],
+        ),
+    )
+    budget = next((m["budget"] for m in main_budget_members if isinstance(m.get("budget"), dict)), None)
+    if budget is not None:
+        body["budget"] = budget
+
+    chron = sorted(
+        ordered,
+        key=lambda n: (_valid_member_pub_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+    )
+    round_idx, round_members = _active_round_members(chron)
+    body["lots"] = _merge_project_lots(round_members, project_id, round_idx)
+    return body
 
 
 def _selected_title_member(members) -> dict:
@@ -409,12 +692,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
 def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
     members = sorted({m["id"]: m for m in [*members, notice]}.values(), key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]))
-    # 主体工程/采购招标标题优先于监理/造价/代理等附属服务及中标/合同标题；相同语义输入选择稳定。
-    selected = _selected_title_member(members)
-    stage = compute_project_stage(members)
-    body = {"stage": stage, "title": selected["title"], "buyer": selected["buyer"],
-            "project_code": selected["project_code"], "notice_ids": [n["id"] for n in members],
-            "notice_refs": [{"id": n["id"], "version": n["version"]} for n in members], "lots": []}
+    body = _build_project_body(members, project_id)
     rights = sorted({tag for n in members for tag in n["rights_tags"]})
     derivation = hashlib.sha256(json.dumps([RULE, [(n["id"], n["version"]) for n in members]],
                                           sort_keys=True).encode()).hexdigest()

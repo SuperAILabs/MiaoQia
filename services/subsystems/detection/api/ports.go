@@ -77,6 +77,9 @@ type Display struct {
 	DecisionBrief         string
 	Candidates            []string
 	AuthorizationRequired *bool
+	ProcurementCategory   string
+	ProjectStage          string
+	ConsortiumAllowed     *bool
 
 	// 对象页的本租户信号分区（PRD 第4段 F3–F5）按这些字段查找信号：求值单位所在的采购项目与采购人（来自信号视图，不参与求值）。
 	ProcurementProjectID string

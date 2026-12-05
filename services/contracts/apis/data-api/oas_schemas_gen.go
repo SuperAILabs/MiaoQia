@@ -243,26 +243,29 @@ func (s *BidResultPageItemsItem) SetDisplay(val BidResultPageItemsItemDisplay) {
 }
 
 type BidResultPageItemsItemDisplay struct {
-	Title                 string    `json:"title"`
-	WinnerName            string    `json:"winner_name"`
-	LotKey                string    `json:"lot_key"`
-	WinnerOrgID           OptString `json:"winner_org_id"`
-	BuyerName             OptString `json:"buyer_name"`
-	BuyerOrgID            OptString `json:"buyer_org_id"`
-	Location              OptString `json:"location"`
-	ProcurementProjectID  OptString `json:"procurement_project_id"`
-	AmountValue           OptString `json:"amount_value"`
-	AmountCurrency        OptString `json:"amount_currency"`
-	AmountCny             OptInt64  `json:"amount_cny"`
-	NoticeType            OptString `json:"notice_type"`
-	Categories            []string  `json:"categories"`
-	SubjectCategories     []string  `json:"subject_categories"`
-	Brands                []string  `json:"brands"`
-	SearchKeywords        []string  `json:"search_keywords"`
-	SemanticTags          []string  `json:"semantic_tags"`
-	DecisionBrief         OptString `json:"decision_brief"`
-	Candidates            []string  `json:"candidates"`
-	AuthorizationRequired OptBool   `json:"authorization_required"`
+	Title                 string                                              `json:"title"`
+	WinnerName            string                                              `json:"winner_name"`
+	LotKey                string                                              `json:"lot_key"`
+	WinnerOrgID           OptString                                           `json:"winner_org_id"`
+	BuyerName             OptString                                           `json:"buyer_name"`
+	BuyerOrgID            OptString                                           `json:"buyer_org_id"`
+	Location              OptString                                           `json:"location"`
+	ProcurementProjectID  OptString                                           `json:"procurement_project_id"`
+	AmountValue           OptString                                           `json:"amount_value"`
+	AmountCurrency        OptString                                           `json:"amount_currency"`
+	AmountCny             OptInt64                                            `json:"amount_cny"`
+	NoticeType            OptString                                           `json:"notice_type"`
+	Categories            []string                                            `json:"categories"`
+	SubjectCategories     []string                                            `json:"subject_categories"`
+	Brands                []string                                            `json:"brands"`
+	SearchKeywords        []string                                            `json:"search_keywords"`
+	SemanticTags          []string                                            `json:"semantic_tags"`
+	DecisionBrief         OptString                                           `json:"decision_brief"`
+	Candidates            []string                                            `json:"candidates"`
+	AuthorizationRequired OptBool                                             `json:"authorization_required"`
+	ProcurementCategory   OptBidResultPageItemsItemDisplayProcurementCategory `json:"procurement_category"`
+	ProjectStage          OptString                                           `json:"project_stage"`
+	ConsortiumAllowed     OptBool                                             `json:"consortium_allowed"`
 }
 
 // GetTitle returns the value of Title.
@@ -365,6 +368,21 @@ func (s *BidResultPageItemsItemDisplay) GetAuthorizationRequired() OptBool {
 	return s.AuthorizationRequired
 }
 
+// GetProcurementCategory returns the value of ProcurementCategory.
+func (s *BidResultPageItemsItemDisplay) GetProcurementCategory() OptBidResultPageItemsItemDisplayProcurementCategory {
+	return s.ProcurementCategory
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *BidResultPageItemsItemDisplay) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
+// GetConsortiumAllowed returns the value of ConsortiumAllowed.
+func (s *BidResultPageItemsItemDisplay) GetConsortiumAllowed() OptBool {
+	return s.ConsortiumAllowed
+}
+
 // SetTitle sets the value of Title.
 func (s *BidResultPageItemsItemDisplay) SetTitle(val string) {
 	s.Title = val
@@ -463,6 +481,69 @@ func (s *BidResultPageItemsItemDisplay) SetCandidates(val []string) {
 // SetAuthorizationRequired sets the value of AuthorizationRequired.
 func (s *BidResultPageItemsItemDisplay) SetAuthorizationRequired(val OptBool) {
 	s.AuthorizationRequired = val
+}
+
+// SetProcurementCategory sets the value of ProcurementCategory.
+func (s *BidResultPageItemsItemDisplay) SetProcurementCategory(val OptBidResultPageItemsItemDisplayProcurementCategory) {
+	s.ProcurementCategory = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *BidResultPageItemsItemDisplay) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
+// SetConsortiumAllowed sets the value of ConsortiumAllowed.
+func (s *BidResultPageItemsItemDisplay) SetConsortiumAllowed(val OptBool) {
+	s.ConsortiumAllowed = val
+}
+
+type BidResultPageItemsItemDisplayProcurementCategory string
+
+const (
+	BidResultPageItemsItemDisplayProcurementCategoryGoods    BidResultPageItemsItemDisplayProcurementCategory = "goods"
+	BidResultPageItemsItemDisplayProcurementCategoryWorks    BidResultPageItemsItemDisplayProcurementCategory = "works"
+	BidResultPageItemsItemDisplayProcurementCategoryServices BidResultPageItemsItemDisplayProcurementCategory = "services"
+)
+
+// AllValues returns all BidResultPageItemsItemDisplayProcurementCategory values.
+func (BidResultPageItemsItemDisplayProcurementCategory) AllValues() []BidResultPageItemsItemDisplayProcurementCategory {
+	return []BidResultPageItemsItemDisplayProcurementCategory{
+		BidResultPageItemsItemDisplayProcurementCategoryGoods,
+		BidResultPageItemsItemDisplayProcurementCategoryWorks,
+		BidResultPageItemsItemDisplayProcurementCategoryServices,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BidResultPageItemsItemDisplayProcurementCategory) MarshalText() ([]byte, error) {
+	switch s {
+	case BidResultPageItemsItemDisplayProcurementCategoryGoods:
+		return []byte(s), nil
+	case BidResultPageItemsItemDisplayProcurementCategoryWorks:
+		return []byte(s), nil
+	case BidResultPageItemsItemDisplayProcurementCategoryServices:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BidResultPageItemsItemDisplayProcurementCategory) UnmarshalText(data []byte) error {
+	switch BidResultPageItemsItemDisplayProcurementCategory(data) {
+	case BidResultPageItemsItemDisplayProcurementCategoryGoods:
+		*s = BidResultPageItemsItemDisplayProcurementCategoryGoods
+		return nil
+	case BidResultPageItemsItemDisplayProcurementCategoryWorks:
+		*s = BidResultPageItemsItemDisplayProcurementCategoryWorks
+		return nil
+	case BidResultPageItemsItemDisplayProcurementCategoryServices:
+		*s = BidResultPageItemsItemDisplayProcurementCategoryServices
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type BidResultPageItemsItemDomain string
@@ -1290,7 +1371,12 @@ type EvidenceReadEvidence struct {
 	Snippet    NilString                      `json:"snippet"`
 	Context    NilString                      `json:"context"`
 	// 当前 listener 只装配文档证据。.
-	Derivation struct{} `json:"derivation"`
+	Derivation  struct{}     `json:"derivation"`
+	ObjectID    OptNilString `json:"object_id"`
+	NoticeID    OptNilString `json:"notice_id"`
+	RegionCode  OptNilString `json:"region_code"`
+	SourceTitle OptNilString `json:"source_title"`
+	SourceURL   OptNilString `json:"source_url"`
 }
 
 // GetID returns the value of ID.
@@ -1343,6 +1429,31 @@ func (s *EvidenceReadEvidence) GetDerivation() struct{} {
 	return s.Derivation
 }
 
+// GetObjectID returns the value of ObjectID.
+func (s *EvidenceReadEvidence) GetObjectID() OptNilString {
+	return s.ObjectID
+}
+
+// GetNoticeID returns the value of NoticeID.
+func (s *EvidenceReadEvidence) GetNoticeID() OptNilString {
+	return s.NoticeID
+}
+
+// GetRegionCode returns the value of RegionCode.
+func (s *EvidenceReadEvidence) GetRegionCode() OptNilString {
+	return s.RegionCode
+}
+
+// GetSourceTitle returns the value of SourceTitle.
+func (s *EvidenceReadEvidence) GetSourceTitle() OptNilString {
+	return s.SourceTitle
+}
+
+// GetSourceURL returns the value of SourceURL.
+func (s *EvidenceReadEvidence) GetSourceURL() OptNilString {
+	return s.SourceURL
+}
+
 // SetID sets the value of ID.
 func (s *EvidenceReadEvidence) SetID(val string) {
 	s.ID = val
@@ -1391,6 +1502,31 @@ func (s *EvidenceReadEvidence) SetContext(val NilString) {
 // SetDerivation sets the value of Derivation.
 func (s *EvidenceReadEvidence) SetDerivation(val struct{}) {
 	s.Derivation = val
+}
+
+// SetObjectID sets the value of ObjectID.
+func (s *EvidenceReadEvidence) SetObjectID(val OptNilString) {
+	s.ObjectID = val
+}
+
+// SetNoticeID sets the value of NoticeID.
+func (s *EvidenceReadEvidence) SetNoticeID(val OptNilString) {
+	s.NoticeID = val
+}
+
+// SetRegionCode sets the value of RegionCode.
+func (s *EvidenceReadEvidence) SetRegionCode(val OptNilString) {
+	s.RegionCode = val
+}
+
+// SetSourceTitle sets the value of SourceTitle.
+func (s *EvidenceReadEvidence) SetSourceTitle(val OptNilString) {
+	s.SourceTitle = val
+}
+
+// SetSourceURL sets the value of SourceURL.
+func (s *EvidenceReadEvidence) SetSourceURL(val OptNilString) {
+	s.SourceURL = val
 }
 
 type EvidenceReadEvidenceDisplayLevel string
@@ -2144,29 +2280,32 @@ func (s *FactUnitsPageItemsItem) SetDisplay(val FactUnitsPageItemsItemDisplay) {
 }
 
 type FactUnitsPageItemsItemDisplay struct {
-	Title                 string      `json:"title"`
-	WinnerName            OptString   `json:"winner_name"`
-	LotKey                string      `json:"lot_key"`
-	WinnerOrgID           OptString   `json:"winner_org_id"`
-	BuyerName             OptString   `json:"buyer_name"`
-	BuyerOrgID            OptString   `json:"buyer_org_id"`
-	Location              OptString   `json:"location"`
-	ProcurementProjectID  OptString   `json:"procurement_project_id"`
-	AmountValue           OptString   `json:"amount_value"`
-	AmountCurrency        OptString   `json:"amount_currency"`
-	AmountCny             OptInt64    `json:"amount_cny"`
-	NoticeType            OptString   `json:"notice_type"`
-	Categories            []string    `json:"categories"`
-	SubjectCategories     []string    `json:"subject_categories"`
-	Brands                []string    `json:"brands"`
-	SearchKeywords        []string    `json:"search_keywords"`
-	SemanticTags          []string    `json:"semantic_tags"`
-	DecisionBrief         OptString   `json:"decision_brief"`
-	Candidates            []string    `json:"candidates"`
-	AuthorizationRequired OptBool     `json:"authorization_required"`
-	DeadlineAt            OptDateTime `json:"deadline_at"`
-	Stage                 OptString   `json:"stage"`
-	Method                OptString   `json:"method"`
+	Title                 string                                              `json:"title"`
+	WinnerName            OptString                                           `json:"winner_name"`
+	LotKey                string                                              `json:"lot_key"`
+	WinnerOrgID           OptString                                           `json:"winner_org_id"`
+	BuyerName             OptString                                           `json:"buyer_name"`
+	BuyerOrgID            OptString                                           `json:"buyer_org_id"`
+	Location              OptString                                           `json:"location"`
+	ProcurementProjectID  OptString                                           `json:"procurement_project_id"`
+	AmountValue           OptString                                           `json:"amount_value"`
+	AmountCurrency        OptString                                           `json:"amount_currency"`
+	AmountCny             OptInt64                                            `json:"amount_cny"`
+	NoticeType            OptString                                           `json:"notice_type"`
+	Categories            []string                                            `json:"categories"`
+	SubjectCategories     []string                                            `json:"subject_categories"`
+	Brands                []string                                            `json:"brands"`
+	SearchKeywords        []string                                            `json:"search_keywords"`
+	SemanticTags          []string                                            `json:"semantic_tags"`
+	DecisionBrief         OptString                                           `json:"decision_brief"`
+	Candidates            []string                                            `json:"candidates"`
+	AuthorizationRequired OptBool                                             `json:"authorization_required"`
+	DeadlineAt            OptDateTime                                         `json:"deadline_at"`
+	Stage                 OptString                                           `json:"stage"`
+	Method                OptString                                           `json:"method"`
+	ProcurementCategory   OptFactUnitsPageItemsItemDisplayProcurementCategory `json:"procurement_category"`
+	ProjectStage          OptString                                           `json:"project_stage"`
+	ConsortiumAllowed     OptBool                                             `json:"consortium_allowed"`
 }
 
 // GetTitle returns the value of Title.
@@ -2284,6 +2423,21 @@ func (s *FactUnitsPageItemsItemDisplay) GetMethod() OptString {
 	return s.Method
 }
 
+// GetProcurementCategory returns the value of ProcurementCategory.
+func (s *FactUnitsPageItemsItemDisplay) GetProcurementCategory() OptFactUnitsPageItemsItemDisplayProcurementCategory {
+	return s.ProcurementCategory
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *FactUnitsPageItemsItemDisplay) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
+// GetConsortiumAllowed returns the value of ConsortiumAllowed.
+func (s *FactUnitsPageItemsItemDisplay) GetConsortiumAllowed() OptBool {
+	return s.ConsortiumAllowed
+}
+
 // SetTitle sets the value of Title.
 func (s *FactUnitsPageItemsItemDisplay) SetTitle(val string) {
 	s.Title = val
@@ -2397,6 +2551,69 @@ func (s *FactUnitsPageItemsItemDisplay) SetStage(val OptString) {
 // SetMethod sets the value of Method.
 func (s *FactUnitsPageItemsItemDisplay) SetMethod(val OptString) {
 	s.Method = val
+}
+
+// SetProcurementCategory sets the value of ProcurementCategory.
+func (s *FactUnitsPageItemsItemDisplay) SetProcurementCategory(val OptFactUnitsPageItemsItemDisplayProcurementCategory) {
+	s.ProcurementCategory = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *FactUnitsPageItemsItemDisplay) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
+// SetConsortiumAllowed sets the value of ConsortiumAllowed.
+func (s *FactUnitsPageItemsItemDisplay) SetConsortiumAllowed(val OptBool) {
+	s.ConsortiumAllowed = val
+}
+
+type FactUnitsPageItemsItemDisplayProcurementCategory string
+
+const (
+	FactUnitsPageItemsItemDisplayProcurementCategoryGoods    FactUnitsPageItemsItemDisplayProcurementCategory = "goods"
+	FactUnitsPageItemsItemDisplayProcurementCategoryWorks    FactUnitsPageItemsItemDisplayProcurementCategory = "works"
+	FactUnitsPageItemsItemDisplayProcurementCategoryServices FactUnitsPageItemsItemDisplayProcurementCategory = "services"
+)
+
+// AllValues returns all FactUnitsPageItemsItemDisplayProcurementCategory values.
+func (FactUnitsPageItemsItemDisplayProcurementCategory) AllValues() []FactUnitsPageItemsItemDisplayProcurementCategory {
+	return []FactUnitsPageItemsItemDisplayProcurementCategory{
+		FactUnitsPageItemsItemDisplayProcurementCategoryGoods,
+		FactUnitsPageItemsItemDisplayProcurementCategoryWorks,
+		FactUnitsPageItemsItemDisplayProcurementCategoryServices,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactUnitsPageItemsItemDisplayProcurementCategory) MarshalText() ([]byte, error) {
+	switch s {
+	case FactUnitsPageItemsItemDisplayProcurementCategoryGoods:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemDisplayProcurementCategoryWorks:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemDisplayProcurementCategoryServices:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactUnitsPageItemsItemDisplayProcurementCategory) UnmarshalText(data []byte) error {
+	switch FactUnitsPageItemsItemDisplayProcurementCategory(data) {
+	case FactUnitsPageItemsItemDisplayProcurementCategoryGoods:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategoryGoods
+		return nil
+	case FactUnitsPageItemsItemDisplayProcurementCategoryWorks:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategoryWorks
+		return nil
+	case FactUnitsPageItemsItemDisplayProcurementCategoryServices:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategoryServices
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type FactUnitsPageItemsItemDomain string
@@ -3318,6 +3535,52 @@ func (s *NoticeChunkRequest) SetOrdinal(val int64) {
 	s.Ordinal = val
 }
 
+// NewOptBidResultPageItemsItemDisplayProcurementCategory returns new OptBidResultPageItemsItemDisplayProcurementCategory with value set to v.
+func NewOptBidResultPageItemsItemDisplayProcurementCategory(v BidResultPageItemsItemDisplayProcurementCategory) OptBidResultPageItemsItemDisplayProcurementCategory {
+	return OptBidResultPageItemsItemDisplayProcurementCategory{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBidResultPageItemsItemDisplayProcurementCategory is optional BidResultPageItemsItemDisplayProcurementCategory.
+type OptBidResultPageItemsItemDisplayProcurementCategory struct {
+	Value BidResultPageItemsItemDisplayProcurementCategory
+	Set   bool
+}
+
+// IsSet returns true if OptBidResultPageItemsItemDisplayProcurementCategory was set.
+func (o OptBidResultPageItemsItemDisplayProcurementCategory) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBidResultPageItemsItemDisplayProcurementCategory) Reset() {
+	var v BidResultPageItemsItemDisplayProcurementCategory
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBidResultPageItemsItemDisplayProcurementCategory) SetTo(v BidResultPageItemsItemDisplayProcurementCategory) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBidResultPageItemsItemDisplayProcurementCategory) Get() (v BidResultPageItemsItemDisplayProcurementCategory, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBidResultPageItemsItemDisplayProcurementCategory) Or(d BidResultPageItemsItemDisplayProcurementCategory) BidResultPageItemsItemDisplayProcurementCategory {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptBidResultPageItemsItemEvidenceFactDotAmount returns new OptBidResultPageItemsItemEvidenceFactDotAmount with value set to v.
 func NewOptBidResultPageItemsItemEvidenceFactDotAmount(v BidResultPageItemsItemEvidenceFactDotAmount) OptBidResultPageItemsItemEvidenceFactDotAmount {
 	return OptBidResultPageItemsItemEvidenceFactDotAmount{
@@ -3732,6 +3995,52 @@ func (o OptFactBatchReadProjectLinks) Or(d FactBatchReadProjectLinks) FactBatchR
 	return d
 }
 
+// NewOptFactUnitsPageItemsItemDisplayProcurementCategory returns new OptFactUnitsPageItemsItemDisplayProcurementCategory with value set to v.
+func NewOptFactUnitsPageItemsItemDisplayProcurementCategory(v FactUnitsPageItemsItemDisplayProcurementCategory) OptFactUnitsPageItemsItemDisplayProcurementCategory {
+	return OptFactUnitsPageItemsItemDisplayProcurementCategory{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFactUnitsPageItemsItemDisplayProcurementCategory is optional FactUnitsPageItemsItemDisplayProcurementCategory.
+type OptFactUnitsPageItemsItemDisplayProcurementCategory struct {
+	Value FactUnitsPageItemsItemDisplayProcurementCategory
+	Set   bool
+}
+
+// IsSet returns true if OptFactUnitsPageItemsItemDisplayProcurementCategory was set.
+func (o OptFactUnitsPageItemsItemDisplayProcurementCategory) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFactUnitsPageItemsItemDisplayProcurementCategory) Reset() {
+	var v FactUnitsPageItemsItemDisplayProcurementCategory
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFactUnitsPageItemsItemDisplayProcurementCategory) SetTo(v FactUnitsPageItemsItemDisplayProcurementCategory) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFactUnitsPageItemsItemDisplayProcurementCategory) Get() (v FactUnitsPageItemsItemDisplayProcurementCategory, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFactUnitsPageItemsItemDisplayProcurementCategory) Or(d FactUnitsPageItemsItemDisplayProcurementCategory) FactUnitsPageItemsItemDisplayProcurementCategory {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInt returns new OptInt with value set to v.
 func NewOptInt(v int) OptInt {
 	return OptInt{
@@ -3818,6 +4127,74 @@ func (o OptInt64) Get() (v int64, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptInt64) Or(d int64) int64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptNilString returns new OptNilString with value set to v.
+func NewOptNilString(v string) OptNilString {
+	return OptNilString{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptNilString is optional nullable string.
+type OptNilString struct {
+	Value string
+	Set   bool
+	Null  bool
+}
+
+// IsSet returns true if OptNilString was set.
+func (o OptNilString) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptNilString) Reset() {
+	var v string
+	o.Value = v
+	o.Set = false
+	o.Null = false
+}
+
+// SetTo sets value to v.
+func (o *OptNilString) SetTo(v string) {
+	o.Set = true
+	o.Null = false
+	o.Value = v
+}
+
+// IsNull returns true if value is Null.
+func (o OptNilString) IsNull() bool { return o.Null }
+
+// SetToNull sets value to null.
+func (o *OptNilString) SetToNull() {
+	o.Set = true
+	o.Null = true
+	var v string
+	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilString) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptNilString) Get() (v string, ok bool) {
+	if o.Null {
+		return v, false
+	}
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptNilString) Or(d string) string {
 	if v, ok := o.Get(); ok {
 		return v
 	}

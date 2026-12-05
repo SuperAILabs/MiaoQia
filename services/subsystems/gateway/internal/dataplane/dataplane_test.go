@@ -55,7 +55,11 @@ func project(version int, at time.Time, refs ...string) map[string]any {
 
 func notice(id string, at time.Time) map[string]any {
 	return map[string]any{"id": id, "version": 1, "info_domain": "INF-PROC", "recorded_at": at.Format(time.RFC3339),
-		"notice_type": "tender", "title": text("夹具公告 " + id), "rights_tags": []any{"corpus:x"}}
+		"notice_type": "tender", "title": text("夹具公告 " + id), "rights_tags": []any{"corpus:x"},
+		"procurement_category": "works",
+		"location":             map[string]any{"code": "420100", "name_raw": "武汉市"},
+		"budget":               map[string]any{"value": "1500000", "currency": "CNY"},
+		"decision_brief":       map[string]any{"summary": "市政管网施工总承包项目"}}
 }
 
 // fakeDataAPI 模拟 data-api 的 get-fact：按 current / known_at 与固定版本选版本；只接受租户内的交互式用户主体；
@@ -72,6 +76,47 @@ type fakeDataAPI struct {
 func (f *fakeDataAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.URL.Path == "/internal/v1/data/resolve-evidence" {
+		rc, err := reqctx.Decode(r.Header.Get(reqctx.Header))
+		if err != nil || rc.Principal.Kind != "user" || rc.Tenant == "" || rc.Purpose != "interactive" {
+			w.WriteHeader(403)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		ref, _ := body["evidence_ref"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		if ref == "ev_MISSING" {
+			_, _ = w.Write([]byte("null"))
+			return
+		}
+		resp := map[string]any{
+			"kind": "doc",
+			"evidence": map[string]any{
+				"id":            ref,
+				"display_level": "excerpt",
+				"snapshot_ref":  "snp_01JAAAAAAAAAAAAAAAAAAAAAAA",
+				"source_id":     "synthetic-fixture",
+				"source_key":    "https://example.invalid/notice/1",
+				"observed_at":   t1.Format(time.RFC3339),
+				"locator":       map[string]any{"block": 0, "char_start": 0, "char_end": 4},
+				"snippet":       "报价上限 500 万元",
+				"context":       nil,
+				"derivation":    nil,
+				"object_id":     pp,
+				"notice_id":     ntc1,
+				"region_code":   "420100",
+				"source_title":  "市政给水工程招标公告",
+				"source_url":    "https://example.invalid/notice/1",
+			},
+		}
+		if ref == "ev_UNLINKED" {
+			evMap := resp["evidence"].(map[string]any)
+			evMap["object_id"] = nil
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
 	if r.URL.Path != "/internal/v1/data/get-fact" {
 		http.Error(w, "unexpected", 500)
 		return
@@ -333,6 +378,9 @@ func TestSections(t *testing.T) {
 	if _, ok := n.Items[0]["rights_tags"]; ok {
 		t.Fatal("公告条目不应返回权利标签")
 	}
+	if n.Items[0]["procurement_category"] != "works" || n.Items[0]["budget"] == nil || n.Items[0]["location"] == nil || n.Items[0]["decision_brief"] == nil {
+		t.Fatalf("notice_timeline 应透传丰富元字段：%+v", n.Items[0])
+	}
 	if c := f.lastCall(); c["fact_id"] != ntc2 || c["version"] != float64(1) {
 		t.Fatalf("公告按聚合固定的版本读取：%v", c)
 	}
@@ -377,5 +425,36 @@ func TestTimelineRejectsMalformedRefs(t *testing.T) {
 		if _, err := p.Section(user("tnt_a"), api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Limit: 20}); err == nil {
 			t.Fatalf("%s：应拒绝", name)
 		}
+	}
+}
+
+func TestEvidenceAdapterResolvesLinkedUnlinkedAndNotFound(t *testing.T) {
+	f := &fakeDataAPI{}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	client, err := dataread.NewWithHTTPClient(srv.URL, &http.Client{Transport: binding.Transport{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := EvidenceAdapter{Data: client}
+	ctx := user("tnt_a")
+
+	ev, err := adapter.Resolve(ctx, "ev_01JAAAAAAAAAAAAAAAAAAAAAAA", "object_page")
+	if err != nil {
+		t.Fatalf("Resolve linked failed: %v", err)
+	}
+	if ev.ObjectID != pp || ev.Region != "420100" || ev.InfoDomain != procDomain ||
+		ev.Source.Title != "市政给水工程招标公告" || ev.Source.URL != "https://example.invalid/notice/1" ||
+		ev.Snippet != "报价上限 500 万元" || !strings.Contains(ev.Locator, `"block":0`) {
+		t.Fatalf("unexpected resolved evidence: %+v", ev)
+	}
+
+	evUnlinked, err := adapter.Resolve(ctx, "ev_UNLINKED", "object_page")
+	if err != nil || evUnlinked.ObjectID != "" || evUnlinked.InfoDomain != procDomain || evUnlinked.Region != "420100" {
+		t.Fatalf("unexpected unlinked evidence: %+v err=%v", evUnlinked, err)
+	}
+
+	if _, err := adapter.Resolve(ctx, "ev_MISSING", "object_page"); !errors.Is(err, api.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for null evidence, got %v", err)
 	}
 }

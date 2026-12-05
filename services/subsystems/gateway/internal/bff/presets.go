@@ -23,8 +23,8 @@ const (
 	maxPresetStringBytes   = 512
 	maxPresetItems         = 64
 	maxPresetAmountCNY     = 1e15
-	presetProfileCacheTTL  = 30 * time.Second
-	maxProfileCacheEntries = 256
+	presetProfileCacheTTL  = 2 * time.Minute
+	maxProfileCacheEntries = 512
 )
 
 type presetProfileEntry struct {
@@ -451,7 +451,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 		brands         []string
 	)
 	if applyProfile && s.Context != nil {
-		cacheKey := fmt.Sprintf("%s\x00%s\x00%s", rc.Tenant, rc.Cell, rc.Principal.ID)
+		cacheKey := fmt.Sprintf("%s\x00%s", rc.Tenant, rc.Cell)
 		if ent, ok := s.cachedProfile(cacheKey, now); ok {
 			profileApplied = ent.profileApplied
 			ctxVersion = ent.ctxVersion
@@ -459,29 +459,45 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 			categories = ent.categories
 			brands = ent.brands
 		} else {
-			snap, err := s.Context.ContextSnapshot(ctx, customercontext.RootUnit, 0)
-			if err != nil {
-				if strings.Contains(err.Error(), "context_not_initialized") {
-					s.logger().Debug("gateway: customer context not initialized for search presets", "error", err)
-					s.storeProfile(cacheKey, presetProfileEntry{expiresAt: now.Add(presetProfileCacheTTL)})
-				} else {
-					s.logger().Warn("gateway: failed to read customer context for search presets", "error", err)
+			v, _, _ := s.profileFlight.Do(cacheKey, func() (any, error) {
+				flightNow := s.now()
+				if ent, ok := s.cachedProfile(cacheKey, flightNow); ok {
+					return ent, nil
 				}
-			} else if snap != nil {
-				profileApplied = true
+				fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				snap, err := s.Context.ContextSnapshot(fetchCtx, customercontext.RootUnit, 0)
+				if err != nil {
+					if strings.Contains(err.Error(), "context_not_initialized") {
+						s.logger().Debug("gateway: customer context not initialized for search presets", "error", err)
+						ent := presetProfileEntry{expiresAt: flightNow.Add(presetProfileCacheTTL)}
+						s.storeProfile(cacheKey, ent)
+						return ent, nil
+					}
+					s.logger().Warn("gateway: failed to read customer context for search presets", "error", err)
+					return presetProfileEntry{}, nil
+				}
+				if snap == nil {
+					return presetProfileEntry{}, nil
+				}
 				v := snap.ContextVersion
-				ctxVersion = &v
-				regions = uniqueBoundedStrings(snap.PolicyView.ServiceRegions)
-				categories = uniqueBoundedStrings(snap.PolicyView.OfferingCategories)
-				brands = uniqueBoundedStrings(snap.PolicyView.Brands)
-				s.storeProfile(cacheKey, presetProfileEntry{
-					expiresAt:      now.Add(presetProfileCacheTTL),
+				ent := presetProfileEntry{
+					expiresAt:      flightNow.Add(presetProfileCacheTTL),
 					profileApplied: true,
-					ctxVersion:     ctxVersion,
-					regions:        regions,
-					categories:     categories,
-					brands:         brands,
-				})
+					ctxVersion:     &v,
+					regions:        uniqueBoundedStrings(snap.PolicyView.ServiceRegions),
+					categories:     uniqueBoundedStrings(snap.PolicyView.OfferingCategories),
+					brands:         uniqueBoundedStrings(snap.PolicyView.Brands),
+				}
+				s.storeProfile(cacheKey, ent)
+				return ent, nil
+			})
+			if ent, ok := v.(presetProfileEntry); ok {
+				profileApplied = ent.profileApplied
+				ctxVersion = ent.ctxVersion
+				regions = ent.regions
+				categories = ent.categories
+				brands = ent.brands
 			}
 		}
 	}

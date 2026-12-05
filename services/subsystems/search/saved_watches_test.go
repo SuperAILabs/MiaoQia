@@ -257,4 +257,73 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after delete, got %d", rec.Code)
 	}
+
+	// 9. Wave 4B filter validation & roundtrip (procurement_categories, exclude_project_stages, consortium_allowed).
+	// Negative-only exclude_project_stages without any positive filter -> 400.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "仅排除阶段",
+		"query": map[string]any{"exclude_project_stages": []string{"failed", "terminated"}},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative-only exclude_project_stages, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Invalid procurement_categories enum -> 400.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "非法采购大类",
+		"query": map[string]any{"procurement_categories": []string{"hardware"}},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid procurement_categories, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Invalid exclude_project_stages enum -> 400.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "非法排除阶段",
+		"query": map[string]any{"procurement_categories": []string{"works"}, "exclude_project_stages": []string{"bogus_stage"}},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid exclude_project_stages, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Valid create + patch + get roundtrip with new filters.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name": "工程总包联合体监控",
+		"query": map[string]any{
+			"procurement_categories": []string{"Works", "works"},
+			"exclude_project_stages": []string{"Failed", "terminated"},
+			"consortium_allowed":     true,
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating Wave4B watch, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w4b searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &w4b); err != nil {
+		t.Fatal(err)
+	}
+	ca, ok := w4b.Query.ConsortiumAllowed.Get()
+	if !ok || !ca || len(w4b.Query.ProcurementCategories) != 1 || w4b.Query.ProcurementCategories[0] != "works" ||
+		len(w4b.Query.ExcludeProjectStages) != 2 || w4b.Query.ExcludeProjectStages[0] != "failed" || w4b.Query.ExcludeProjectStages[1] != "terminated" {
+		t.Fatalf("unexpected Wave4B watch response: %+v", w4b)
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodGet, "/v1/search/watches/"+w4b.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET Wave4B watch failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+w4b.ID, map[string]any{
+		"query": map[string]any{
+			"procurement_categories": []string{"services"},
+			"exclude_project_stages": []string{"awarded"},
+			"consortium_allowed":     false,
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH Wave4B watch failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w4bPatched searchcontract.SavedSearchWatch
+	_ = json.Unmarshal(rec.Body.Bytes(), &w4bPatched)
+	caPatched, okPatched := w4bPatched.Query.ConsortiumAllowed.Get()
+	if !okPatched || caPatched || len(w4bPatched.Query.ProcurementCategories) != 1 || w4bPatched.Query.ProcurementCategories[0] != "services" ||
+		len(w4bPatched.Query.ExcludeProjectStages) != 1 || w4bPatched.Query.ExcludeProjectStages[0] != "awarded" {
+		t.Fatalf("unexpected patched Wave4B watch: %+v", w4bPatched)
+	}
 }

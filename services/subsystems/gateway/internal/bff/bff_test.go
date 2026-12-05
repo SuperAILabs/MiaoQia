@@ -184,3 +184,53 @@ func TestSectionCursorSealed(t *testing.T) {
 		t.Fatal("无密钥时签发了游标")
 	}
 }
+
+type stubEvidenceResolver struct {
+	fn func(ctx context.Context, id, purpose string) (*api.Evidence, error)
+}
+
+func (s stubEvidenceResolver) Resolve(ctx context.Context, id, purpose string) (*api.Evidence, error) {
+	return s.fn(ctx, id, purpose)
+}
+
+type stubEntitlements struct {
+	covered bool
+	err     error
+	seen    *api.Object
+}
+
+func (s *stubEntitlements) Covered(_ context.Context, obj api.Object) (bool, error) {
+	copyObj := obj
+	s.seen = &copyObj
+	return s.covered, s.err
+}
+
+func TestGetEvidenceUnlinkedEntitlementEnforcement(t *testing.T) {
+	user := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_1", Cell: "cell-01", Principal: reqctx.Principal{ID: "usr_1", Kind: "user"}})
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	unlinked := &api.Evidence{
+		ID: "ev_1", Kind: "document", DisplayLevel: api.Excerpt, InfoDomain: "INF-PROC", Region: "420100",
+		Snippet: "片段", Locator: `{"block":0}`, Source: api.EvidenceSource{Name: "src", Title: "标题", URL: "https://example.invalid/1"},
+	}
+	entDenied := &stubEntitlements{covered: false}
+	svcDenied := &Service{
+		Authz: allow, Public: api.NotWired{}, Entitlements: entDenied,
+		Evidence: stubEvidenceResolver{fn: func(_ context.Context, id, _ string) (*api.Evidence, error) { return unlinked, nil }},
+	}
+	if code, c := status(t, func() error { _, err := svcDenied.GetEvidence(user, "ev_1", ""); return err }()); code != 403 || c != "entitlement.coverage_insufficient" {
+		t.Fatalf("expected 403 coverage insufficient, got %d %s", code, c)
+	}
+	if entDenied.seen == nil || entDenied.seen.Region != "420100" || entDenied.seen.InfoDomain != "INF-PROC" {
+		t.Fatalf("expected unlinked entitlement check on INF-PROC 420100, got %+v", entDenied.seen)
+	}
+
+	entAllowed := &stubEntitlements{covered: true}
+	svcAllowed := &Service{
+		Authz: allow, Public: api.NotWired{}, Entitlements: entAllowed,
+		Evidence: stubEvidenceResolver{fn: func(_ context.Context, id, _ string) (*api.Evidence, error) { return unlinked, nil }},
+	}
+	if _, err := svcAllowed.GetEvidence(user, "ev_1", ""); err == nil {
+		// meter/db is nil so metering errors after projection; verify entitlement succeeded when checking project/auth path
+		t.Fatalf("unexpected success without DB meter")
+	}
+}

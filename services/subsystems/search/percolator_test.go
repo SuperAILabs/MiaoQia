@@ -367,3 +367,62 @@ func TestPercolatorLifecycleNoticeWatchUnits(t *testing.T) {
 		t.Fatalf("termination summary watch match mismatch: matches=%#v err=%v", termMatches, err)
 	}
 }
+
+func TestPercolatorWave4BProcStageAndConsortiumFilters(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+	consortiumTrue := true
+	consortiumFalse := false
+
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:                    "swt_01JA8ZXXXXXXXXXXXXXXXXXXW1",
+		Tenant:                "tnt_epc",
+		Cell:                  "cell-01",
+		ProcurementCategories: []string{"works"},
+		ExcludeProjectStages:  []string{"terminated", "failed", "awarded"},
+		ConsortiumAllowed:     &consortiumTrue,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hitFact := api.Fact{
+		Cell: "cell-01", FactID: "ntc_w1", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:            "tendering.lot_opportunity",
+			NoticeType:          "tender",
+			ProcurementCategory: "works",
+			ProjectStage:        "announced",
+			ConsortiumAllowed:   &consortiumTrue,
+		}},
+	}
+	matches, err := p.MatchWatches(ctx, hitFact)
+	if err != nil || len(matches) != 1 || matches[0].TenantID != "tnt_epc" {
+		t.Fatalf("expected Wave4B filters match, got matches=%#v err=%v", matches, err)
+	}
+
+	// Wrong procurement_category -> miss.
+	wrongCat := hitFact
+	wrongCat.Units = []api.FactUnit{{ProcurementCategory: "goods", ProjectStage: "announced", ConsortiumAllowed: &consortiumTrue}}
+	if m, _ := p.MatchWatches(ctx, wrongCat); len(m) != 0 {
+		t.Fatalf("expected goods to miss works filter, got %#v", m)
+	}
+
+	// Excluded project_stage -> miss (also test Fields fallback).
+	exclStage := hitFact
+	exclStage.Units = []api.FactUnit{{ProcurementCategory: "works", Fields: map[string]any{"stage": "terminated"}, ConsortiumAllowed: &consortiumTrue}}
+	if m, _ := p.MatchWatches(ctx, exclStage); len(m) != 0 {
+		t.Fatalf("expected terminated stage to be excluded, got %#v", m)
+	}
+
+	// consortium_allowed=false or nil -> miss.
+	noConsortium := hitFact
+	noConsortium.Units = []api.FactUnit{{ProcurementCategory: "works", ProjectStage: "announced", ConsortiumAllowed: &consortiumFalse}}
+	if m, _ := p.MatchWatches(ctx, noConsortium); len(m) != 0 {
+		t.Fatalf("expected consortium=false to miss, got %#v", m)
+	}
+	nilConsortium := hitFact
+	nilConsortium.Units = []api.FactUnit{{ProcurementCategory: "works", ProjectStage: "announced"}}
+	if m, _ := p.MatchWatches(ctx, nilConsortium); len(m) != 0 {
+		t.Fatalf("expected consortium=nil to miss, got %#v", m)
+	}
+}

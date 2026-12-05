@@ -66,7 +66,7 @@ func TestLoadPresetsFailClosedWhenExplicitlySetAndHTTPNoStore(t *testing.T) {
 		t.Fatalf("expected nil,nil when PACKS_DIR unset and default missing; got len=%d err=%v", len(got), err)
 	}
 
-	// 3. Valid explicit PACKS_DIR loads all 10 presets.
+	// 3. Valid explicit PACKS_DIR loads all 12 presets.
 	goodEnv := &runtime.Env{Config: func(k string) string {
 		if k == "PACKS_DIR" {
 			return repoPacks
@@ -74,7 +74,7 @@ func TestLoadPresetsFailClosedWhenExplicitlySetAndHTTPNoStore(t *testing.T) {
 		return ""
 	}}
 	presets, err := loadPresets(goodEnv)
-	if err != nil || len(presets) != 10 {
+	if err != nil || len(presets) != 12 {
 		t.Fatalf("loadPresets(valid) len=%d err=%v", len(presets), err)
 	}
 

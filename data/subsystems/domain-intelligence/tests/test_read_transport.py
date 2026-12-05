@@ -266,3 +266,35 @@ def test_get_facts_batch_attaches_optional_project_links():
     assert res.payload["project_links"] == {
         "ntc_00000000000000000000000001": {"project_id": "pp_00000000000000000000000001", "stage": "awarded", "notice_count": 3},
     }
+
+
+def test_resolve_evidence_attaches_context_metadata():
+    class FactsWithEvidence(Facts):
+        def evidence_context(self, source_id, source_key, *, deadline=None):
+            assert source_id == GROUP.source_id and source_key == "https://example.invalid/n1"
+            return {
+                "object_id": "pp_00000000000000000000000001",
+                "notice_id": "ntc_00000000000000000000000001",
+                "region_code": "420100",
+                "source_title": "武汉市政工程招标公告",
+            }
+
+    class UrlEvidence(Evidence):
+        def resolve(self, evidence_ref, *, deadline=None):
+            ev = super().resolve(evidence_ref, deadline=deadline)
+            ev.source_key = "https://example.invalid/n1"
+            return ev
+
+    def admit(operation, inputs, deadline):
+        _recording_auth([]).prepare(operation, inputs, deadline)
+        return lambda remaining: None
+    handlers = routes(FactsWithEvidence(), UrlEvidence(), admit=admit, evidence_groups=lambda ref, deadline: INPUTS)
+    _, fn = handlers["/internal/v1/data/resolve-evidence"]
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        res = fn({"evidence_ref": "ev_00000000000000000000000001"}, 10.0)
+    ev = res.payload["evidence"]
+    assert ev["object_id"] == "pp_00000000000000000000000001"
+    assert ev["notice_id"] == "ntc_00000000000000000000000001"
+    assert ev["region_code"] == "420100"
+    assert ev["source_title"] == "武汉市政工程招标公告"
+    assert ev["source_url"] == "https://example.invalid/n1"

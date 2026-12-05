@@ -30,6 +30,9 @@ type FactUnit struct {
 	DecisionBrief         string         `json:"decision_brief,omitempty"`
 	AmountCNY             *int64         `json:"amount_cny,omitempty"`
 	AuthorizationRequired *bool          `json:"authorization_required,omitempty"`
+	ProcurementCategory   string         `json:"procurement_category,omitempty"`
+	ProjectStage          string         `json:"project_stage,omitempty"`
+	ConsortiumAllowed     *bool          `json:"consortium_allowed,omitempty"`
 	ProcurementProjectID  string         `json:"procurement_project_id,omitempty"`
 }
 
@@ -61,6 +64,9 @@ type WatchQuery struct {
 	MinAmountCNY          *int64   `json:"min_amount_cny,omitempty"`
 	MaxAmountCNY          *int64   `json:"max_amount_cny,omitempty"`
 	AuthorizationRequired *bool    `json:"authorization_required,omitempty"`
+	ProcurementCategories []string `json:"procurement_categories,omitempty"`
+	ExcludeProjectStages  []string `json:"exclude_project_stages,omitempty"`
+	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
 }
 
 type WatchKind string

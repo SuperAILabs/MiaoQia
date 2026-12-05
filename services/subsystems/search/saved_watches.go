@@ -61,6 +61,9 @@ type savedWatchQuery struct {
 	MinAmountCNY          *int64   `json:"min_amount_cny,omitempty"`
 	MaxAmountCNY          *int64   `json:"max_amount_cny,omitempty"`
 	AuthorizationRequired *bool    `json:"authorization_required,omitempty"`
+	ProcurementCategories []string `json:"procurement_categories,omitempty"`
+	ExcludeProjectStages  []string `json:"exclude_project_stages,omitempty"`
+	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
 }
 
 type savedWatch struct {
@@ -166,6 +169,55 @@ func normalizeFilterList(field string, items []string) ([]string, error) {
 	return out, nil
 }
 
+var (
+	validProcurementCategories = map[string]struct{}{
+		"goods":    {},
+		"works":    {},
+		"services": {},
+	}
+	validExcludeProjectStages = map[string]struct{}{
+		"intent":              {},
+		"announced":           {},
+		"amended":             {},
+		"evaluating":          {},
+		"candidate_published": {},
+		"awarded":             {},
+		"failed":              {},
+		"terminated":          {},
+		"contracted":          {},
+		"accepted":            {},
+		"shortlisted":         {},
+		"acceptance_failed":   {},
+		"partially_accepted":  {},
+		"acceptance_pending":  {},
+	}
+)
+
+func normalizeEnumFilterList(field string, items []string, allowed map[string]struct{}) ([]string, error) {
+	cleaned, err := normalizeFilterList(field, items)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(cleaned))
+	seen := make(map[string]struct{}, len(cleaned))
+	for _, raw := range cleaned {
+		val := strings.ToLower(raw)
+		if _, ok := allowed[val]; !ok {
+			return nil, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_filter",
+				Detail: fmt.Sprintf("%s 包含不支持的枚举值 %q", field, raw),
+			}
+		}
+		if _, dup := seen[val]; dup {
+			continue
+		}
+		seen[val] = struct{}{}
+		out = append(out, val)
+	}
+	return out, nil
+}
+
 func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	var err error
 	if q.FactTypes, err = normalizeFilterList("fact_types", q.FactTypes); err != nil {
@@ -198,6 +250,12 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.Winners, err = normalizeFilterList("winners", q.Winners); err != nil {
 		return savedWatchQuery{}, err
 	}
+	if q.ProcurementCategories, err = normalizeEnumFilterList("procurement_categories", q.ProcurementCategories, validProcurementCategories); err != nil {
+		return savedWatchQuery{}, err
+	}
+	if q.ExcludeProjectStages, err = normalizeEnumFilterList("exclude_project_stages", q.ExcludeProjectStages, validExcludeProjectStages); err != nil {
+		return savedWatchQuery{}, err
+	}
 	if q.MinAmountCNY != nil {
 		v := *q.MinAmountCNY
 		if v < 0 || v > maxWatchAmountCNY {
@@ -219,6 +277,10 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 		v := *q.AuthorizationRequired
 		q.AuthorizationRequired = &v
 	}
+	if q.ConsortiumAllowed != nil {
+		v := *q.ConsortiumAllowed
+		q.ConsortiumAllowed = &v
+	}
 	hasEffectiveFilter := len(q.Regions) > 0 ||
 		len(q.Categories) > 0 ||
 		len(q.NoticeTypes) > 0 ||
@@ -227,14 +289,16 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 		len(q.Brands) > 0 ||
 		len(q.Buyers) > 0 ||
 		len(q.Winners) > 0 ||
+		len(q.ProcurementCategories) > 0 ||
 		q.MinAmountCNY != nil ||
 		q.MaxAmountCNY != nil ||
-		q.AuthorizationRequired != nil
+		q.AuthorizationRequired != nil ||
+		q.ConsortiumAllowed != nil
 	if !hasEffectiveFilter {
 		return savedWatchQuery{}, &watchError{
 			Status: http.StatusBadRequest,
 			Code:   "invalid_watch_filter",
-			Detail: "至少须指定一个有效过滤维度（region/category/notice_type/keywords/brand/buyer/winner/amount/authorization）",
+			Detail: "至少须指定一个有效过滤维度（region/category/notice_type/procurement_category/keywords/brand/buyer/winner/amount/authorization/consortium）",
 		}
 	}
 	return q, nil
@@ -270,12 +334,13 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 	var rawTypes, rawRegions, rawCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
+	var rawProcCats, rawExcludeStages []byte
 	if err := scanner.Scan(
 		&w.ID, &w.Name, &w.Description, &w.Status,
 		&rawTypes, &rawRegions, &rawCategories,
 		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
-		&rawBrands, &rawBuyers, &rawWinners,
-		&w.Query.MinAmountCNY, &w.Query.MaxAmountCNY, &w.Query.AuthorizationRequired,
+		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages,
+		&w.Query.MinAmountCNY, &w.Query.MaxAmountCNY, &w.Query.AuthorizationRequired, &w.Query.ConsortiumAllowed,
 		&w.CreatedBy, &w.CreatedAt, &w.UpdatedAt,
 	); err != nil {
 		return savedWatch{}, err
@@ -294,6 +359,8 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		{rawBrands, &w.Query.Brands},
 		{rawBuyers, &w.Query.Buyers},
 		{rawWinners, &w.Query.Winners},
+		{rawProcCats, &w.Query.ProcurementCategories},
+		{rawExcludeStages, &w.Query.ExcludeProjectStages},
 	} {
 		if len(pair.raw) == 0 {
 			continue
@@ -310,7 +377,8 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 const savedWatchSelectCols = `id, name, description, status,
 	fact_types, regions, categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
-	brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required,
+	brands, buyers, winners, procurement_categories, exclude_project_stages,
+	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	created_by, created_at, updated_at`
 
 func (s *savedWatchService) tx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -395,6 +463,8 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	rawBrands, _ := marshalStringArrayJSON(query.Brands)
 	rawBuyers, _ := marshalStringArrayJSON(query.Buyers)
 	rawWinners, _ := marshalStringArrayJSON(query.Winners)
+	rawProcCats, _ := marshalStringArrayJSON(query.ProcurementCategories)
+	rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
 
 	now := s.now().UTC()
 	id := ids.New("swt")
@@ -418,19 +488,22 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	id, tenant_id, cell, created_by, name, description, status,
 	fact_types, regions, categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
-	brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required,
+	brands, buyers, winners, procurement_categories, exclude_project_stages,
+	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	created_at, updated_at
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, 'active',
 	$7::jsonb, $8::jsonb, $9::jsonb,
 	$10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb,
-	$14::jsonb, $15::jsonb, $16::jsonb, $17, $18, $19,
-	$20, $20
+	$14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb,
+	$19, $20, $21, $22,
+	$23, $23
 ) RETURNING `+savedWatchSelectCols,
 			id, rc.Tenant, rc.Cell, rc.Principal.ID, name, desc,
 			rawTypes, rawRegions, rawCategories,
 			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
-			rawBrands, rawBuyers, rawWinners, query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired,
+			rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
+			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			now)
 		w, err := scanSavedWatchRow(row)
 		if err != nil {
@@ -529,6 +602,8 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		rawBrands, _ := marshalStringArrayJSON(query.Brands)
 		rawBuyers, _ := marshalStringArrayJSON(query.Buyers)
 		rawWinners, _ := marshalStringArrayJSON(query.Winners)
+		rawProcCats, _ := marshalStringArrayJSON(query.ProcurementCategories)
+		rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
 
 		now := s.now().UTC()
 		uRow := tx.QueryRow(ctx, `UPDATE sea_saved_watches SET
@@ -545,17 +620,20 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 	brands = $13::jsonb,
 	buyers = $14::jsonb,
 	winners = $15::jsonb,
-	min_amount_cny = $16,
-	max_amount_cny = $17,
-	authorization_required = $18,
-	updated_at = $19
+	procurement_categories = $16::jsonb,
+	exclude_project_stages = $17::jsonb,
+	min_amount_cny = $18,
+	max_amount_cny = $19,
+	authorization_required = $20,
+	consortium_allowed = $21,
+	updated_at = $22
 WHERE tenant_id = $1 AND id = $2
 RETURNING `+savedWatchSelectCols,
 			rc.Tenant, watchID, name, desc, status,
 			rawTypes, rawRegions, rawCategories,
 			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
-			rawBrands, rawBuyers, rawWinners,
-			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired,
+			rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
+			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			now)
 		w, err := scanSavedWatchRow(uRow)
 		if err != nil {

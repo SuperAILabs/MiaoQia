@@ -434,6 +434,9 @@ components:
                   decision_brief: {type: string}
                   candidates: *strings
                   authorization_required: {type: boolean}
+                  procurement_category: {type: string, enum: [goods, works, services]}
+                  project_stage: *nonempty
+                  consortium_allowed: {type: boolean}
     UnitEvidence: *confidence
     FactUnitsPage:
       type: object
@@ -508,6 +511,9 @@ components:
                   deadline_at: {type: string, format: date-time}
                   stage: *nonempty
                   method: *nonempty
+                  procurement_category: {type: string, enum: [goods, works, services]}
+                  project_stage: *nonempty
+                  consortium_allowed: {type: boolean}
     EvidenceRead:
       type: [object, 'null']
       additionalProperties: false
@@ -542,6 +548,11 @@ components:
             snippet: {type: [string, 'null']}
             context: {type: [string, 'null']}
             derivation: {type: 'null', description: 当前 listener 只装配文档证据。}
+            object_id: {type: [string, 'null'], pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
+            notice_id: {type: [string, 'null'], pattern: '^ntc_[0-9A-HJKMNP-TV-Z]{26}$'}
+            region_code: {type: [string, 'null'], pattern: '^[0-9]{6}$'}
+            source_title: {type: [string, 'null']}
+            source_url: {type: [string, 'null']}
           allOf:
           - if: {properties: {display_level: {const: citation_only}}}
             then:

@@ -455,7 +455,50 @@ class Queries:
         elif not self._allowed(conn, project, deadline=deadline):
             return None
 
-        return {"id": project["id"], "version": project["version"]}
+        out = {"id": project["id"], "version": project["version"]}
+        if isinstance(project.get("stage"), str) and project["stage"].strip():
+            out["stage"] = project["stage"].strip()
+        return out
+
+    def evidence_context(self, source_id: str, source_key: str, *, deadline=None) -> dict | None:
+        """Read-only lookup of linked notice/project metadata for an already-admitted evidence ref."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose or (
+            self.provenance is None
+            and self.allowed is None
+            and self.authorize is None
+            and self._collect_requirements is None
+        ):
+            raise PermissionError("未装配来源权利判定或缺少用途")
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            row = conn.execute(
+                text("""
+                    SELECT f.id AS notice_id, c.project_id, c.title, c.region_code
+                    FROM dom_facts f
+                    LEFT JOIN dom_proc_notices_current c ON c.fact_id = f.id
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.notice'
+                      AND f.source_id = :source_id
+                      AND f.source_key = :source_key
+                    ORDER BY f.ordinal ASC
+                    LIMIT 1
+                """),
+                {"source_id": source_id, "source_key": source_key},
+            ).mappings().first()
+            if row is None:
+                return None
+            out: dict = {}
+            if isinstance(row["notice_id"], str) and row["notice_id"].startswith("ntc_"):
+                out["notice_id"] = row["notice_id"]
+            if isinstance(row["project_id"], str) and row["project_id"].startswith("pp_"):
+                out["object_id"] = row["project_id"]
+            if isinstance(row["region_code"], str) and len(row["region_code"]) == 6 and row["region_code"].isdigit():
+                out["region_code"] = row["region_code"]
+            if isinstance(row["title"], str) and row["title"].strip():
+                out["source_title"] = row["title"].strip()
+            return out or None
 
     def bid_result_units(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> Page:
         self._require_access()

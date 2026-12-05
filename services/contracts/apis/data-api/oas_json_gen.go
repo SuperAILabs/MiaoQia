@@ -705,9 +705,27 @@ func (s *BidResultPageItemsItemDisplay) encodeFields(e *jx.Encoder) {
 			s.AuthorizationRequired.Encode(e)
 		}
 	}
+	{
+		if s.ProcurementCategory.Set {
+			e.FieldStart("procurement_category")
+			s.ProcurementCategory.Encode(e)
+		}
+	}
+	{
+		if s.ProjectStage.Set {
+			e.FieldStart("project_stage")
+			s.ProjectStage.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumAllowed.Set {
+			e.FieldStart("consortium_allowed")
+			s.ConsortiumAllowed.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfBidResultPageItemsItemDisplay = [20]string{
+var jsonFieldsNameOfBidResultPageItemsItemDisplay = [23]string{
 	0:  "title",
 	1:  "winner_name",
 	2:  "lot_key",
@@ -728,6 +746,9 @@ var jsonFieldsNameOfBidResultPageItemsItemDisplay = [20]string{
 	17: "decision_brief",
 	18: "candidates",
 	19: "authorization_required",
+	20: "procurement_category",
+	21: "project_stage",
+	22: "consortium_allowed",
 }
 
 // Decode decodes BidResultPageItemsItemDisplay from json.
@@ -999,6 +1020,36 @@ func (s *BidResultPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"authorization_required\"")
 			}
+		case "procurement_category":
+			if err := func() error {
+				s.ProcurementCategory.Reset()
+				if err := s.ProcurementCategory.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"procurement_category\"")
+			}
+		case "project_stage":
+			if err := func() error {
+				s.ProjectStage.Reset()
+				if err := s.ProjectStage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
+		case "consortium_allowed":
+			if err := func() error {
+				s.ConsortiumAllowed.Reset()
+				if err := s.ConsortiumAllowed.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_allowed\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -1053,6 +1104,48 @@ func (s *BidResultPageItemsItemDisplay) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *BidResultPageItemsItemDisplay) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes BidResultPageItemsItemDisplayProcurementCategory as json.
+func (s BidResultPageItemsItemDisplayProcurementCategory) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes BidResultPageItemsItemDisplayProcurementCategory from json.
+func (s *BidResultPageItemsItemDisplayProcurementCategory) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode BidResultPageItemsItemDisplayProcurementCategory to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch BidResultPageItemsItemDisplayProcurementCategory(v) {
+	case BidResultPageItemsItemDisplayProcurementCategoryGoods:
+		*s = BidResultPageItemsItemDisplayProcurementCategoryGoods
+	case BidResultPageItemsItemDisplayProcurementCategoryWorks:
+		*s = BidResultPageItemsItemDisplayProcurementCategoryWorks
+	case BidResultPageItemsItemDisplayProcurementCategoryServices:
+		*s = BidResultPageItemsItemDisplayProcurementCategoryServices
+	default:
+		*s = BidResultPageItemsItemDisplayProcurementCategory(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s BidResultPageItemsItemDisplayProcurementCategory) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *BidResultPageItemsItemDisplayProcurementCategory) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -3333,19 +3426,54 @@ func (s *EvidenceReadEvidence) encodeFields(e *jx.Encoder) {
 		e.FieldStart("derivation")
 		e.Null()
 	}
+	{
+		if s.ObjectID.Set {
+			e.FieldStart("object_id")
+			s.ObjectID.Encode(e)
+		}
+	}
+	{
+		if s.NoticeID.Set {
+			e.FieldStart("notice_id")
+			s.NoticeID.Encode(e)
+		}
+	}
+	{
+		if s.RegionCode.Set {
+			e.FieldStart("region_code")
+			s.RegionCode.Encode(e)
+		}
+	}
+	{
+		if s.SourceTitle.Set {
+			e.FieldStart("source_title")
+			s.SourceTitle.Encode(e)
+		}
+	}
+	{
+		if s.SourceURL.Set {
+			e.FieldStart("source_url")
+			s.SourceURL.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfEvidenceReadEvidence = [10]string{
-	0: "id",
-	1: "display_level",
-	2: "snapshot_ref",
-	3: "source_id",
-	4: "source_key",
-	5: "observed_at",
-	6: "locator",
-	7: "snippet",
-	8: "context",
-	9: "derivation",
+var jsonFieldsNameOfEvidenceReadEvidence = [15]string{
+	0:  "id",
+	1:  "display_level",
+	2:  "snapshot_ref",
+	3:  "source_id",
+	4:  "source_key",
+	5:  "observed_at",
+	6:  "locator",
+	7:  "snippet",
+	8:  "context",
+	9:  "derivation",
+	10: "object_id",
+	11: "notice_id",
+	12: "region_code",
+	13: "source_title",
+	14: "source_url",
 }
 
 // Decode decodes EvidenceReadEvidence from json.
@@ -3466,6 +3594,56 @@ func (s *EvidenceReadEvidence) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"derivation\"")
+			}
+		case "object_id":
+			if err := func() error {
+				s.ObjectID.Reset()
+				if err := s.ObjectID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"object_id\"")
+			}
+		case "notice_id":
+			if err := func() error {
+				s.NoticeID.Reset()
+				if err := s.NoticeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_id\"")
+			}
+		case "region_code":
+			if err := func() error {
+				s.RegionCode.Reset()
+				if err := s.RegionCode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"region_code\"")
+			}
+		case "source_title":
+			if err := func() error {
+				s.SourceTitle.Reset()
+				if err := s.SourceTitle.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source_title\"")
+			}
+		case "source_url":
+			if err := func() error {
+				s.SourceURL.Reset()
+				if err := s.SourceURL.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source_url\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -5999,9 +6177,27 @@ func (s *FactUnitsPageItemsItemDisplay) encodeFields(e *jx.Encoder) {
 			s.Method.Encode(e)
 		}
 	}
+	{
+		if s.ProcurementCategory.Set {
+			e.FieldStart("procurement_category")
+			s.ProcurementCategory.Encode(e)
+		}
+	}
+	{
+		if s.ProjectStage.Set {
+			e.FieldStart("project_stage")
+			s.ProjectStage.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumAllowed.Set {
+			e.FieldStart("consortium_allowed")
+			s.ConsortiumAllowed.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfFactUnitsPageItemsItemDisplay = [23]string{
+var jsonFieldsNameOfFactUnitsPageItemsItemDisplay = [26]string{
 	0:  "title",
 	1:  "winner_name",
 	2:  "lot_key",
@@ -6025,6 +6221,9 @@ var jsonFieldsNameOfFactUnitsPageItemsItemDisplay = [23]string{
 	20: "deadline_at",
 	21: "stage",
 	22: "method",
+	23: "procurement_category",
+	24: "project_stage",
+	25: "consortium_allowed",
 }
 
 // Decode decodes FactUnitsPageItemsItemDisplay from json.
@@ -6032,7 +6231,7 @@ func (s *FactUnitsPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode FactUnitsPageItemsItemDisplay to nil")
 	}
-	var requiredBitSet [3]uint8
+	var requiredBitSet [4]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -6324,6 +6523,36 @@ func (s *FactUnitsPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"method\"")
 			}
+		case "procurement_category":
+			if err := func() error {
+				s.ProcurementCategory.Reset()
+				if err := s.ProcurementCategory.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"procurement_category\"")
+			}
+		case "project_stage":
+			if err := func() error {
+				s.ProjectStage.Reset()
+				if err := s.ProjectStage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
+		case "consortium_allowed":
+			if err := func() error {
+				s.ConsortiumAllowed.Reset()
+				if err := s.ConsortiumAllowed.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_allowed\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -6333,8 +6562,9 @@ func (s *FactUnitsPageItemsItemDisplay) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [3]uint8{
+	for i, mask := range [4]uint8{
 		0b00000101,
+		0b00000000,
 		0b00000000,
 		0b00000000,
 	} {
@@ -6378,6 +6608,48 @@ func (s *FactUnitsPageItemsItemDisplay) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *FactUnitsPageItemsItemDisplay) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes FactUnitsPageItemsItemDisplayProcurementCategory as json.
+func (s FactUnitsPageItemsItemDisplayProcurementCategory) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes FactUnitsPageItemsItemDisplayProcurementCategory from json.
+func (s *FactUnitsPageItemsItemDisplayProcurementCategory) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode FactUnitsPageItemsItemDisplayProcurementCategory to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch FactUnitsPageItemsItemDisplayProcurementCategory(v) {
+	case FactUnitsPageItemsItemDisplayProcurementCategoryGoods:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategoryGoods
+	case FactUnitsPageItemsItemDisplayProcurementCategoryWorks:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategoryWorks
+	case FactUnitsPageItemsItemDisplayProcurementCategoryServices:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategoryServices
+	default:
+		*s = FactUnitsPageItemsItemDisplayProcurementCategory(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s FactUnitsPageItemsItemDisplayProcurementCategory) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *FactUnitsPageItemsItemDisplayProcurementCategory) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -8106,6 +8378,39 @@ func (s *NoticeChunkRequest) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes BidResultPageItemsItemDisplayProcurementCategory as json.
+func (o OptBidResultPageItemsItemDisplayProcurementCategory) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes BidResultPageItemsItemDisplayProcurementCategory from json.
+func (o *OptBidResultPageItemsItemDisplayProcurementCategory) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptBidResultPageItemsItemDisplayProcurementCategory to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptBidResultPageItemsItemDisplayProcurementCategory) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptBidResultPageItemsItemDisplayProcurementCategory) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes BidResultPageItemsItemEvidenceFactDotAmount as json.
 func (o OptBidResultPageItemsItemEvidenceFactDotAmount) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -8408,6 +8713,39 @@ func (s *OptFactBatchReadProjectLinks) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes FactUnitsPageItemsItemDisplayProcurementCategory as json.
+func (o OptFactUnitsPageItemsItemDisplayProcurementCategory) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes FactUnitsPageItemsItemDisplayProcurementCategory from json.
+func (o *OptFactUnitsPageItemsItemDisplayProcurementCategory) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptFactUnitsPageItemsItemDisplayProcurementCategory to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptFactUnitsPageItemsItemDisplayProcurementCategory) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptFactUnitsPageItemsItemDisplayProcurementCategory) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes int as json.
 func (o OptInt) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -8474,6 +8812,57 @@ func (s OptInt64) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptInt64) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes string as json.
+func (o OptNilString) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	if o.Null {
+		e.Null()
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes string from json.
+func (o *OptNilString) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptNilString to nil")
+	}
+	if d.Next() == jx.Null {
+		if err := d.Null(); err != nil {
+			return err
+		}
+
+		var v string
+		o.Value = v
+		o.Set = true
+		o.Null = true
+		return nil
+	}
+	o.Set = true
+	o.Null = false
+	v, err := d.Str()
+	if err != nil {
+		return err
+	}
+	o.Value = string(v)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptNilString) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptNilString) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

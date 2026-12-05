@@ -433,3 +433,133 @@ def test_wave4a_chronological_stage_reopen_and_main_title_priority(plane):
     _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-main", facts=tuple(main_facts)))
     (proj_title,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W4A-MAIN-TITLE"]
     assert proj_title["title"]["value"] == "合肥市市政管网工程施工招标公告"
+
+
+def test_wave4b_confirmed_project_lots_budget_location_and_round_isolation(plane):
+    """Wave 4B: confirmed multi/named lots, placeholder rejection, round isolation, and project-level budget/location."""
+    from miaoqia.contracts import models
+    from miaoqia.kernel import ids
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1) Placeholder lot names on single lot "1" stay empty lots == []
+    ph_facts = copy.deepcopy(list(tender.facts))
+    ph_facts[0]["project_code"]["value"] = "W4B-PLACEHOLDER"
+    ph_facts[0]["lots"] = [{"lot_key": "1", "name": {"value": "默认标包", "prov": prov}}]
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4b-ph", facts=tuple(ph_facts)))
+    (ph_proj,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W4B-PLACEHOLDER"]
+    assert ph_proj["lots"] == []
+
+    # 2) Multi-lot tender + amendment + award merge into confirmed lots + project summary fields
+    t_multi = copy.deepcopy(list(tender.facts))
+    t_multi[0]["project_code"]["value"] = "W4B-MULTI-LOTS"
+    t_multi[0]["trading_system"] = "construction_bidding"
+    t_multi[0]["method"] = "open_tender"
+    t_multi[0]["procurement_category"] = "works"
+    t_multi[0]["location"] = {"code": "420100", "name_raw": "武汉市", "prov": prov}
+    t_multi[0]["agency"] = {"name_raw": "某工程咨询代理有限公司", "prov": prov}
+    t_multi[0]["budget"] = {"value": "50000000", "currency": "CNY", "prov": prov}
+    t_multi[0]["published_at"] = {"value": "2026-10-10T08:00:00Z", "precision": "second", "prov": prov}
+    t_multi[0]["lots"] = [
+        {
+            "lot_key": "01",
+            "name": {"value": "土建施工一标段", "prov": prov},
+            "budget": {"value": "30000000", "currency": "CNY", "prov": prov},
+            "deadlines": [{"id": "ddl_" + "1" * 26, "type": "bid_submission", "at": {"value": "2026-10-25T01:00:00Z", "precision": "second", "prov": prov}}],
+            "consortium_allowed": True,
+        },
+        {
+            "lot_key": "02",
+            "name": {"value": "机电安装二标段", "prov": prov},
+            "budget": {"value": "20000000", "currency": "CNY", "prov": prov},
+        },
+    ]
+
+    amd_multi = copy.deepcopy(list(tender.facts))
+    amd_multi[0]["notice_type"] = "amendment"
+    amd_multi[0]["project_code"]["value"] = "W4B-MULTI-LOTS"
+    amd_multi[0]["title"]["value"] = "某市政道路工程更正公告"
+    amd_multi[0]["published_at"] = {"value": "2026-10-15T08:00:00Z", "precision": "second", "prov": prov}
+    amd_multi[0]["amendment"] = {"amends_notice_ids": [], "original_reference": t_multi[0]["title"], "changes": []}
+    amd_multi[0]["lots"] = [
+        {
+            "lot_key": "01",
+            "deadlines": [{"id": "ddl_" + "2" * 26, "type": "bid_submission", "at": {"value": "2026-11-02T01:00:00Z", "precision": "second", "prov": prov}}],
+        }
+    ]
+
+    aw_multi = copy.deepcopy(list(award.facts))
+    aw_multi[0]["project_code"]["value"] = "W4B-MULTI-LOTS"
+    aw_multi[0]["published_at"] = {"value": "2026-11-10T08:00:00Z", "precision": "second", "prov": prov}
+    aw_multi[0]["lots"] = [
+        {
+            "lot_key": "01",
+            "bid_results": [{
+                "id": "bdr_" + "A" * 26, "stage": "award", "is_winner": True, "price_kind": "total",
+                "bidder": {"name_raw": "中建三局集团有限公司", "prov": prov},
+                "price": {"value": "29500000", "currency": "CNY", "prov": prov},
+            }],
+        },
+        {
+            "lot_key": "02",
+            "ending": {"ending_type": "failed_bid", "reason": {"value": "有效投标人不足三家", "prov": prov}},
+        },
+    ]
+
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4b-m1", facts=tuple(t_multi)))
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4b-m2", facts=tuple(amd_multi)))
+    _materialize(plane, dataclasses.replace(award, id=ids.new("exr"), source_key="w4b-m3", facts=tuple(aw_multi)))
+
+    (mproj,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W4B-MULTI-LOTS"]
+    models.ProcurementProject.model_validate(mproj)
+    assert mproj["budget"]["value"] == "50000000"
+    assert mproj["location"]["code"] == "420100"
+    assert mproj["agency"]["name_raw"] == "某工程咨询代理有限公司"
+    assert mproj["trading_system"] == "construction_bidding"
+    assert mproj["procurement_category"] == "works"
+    assert mproj["first_published_at"]["value"] == "2026-10-10T08:00:00Z"
+    assert [l["lot_key"] for l in mproj["lots"]] == ["01", "02"]
+    l1, l2 = mproj["lots"]
+    assert l1["id"].startswith("lot_") and len(l1["id"]) == 30
+    assert l1["status"] == "awarded"
+    assert l1["budget"]["value"] == "30000000"
+    assert l1["consortium_allowed"] is True
+    assert l1["deadlines"][0]["at"]["value"] == "2026-11-02T01:00:00Z"
+    assert l1["award_amount"]["value"] == "29500000"
+    assert l1["winners"][0]["bidder"]["name_raw"] == "中建三局集团有限公司"
+    assert l2["status"] == "failed"
+    assert l2["ending"]["ending_type"] == "failed_bid"
+
+    # 3) Chronological round isolation: failure in Round 1 does NOT leak into Round 2 二次招标 lots!
+    r1_tender = {
+        "id": "ntc_" + "1" * 26, "version": 1, "notice_type": "tender",
+        "title": {"value": "某医院新建工程一期招标公告", "prov": prov},
+        "buyer": {"name_raw": "某市卫健委", "prov": prov},
+        "project_code": {"value": "W4B-RND", "prov": prov},
+        "published_at": {"value": "2026-09-01T08:00:00Z", "prov": prov},
+        "lots": [{"lot_key": "1", "name": {"value": "一标段旧预算", "prov": prov}, "budget": {"value": "999999", "currency": "CNY", "prov": prov}}],
+    }
+    r1_fail = {
+        "id": "ntc_" + "2" * 26, "version": 1, "notice_type": "failure",
+        "title": {"value": "某医院新建工程一期流标公告", "prov": prov},
+        "buyer": {"name_raw": "某市卫健委", "prov": prov},
+        "project_code": {"value": "W4B-RND", "prov": prov},
+        "published_at": {"value": "2026-09-10T08:00:00Z", "prov": prov},
+        "lots": [{"lot_key": "1", "name": {"value": "一标段旧预算", "prov": prov}, "ending": {"ending_type": "failed_bid"}}],
+    }
+    r2_tender = {
+        "id": "ntc_" + "3" * 26, "version": 1, "notice_type": "tender",
+        "title": {"value": "某医院新建工程（二次招标）公告", "prov": prov},
+        "buyer": {"name_raw": "某市卫健委", "prov": prov},
+        "project_code": {"value": "W4B-RND", "prov": prov},
+        "published_at": {"value": "2026-09-20T08:00:00Z", "prov": prov},
+        "lots": [{"lot_key": "1", "name": {"value": "一标段新招标", "prov": prov}, "budget": {"value": "12000000", "currency": "CNY", "prov": prov}}],
+    }
+    rnd_body = projects._build_project_body([r1_tender, r1_fail, r2_tender], "pp_" + "R" * 26)
+    assert rnd_body["stage"] == "announced"
+    assert len(rnd_body["lots"]) == 1
+    assert rnd_body["lots"][0]["name"]["value"] == "一标段新招标"
+    assert rnd_body["lots"][0]["budget"]["value"] == "12000000"
+    assert rnd_body["lots"][0]["status"] == "open"
+    assert "ending" not in rnd_body["lots"][0]

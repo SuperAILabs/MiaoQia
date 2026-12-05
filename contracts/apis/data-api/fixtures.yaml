@@ -166,6 +166,24 @@ fixtures:
   - name: 无可展示证据
     valid: true
     instance: null
+  - name: 附带关联项目与来源元信息
+    valid: true
+    patch:
+    - op: add
+      path: /evidence/object_id
+      value: pp_00000000000000000000000001
+    - op: add
+      path: /evidence/notice_id
+      value: ntc_00000000000000000000000001
+    - op: add
+      path: /evidence/region_code
+      value: '420100'
+    - op: add
+      path: /evidence/source_title
+      value: 某工程施工招标公告
+    - op: add
+      path: /evidence/source_url
+      value: 'https://example.invalid/notice/1'
   - name: 摘录不带正文上下文
     valid: false
     patch: [{op: replace, path: /evidence/context, value: 虚构测试正文}]

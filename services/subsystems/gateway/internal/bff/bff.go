@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/db"
@@ -77,6 +78,7 @@ type Service struct {
 
 	profileCacheMu sync.Mutex
 	profileCache   *presetProfileCache
+	profileFlight  singleflight.Group
 }
 
 // Error 是可在传输边界暴露的错误。
@@ -703,22 +705,46 @@ func (s *Service) GetEvidence(ctx context.Context, evidenceID, key string) (*Evi
 		}
 		return nil, failure(503, "evidence_unavailable")
 	}
-	if e.ID != evidenceID || e.ObjectID == "" {
+	if e.ID != evidenceID {
 		return nil, failure(503, "evidence_unavailable")
-	}
-	obj, err := s.resolve(ctx, e.ObjectID, api.Basis{View: api.ViewCurrent})
-	if err != nil {
-		var safe *Error
-		if errors.As(err, &safe) && safe.Status == 404 {
-			return nil, failure(404, "evidence_not_found")
-		}
-		return nil, err
 	}
 	level := e.DisplayLevel
 	if !slices.Contains(levels, level) {
 		level = api.NoDisplay
 	}
-	out := &Evidence{EvidenceID: e.ID, Kind: e.Kind, ObjectID: obj.ID, MetadataOnly: e.MetadataOnly, Retracted: e.Retracted, ReasonCode: e.ReasonCode}
+	out := &Evidence{EvidenceID: e.ID, Kind: e.Kind, MetadataOnly: e.MetadataOnly, Retracted: e.Retracted, ReasonCode: e.ReasonCode}
+	if e.ObjectID != "" {
+		obj, err := s.resolve(ctx, e.ObjectID, api.Basis{View: api.ViewCurrent})
+		if err != nil {
+			var safe *Error
+			if errors.As(err, &safe) && safe.Status == 404 {
+				return nil, failure(404, "evidence_not_found")
+			}
+			return nil, err
+		}
+		out.ObjectID = obj.ID
+	} else if e.InfoDomain != "" {
+		if s.Entitlements == nil {
+			return nil, failure(503, "entitlements_unavailable")
+		}
+		covered, err := s.Entitlements.Covered(ctx, api.Object{
+			ID:         e.ID,
+			Type:       "notice",
+			Region:     e.Region,
+			InfoDomain: e.InfoDomain,
+		})
+		if err != nil {
+			if !errors.Is(err, api.ErrNotWired) {
+				s.logger().WarnContext(ctx, "权益覆盖检查失败", "error", err)
+			}
+			return nil, failure(503, "entitlements_unavailable")
+		}
+		if !covered {
+			return nil, failure(403, "entitlement.coverage_insufficient")
+		}
+	} else {
+		return nil, failure(503, "evidence_unavailable")
+	}
 	for _, in := range e.Inputs {
 		lvl := in.DisplayLevel
 		if !slices.Contains(levels, lvl) {

@@ -119,6 +119,7 @@ func TestFactsReadsLotOpportunityWithEmptyPartID(t *testing.T) {
 					"notice_type": "tender", "stage": "announced", "method": "open_tender",
 					"deadline_at": "2026-12-20T09:30:00+08:00",
 					"categories":  []string{"CAT-MED"}, "subject_categories": []string{"medical_equipment"},
+					"procurement_category": "goods", "project_stage": "announced", "consortium_allowed": true,
 				},
 			}}})
 	}))
@@ -134,7 +135,9 @@ func TestFactsReadsLotOpportunityWithEmptyPartID(t *testing.T) {
 	}
 	if len(units) != 1 || units[0].Subject.PartID != "" || units[0].FactType != "tendering.lot_opportunity" ||
 		units[0].Display.Stage != "announced" || units[0].Display.DeadlineAt != "2026-12-20T09:30:00+08:00" ||
-		len(units[0].Display.SubjectCategories) != 1 || units[0].Display.SubjectCategories[0] != "medical_equipment" {
+		len(units[0].Display.SubjectCategories) != 1 || units[0].Display.SubjectCategories[0] != "medical_equipment" ||
+		units[0].Display.ProcurementCategory != "goods" || units[0].Display.ProjectStage != "announced" ||
+		units[0].Display.ConsortiumAllowed == nil || !*units[0].Display.ConsortiumAllowed {
 		t.Fatalf("unexpected lot_opportunity unit: %#v", units)
 	}
 }

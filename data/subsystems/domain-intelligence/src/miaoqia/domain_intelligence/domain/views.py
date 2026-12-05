@@ -26,6 +26,7 @@ from .notice_projection import (
     _safe_buyer_name,
     _split_brands_safe,
     _text_value,
+    derive_fallback_project_stage,
     extract_search_metadata_fields,
     sanitize_published_at,
 )
@@ -254,6 +255,15 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 display["decision_brief"] = search_meta["decision_brief"]
             if "authorization_required" in search_meta and isinstance(search_meta["authorization_required"], bool):
                 display["authorization_required"] = search_meta["authorization_required"]
+            if search_meta.get("procurement_category") in ("goods", "works", "services"):
+                display["procurement_category"] = search_meta["procurement_category"]
+            proj_stage = (
+                (topic_context.get("project") or {}).get("stage")
+                if isinstance(topic_context, dict) and isinstance(topic_context.get("project"), dict)
+                else None
+            ) or derive_fallback_project_stage(fact)
+            if isinstance(proj_stage, str) and proj_stage.strip():
+                display["project_stage"] = proj_stage.strip()
             if subject_cats:
                 display["subject_categories"] = list(subject_cats)
             display_categories: list[str] = []
@@ -526,7 +536,15 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             "lot_key": raw_key,
             "notice_type": notice_type,
             "stage": stage,
+            "project_stage": (
+                project_context.get("stage").strip()
+                if isinstance(project_context, dict) and isinstance(project_context.get("stage"), str) and project_context.get("stage").strip()
+                else stage
+            ),
         }
+        proc_cat = lot.get("procurement_category") if lot.get("procurement_category") in ("goods", "works", "services") else search_meta.get("procurement_category")
+        if proc_cat in ("goods", "works", "services"):
+            display["procurement_category"] = proc_cat
         if "method" in fields:
             display["method"] = fields["method"]
         if "bid_deadline" in fields:
@@ -562,6 +580,8 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             display["brands"] = lot_brands
         if isinstance(lot.get("authorization_required"), bool):
             display["authorization_required"] = lot["authorization_required"]
+        if isinstance(lot.get("consortium_allowed"), bool):
+            display["consortium_allowed"] = lot["consortium_allowed"]
         for key in ("search_keywords", "semantic_tags"):
             if search_meta.get(key):
                 display[key] = list(search_meta[key])
@@ -673,7 +693,14 @@ def notice_watch_units(fact: dict, project_context: dict | None = None) -> list[
         "lot_key": "notice",
         "notice_type": notice_type,
         "stage": stage,
+        "project_stage": (
+            project_context.get("stage").strip()
+            if isinstance(project_context, dict) and isinstance(project_context.get("stage"), str) and project_context.get("stage").strip()
+            else stage
+        ),
     }
+    if search_meta.get("procurement_category") in ("goods", "works", "services"):
+        display["procurement_category"] = search_meta["procurement_category"]
     if loc_code:
         display["location"] = loc_code
     if project_id:

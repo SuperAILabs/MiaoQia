@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,8 +39,8 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSearchPresets(%s): %v", packsDir, err)
 	}
-	if len(loaded) != 10 {
-		t.Fatalf("got %d presets, want 10", len(loaded))
+	if len(loaded) != 12 {
+		t.Fatalf("got %d presets, want 12", len(loaded))
 	}
 	for i, p := range loaded {
 		if p.Order != i+1 {
@@ -116,7 +118,7 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSearchPresets failed: %v", err)
 	}
-	if !res.ProfileApplied || res.ProfileContextVersion == nil || *res.ProfileContextVersion != 7 || len(res.Presets) != 10 {
+	if !res.ProfileApplied || res.ProfileContextVersion == nil || *res.ProfileContextVersion != 7 || len(res.Presets) != 12 {
 		t.Fatalf("unexpected SearchPresetList metadata: %+v", res)
 	}
 	if got := res.GeneratedAt; !got.Equal(time.Date(2026, 11, 26, 6, 30, 0, 0, time.UTC)) {
@@ -259,8 +261,8 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 
 	// Verify ROLE-DEALER includes SP-TENDER-PRICE-BENCHMARK and SP-TENDER-LARGE-BID, and ROLE-INTEGRATOR includes SP-TENDER-AUTH-BRAND without required brand slot.
 	resDealer, err := svc.ListSearchPresets(user, "ROLE-DEALER", "", "", false)
-	if err != nil || len(resDealer.Presets) != 9 {
-		t.Fatalf("expected 9 presets for ROLE-DEALER, got len=%d err=%v", len(resDealer.Presets), err)
+	if err != nil || len(resDealer.Presets) != 10 {
+		t.Fatalf("expected 10 presets for ROLE-DEALER, got len=%d err=%v", len(resDealer.Presets), err)
 	}
 	foundBench := false
 	foundLargeBid := false
@@ -290,8 +292,8 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	}
 
 	resInt, err := svc.ListSearchPresets(user, "ROLE-INTEGRATOR", "", "", false)
-	if err != nil || len(resInt.Presets) != 9 {
-		t.Fatalf("expected ROLE-INTEGRATOR to resolve 9 bidder presets, got len=%d err=%v", len(resInt.Presets), err)
+	if err != nil || len(resInt.Presets) != 10 {
+		t.Fatalf("expected ROLE-INTEGRATOR to resolve 10 bidder presets, got len=%d err=%v", len(resInt.Presets), err)
 	}
 	foundAuth := false
 	foundDocDeadline := false
@@ -326,7 +328,22 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 		t.Fatalf("ROLE-INTEGRATOR len=%d != ROLE-BIDDER len=%d (err=%v)", len(resInt.Presets), len(resBid.Presets), err)
 	}
 
-	// Verify positive profile caching + 30s TTL expiry refresh + tenant isolation + RBAC enforcement + bounded eviction without stale queue leaks.
+	// Verify ROLE-PRIME receives 9 tailored presets including SP-TENDER-DOC-DEADLINE, SP-TENDER-INTENT-EARLY, SP-TENDER-WORKS-EPC-LARGE, SP-TENDER-WORKS-CANDIDATE.
+	resPrime, err := svc.ListSearchPresets(user, "ROLE-PRIME", "", "", false)
+	if err != nil || len(resPrime.Presets) != 9 {
+		t.Fatalf("expected ROLE-PRIME to resolve 9 presets, got len=%d err=%v", len(resPrime.Presets), err)
+	}
+	primeIDs := map[string]bool{}
+	for _, p := range resPrime.Presets {
+		primeIDs[p.ID] = true
+	}
+	for _, wantID := range []string{"SP-TENDER-DOC-DEADLINE", "SP-TENDER-INTENT-EARLY", "SP-TENDER-WORKS-EPC-LARGE", "SP-TENDER-WORKS-CANDIDATE"} {
+		if !primeIDs[wantID] {
+			t.Fatalf("ROLE-PRIME missing preset %s (got %+v)", wantID, primeIDs)
+		}
+	}
+
+	// Verify positive profile caching + 2m TTL expiry refresh + tenant-wide principal sharing + singleflight coalescing + RBAC enforcement.
 	clk := fixedNow
 	allowFlag := true
 	posCalls := 0
@@ -355,6 +372,11 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	if err != nil || !p2.ProfileApplied || *p2.ProfileContextVersion != 1 || posCalls != 1 {
 		t.Fatalf("expected cache hit with ContextSnapshot calls=1, got calls=%d res=%+v err=%v", posCalls, p2, err)
 	}
+	// Same-tenant different-principal shares the cached profile entry (calls remains 1).
+	sameTenantOtherUser := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1", Cell: "cell-01", Principal: reqctx.Principal{ID: "usr_second_same_tenant", Kind: "user"}})
+	if pSame, err := posSvc.ListSearchPresets(sameTenantOtherUser, "", "", "", true); err != nil || !pSame.ProfileApplied || posCalls != 1 {
+		t.Fatalf("expected same-tenant different principal to reuse profile cache (calls=1), got calls=%d res=%+v err=%v", posCalls, pSame, err)
+	}
 	// Cross-tenant isolation: different tenant does not reuse tenant-a's cached profile.
 	otherUser := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2", Cell: "cell-01", Principal: reqctx.Principal{ID: "usr_2", Kind: "user"}})
 	pOther, err := posSvc.ListSearchPresets(otherUser, "", "", "", true)
@@ -368,7 +390,7 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	}
 	allowFlag = true
 	// TTL expiry triggers fresh ContextSnapshot read and clean FIFO queue replacement.
-	clk = clk.Add(31 * time.Second)
+	clk = clk.Add(presetProfileCacheTTL + time.Second)
 	p3, err := posSvc.ListSearchPresets(user, "", "", "", true)
 	if err != nil || *p3.ProfileContextVersion != 3 || posCalls != 3 {
 		t.Fatalf("expected TTL expiry refresh calls=3, got calls=%d res=%+v err=%v", posCalls, p3, err)
@@ -475,4 +497,104 @@ func TestLoadSearchPresetsRejectsInvalidDirsAndMalformedYAML(t *testing.T) {
 
 type identityAuthorizerForTest interface {
 	Check(context.Context, authz.Request) (bool, error)
+}
+
+func TestListSearchPresetsSingleflightCoalescesConcurrentMisses(t *testing.T) {
+	loaded, err := LoadSearchPresets(filepath.Join("..", "..", "..", "..", "..", "packs"))
+	if err != nil {
+		t.Fatalf("LoadSearchPresets failed: %v", err)
+	}
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	fixedNow := time.Date(2026, 11, 26, 6, 30, 0, 0, time.UTC)
+
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var closeEntered sync.Once
+
+	svc := &Service{
+		Authz:   allow,
+		Presets: loaded,
+		Now:     func() time.Time { return fixedNow },
+		Context: stubContextReader(func(ctx context.Context, _ string, _ int64) (*customercontext.Snapshot, error) {
+			calls.Add(1)
+			closeEntered.Do(func() { close(entered) })
+			<-release
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return &customercontext.Snapshot{
+				TenantID:       "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX9",
+				OrgUnitID:      customercontext.RootUnit,
+				ContextVersion: 11,
+				PolicyView: customercontextapi.ContextPolicyView{
+					ServiceRegions: []string{"340000"},
+				},
+			}, nil
+		}),
+	}
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	versions := make(chan int64, n)
+
+	// Cancel first caller's request context after flight starts to verify WithoutCancel shields shared fetch.
+	ctx0, cancel0 := context.WithCancel(reqctx.With(context.Background(), reqctx.Context{
+		Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX9", Cell: "cell-01",
+		Principal: reqctx.Principal{ID: "usr_0", Kind: "user"},
+	}))
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		res, err := svc.ListSearchPresets(ctx0, "ROLE-PRIME", "", "", true)
+		if err != nil {
+			errs <- err
+			return
+		}
+		if res.ProfileContextVersion != nil {
+			versions <- *res.ProfileContextVersion
+		}
+	}()
+	<-entered
+	for i := 1; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			c := reqctx.With(context.Background(), reqctx.Context{
+				Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX9", Cell: "cell-01",
+				Principal: reqctx.Principal{ID: fmt.Sprintf("usr_%d", idx), Kind: "user"},
+			})
+			res, err := svc.ListSearchPresets(c, "ROLE-PRIME", "", "", true)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if res.ProfileContextVersion != nil {
+				versions <- *res.ProfileContextVersion
+			}
+		}(i)
+	}
+	cancel0()
+	close(release)
+	wg.Wait()
+	close(errs)
+	close(versions)
+
+	for e := range errs {
+		t.Fatalf("concurrent ListSearchPresets error: %v", e)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected singleflight ContextSnapshot calls=1, got %d", got)
+	}
+	count := 0
+	for v := range versions {
+		count++
+		if v != 11 {
+			t.Fatalf("expected version 11, got %d", v)
+		}
+	}
+	if count != n {
+		t.Fatalf("expected all %d callers to receive ProfileContextVersion=11, got %d", n, count)
+	}
 }

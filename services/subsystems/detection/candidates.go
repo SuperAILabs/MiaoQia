@@ -50,6 +50,9 @@ func projectFactUnits(units []api.Unit) []searchapi.FactUnit {
 			DecisionBrief:         unit.Display.DecisionBrief,
 			AmountCNY:             unit.Display.AmountCNY,
 			AuthorizationRequired: unit.Display.AuthorizationRequired,
+			ProcurementCategory:   unit.Display.ProcurementCategory,
+			ProjectStage:          unit.Display.ProjectStage,
+			ConsortiumAllowed:     unit.Display.ConsortiumAllowed,
 			ProcurementProjectID:  unit.Display.ProcurementProjectID,
 		})
 	}

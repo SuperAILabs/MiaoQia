@@ -94,8 +94,10 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 		KeywordsAll:     q.KeywordsAll,
 		ExcludeKeywords: q.ExcludeKeywords,
 		Brands:          q.Brands,
-		Buyers:          q.Buyers,
-		Winners:         q.Winners,
+		Buyers:                q.Buyers,
+		Winners:               q.Winners,
+		ProcurementCategories: q.ProcurementCategories,
+		ExcludeProjectStages:  q.ExcludeProjectStages,
 	}
 	if v, ok := q.MinAmountCny.Get(); ok {
 		out.MinAmountCNY = &v
@@ -105,6 +107,9 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 	}
 	if v, ok := q.AuthorizationRequired.Get(); ok {
 		out.AuthorizationRequired = &v
+	}
+	if v, ok := q.ConsortiumAllowed.Get(); ok {
+		out.ConsortiumAllowed = &v
 	}
 	return out
 }
@@ -119,8 +124,10 @@ func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 		KeywordsAll:     q.KeywordsAll,
 		ExcludeKeywords: q.ExcludeKeywords,
 		Brands:          q.Brands,
-		Buyers:          q.Buyers,
-		Winners:         q.Winners,
+		Buyers:                q.Buyers,
+		Winners:               q.Winners,
+		ProcurementCategories: q.ProcurementCategories,
+		ExcludeProjectStages:  q.ExcludeProjectStages,
 	}
 	if q.MinAmountCNY != nil {
 		out.MinAmountCny = searchcontract.NewOptInt64(*q.MinAmountCNY)
@@ -130,6 +137,9 @@ func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 	}
 	if q.AuthorizationRequired != nil {
 		out.AuthorizationRequired = searchcontract.NewOptBool(*q.AuthorizationRequired)
+	}
+	if q.ConsortiumAllowed != nil {
+		out.ConsortiumAllowed = searchcontract.NewOptBool(*q.ConsortiumAllowed)
 	}
 	return out
 }

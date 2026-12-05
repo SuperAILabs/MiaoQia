@@ -3,7 +3,7 @@
 # 同时供前端工作台快捷入口、Agent 工具模板与检索相关性回归评测复用。
 search_presets:
   id: SPR-TENDER
-  version: 0.1.0
+  version: 0.2.0
   items:
     - id: SP-TENDER-OPEN-BID
       order: 1
@@ -45,7 +45,7 @@ search_presets:
       name: 采购意向提前卡位
       say: 近 30 天发布的采购意向与采购计划，按预算规模降序排列，适合提前对接采购人与设计院
       objective: APP-TENDER.A04
-      roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER]
+      roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
       tier: primary
       sort: budget_desc
       page_size: 20
@@ -114,7 +114,7 @@ search_presets:
       name: 拿标截止预警
       say: 未来 5 天内即将截止获取招标文件的在招项目，提醒尽快报名下载标书
       objective: APP-TENDER.A01
-      roles: [ROLE-BIDDER, ROLE-DEALER]
+      roles: [ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
       tier: enriched
       sort: deadline_asc
       page_size: 20
@@ -181,3 +181,40 @@ search_presets:
       time_windows:
         from_offset_days: -30
       profile_bindings: [regions, categories, brand]
+
+    - id: SP-TENDER-WORKS-EPC-LARGE
+      order: 11
+      name: 工程总包大标机会
+      say: 500 万元以上工程施工及总承包在招与资审项目，按预算从高到低排序，聚焦大额工程总包标的
+      objective: APP-TENDER.A01
+      roles: [ROLE-PRIME, ROLE-BIDDER]
+      tier: primary
+      sort: budget_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        procurement_categories: [works]
+        notice_types: [tender, prequalification]
+        min_amount_cny: 5000000
+      time_windows:
+        deadline_from_offset_days: 0
+      profile_bindings: [regions, categories]
+
+    - id: SP-TENDER-WORKS-CANDIDATE
+      order: 12
+      name: 工程中标候选与成交追踪
+      say: 近 30 天内工程类中标候选人公示、中标结果与施工合同签约，适合总包对标与材料分包切入
+      objective: APP-TENDER.B03
+      roles: [ROLE-PRIME, ROLE-MFR, ROLE-DEALER]
+      tier: primary
+      sort: published_desc
+      page_size: 20
+      query:
+        kind: notice
+        domain: INF-PROC
+        procurement_categories: [works]
+        notice_types: [candidate, award, contract]
+      time_windows:
+        from_offset_days: -30
+      profile_bindings: [regions, categories]

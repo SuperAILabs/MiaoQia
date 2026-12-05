@@ -132,6 +132,8 @@ type Evidence struct {
 	DisplayLevel    string
 	ReasonCode      string
 	ObjectID        string
+	Region          string
+	InfoDomain      string
 	Source          EvidenceSource
 	SnapshotSavedAt time.Time
 	MetadataOnly    bool

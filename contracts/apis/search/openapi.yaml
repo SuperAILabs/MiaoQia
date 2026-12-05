@@ -482,6 +482,9 @@ components:
         min_amount_cny: &watchAmountCny {type: integer, format: int64, minimum: 0, maximum: 50000000000}
         max_amount_cny: *watchAmountCny
         authorization_required: {type: boolean}
+        procurement_categories: *queryStringList
+        exclude_project_stages: *queryStringList
+        consortium_allowed: {type: boolean}
     CreateSavedSearchWatchRequest:
       type: object
       additionalProperties: false

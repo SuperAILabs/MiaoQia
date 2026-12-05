@@ -65,6 +65,8 @@ func normalizeWatchQuery(query api.WatchQuery) (api.WatchQuery, error) {
 	query.Brands = cleanStringSlice(query.Brands)
 	query.Buyers = cleanStringSlice(query.Buyers)
 	query.Winners = cleanStringSlice(query.Winners)
+	query.ProcurementCategories = cleanStringSlice(query.ProcurementCategories)
+	query.ExcludeProjectStages = cleanStringSlice(query.ExcludeProjectStages)
 	if query.MinAmountCNY != nil {
 		v := *query.MinAmountCNY
 		query.MinAmountCNY = &v
@@ -150,15 +152,25 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 		if err != nil {
 			return err
 		}
+		rawProcCats, err := marshalStringArrayJSON(normalized.ProcurementCategories)
+		if err != nil {
+			return err
+		}
+		rawExcludeStages, err := marshalStringArrayJSON(normalized.ExcludeProjectStages)
+		if err != nil {
+			return err
+		}
 		return p.db.Tx(ctx, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO sea_watch_queries (
 	id, tenant_id, cell, fact_types, regions, categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
-	brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required, updated_at
+	brands, buyers, winners, procurement_categories, exclude_project_stages,
+	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, updated_at
 ) VALUES (
 	$1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb,
 	$7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-	$11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16, now()
+	$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
+	$16, $17, $18, $19, now()
 ) ON CONFLICT (id) DO UPDATE SET
 	tenant_id = EXCLUDED.tenant_id,
 	cell = EXCLUDED.cell,
@@ -172,13 +184,17 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	brands = EXCLUDED.brands,
 	buyers = EXCLUDED.buyers,
 	winners = EXCLUDED.winners,
+	procurement_categories = EXCLUDED.procurement_categories,
+	exclude_project_stages = EXCLUDED.exclude_project_stages,
 	min_amount_cny = EXCLUDED.min_amount_cny,
 	max_amount_cny = EXCLUDED.max_amount_cny,
 	authorization_required = EXCLUDED.authorization_required,
+	consortium_allowed = EXCLUDED.consortium_allowed,
 	updated_at = now()`,
 				normalized.ID, normalized.Tenant, normalized.Cell, rawTypes, rawRegions, rawCategories,
 				rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
-				rawBrands, rawBuyers, rawWinners, normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired)
+				rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
+				normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired, normalized.ConsortiumAllowed)
 			return err
 		})
 	}
@@ -344,17 +360,20 @@ SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE 
 			whereClause := strings.Join(conds, " AND ")
 			sqlQuery := `SELECT kind, id, tenant_id, cell, fact_types, regions, categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
-	brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required
+	brands, buyers, winners, procurement_categories, exclude_project_stages,
+	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
 FROM (
 	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories,
 		notice_types, keywords_any, keywords_all, exclude_keywords,
-		brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required
+		brands, buyers, winners, procurement_categories, exclude_project_stages,
+		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
 	FROM sea_watch_queries
 	WHERE ` + whereClause + `
 	UNION ALL
 	SELECT 'saved_search'::text AS kind, id, tenant_id, cell, fact_types, regions, categories,
 		notice_types, keywords_any, keywords_all, exclude_keywords,
-		brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required
+		brands, buyers, winners, procurement_categories, exclude_project_stages,
+		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
 	FROM sea_saved_watches
 	WHERE status = 'active' AND ` + whereClause + `
 ) w`
@@ -585,11 +604,13 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 	var rawTypes, rawRegions, rawCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
+	var rawProcCats, rawExcludeStages []byte
 	if err := rows.Scan(
 		kind,
 		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories,
 		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
-		&rawBrands, &rawBuyers, &rawWinners, &query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired,
+		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages,
+		&query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired, &query.ConsortiumAllowed,
 	); err != nil {
 		return api.WatchQuery{}, err
 	}
@@ -607,6 +628,8 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 		{rawBrands, &query.Brands},
 		{rawBuyers, &query.Buyers},
 		{rawWinners, &query.Winners},
+		{rawProcCats, &query.ProcurementCategories},
+		{rawExcludeStages, &query.ExcludeProjectStages},
 	} {
 		if len(pair.raw) == 0 {
 			continue
@@ -758,6 +781,24 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 	}
 	if query.AuthorizationRequired != nil {
 		if unit.AuthorizationRequired == nil || *unit.AuthorizationRequired != *query.AuthorizationRequired {
+			return false
+		}
+	}
+	if len(query.ProcurementCategories) > 0 {
+		pc := unitProcurementCategory(unit)
+		if pc == "" || !anyEqualFold(query.ProcurementCategories, pc) {
+			return false
+		}
+	}
+	if len(query.ExcludeProjectStages) > 0 {
+		stage := unitProjectStage(unit)
+		if stage != "" && anyEqualFold(query.ExcludeProjectStages, stage) {
+			return false
+		}
+	}
+	if query.ConsortiumAllowed != nil {
+		ca := unitConsortiumAllowed(unit)
+		if ca == nil || *ca != *query.ConsortiumAllowed {
 			return false
 		}
 	}
@@ -986,6 +1027,35 @@ func unitNoticeType(unit api.FactUnit) string {
 	default:
 		return ""
 	}
+}
+
+func unitProcurementCategory(unit api.FactUnit) string {
+	if pc := strings.TrimSpace(unit.ProcurementCategory); pc != "" {
+		return pc
+	}
+	return stringField(unit.Fields, "procurement_category")
+}
+
+func unitProjectStage(unit api.FactUnit) string {
+	if st := strings.TrimSpace(unit.ProjectStage); st != "" {
+		return st
+	}
+	if st := stringField(unit.Fields, "project_stage"); st != "" {
+		return st
+	}
+	return stringField(unit.Fields, "stage")
+}
+
+func unitConsortiumAllowed(unit api.FactUnit) *bool {
+	if unit.ConsortiumAllowed != nil {
+		return unit.ConsortiumAllowed
+	}
+	if unit.Fields != nil {
+		if v, ok := unit.Fields["consortium_allowed"].(bool); ok {
+			return &v
+		}
+	}
+	return nil
 }
 
 func unitBuyerName(unit api.FactUnit) string {

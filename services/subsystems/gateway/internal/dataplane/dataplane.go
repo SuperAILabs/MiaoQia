@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
+	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
@@ -32,6 +33,85 @@ import (
 // Reader 是 data-api 读取客户端中本适配器使用的部分（*dataread.Client 实现）。
 type Reader interface {
 	GetFact(ctx context.Context, factID string, basis dataread.Basis, version *int, out any) error
+}
+
+// EvidenceReader 是 data-api 证据解析客户端端口（*dataread.Client 实现）。
+type EvidenceReader interface {
+	ReadEvidence(ctx context.Context, request dataapi.EvidenceRequest) (*dataapi.EvidenceRead, error)
+}
+
+// EvidenceAdapter 实现 api.EvidenceResolver，经 data-api 内部读取接口按当前用户身份解析证据。
+type EvidenceAdapter struct {
+	Data EvidenceReader
+}
+
+// Resolve 实现 api.EvidenceResolver。
+func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Evidence, error) {
+	if a.Data == nil {
+		return nil, api.ErrNotWired
+	}
+	if err := requireUser(ctx); err != nil {
+		return nil, err
+	}
+	res, err := a.Data.ReadEvidence(ctx, dataapi.EvidenceRequest{EvidenceRef: id})
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, api.ErrNotFound
+	}
+	ev := res.Evidence
+	if ev.ID != id || res.Kind != dataapi.EvidenceReadKindDoc {
+		return nil, errInvalid
+	}
+	out := &api.Evidence{
+		ID:              ev.ID,
+		Kind:            "document",
+		DisplayLevel:    string(ev.DisplayLevel),
+		InfoDomain:      procDomain,
+		SnapshotSavedAt: ev.ObservedAt.UTC(),
+		Source: api.EvidenceSource{
+			Name:      ev.SourceID,
+			Title:     ev.SourceTitle.Or(""),
+			URL:       ev.SourceURL.Or(""),
+			Reachable: true,
+		},
+		Snippet: ev.Snippet.Or(""),
+		Context: ev.Context.Or(""),
+	}
+	if objID, ok := ev.ObjectID.Get(); ok && ppID.MatchString(objID) {
+		out.ObjectID = objID
+	}
+	if reg, ok := ev.RegionCode.Get(); ok && region.MatchString(reg) {
+		out.Region = reg
+	}
+	if out.Source.Title == "" {
+		out.Source.Title = ev.SourceKey
+	}
+	if loc, ok := ev.Locator.Get(); ok {
+		locMap := map[string]int{"block": loc.Block}
+		if v, ok := loc.BlockEnd.Get(); ok {
+			locMap["block_end"] = v
+		}
+		if v, ok := loc.CharStart.Get(); ok {
+			locMap["char_start"] = v
+		}
+		if v, ok := loc.CharEnd.Get(); ok {
+			locMap["char_end"] = v
+		}
+		if v, ok := loc.Row.Get(); ok {
+			locMap["row"] = v
+		}
+		if v, ok := loc.Col.Get(); ok {
+			locMap["col"] = v
+		}
+		raw, err := json.Marshal(locMap)
+		if err != nil {
+			return nil, fmt.Errorf("%w：%v", errInvalid, err)
+		}
+		out.Locator = string(raw)
+	}
+	return out, nil
 }
 
 // PublicData 实现 api.PublicData。
@@ -50,7 +130,8 @@ var summaryFields = []string{"title", "stage", "trading_system", "method", "proc
 	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "first_published_at"}
 
 // 公告时间线每条的字段白名单（契约 notice.schema.json）。
-var noticeFields = []string{"notice_type", "title", "notice_code", "published_at"}
+var noticeFields = []string{"notice_type", "title", "notice_code", "published_at",
+	"procurement_category", "location", "budget", "max_price", "award_amount", "decision_brief", "amendment"}
 
 const (
 	maxNotices = 200 // 聚合成员的上限：超过时按读取失败处理，不截断

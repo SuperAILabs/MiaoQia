@@ -340,13 +340,25 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             if (value.id != ref or value.derivation is not None or value.display_level != display
                     or value.source_id not in {group["source_id"] for group in groups}):
                 raise Problem(503)
-            return PreparedResponse({"kind": "doc", "evidence": {
+            ev_payload = {
                 "id": value.id, "display_level": value.display_level,
                 "snapshot_ref": value.snapshot_ref, "source_id": value.source_id,
                 "source_key": value.source_key, "observed_at": value.observed_at.isoformat(),
                 "locator": value.locator, "snippet": value.snippet,
                 "context": value.context, "derivation": None,
-            }}, confirm)
+            }
+            ctx_meta = (
+                facts.evidence_context(value.source_id, value.source_key, deadline=deadline)
+                if hasattr(facts, "evidence_context") else None
+            )
+            if isinstance(ctx_meta, dict):
+                for opt_key in ("object_id", "notice_id", "region_code", "source_title"):
+                    val = ctx_meta.get(opt_key)
+                    if isinstance(val, str) and val:
+                        ev_payload[opt_key] = val
+            if isinstance(value.source_key, str) and value.source_key.startswith(("http://", "https://")):
+                ev_payload["source_url"] = value.source_key
+            return PreparedResponse({"kind": "doc", "evidence": ev_payload}, confirm)
         except (ValueError, TypeError, AttributeError):
             raise Problem(503) from None
         finally:

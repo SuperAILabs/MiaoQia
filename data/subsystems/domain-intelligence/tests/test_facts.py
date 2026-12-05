@@ -671,3 +671,80 @@ def test_notice_watch_units_and_fact_units_lifecycle():
         assert not list(jsonschema.Draft202012Validator(page_schema).iter_errors(
             {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": unit_list}
         ))
+
+
+def test_wave4b_watch_filter_display_fields_projected():
+    import jsonschema
+    import yaml
+
+    from miaoqia.domain_intelligence.domain.views import (
+        bid_result_units,
+        lot_opportunity_units,
+        notice_watch_units,
+    )
+
+    tender_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW1",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某市政道路工程EPC总承包招标公告"},
+        "location": {"code": "340100"},
+        "procurement_category": "works",
+        "lots": [{
+            "lot_key": "01",
+            "consortium_allowed": True,
+            "budget": {"value": "12000000", "currency": "CNY"},
+        }],
+    }
+    opp_units = lot_opportunity_units(tender_fact, project_context={"id": "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1", "stage": "amended"})
+    assert len(opp_units) == 1
+    opp_disp = opp_units[0]["display"]
+    assert opp_disp["procurement_category"] == "works"
+    assert opp_disp["project_stage"] == "amended"
+    assert opp_disp["consortium_allowed"] is True
+
+    award_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW2",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医疗设备采购中标结果公告"},
+        "procurement_category": "goods",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "res_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "bidder": {"name_raw": "合肥医疗器械有限公司"},
+            }],
+        }],
+    }
+    res_units = bid_result_units(award_fact)
+    assert len(res_units) == 1
+    res_disp = res_units[0]["display"]
+    assert res_disp["procurement_category"] == "goods"
+    assert res_disp["project_stage"] == "awarded"
+
+    contract_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW3",
+        "version": 1,
+        "notice_type": "contract",
+        "title": {"value": "某信息化运维服务合同公告"},
+        "procurement_category": "services",
+    }
+    watch_units = notice_watch_units(contract_fact)
+    assert len(watch_units) == 1
+    assert watch_units[0]["display"]["procurement_category"] == "services"
+    assert watch_units[0]["display"]["project_stage"] == "contracted"
+
+    openapi_doc = yaml.safe_load((REPO / "contracts/apis/data-api/openapi.yaml").read_text())
+    for schema_name, items in (
+        ("FactUnitsPage", opp_units + watch_units),
+        ("BidResultPage", res_units),
+    ):
+        schema = copy.deepcopy(openapi_doc["components"]["schemas"][schema_name])
+        schema["components"] = copy.deepcopy(openapi_doc["components"])
+        assert not list(jsonschema.Draft202012Validator(schema).iter_errors(
+            {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": items}
+        ))

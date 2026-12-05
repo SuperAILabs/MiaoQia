@@ -127,6 +127,7 @@ func Module() runtime.Module { return ModuleWith(Adapters{}) }
 func ModuleWith(adapters Adapters) runtime.Module {
 	svc := &bff.Service{Public: adapters.Public, Evidence: adapters.Evidence, Entitlements: adapters.Entitlements, Now: adapters.Now}
 	publicFromDataAPI := svc.Public == nil
+	evidenceFromDataAPI := svc.Evidence == nil
 	if svc.Public == nil {
 		svc.Public = api.NotWired{}
 	}
@@ -164,12 +165,26 @@ func ModuleWith(adapters Adapters) runtime.Module {
 				}
 				svc.Entitlements = bff.CommerceCoverage{Coverage: coverage}
 			}
-			if publicFromDataAPI {
-				public, err := dataAPI(env)
+			if publicFromDataAPI || evidenceFromDataAPI {
+				client, err := dataAPIClient(env)
 				if err != nil {
 					return err
 				}
-				svc.Public = public
+				if client == nil {
+					if publicFromDataAPI {
+						svc.Public = api.NotWired{}
+					}
+					if evidenceFromDataAPI {
+						svc.Evidence = api.NotWiredEvidence{}
+					}
+				} else {
+					if publicFromDataAPI {
+						svc.Public = dataplane.PublicData{Data: client}
+					}
+					if evidenceFromDataAPI {
+						svc.Evidence = dataplane.EvidenceAdapter{Data: client}
+					}
+				}
 			}
 			key, err := cursorKey(env)
 			if err != nil {
@@ -211,21 +226,21 @@ func mountPublicRoutes(public *http.ServeMux, pub http.Handler) {
 	}
 }
 
-// dataAPI 按 MIAOQIA_GATEWAY_DATA_API_URL 装配对象页的数据平面读取（data-api 内部读取接口，mTLS；只覆盖采购项目，见
-// internal/dataplane）。未配置时保持未接入（对象页 503，不以空数据冒充“没有记录”）；配置无效时不启动。
-func dataAPI(env *runtime.Env) (api.PublicData, error) {
+// dataAPIClient 按 MIAOQIA_GATEWAY_DATA_API_URL 创建 data-api 内部读取客户端（mTLS）；
+// 未配置时返回 (nil, nil)（调用方保留未接入 NotWired），配置无效时不启动。
+func dataAPIClient(env *runtime.Env) (*dataread.Client, error) {
 	u := strings.TrimSpace(env.Config("DATA_API_URL"))
 	if u == "" {
 		if env.Log != nil {
 			env.Log.Warn("gateway：未配置 MIAOQIA_GATEWAY_DATA_API_URL，对象页的数据平面读取未接入")
 		}
-		return api.NotWired{}, nil
+		return nil, nil
 	}
 	client, err := dataread.New(u)
 	if err != nil {
 		return nil, fmt.Errorf("gateway：MIAOQIA_GATEWAY_DATA_API_URL：%w", err)
 	}
-	return dataplane.PublicData{Data: client}, nil
+	return client, nil
 }
 
 // cursorKey 读取分区游标的签名密钥 MIAOQIA_GATEWAY_CURSOR_KEY（base64，解码后至少 32 字节；同一部署的全部 api 实例必须相同，
