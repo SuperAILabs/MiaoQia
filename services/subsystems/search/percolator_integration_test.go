@@ -451,4 +451,123 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if !foundObjB {
 		t.Fatalf("expected sparse unit to pass through to Objective objPassB, got %#v", sparseMatchesB)
 	}
+
+	// Wave 3.5: sea_watch_hits v1->v2 upsert updates same row in place without duplicating,
+	// v2 non-match retracts active hit (hiding from ListHits while preserving paused watches),
+	// stale v1 replay cannot overwrite v2, and v3 re-match reactivates status='active'.
+	const factUpsertID = "ntc_01JA8ZXXXXXXXXXXXXXXXXXXU9"
+	uV1 := api.Fact{
+		Cell: "cell-01", FactID: factUpsertID, Version: 1,
+		Units: []api.FactUnit{{
+			FactType: "tendering.lot_opportunity", Domain: "INF-PROC", Region: "330100",
+			Title: "v1初版超声招标", NoticeType: "tender", SubjectCategories: []string{"medical_equipment"},
+			Fields: map[string]any{"notice_type": "tender", "items": []any{map[string]any{"name": map[string]any{"value": "彩色超声"}}}},
+		}},
+	}
+	svcDetCtx := percolatorContext(queryA.Tenant, "svc:detection", "service")
+	mV1, err := recovered.MatchWatches(svcDetCtx, uV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.RecordSavedWatchHits(svcDetCtx, uV1, mV1); err != nil {
+		t.Fatal(err)
+	}
+	hitsV1, err := watchSvc.ListHits(userCtxA, oppSavedA.ID, 20, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstHitID string
+	for _, h := range hitsV1.Hits {
+		if h.FactID == factUpsertID {
+			firstHitID = h.ID
+		}
+	}
+	if firstHitID == "" {
+		t.Fatalf("expected hit for %s at v1, got %#v", factUpsertID, hitsV1.Hits)
+	}
+
+	// v2 still matches oppSavedA with updated title -> same row ID updated to version 2 (no duplicate row).
+	uV2Match := uV1
+	uV2Match.Version = 2
+	uV2Match.Units[0].Title = "v2清洗后高清超声招标"
+	mV2, err := recovered.MatchWatches(svcDetCtx, uV2Match)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.RecordSavedWatchHits(svcDetCtx, uV2Match, mV2); err != nil {
+		t.Fatal(err)
+	}
+	// Late v1 delivery must NOT overwrite v2.
+	if err := recovered.RecordSavedWatchHits(svcDetCtx, uV1, mV1); err != nil {
+		t.Fatal(err)
+	}
+	hitsV2, err := watchSvc.ListHits(userCtxA, oppSavedA.ID, 20, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Count := 0
+	for _, h := range hitsV2.Hits {
+		if h.FactID == factUpsertID {
+			v2Count++
+			if h.ID != firstHitID || h.FactVersion != 2 || h.Title != "v2清洗后高清超声招标" {
+				t.Fatalf("v2 upsert mismatch: got %+v want id=%s ver=2", h, firstHitID)
+			}
+		}
+	}
+	if v2Count != 1 {
+		t.Fatalf("expected single upserted hit row, got %d", v2Count)
+	}
+
+	// v3 corrects region out of 330000/filters -> empty saved matches retracts oppSavedA's hit cleanly!
+	uV3Miss := api.Fact{
+		Cell: "cell-01", FactID: factUpsertID, Version: 3,
+		Units: []api.FactUnit{{
+			FactType: "tendering.lot_opportunity", Domain: "INF-PROC", Region: "440100",
+			Title: "v3纠偏为广东家具采购", NoticeType: "award",
+		}},
+	}
+	mV3, err := recovered.MatchWatches(svcDetCtx, uV3Miss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.RecordSavedWatchHits(svcDetCtx, uV3Miss, mV3); err != nil {
+		t.Fatal(err)
+	}
+	hitsV3, err := watchSvc.ListHits(userCtxA, oppSavedA.ID, 20, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hitsV3.Hits {
+		if h.FactID == factUpsertID {
+			t.Fatalf("expected v3 retracted hit hidden from ListHits, got %+v", h)
+		}
+	}
+
+	// v4 re-matches oppSavedA -> reactivates the same swh_ row to status='active' at fact_version=4!
+	uV4Revive := uV2Match
+	uV4Revive.Version = 4
+	uV4Revive.Units[0].Title = "v4重入围超声招标"
+	mV4, err := recovered.MatchWatches(svcDetCtx, uV4Revive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.RecordSavedWatchHits(svcDetCtx, uV4Revive, mV4); err != nil {
+		t.Fatal(err)
+	}
+	hitsV4, err := watchSvc.ListHits(userCtxA, oppSavedA.ID, 20, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundV4 := false
+	for _, h := range hitsV4.Hits {
+		if h.FactID == factUpsertID {
+			foundV4 = true
+			if h.ID != firstHitID || h.FactVersion != 4 || h.Title != "v4重入围超声招标" {
+				t.Fatalf("v4 revive mismatch: %+v", h)
+			}
+		}
+	}
+	if !foundV4 {
+		t.Fatalf("expected v4 reactivated hit in ListHits, got %#v", hitsV4.Hits)
+	}
 }

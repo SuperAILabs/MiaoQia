@@ -1675,6 +1675,19 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 			t.Fatalf("expected non-notice refs omitted under %+v, got hits=%+v err=%v", pq, nonHits, err)
 		}
 	}
+
+	// Wave 3.5 stage parity: framework -> announced, supplier_enrollment -> intent.
+	var fwFact, seFact dataapi.Fact
+	_ = json.Unmarshal([]byte(`{"id":"ntc_01JXYZ00000000000000000098","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],"notice_type":"framework","title":{"value":"框架协议招标公告"}}`), &fwFact)
+	_ = json.Unmarshal([]byte(`{"id":"ntc_01JXYZ00000000000000000099","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],"notice_type":"supplier_enrollment","title":{"value":"供应商征集公告"}}`), &seFact)
+	fwFields, err := publicDiscoveryFields(fwFact)
+	if err != nil || fwFields.effectiveProjectStage() != "announced" {
+		t.Fatalf("framework effectiveProjectStage = %q (err=%v), want announced", fwFields.effectiveProjectStage(), err)
+	}
+	seFields, err := publicDiscoveryFields(seFact)
+	if err != nil || seFields.effectiveProjectStage() != "intent" {
+		t.Fatalf("supplier_enrollment effectiveProjectStage = %q (err=%v), want intent", seFields.effectiveProjectStage(), err)
+	}
 }
 
 func TestPublicAnalyticsAuthenticatedRoute(t *testing.T) {

@@ -649,7 +649,7 @@ func (s *savedWatchService) ListHits(ctx context.Context, watchID string, limit 
 		}
 
 		args := []any{rc.Tenant, watchID}
-		conds := []string{"tenant_id = $1", "watch_id = $2"}
+		conds := []string{"tenant_id = $1", "watch_id = $2", "status = 'active'"}
 		if since != nil {
 			args = append(args, since.UTC())
 			conds = append(conds, fmt.Sprintf("matched_at >= $%d", len(args)))

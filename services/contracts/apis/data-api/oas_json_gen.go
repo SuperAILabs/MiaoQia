@@ -6502,6 +6502,8 @@ func (s *FactUnitsPageItemsItemFactType) Decode(d *jx.Decoder) error {
 		*s = FactUnitsPageItemsItemFactTypeTenderingBidResult
 	case FactUnitsPageItemsItemFactTypeTenderingLotOpportunity:
 		*s = FactUnitsPageItemsItemFactTypeTenderingLotOpportunity
+	case FactUnitsPageItemsItemFactTypeTenderingNotice:
+		*s = FactUnitsPageItemsItemFactTypeTenderingNotice
 	default:
 		*s = FactUnitsPageItemsItemFactType(v)
 	}

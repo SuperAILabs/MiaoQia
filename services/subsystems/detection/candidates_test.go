@@ -74,14 +74,14 @@ func TestSearchCandidatesMatchAndRecordWatches(t *testing.T) {
 		Domain:   "INF-PROC",
 		Display:  api.Display{Title: "SavedWatch 命中测试", ProcurementProjectID: "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1"},
 	}}
-	// Using tenantA context: must record only tenantA's SavedSearchWatch hit, ignore tenantB's objective, and return evalObjectives=false.
+	// Using tenantA context: must record only tenantA's SavedSearchWatch hit, ignore tenantB's objective, and return empty objectiveIDs.
 	ctxA := ctxWithTenant(tntA)
-	evalObj, err := c.MatchAndRecordWatches(ctxA, "cell-01", ref, units)
+	objIDs, err := c.MatchAndRecordWatches(ctxA, "cell-01", ref, units)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evalObj {
-		t.Fatal("expected evaluateObjectives=false for SavedSearchWatch-only tenant")
+	if objIDs == nil || len(objIDs) != 0 {
+		t.Fatalf("expected non-nil empty objectiveIDs for SavedSearchWatch-only tenant, got %#v", objIDs)
 	}
 	if len(spy.recordedHits) != 1 || len(spy.recordedHits[0]) != 1 || spy.recordedHits[0][0].WatchID != "swt_01JA8ZXXXXXXXXXXXXXXXXXXX1" {
 		t.Fatalf("unexpected recorded hits: %#v", spy.recordedHits)
@@ -90,20 +90,27 @@ func TestSearchCandidatesMatchAndRecordWatches(t *testing.T) {
 		t.Fatalf("expected ProcurementProjectID to be projected, got %#v", spy.recordedFact[0].Units[0])
 	}
 
-	// Using tenantB context: has Objective match, no SavedSearchWatch hits -> evalObjectives=true, no extra recordedHits.
-	evalObj, err = c.MatchAndRecordWatches(ctxWithTenant(tntB), "cell-01", ref, units)
+	// Using tenantB context: has Objective match, no SavedSearchWatch hits -> objectiveIDs=["obj_...2"], RecordSavedWatchHits still called (empty) for v2 retraction!
+	objIDs, err = c.MatchAndRecordWatches(ctxWithTenant(tntB), "cell-01", ref, units)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !evalObj || len(spy.recordedHits) != 1 {
-		t.Fatalf("expected evaluateObjectives=true and no new saved watch hits, evalObj=%v hits=%d", evalObj, len(spy.recordedHits))
+	if !slices.Equal(objIDs, []string{"obj_01JA8ZXXXXXXXXXXXXXXXXXXX2"}) || len(spy.recordedHits) != 2 || len(spy.recordedHits[1]) != 0 {
+		t.Fatalf("expected objectiveIDs=[obj_...2] and empty retraction RecordSavedWatchHits call, objIDs=%v hits=%#v", objIDs, spy.recordedHits)
 	}
 
-	// ErrPercolatorNotReady returns (false, nil) cleanly.
+	// ErrPercolatorNotReady returns (empty, nil) cleanly.
 	spy.matchErr = searchapi.ErrPercolatorNotReady
-	evalObj, err = c.MatchAndRecordWatches(ctxA, "cell-01", ref, units)
-	if err != nil || evalObj {
-		t.Fatalf("expected (false, nil) on ErrPercolatorNotReady, got (%v, %v)", evalObj, err)
+	objIDs, err = c.MatchAndRecordWatches(ctxA, "cell-01", ref, units)
+	if err != nil || objIDs == nil || len(objIDs) != 0 {
+		t.Fatalf("expected (empty, nil) on ErrPercolatorNotReady, got (%v, %v)", objIDs, err)
+	}
+
+	// Empty units still calls RecordSavedWatchHits(..., nil) for v2 retraction.
+	spy.matchErr = nil
+	objIDs, err = c.MatchAndRecordWatches(ctxA, "cell-01", ref, nil)
+	if err != nil || len(objIDs) != 0 || len(spy.recordedHits) != 3 || len(spy.recordedHits[2]) != 0 {
+		t.Fatalf("expected empty units to trigger retraction, objIDs=%v hits=%#v err=%v", objIDs, spy.recordedHits, err)
 	}
 }
 

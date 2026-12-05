@@ -2475,6 +2475,7 @@ type FactUnitsPageItemsItemFactType string
 const (
 	FactUnitsPageItemsItemFactTypeTenderingBidResult      FactUnitsPageItemsItemFactType = "tendering.bid_result"
 	FactUnitsPageItemsItemFactTypeTenderingLotOpportunity FactUnitsPageItemsItemFactType = "tendering.lot_opportunity"
+	FactUnitsPageItemsItemFactTypeTenderingNotice         FactUnitsPageItemsItemFactType = "tendering.notice"
 )
 
 // AllValues returns all FactUnitsPageItemsItemFactType values.
@@ -2482,6 +2483,7 @@ func (FactUnitsPageItemsItemFactType) AllValues() []FactUnitsPageItemsItemFactTy
 	return []FactUnitsPageItemsItemFactType{
 		FactUnitsPageItemsItemFactTypeTenderingBidResult,
 		FactUnitsPageItemsItemFactTypeTenderingLotOpportunity,
+		FactUnitsPageItemsItemFactTypeTenderingNotice,
 	}
 }
 
@@ -2491,6 +2493,8 @@ func (s FactUnitsPageItemsItemFactType) MarshalText() ([]byte, error) {
 	case FactUnitsPageItemsItemFactTypeTenderingBidResult:
 		return []byte(s), nil
 	case FactUnitsPageItemsItemFactTypeTenderingLotOpportunity:
+		return []byte(s), nil
+	case FactUnitsPageItemsItemFactTypeTenderingNotice:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -2505,6 +2509,9 @@ func (s *FactUnitsPageItemsItemFactType) UnmarshalText(data []byte) error {
 		return nil
 	case FactUnitsPageItemsItemFactTypeTenderingLotOpportunity:
 		*s = FactUnitsPageItemsItemFactTypeTenderingLotOpportunity
+		return nil
+	case FactUnitsPageItemsItemFactTypeTenderingNotice:
+		*s = FactUnitsPageItemsItemFactTypeTenderingNotice
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

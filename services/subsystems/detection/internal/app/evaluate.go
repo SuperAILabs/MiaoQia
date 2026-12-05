@@ -84,27 +84,56 @@ func (s *Service) FactUpserted(ctx context.Context, _ pgx.Tx, env *outbox.Envelo
 		if err != nil {
 			return fmt.Errorf("租户 %s 视图组装：%w", tenant, err)
 		}
-		if len(units) == 0 {
-			continue
-		}
+		var targetObjectives []string
 		if hasWatchMatcher {
-			evaluateObjectives, err := watchMatcher.MatchAndRecordWatches(tctx, s.Cell, ref, units)
+			matchedObjs, err := watchMatcher.MatchAndRecordWatches(tctx, s.Cell, ref, units)
 			if err != nil {
 				return fmt.Errorf("租户 %s 订阅过滤：%w", tenant, err)
 			}
-			if !evaluateObjectives {
+			if len(units) == 0 {
 				continue
 			}
-		} else if filtered {
-			matched, err := resolver.TenantsFor(tctx, s.Cell, ref, units)
-			if err != nil {
-				return fmt.Errorf("租户 %s 订阅过滤：%w", tenant, err)
+			if matchedObjs != nil {
+				existingObjs, err := s.openSignalObjectives(tctx, ref.ID)
+				if err != nil {
+					return fmt.Errorf("租户 %s 在途信号目标读取：%w", tenant, err)
+				}
+				seenObj := make(map[string]struct{}, len(matchedObjs)+len(existingObjs))
+				targetObjectives = make([]string, 0, len(matchedObjs)+len(existingObjs))
+				for _, oid := range matchedObjs {
+					if oid == "" {
+						continue
+					}
+					if _, ok := seenObj[oid]; !ok {
+						seenObj[oid] = struct{}{}
+						targetObjectives = append(targetObjectives, oid)
+					}
+				}
+				for _, oid := range existingObjs {
+					if _, ok := seenObj[oid]; !ok {
+						seenObj[oid] = struct{}{}
+						targetObjectives = append(targetObjectives, oid)
+					}
+				}
+				if len(targetObjectives) == 0 {
+					continue
+				}
 			}
-			if !slices.Contains(matched, tenant) {
+		} else {
+			if len(units) == 0 {
 				continue
+			}
+			if filtered {
+				matched, err := resolver.TenantsFor(tctx, s.Cell, ref, units)
+				if err != nil {
+					return fmt.Errorf("租户 %s 订阅过滤：%w", tenant, err)
+				}
+				if !slices.Contains(matched, tenant) {
+					continue
+				}
 			}
 		}
-		if err := s.evaluateTenant(tctx, ref, units); err != nil {
+		if err := s.evaluateTenant(tctx, ref, units, targetObjectives); err != nil {
 			return fmt.Errorf("租户 %s：%w", tenant, err)
 		}
 	}
@@ -181,7 +210,30 @@ func (s *Service) snapshot(ctx context.Context, tenant, unit string, version int
 	return snap, nil
 }
 
-func (s *Service) evaluateTenant(ctx context.Context, ref api.FactRef, units []api.Unit) error {
+func (s *Service) openSignalObjectives(ctx context.Context, subjectID string) ([]string, error) {
+	if s.DB == nil || subjectID == "" {
+		return nil, nil
+	}
+	var out []string
+	err := s.DB.Tx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT DISTINCT objective_id FROM det_signals WHERE subject_id = $1 AND status <> 'closed'`, subjectID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var oid string
+			if err := rows.Scan(&oid); err != nil {
+				return err
+			}
+			out = append(out, oid)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *Service) evaluateTenant(ctx context.Context, ref api.FactRef, units []api.Unit, targetObjectives []string) error {
 	rc, _ := reqctx.From(ctx)
 	policies, err := s.readPolicies(ctx)
 	if err != nil {
@@ -191,6 +243,9 @@ func (s *Service) evaluateTenant(ctx context.Context, ref api.FactRef, units []a
 	for _, p := range policies {
 		if p.ObjectiveState != cc.ActivePolicyObjectiveStateActive {
 			continue // 未激活或已停用的目标不产生新信号；已有信号保留
+		}
+		if targetObjectives != nil && !slices.Contains(targetObjectives, p.ObjectiveID) {
+			continue // 未被该租户订阅反查或已有活跃信号命中的目标不求值
 		}
 		compiled, err := s.compile(p)
 		if err != nil {

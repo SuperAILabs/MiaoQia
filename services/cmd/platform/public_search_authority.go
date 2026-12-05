@@ -2201,12 +2201,12 @@ func (f publicFactFields) effectiveProjectStage() string {
 	case "candidate":
 		return "candidate_published"
 	case "framework":
-		return "shortlisted"
+		return "announced"
 	case "amendment", "clarification":
 		return "amended"
-	case "tender", "prequalification", "inquiry", "consultation", "negotiation", "single_source", "price_limit", "supplier_enrollment":
+	case "tender", "prequalification", "inquiry", "consultation", "negotiation", "single_source", "price_limit":
 		return "announced"
-	case "intent", "plan":
+	case "intent", "plan", "supplier_enrollment":
 		return "intent"
 	default:
 		return ""

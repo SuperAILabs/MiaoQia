@@ -315,3 +315,55 @@ func TestPercolatorObjectivePermissiveVsSavedSearchStrict(t *testing.T) {
 		t.Fatalf("expected max_price<min_budget to pass through to tnt_obj only, got %#v", maxMatches)
 	}
 }
+
+func TestPercolatorLifecycleNoticeWatchUnits(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+	minAmt := int64(1_000_000)
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:           "swt_01JA8ZXXXXXXXXXXXXXXXXXXC1",
+		Tenant:       "tnt_c",
+		Cell:         "cell-01",
+		NoticeTypes:  []string{"contract"},
+		Winners:      []string{"迈瑞代理商"},
+		MinAmountCNY: &minAmt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:          "swt_01JA8ZXXXXXXXXXXXXXXXXXXT1",
+		Tenant:      "tnt_t",
+		Cell:        "cell-01",
+		NoticeTypes: []string{"termination", "failure", "acceptance"},
+		KeywordsAny: []string{"不足三家", "部分验收"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	contractMatches, err := p.MatchWatches(ctx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_c1", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:   "tendering.notice",
+			NoticeType: "contract",
+			WinnerName: "杭州迈瑞代理商",
+			Fields: map[string]any{
+				"notice_type": "contract",
+				"amount":      map[string]any{"value": "1650000", "currency": "CNY"},
+			},
+		}},
+	})
+	if err != nil || len(contractMatches) != 1 || contractMatches[0].TenantID != "tnt_c" {
+		t.Fatalf("contract watch match mismatch: matches=%#v err=%v", contractMatches, err)
+	}
+
+	termMatches, err := p.MatchWatches(ctx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_t1", Version: 1,
+		Units: []api.FactUnit{{
+			FactType: "tendering.notice",
+			Fields:   map[string]any{"notice_type": "termination", "summary": "有效投标人不足三家"},
+		}},
+	})
+	if err != nil || len(termMatches) != 1 || termMatches[0].TenantID != "tnt_t" {
+		t.Fatalf("termination summary watch match mismatch: matches=%#v err=%v", termMatches, err)
+	}
+}

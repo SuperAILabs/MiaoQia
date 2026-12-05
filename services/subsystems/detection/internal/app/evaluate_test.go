@@ -112,15 +112,15 @@ func (w *watchOnlyCandidates) Tenants(context.Context, string, api.FactRef) ([]s
 	return []string{deniedTenant, matchedTenant}, nil
 }
 
-func (w *watchOnlyCandidates) MatchAndRecordWatches(ctx context.Context, _ string, _ api.FactRef, units []api.Unit) (bool, error) {
+func (w *watchOnlyCandidates) MatchAndRecordWatches(ctx context.Context, _ string, _ api.FactRef, units []api.Unit) ([]string, error) {
 	rc, _ := reqctx.From(ctx)
 	w.mu.Lock()
 	w.tenants = append(w.tenants, rc.Tenant)
 	w.mu.Unlock()
 	if len(units) == 0 {
-		return false, fmt.Errorf("missing units")
+		return []string{}, fmt.Errorf("missing units")
 	}
-	return false, nil
+	return []string{}, nil
 }
 
 func TestFactUpsertedSavedSearchWatchOnlySkipsEvaluateTenant(t *testing.T) {
@@ -837,5 +837,124 @@ func TestA01LotOpportunityLifecycleReopenAndSameLotCountPG(t *testing.T) {
 	// Verify P-QUAL-GAP executed (base 50 + B-LARGE 10 - P-QUAL-GAP 15 = 45 -> review_candidate < pursue_at 50).
 	if detReopened.Signal.Score != 45 {
 		t.Fatalf("expected score=45 after P-QUAL-GAP penalty (-15), got %d", detReopened.Signal.Score)
+	}
+}
+
+type prunedObjCandidates struct {
+	matched []string
+}
+
+func (p prunedObjCandidates) Tenants(context.Context, string, api.FactRef) ([]string, error) {
+	return []string{"tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2"}, nil
+}
+
+func (p prunedObjCandidates) MatchAndRecordWatches(context.Context, string, api.FactRef, []api.Unit) ([]string, error) {
+	return slices.Clone(p.matched), nil
+}
+
+func TestExactObjectivePruningSkipsUnmatchedAndRetainsOpenSignalPG(t *testing.T) {
+	ctx := context.Background()
+	handle := openTestDetectionDB(t)
+	packsDir, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "packs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedPacks, err := LoadPacks(packsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a01YAML, err := os.ReadFile(filepath.Join(packsDir, "application_domains", "tendering", "policy", "templates", "a01-direct-bid.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a01File struct {
+		Template map[string]any `yaml:"template"`
+	}
+	if err := yaml.Unmarshal(a01YAML, &a01File); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		tenantID = "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2"
+		objMatch = "obj_01JA8ZXXXXXXXXXXXXXXXXXXP1"
+		objPrune = "obj_01JA8ZXXXXXXXXXXXXXXXXXXP2"
+		userID   = "usr_01JA8ZXXXXXXXXXXXXXXXXXXP1"
+	)
+	makePol := func(objID, region string) cc.ActivePolicy {
+		raw, err := json.Marshal(map[string]any{
+			"objective_id": objID, "objective_code": "A01", "objective_state": "active",
+			"org_unit_id": "root", "policy_id": "pol_" + objID[4:], "generation": 1, "version": 1,
+			"template_id": "TPL-TENDER-A01-BID", "template_version": "0.3.0",
+			"enabled_domains": []string{"INF-PROC"}, "effective_at": "2026-10-01T00:00:00Z",
+			"document": map[string]any{
+				"id": a01File.Template["id"], "version": a01File.Template["version"], "scope": a01File.Template["scope"],
+				"params": a01File.Template["params"], "require": a01File.Template["require"], "exclude": a01File.Template["exclude"],
+				"watch": a01File.Template["watch"], "boost": a01File.Template["boost"], "penalize": a01File.Template["penalize"],
+				"thresholds": a01File.Template["thresholds"], "evidence_policy": a01File.Template["evidence_policy"],
+				"param_values": map[string]any{"regions": []string{region}, "categories": []string{"CAT-MED"}, "min_prep_days": 5, "min_budget_cny": 0, "large_budget_cny": 1000000},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ap cc.ActivePolicy
+		if err := json.Unmarshal(raw, &ap); err != nil {
+			t.Fatal(err)
+		}
+		return ap
+	}
+
+	nowTime := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	facts := &dualStageFacts{units: map[int64][]api.Unit{}}
+	cands := &prunedObjCandidates{matched: []string{objMatch, objPrune}}
+	svc := &Service{
+		DB: handle, Access: dualStageAccess{}, Context: &stubEntitiesContext{version: 5, qualStatus: cc.EntityQualificationsQualificationsItemValid},
+		Policies: activePolicyReader{pages: []*cc.ActivePolicyList{{Policies: []cc.ActivePolicy{makePol(objMatch, "330000"), makePol(objPrune, "330000")}}}},
+		Facts:    facts, Candidates: cands, Packs: loadedPacks, Cell: "cell-01", Now: func() time.Time { return nowTime },
+	}
+	consumerCtx := reqctx.Service(ctx, api.Name)
+	userCtx := reqctx.With(ctx, reqctx.Context{Tenant: tenantID, Cell: "cell-01", Principal: reqctx.Principal{ID: userID, Kind: "user"}, Purpose: "interactive"})
+	unit := func(factID string, ver int64, loc string) api.Unit {
+		return api.Unit{
+			Key: "tendering.lot_opportunity:" + factID + ":1", FactType: "tendering.lot_opportunity", Domain: "INF-PROC",
+			Subject: api.Subject{ID: factID, Version: ver}, Event: "tendering.notice.published.v1",
+			Fields: map[string]any{
+				"stage": "announced", "method": "open_tender", "location": loc,
+				"categories":   []any{map[string]any{"scheme": "industry:med", "code": "CAT-MED"}},
+				"bid_deadline": "2026-12-20T09:30:00+08:00",
+			},
+			Evidence: map[string]api.Evidence{"fact.bid_deadline": {Confidence: 0.97, Method: "rule"}, "fact.categories": {Confidence: 0.95, Method: "rule"}},
+			Display:  api.Display{Title: "剪枝测试公告", Location: loc, Categories: []string{"CAT-MED"}, LotKey: "1"},
+		}
+	}
+
+	// Only objMatch returned by matcher on fresh factA -> objPrune is pruned (0 det_matches/signals).
+	const factA = "ntc_01JA8ZXXXXXXXXXXXXXXXXXXP1"
+	cands.matched = []string{objMatch}
+	facts.units[1] = []api.Unit{unit(factA, 1, "330106")}
+	p1, _ := json.Marshal(map[string]any{"fact_id": factA, "fact_version": 1, "object_type": "tendering.notice", "info_domain": "INF-PROC"})
+	if err := svc.FactUpserted(consumerCtx, nil, &outbox.Envelope{ID: "evt_p1", Time: nowTime, Data: p1}); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := svc.ListSignals(userCtx, objPrune, Filter{}, "", 50, ""); err != nil || len(page.Signals) != 0 {
+		t.Fatalf("expected objPrune pruned with 0 signals, got %#v err=%v", page, err)
+	}
+
+	// Seed an existing open signal for factB on objPrune; on v2 location moves out of region and matcher returns empty []string{},
+	// openSignalObjectives MUST still include objPrune so it transitions open -> closed!
+	const factB = "ntc_01JA8ZXXXXXXXXXXXXXXXXXXP2"
+	cands.matched = []string{objPrune}
+	facts.units[1] = []api.Unit{unit(factB, 1, "330106")}
+	pB1, _ := json.Marshal(map[string]any{"fact_id": factB, "fact_version": 1, "object_type": "tendering.notice", "info_domain": "INF-PROC"})
+	if err := svc.FactUpserted(consumerCtx, nil, &outbox.Envelope{ID: "evt_pb1", Time: nowTime, Data: pB1}); err != nil {
+		t.Fatal(err)
+	}
+	cands.matched = []string{}
+	facts.units[2] = []api.Unit{unit(factB, 2, "440100")}
+	pB2, _ := json.Marshal(map[string]any{"fact_id": factB, "fact_version": 2, "object_type": "tendering.notice", "info_domain": "INF-PROC"})
+	if err := svc.FactUpserted(consumerCtx, nil, &outbox.Envelope{ID: "evt_pb2", Time: nowTime, Data: pB2}); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := svc.ListSignals(userCtx, objPrune, Filter{Tab: "closed"}, "", 50, ""); err != nil || len(page.Signals) != 1 || page.Signals[0].Subject.ID != factB {
+		t.Fatalf("expected factB transitioned to closed on objPrune via openSignalObjectives, got %#v err=%v", page, err)
 	}
 }

@@ -32,7 +32,10 @@ from .notice_projection import (
 FACT_TYPE = "tendering.bid_result"
 EVENT = "tendering.result.published.v1"
 LOT_OPPORTUNITY_FACT_TYPE = "tendering.lot_opportunity"
+NOTICE_WATCH_FACT_TYPE = "tendering.notice"
 DOMAIN = "INF-PROC"
+
+_LIFECYCLE_WATCH_NOTICE_TYPES = frozenset({"contract", "termination", "failure", "acceptance"})
 
 _CAT_CODE_RE = re.compile(r"^CAT-[A-Z0-9-]{1,60}$")
 _LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
@@ -580,11 +583,188 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
     return units
 
 
+def _lifecycle_stage(fact: dict) -> str:
+    nt = fact.get("notice_type")
+    if nt == "acceptance":
+        acc = fact.get("acceptance")
+        res = acc.get("result") if isinstance(acc, dict) else None
+        if res == "failed":
+            return "acceptance_failed"
+        if res == "partial":
+            return "partially_accepted"
+        return "accepted"
+    return {"contract": "contracted", "termination": "terminated", "failure": "failed"}.get(nt, "")
+
+
+def _project_items_and_categories(raw_items: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+    projected_items: list[dict] = []
+    industry_cats: list[dict] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    display_cats: list[str] = []
+    seen_disp: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        p_item: dict = {}
+        if isinstance(item.get("name"), dict) and isinstance(item["name"].get("value"), str):
+            p_item["name"] = {"value": item["name"]["value"]}
+        raw_brand = _text_value(item.get("brand_required")) or _text_value(item.get("brand"))
+        if raw_brand and not _is_junk_brand(raw_brand):
+            p_item["brand_required"] = {"value": raw_brand}
+        if p_item:
+            projected_items.append(p_item)
+        for cat in item.get("categories") or []:
+            if not isinstance(cat, dict):
+                continue
+            cat_obj = cat.get("category") if isinstance(cat.get("category"), dict) else cat
+            scheme = cat_obj.get("scheme")
+            code = cat_obj.get("code")
+            if not isinstance(scheme, str) or not scheme.startswith("industry:") or not isinstance(code, str) or not code.strip():
+                continue
+            code = code.strip()
+            if (scheme, code) not in seen_pairs:
+                seen_pairs.add((scheme, code))
+                industry_cats.append({"scheme": scheme, "code": code})
+                if _CAT_CODE_RE.match(code) and code not in seen_disp:
+                    seen_disp.add(code)
+                    display_cats.append(code)
+    return projected_items, industry_cats, display_cats
+
+
+def notice_watch_units(fact: dict, project_context: dict | None = None) -> list[dict]:
+    """SavedSearchWatch 轻量生命周期投影：覆盖 contract / termination / failure / acceptance 公告（不触发 A01/A02）。"""
+    notice_type = fact.get("notice_type")
+    if notice_type not in _LIFECYCLE_WATCH_NOTICE_TYPES:
+        return []
+    stage = _lifecycle_stage(fact)
+    search_meta = extract_search_metadata_fields(fact)
+    subject_cats = [c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c]
+    is_medical = "medical_equipment" in subject_cats
+
+    project_id = None
+    if isinstance(project_context, dict) and isinstance(project_context.get("id"), str) and _PP_ID_RE.match(project_context["id"]):
+        project_id = project_context["id"]
+    elif isinstance(fact.get("project_id"), str) and _PP_ID_RE.match(fact["project_id"]):
+        project_id = fact["project_id"]
+
+    loc_code = (fact.get("location") or {}).get("code") if isinstance(fact.get("location"), dict) else None
+    loc_code = loc_code.strip() if isinstance(loc_code, str) and _REGION_6_RE.match(loc_code.strip()) else None
+    notice_title = (_text_value(fact.get("title")) or "").strip()
+
+    fields: dict = {"notice_type": notice_type, "stage": stage}
+    if notice_title:
+        fields["title"] = notice_title
+    if isinstance(fact.get("method"), str) and fact["method"].strip():
+        fields["method"] = fact["method"].strip()
+    if loc_code:
+        fields["location"] = loc_code
+    if project_id:
+        fields["project_id"] = project_id
+    if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("name_raw"), str):
+        fields["buyer"] = _org(fact["buyer"])
+
+    display: dict = {
+        "title": _truncate_chars(notice_title or fact["id"], 500),
+        "lot_key": "notice",
+        "notice_type": notice_type,
+        "stage": stage,
+    }
+    if loc_code:
+        display["location"] = loc_code
+    if project_id:
+        display["procurement_project_id"] = project_id
+    safe_buyer = _safe_buyer_name(fact.get("buyer"))
+    if safe_buyer:
+        display["buyer_name"] = _truncate_chars(safe_buyer, 200)
+    if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("org_id"), str) and fact["buyer"]["org_id"]:
+        display["buyer_org_id"] = fact["buyer"]["org_id"]
+
+    raw_items: list[dict] = []
+    for lot in fact.get("lots") or []:
+        if isinstance(lot, dict):
+            raw_items.extend(it for it in (lot.get("items") or []) if isinstance(it, dict))
+
+    summary_text = ""
+    if notice_type == "contract" and isinstance(fact.get("contract"), dict):
+        contract = fact["contract"]
+        if isinstance(contract.get("supplier"), dict) and isinstance(contract["supplier"].get("name_raw"), str):
+            supplier = _org(contract["supplier"])
+            fields["winner"] = supplier
+            display["winner_name"] = supplier["name_raw"]
+            if supplier.get("org_id"):
+                display["winner_org_id"] = supplier["org_id"]
+        if contract.get("amount_kind") not in ("ceiling", "estimated"):
+            raw_amt = contract.get("amount")
+            amt_field = _money_field(raw_amt)
+            if amt_field is not None:
+                fields["amount"] = amt_field
+                val_str, cur_str, cny_int = _format_money_display(raw_amt)
+                if val_str and cur_str:
+                    display["amount_value"] = val_str
+                    display["amount_currency"] = cur_str
+                if cny_int is not None:
+                    display["amount_cny"] = cny_int
+        for citem in contract.get("items") or []:
+            if isinstance(citem, dict):
+                raw_items.append(citem)
+    elif notice_type in ("termination", "failure") and isinstance(fact.get("ending"), dict):
+        summary_text = (_text_value(fact["ending"].get("reason")) or "").strip()
+    elif notice_type == "acceptance" and isinstance(fact.get("acceptance"), dict):
+        acc = fact["acceptance"]
+        summary_text = (_text_value(acc.get("scope")) or "").strip()
+        if isinstance(acc.get("result"), str) and acc["result"].strip():
+            fields["acceptance_result"] = acc["result"].strip()
+
+    if summary_text:
+        fields["summary"] = summary_text
+
+    projected_items, industry_cats, display_cats = _project_items_and_categories(raw_items)
+    if projected_items:
+        fields["items"] = projected_items
+    if industry_cats:
+        fields["categories"] = industry_cats
+    if display_cats:
+        display["categories"] = display_cats
+    if subject_cats:
+        display["subject_categories"] = list(subject_cats)
+
+    brands = _lot_brands({"items": raw_items}, fact, is_medical)
+    if brands:
+        display["brands"] = brands
+    for key in ("search_keywords", "semantic_tags"):
+        if search_meta.get(key):
+            display[key] = list(search_meta[key])
+    if search_meta.get("decision_brief"):
+        display["decision_brief"] = search_meta["decision_brief"]
+    elif summary_text:
+        display["decision_brief"] = _truncate_chars(summary_text, 500)
+
+    refs = [{"name": "fact", "id": fact["id"], "version": fact["version"], "domain": DOMAIN}]
+    if isinstance(project_context, dict) and project_context.get("id") and project_context.get("version"):
+        refs.append({"name": "project", "id": project_context["id"], "version": project_context["version"], "domain": DOMAIN})
+
+    return [{
+        "key": f"{NOTICE_WATCH_FACT_TYPE}:{fact['id']}:notice",
+        "fact_type": NOTICE_WATCH_FACT_TYPE,
+        "domain": DOMAIN,
+        "subject": {"id": fact["id"], "version": fact["version"]},
+        "event": "tendering.notice.published.v1",
+        "fields": fields,
+        "items": {},
+        "item_domains": {},
+        "item_refs": refs,
+        "evidence": {},
+        "display": display,
+    }]
+
+
 def fact_units(fact: dict, *, topic_context: dict | None = None, project_context: dict | None = None) -> list[dict]:
-    """Dispatch validated notice fact to its A02 bid_result or A01 lot_opportunity evaluation units."""
+    """Dispatch validated notice fact to A02 bid_result, A01 lot_opportunity, or lifecycle watch units."""
     notice_type = fact.get("notice_type")
     if notice_type in ("award", "candidate"):
         return bid_result_units(fact, topic_context)
     if notice_type in _OPPORTUNITY_NOTICE_MAP:
         return lot_opportunity_units(fact, project_context)
+    if notice_type in _LIFECYCLE_WATCH_NOTICE_TYPES:
+        return notice_watch_units(fact, project_context)
     return []

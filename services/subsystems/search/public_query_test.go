@@ -1340,4 +1340,65 @@ func TestPublicSearchSourceScopeAndExcludeProjectStagesDSL(t *testing.T) {
 	if _, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5}); !errors.Is(err, api.ErrPublicDenied) {
 		t.Fatalf("expected ErrPublicDenied from AllowedPublicSources, got %v", err)
 	}
+
+	// Wave 3.5: Kind=PublicFact must include painless subset filter for multi-source defense,
+	// whereas notice-scoped queries omit it.
+	dslFact, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicFact, Domain: "INF-PROC"}, false, []string{"src-a"}))
+	if !bytes.Contains(dslFact, []byte(`"lang":"painless"`)) || !bytes.Contains(dslFact, []byte(`doc['source_ids']`)) {
+		t.Fatalf("expected painless source_ids subset filter for Kind=PublicFact: %s", dslFact)
+	}
+	dslNoticeOnly, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicNotice, Domain: "INF-PROC"}, false, []string{"src-a"}))
+	if bytes.Contains(dslNoticeOnly, []byte(`painless`)) {
+		t.Fatalf("notice-only query should not include multi-source script filter: %s", dslNoticeOnly)
+	}
+}
+
+func TestPublicSearchStripsUnverifiedTotalsWhenPartialCandidatesWithheld(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-part-"+generation, "mq-public-part-current"
+	activation := generation + ":1795068000000"
+	refOK := api.PublicRef{Kind: api.PublicFact, Domain: "INF-PROC", ID: "pp_01TEST00000000000000000001", Version: "1"}
+	refDenied := api.PublicRef{Kind: api.PublicFact, Domain: "INF-PROC", ID: "pp_01TEST00000000000000000002", Version: "1"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias"):
+			_ = json.NewEncoder(w).Encode(map[string]any{physical: map[string]any{"aliases": map[string]any{alias: map[string]any{"filter": map[string]any{"match_all": map[string]any{"_name": activation}}}}}})
+		case strings.Contains(r.URL.Path, "_search/point_in_time"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"pit_id": "pit-part-1", "_shards": map[string]any{"failed": 0}})
+		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"_shards": map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 99, "relation": "eq"},
+					"hits": []any{
+						map[string]any{"_source": map[string]any{"ref": refOK}, "sort": []any{1.0, publicKey(refOK)}},
+						map[string]any{"_source": map[string]any{"ref": refDenied}, "sort": []any{0.9, publicKey(refDenied)}},
+					},
+				},
+				"aggregations": map[string]any{"regions": map[string]any{"buckets": []any{map[string]any{"key": "330100", "doc_count": 99}}}},
+			})
+		}
+	}))
+	defer srv.Close()
+	idx, err := NewPublicOpenSearch(srv.URL, "part", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(idx, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		var out []api.PublicHit
+		for _, r := range refs {
+			if r.ID == refOK.ID {
+				out = append(out, api.PublicHit{Ref: r})
+			}
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), reqctx.Context{Principal: reqctx.Principal{ID: "u1", Kind: "user"}, Tenant: "t1", Cell: "c1", Purpose: "interactive"})
+	page, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5, Query: api.PublicQuery{Kind: api.PublicFact}})
+	if err != nil || len(page.Hits) != 1 || page.Facets != nil || page.TotalHits != nil {
+		t.Fatalf("expected unverified facets and total_hits stripped on partial withhold, got %+v err=%v", page, err)
+	}
 }

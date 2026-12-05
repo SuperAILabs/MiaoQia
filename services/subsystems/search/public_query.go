@@ -104,6 +104,20 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			filters = append(filters, map[string]any{"match_none": map[string]any{}})
 		} else {
 			filters = append(filters, terms("source_ids", allowedSources[0]))
+			// Multi-source facts (pp_* / non-notice queries) require ALL doc.source_ids to be allowed,
+			// so supplement fast terms matching with a painless subset guard whenever non-notice docs may match.
+			mayIncludeMultiSource := !defaultNoticeKind && q.Kind != api.PublicNotice && len(q.ExcludeProjectStages) == 0
+			if mayIncludeMultiSource {
+				filters = append(filters, map[string]any{
+					"script": map[string]any{
+						"script": map[string]any{
+							"lang":   "painless",
+							"source": "def s = doc['source_ids']; if (s.size() <= 1) return true; for (int i = 0; i < s.size(); i++) { if (!params.allowed.contains(s[i])) return false; } return true;",
+							"params": map[string]any{"allowed": allowedSources[0]},
+						},
+					},
+				})
+			}
 		}
 	}
 	if (defaultNoticeKind || len(q.ExcludeProjectStages) > 0) && q.Kind == "" {
@@ -845,6 +859,14 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		return page, nil
 	}
 	baseOffset := token.Offset
+	withheldAny := false
+	stripUnverifiedAggs := func() {
+		if withheldAny {
+			page.Facets = nil
+			page.TotalHits = nil
+			page.TotalRelation = ""
+		}
+	}
 	for offset := 0; offset < len(candidates); {
 		// Authorize progressively in bounded chunks so small page_size requests
 		// do not verify all 256 candidates when the first chunk already yields
@@ -880,10 +902,12 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		for idxInChunk, candidate := range chunk {
 			hit := allowed[candidate.Ref]
 			if hit == nil {
+				withheldAny = true
 				continue
 			}
 			if len(page.Hits) == request.PageSize {
 				if request.GroupBy == api.PublicGroupByProject && token.Offset >= maxCollapseWindow {
+					stripUnverifiedAggs()
 					return page, nil
 				}
 				// The next request checks this lookahead again under current rights.
@@ -891,6 +915,7 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 				if err != nil {
 					return api.PublicSearchPage{}, api.ErrPublicUnavailable
 				}
+				stripUnverifiedAggs()
 				return page, nil
 			}
 			page.Hits = append(page.Hits, *hit)
@@ -909,6 +934,8 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		page.TotalHits = &zero
 		page.TotalRelation = "eq"
 		page.Facets = nil
+	} else {
+		stripUnverifiedAggs()
 	}
 	return page, nil
 }

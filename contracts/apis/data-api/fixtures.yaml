@@ -328,6 +328,9 @@ fixtures:
   - name: 统一求值单位为空数组合法
     valid: true
     patch: [{op: replace, path: /items, value: []}]
+  - name: 履约或终止生命周期订阅单位合法
+    valid: true
+    patch: [{op: replace, path: /items/0/fact_type, value: tendering.notice}, {op: replace, path: /items/0/key, value: 'tendering.notice:ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1:notice'}, {op: replace, path: /items/0/display/notice_type, value: termination}, {op: replace, path: /items/0/display/stage, value: terminated}, {op: replace, path: /items/0/display/lot_key, value: notice}]
   - name: 未知fact_type被拒绝
     valid: false
     patch: [{op: replace, path: /items/0/fact_type, value: tendering.unknown}]

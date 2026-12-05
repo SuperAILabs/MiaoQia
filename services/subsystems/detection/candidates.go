@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/detection/api"
@@ -49,7 +50,7 @@ func (c searchCandidates) TenantsFor(ctx context.Context, cell string, ref api.F
 		ObjectType: ref.ObjectType, InfoDomain: ref.InfoDomain, Units: projectFactUnits(units)})
 }
 
-func (c searchCandidates) MatchAndRecordWatches(ctx context.Context, cell string, ref api.FactRef, units []api.Unit) (bool, error) {
+func (c searchCandidates) MatchAndRecordWatches(ctx context.Context, cell string, ref api.FactRef, units []api.Unit) ([]string, error) {
 	rc, _ := reqctx.From(ctx)
 	fact := searchapi.Fact{
 		Cell:       cell,
@@ -60,14 +61,21 @@ func (c searchCandidates) MatchAndRecordWatches(ctx context.Context, cell string
 		Units:      projectFactUnits(units),
 	}
 	if wp, ok := c.percolator.(searchapi.WatchPercolator); ok {
+		if len(units) == 0 {
+			if err := wp.RecordSavedWatchHits(ctx, fact, nil); err != nil {
+				return nil, err
+			}
+			return []string{}, nil
+		}
 		matches, err := wp.MatchWatches(ctx, fact)
 		if errors.Is(err, searchapi.ErrPercolatorNotReady) {
-			return false, nil
+			return []string{}, nil
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		var hasObjective bool
+		objectiveIDs := []string{}
+		seenObj := make(map[string]struct{})
 		var savedMatches []searchapi.WatchMatch
 		for _, m := range matches {
 			if rc.Tenant != "" && m.TenantID != rc.Tenant {
@@ -75,24 +83,33 @@ func (c searchCandidates) MatchAndRecordWatches(ctx context.Context, cell string
 			}
 			switch m.Kind {
 			case searchapi.WatchKindObjective:
-				hasObjective = true
+				wid := strings.TrimSpace(m.WatchID)
+				if wid == "" {
+					continue
+				}
+				if _, exists := seenObj[wid]; !exists {
+					seenObj[wid] = struct{}{}
+					objectiveIDs = append(objectiveIDs, wid)
+				}
 			case searchapi.WatchKindSavedSearch:
 				savedMatches = append(savedMatches, m)
 			}
 		}
-		if len(savedMatches) > 0 {
-			if err := wp.RecordSavedWatchHits(ctx, fact, savedMatches); err != nil {
-				return false, err
-			}
+		if err := wp.RecordSavedWatchHits(ctx, fact, savedMatches); err != nil {
+			return nil, err
 		}
-		return hasObjective, nil
+		slices.Sort(objectiveIDs)
+		return objectiveIDs, nil
+	}
+	if len(units) == 0 {
+		return []string{}, nil
 	}
 	matched, err := c.percolator.Percolate(ctx, fact)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if rc.Tenant == "" {
-		return len(matched) > 0, nil
+	if (rc.Tenant == "" && len(matched) > 0) || (rc.Tenant != "" && slices.Contains(matched, rc.Tenant)) {
+		return nil, nil
 	}
-	return slices.Contains(matched, rc.Tenant), nil
+	return []string{}, nil
 }

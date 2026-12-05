@@ -448,7 +448,7 @@ components:
             required: [key, fact_type, domain, subject, event, fields, items, item_domains, item_refs, evidence, display]
             properties:
               key: *nonempty
-              fact_type: {type: string, enum: [tendering.bid_result, tendering.lot_opportunity]}
+              fact_type: {type: string, enum: [tendering.bid_result, tendering.lot_opportunity, tendering.notice]}
               domain: {type: string, enum: [INF-PROC]}
               event: {type: string, enum: [tendering.result.published.v1, tendering.notice.published.v1, tendering.notice.amended.v1]}
               subject:

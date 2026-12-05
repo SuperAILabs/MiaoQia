@@ -435,6 +435,7 @@ func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, ma
 	}
 	seen := make(map[string]struct{}, len(matches))
 	filtered := make([]api.WatchMatch, 0, len(matches))
+	matchedIDs := make([]string, 0, len(matches))
 	for _, m := range matches {
 		if m.Kind != api.WatchKindSavedSearch || m.TenantID != rc.Tenant || strings.TrimSpace(m.WatchID) == "" {
 			continue
@@ -444,10 +445,9 @@ func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, ma
 		}
 		seen[m.WatchID] = struct{}{}
 		filtered = append(filtered, m)
+		matchedIDs = append(matchedIDs, m.WatchID)
 	}
-	if len(filtered) == 0 {
-		return nil
-	}
+	factID := strings.TrimSpace(fact.FactID)
 	return p.db.Tx(ctx, func(tx pgx.Tx) error {
 		for _, m := range filtered {
 			var unit api.FactUnit
@@ -465,7 +465,7 @@ func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, ma
 				title = stringField(unit.Fields, "title")
 			}
 			if title == "" {
-				title = strings.TrimSpace(fact.FactID)
+				title = factID
 			}
 			title = truncateRunes(title, 512)
 			region := truncateRunes(unitRegion(unit), 64)
@@ -490,24 +490,47 @@ func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, ma
 			if _, err := tx.Exec(ctx, `INSERT INTO sea_watch_hits (
 	id, tenant_id, watch_id, fact_id, fact_version,
 	fact_type, notice_type, title, region, buyer_name, winner_name,
-	amount_cny, decision_brief, procurement_project_id, matched_at
+	amount_cny, decision_brief, procurement_project_id, matched_at, status, updated_at
 )
 SELECT
 	$1, $2, $3, $4, $5,
 	$6, $7, $8, $9, $10, $11,
-	$12, $13, $14, now()
+	$12, $13, $14, now(), 'active', now()
 WHERE EXISTS (
 	SELECT 1 FROM sea_saved_watches
 	WHERE id = $3 AND tenant_id = $2 AND status = 'active'
 )
-ON CONFLICT (watch_id, fact_id, fact_version) DO NOTHING`,
-				ids.New("swh"), rc.Tenant, m.WatchID, strings.TrimSpace(fact.FactID), fact.Version,
+ON CONFLICT (watch_id, fact_id) DO UPDATE SET
+	fact_version = EXCLUDED.fact_version,
+	fact_type = EXCLUDED.fact_type,
+	notice_type = EXCLUDED.notice_type,
+	title = EXCLUDED.title,
+	region = EXCLUDED.region,
+	buyer_name = EXCLUDED.buyer_name,
+	winner_name = EXCLUDED.winner_name,
+	amount_cny = EXCLUDED.amount_cny,
+	decision_brief = EXCLUDED.decision_brief,
+	procurement_project_id = EXCLUDED.procurement_project_id,
+	status = 'active',
+	matched_at = CASE WHEN sea_watch_hits.status = 'retracted' THEN EXCLUDED.matched_at ELSE sea_watch_hits.matched_at END,
+	updated_at = now()
+WHERE sea_watch_hits.fact_version <= EXCLUDED.fact_version`,
+				ids.New("swh"), rc.Tenant, m.WatchID, factID, fact.Version,
 				factType, noticeType, title, region, buyerName, winnerName,
 				amountCNY, decisionBrief, ppID); err != nil {
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec(ctx, `UPDATE sea_watch_hits
+SET status = 'retracted', fact_version = $3, updated_at = now()
+WHERE tenant_id = $1
+  AND fact_id = $2
+  AND fact_version <= $3
+  AND status = 'active'
+  AND watch_id IN (SELECT id FROM sea_saved_watches WHERE tenant_id = $1 AND status = 'active')
+  AND NOT (watch_id = ANY($4::text[]))`,
+			rc.Tenant, factID, fact.Version, matchedIDs)
+		return err
 	})
 }
 
@@ -1125,6 +1148,7 @@ func buildUnitCorpus(unit api.FactUnit) []string {
 		add(stringField(unit.Fields, "title"))
 	}
 	add(unit.DecisionBrief)
+	add(stringField(unit.Fields, "summary"))
 	for _, s := range unit.SearchKeywords {
 		add(s)
 	}

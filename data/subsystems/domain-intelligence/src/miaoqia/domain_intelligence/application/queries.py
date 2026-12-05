@@ -15,7 +15,7 @@ from miaoqia.sdk.derivation import fingerprint
 
 from ..api import Basis, FactRead, Page
 from ..domain.notice_projection import is_junk_project_code
-from ..domain.views import _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
+from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
 
 
@@ -428,7 +428,7 @@ class Queries:
             if notice_type in ("award", "candidate"):
                 topic_ctx = self._topic_context(conn, fact, basis, deadline=deadline)
                 return Page(basis, tuple(fact_units(fact, topic_context=topic_ctx)))
-            if notice_type not in _OPPORTUNITY_NOTICE_MAP:
+            if notice_type not in _OPPORTUNITY_NOTICE_MAP and notice_type not in _LIFECYCLE_WATCH_NOTICE_TYPES:
                 return Page(basis, ())
             project_ctx = self._opportunity_project_context(conn, fact, basis, deadline=deadline)
-            return Page(basis, tuple(lot_opportunity_units(fact, project_ctx)))
+            return Page(basis, tuple(fact_units(fact, project_context=project_ctx)))

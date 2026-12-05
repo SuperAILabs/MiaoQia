@@ -604,3 +604,70 @@ def test_lot_opportunity_units_and_fact_units_dispatcher():
     assert not list(jsonschema.Draft202012Validator(page_schema).iter_errors(
         {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": schema_units}
     ))
+
+
+def test_notice_watch_units_and_fact_units_lifecycle():
+    import jsonschema
+    import yaml
+
+    from miaoqia.domain_intelligence.domain.views import fact_units, notice_watch_units
+
+    contract_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXC1",
+        "version": 2,
+        "notice_type": "contract",
+        "title": {"value": "医院彩超采购合同公告"},
+        "location": {"code": "330106"},
+        "buyer": {"name_raw": "杭州市第一人民医院", "org_id": "org_01JA8ZXXXXXXXXXXXXXXXXXXX1"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}, "prov": {"confidence": 0.9, "method": "rule"}}],
+        "contract": {
+            "supplier": {"name_raw": "杭州迈瑞代理商", "org_id": "org_01JA8ZXXXXXXXXXXXXXXXXXXX2"},
+            "amount_kind": "contract",
+            "amount": {"value": "1650000", "currency": "CNY"},
+            "items": [{"name": {"value": "便携式彩超"}, "brand_required": {"value": "迈瑞"}}],
+        },
+    }
+    termination_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXT1",
+        "version": 1,
+        "notice_type": "termination",
+        "title": {"value": "医院检验设备采购终止公告"},
+        "ending": {"reason": {"value": "因有效投标人不足三家，本项目终止采购。"}},
+    }
+    failure_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXF1",
+        "version": 1,
+        "notice_type": "failure",
+        "title": {"value": "监护仪废标公告"},
+        "ending": {"reason": {"value": "通过实质性审查的供应商不足三家，予以废标。"}},
+    }
+    acceptance_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXA9",
+        "version": 1,
+        "notice_type": "acceptance",
+        "title": {"value": "心电监护验收公告"},
+        "acceptance": {"result": "partial", "scope": {"value": "第一标段已完成部分验收"}},
+    }
+
+    c_units = fact_units(contract_fact, project_context={"id": "pp_01JA8ZXXXXXXXXXXXXXXXXXXX1", "version": 1})
+    t_units = fact_units(termination_fact)
+    f_units = fact_units(failure_fact)
+    a_units = fact_units(acceptance_fact)
+    assert len(c_units) == 1 and len(t_units) == 1 and len(f_units) == 1 and len(a_units) == 1
+    assert c_units[0]["fact_type"] == "tendering.notice"
+    assert c_units[0]["fields"]["stage"] == "contracted"
+    assert c_units[0]["fields"]["winner"]["name_raw"] == "杭州迈瑞代理商"
+    assert c_units[0]["display"]["amount_cny"] == 1650000
+    assert c_units[0]["display"]["subject_categories"] == ["medical_equipment"]
+    assert t_units[0]["fields"]["stage"] == "terminated" and "不足三家" in t_units[0]["fields"]["summary"]
+    assert f_units[0]["fields"]["stage"] == "failed" and "废标" in f_units[0]["fields"]["summary"]
+    assert a_units[0]["fields"]["stage"] == "partially_accepted" and a_units[0]["fields"]["acceptance_result"] == "partial"
+    assert notice_watch_units({"id": "ntc_x", "version": 1, "notice_type": "tender"}) == []
+
+    openapi_doc = yaml.safe_load((REPO / "contracts/apis/data-api/openapi.yaml").read_text())
+    page_schema = copy.deepcopy(openapi_doc["components"]["schemas"]["FactUnitsPage"])
+    page_schema["components"] = copy.deepcopy(openapi_doc["components"])
+    for unit_list in (c_units, t_units, f_units, a_units):
+        assert not list(jsonschema.Draft202012Validator(page_schema).iter_errors(
+            {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": unit_list}
+        ))

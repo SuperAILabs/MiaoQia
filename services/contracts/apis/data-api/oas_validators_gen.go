@@ -2726,6 +2726,8 @@ func (s FactUnitsPageItemsItemFactType) Validate() error {
 		return nil
 	case "tendering.lot_opportunity":
 		return nil
+	case "tendering.notice":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
