@@ -133,11 +133,19 @@
 
 ## 7. 统一网关入口与场景预设（`:8090`）
 
-平台网关（`:8090`）现已统一托管公开检索与对象钻取的对外接口（使用同一用户 Bearer Token 鉴权）：
-- **`POST /v1/search`**：公共招采与机构检索主入口（由网关验签并按配置的 HTTPS CA 转发至公共检索服务）；
-- **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口；
-- **`GET /v1/objects/{objectID}`**：按检索命中返回的 `summary.project_id` / 对象 ID 获取深度聚合对象页与证据面板；
-- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（角色支持 `ROLE-BIDDER`、`ROLE-MFR`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` / `tier=primary|enriched` 过滤）。Agent 可直接拉取可立即执行的 `request` 模板（如 `本周可投机会`、`百万级大额在招`、`刚中标总包（供货切入）`、`原厂授权与品牌监控` 等），并在此基础上叠加 `keywords_any` / `exclude_keywords` 或切换 `sort` 发起细粒度探查。
+平台网关（`:8090`）现已统一托管公开检索、市场统计与对象钻取的对外接口（使用同一用户 Bearer Token 鉴权）：
+- **`POST /v1/search`**：公共招采与机构检索主入口（由网关验签并按配置的 HTTPS CA 转发至公共检索服务）。
+- **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口。
+- **`GET /v1/objects/{objectID}`**：深度聚合采购项目对象页入口。
+  - **支持对象范围**：当前阶段**仅支持 `pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`；线上约 56.9% 公告已归属项目，未关联项目的单条公告 `summary.project_id` 为 `null`，无对象页可查）。
+  - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`["summary", "lots", "parent_projects", "notice_timeline"]`）、视角口径 `basis` 与查看计量 `meter`。
+- **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目详情：
+  - `summary`：采购项目摘要与带 `ev_` 溯源引用的核心结构化字段；
+  - `lots`：标包与中标明细（支持 `?mine=true` 按当前租户档案品类过滤；若该公告标包尚未完成细粒度解析，会正常返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`）；
+  - `notice_timeline`：该项目关联的全生命周期公告时间线（支持 `limit` `1..20` 与 `cursor` 翻页）；
+  - `parent_projects`：上级投资项目（当前阶段返回 `status: "not_connected"`）。
+- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
+- **当前未接入边界（非检索异常）**：`GET /v1/evidence/{evidenceID}` 当前固定返回 `503 evidence_unavailable`（数据平面证据载荷尚未绑定所属对象与来源元数据），`prj_*` / `org_*` 对象页及 `/v1/research/*` 亦暂未开放。
 
 ## 8. 持久检索订阅（SavedSearchWatch）与新增命中流
 
