@@ -124,7 +124,7 @@ def test_exact_dto_for_notice_and_project(plane, export):
     assert project_row["ref"]["kind"] == "fact" and project_row["ref"]["id"].startswith("pp_")
     assert project_row["identifiers"][-1] == "XCXCG-2025-008"
     allowed = {
-        "ref", "revision", "withdrawn", "identifiers", "region", "notice_type",
+        "ref", "revision", "withdrawn", "source_ids", "identifiers", "region", "notice_type",
         "procurement_category", "categories", "method", "trading_system",
         "project_id", "project_group_key", "project_stage", "project_notice_count",
         "buyer", "agency", "project_owner", "winners", "candidates", "single_source_supplier", "funding_source",
@@ -134,6 +134,7 @@ def test_exact_dto_for_notice_and_project(plane, export):
         "published_at", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
     }
     assert all(set(row) <= allowed and row["withdrawn"] is False for row in rows)
+    assert notice_row["source_ids"] == [SOURCE] and project_row["source_ids"] == [SOURCE]
     assert "observed_at" in notice_row
     if notice.get("buyer", {}).get("name_raw"):
         assert notice_row["buyer"] == notice["buyer"]["name_raw"].strip()
@@ -215,7 +216,7 @@ def test_new_live_version_is_monotone_and_concurrent_retries_are_equal(plane, ex
     v1 = _mutations(handle, e1)[0]
     changed = deepcopy(revision.facts)
     changed[0]["title"]["value"] = "合成更正标题"
-    changed[0]["published_at"] = {**changed[0]["title"], "value": "2026-11-10T12:45:33+08:00", "precision": "second"}
+    changed[0]["published_at"] = {**changed[0]["title"], "value": "2026-10-25T12:45:33+08:00", "precision": "second"}
     _materialize(plane, replace(revision, id="exr_" + "1" * 26, facts=changed))
     e2 = _facts_events(plane)[-1]
     assert e2["subject"] == e1["subject"] and e2["data"]["fact_version"] == 2
@@ -224,7 +225,7 @@ def test_new_live_version_is_monotone_and_concurrent_retries_are_equal(plane, ex
     assert all(row == rows[0] for row in rows)
     assert rows[0]["revision"] == v1["revision"] + 1 and rows[0]["ref"]["version"] == "2"
     assert rows[0]["title"] == "合成更正标题"
-    assert rows[0]["published_at"] == "2026-11-10T04:45:33Z"
+    assert rows[0]["published_at"] == "2026-10-25T04:45:33Z"
     assert _mutations(handle, e1) == []
 
 
@@ -1063,6 +1064,7 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     ev_unlinked = _facts_events(plane)[-1]
     mut_unlinked = _mutations(handle, ev_unlinked)[0]
     assert "project_id" not in mut_unlinked
+    assert mut_unlinked["project_stage"] == "announced"
     assert mut_unlinked["project_group_key"] == mut_unlinked["ref"]["id"]
 
     # Mixed-provenance pp_* must NOT leak onto public member notice.
@@ -1078,6 +1080,35 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
 
     mut_mix_pub = _mutations(handle, ev_mix_pub)[0]
     assert "project_id" not in mut_mix_pub
-    assert "project_stage" not in mut_mix_pub
+    assert mut_mix_pub.get("project_stage") == "announced"
     assert mut_mix_pub["project_group_key"] == mut_mix_pub["ref"]["id"]
     assert _mutations(handle, ev_mix_pp) == []
+
+
+def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, export):
+    handle, _, _ = export
+    rev = _ingest(plane, "tender", [f"public:{SOURCE}"])
+    dirty = deepcopy(list(rev.facts))
+    prov = deepcopy(dirty[0]["title"]["prov"])
+    dirty[0]["project_code"]["value"] = "/"
+    dirty[0]["budget"] = {"value": "152445376900", "currency": "CNY", "raw": "15244537.69万元", "prov": prov}
+    dirty[0]["max_price"] = {"value": "50000000001", "currency": "CNY", "raw": "500.00000001亿元", "prov": prov}
+    dirty[0]["published_at"] = {**dirty[0]["title"], "value": "2029-10-29T00:00:00Z", "precision": "second"}
+    _materialize(plane, replace(rev, id="exr_" + "6" * 26, source_key="wave1-dirty-key", facts=tuple(dirty)))
+    ev = _facts_events(plane)[-1]
+    assert ev["data"]["object_type"] == "tendering.notice"
+    muts = _mutations(handle, ev)
+    assert len(muts) >= 1
+    notice_mut = muts[0]
+    assert notice_mut["source_ids"] == [SOURCE]
+    assert "project_id" not in notice_mut
+    assert notice_mut["project_stage"] == "announced"
+    assert notice_mut["project_group_key"] == notice_mut["ref"]["id"]
+    assert "budget_cny" not in notice_mut
+    assert "max_price_cny" not in notice_mut
+    assert "effective_amount_cny" not in notice_mut
+    assert "published_at" not in notice_mut
+    assert "observed_at" in notice_mut
+    for piece in muts[1:]:
+        assert piece["source_ids"] == [SOURCE]
+        assert "published_at" not in piece

@@ -502,10 +502,20 @@ func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
 		{"bad_rank_by", `{"query":{"region":"340000"},"rank_by":"bad"}`, "rank_by="},
 		{"non_notice_kind", `{"query":{"kind":"entity"}}`, `仅支持 query.kind=`},
 		{"conflict_stage", `{"query":{"project_stage":"已中标","project_stages":["招标中"]}}`, "无交集"},
+		{"conflict_exclude_scalar", `{"query":{"project_stage":"已中标","exclude_project_stages":["已中标"]}}`, "exclude_project_stages 冲突"},
+		{"conflict_exclude_all", `{"query":{"project_stages":["招标中","已中标"],"exclude_project_stages":["已公告","已中标"]}}`, "全部冲突"},
+		{"bad_exclude_stage", `{"query":{"exclude_project_stages":["不存在阶段"]}}`, "query.exclude_project_stages[0]"},
+		{"over_500b_budget", `{"query":{"min_budget_cny":60000000000}}`, "min_budget_cny"},
 	} {
 		errRec := doReq(tc.body)
 		if errRec.Code != http.StatusBadRequest || !strings.Contains(errRec.Body.String(), tc.want) {
 			t.Fatalf("%s: expected 400 containing %q, got %d: %s", tc.name, tc.want, errRec.Code, errRec.Body.String())
 		}
+	}
+
+	// exclude_project_stages Chinese alias normalization.
+	exRec := doReq(`{"query":{"exclude_project_stages":["已中标","已签合同","流标","已终止"]}}`)
+	if exRec.Code != http.StatusOK || !slices.Equal(captured.Query.ExcludeProjectStages, []string{"awarded", "contracted", "failed", "terminated"}) {
+		t.Fatalf("exclude_project_stages normalize failed: code=%d got=%v", exRec.Code, captured.Query.ExcludeProjectStages)
 	}
 }

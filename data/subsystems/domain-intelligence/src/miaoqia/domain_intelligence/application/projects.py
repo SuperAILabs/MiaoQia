@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 
 import yaml
 from sqlalchemy import text
@@ -12,9 +13,10 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads
 
+from ..domain.notice_projection import is_junk_project_code
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.2.0"
+RULE = "procurement-project@0.3.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -169,6 +171,12 @@ def _emit(conn, name, notice, project_id, rights_tags, **extra):
     writer.append(conn, outbox.Event(type=name, subject=notice["id"], partition_key=project_id or notice["id"], data=data))
 
 
+def _normalize_buyer_key_name(name: str) -> str:
+    """Normalize trivial whitespace and fullwidth/ASCII parentheses within one source namespace."""
+    cleaned = name.strip().replace("(", "（").replace(")", "）")
+    return re.sub(r"\s+", " ", cleaned)
+
+
 def _identity(revision, notice):
     namespace = NAMESPACES.get(revision.source_id)
     code = notice.get("project_code", {})
@@ -182,7 +190,7 @@ def _identity(revision, notice):
     if not buyer.get("name_raw", "").strip() or not buyer.get("prov"):
         return None, "pending_buyer"
     code_value = code["value"].strip()  # 不删连字符、不改大小写、不猜年份
-    if len(code_value.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
+    if is_junk_project_code(code_value) or len(code_value.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
         return None, "pending_project_code"
     if any(lot.get("project_code", {}).get("value", code_value).strip() != code_value
            for lot in notice.get("lots", [])):
@@ -191,7 +199,7 @@ def _identity(revision, notice):
     if not buyer.get("uscc") and len(buyer_name.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
         return None, "pending_buyer"
     # name仅在该来源命名空间内作受约束键，不宣称组织已解析。同名异体若提供USCC则分离。
-    buyer_key = "uscc:" + buyer["uscc"] if buyer.get("uscc") else "name:" + buyer_name
+    buyer_key = "uscc:" + buyer["uscc"] if buyer.get("uscc") else "name:" + _normalize_buyer_key_name(buyer_name)
     return (namespace, buyer_key, code_value), "confirmed"
 
 
@@ -206,14 +214,24 @@ def lock_identities(conn, *revisions):
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + key})
 
 
-def _has_confirmed_prior_link(conn, notice_id: str) -> bool:
-    return bool(conn.execute(text("""
-        SELECT EXISTS (
-            SELECT 1 FROM dom_notice_links WHERE notice_id = :n AND status = 'confirmed'
+def _confirmed_prior_project_id(conn, notice_id: str) -> str | None:
+    return conn.execute(text("""
+        SELECT project_id FROM (
+            SELECT project_id, 1 AS prio, notice_version AS seq
+            FROM dom_notice_links
+            WHERE notice_id = :n AND status = 'confirmed' AND project_id IS NOT NULL
             UNION ALL
-            SELECT 1 FROM dom_notice_link_resolutions WHERE notice_id = :n AND status = 'confirmed'
-        )
-    """), {"n": notice_id}).scalar_one())
+            SELECT project_id, 0 AS prio, notice_version AS seq
+            FROM dom_notice_link_resolutions
+            WHERE notice_id = :n AND status = 'confirmed' AND project_id IS NOT NULL
+        ) t
+        ORDER BY prio ASC, seq DESC
+        LIMIT 1
+    """), {"n": notice_id}).scalar_one_or_none()
+
+
+def _has_confirmed_prior_link(conn, notice_id: str) -> bool:
+    return _confirmed_prior_project_id(conn, notice_id) is not None
 
 
 def _has_any_prior_link_row(conn, notice_id: str, version: int) -> bool:
@@ -244,16 +262,38 @@ def _sync_notices_current_project(conn, project_id: str, project: dict) -> None:
 
 def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = None):
     identity, status = _identity(revision, notice)
-    if notice["version"] > 1:
-        if resolution_rule is not None:
-            if _has_confirmed_prior_link(conn, notice["id"]):
-                identity, status = None, "pending_revision"
-        else:
-            if _has_confirmed_prior_link(conn, notice["id"]) or not _has_any_prior_link_row(conn, notice["id"], notice["version"]):
-                # 保留已确认聚合依据不变；无前序关联行的历史v2补回填亦保守保持 pending_revision。
-                identity, status = None, "pending_revision"
     project_id, project, active_project = None, None, None
-    if identity:
+    stage_refreshed = False
+    if notice["version"] > 1:
+        prior_pid = _confirmed_prior_project_id(conn, notice["id"])
+        if prior_pid is not None:
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + prior_pid})
+            prev = fact_version(conn, prior_pid)
+            proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id=:p"), {"p": prior_pid}).first()
+            if prev and proj_row and not is_junk_project_code((prev.get("project_code") or {}).get("value")):
+                members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+                    JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
+                    WHERE d.project_id=:p AND d.project_version=:v"""),
+                    {"p": prior_pid, "v": prev["version"]}).scalars().all()
+                if notice["id"] in {m["id"] for m in members}:
+                    updated_members = [m for m in members if m["id"] != notice["id"]] + [notice]
+                    if compute_project_stage(updated_members) != prev.get("stage"):
+                        project = _write_project(conn, revision, notice, prior_pid, members, prev, proj_row.source_id, proj_row.source_key)
+                        active_project = project or prev
+                        project_id = prior_pid
+                        identity, status = None, "confirmed"
+                        stage_refreshed = True
+                        if active_project:
+                            _sync_notices_current_project(conn, project_id, active_project)
+                        if project and prev.get("stage") != project["stage"]:
+                            _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
+                                  **{"from": prev.get("stage"), "to": project["stage"]})
+            if not stage_refreshed:
+                identity, status = None, "pending_revision"
+        elif resolution_rule is None and not _has_any_prior_link_row(conn, notice["id"], notice["version"]):
+            # 保留已确认聚合依据不变；无前序关联行的历史v2补回填亦保守保持 pending_revision。
+            identity, status = None, "pending_revision"
+    if identity and not stage_refreshed:
         namespace, buyer_key, code = identity
         lock = json.dumps(identity, ensure_ascii=False)
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + lock})
@@ -264,6 +304,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             project_id = ids.new("pp")
             conn.execute(text("""INSERT INTO dom_project_keys VALUES (:n,:b,:c,:p,:r)"""),
                          {"n": namespace, "b": buyer_key, "c": code, "p": project_id, "r": RULE})
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
         prev = fact_version(conn, project_id)
         members = []
         if prev:

@@ -14,6 +14,7 @@ from miaoqia.kernel import db, reqctx
 from miaoqia.sdk.derivation import fingerprint
 
 from ..api import Basis, FactRead, Page
+from ..domain.notice_projection import is_junk_project_code
 from ..domain.views import bid_result_units
 from .facts import fact_version
 
@@ -337,6 +338,8 @@ class Queries:
         links: dict[str, dict] = {}
         for notice_id, project_id, content in rows:
             if not isinstance(content, dict) or content.get("classification") != "public":
+                continue
+            if is_junk_project_code((content.get("project_code") or {}).get("value")):
                 continue
             proj_rights = set(content.get("rights_tags") or ())
             if not proj_rights or not proj_rights <= notice_rights.get(notice_id, set()):

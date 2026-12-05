@@ -485,3 +485,57 @@ def test_migration_0003_backfills_derived_award_amount_and_clears_dirty_values(p
         command.upgrade(cfg, "head")
     finally:
         dom_app.close()
+
+
+def test_wave1_cny_cap_wanyuan_typo_published_at_and_fallback_stage(tmp_path):
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        derive_fallback_project_stage,
+        sanitize_published_at,
+    )
+
+    assert derive_fallback_project_stage({"notice_type": "tender"}) == "announced"
+    assert derive_fallback_project_stage({"notice_type": "intent"}) == "intent"
+    assert derive_fallback_project_stage({"notice_type": "amendment"}) == "amended"
+    assert derive_fallback_project_stage({"notice_type": "candidate"}) == "candidate_published"
+    assert derive_fallback_project_stage({"notice_type": "award"}) == "awarded"
+    assert derive_fallback_project_stage({"notice_type": "contract"}) == "contracted"
+    assert derive_fallback_project_stage({"notice_type": "failure"}) == "failed"
+    assert derive_fallback_project_stage({"notice_type": "termination"}) == "terminated"
+    assert derive_fallback_project_stage({"notice_type": "acceptance"}) == "accepted"
+    assert derive_fallback_project_stage({"notice_type": "acceptance", "acceptance": {"result": "partial"}}) == "partially_accepted"
+    assert derive_fallback_project_stage({"notice_type": "acceptance", "acceptance": {"result": "failed"}}) == "acceptance_failed"
+
+    obs = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    assert sanitize_published_at(datetime(2009, 12, 31, tzinfo=timezone.utc), obs) is None
+    assert sanitize_published_at(datetime(2029, 10, 29, tzinfo=timezone.utc), obs) is None
+    valid_pub = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    assert sanitize_published_at(valid_pub, obs) == valid_pub
+
+    # 1) >=100亿 wanyuan typo rejected, >500亿 rejected, 500亿 exactly accepted.
+    typo_fact = _sample_award_fact(
+        award_amount={"value": "152445376900", "currency": "CNY", "raw": "15244537.69万元"},
+    )
+    typo_fact["budget"] = {"value": "50000000001", "currency": "CNY", "raw": "50000000001元"}
+    typo_fact["published_at"] = {"value": "2029-10-29T00:00:00Z", "precision": "second", **_prov()}
+    row_typo = extract_notice_current(typo_fact, source_id="src-test")
+    assert row_typo["award_amount_cny"] is None
+    assert row_typo["budget_cny"] is None
+    assert row_typo["published_at"] is None
+    assert row_typo["project_stage"] == "awarded"
+
+    valid_cap_fact = _sample_award_fact(
+        award_amount={"value": "50000000000", "currency": "CNY", "raw": "500亿元"},
+    )
+    valid_cap_fact["published_at"] = {"value": "2026-01-01T00:00:00Z", "precision": "second", **_prov()}
+    valid_cap_fact["observed_at"] = "2026-01-02T00:00:00Z"
+    row_cap = extract_notice_current(valid_cap_fact, source_id="src-test")
+    assert row_cap["award_amount_cny"] == Decimal("50000000000")
+    assert row_cap["published_at"] is not None
+
+    # Multi-lot derived award sum > 500亿 is also suppressed in extract_notice_current.
+    multi_over_fact = _sample_award_fact()
+    multi_over_fact["lots"] = [
+        {"lot_key": "1", "bid_results": [{"id": "bdr_1", "stage": "award", "price_kind": "total", "price": {"value": "30000000000", "currency": "CNY", "prov": _prov()}}]},
+        {"lot_key": "2", "bid_results": [{"id": "bdr_2", "stage": "award", "price_kind": "total", "price": {"value": "30000000000", "currency": "CNY", "prov": _prov()}}]},
+    ]
+    assert extract_notice_current(multi_over_fact, source_id="src-test")["award_amount_cny"] is None

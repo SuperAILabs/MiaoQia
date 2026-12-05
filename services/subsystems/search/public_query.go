@@ -97,9 +97,16 @@ func openSearchSort(sort api.PublicSort) []any {
 	}
 }
 
-func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool) map[string]any {
+func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
-	if defaultNoticeKind && q.Kind == "" {
+	if len(allowedSources) > 0 && allowedSources[0] != nil {
+		if len(allowedSources[0]) == 0 {
+			filters = append(filters, map[string]any{"match_none": map[string]any{}})
+		} else {
+			filters = append(filters, terms("source_ids", allowedSources[0]))
+		}
+	}
+	if (defaultNoticeKind || len(q.ExcludeProjectStages) > 0) && q.Kind == "" {
 		filters = append(filters, term("ref.kind", string(api.PublicNotice)))
 	}
 	for _, field := range []struct{ name, value string }{
@@ -229,22 +236,29 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool) map[string]
 	} else if len(must) > 1 {
 		query["must"] = must
 	}
-	if len(q.ExcludeKeywords) > 0 {
-		mustNot := make([]any, 0, len(q.ExcludeKeywords))
-		for _, kw := range q.ExcludeKeywords {
-			mustNot = append(mustNot, keywordMatchClause(kw))
-		}
+	var mustNot []any
+	for _, kw := range q.ExcludeKeywords {
+		mustNot = append(mustNot, keywordMatchClause(kw))
+	}
+	if len(q.ExcludeProjectStages) > 0 {
+		mustNot = append(mustNot, terms("project_stage", q.ExcludeProjectStages))
+	}
+	if len(mustNot) > 0 {
 		query["must_not"] = mustNot
 	}
 	return query
 }
 
 // The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int) (publicFindResult, error) {
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, allowedSources ...[]string) (publicFindResult, error) {
 	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
 		return publicFindResult{}, nil
 	}
-	query := buildPublicBoolQuery(q, groupBy == api.PublicGroupByProject)
+	var srcFilter []string
+	if len(allowedSources) > 0 {
+		srcFilter = allowedSources[0]
+	}
+	query := buildPublicBoolQuery(q, groupBy == api.PublicGroupByProject, srcFilter)
 	size := maxPublicCandidates
 	if groupBy == api.PublicGroupByProject {
 		size = min(maxPublicCandidates, maxCollapseWindow-from)
@@ -643,6 +657,13 @@ func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.ProjectID = strings.TrimSpace(q.ProjectID)
 	q.ProjectStage = strings.TrimSpace(q.ProjectStage)
+	if len(q.ExcludeProjectStages) > 0 {
+		trimmed := make([]string, len(q.ExcludeProjectStages))
+		for i, s := range q.ExcludeProjectStages {
+			trimmed[i] = strings.TrimSpace(s)
+		}
+		q.ExcludeProjectStages = trimmed
+	}
 	return q
 }
 
@@ -704,7 +725,20 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		anchored := time.Now().UTC().Truncate(time.Second)
 		token.AnchoredAt = &anchored
 	}
-	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset)
+	var allowedSources []string
+	if provider, ok := s.authority.(api.PublicSourceScopeProvider); ok {
+		allowedSources, err = provider.AllowedPublicSources(ctx)
+		if errors.Is(err, api.ErrPublicDenied) {
+			return api.PublicSearchPage{}, api.ErrPublicDenied
+		}
+		if err != nil {
+			return api.PublicSearchPage{}, api.ErrPublicUnavailable
+		}
+		if allowedSources == nil {
+			allowedSources = []string{}
+		}
+	}
+	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, allowedSources)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		return api.PublicSearchPage{}, api.ErrPublicCursor
 	}
@@ -758,7 +792,7 @@ func validPublicQueryFilters(q api.PublicQuery) bool {
 	for _, list := range [][]string{
 		q.KeywordsAny, q.KeywordsAll, q.ExcludeKeywords, q.TitleKeywords,
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
-		q.Categories, q.Methods, q.TradingSystems, q.ProjectStages, q.Tags, q.EvaluationMethods,
+		q.Categories, q.Methods, q.TradingSystems, q.ProjectStages, q.ExcludeProjectStages, q.Tags, q.EvaluationMethods,
 	} {
 		if len(list) > maxPublicFilterItems {
 			return false

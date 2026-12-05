@@ -1296,6 +1296,7 @@ type PublicAnalyticsRequestQuery struct {
 	ProjectID             OptString                          `json:"project_id"`
 	ProjectStage          OptString                          `json:"project_stage"`
 	ProjectStages         []string                           `json:"project_stages"`
+	ExcludeProjectStages  []string                           `json:"exclude_project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -1558,6 +1559,11 @@ func (s *PublicAnalyticsRequestQuery) GetProjectStages() []string {
 	return s.ProjectStages
 }
 
+// GetExcludeProjectStages returns the value of ExcludeProjectStages.
+func (s *PublicAnalyticsRequestQuery) GetExcludeProjectStages() []string {
+	return s.ExcludeProjectStages
+}
+
 // SetKind sets the value of Kind.
 func (s *PublicAnalyticsRequestQuery) SetKind(val OptPublicAnalyticsRequestQueryKind) {
 	s.Kind = val
@@ -1816,6 +1822,11 @@ func (s *PublicAnalyticsRequestQuery) SetProjectStage(val OptString) {
 // SetProjectStages sets the value of ProjectStages.
 func (s *PublicAnalyticsRequestQuery) SetProjectStages(val []string) {
 	s.ProjectStages = val
+}
+
+// SetExcludeProjectStages sets the value of ExcludeProjectStages.
+func (s *PublicAnalyticsRequestQuery) SetExcludeProjectStages(val []string) {
+	s.ExcludeProjectStages = val
 }
 
 type PublicAnalyticsRequestQueryKind string
@@ -3299,6 +3310,7 @@ type PublicSearchRequestQuery struct {
 	ProjectID             OptString                       `json:"project_id"`
 	ProjectStage          OptString                       `json:"project_stage"`
 	ProjectStages         []string                        `json:"project_stages"`
+	ExcludeProjectStages  []string                        `json:"exclude_project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -3561,6 +3573,11 @@ func (s *PublicSearchRequestQuery) GetProjectStages() []string {
 	return s.ProjectStages
 }
 
+// GetExcludeProjectStages returns the value of ExcludeProjectStages.
+func (s *PublicSearchRequestQuery) GetExcludeProjectStages() []string {
+	return s.ExcludeProjectStages
+}
+
 // SetKind sets the value of Kind.
 func (s *PublicSearchRequestQuery) SetKind(val OptPublicSearchRequestQueryKind) {
 	s.Kind = val
@@ -3819,6 +3836,11 @@ func (s *PublicSearchRequestQuery) SetProjectStage(val OptString) {
 // SetProjectStages sets the value of ProjectStages.
 func (s *PublicSearchRequestQuery) SetProjectStages(val []string) {
 	s.ProjectStages = val
+}
+
+// SetExcludeProjectStages sets the value of ExcludeProjectStages.
+func (s *PublicSearchRequestQuery) SetExcludeProjectStages(val []string) {
+	s.ExcludeProjectStages = val
 }
 
 type PublicSearchRequestQueryKind string

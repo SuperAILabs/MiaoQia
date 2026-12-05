@@ -69,9 +69,13 @@ fixtures:
         project_id: pp_00000000000000000000000001
         project_stage: awarded
         project_stages: [announced, awarded]
+        exclude_project_stages: [failed, terminated]
     - op: add
       path: /group_by
       value: project
+  - name: 排除项目阶段不能为空字符串
+    valid: false
+    patch: [{op: add, path: /query/exclude_project_stages, value: ['']}]
   - name: 意图排序与关键词列表组合校验
     valid: true
     patch:

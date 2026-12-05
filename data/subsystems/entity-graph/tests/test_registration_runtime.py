@@ -213,7 +213,8 @@ def test_search_owner_replays_confirmed_organization_and_cross_owner_revocation(
         export.confirm(deadline=deadline())
         assert export.mutations == live.mutations == [{
             "ref": {"id": org.org_id, "version": "1", "domain": "INF-ORG", "kind": "entity"},
-            "revision": 1, "withdrawn": False, "title": NAME, "identifiers": [org.org_id, USCC.value],
+            "revision": 1, "withdrawn": False, "source_ids": [SOURCE],
+            "title": NAME, "identifiers": [org.org_id, USCC.value],
         }]
 
     plane.change_rights("revoke_public", 0)

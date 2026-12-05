@@ -16,12 +16,12 @@ def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str) 
         text("""
             INSERT INTO dom_proc_notices_current (
                 fact_id, current_version, source_id, notice_type, trading_system, method,
-                procurement_category, title, project_code, project_id, buyer_name, buyer_uscc,
+                procurement_category, title, project_code, project_id, project_stage, buyer_name, buyer_uscc,
                 winner_names, winner_usccs, categories, region_code, budget_cny, award_amount_cny,
                 published_at, bid_submission_at, observed_at, recorded_at
             ) VALUES (
                 :fact_id, :current_version, :source_id, :notice_type, :trading_system, :method,
-                :procurement_category, :title, :project_code, :project_id, :buyer_name, :buyer_uscc,
+                :procurement_category, :title, :project_code, :project_id, :project_stage, :buyer_name, :buyer_uscc,
                 :winner_names, :winner_usccs, :categories, :region_code, :budget_cny, :award_amount_cny,
                 :published_at, :bid_submission_at, :observed_at, :recorded_at
             )
@@ -35,6 +35,11 @@ def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str) 
                 title                = EXCLUDED.title,
                 project_code         = EXCLUDED.project_code,
                 project_id           = COALESCE(EXCLUDED.project_id, dom_proc_notices_current.project_id),
+                project_stage        = CASE
+                    WHEN COALESCE(EXCLUDED.project_id, dom_proc_notices_current.project_id) IS NULL
+                    THEN EXCLUDED.project_stage
+                    ELSE COALESCE(dom_proc_notices_current.project_stage, EXCLUDED.project_stage)
+                END,
                 buyer_name           = EXCLUDED.buyer_name,
                 buyer_uscc           = EXCLUDED.buyer_uscc,
                 winner_names         = EXCLUDED.winner_names,

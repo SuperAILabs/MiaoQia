@@ -16,6 +16,7 @@
 //	MIAOQIA_GATEWAY_ISSUER / MIAOQIA_GATEWAY_AUDIENCE   HTTPS Keycloak realm与资源受众
 //	MIAOQIA_GATEWAY_CURSOR_KEY    对象页分区游标的签名密钥（base64，至少32字节，全部api实例相同）；仅development可缺省
 //	MIAOQIA_GATEWAY_DATA_API_URL data-api 内部读取地址；设置后装配 A02 对象与证据读取
+//	MIAOQIA_GATEWAY_PUBLIC_SEARCH_URL  public-search-api 地址（HTTPS）；设置后网关代理 POST /v1/search 与 /v1/search/analytics
 //	MIAOQIA_WEB_DEV_TOKEN_URL    开发环境登录签发端点；仅development的 /auth/dev-login 使用
 //	MIAOQIA_WEB_DEV_SUBJECT/TENANT/CELL 开发环境登录缺省身份；生产环境不启用 dev-login
 //	MIAOQIA_CHANNELS_SIGNING_KEY  简报卡片动作令牌与简报历史游标的签名密钥（base64，至少32字节，全部实例相同）；仅development可缺省

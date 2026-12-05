@@ -134,6 +134,9 @@ func ModuleWith(adapters Adapters) runtime.Module {
 		svc.Evidence = api.NotWiredEvidence{}
 	}
 	coverageFromCommerce := svc.Entitlements == nil
+	var searchProxy http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeGatewayProblem(w, http.StatusServiceUnavailable, "search_unavailable")
+	})
 	return runtime.Module{
 		Name:     api.Name,
 		Database: "gwy",
@@ -176,6 +179,10 @@ func ModuleWith(adapters Adapters) runtime.Module {
 			if err != nil {
 				return err
 			}
+			searchProxy, err = newPublicSearchProxy(env)
+			if err != nil {
+				return err
+			}
 			svc.DB, svc.Authz, svc.Meter, svc.Signals, svc.Context, svc.Log, svc.CursorKey, svc.Presets = env.DB, a, meter, signals, reader, env.Log, key, presets
 			return nil
 		},
@@ -185,6 +192,8 @@ func ModuleWith(adapters Adapters) runtime.Module {
 				panic(err)
 			}
 			mountPublicRoutes(public, pub)
+			public.Handle("POST /v1/search", searchProxy)
+			public.Handle("POST /v1/search/analytics", searchProxy)
 		},
 	}
 }

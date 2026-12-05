@@ -7,7 +7,7 @@ Strictly preserves MiaoQia's semantic invariants:
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import re
 
@@ -19,7 +19,15 @@ MAX_SEARCH_LIST_BYTES = 2048
 MAX_NOTICE_RICH_LIST_BYTES = 8192
 MAX_SEARCH_TEXT_ITEM_BYTES = 1024
 MAX_SEARCH_SCOPE_ITEM_BYTES = 2048
-MAX_CNY_AMOUNT = Decimal("1000000000000000")
+MAX_CNY_AMOUNT = Decimal("50000000000")
+_MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
+_WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
+_JUNK_PROJECT_CODES = frozenset({
+    "/", "-", "—", "--", "无", "暂无", "空", "不详",
+    "见附件", "详见附件", "无编号", "暂无编号", "未编号",
+    "null", "none", "n/a", "na",
+})
+_PROJECT_CODE_CORE_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff]")
 _NEGATED_SME_MARKERS = (
     "非专门面向",
     "不属于专门面向",
@@ -299,6 +307,64 @@ def _text_value(obj: object) -> str | None:
     return None
 
 
+def is_junk_project_code(code: str | None) -> bool:
+    """Reject meaningless placeholders or <4-char project codes that cause false collapses."""
+    if not isinstance(code, str):
+        return True
+    cleaned = code.strip()
+    if not cleaned or cleaned.lower() in _JUNK_PROJECT_CODES:
+        return True
+    core = _PROJECT_CODE_CORE_RE.sub("", cleaned)
+    if len(core) < 4 or len(set(core)) == 1:
+        return True
+    return False
+
+
+def derive_fallback_project_stage(fact: dict) -> str:
+    """Derive canonical project_stage from an unlinked notice's own notice_type without fabricating project_id."""
+    nt = fact.get("notice_type")
+    if nt == "acceptance":
+        res = ((fact.get("acceptance") or {}).get("result") or "")
+        if res == "failed":
+            return "acceptance_failed"
+        if res == "partial":
+            return "partially_accepted"
+        return "accepted"
+    if nt == "contract":
+        return "contracted"
+    if nt == "award":
+        return "awarded"
+    if nt == "termination":
+        return "terminated"
+    if nt == "failure":
+        return "failed"
+    if nt == "candidate":
+        return "candidate_published"
+    if nt == "framework":
+        return "shortlisted"
+    if nt in ("amendment", "clarification"):
+        return "amended"
+    if nt in (
+        "tender", "prequalification", "inquiry", "consultation",
+        "negotiation", "single_source", "price_limit", "supplier_enrollment",
+    ):
+        return "announced"
+    if nt in ("intent", "plan"):
+        return "intent"
+    return ""
+
+
+def sanitize_published_at(published_at: datetime | None, observed_at: datetime | None) -> datetime | None:
+    """Reject pre-2010 or >observed_at+7d OCR/source year hallucinations so effective_published_at falls back to observed_at."""
+    if published_at is None or published_at.tzinfo is None:
+        return None
+    if published_at < _MIN_VALID_PUBLISHED_AT:
+        return None
+    if observed_at is not None and observed_at.tzinfo is not None and published_at > observed_at + timedelta(days=7):
+        return None
+    return published_at
+
+
 def _safe_project_code(obj: object) -> str | None:
     cleaned = _text_value(obj)
     if cleaned is None:
@@ -486,7 +552,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     ranked_candidates: list[tuple[int, list[str]]] = []
     categories: list[str] = []
     seen_categories: set[str] = set()
-    published_at_dt = _instant_dt(fact.get("published_at"))
+    observed_at_dt = _instant_dt(fact.get("observed_at"))
+    published_at_dt = sanitize_published_at(_instant_dt(fact.get("published_at")), observed_at_dt)
     bid_submission_at: datetime | None = None
     doc_obtain_end_at: datetime | None = None
 
@@ -800,8 +867,12 @@ def _cny_decimal(obj: object) -> Decimal | None:
         val = Decimal(raw.strip())
     except InvalidOperation:
         return None
-    if not val.is_finite():
+    if not val.is_finite() or val < Decimal(0) or val > MAX_CNY_AMOUNT:
         return None
+    if val >= Decimal("10000000000"):
+        raw_text = obj.get("raw")
+        if isinstance(raw_text, str) and "万元" in raw_text and _WANYUAN_TYPO_RE.search(raw_text):
+            return None
     return val
 
 
@@ -840,6 +911,8 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         if price is None:
             return None
         total += price
+    if total > MAX_CNY_AMOUNT:
+        return None
     return total
 
 
@@ -958,7 +1031,11 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
     ranked_candidates: list[tuple[int, list[str]]] = []
     categories: list[str] = []
     seen_categories: set[str] = set()
-    published_at_dt = _instant_dt(fact.get("published_at"))
+    observed_at = _instant_dt(fact.get("observed_at"))
+    recorded_at = _instant_dt(fact.get("recorded_at"))
+    if observed_at is None or recorded_at is None:
+        raise ValueError("notice fact requires observed_at and recorded_at")
+    published_at_dt = sanitize_published_at(_instant_dt(fact.get("published_at")), observed_at)
     bid_submission_at: datetime | None = None
 
     for sc in fact.get("subject_categories") or []:
@@ -992,10 +1069,6 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
     title = _text_value(fact.get("title")) or ""
-    observed_at = _instant_dt(fact.get("observed_at"))
-    recorded_at = _instant_dt(fact.get("recorded_at"))
-    if observed_at is None or recorded_at is None:
-        raise ValueError("notice fact requires observed_at and recorded_at")
 
     return {
         "fact_id": fact["id"],
@@ -1008,6 +1081,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "title": title,
         "project_code": _safe_project_code(fact.get("project_code")),
         "project_id": fact.get("project_id"),
+        "project_stage": derive_fallback_project_stage(fact) or None,
         "buyer_name": _safe_buyer_name(buyer),
         "buyer_uscc": buyer.get("uscc") if isinstance(buyer.get("uscc"), str) else None,
         "winner_names": winner_names,
@@ -1016,7 +1090,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "region_code": location.get("code") if isinstance(location.get("code"), str) else None,
         "budget_cny": _cny_decimal(fact.get("budget")),
         "award_amount_cny": _derive_award_amount_cny(fact),
-        "published_at": _instant_dt(fact.get("published_at")),
+        "published_at": published_at_dt,
         "bid_submission_at": bid_submission_at,
         "observed_at": observed_at,
         "recorded_at": recorded_at,

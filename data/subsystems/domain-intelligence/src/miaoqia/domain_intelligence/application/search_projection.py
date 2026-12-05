@@ -15,7 +15,12 @@ from miaoqia.sdk.derivation import fingerprint
 
 from ..api import FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
-from ..domain.notice_projection import extract_search_metadata_fields
+from ..domain.notice_projection import (
+    derive_fallback_project_stage,
+    extract_search_metadata_fields,
+    is_junk_project_code,
+    sanitize_published_at,
+)
 from . import requirements
 
 DOMAIN = "INF-PROC"
@@ -112,12 +117,20 @@ def _chunk_metadata(fact):
         if value:
             fields[key] = value
     # The project's first_published_at is a different field from the notice's publication.
+    obs_raw = fact.get("observed_at")
+    obs_dt = None
+    if isinstance(obs_raw, str) and obs_raw.strip():
+        obs_dt = datetime.fromisoformat(obs_raw.strip().replace("Z", "+00:00"))
+        if obs_dt.tzinfo is None:
+            raise ProjectionUnavailable("stored observation time lacks timezone")
     published = _wrapped(fact, "published_at")
     if published:
         dt = datetime.fromisoformat(published.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             raise ProjectionUnavailable("stored publication time lacks timezone")
-        fields["published_at"] = dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        dt = sanitize_published_at(dt, obs_dt)
+        if dt is not None:
+            fields["published_at"] = dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     return fields
 
 
@@ -429,6 +442,8 @@ class Projection:
         ).scalar_one_or_none()
         if not isinstance(proj_content, dict):
             return None
+        if is_junk_project_code((proj_content.get("project_code") or {}).get("value")):
+            return None
         try:
             proj_sources = _sources(conn, proj_content)
         except ProvenanceIntegrityError:
@@ -455,12 +470,17 @@ class Projection:
             "withdrawn": not live,
         }
         if live:
+            mutation["source_ids"] = sorted(sources)
             mutation.update(_metadata(fact))
             if kind == "notice":
                 mutation["project_group_key"] = fact_id
                 proj_meta = self._resolve_notice_project(conn, fact, approved_sources)
                 if proj_meta:
                     mutation.update(proj_meta)
+                else:
+                    fallback_stage = derive_fallback_project_stage(fact)
+                    if fallback_stage:
+                        mutation["project_stage"] = fallback_stage
         texts = ()
         if live and kind == "notice" and self.notice_chunks is not None:
             document = self.notice_chunks.read(
@@ -478,6 +498,7 @@ class Projection:
             piece = {"ref": {**mutation["ref"], "kind": "chunk", "id": f"{fact_id}~{ordinal:02d}"},
                      "withdrawn": ordinal >= len(texts)}
             if not piece["withdrawn"]:
+                piece["source_ids"] = sorted(sources)
                 piece.update({k: chunk_meta[k] for k in ("identifiers", "region", "notice_type", "published_at")
                               if k in chunk_meta})
                 piece["identifiers"] = [*piece["identifiers"], piece["ref"]["id"]]

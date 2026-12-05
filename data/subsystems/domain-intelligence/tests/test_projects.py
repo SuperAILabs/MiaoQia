@@ -324,3 +324,58 @@ def test_identity_rejects_oversized_buyer_and_project_code_safely(plane):
             ORDER BY f.source_key
         """)).scalars().all()
     assert statuses == ["pending_buyer", "pending_project_code"]
+
+
+def test_wave1_junk_code_buyer_normalization_and_v2_stage_refresh(plane):
+    from miaoqia.domain_intelligence.domain.notice_projection import is_junk_project_code
+    from miaoqia.kernel import ids
+
+    for junk in ("/", "无", "暂无", "TJ9", "__________", "123", "A-1", "见附件"):
+        assert is_junk_project_code(junk) is True
+    for valid in ("XCXCG-2025-008", "2026-001", "项目202601"):
+        assert is_junk_project_code(valid) is False
+
+    tender, award = _revisions(plane)
+
+    # 1) Junk project_code ("/") is rejected -> stays pending_project_code, no project created.
+    junk_facts = copy.deepcopy(list(tender.facts))
+    junk_facts[0]["project_code"]["value"] = "/"
+    _materialize(plane, dataclasses.replace(
+        tender, id=ids.new("exr"), source_key="junk-slash", facts=tuple(junk_facts),
+    ))
+    assert _projects(plane) == ()
+
+    # 2) Same-source buyer whitespace + full/half-width parentheses normalize together, and v2 refreshes project stage.
+    t_facts = copy.deepcopy(list(tender.facts))
+    t_facts[0]["project_code"]["value"] = "W1-NORM-001"
+    t_facts[0]["buyer"]["name_raw"] = " 宣城市  水务局 (本级) "
+    _materialize(plane, dataclasses.replace(
+        tender, id=ids.new("exr"), source_key="norm-pair-1", facts=tuple(t_facts),
+    ))
+    a_facts = copy.deepcopy(list(award.facts))
+    a_facts[0]["project_code"]["value"] = "W1-NORM-001"
+    a_facts[0]["buyer"]["name_raw"] = "宣城市 水务局 （本级）"
+    _materialize(plane, dataclasses.replace(
+        award, id=ids.new("exr"), source_id=tender.source_id, source_key="norm-pair-2", facts=tuple(a_facts),
+    ))
+    (proj_norm,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-NORM-001"]
+    assert proj_norm["stage"] == "awarded"
+    assert len(proj_norm["notice_ids"]) == 2
+
+    # 3) Single-notice v2 updating notice_type from tender -> award refreshes the project stage.
+    v1_facts = copy.deepcopy(list(tender.facts))
+    v1_facts[0]["project_code"]["value"] = "W1-V2-STAGE"
+    _materialize(plane, dataclasses.replace(
+        tender, id=ids.new("exr"), source_key="v2-stage-key", facts=tuple(v1_facts),
+    ))
+    (proj_v1,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-V2-STAGE"]
+    assert proj_v1["stage"] == "announced"
+
+    v2_facts = copy.deepcopy(list(award.facts))
+    v2_facts[0]["project_code"]["value"] = "W1-V2-STAGE"
+    _materialize(plane, dataclasses.replace(
+        award, id=ids.new("exr"), source_id=tender.source_id, source_key="v2-stage-key", facts=tuple(v2_facts),
+    ))
+    (proj_v2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-V2-STAGE"]
+    assert proj_v2["id"] == proj_v1["id"]
+    assert proj_v2["stage"] == "awarded"

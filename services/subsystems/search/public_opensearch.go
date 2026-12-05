@@ -64,6 +64,7 @@ type PublicMutation struct {
 	Ref                   api.PublicRef
 	Revision              int64
 	Withdrawn             bool
+	SourceIDs             []string
 	Identifiers           []string
 	Region                string
 	NoticeType            string
@@ -112,6 +113,7 @@ type publicDocument struct {
 	Ref                   api.PublicRef `json:"ref"`
 	Key                   string        `json:"key"`
 	Withdrawn             bool          `json:"withdrawn"`
+	SourceIDs             []string      `json:"source_ids,omitempty"`
 	Identifiers           []string      `json:"identifiers,omitempty"`
 	Region                []string      `json:"region,omitempty"`
 	NoticeType            string        `json:"notice_type,omitempty"`
@@ -220,6 +222,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 			(m.ProjectNoticeCount != nil && *m.ProjectNoticeCount < 1) {
 			return publicDocument{}, errors.New("search: projection amount or project count out of bounds")
 		}
+		doc.SourceIDs = m.SourceIDs
 		doc.Identifiers = m.Identifiers
 		doc.Region = regionHierarchy(m.Region)
 		doc.NoticeType = m.NoticeType
@@ -297,6 +300,7 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      }},
 	      "key": {"type": "keyword"},
 	      "withdrawn": {"type": "boolean"},
+	      "source_ids": {"type": "keyword"},
 	      "identifiers": {"type": "keyword"},
 	      "region": {"type": "keyword"},
 	      "notice_type": {"type": "keyword"},

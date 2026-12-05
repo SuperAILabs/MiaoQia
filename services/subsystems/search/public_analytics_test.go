@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -321,5 +322,41 @@ func TestPublicAnalyticsFailClosedAndValidation(t *testing.T) {
 		if _, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}}); !errors.Is(err, api.ErrPublicUnavailable) {
 			t.Fatalf("mode=%s: expected ErrPublicUnavailable, got %v", m, err)
 		}
+	}
+
+	// PublicSourceScopeProvider injects source_ids terms/match_none into analytics OpenSearch DSL.
+	var capturedAnalyticsDSL string
+	scopeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias") {
+			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/_search") {
+			raw, _ := io.ReadAll(r.Body)
+			capturedAnalyticsDSL = string(raw)
+			_, _ = w.Write([]byte(`{"_shards":{"failed":0},"hits":{"total":{"value":0,"relation":"eq"},"hits":[]},"aggregations":{"total_projects":{"value":0},"amount_stats":{"count":0,"sum":0}}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer scopeSrv.Close()
+	scopeIdx, _ := NewPublicOpenSearch(scopeSrv.URL, "t", scopeSrv.Client())
+	scopedAnalyzer, err := NewPublicAnalyzer(scopeIdx, scopedPublicAuthority{
+		publicAuthorityFunc: func(context.Context, api.PublicQuery, []api.PublicRef) ([]api.PublicHit, error) {
+			return nil, nil
+		},
+		allowed: func(context.Context) ([]string, error) { return []string{"anhui-open"}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scopedAnalyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query: api.PublicQuery{Region: "340000", ExcludeProjectStages: []string{"awarded"}},
+	}); err != nil {
+		t.Fatalf("scoped Analyze failed: %v", err)
+	}
+	if !strings.Contains(capturedAnalyticsDSL, `"terms":{"source_ids":["anhui-open"]}`) ||
+		!strings.Contains(capturedAnalyticsDSL, `"terms":{"project_stage":["awarded"]}`) {
+		t.Fatalf("analytics DSL missing source_ids or exclude_project_stages: %s", capturedAnalyticsDSL)
 	}
 }

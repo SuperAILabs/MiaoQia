@@ -241,7 +241,7 @@ class Projection:
         dto = {"ref": {"kind": "entity", "domain": "INF-ORG", "id": org.org_id, "version": str(version)},
                "withdrawn": not live}
         if live:
-            dto.update(title=org.name, identifiers=[org.org_id, org.identifier.value])
+            dto.update(title=org.name, identifiers=[org.org_id, org.identifier.value], source_ids=[org.source.source_id])
         digest = fingerprint(dto)
         revision = old.revision if old else 0
         if old is None or old.digest != digest:

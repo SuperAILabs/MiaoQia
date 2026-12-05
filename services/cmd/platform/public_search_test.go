@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/superailabs/miaoqia/services/contracts"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
 	"github.com/superailabs/miaoqia/services/kernel/binding"
@@ -684,10 +685,18 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	}
 
 	// decodePublicMutationPage accepts rich metadata on active notices and rejects metadata on withdrawn tombstones.
-	goodPayload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicNotice + `"],"region":"430406","notice_type":"award","procurement_category":"services","categories":["security_weak_current"],"method":"open_tender","trading_system":"government_procurement","buyer":"衡阳市中心医院","winners":["中软国际科技服务有限公司"],"budget_cny":2500000,"award_amount_cny":2380000.5,"bid_submission_at":"2026-12-10T01:30:00Z","title":"标题"}]}`
+	goodPayload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":1,"withdrawn":false,"source_ids":["synthetic"],"identifiers":["` + testPublicNotice + `"],"region":"430406","notice_type":"award","procurement_category":"services","categories":["security_weak_current"],"method":"open_tender","trading_system":"government_procurement","buyer":"衡阳市中心医院","winners":["中软国际科技服务有限公司"],"budget_cny":2500000,"award_amount_cny":2380000.5,"bid_submission_at":"2026-12-10T01:30:00Z","title":"标题"}]}`
 	page, err := decodePublicMutationPage(strings.NewReader(goodPayload), "")
-	if err != nil || len(page.Mutations) != 1 || page.Mutations[0].Buyer != "衡阳市中心医院" || page.Mutations[0].BudgetCNY == nil || *page.Mutations[0].BudgetCNY != 2500000 {
+	if err != nil || len(page.Mutations) != 1 || page.Mutations[0].Buyer != "衡阳市中心医院" || page.Mutations[0].BudgetCNY == nil || *page.Mutations[0].BudgetCNY != 2500000 || len(page.Mutations[0].SourceIDs) != 1 {
 		t.Fatalf("decode rich metadata mutation: page=%+v err=%v", page, err)
+	}
+	missingSource := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":1,"withdrawn":false,"identifiers":["` + testPublicNotice + `"],"title":"标题"}]}`
+	if _, err := decodePublicMutationPage(strings.NewReader(missingSource), ""); err == nil {
+		t.Fatal("active mutation missing source_ids was accepted")
+	}
+	withdrawnSource := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":2,"withdrawn":true,"source_ids":["synthetic"]}]}`
+	if _, err := decodePublicMutationPage(strings.NewReader(withdrawnSource), ""); err == nil {
+		t.Fatal("withdrawn tombstone with source_ids was accepted")
 	}
 	leakedTombstone := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"1"},"revision":2,"withdrawn":true,"buyer":"leaked"}]}`
 	if _, err := decodePublicMutationPage(strings.NewReader(leakedTombstone), ""); err == nil {
@@ -702,7 +711,7 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 		t.Fatal("organization mutation with procurement metadata was accepted")
 	}
 
-	// Verify exact sum-before-round (100.004 + 100.004 = 200.01), cumulative 1e15 cap, and result_details_pending suppression.
+	// Verify exact sum-before-round (100.004 + 100.004 = 200.01), cumulative 50_000_000_000 (500亿) cap, >=100亿 wanyuan typo guard, and result_details_pending suppression.
 	sumBeforeRound := publicFactFields{
 		NoticeType: "award",
 		Lots: []publicLotFields{{
@@ -720,10 +729,16 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 		t.Fatal("result_details_pending did not suppress derived award amount")
 	}
 	sumBeforeRound.ResultDetailsPending = false
-	sumBeforeRound.Lots[0].BidResults[0].Price.Value = "900000000000000"
-	sumBeforeRound.Lots[0].BidResults[1].Price.Value = "900000000000000"
+	sumBeforeRound.Lots[0].BidResults[0].Price.Value = "30000000000"
+	sumBeforeRound.Lots[0].BidResults[1].Price.Value = "30000000000"
 	if _, ok := sumBeforeRound.deriveAwardCNY(); ok {
-		t.Fatal("derived award sum exceeding 1e15 was accepted")
+		t.Fatal("derived award sum exceeding 50_000_000_000 was accepted")
+	}
+	if _, ok := parseCNYAmount(&publicMoneyField{Value: "152445376900", Currency: "CNY", Raw: "15244537.69万元"}); ok {
+		t.Fatal("wanyuan typo >=100亿 was accepted")
+	}
+	if amt, ok := parseCNYAmount(&publicMoneyField{Value: "12000000000", Currency: "CNY", Raw: "120亿元"}); !ok || amt != 12_000_000_000 {
+		t.Fatalf("valid 120亿元 failed: (%v, %v)", amt, ok)
 	}
 
 	// Verify Slice 2 rich fields: lot-sum budget/max_price fallback, effective amount, doc_obtain_end,
@@ -842,7 +857,7 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	}
 
 	// Verify decodePublicMutationPage accepts Slice 2 rich fields on notices and rejects them on tombstones/chunks/orgs.
-	s2Payload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"2"},"revision":2,"withdrawn":false,"identifiers":["` + testPublicNotice + `"],"single_source_supplier":"迈瑞医疗国际有限公司","lot_names":["超声影像核心包"],"item_names":["彩色多普勒超声诊断仪"],"item_specs":["Resona R9"],"brands":["迈瑞"],"requirements":["具备医疗器械经营许可证"],"scopes":["全院超声主机供货安装调试"],"sme_policies":["专门面向中小企业采购"],"evaluation_methods":["comprehensive_scoring"],"consortium_allowed":false,"authorization_required":true,"effective_amount_cny":3000000.01,"doc_obtain_end_at":"2026-12-05T09:00:00Z","title":"标题"}]}`
+	s2Payload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"2"},"revision":2,"withdrawn":false,"source_ids":["synthetic"],"identifiers":["` + testPublicNotice + `"],"single_source_supplier":"迈瑞医疗国际有限公司","lot_names":["超声影像核心包"],"item_names":["彩色多普勒超声诊断仪"],"item_specs":["Resona R9"],"brands":["迈瑞"],"requirements":["具备医疗器械经营许可证"],"scopes":["全院超声主机供货安装调试"],"sme_policies":["专门面向中小企业采购"],"evaluation_methods":["comprehensive_scoring"],"consortium_allowed":false,"authorization_required":true,"effective_amount_cny":3000000.01,"doc_obtain_end_at":"2026-12-05T09:00:00Z","title":"标题"}]}`
 	s2Page, err := decodePublicMutationPage(strings.NewReader(s2Payload), "")
 	if err != nil || len(s2Page.Mutations) != 1 || len(s2Page.Mutations[0].Brands) != 1 || s2Page.Mutations[0].AuthorizationRequired == nil || !*s2Page.Mutations[0].AuthorizationRequired {
 		t.Fatalf("decode Slice 2 mutation failed: page=%+v err=%v", s2Page, err)
@@ -1256,6 +1271,7 @@ func TestDecodePublicMutationPageSlice3A(t *testing.T) {
 			"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01M89W00000000000000000001", "version": "1"},
 			"revision": 1,
 			"withdrawn": false,
+			"source_ids": ["synthetic"],
 			"search_keywords": ["MRI", "核磁共振"],
 			"decision_brief": "` + brief1000 + `"
 		}]
@@ -1399,7 +1415,7 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	if obsHit.Summary == nil || obsHit.Summary.PublishedAt != nil || len(obsHit.Summary.Candidates) != 1 {
 		t.Fatalf("expected Summary.PublishedAt to remain nil when falling back to observed_at: %+v", obsHit.Summary)
 	}
-	mutJSON := `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":false,"notice_type":"candidate","candidates":["山西一建集团有限公司"],"observed_at":"2026-12-03T04:00:00Z","title":"候选人公示"}]}`
+	mutJSON := `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":false,"source_ids":["synthetic"],"notice_type":"candidate","candidates":["山西一建集团有限公司"],"observed_at":"2026-12-03T04:00:00Z","title":"候选人公示"}]}`
 	decodedPage, err := decodePublicMutationPage(strings.NewReader(mutJSON), "")
 	if err != nil || len(decodedPage.Mutations) != 1 || len(decodedPage.Mutations[0].Candidates) != 1 || decodedPage.Mutations[0].ObservedAt == nil {
 		t.Fatalf("expected decodePublicMutationPage to retain candidates & observed_at: %+v err=%v", decodedPage, err)
@@ -1550,6 +1566,7 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 			"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01JXYZ00000000000000000010", "version": "1"},
 			"revision": 2,
 			"withdrawn": false,
+			"source_ids": ["anhui"],
 			"project_id": "pp_01JXYZ00000000000000000010",
 			"project_group_key": "pp_01JXYZ00000000000000000010",
 			"project_stage": "awarded",
@@ -1603,15 +1620,43 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 		t.Fatalf("unexpected project-filtered hits: %+v", hits)
 	}
 
-	// Negative parity: project_stage and project_stages fail closed when ProjectLink is absent (refUnlinked).
-	for _, pq := range []searchapi.PublicQuery{
-		{ProjectStage: "awarded"},
-		{ProjectStages: []string{"awarded", "announced"}},
-	} {
-		stageHits, err := auth.AuthorizePublicSearch(ctx, pq, []searchapi.PublicRef{refLinked, refUnlinked})
-		if err != nil || len(stageHits) != 1 || stageHits[0].Ref.ID != refLinked.ID {
-			t.Fatalf("expected fail-closed stage filter for unlinked notice under %+v, got hits=%+v err=%v", pq, stageHits, err)
-		}
+	// Wave 1 parity: unlinked notices derive fallback project_stage from notice_type without fabricating project_id,
+	// while still failing closed on non-matching project_stage and obeying exclude_project_stages.
+	onlyLinkedHits, err := auth.AuthorizePublicSearch(ctx, searchapi.PublicQuery{ProjectStage: "awarded"}, []searchapi.PublicRef{refLinked, refUnlinked})
+	if err != nil || len(onlyLinkedHits) != 1 || onlyLinkedHits[0].Ref.ID != refLinked.ID {
+		t.Fatalf("expected only refLinked under ProjectStage=awarded, got hits=%+v err=%v", onlyLinkedHits, err)
+	}
+	bothStageHits, err := auth.AuthorizePublicSearch(ctx, searchapi.PublicQuery{ProjectStages: []string{"awarded", "announced"}}, []searchapi.PublicRef{refLinked, refUnlinked})
+	if err != nil || len(bothStageHits) != 2 || bothStageHits[1].Summary.ProjectStage != "announced" || bothStageHits[1].Summary.ProjectID != "" {
+		t.Fatalf("expected both linked & unlinked fallback hits, got hits=%+v err=%v", bothStageHits, err)
+	}
+	excludedHits, err := auth.AuthorizePublicSearch(ctx, searchapi.PublicQuery{ExcludeProjectStages: []string{"awarded"}}, []searchapi.PublicRef{refLinked, refUnlinked})
+	if err != nil || len(excludedHits) != 1 || excludedHits[0].Ref.ID != refUnlinked.ID {
+		t.Fatalf("expected only refUnlinked when excluding awarded, got hits=%+v err=%v", excludedHits, err)
+	}
+	allowed, err := auth.AllowedPublicSources(ctx)
+	if err != nil || !slices.Equal(allowed, []string{"anhui"}) {
+		t.Fatalf("AllowedPublicSources mismatch: got=%v err=%v", allowed, err)
+	}
+	obsAt := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	if _, ok := sanitizePublishedAt(&contracts.Instant{Value: time.Date(2029, 10, 29, 0, 0, 0, 0, time.UTC)}, &obsAt); ok {
+		t.Fatal("future published_at > observed_at+7d was accepted")
+	}
+	if _, ok := sanitizePublishedAt(&contracts.Instant{Value: time.Date(2009, 12, 31, 0, 0, 0, 0, time.UTC)}, &obsAt); ok {
+		t.Fatal("pre-2010 published_at was accepted")
+	}
+	var badDateFact dataapi.Fact
+	_ = json.Unmarshal([]byte(`{"id":"ntc_01JXYZ00000000000000000012","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],"notice_type":"tender","published_at":{"value":"2029-10-29T00:00:00Z"},"observed_at":"2026-11-20T00:00:00Z","lots":[{"deadlines":[{"type":"bid_submission","at":{"value":"2026-12-05T09:00:00Z"}}]}],"title":{"value":"Future Date Notice"}}`), &badDateFact)
+	badFields, err := publicDiscoveryFields(badDateFact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHit := buildNoticeHit(searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: badDateFact.ID, Version: "1"}, badFields)
+	if badHit.Summary == nil || badHit.Summary.PublishedAt != nil || badHit.Summary.DeadlineAt == nil {
+		t.Fatalf("expected sanitized Summary.PublishedAt == nil and preserved DeadlineAt for 2029-10-29, got %+v", badHit.Summary)
+	}
+	if eff, ok := badFields.effectivePublishedAt(); !ok || !eff.Equal(obsAt) {
+		t.Fatalf("expected effectivePublishedAt fallback to observed_at %v, got (%v, %v)", obsAt, eff, ok)
 	}
 
 	// Negative parity: PublicChunk, PublicEntity, and PublicFact (pp_*) are omitted under project filters.
@@ -1624,6 +1669,7 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 		{ProjectID: "pp_01JXYZ00000000000000000010"},
 		{ProjectStage: "awarded"},
 		{ProjectStages: []string{"awarded"}},
+		{ExcludeProjectStages: []string{"awarded"}},
 	} {
 		if nonHits, err := auth.AuthorizePublicSearch(ctx, pq, nonNoticeRefs); err != nil || len(nonHits) != 0 {
 			t.Fatalf("expected non-notice refs omitted under %+v, got hits=%+v err=%v", pq, nonHits, err)

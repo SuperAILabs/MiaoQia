@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	normMaxPublicAmountCNY   = 1e15
+	normMaxPublicAmountCNY   = 50_000_000_000.0
 	normMaxPublicFilterItems = 32
 	normMaxPublicCursor      = 16384
 )
@@ -692,8 +692,24 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 	q.ProjectID = strings.TrimSpace(q.ProjectID)
 	q.ProjectStage = mapScalarAlias(q.ProjectStage, projectStageAliases)
 	q.ProjectStages = mapSliceAliases(q.ProjectStages, projectStageAliases)
+	q.ExcludeProjectStages = mapSliceAliases(q.ExcludeProjectStages, projectStageAliases)
 	if conflictDetail == "" && singlePluralDisjoint(q.ProjectStage, q.ProjectStages) {
 		conflictDetail = fmt.Sprintf("query.project_stage (%q) 与 query.project_stages 项目阶段无交集", q.ProjectStage)
+	}
+	if conflictDetail == "" && q.ProjectStage != "" && slices.Contains(q.ExcludeProjectStages, q.ProjectStage) {
+		conflictDetail = fmt.Sprintf("query.project_stage (%q) 与 query.exclude_project_stages 冲突", q.ProjectStage)
+	}
+	if conflictDetail == "" && len(q.ProjectStages) > 0 && len(q.ExcludeProjectStages) > 0 && !slices.Contains(q.ProjectStages, "") {
+		allExcluded := true
+		for _, stage := range q.ProjectStages {
+			if !slices.Contains(q.ExcludeProjectStages, stage) {
+				allExcluded = false
+				break
+			}
+		}
+		if allExcluded {
+			conflictDetail = "query.project_stages 与 query.exclude_project_stages 项目阶段全部冲突"
+		}
 	}
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.Tags = mapSliceAliases(q.Tags, nil)
@@ -860,6 +876,7 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
 		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},
 		{"query.project_stages", q.ProjectStages},
+		{"query.exclude_project_stages", q.ExcludeProjectStages},
 		{"query.tags", q.Tags}, {"query.evaluation_methods", q.EvaluationMethods},
 	} {
 		if len(l.vals) > normMaxPublicFilterItems {
@@ -902,6 +919,12 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 			if !spec.has(val) {
 				return fmt.Sprintf("%s[%d]=%q 无效，支持: %s", spec.sliceName, idx, val, spec.allowed)
 			}
+		}
+	}
+	stageAllowed := sortedMapKeys(projectStageCodeLabels)
+	for idx, val := range q.ExcludeProjectStages {
+		if projectStageCodeLabels[val] == "" {
+			return fmt.Sprintf("query.exclude_project_stages[%d]=%q 无效，支持: %s", idx, val, stageAllowed)
 		}
 	}
 	return ""

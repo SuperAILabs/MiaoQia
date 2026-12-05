@@ -118,6 +118,7 @@ components:
             project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
             project_stage: *queryString
             project_stages: *queryStringList
+            exclude_project_stages: *queryStringList
         sort: {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
         group_by: {type: string, enum: [project]}
         page_size: {type: integer, minimum: 1, maximum: 50}

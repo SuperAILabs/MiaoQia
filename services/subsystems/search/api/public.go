@@ -73,6 +73,7 @@ type PublicQuery struct {
 	ProjectID             string     `json:"project_id,omitempty"`
 	ProjectStage          string     `json:"project_stage,omitempty"`
 	ProjectStages         []string   `json:"project_stages,omitempty"`
+	ExcludeProjectStages  []string   `json:"exclude_project_stages,omitempty"`
 	Buyer                 string     `json:"buyer,omitempty"`
 	Agency                string     `json:"agency,omitempty"`
 	ProjectOwner          string     `json:"project_owner,omitempty"`
@@ -301,4 +302,9 @@ const PublicAnalyticsBinding = "search.PublicAnalyzer"
 // reserved for request-level admission failures.
 type PublicAuthority interface {
 	AuthorizePublicSearch(context.Context, PublicQuery, []PublicRef) ([]PublicHit, error)
+}
+
+// PublicSourceScopeProvider optionally supplies the tenant's allowed public source IDs so OpenSearch queries and aggregations pre-filter disallowed sources before returning buckets.
+type PublicSourceScopeProvider interface {
+	AllowedPublicSources(context.Context) ([]string, error)
 }

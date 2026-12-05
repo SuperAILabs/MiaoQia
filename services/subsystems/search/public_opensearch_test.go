@@ -354,6 +354,7 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		`"project_group_key":{"type":"keyword"}`,
 		`"project_stage":{"type":"keyword"}`,
 		`"project_notice_count":{"type":"integer"}`,
+		`"source_ids":{"type":"keyword"}`,
 		`"observed_at":{"type":"date"}`,
 		`"effective_published_at":{"type":"date"}`,
 		`"dynamic":"strict"`,
@@ -377,11 +378,13 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		t.Fatalf("unexpected linkedDoc: %+v err=%v", linkedDoc, err)
 	}
 	unlinkedDoc, err := (PublicMutation{
-		Ref:      api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000100", Version: "1"},
-		Revision: 1,
-		Title:    "Standalone Notice",
+		Ref:       api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000100", Version: "1"},
+		Revision:  1,
+		SourceIDs: []string{"anhui-ggzy"},
+		Title:     "Standalone Notice",
 	}).document()
-	if err != nil || unlinkedDoc.ProjectGroupKey != "ntc_01JXYZ00000000000000000100" {
-		t.Fatalf("unexpected unlinkedDoc ProjectGroupKey fallback: %+v err=%v", unlinkedDoc, err)
+	if err != nil || unlinkedDoc.ProjectGroupKey != "ntc_01JXYZ00000000000000000100" ||
+		len(unlinkedDoc.SourceIDs) != 1 || unlinkedDoc.SourceIDs[0] != "anhui-ggzy" {
+		t.Fatalf("unexpected unlinkedDoc: %+v err=%v", unlinkedDoc, err)
 	}
 }

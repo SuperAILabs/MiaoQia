@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	customercontextapi "github.com/superailabs/miaoqia/services/contracts/apis/customer-context"
 	gw "github.com/superailabs/miaoqia/services/contracts/apis/gateway"
 	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
 	customercontext "github.com/superailabs/miaoqia/services/subsystems/customercontext/api"
-	customercontextapi "github.com/superailabs/miaoqia/services/contracts/apis/customer-context"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/internal/bff"
 )
 

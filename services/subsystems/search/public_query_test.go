@@ -1248,3 +1248,96 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 		t.Fatalf("expected maxCollapseWindow cap page without NextCursor, got %+v err=%v", capPage, err)
 	}
 }
+
+type scopedPublicAuthority struct {
+	publicAuthorityFunc
+	allowed func(context.Context) ([]string, error)
+}
+
+func (s scopedPublicAuthority) AllowedPublicSources(ctx context.Context) ([]string, error) {
+	return s.allowed(ctx)
+}
+
+func TestPublicSearchSourceScopeAndExcludeProjectStagesDSL(t *testing.T) {
+	dslAllow := buildPublicBoolQuery(api.PublicQuery{
+		Domain:               "INF-PROC",
+		ExcludeProjectStages: []string{"awarded", "contracted"},
+	}, true, []string{"src-a", "src-b"})
+	rawAllow, _ := json.Marshal(dslAllow)
+	if !bytes.Contains(rawAllow, []byte(`"terms":{"source_ids":["src-a","src-b"]}`)) {
+		t.Fatalf("expected source_ids terms filter in DSL: %s", rawAllow)
+	}
+	if !bytes.Contains(rawAllow, []byte(`"must_not":[{"terms":{"project_stage":["awarded","contracted"]}}]`)) {
+		t.Fatalf("expected exclude_project_stages must_not in DSL: %s", rawAllow)
+	}
+	if !bytes.Contains(rawAllow, []byte(`"term":{"ref.kind":"notice"}`)) {
+		t.Fatalf("expected ref.kind=notice restriction when exclude_project_stages set: %s", rawAllow)
+	}
+
+	dslEmpty := buildPublicBoolQuery(api.PublicQuery{Domain: "INF-PROC"}, true, []string{})
+	rawEmpty, _ := json.Marshal(dslEmpty)
+	if !bytes.Contains(rawEmpty, []byte(`{"match_none":{}}`)) {
+		t.Fatalf("expected match_none fail-closed filter when allowedSources is empty: %s", rawEmpty)
+	}
+
+	var capturedBodies []string
+	idxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias"):
+			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
+		case strings.Contains(r.URL.Path, "_search/point_in_time"):
+			_, _ = w.Write([]byte(`{"pit_id":"pit-scope-1","_shards":{"failed":0}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+			raw, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, string(raw))
+			_, _ = w.Write([]byte(`{"_shards":{"failed":0},"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer idxSrv.Close()
+	idx, err := NewPublicOpenSearch(idxSrv.URL, "t", idxSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopeMode := "empty"
+	searcher, err := NewPublicSearcher(idx, scopedPublicAuthority{
+		publicAuthorityFunc: func(context.Context, api.PublicQuery, []api.PublicRef) ([]api.PublicHit, error) {
+			return nil, nil
+		},
+		allowed: func(context.Context) ([]string, error) {
+			switch scopeMode {
+			case "deny":
+				return nil, api.ErrPublicDenied
+			case "empty":
+				return nil, nil // must normalize to []string{} -> match_none
+			default:
+				return []string{"anhui"}, nil
+			}
+		},
+	}, bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u1", Kind: "user"},
+		Tenant:    "t1",
+		Cell:      "c1",
+		Purpose:   "interactive",
+	})
+	page, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 5,
+		Query:    api.PublicQuery{Domain: "INF-PROC", ExcludeProjectStages: []string{" terminated ", "failed"}},
+	})
+	if err != nil || len(page.Hits) != 0 {
+		t.Fatalf("empty source scope Search unexpected: page=%+v err=%v", page, err)
+	}
+	if !strings.Contains(capturedBodies[0], `"match_none"`) ||
+		!strings.Contains(capturedBodies[0], `"project_stage":["terminated","failed"]`) {
+		t.Fatalf("expected match_none and trimmed exclude_project_stages in query: %s", capturedBodies[0])
+	}
+	scopeMode = "deny"
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5}); !errors.Is(err, api.ErrPublicDenied) {
+		t.Fatalf("expected ErrPublicDenied from AllowedPublicSources, got %v", err)
+	}
+}

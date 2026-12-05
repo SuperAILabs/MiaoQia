@@ -60,7 +60,8 @@
    - `evaluation_method` / `evaluation_methods`：`comprehensive_scoring`（综合评分法）、`lowest_price`（最低评标价法）、`other`；
    - **项目生命周期追踪与钻取**：
      - `project_id`：传入命中摘要中的 `summary.project_id`（`pp_...`），下钻拉取该采购项目全生命周期下的全部关联公告；
-     - `project_stage` / `project_stages`：按项目当前整体进度阶段过滤，支持标准枚举及中文别名：`intent`（采购意向）、`announced`（已公告/招标中）、`amended`（已更正/澄清）、`evaluating`（评标中）、`candidate_published`（候选人公示中）、`awarded`（已中标/成交）、`failed`（流标/废标）、`terminated`（已终止）、`contracted`（已签合同）、`accepted`（已验收）、`shortlisted`（框架入围）、`acceptance_failed`（验收未通过）、`partially_accepted`（部分验收）、`acceptance_pending`（待验收）。
+     - `project_stage` / `project_stages`：按项目当前进度阶段过滤，支持标准枚举及中文别名：`intent`（采购意向）、`announced`（已公告/招标中）、`amended`（已更正/澄清）、`evaluating`（评标中）、`candidate_published`（候选人公示中）、`awarded`（已中标/成交）、`failed`（流标/废标）、`terminated`（已终止）、`contracted`（已签合同）、`accepted`（已验收）、`shortlisted`（框架入围）、`acceptance_failed`（验收未通过）、`partially_accepted`（部分验收）、`acceptance_pending`（待验收）。**重要说明**：尚未归属 `pp_` 项目的单篇公告现亦根据自身 `notice_type` 自动推导兜底 `project_stage`（不伪造 `project_id`），因此按 `project_stages` 过滤可覆盖全量公告；
+     - `exclude_project_stages`：排除指定项目阶段（数组，同样支持标准枚举与中文别名），例如传 `["awarded", "contracted", "terminated", "failed"]` 或 `["已中标", "已签合同", "已终止", "流标"]`，可稳定保留全量仍在招商/公告/更正/公示中的潜在商机线索。
 4. **组织与文本专项过滤**（字段内按分词 `AND` 匹配）：
    `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（同时检索 `award` 中标人与 `candidate` 候选人）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌，建议做全量监控时与 `keywords_any` 配合）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
 5. **准入布尔标记**：
@@ -124,12 +125,16 @@
   - **金额统计（`amount_stats`）**：`priced_count`（有报价公告数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；无有效金额时仅返回 `priced_count: 0, sum_cny: 0`）。
   - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_provinces`（省级区域，已自动规避省市区重复计数并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。
   - **时间趋势（`trend`）**：按时间升序返回非空时间桶序列（`bucket_start`、`notice_count`、`project_count`、`amount_sum_cny`）。
-- **典型用法**：Agent 可先调用 `POST /v1/search/analytics` 获取某品目/区域的市场规模、价格分位区间（`p50_cny`/`p90_cny`）及头部甲方/竞品名单，再针对关键 `buyer`、`winner`、`brand` 或项目阶段调用 `POST /v1/search` 下钻具体标讯与 `project_id` 生命周期。
+- **典型用法与跨阶段口径提示**：
+  - **避免跨阶段重复累加金额**：同一项目往往同时存在预算阶段（`tender`/`consultation`/`negotiation`）与结果阶段（`award`/`contract`）公告。计算市场份额、中标规模或竞品排名时，建议显式过滤 `notice_types: ["award"]`（或配合 `amount_field: "award"`）；测算在招预算盘子时，建议过滤 `notice_types: ["tender", "consultation", "negotiation", "inquiry"]`（配合 `amount_field: "budget"`）。
+  - Agent 可先调用 `POST /v1/search/analytics` 获取某品目/区域的市场规模、价格分位区间（`p50_cny`/`p90_cny`）及头部甲方/竞品名单，再针对关键 `buyer`、`winner`、`brand` 或项目阶段调用 `POST /v1/search` 下钻具体标讯与 `project_id` 生命周期。
 
 ---
 
-## 7. 场景预设入口（`GET /v1/search/presets`）
+## 7. 统一网关入口与场景预设（`:8090`）
 
-除直接构造 `POST /v1/search` 外，平台网关（`:8090`）还提供岗位化预制模板入口：
-- **接口**：`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`（角色支持 `ROLE-BIDDER`、`ROLE-MFR`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` / `tier=primary|enriched` 过滤）。
-- **用途**：Agent 可直接拉取可立即执行的 `request` 模板（如 `本周可投机会`、`百万级大额在招`、`刚中标总包（供货切入）`、`原厂授权与品牌监控` 等），并在此基础上叠加 `keywords_any` / `exclude_keywords` 或切换 `sort` 发起细粒度探查。
+平台网关（`:8090`）现已统一托管公开检索与对象钻取的对外接口（使用同一用户 Bearer Token 鉴权）：
+- **`POST /v1/search`**：公共招采与机构检索主入口（由网关验签并按配置的 HTTPS CA 转发至公共检索服务）；
+- **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口；
+- **`GET /v1/objects/{objectID}`**：按检索命中返回的 `summary.project_id` / 对象 ID 获取深度聚合对象页与证据面板；
+- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（角色支持 `ROLE-BIDDER`、`ROLE-MFR`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` / `tier=primary|enriched` 过滤）。Agent 可直接拉取可立即执行的 `request` 模板（如 `本周可投机会`、`百万级大额在招`、`刚中标总包（供货切入）`、`原厂授权与品牌监控` 等），并在此基础上叠加 `keywords_any` / `exclude_keywords` 或切换 `sort` 发起细粒度探查。

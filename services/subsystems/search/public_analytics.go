@@ -188,7 +188,7 @@ func convertAnalyticsBuckets(raw *rawAnalyticsTerms) []api.PublicAnalyticsBucket
 	return out
 }
 
-func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
+func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string, allowedSources ...[]string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
 	subAggs := map[string]any{
 		"amount_sum":    map[string]any{"sum": map[string]any{"field": amountOSField}},
 		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
@@ -219,6 +219,10 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			"aggs": subAggs,
 		},
 	}
+	var srcFilter []string
+	if len(allowedSources) > 0 {
+		srcFilter = allowedSources[0]
+	}
 	body := map[string]any{
 		"size":             analyticsProbeSize,
 		"_source":          []string{"ref"},
@@ -228,7 +232,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			map[string]any{"effective_published_at": map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]string{"key": "asc"},
 		},
-		"query": map[string]any{"bool": buildPublicBoolQuery(req.Query, true)},
+		"query": map[string]any{"bool": buildPublicBoolQuery(req.Query, true, srcFilter)},
 		"aggs":  aggs,
 	}
 
@@ -444,7 +448,20 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 	if err != nil {
 		return api.PublicAnalyticsResponse{}, api.ErrPublicUnavailable
 	}
-	res, probeRefs, err := a.index.analyze(ctx, current.Generation, request, amountOSField)
+	var allowedSources []string
+	if provider, ok := a.authority.(api.PublicSourceScopeProvider); ok {
+		allowedSources, err = provider.AllowedPublicSources(ctx)
+		if errors.Is(err, api.ErrPublicDenied) {
+			return api.PublicAnalyticsResponse{}, api.ErrPublicDenied
+		}
+		if err != nil {
+			return api.PublicAnalyticsResponse{}, api.ErrPublicUnavailable
+		}
+		if allowedSources == nil {
+			allowedSources = []string{}
+		}
+	}
+	res, probeRefs, err := a.index.analyze(ctx, current.Generation, request, amountOSField, allowedSources)
 	if err != nil {
 		return api.PublicAnalyticsResponse{}, api.ErrPublicUnavailable
 	}

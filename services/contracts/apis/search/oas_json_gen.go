@@ -1768,9 +1768,19 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.ExcludeProjectStages != nil {
+			e.FieldStart("exclude_project_stages")
+			e.ArrStart()
+			for _, elem := range s.ExcludeProjectStages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsRequestQuery = [52]string{
+var jsonFieldsNameOfPublicAnalyticsRequestQuery = [53]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -1823,6 +1833,7 @@ var jsonFieldsNameOfPublicAnalyticsRequestQuery = [52]string{
 	49: "project_id",
 	50: "project_stage",
 	51: "project_stages",
+	52: "exclude_project_stages",
 }
 
 // Decode decodes PublicAnalyticsRequestQuery from json.
@@ -2469,6 +2480,25 @@ func (s *PublicAnalyticsRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"project_stages\"")
+			}
+		case "exclude_project_stages":
+			if err := func() error {
+				s.ExcludeProjectStages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeProjectStages = append(s.ExcludeProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_project_stages\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -5821,9 +5851,19 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.ExcludeProjectStages != nil {
+			e.FieldStart("exclude_project_stages")
+			e.ArrStart()
+			for _, elem := range s.ExcludeProjectStages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [52]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [53]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -5876,6 +5916,7 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [52]string{
 	49: "project_id",
 	50: "project_stage",
 	51: "project_stages",
+	52: "exclude_project_stages",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -6522,6 +6563,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"project_stages\"")
+			}
+		case "exclude_project_stages":
+			if err := func() error {
+				s.ExcludeProjectStages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeProjectStages = append(s.ExcludeProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_project_stages\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

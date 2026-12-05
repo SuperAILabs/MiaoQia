@@ -76,7 +76,7 @@ def _mutation(org, revision, *, withdrawn=False):
     dto = {"ref": {"kind": "entity", "domain": "INF-ORG", "id": org.org_id, "version": str(org.version)},
            "revision": revision, "withdrawn": withdrawn}
     if not withdrawn:
-        dto.update(title=org.name, identifiers=[org.org_id, org.identifier.value])
+        dto.update(title=org.name, identifiers=[org.org_id, org.identifier.value], source_ids=[org.source.source_id])
     return dto
 
 

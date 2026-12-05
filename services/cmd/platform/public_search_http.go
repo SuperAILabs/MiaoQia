@@ -243,7 +243,21 @@ func (s *publicProjectionSource) LoadPublicMutationPage(ctx context.Context, eve
 }
 
 func validMutationAmount(v *float64) bool {
-	return v == nil || (!math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= 1e15)
+	return v == nil || (!math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= 50_000_000_000)
+}
+
+func validMutationSourceIDs(ids []string) bool {
+	if len(ids) == 0 || len(ids) > 64 {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !publicDiscoverySource.MatchString(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutationPage, error) {
@@ -254,6 +268,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Ref                   searchapi.PublicRef `json:"ref"`
 			Revision              int64               `json:"revision"`
 			Withdrawn             *bool               `json:"withdrawn"`
+			SourceIDs             []string            `json:"source_ids"`
 			Identifiers           []string            `json:"identifiers"`
 			Region                string              `json:"region"`
 			NoticeType            string              `json:"notice_type"`
@@ -335,6 +350,8 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 		if (!fact && !isChunk && !org) || (orgPhase && !org) ||
 			(org && !orgPhase && (after != "" || payload.NextAfter != "")) ||
 			row.Revision < 1 || row.Withdrawn == nil ||
+			(!*row.Withdrawn && !validMutationSourceIDs(row.SourceIDs)) ||
+			(*row.Withdrawn && len(row.SourceIDs) != 0) ||
 			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 ||
 			len(row.ProjectID) > 128 || len(row.ProjectGroupKey) > 128 || len(row.ProjectStage) > 64 ||
 			(row.ProjectNoticeCount != nil && *row.ProjectNoticeCount < 1) ||
@@ -361,6 +378,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Ref:                   row.Ref,
 			Revision:              row.Revision,
 			Withdrawn:             *row.Withdrawn,
+			SourceIDs:             row.SourceIDs,
 			Identifiers:           row.Identifiers,
 			Region:                row.Region,
 			NoticeType:            row.NoticeType,
