@@ -16,7 +16,11 @@ from miaoqia.sdk.derivation import fingerprint
 from ..api import FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
 from ..domain.notice_projection import (
+    TERMINAL_DEADLINE_NOTICE_TYPES,
+    TERMINAL_PROJECT_STAGES,
     derive_fallback_project_stage,
+    derive_project_effective_deadlines,
+    effective_region_code,
     extract_search_metadata_fields,
     is_junk_project_code,
     sanitize_published_at,
@@ -112,7 +116,7 @@ def _chunk_metadata(fact):
     for key, value in (
         ("title", _wrapped(fact, "title")),
         ("notice_type", fact.get("notice_type")),
-        ("region", _wrapped(fact, "location", "code")),
+        ("region", effective_region_code(fact)),
     ):
         if value:
             fields[key] = value
@@ -456,6 +460,27 @@ class Projection:
             out["project_stage"] = stage
         notice_ids = proj_content.get("notice_ids")
         out["project_notice_count"] = max(1, len(notice_ids) if isinstance(notice_ids, list) else 1)
+        if isinstance(stage, str) and stage not in TERMINAL_PROJECT_STAGES:
+            refs = [
+                (ref["id"], ref["version"])
+                for ref in (proj_content.get("notice_refs") or ())
+                if isinstance(ref, dict) and isinstance(ref.get("id"), str) and isinstance(ref.get("version"), int)
+            ]
+            if refs:
+                m_contents = [
+                    c for c in conn.execute(
+                        text("""
+                            SELECT v.content
+                            FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
+                            JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
+                        """),
+                        {"mids": [r[0] for r in refs], "mvers": [r[1] for r in refs]},
+                    ).scalars().all()
+                    if isinstance(c, dict)
+                ]
+                eff_deadlines = derive_project_effective_deadlines(stage, m_contents)
+                for ts_key, ts_val in eff_deadlines.items():
+                    out[f"_effective_{ts_key}"] = ts_val
         return out
 
     def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):
@@ -476,7 +501,14 @@ class Projection:
                 mutation["project_group_key"] = fact_id
                 proj_meta = self._resolve_notice_project(conn, fact, approved_sources)
                 if proj_meta:
+                    eff_bid = proj_meta.pop("_effective_bid_submission_at", None)
+                    eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
                     mutation.update(proj_meta)
+                    if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES:
+                        if "bid_submission_at" not in mutation and eff_bid:
+                            mutation["bid_submission_at"] = eff_bid
+                        if "doc_obtain_end_at" not in mutation and eff_doc:
+                            mutation["doc_obtain_end_at"] = eff_doc
                 else:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:

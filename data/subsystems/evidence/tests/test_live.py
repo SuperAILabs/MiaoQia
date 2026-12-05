@@ -83,13 +83,13 @@ def deny_original_writes(ingest, monkeypatch):
 CASES = [
     ("anhui-ggzy-construction", "anhui_ggzy_detail_tender.html",
      "https://ggzy.ah.gov.cn/jsgc/newDetail?guid=15a09741-1789-4d86-96e2-b67972e7f5a8&tenderProjectType=1&bulletinNature=1",
-     "proc.tender-notice@0.5.3"),
+     "proc.tender-notice@0.5.4"),
     ("anhui-government-procurement-spa", "anhui_ccgp_detail.json",
      "https://www.ccgp-anhui.gov.cn/portal/detail?articleId=ZW2UGlPzLzKA0ISW4BGnSA%3D%3D&parentId=541080",
-     "proc.tender-notice@0.5.3"),
+     "proc.tender-notice@0.5.4"),
     ("national-public-resources", "national_detail_body.html",
      "https://www.ggzy.gov.cn/information/deal/html/a/420000/0201/20261111/f391aca0239344f9172d9c50c88e35d4.html",
-     "proc.result-notice@0.2.1"),
+     "proc.result-notice@0.2.2"),
 ]
 
 
@@ -257,7 +257,7 @@ def test_assessment_reports_admitted_inputs_without_materializing(live, monkeypa
     assert nonmatching["field_evidence"] == "no_matching_extractor" and nonmatching["revisions"] == []
     assert assessed["field_evidence"] == "available"
     revision, = assessed["revisions"]
-    assert revision["extractor"] == "proc.tender-notice@0.5.3"
+    assert revision["extractor"] == "proc.tender-notice@0.5.4"
     assert revision["fact_count"] == 1 and 2 <= revision["fact_evidence_count"] <= revision["evidence_count"]
     assert revision["validation_error_count"] == 0
     assert replay_main([*command, source]) == 1

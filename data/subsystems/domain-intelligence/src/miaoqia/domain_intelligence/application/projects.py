@@ -1,6 +1,7 @@
 """冻结来源的保守采购项目聚合；公告原版本不回填，关联和依赖独立保存。"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -13,10 +14,10 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads
 
-from ..domain.notice_projection import is_junk_project_code
+from ..domain.notice_projection import _instant_dt, is_junk_project_code, sanitize_published_at
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.3.0"
+RULE = "procurement-project@0.3.1"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -116,16 +117,45 @@ _NOTICE_TYPE_TITLE_PRIORITY = {
     "consultation": 0,
     "inquiry": 0,
     "prequalification": 0,
+    "single_source": 0,
+    "framework": 0,
     "intent": 1,
     "plan": 1,
     "price_limit": 1,
     "supplier_enrollment": 1,
     "candidate": 2,
     "award": 3,
-    "framework": 3,
     "contract": 4,
     "acceptance": 4,
 }
+_ANCILLARY_SERVICE_TITLE_RE = re.compile(
+    r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
+)
+_REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
+_ACTIVE_REOPEN_TYPES = frozenset({
+    "tender", "prequalification", "inquiry", "consultation",
+    "negotiation", "single_source", "framework", "price_limit",
+    "amendment", "clarification", "candidate",
+})
+
+
+def _valid_member_pub_dt(m: dict) -> datetime | None:
+    pub_raw = (m.get("published_at") or {}).get("value") if isinstance(m.get("published_at"), dict) else None
+    obs_raw = m.get("observed_at")
+    return sanitize_published_at(_instant_dt({"value": pub_raw} if pub_raw else None), _instant_dt(obs_raw))
+
+
+def _selected_title_member(members) -> dict:
+    """Prefer main execution/works/goods notices ahead of ancillary consulting/supervision notices."""
+    return min(
+        members,
+        key=lambda n: (
+            1 if _ANCILLARY_SERVICE_TITLE_RE.search(((n.get("title") or {}).get("value") or "")) else 0,
+            _NOTICE_TYPE_TITLE_PRIORITY.get(n["notice_type"], 5),
+            ((n.get("published_at") or {}).get("value") or ""),
+            n["id"],
+        ),
+    )
 
 
 def compute_project_stage(members) -> str:
@@ -145,9 +175,35 @@ def compute_project_stage(members) -> str:
         return "contracted"
     if "award" in types:
         return "awarded"
-    if "termination" in types:
-        return "terminated"
-    if "failure" in types:
+    if types & {"termination", "failure"}:
+        term_dts = [
+            dt
+            for m in members
+            if m.get("notice_type") in ("termination", "failure")
+            and (dt := _valid_member_pub_dt(m)) is not None
+        ]
+        if term_dts:
+            t_end = max(term_dts)
+            reopened_types: set[str] = set()
+            for m in members:
+                nt = m.get("notice_type")
+                if nt not in _ACTIVE_REOPEN_TYPES:
+                    continue
+                mdt = _valid_member_pub_dt(m)
+                if mdt is None:
+                    continue
+                if mdt > t_end:
+                    reopened_types.add(nt)
+                elif mdt.date() == t_end.date() and _REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
+                    reopened_types.add(nt)
+            if reopened_types:
+                if "candidate" in reopened_types:
+                    return "candidate_published"
+                if reopened_types & {"amendment", "clarification"}:
+                    return "amended"
+                return "announced"
+        if "termination" in types:
+            return "terminated"
         return "failed"
     if "candidate" in types:
         return "candidate_published"
@@ -352,9 +408,9 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
 
 def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
-    members = sorted({m["id"]: m for m in [*members, notice]}.values(), key=lambda n: (n.get("published_at", {}).get("value", ""), n["id"]))
-    # 优先招标标题，再意向/候选人/中标/合同/其他；相同语义输入选择稳定。
-    selected = min(members, key=lambda n: (_NOTICE_TYPE_TITLE_PRIORITY.get(n["notice_type"], 5), n["id"]))
+    members = sorted({m["id"]: m for m in [*members, notice]}.values(), key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]))
+    # 主体工程/采购招标标题优先于监理/造价/代理等附属服务及中标/合同标题；相同语义输入选择稳定。
+    selected = _selected_title_member(members)
     stage = compute_project_stage(members)
     body = {"stage": stage, "title": selected["title"], "buyer": selected["buyer"],
             "project_code": selected["project_code"], "notice_ids": [n["id"] for n in members],

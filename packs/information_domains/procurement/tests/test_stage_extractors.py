@@ -99,6 +99,9 @@ def _run_and_validate(extractor, doc: Document):
         ("<p>合肥市道路改造工程废标公告</p><p>废标原因：不足三家</p>", "proc.termination-notice"),
         ("<p>合肥市道路改造工程合同公告</p><p>乙方：甲公司</p><p>合同金额：100万元</p>", "proc.contract-notice"),
         ("<p>合肥市教育局2026年采购意向公开</p><p>采购人：合肥市教育局</p>", "proc.intent-notice"),
+        # Amendment-titled notices with strong body termination declarations must route solely to termination
+        ("<h1>某工程公开招标变更公告</h1><p>更正事项：本项目终止采购。</p>", "proc.termination-notice"),
+        ("<h1>某设备采购更正公告</h1><p>有效投标人不足三家，本项目流标。</p>", "proc.termination-notice"),
     ],
 )
 def test_six_extractors_are_strictly_mutually_exclusive(html, expected_id):
@@ -402,8 +405,39 @@ def test_t0_rule_subject_categories_and_negative_guards():
     for guard_title in (
         "某中心消防设施年度检测项目招标公告",
         "某学校保安服务外包项目招标公告",
+        "某税务系统保安服务采购项目招标公告",
+        "某医院监控室值班保安服务招标公告",
+        "某园区消防器材及灭火器采购招标公告",
     ):
         d = _doc(f"<h1>{guard_title}</h1><p>招标人：某单位</p>")
         res, _ = _run_and_validate(TenderNoticeExtractor(), d)
         codes = [c["category"]["code"] for c in res.facts[0].get("subject_categories") or []]
         assert "security_weak_current" not in codes and "it_software" not in codes, f"unexpected code on {guard_title}: {codes}"
+
+    # Hospital IT/HIS/机房/智慧医院 and DR容灾 / CT电流互感器 / 水质分析仪 must NOT pollute medical_equipment at T+0.
+    for non_med_title in (
+        "某医院HIS信息系统及智慧医院机房等保运维项目招标公告",
+        "某政务云DR容灾演练与备份服务项目招标公告",
+        "某变电站110kV电流互感器CT柜采购项目招标公告",
+        "某环保局水质分析仪采购招标公告",
+    ):
+        d = _doc(f"<h1>{non_med_title}</h1><p>招标人：某单位</p>")
+        res, _ = _run_and_validate(TenderNoticeExtractor(), d)
+        codes = [c["category"]["code"] for c in res.facts[0].get("subject_categories") or []]
+        assert "medical_equipment" not in codes, f"unexpected medical_equipment on {non_med_title}: {codes}"
+
+    # Unit-rate result amounts (6元/KWh, 25元/平方米) & spaced bidder header ("名 称") must be caught deterministically.
+    unit_award = _doc(
+        "<h1>某光伏发电及设计服务中标结果公告</h1>"
+        "<p>采购人：合肥市某局</p>"
+        "<table>"
+        "<tr><th>中标供应商名称</th><th>中标金额</th></tr>"
+        "<tr><td>名 称</td><td>--</td></tr>"
+        "<tr><td>安徽设计院有限公司</td><td>设计费6元/KWh</td></tr>"
+        "</table>"
+    )
+    res_ua, _ = _run_and_validate(ResultNoticeExtractor(), unit_award)
+    brs_ua = res_ua.facts[0]["lots"][0]["bid_results"]
+    assert len(brs_ua) == 1
+    assert brs_ua[0]["bidder"]["name_raw"] == "安徽设计院有限公司"
+    assert brs_ua[0]["price_kind"] == "unit"

@@ -22,6 +22,7 @@ from .notice_projection import (
     _is_inverted_deadline,
     _is_junk_brand,
     _matching_brands,
+    _normalize_brand,
     _safe_buyer_name,
     _split_brands_safe,
     _text_value,
@@ -192,9 +193,13 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
         brand_val = _text_value(item.get("brand_required"))
         if brand_val and not _is_junk_brand(brand_val):
             for part in _split_brands_safe(brand_val):
-                add(part)
-                for parent in _matching_brands(part, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
-                    add(parent)
+                if _is_junk_brand(part):
+                    continue
+                cleaned_brand = _normalize_brand(part)
+                if not _is_junk_brand(cleaned_brand):
+                    add(cleaned_brand)
+                    for parent in _matching_brands(cleaned_brand, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+                        add(parent)
         iname = _text_value(item.get("name"))
         if iname:
             for parent in _matching_brands(iname, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):

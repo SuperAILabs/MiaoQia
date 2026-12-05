@@ -15,6 +15,7 @@ from ._common import (
     attach_common_metadata,
     extract_lot_key_from_title,
     extract_title_span,
+    has_strong_body_termination,
 )
 
 CLARIFICATION_ONLY = re.compile(r"(?:澄清|答疑)")
@@ -58,7 +59,7 @@ class AmendmentNoticeExtractor:
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
-        return extract_title_span(doc, "amendment") is not None
+        return extract_title_span(doc, "amendment") is not None and has_strong_body_termination(doc) is None
 
     def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:
         res = ExtractionResult()

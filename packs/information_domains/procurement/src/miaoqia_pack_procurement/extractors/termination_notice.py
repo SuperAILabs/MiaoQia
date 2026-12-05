@@ -15,6 +15,7 @@ from ._common import (
     attach_common_metadata,
     extract_lot_key_from_title,
     extract_title_span,
+    has_strong_body_termination,
 )
 
 VOIDED_TITLE = re.compile(r"废标")
@@ -49,17 +50,26 @@ class TerminationNoticeExtractor:
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
-        return extract_title_span(doc, "termination") is not None
+        if extract_title_span(doc, "termination") is not None:
+            return True
+        return extract_title_span(doc, "amendment") is not None and has_strong_body_termination(doc) is not None
 
     def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:
         res = ExtractionResult()
         title_span = extract_title_span(doc, "termination")
+        body_term: tuple[str, Span] | None = None
+        if title_span is None and (amd_title := extract_title_span(doc, "amendment")) is not None:
+            body_term = has_strong_body_termination(doc)
+            if body_term is not None:
+                title_span = amd_title
         if title_span is None:
             res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别终止公告标题"})
             return res
 
-        reason_span = self._reason(doc)
+        reason_span = self._reason(doc) or (body_term[1] if body_term is not None else None)
         notice_type, ending_type = self._classify_ending(title_span.text, reason_span.text if reason_span else "")
+        if body_term is not None and ending_type == "terminated" and body_term[0] in ("failed_bid", "voided"):
+            notice_type, ending_type = "failure", body_term[0]
         explicit_lot = extract_lot_key_from_title(title_span.text)
         lot_key = explicit_lot or "1"
 

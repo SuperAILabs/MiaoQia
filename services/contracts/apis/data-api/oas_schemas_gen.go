@@ -1862,9 +1862,11 @@ func (s *FactPage) SetNextCursor(val NilString) {
 
 // Ref: #/components/schemas/FactProjectLink
 type FactProjectLink struct {
-	ProjectID   string `json:"project_id"`
-	Stage       string `json:"stage"`
-	NoticeCount int64  `json:"notice_count"`
+	ProjectID       string      `json:"project_id"`
+	Stage           string      `json:"stage"`
+	NoticeCount     int64       `json:"notice_count"`
+	BidSubmissionAt OptDateTime `json:"bid_submission_at"`
+	DocObtainEndAt  OptDateTime `json:"doc_obtain_end_at"`
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -1882,6 +1884,16 @@ func (s *FactProjectLink) GetNoticeCount() int64 {
 	return s.NoticeCount
 }
 
+// GetBidSubmissionAt returns the value of BidSubmissionAt.
+func (s *FactProjectLink) GetBidSubmissionAt() OptDateTime {
+	return s.BidSubmissionAt
+}
+
+// GetDocObtainEndAt returns the value of DocObtainEndAt.
+func (s *FactProjectLink) GetDocObtainEndAt() OptDateTime {
+	return s.DocObtainEndAt
+}
+
 // SetProjectID sets the value of ProjectID.
 func (s *FactProjectLink) SetProjectID(val string) {
 	s.ProjectID = val
@@ -1895,6 +1907,16 @@ func (s *FactProjectLink) SetStage(val string) {
 // SetNoticeCount sets the value of NoticeCount.
 func (s *FactProjectLink) SetNoticeCount(val int64) {
 	s.NoticeCount = val
+}
+
+// SetBidSubmissionAt sets the value of BidSubmissionAt.
+func (s *FactProjectLink) SetBidSubmissionAt(val OptDateTime) {
+	s.BidSubmissionAt = val
+}
+
+// SetDocObtainEndAt sets the value of DocObtainEndAt.
+func (s *FactProjectLink) SetDocObtainEndAt(val OptDateTime) {
+	s.DocObtainEndAt = val
 }
 
 // Ref: #/components/schemas/FactRead

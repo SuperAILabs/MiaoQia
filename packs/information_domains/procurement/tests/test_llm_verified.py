@@ -1786,3 +1786,79 @@ def test_slice_4c_union_merge_subject_categories():
     assert "subject_categories" in fields_added
     assert set(merged_ev) == {ref for _, ref in evidence_links([merged])}
     assert not validate_extraction(doc, [merged], merged_ev)
+
+
+def test_wave4a_total_investment_guard_unit_rate_brand_and_termination_reclassify():
+    """Wave 4A guards: reject 总投资 in budget, downgrade unit-rate price_kind, drop 山西黑 brand, and reclassify amendment->termination."""
+    # 1. Total investment context & 监理 budget inflation guard + 山西黑 stone junk brand
+    sup_doc = Document({
+        "snapshot_ref": "snp_" + "C" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某高速公路工程施工监理招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "项目总投资：580000000元；本次招标最高限价：1800000元；石材要求：山西黑。"},
+        ],
+    })
+    sctx = ExtractionContext(sup_doc, "proc.llm-cleaner@0.8.0")
+    sres = verify_model_extraction(sup_doc, sctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某高速公路工程施工监理招标公告",
+        "budget_quote": "580000000元",
+        "max_price_quote": "1800000元",
+        "lots": [{
+            "lot_key": "1",
+            "items": [{"name_quote": "施工监理", "brand_required_quote": "山西黑"}],
+        }],
+    })
+    sf = sres.facts[0]
+    assert "budget" not in sf
+    assert sf["max_price"]["value"] == "1800000"
+    assert "brand_required" not in sf["lots"][0]["items"][0]
+
+    # 2. Enriching an amendment with strong body termination reclassifies notice_type + sets ending + removes amendment
+    amd_doc = Document({
+        "snapshot_ref": "snp_" + "D" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某医院设备采购变更公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：经批准已具备招标条件，现进行公开招标。"},
+            {"index": 2, "kind": "paragraph", "text": "更正事项：因采购计划调整，本项目终止采购。"},
+            {"index": 3, "kind": "paragraph", "text": "采购单位：合肥市第一人民医院"},
+        ],
+    })
+    bctx = ExtractionContext(amd_doc, "proc.amendment-notice@0.1.0")
+    u0 = [u for u in amd_doc.units() if u.block == 0][0]
+    u1 = [u for u in amd_doc.units() if u.block == 1][0]
+    u2 = [u for u in amd_doc.units() if u.block == 2][0]
+    base_amd = {
+        "notice_type": "amendment",
+        "title": bctx.text(u0.span(0, len(u0.text)), method="rule"),
+        "buyer": bctx.org(u1.span(4, len(u1.text)), method="rule"),  # glued sentence buyer!
+        "amendment": {
+            "amends_notice_ids": [],
+            "original_reference": bctx.text(u0.span(0, len(u0.text)), method="rule"),
+            "changes": [],
+            "summary": bctx.text(u2.span(0, len(u2.text)), method="rule"),
+        },
+    }
+    lctx = ExtractionContext(amd_doc, "proc.llm-cleaner@0.8.0")
+    lres = verify_model_extraction(amd_doc, lctx, {
+        "is_procurement_notice": True,
+        "notice_type": "termination",
+        "title_quote": u0.text,
+        "buyer_quote": "合肥市第一人民医院",
+        "amendment_summary_quote": "因采购计划调整，本项目终止采购。",
+    }, base_fact=base_amd, base_evidence=bctx.evidence)
+    merged_t, merged_ev_t, added_t = merge_verified_fact(
+        base_amd, bctx.evidence, lres.facts[0], lctx.evidence, doc=amd_doc
+    )
+    assert merged_t["notice_type"] == "termination"
+    assert "amendment" not in merged_t
+    assert merged_t["ending"]["ending_type"] == "terminated"
+    assert merged_t["buyer"]["name_raw"] == "合肥市第一人民医院"
+    assert "notice_type" in added_t and "buyer" in added_t
+    assert set(merged_ev_t) == {ref for _, ref in evidence_links([merged_t])}
+    assert not validate_extraction(amd_doc, [merged_t], merged_ev_t)

@@ -67,8 +67,11 @@ _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
     "国产品牌", "国产", "进口品牌", "进口",
     "同等档次", "同档次", "参考品牌", "指定品牌",
-    "按附件要求", "详见招标文件", "详见采购文件",
+    "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
     "无", "暂无", "不限", "-", "/", "—",
+    "按附件要求", "详见招标文件", "详见采购文件",
+    "山西黑", "中国黑", "芝麻黑", "芝麻灰", "芝麻白", "黄锈石", "黄金麻",
+    "五莲红", "五莲花", "福鼎黑", "蒙古黑", "鲁灰", "青石", "花岗岩", "大理石",
     # Major Chinese provinces/municipalities/cities occasionally misextracted as brand strings.
     "北京", "北京市", "上海", "上海市", "天津", "天津市", "重庆", "重庆市",
     "深圳", "深圳市", "广州", "广州市", "成都", "成都市", "杭州", "杭州市",
@@ -208,6 +211,11 @@ _STRONG_TEXT_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _BRAND_ALIAS_PATTERNS = _compile_brand_patterns(_CANONICAL_BRAND_SPECS)
 _STRONG_TEXT_BRAND_PATTERNS = _compile_brand_patterns(_STRONG_TEXT_BRAND_SPECS)
+_BRAND_EXACT_ALIAS_MAP: dict[str, str] = {
+    alias.lower(): canonical
+    for canonical, aliases in _CANONICAL_BRAND_SPECS
+    for alias in aliases
+}
 _MEDICAL_NEUSOFT_RE = re.compile(r"东软|(?<![A-Za-z0-9])Neusoft(?![A-Za-z0-9])", re.IGNORECASE)
 
 
@@ -215,7 +223,10 @@ def _normalize_brand(raw: str) -> str:
     cleaned = raw.strip()
     if len(cleaned) >= 3 and cleaned.endswith("牌") and cleaned != "壳牌":
         cleaned = cleaned[:-1].strip()
-    return cleaned
+    if not cleaned:
+        return ""
+    canonical = _BRAND_EXACT_ALIAS_MAP.get(cleaned.lower())
+    return canonical if canonical is not None else cleaned
 
 
 def _matching_brands(
@@ -320,6 +331,119 @@ def is_junk_project_code(code: str | None) -> bool:
     return False
 
 
+TERMINAL_PROJECT_STAGES = frozenset({
+    "awarded",
+    "contracted",
+    "accepted",
+    "acceptance_failed",
+    "partially_accepted",
+    "terminated",
+    "failed",
+})
+TERMINAL_DEADLINE_NOTICE_TYPES = frozenset({
+    "award",
+    "candidate",
+    "contract",
+    "acceptance",
+    "termination",
+    "failure",
+})
+
+
+def derive_project_effective_deadlines(stage: str | None, members: list[dict] | tuple[dict, ...]) -> dict[str, str]:
+    """Compute canonical project-level effective deadlines (RFC3339 UTC) for active non-terminal projects."""
+    if not stage or stage in TERMINAL_PROJECT_STAGES or not members:
+        return {}
+    candidates: list[tuple[datetime, str, datetime | None, datetime | None]] = []
+    min_dt = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    for m in members:
+        if not isinstance(m, dict) or m.get("notice_type") in TERMINAL_DEADLINE_NOTICE_TYPES:
+            continue
+        obs_dt = _instant_dt(m.get("observed_at"))
+        pub_dt = sanitize_published_at(_instant_dt(m.get("published_at")), obs_dt)
+        sort_dt = pub_dt or obs_dt or min_dt
+        bid_sub: datetime | None = None
+        doc_end: datetime | None = None
+        for lot in m.get("lots") or []:
+            if not isinstance(lot, dict):
+                continue
+            for ddl in lot.get("deadlines") or []:
+                if not isinstance(ddl, dict):
+                    continue
+                dtype = ddl.get("type")
+                at = _instant_dt(ddl.get("at"))
+                if at is None or _is_inverted_deadline(at, pub_dt):
+                    continue
+                if dtype == "bid_submission" and (bid_sub is None or at < bid_sub):
+                    bid_sub = at
+                elif dtype == "doc_obtain_end" and (doc_end is None or at < doc_end):
+                    doc_end = at
+        if bid_sub is not None or doc_end is not None:
+            candidates.append((sort_dt, str(m.get("id") or ""), bid_sub, doc_end))
+    if not candidates:
+        return {}
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    eff_bid = next((c[2] for c in candidates if c[2] is not None), None)
+    eff_doc = next((c[3] for c in candidates if c[3] is not None), None)
+    out: dict[str, str] = {}
+    if eff_bid is not None:
+        out["bid_submission_at"] = eff_bid.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    if eff_doc is not None:
+        out["doc_obtain_end_at"] = eff_doc.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return out
+
+
+SOURCE_FALLBACK_REGION: dict[str, str] = {
+    "anhui-ggzy-construction": "340000",
+    "anhui-government-procurement-spa": "340000",
+    "chongqing-ggzy-trade-014": "500000",
+    "hefei-ggzy-engineer": "340100",
+    "henan-ggzy-homepage-direct": "410000",
+    "henan-government-procurement-home": "410000",
+    "hubei-ggzy-construction": "420000",
+    "hubei-government-procurement-homepage": "420000",
+    "hunan-ggzy-construction": "430000",
+    "hunan-government-procurement": "430000",
+    "jiangxi-ggzy-announcements": "360000",
+    "js-218-206-153-6-trade": "320000",
+    "jsjyztb-web-list": "320623",
+    "luzhou-ggzy-tzgg": "510500",
+    "scbid-zbxx": "510000",
+    "shaanxi-ggzy-construction": "610000",
+    "shaanxi-government-procurement": "610000",
+    "shanxi-prec": "140000",
+    "sichuan-ggzy-construction": "510000",
+    "suzhou-ggzy-trade": "320500",
+    "tibet-ggzy-construction": "540000",
+    "tibet-government-procurement-home": "540000",
+    "xinjiang-ggzy-construction": "650000",
+    "xinjiang-government-procurement-home": "650000",
+    "xuzhou-ggzy": "320300",
+    "ygcgfwpt-transaction": "361100",
+}
+
+
+def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | None:
+    """Resolve authoritative GB/T 2260 region code with strictly single-province/city portal fallback."""
+    location = fact.get("location")
+    if isinstance(location, dict):
+        code = location.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip()
+    if isinstance(source_id, str) and source_id.strip():
+        return SOURCE_FALLBACK_REGION.get(source_id.strip())
+    rights_tags = fact.get("rights_tags")
+    if isinstance(rights_tags, (list, tuple)):
+        pub_sources = [
+            tag[len("public:") :]
+            for tag in rights_tags
+            if isinstance(tag, str) and tag.startswith("public:") and len(tag) > len("public:")
+        ]
+        if len(pub_sources) == 1:
+            return SOURCE_FALLBACK_REGION.get(pub_sources[0])
+    return None
+
+
 def derive_fallback_project_stage(fact: dict) -> str:
     """Derive canonical project_stage from an unlinked notice's own notice_type without fabricating project_id."""
     nt = fact.get("notice_type")
@@ -386,6 +510,7 @@ _JUNK_ORG_HEADERS = frozenset({
     "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
     "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
     "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
+    "预计需求金额", "预计需求金额（万元）", "预计需求金额(万元)", "预算金额",
 })
 _JUNK_ORG_INVALID_RE = re.compile(
     r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$"
@@ -394,7 +519,11 @@ _JUNK_ORG_INVALID_RE = re.compile(
 )
 _JUNK_ORG_CLAUSE_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
-    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
+    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]"
+)
+_JUNK_ORG_PROSE_RE = re.compile(
+    r"[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标"
+    r"|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件"
 )
 _WINNER_SPLIT_RE = re.compile(
     r"[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?)\s*[：:]\s*"
@@ -406,7 +535,11 @@ _WINNER_CREDIT_SUFFIX_RE = re.compile(
     r"\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$"
 )
 _ORG_SUFFIX_SPLIT_RE = re.compile(r"(?:[、/／]+|\s*(?:和|与|及)\s*)")
-_ORG_ENTITY_END_RE = re.compile(r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院)[）)]?$")
+_ORG_ROLE_SUFFIX_RE = re.compile(r"\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)\s*[）)]\s*$")
+_ORG_ENTITY_END_RE = re.compile(
+    r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)"
+    r"(?:[（(][^（()）]{1,24}[）)])?$"
+)
 
 
 def _trim_unbalanced_brackets(text: str) -> str:
@@ -425,14 +558,14 @@ def _is_junk_org_name(name: str | None) -> bool:
     cleaned = _trim_unbalanced_brackets(name)
     if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
         return True
-    if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
+    if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned) or _JUNK_ORG_PROSE_RE.search(cleaned):
         return True
     compact = re.sub(r"[\s：:]+", "", cleaned)
     if compact in _JUNK_ORG_HEADERS:
         return True
     if "\n" in cleaned or "\r" in cleaned:
         return True
-    if len(cleaned) > 120 and any(p in cleaned for p in ("。", "；", "：")):
+    if len(cleaned) > 80 and not _ORG_ENTITY_END_RE.search(cleaned):
         return True
     return False
 
@@ -944,9 +1077,11 @@ def _add_unique(target: list[str], seen: set[str], value: object) -> None:
 def _clean_winner_name(name: str) -> str:
     cleaned = _WINNER_PREFIX_RE.sub("", name.strip())
     cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
+    cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
     cleaned = _trim_unbalanced_brackets(cleaned)
     if cleaned.endswith("联合体"):
         cleaned = cleaned[: -len("联合体")].strip()
+    cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
     return _trim_unbalanced_brackets(cleaned)
 
 
@@ -1085,7 +1220,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "winner_names": winner_names,
         "winner_usccs": winner_usccs,
         "categories": categories,
-        "region_code": location.get("code") if isinstance(location.get("code"), str) else None,
+        "region_code": effective_region_code(fact, source_id=source_id),
         "budget_cny": _cny_decimal(fact.get("budget")),
         "award_amount_cny": _derive_award_amount_cny(fact),
         "published_at": published_at_dt,

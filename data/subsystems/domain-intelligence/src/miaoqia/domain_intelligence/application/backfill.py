@@ -8,8 +8,19 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 
 from .source import validate_source
+from ..domain.notice_projection import is_junk_project_code
+from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
-from .projects import RULE, aggregate_notice, lock_identities
+from .projects import (
+    RULE,
+    _emit,
+    _selected_title_member,
+    _sync_notices_current_project,
+    _write_project,
+    aggregate_notice,
+    compute_project_stage,
+    lock_identities,
+)
 
 
 def backfill(database, extractions, notice_ids):
@@ -167,4 +178,205 @@ def relink_pending_notices(
         "distinct_projects_touched": len(project_ids),
         "by_status": by_status,
         "last_notice_id": cursor,
+    }
+
+
+def refresh_current_notices(
+    database,
+    *,
+    batch_size: int = 500,
+    limit: int = 0,
+    after: str = "",
+) -> dict:
+    """Re-project existing dom_proc_notices_current rows from current dom_fact_versions zero-token."""
+    if not 1 <= batch_size <= 2000:
+        raise ValueError("batch_size must be in 1..2000")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+    if after and not re.fullmatch(r"ntc_[0-9A-HJKMNP-TV-Z]{26}", after):
+        raise ValueError("after must be a valid ntc_ id")
+
+    scanned = 0
+    updated = 0
+    cursor = after
+
+    while limit == 0 or scanned < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        with database.tx() as conn:
+            rows = conn.execute(
+                text("""
+                    SELECT f.id, f.source_id, v.content
+                    FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.notice'
+                      AND f.id COLLATE "C" > :after
+                    ORDER BY f.id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": cursor, "lim": fetch},
+            ).all()
+            if not rows:
+                break
+            for row in rows:
+                upsert_proc_notice_current(conn, row.content, source_id=row.source_id, force=True)
+                updated += 1
+        scanned += len(rows)
+        cursor = rows[-1].id
+
+    return {
+        "scanned": scanned,
+        "updated": updated,
+        "last_notice_id": cursor,
+    }
+
+
+def _sorted_project_members(members: list[dict]) -> list[dict]:
+    return sorted(
+        {m["id"]: m for m in members}.values(),
+        key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]),
+    )
+
+
+def _project_needs_refresh(prev: dict, members: list[dict]) -> tuple[bool, dict | None]:
+    if not members or is_junk_project_code((prev.get("project_code") or {}).get("value")):
+        return False, None
+    ordered = _sorted_project_members(members)
+    selected = _selected_title_member(ordered)
+    if not (
+        isinstance((selected.get("title") or {}).get("value"), str)
+        and isinstance(selected.get("buyer"), dict)
+        and isinstance(selected.get("project_code"), dict)
+        and isinstance(selected.get("revision_ref"), str)
+    ):
+        return False, None
+    new_stage = compute_project_stage(ordered)
+    new_refs = [{"id": m["id"], "version": m["version"]} for m in ordered]
+    changed = (
+        new_stage != prev.get("stage")
+        or selected["title"] != prev.get("title")
+        or new_refs != (prev.get("notice_refs") or [])
+    )
+    return changed, selected
+
+
+def refresh_projects(
+    database,
+    extractions,
+    *,
+    batch_size: int = 200,
+    limit: int = 0,
+    after: str = "",
+) -> dict:
+    """Re-evaluate existing pp_ stage/main-title/member-versions under current RULE without LLM calls."""
+    if not 1 <= batch_size <= 500:
+        raise ValueError("batch_size must be in 1..500")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+    if after and not re.fullmatch(r"pp_[0-9A-HJKMNP-TV-Z]{26}", after):
+        raise ValueError("after must be a valid pp_ id")
+
+    scanned = 0
+    updated = 0
+    stage_changed = 0
+    cursor = after
+
+    while limit == 0 or scanned < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        with database.tx() as conn:
+            proj_rows = conn.execute(
+                text("""
+                    SELECT f.id, f.current_version, f.source_id, f.source_key, v.content
+                    FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.procurement_project'
+                      AND f.id COLLATE "C" > :after
+                    ORDER BY f.id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": cursor, "lim": fetch},
+            ).all()
+            if not proj_rows:
+                break
+            pids = [r.id for r in proj_rows]
+            dep_rows = conn.execute(
+                text("""
+                    SELECT d.project_id, d.project_version, mv.content AS member_content
+                    FROM dom_project_dependencies d
+                    JOIN dom_facts mf ON mf.id = d.notice_id
+                    JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+                    WHERE d.project_id = ANY(:pids)
+                """),
+                {"pids": pids},
+            ).all()
+
+        scanned += len(proj_rows)
+        cursor = proj_rows[-1].id
+
+        members_by_pv: dict[tuple[str, int], list[dict]] = {}
+        for dep in dep_rows:
+            members_by_pv.setdefault((dep.project_id, dep.project_version), []).append(dep.member_content)
+
+        candidates = []
+        ref_ids: set[str] = set()
+        for row in proj_rows:
+            changed, selected = _project_needs_refresh(row.content, members_by_pv.get((row.id, row.current_version), []))
+            if changed and selected is not None:
+                candidates.append(row)
+                ref_ids.add(selected["revision_ref"])
+        if not candidates:
+            continue
+
+        revisions: dict[str, object] = {}
+        for ref_id in sorted(ref_ids):
+            rev = extractions.revision(ref_id)
+            if rev is not None:
+                revisions[ref_id] = rev
+
+        with database.tx() as conn:
+            for s_key in sorted({r.source_key for r in candidates}):
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + s_key})
+            for row in sorted(candidates, key=lambda r: r.id):
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + row.id})
+                prev = fact_version(conn, row.id)
+                if prev is None:
+                    continue
+                members_now = conn.execute(
+                    text("""
+                        SELECT mv.content
+                        FROM dom_project_dependencies d
+                        JOIN dom_facts mf ON mf.id = d.notice_id
+                        JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+                        WHERE d.project_id = :pid AND d.project_version = :pver
+                    """),
+                    {"pid": row.id, "pver": prev["version"]},
+                ).scalars().all()
+                changed, selected = _project_needs_refresh(prev, list(members_now))
+                if not changed or selected is None:
+                    continue
+                rev = revisions.get(selected["revision_ref"])
+                if rev is None:
+                    continue
+                project = _write_project(
+                    conn, rev, selected, row.id, list(members_now), prev, row.source_id, row.source_key,
+                )
+                active_project = project or prev
+                if active_project:
+                    _sync_notices_current_project(conn, row.id, active_project)
+                if project:
+                    updated += 1
+                    if prev.get("stage") != project["stage"]:
+                        stage_changed += 1
+                        _emit(
+                            conn, "project.stage_changed", selected, row.id, project["rights_tags"],
+                            **{"from": prev.get("stage"), "to": project["stage"]},
+                        )
+
+    return {
+        "rule": RULE,
+        "scanned": scanned,
+        "updated": updated,
+        "stage_changed": stage_changed,
+        "last_project_id": cursor,
     }

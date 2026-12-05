@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span, find_title_region_span
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
-from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories
+from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span, is_unit_rate_price
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
@@ -34,7 +34,7 @@ INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.3"
+    version = "0.5.4"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -83,40 +83,52 @@ class TenderNoticeExtractor:
                 r"项目联系方式|联系方法|采购人信息|招标人信息",
             ),
         ):
-            s = doc.find_labeled(labels) or doc.find_labeled([summary_label]) or self._section_org(doc, sec_start, sec_stop)
-            if s is not None and "->" in s.text and s.block_end is None:
-                prefix = next((seg.strip() for seg in s.text.split("->") if seg.strip()), "")
-                if prefix:
-                    start = s.text.find(prefix)
-                    sub = Span(
-                        text=prefix,
-                        block=s.block,
-                        char_start=s.char_start + start,
-                        char_end=s.char_start + start + len(prefix),
-                        row=s.row,
-                        col=s.col,
-                    )
-                    if doc.quote(sub.locator()) == sub.text:
-                        s = sub
-                else:
-                    s = None
-            if (
-                s is not None
-                and not INVALID_ORG.search(s.text.strip())
-                and len(s.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
+            chosen: Span | None = None
+            for raw_cand in (
+                doc.find_labeled(labels),
+                doc.find_labeled([summary_label]),
+                self._section_org(doc, sec_start, sec_stop),
             ):
-                fact[key] = ctx.org(s)
+                s = raw_cand
+                if s is not None and "->" in s.text and s.block_end is None:
+                    prefix = next((seg.strip() for seg in s.text.split("->") if seg.strip()), "")
+                    if prefix:
+                        start = s.text.find(prefix)
+                        sub = Span(
+                            text=prefix,
+                            block=s.block,
+                            char_start=s.char_start + start,
+                            char_end=s.char_start + start + len(prefix),
+                            row=s.row,
+                            col=s.col,
+                        )
+                        if doc.quote(sub.locator()) == sub.text:
+                            s = sub
+                    else:
+                        s = None
+                s = clean_org_span(s)
+                if (
+                    s is not None
+                    and not INVALID_ORG.search(s.text.strip())
+                    and len(s.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
+                ):
+                    chosen = s
+                    break
+            if chosen is not None:
+                fact[key] = ctx.org(chosen)
                 if key == "buyer":
-                    buyer_span = s
+                    buyer_span = chosen
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
-        if (s := doc.find_labeled(BUDGET_LABELS)) and (m := ctx.money(s)) is not None:
+        if (s := doc.find_labeled(BUDGET_LABELS)) and not is_unit_rate_price(s.text) and (m := ctx.money(s)) is not None:
             fact["budget"] = m
-        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and (m := ctx.money(s)) is not None:
+        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and not is_unit_rate_price(s.text) and (m := ctx.money(s)) is not None:
             fact["max_price"] = m
         loc_span = find_region_span(doc, buyer_span=buyer_span)
         if loc_span is None:
             loc_span = find_title_region_span(doc, title)
+        if loc_span is None:
+            loc_span = find_buyer_region_span(doc, buyer_span)
         if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc
@@ -178,7 +190,9 @@ class TenderNoticeExtractor:
         for u in doc.units():
             m = re.search(r"建设单位(?:为|：|:)\s*([^，,。；;（(]{4,40})", u.text)
             if m:
-                return u.span(m.start(1), m.end(1))
+                cand = clean_org_span(u.span(m.start(1), m.end(1)))
+                if cand is not None:
+                    return cand
         return None
 
     def _signature_date(self, doc: Document) -> Span | None:

@@ -5058,12 +5058,26 @@ func (s *FactProjectLink) encodeFields(e *jx.Encoder) {
 		e.FieldStart("notice_count")
 		e.Int64(s.NoticeCount)
 	}
+	{
+		if s.BidSubmissionAt.Set {
+			e.FieldStart("bid_submission_at")
+			s.BidSubmissionAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainEndAt.Set {
+			e.FieldStart("doc_obtain_end_at")
+			s.DocObtainEndAt.Encode(e, json.EncodeDateTime)
+		}
+	}
 }
 
-var jsonFieldsNameOfFactProjectLink = [3]string{
+var jsonFieldsNameOfFactProjectLink = [5]string{
 	0: "project_id",
 	1: "stage",
 	2: "notice_count",
+	3: "bid_submission_at",
+	4: "doc_obtain_end_at",
 }
 
 // Decode decodes FactProjectLink from json.
@@ -5110,6 +5124,26 @@ func (s *FactProjectLink) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "bid_submission_at":
+			if err := func() error {
+				s.BidSubmissionAt.Reset()
+				if err := s.BidSubmissionAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"bid_submission_at\"")
+			}
+		case "doc_obtain_end_at":
+			if err := func() error {
+				s.DocObtainEndAt.Reset()
+				if err := s.DocObtainEndAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_end_at\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

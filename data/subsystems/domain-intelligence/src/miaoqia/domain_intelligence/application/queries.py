@@ -14,7 +14,11 @@ from miaoqia.kernel import db, reqctx
 from miaoqia.sdk.derivation import fingerprint
 
 from ..api import Basis, FactRead, Page
-from ..domain.notice_projection import is_junk_project_code
+from ..domain.notice_projection import (
+    TERMINAL_PROJECT_STAGES,
+    derive_project_effective_deadlines,
+    is_junk_project_code,
+)
 from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
 
@@ -335,21 +339,65 @@ class Queries:
                 """),
                 {"ids": notice_ids, "vers": notice_versions},
             ).all()
+
+            eligible_projects: dict[str, tuple[str, dict]] = {}
+            member_ref_pairs: set[tuple[str, int]] = set()
+            for notice_id, project_id, content in rows:
+                if not isinstance(content, dict) or content.get("classification") != "public":
+                    continue
+                if is_junk_project_code((content.get("project_code") or {}).get("value")):
+                    continue
+                proj_rights = set(content.get("rights_tags") or ())
+                if not proj_rights or not proj_rights <= notice_rights.get(notice_id, set()):
+                    continue
+                stage = content.get("stage")
+                if not isinstance(stage, str) or not stage:
+                    continue
+                eligible_projects[notice_id] = (project_id, content)
+                if stage not in TERMINAL_PROJECT_STAGES:
+                    for ref in content.get("notice_refs") or ():
+                        if (
+                            isinstance(ref, dict)
+                            and isinstance(ref.get("id"), str)
+                            and isinstance(ref.get("version"), int)
+                        ):
+                            member_ref_pairs.add((ref["id"], ref["version"]))
+
+            member_contents: dict[tuple[str, int], dict] = {}
+            if member_ref_pairs:
+                m_ids = [pair[0] for pair in sorted(member_ref_pairs)]
+                m_vers = [pair[1] for pair in sorted(member_ref_pairs)]
+                m_rows = conn.execute(
+                    text("""
+                        SELECT v.fact_id, v.version, v.content
+                        FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
+                        JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
+                    """),
+                    {"mids": m_ids, "mvers": m_vers},
+                ).all()
+                for m_fid, m_ver, m_content in m_rows:
+                    if isinstance(m_content, dict):
+                        member_contents[(m_fid, int(m_ver))] = m_content
+
         links: dict[str, dict] = {}
-        for notice_id, project_id, content in rows:
-            if not isinstance(content, dict) or content.get("classification") != "public":
-                continue
-            if is_junk_project_code((content.get("project_code") or {}).get("value")):
-                continue
-            proj_rights = set(content.get("rights_tags") or ())
-            if not proj_rights or not proj_rights <= notice_rights.get(notice_id, set()):
-                continue
-            stage = content.get("stage")
-            if not isinstance(stage, str) or not stage:
-                continue
+        project_deadlines_cache: dict[str, dict[str, str]] = {}
+        for notice_id, (project_id, content) in eligible_projects.items():
+            stage = content["stage"]
             member_ids = content.get("notice_ids")
             cnt = max(1, len(member_ids) if isinstance(member_ids, list) else 1)
-            links[notice_id] = {"project_id": project_id, "stage": stage, "notice_count": cnt}
+            link_entry: dict = {"project_id": project_id, "stage": stage, "notice_count": cnt}
+            if project_id not in project_deadlines_cache:
+                members = [
+                    member_contents[(ref["id"], ref["version"])]
+                    for ref in (content.get("notice_refs") or ())
+                    if isinstance(ref, dict)
+                    and isinstance(ref.get("id"), str)
+                    and isinstance(ref.get("version"), int)
+                    and (ref["id"], ref["version"]) in member_contents
+                ]
+                project_deadlines_cache[project_id] = derive_project_effective_deadlines(stage, members)
+            link_entry.update(project_deadlines_cache[project_id])
+            links[notice_id] = link_entry
         return links
 
     def _opportunity_project_context(self, conn, fact, basis, *, deadline=None):

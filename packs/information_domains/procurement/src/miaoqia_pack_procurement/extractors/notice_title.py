@@ -31,8 +31,8 @@ AMENDMENT_TITLE = re.compile(
     rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函){EDITION}{TRAILING_CODE}$"
 )
 TERMINATION_TITLE = re.compile(
-    rf"(?:终止|中止|废标|流标|失败|取消)(?:[(（](?:终止|废标|流标|失败)[)）])?"
-    rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知){EDITION}{TRAILING_CODE}$"
+    rf"(?:终止|中止|废标|流标|失败|取消|暂停)(?:[(（](?:终止|废标|流标|失败)[)）])?"
+    rf"(?:采购项目|项目)?(?:的)?(?:结果)?(?:{TENDER_METHOD})?(?:处理)?(?:公告|公示|通知){EDITION}{TRAILING_CODE}$"
 )
 CONTRACT_TITLE = re.compile(
     rf"(?:采购|政府采购|工程|服务|货物)?合同(?:结果)?(?:公告|公示|公开|信息公开){EDITION}{TRAILING_CODE}$"
@@ -71,10 +71,10 @@ def classify_title_text(raw_title: str) -> TitleKind | None:
         return None
     if TENDER_MARK.fullmatch(title):
         return "tender_marker"
-    if AMENDMENT_TITLE.search(title):
-        return "amendment"
     if TERMINATION_TITLE.search(title):
         return "termination"
+    if AMENDMENT_TITLE.search(title):
+        return "amendment"
     if CONTRACT_TITLE.search(title):
         return "contract"
     if INTENT_TITLE.search(title):

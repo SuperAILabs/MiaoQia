@@ -953,7 +953,7 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     meta_4b = search_projection._metadata(fact_4b)
     assert meta_4b["observed_at"] == "2026-12-03T04:00:00Z"
     assert meta_4b["candidates"] == ["候选甲公司", "候选乙公司"]
-    assert meta_4b["brands"] == ["联塑", "壳牌", "华为云", "华为", "新华三", "迈瑞"]
+    assert meta_4b["brands"] == ["联塑", "壳牌", "华为", "新华三", "迈瑞"]
     assert "GE" not in meta_4b["brands"]
     for geo in ("北京", "深圳", "广东"):
         assert geo not in meta_4b["brands"]
@@ -1112,3 +1112,76 @@ def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, e
     for piece in muts[1:]:
         assert piece["source_ids"] == [SOURCE]
         assert "published_at" not in piece
+
+
+def test_wave4a_project_deadline_inheritance_for_amendment(plane, export):
+    """Amendment lacking its own bid_submission deadline inherits linked active project's tender deadline cleanly."""
+    from datetime import datetime, timedelta, timezone
+    from miaoqia.domain_intelligence.application import queries as dom_queries
+    from miaoqia.kernel import reqctx
+
+    handle, _, _ = export
+    rev_t = _ingest(plane, "tender", [f"public:{SOURCE}"])
+    t_facts = deepcopy(list(rev_t.facts))
+    t_prov = deepcopy(t_facts[0]["title"]["prov"])
+    deadline_iso = (datetime.now(timezone.utc) + timedelta(days=20)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    t_facts[0]["project_code"]["value"] = "W4A-DDL-001"
+    t_facts[0]["published_at"] = {**t_facts[0]["title"], "value": "2026-10-20T08:00:00Z", "precision": "second"}
+    t_facts[0]["lots"] = [{"lot_key": "1", "deadlines": [{"id": "ddl_" + "1" * 26, "type": "bid_submission", "at": {"value": deadline_iso, "precision": "second", "prov": t_prov}}]}]
+    _materialize(plane, replace(rev_t, id="exr_" + "7" * 26, source_key="w4a-ddl-t", facts=tuple(t_facts)))
+
+    amd_facts = deepcopy(list(rev_t.facts))
+    amd_facts[0]["notice_type"] = "amendment"
+    amd_facts[0]["title"]["value"] = "某工程更正澄清公告"
+    amd_facts[0]["project_code"]["value"] = "W4A-DDL-001"
+    amd_facts[0]["published_at"] = {**amd_facts[0]["title"], "value": "2026-10-22T08:00:00Z", "precision": "second"}
+    amd_facts[0]["amendment"] = {"amends_notice_ids": [], "original_reference": amd_facts[0]["title"], "changes": []}
+    amd_facts[0]["lots"] = [{"lot_key": "1"}]
+    _materialize(plane, replace(rev_t, id="exr_" + "8" * 26, source_key="w4a-ddl-a", facts=tuple(amd_facts)))
+
+    ev_amd = _facts_events(plane)[-2]
+    ev_pp = _facts_events(plane)[-1]
+    assert ev_amd["data"]["object_type"] == "tendering.notice"
+    assert ev_pp["data"]["object_type"] == "tendering.procurement_project"
+    amd_id = ev_amd["data"]["fact_id"]
+
+    # Both search_projection AND queries.project_links_batch emit identical inherited bid_submission_at.
+    muts_pp = _mutations(handle, ev_pp)
+    amd_mut = next(m for m in muts_pp if m["ref"]["id"] == amd_id)
+    assert amd_mut["bid_submission_at"] == deadline_iso
+
+    dom_db = plane[1]
+    with reqctx.use(replace(reqctx.service("test"), purpose="interactive")):
+        reader = dom_queries.Queries(dom_db, allowed=lambda tags, purpose: True)
+        batch = reader.get_facts([amd_id]) if hasattr(reader, "get_facts") else None
+        amd_full = reader.get_fact(amd_id, dom_queries.Basis("current")).fact
+        links = reader.project_links_batch([amd_full])
+    assert links[amd_id]["bid_submission_at"] == deadline_iso
+
+
+def test_wave4a_effective_region_fallback_and_go_python_parity():
+    """Python and Go keep identical single-province/city portal fallback maps and never fabricate on national portals."""
+    import re
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        SOURCE_FALLBACK_REGION,
+        effective_region_code,
+    )
+
+    go_src = (REPO / "services/cmd/platform/public_search_authority.go").read_text(encoding="utf-8")
+    m = re.search(r"var sourceFallbackRegion = map\[string\]string\{(.*?)\n\}", go_src, re.S)
+    assert m is not None, "sourceFallbackRegion map not found in Go public_search_authority.go"
+    go_map = dict(re.findall(r'"([^"]+)"\s*:\s*"([0-9]{6})"', m.group(1)))
+    assert go_map == SOURCE_FALLBACK_REGION
+    assert len(SOURCE_FALLBACK_REGION) == 26
+    for nat in (
+        "national-public-resources", "ccgp-central-public-tenders", "bfjsjt-tender",
+        "crccep-bidding-mat", "m2-bid-list", "cncecyc-ywgg1gc", "cotenders-news",
+    ):
+        assert nat not in SOURCE_FALLBACK_REGION
+
+    assert effective_region_code({"rights_tags": ["public:hubei-ggzy-construction"]}) == "420000"
+    assert effective_region_code(
+        {"location": {"code": "420100"}, "rights_tags": ["public:hubei-ggzy-construction"]}
+    ) == "420100"
+    assert effective_region_code({"rights_tags": ["public:national-public-resources"]}) is None
+    assert effective_region_code({"rights_tags": ["public:hubei-ggzy-construction", "public:anhui-ggzy-construction"]}) is None

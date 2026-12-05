@@ -25,7 +25,9 @@ from miaoqia.sdk import (
     Document,
     ExtractionContext,
     ExtractionResult,
+    find_buyer_region_span,
     find_region_span,
+    find_title_region_span,
     verify_quote_span,
     verify_quote_span_lenient,
 )
@@ -40,9 +42,13 @@ from ._common import (
     PURE_GUARD_ESCORT_TITLE_RE,
     SUBJECT_CATEGORY_SCHEME,
     SUBJECT_CATEGORY_SCHEME_VERSION,
+    UNIT_RATE_INLINE_RE,
+    UNIT_RATE_SUFFIX_RE,
+    has_strong_body_termination,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_blocked_security_or_it_title,
+    is_junk_org_name,
 )
 
 SUPPORTED_NOTICE_TYPES = (
@@ -251,7 +257,8 @@ def _verify_text(
 def _span_followed_by_unit_price(doc: Document, span) -> bool:
     if getattr(span, "block_end", None) is not None:
         return False
-    if _UNIT_PRICE_TRAILING_RE.search(span.text.strip()):
+    stripped = span.text.strip()
+    if UNIT_RATE_INLINE_RE.search(stripped) or UNIT_RATE_SUFFIX_RE.search(stripped):
         return True
     block = doc.blocks[span.block] if 0 <= span.block < len(doc.blocks) else None
     if not isinstance(block, dict):
@@ -264,8 +271,8 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
             text = rows[row][col].get("text")
     if not isinstance(text, str):
         return False
-    tail = text[span.char_end : span.char_end + 12]
-    return bool(_UNIT_PRICE_TRAILING_RE.match(tail))
+    tail = text[span.char_end : span.char_end + 16]
+    return bool(UNIT_RATE_SUFFIX_RE.match(tail))
 
 
 _BARE_NUMBER_RE = re.compile(r"^\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*$")
@@ -311,7 +318,7 @@ def _is_junk_org_placeholder(name: object) -> bool:
         return True
     if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
         return True
-    if is_bare_generic_org_suffix(cleaned):
+    if is_junk_org_name(cleaned):
         return True
     compact = re.sub(r"[\s：:]+", "", cleaned)
     return compact in _JUNK_ORG_HEADERS
@@ -415,6 +422,44 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
     return next(iter(matched_units)) if len(matched_units) == 1 else None
 
 
+_TOTAL_INVESTMENT_CONTEXT_RE = re.compile(
+    r"(?:项目总投资|工程总投资|计划总投资|批复总投资|估算总投资|概算总投资|投资总额|总投资)"
+)
+_SELF_BUDGET_CONTEXT_RE = re.compile(
+    r"(?:本次招标|本标段|本项目采购|合同估算价|最高限价|招标控制价|预算金额|采购预算|招标预算)"
+)
+_SUB_SERVICE_BUDGET_TITLE_RE = re.compile(r"监理|设计|勘察|造价|咨询|检测|代理|跟踪审计")
+
+
+def _span_prefix_text(doc: Document, span) -> str:
+    block = doc.blocks[span.block] if 0 <= span.block < len(doc.blocks) else None
+    if not isinstance(block, dict):
+        return ""
+    if block.get("kind") == "table":
+        row, col = getattr(span, "row", None), getattr(span, "col", None)
+        rows = block.get("rows") or []
+        parts: list[str] = []
+        if row is not None and col is not None and 0 <= row < len(rows):
+            for c in range(max(0, col - 2), col):
+                t = rows[row][c].get("text")
+                if isinstance(t, str):
+                    parts.append(t.strip())
+            if 0 <= col < len(rows[row]):
+                cell_t = rows[row][col].get("text")
+                if isinstance(cell_t, str):
+                    parts.append(cell_t[max(0, span.char_start - 32) : span.char_start])
+        return " ".join(parts)
+    text = block.get("text")
+    if not isinstance(text, str):
+        return ""
+    return text[max(0, span.char_start - 32) : span.char_start]
+
+
+def _span_is_parent_total_investment(doc: Document, span) -> bool:
+    prefix = _span_prefix_text(doc, span)
+    return bool(_TOTAL_INVESTMENT_CONTEXT_RE.search(prefix) and not _SELF_BUDGET_CONTEXT_RE.search(prefix))
+
+
 def _verify_money(
     doc: Document,
     ctx: ExtractionContext,
@@ -425,6 +470,8 @@ def _verify_money(
     warnings: list[dict],
     *,
     allow_unit_price: bool = True,
+    unit_rate_flag: list[bool] | None = None,
+    reject_total_investment: bool = False,
 ) -> dict | None:
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
@@ -436,8 +483,15 @@ def _verify_money(
     if "%" in span.text or "％" in span.text:
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"百分比或费率不可写入金额字段：{span.text!r}")
         return None
-    if not allow_unit_price and _span_followed_by_unit_price(doc, span):
-        _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", field_path, f"单价限价不可写入总价限价字段：{span.text!r}")
+    is_unit = _span_followed_by_unit_price(doc, span)
+    if unit_rate_flag is not None:
+        unit_rate_flag.clear()
+        unit_rate_flag.append(is_unit)
+    if not allow_unit_price and is_unit:
+        _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", field_path, f"单价不可写入总价字段：{span.text!r}")
+        return None
+    if reject_total_investment and _span_is_parent_total_investment(doc, span):
+        _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", field_path, f"母项目总投资不可写入本次招标预算：{span.text!r}")
         return None
     money_obj = ctx.money(span, confidence=confidence, method="model")
     if money_obj is None:
@@ -455,6 +509,19 @@ def _is_implausible_unit_max_price(max_price: dict, budget: dict | None) -> bool
         return False
     try:
         return Decimal(str(budget["value"])) > 0 and Decimal(str(max_price["value"])) < Decimal(str(budget["value"])) * Decimal("0.05")
+    except (InvalidOperation, KeyError, TypeError):
+        return False
+
+
+def _is_inflated_total_investment_budget(budget: dict | None, max_price: dict | None, title_val: str) -> bool:
+    if not isinstance(budget, dict) or not isinstance(max_price, dict):
+        return False
+    if budget.get("currency") != "CNY" or max_price.get("currency") != "CNY":
+        return False
+    if not _SUB_SERVICE_BUDGET_TITLE_RE.search(title_val or ""):
+        return False
+    try:
+        return Decimal(str(max_price["value"])) > 0 and Decimal(str(budget["value"])) > Decimal(str(max_price["value"])) * Decimal("20")
     except (InvalidOperation, KeyError, TypeError):
         return False
 
@@ -508,9 +575,6 @@ def _verify_org(
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选组织名未在原文逐字命中：{quote!r}")
         return None
-    if _is_junk_org_placeholder(span.text):
-        _warn(warnings, "UNVERIFIED_MODEL_ORG", field_path, f"模型候选组织名为表头或无效占位，已忽略：{span.text!r}")
-        return None
     if len(span.text.strip().encode("utf-8")) > MAX_ORG_NAME_BYTES:
         _warn(
             warnings,
@@ -518,6 +582,9 @@ def _verify_org(
             field_path,
             f"模型候选组织名超过最大字节长度（{MAX_ORG_NAME_BYTES}B），已忽略",
         )
+        return None
+    if _is_junk_org_placeholder(span.text):
+        _warn(warnings, "UNVERIFIED_MODEL_ORG", field_path, f"模型候选组织名为表头或无效占位，已忽略：{span.text!r}")
         return None
     org_obj = ctx.org(span, confidence=confidence, method="model")
     if raw_uscc is not None:
@@ -762,14 +829,35 @@ _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
     "国产品牌", "国产", "进口品牌", "进口",
     "同等档次", "同档次", "参考品牌", "指定品牌",
+    "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
     "按附件要求", "详见招标文件", "详见采购文件",
     "无", "暂无", "不限", "-", "/", "—",
+    # Natural stone / material names often misclassified as equipment brands
+    "山西黑", "中国黑", "芝麻黑", "芝麻灰", "芝麻白", "黄锈石", "黄金麻",
+    "五莲红", "五莲花", "福鼎黑", "蒙古黑", "鲁灰", "青石", "花岗岩", "大理石",
+    # Major Chinese provinces/municipalities/cities occasionally misextracted as brand strings
+    "北京", "北京市", "上海", "上海市", "天津", "天津市", "重庆", "重庆市",
+    "深圳", "深圳市", "广州", "广州市", "成都", "成都市", "杭州", "杭州市",
+    "南京", "南京市", "苏州", "苏州市", "合肥", "合肥市", "长沙", "长沙市",
+    "武汉", "武汉市", "西安", "西安市", "青岛", "青岛市", "宁波", "宁波市",
+    "郑州", "郑州市", "济南", "济南市", "福州", "福州市", "厦门", "厦门市",
+    "沈阳", "沈阳市", "大连", "大连市", "哈尔滨", "哈尔滨市", "长春", "长春市",
+    "昆明", "昆明市", "贵阳", "贵阳市", "南宁", "南宁市", "海口", "海口市",
+    "兰州", "兰州市", "银川", "银川市", "西宁", "西宁市", "乌鲁木齐", "乌鲁木齐市",
+    "拉萨", "拉萨市", "呼和浩特", "呼和浩特市", "太原", "太原市", "石家庄", "石家庄市",
+    "南昌", "南昌市", "珠海", "东莞", "佛山", "无锡", "常州", "温州", "泉州",
+    "广东", "广东省", "江苏", "江苏省", "浙江", "浙江省", "安徽", "安徽省",
+    "湖南", "湖南省", "湖北", "湖北省", "四川", "四川省", "河南", "河南省",
+    "河北", "河北省", "山东", "山东省", "福建", "福建省", "江西", "江西省",
+    "陕西", "陕西省", "山西", "山西省", "辽宁", "辽宁省", "吉林", "吉林省",
+    "黑龙江", "黑龙江省", "云南", "云南省", "贵州", "贵州省", "广西", "海南",
+    "甘肃", "青海", "内蒙古", "宁夏", "新疆", "西藏",
 })
 _JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
 _SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪·þ¨▇ \t　"
 _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
-_UNIT_PRICE_TRAILING_RE = re.compile(r"^\s*/\s*(?:台|件|套|项|次|米|千克|kg|吨|人|天|月|年|㎡|平方米)")
+_UNIT_PRICE_TRAILING_RE = UNIT_RATE_SUFFIX_RE
 _SEMANTIC_TAG_CANONICAL = {
     "允许联合体": "接受联合体",
     "联合体": "接受联合体",
@@ -1343,8 +1431,26 @@ def verify_model_extraction(
         return res
 
     enrichment_mode = isinstance(base_fact, dict) and isinstance(base_fact.get("notice_type"), str)
+    body_term = has_strong_body_termination(doc)
     if enrichment_mode:
         notice_type = base_fact["notice_type"]
+        cand_nt = candidate.get("notice_type")
+        base_title_txt = (
+            (base_fact.get("title") or {}).get("value", "")
+            if isinstance(base_fact.get("title"), dict)
+            else ""
+        )
+        if (
+            notice_type in ("amendment", "clarification", "tender")
+            and cand_nt in ("termination", "failure")
+            and (body_term is not None or _TERMINATION_OR_FAILURE_TITLE_RE.search(base_title_txt))
+        ):
+            notice_type = cand_nt
+        elif notice_type == "tender" and not _TERMINATION_OR_FAILURE_TITLE_RE.search(base_title_txt):
+            if _CLARIFICATION_TITLE_RE.search(base_title_txt) and not _AMENDMENT_TITLE_RE.search(base_title_txt):
+                notice_type = "clarification"
+            elif _AMENDMENT_TITLE_RE.search(base_title_txt):
+                notice_type = "amendment"
     else:
         notice_type = candidate.get("notice_type")
         if notice_type not in SUPPORTED_NOTICE_TYPES:
@@ -1361,13 +1467,18 @@ def verify_model_extraction(
         fact["title"] = title
         if not enrichment_mode and notice_type == "tender":
             tval = title["value"]
-            if not _TERMINATION_OR_FAILURE_TITLE_RE.search(tval):
-                if _CLARIFICATION_TITLE_RE.search(tval) and not _AMENDMENT_TITLE_RE.search(tval):
-                    notice_type = "clarification"
-                    fact["notice_type"] = notice_type
-                elif _AMENDMENT_TITLE_RE.search(tval):
-                    notice_type = "amendment"
-                    fact["notice_type"] = notice_type
+            if _TERMINATION_OR_FAILURE_TITLE_RE.search(tval) or body_term is not None:
+                if body_term is not None and body_term[0] in ("failed_bid", "voided"):
+                    notice_type = "failure"
+                else:
+                    notice_type = "failure" if ("废标" in tval or "流标" in tval or "失败" in tval) else "termination"
+                fact["notice_type"] = notice_type
+            elif _CLARIFICATION_TITLE_RE.search(tval) and not _AMENDMENT_TITLE_RE.search(tval):
+                notice_type = "clarification"
+                fact["notice_type"] = notice_type
+            elif _AMENDMENT_TITLE_RE.search(tval):
+                notice_type = "amendment"
+                fact["notice_type"] = notice_type
 
     doc_full_text = _doc_full_text(doc)
 
@@ -1395,6 +1506,8 @@ def verify_model_extraction(
             doc, staged, candidate.get(f"{field_name}_quote"),
             _hint_block(candidate, field_name),
             f"/{field_name}", confidence, warnings,
+            allow_unit_price=False,
+            reject_total_investment=(field_name == "budget"),
         )) is not None:
             fact[field_name] = money
 
@@ -1411,6 +1524,15 @@ def verify_model_extraction(
             used_mp = {ref for _, ref in evidence_links([mp_money])}
             staged.evidence.update({k: v for k, v in max_price_scratch.evidence.items() if k in used_mp})
             fact["max_price"] = mp_money
+    title_str_for_budget = (
+        (fact.get("title") or {}).get("value")
+        or ((base_fact or {}).get("title") or {}).get("value")
+        or ""
+    )
+    if _is_inflated_total_investment_budget(fact.get("budget"), fact.get("max_price"), title_str_for_budget):
+        fact.pop("budget", None)
+        _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
+              "附属服务类公告候选预算显著高于最高限价，疑似母项目总投资已忽略")
 
     if (parsed_pub := _verify_instant(
         doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
@@ -1429,11 +1551,32 @@ def verify_model_extraction(
                 fact["location"] = parsed_loc
             else:
                 _warn(warnings, "UNVERIFIED_MODEL_REGION", "/location", "模型提供的项目地点无法映射国标区划码，已省略")
-    if loc_quote is None and "location" not in fact and not enrichment_mode:
-        buyer_loc_span = None
-        if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("name_raw"), str):
-            buyer_loc_span = verify_quote_span(doc, fact["buyer"]["name_raw"])
-        fallback_span = find_region_span(doc, buyer_span=buyer_loc_span, allow_title_or_buyer=True)
+    if loc_quote is None and "location" not in fact and not (
+        isinstance(base_fact, dict) and isinstance((base_fact.get("location") or {}).get("code"), str)
+    ):
+        base_buyer_raw = (
+            ((fact.get("buyer") or {}).get("name_raw"))
+            or (((base_fact or {}).get("buyer") or {}).get("name_raw"))
+        )
+        base_title_raw = (
+            ((fact.get("title") or {}).get("value"))
+            or (((base_fact or {}).get("title") or {}).get("value"))
+        )
+        buyer_loc_span = (
+            verify_quote_span(doc, base_buyer_raw)
+            if isinstance(base_buyer_raw, str) and base_buyer_raw.strip()
+            else None
+        )
+        title_loc_span = (
+            verify_quote_span(doc, base_title_raw)
+            if isinstance(base_title_raw, str) and base_title_raw.strip()
+            else None
+        )
+        fallback_span = (
+            find_region_span(doc, buyer_span=buyer_loc_span, allow_title_or_buyer=not enrichment_mode)
+            or find_title_region_span(doc, title_loc_span)
+            or find_buyer_region_span(doc, buyer_loc_span)
+        )
         if fallback_span is not None:
             fallback_loc = staged.region(fallback_span, confidence=confidence, method="model")
             if fallback_loc is not None:
@@ -1456,7 +1599,14 @@ def verify_model_extraction(
         fact["trading_system"] = trading_sys
 
     if notice_type in ("amendment", "clarification"):
-        orig_ref = fact.get("title") or fact.get("project_code") or fact.get("notice_code")
+        orig_ref = (
+            fact.get("title")
+            or (base_fact or {}).get("title")
+            or fact.get("project_code")
+            or (base_fact or {}).get("project_code")
+            or fact.get("notice_code")
+            or (base_fact or {}).get("notice_code")
+        )
         amend_summary = _verify_text(
             doc, staged, candidate.get("amendment_summary_quote"),
             _hint_block(candidate, "amendment_summary"),
@@ -1502,16 +1652,28 @@ def verify_model_extraction(
     )):
         fact["subject_categories"] = subject_cats
 
-    if not enrichment_mode and notice_type in ("termination", "failure") and "ending" not in fact:
+    needs_ending = (
+        notice_type in ("termination", "failure")
+        and "ending" not in fact
+        and (not enrichment_mode or notice_type != base_fact.get("notice_type"))
+    )
+    if needs_ending:
         ending_type = "terminated"
         if notice_type == "failure":
-            ending_type = "voided" if (anchor_title_text and "废标" in anchor_title_text) else "failed_bid"
+            if anchor_title_text and "废标" in anchor_title_text:
+                ending_type = "voided"
+            elif body_term is not None and body_term[0] in ("failed_bid", "voided"):
+                ending_type = body_term[0]
+            else:
+                ending_type = "failed_bid"
         ending_sec: dict = {"ending_type": ending_type}
         ending_reason = _verify_text(
             doc, staged, candidate.get("amendment_summary_quote"),
             _hint_block(candidate, "amendment_summary"),
             "/ending/reason", confidence, warnings,
         )
+        if ending_reason is None and body_term is not None:
+            ending_reason = staged.text(body_term[1], confidence=confidence, method="model")
         if ending_reason is not None:
             ending_sec["reason"] = ending_reason
         fact["ending"] = ending_sec
@@ -1615,12 +1777,18 @@ def verify_model_extraction(
             if isinstance(lot_cat, str) and lot_cat in VALID_PROCUREMENT_CATEGORIES:
                 lot_obj["procurement_category"] = lot_cat
 
-            for mf in ("budget", "bid_bond", "document_fee"):
+            for mf in ("bid_bond", "document_fee"):
                 if (mv := _verify_money(
                     doc, staged, raw_lot.get(f"{mf}_quote"), _hint_block(raw_lot, mf),
                     f"{lot_path}/{mf}", confidence, warnings,
                 )) is not None:
                     lot_obj[mf] = mv
+            if (mv := _verify_money(
+                doc, staged, raw_lot.get("budget_quote"), _hint_block(raw_lot, "budget"),
+                f"{lot_path}/budget", confidence, warnings,
+                allow_unit_price=False, reject_total_investment=True,
+            )) is not None:
+                lot_obj["budget"] = mv
 
             lot_mp_scratch = _scratch_ctx(staged)
             if (lot_mp := _verify_money(
@@ -1634,6 +1802,17 @@ def verify_model_extraction(
                     used_lmp = {ref for _, ref in evidence_links([lot_mp])}
                     staged.evidence.update({k: v for k, v in lot_mp_scratch.evidence.items() if k in used_lmp})
                     lot_obj["max_price"] = lot_mp
+            title_str_lot = (
+                (fact.get("title") or {}).get("value")
+                or ((base_fact or {}).get("title") or {}).get("value")
+                or ""
+            )
+            if _is_inflated_total_investment_budget(
+                lot_obj.get("budget"), lot_obj.get("max_price") or fact.get("max_price"), title_str_lot
+            ):
+                lot_obj.pop("budget", None)
+                _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", f"{lot_path}/budget",
+                      "附属服务类标段候选预算显著高于最高限价，疑似母项目总投资已忽略")
 
             eval_m = raw_lot.get("evaluation_method")
             if isinstance(eval_m, str) and eval_m in VALID_EVALUATION_METHODS:
@@ -1734,13 +1913,16 @@ def verify_model_extraction(
                         entry["is_winner"] = True
 
                     if raw_br.get("price_quote") is not None:
+                        price_unit_flags: list[bool] = []
                         price = _verify_money(
                             doc, staged, raw_br.get("price_quote"), _hint_block(raw_br, "price"),
                             f"{br_path}/price", confidence, warnings,
+                            unit_rate_flag=price_unit_flags,
                         )
                         if price is not None:
                             entry["price"] = price
-                            price_kind = raw_br.get("price_kind")
+                            is_unit_price = bool(price_unit_flags and price_unit_flags[0])
+                            price_kind = "unit" if is_unit_price else raw_br.get("price_kind")
                             if price_kind in VALID_PRICE_KINDS:
                                 entry["price_kind"] = price_kind
                                 entry["price_kind_prov"] = price["prov"]
@@ -1842,6 +2024,23 @@ def verify_model_extraction(
     return res
 
 
+_JUNK_PROJECT_CODES_MERGE = frozenset({
+    "/", "-", "—", "--", "无", "暂无", "空", "不详", "见附件", "详见附件", "无编号", "暂无编号", "未编号", "null", "none", "n/a", "na",
+})
+
+
+def _is_junk_project_code_merge(val: object) -> bool:
+    if not isinstance(val, dict):
+        return True
+    raw = val.get("value")
+    if not isinstance(raw, str):
+        return True
+    s = raw.strip()
+    if not s or s.lower() in _JUNK_PROJECT_CODES_MERGE:
+        return True
+    return len(re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]", "", s)) < 4
+
+
 def merge_verified_fact(
     base_fact: dict,
     base_evidence: dict[str, dict],
@@ -1853,17 +2052,51 @@ def merge_verified_fact(
     """把已逐字核验的 LLM 增强字段安全合入确定性规则事实。
 
     规则不变式：
-      - 绝不覆盖确定性规则已提取出的合法字段、标包元数据与 notice_type；
-      - 仅在缺失时补充标量、组织、USCC、联系人、主题品类、标包元数据以及 award/candidate 的 bid_results；
+      - 绝不覆盖确定性规则已提取出的合法字段、标包元数据与 notice_type（除非为明确废标/终止或更正重判）；
+      - 仅在缺失或为垃圾占位时补充标量、组织、USCC、联系人、主题品类、标包元数据以及 award/candidate 的 bid_results；
+      - 清理与当前标题/原文规则冲突的旧主体品类污染；
       - 自动清除已被补齐的 NO_RESULT / MISSING_KEY_FIELD 告警；
       - 最终证据字典严格裁剪到合并后事实引用的 ev_ 集合，杜绝孤儿证据。
     """
     merged = copy.deepcopy(base_fact)
     fields_added: list[str] = []
     notice_type = merged.get("notice_type")
+    llm_notice_type = llm_fact.get("notice_type")
+    if (
+        isinstance(llm_notice_type, str)
+        and llm_notice_type != notice_type
+    ):
+        if (
+            notice_type in ("amendment", "clarification", "tender")
+            and llm_notice_type in ("termination", "failure")
+            and isinstance(llm_fact.get("ending"), dict)
+        ):
+            merged["notice_type"] = llm_notice_type
+            merged["ending"] = copy.deepcopy(llm_fact["ending"])
+            merged.pop("amendment", None)
+            notice_type = llm_notice_type
+            fields_added.append("notice_type")
+        elif (
+            notice_type == "tender"
+            and llm_notice_type in ("amendment", "clarification")
+            and isinstance(llm_fact.get("amendment"), dict)
+        ):
+            merged["notice_type"] = llm_notice_type
+            merged["amendment"] = copy.deepcopy(llm_fact["amendment"])
+            notice_type = llm_notice_type
+            fields_added.append("notice_type")
 
     for field in _MERGEABLE_SCALAR_FIELDS:
         if field not in merged and field in llm_fact:
+            merged[field] = copy.deepcopy(llm_fact[field])
+            fields_added.append(field)
+        elif (
+            field == "project_code"
+            and field in merged
+            and field in llm_fact
+            and _is_junk_project_code_merge(merged.get("project_code"))
+            and not _is_junk_project_code_merge(llm_fact.get("project_code"))
+        ):
             merged[field] = copy.deepcopy(llm_fact[field])
             fields_added.append(field)
 
@@ -1960,18 +2193,40 @@ def merge_verified_fact(
                 base_ctr["term_end"] = copy.deepcopy(llm_ctr["term_end"])
                 fields_added.append("contract.term_end")
 
-    # Subject categories: union-merge verified LLM categories (including /body) onto
-    # any existing T+0 rule categories without losing cross-domain recall, capped at 5.
+    # Subject categories: prune blocked legacy bleed on base_fact, then union-merge verified LLM categories
+    # (including /body) onto valid base categories without losing cross-domain recall, capped at 5.
+    title_obj = merged.get("title") if isinstance(merged.get("title"), dict) else None
+    title_val = title_obj.get("value") if title_obj else None
+    title_ev_id = (title_obj.get("prov") or {}).get("evidence_ref") if title_obj else None
+    title_locator = (
+        base_evidence[title_ev_id].get("locator")
+        if isinstance(title_ev_id, str) and title_ev_id in base_evidence
+        else None
+    )
+    existing_raw_cats = list(merged.get("subject_categories") or [])
+    merged_cats: list[dict] = []
+    pruned_any_cat = False
+    for existing in existing_raw_cats:
+        ec = existing.get("category") if isinstance(existing, dict) else None
+        ec_code = ec.get("code", "") if isinstance(ec, dict) else ""
+        ex_quote = ""
+        ex_ev_ref = ((existing.get("prov") or {}).get("evidence_ref") if isinstance(existing, dict) else None)
+        ex_ev_obj = (base_evidence.get(ex_ev_ref) if isinstance(ex_ev_ref, str) else None)
+        if doc is not None and isinstance(ex_ev_obj, dict) and "locator" in ex_ev_obj:
+            try:
+                ex_quote = doc.quote(ex_ev_obj["locator"])
+            except Exception:
+                ex_quote = ""
+        if ec_code == "medical_equipment" and is_blocked_medical_title(title_val or "", ex_quote):
+            pruned_any_cat = True
+            continue
+        if ec_code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val or "", ex_quote):
+            pruned_any_cat = True
+            continue
+        merged_cats.append(existing)
+
+    added_any_cat = False
     if llm_fact.get("subject_categories"):
-        title_obj = merged.get("title") if isinstance(merged.get("title"), dict) else None
-        title_val = title_obj.get("value") if title_obj else None
-        title_ev_id = (title_obj.get("prov") or {}).get("evidence_ref") if title_obj else None
-        title_locator = (
-            base_evidence[title_ev_id].get("locator")
-            if isinstance(title_ev_id, str) and title_ev_id in base_evidence
-            else None
-        )
-        merged_cats: list[dict] = list(merged.get("subject_categories") or [])
         seen_codes: set[tuple[str, str, str]] = set()
         seen_code_names: set[str] = set()
         for existing in merged_cats:
@@ -1980,7 +2235,6 @@ def merge_verified_fact(
                 seen_codes.add((ec.get("scheme", ""), ec.get("scheme_version", ""), ec.get("code", "")))
                 if isinstance(ec.get("code"), str):
                     seen_code_names.add(ec["code"])
-        added_any_cat = False
         for item in llm_fact["subject_categories"]:
             if len(merged_cats) >= 5:
                 break
@@ -2030,9 +2284,12 @@ def merge_verified_fact(
             seen_code_names.add(code_str)
             merged_cats.append(copy.deepcopy(item))
             added_any_cat = True
-        if added_any_cat:
+    if pruned_any_cat or added_any_cat:
+        if merged_cats:
             merged["subject_categories"] = merged_cats
-            fields_added.append("subject_categories")
+        else:
+            merged.pop("subject_categories", None)
+        fields_added.append("subject_categories")
 
     # Merge missing lot-level metadata (deadlines, items, requirements, conditions, lot budgets, etc.)
     # onto matching lot_key without overwriting any deterministic lot field or sub-field.

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, find_region_span, find_title_region_span
+from miaoqia.sdk import Document, ExtractionContext, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
@@ -24,22 +24,34 @@ BARE_GENERIC_ORG_SUFFIXES = frozenset({
 
 EMPLOYEE_CHECKUP_TITLE_RE = re.compile(r"(?:员工|职工|干部|人员|全员|劳模|离退休).{0,8}体检|健康体检")
 MEDICAL_DEVICE_TITLE_RE = re.compile(
-    r"医疗设备|医疗器械|医用设备|彩超|超声|磁共振|核磁|(?<![A-Za-z0-9])(?:MRI|CT|DR|DSA)(?![A-Za-z0-9])|X射线|监护仪|呼吸机|麻醉机|内镜|内窥镜"
-    r"|分析仪|检验设备|医用|病床|除颤|透析|灭菌器|手术室|影像设备|口腔综合"
+    r"医疗设备|医疗器械|医用设备|彩超|(?<![\u4e00-\u9fff])彩超|超声(?!波(?:清洗|流量|探伤|焊接|破碎|萃取))"
+    r"|磁共振|核磁|(?<![A-Za-z0-9])(?:MRI|DSA)(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])DR(?![A-Za-z0-9])(?!.{0,4}(?:容灾|演练|灾备|备份))"
+    r"|(?<![A-Za-z0-9])CT(?![A-Za-z0-9])(?!(?:柜|互感器|/[Pp][Tt]))(?!.{0,4}(?:电流互感|互感器))"
+    r"|X射线|监护仪|呼吸机|麻醉机|内镜|内窥镜"
+    r"|(?:血液|生化|免疫|临床|医用|血气|尿液|凝血|细菌|基因|微生物|流式|核酸).{0,4}分析仪"
+    r"|(?:医疗|医学|临床|检验科|医院).{0,4}检验设备"
+    r"|医用|病床|除颤|透析|灭菌器|手术室(?!.{0,8}(?:装修|改造|净化工程|施工|扩建))|影像设备|口腔综合"
 )
 MEDICAL_PHARMA_VET_TITLE_RE = re.compile(
     r"(?:药品|西药|中成药|中药饮片|疫苗|动物防疫|兽药|畜牧防疫|血清|中药材)(?:采购|配送|集中采购)?"
 )
 HOSPITAL_NON_DEVICE_TITLE_RE = re.compile(
-    r"(?:医院|卫生院|门诊部?|住院部?|病房|发热门诊|院区).{0,16}(?:建设工程|新建工程|改扩建|改造工程|修缮|装修|防水|消防|空调|保洁|物业|保安|安保|食堂|膳食|被服洗涤|医疗废物)"
+    r"(?:医院|卫生院|门诊部?|住院部?|病房|发热门诊|院区).{0,20}(?:"
+    r"建设工程|新建工程|改扩建|改造工程|修缮|装修|防水|消防|空调|保洁|物业|保安|安保|食堂|膳食|被服洗涤|医疗废物"
+    r"|信息化|信息系统|软件|运维|等保|网络安全|数据中心|机房|服务器|云平台|医保接口|弱电|视频监控|办公电脑|小程序|公众号"
+    r"|HIS|PACS|LIS|EMR|电子病历|智慧医院|互联网医院"
+    r")"
 )
 PURE_GUARD_ESCORT_TITLE_RE = re.compile(
-    r"(?:保安(?:人员)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤)"
-    r"|保安看护|专案保安|保安执勤|安保服务|武装押运|押运寄库|押运|警服|制服|被装|劳务外包"
-    r"|消防设施(?:年度)?检测|物业服务|物业管理|保洁服务"
+    r"(?:保安(?:人员|力量)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
+    r"|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员"
+    r"|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品"
+    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务"
 )
 IT_WEAK_CURRENT_CUE_RE = re.compile(
-    r"监控|摄像|门禁|弱电|系统|软件|网络|信息化|服务器|交换机|智能化|安防设备|指挥中心|机房|等保|信创|大数据|云平台"
+    r"视频监控|安防监控|监控系统|摄像|门禁系统|门禁|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发"
+    r"|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
 )
 
 _TITLE_SUBJECT_CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -112,10 +124,33 @@ JUNK_ORG_HEADERS = frozenset({
     "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
     "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
     "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
+    "预计需求金额", "预计需求金额（万元）", "预计需求金额(万元)", "预算金额",
 })
 JUNK_ORG_CLAUSE_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
-    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
+    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]"
+)
+JUNK_ORG_PROSE_RE = re.compile(
+    r"[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标"
+    r"|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件"
+)
+ORG_VALID_ENTITY_END_RE = re.compile(
+    r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)"
+    r"(?:[（(][^（()）]{1,24}[）)])?$"
+)
+UNIT_RATE_SUFFIX_RE = re.compile(
+    r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)(?![A-Za-z0-9\u4e00-\u9fff])",
+    re.IGNORECASE,
+)
+UNIT_RATE_INLINE_RE = re.compile(
+    r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)(?![A-Za-z0-9\u4e00-\u9fff])",
+    re.IGNORECASE,
+)
+BODY_TERMINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("terminated", re.compile(r"(?:更正|变更)事项\s*[：:]\s*[^\n]{0,40}?(?:终止|废标|流标|作废)")),
+    ("failed_bid", re.compile(r"(?<!如)(?<!若)有效投标人不足\s*(?:三|3|法定)[^。\n]{0,20}(?:流标|废标|终止)")),
+    ("voided", re.compile(r"(?:做|作)废标处理")),
+    ("terminated", re.compile(r"(?<![如若将拟可能])本项目(?:现|已)?(?:研究)?(?:决定)?(?:终止|流标|作废|做?废标处理)")),
 )
 MAX_ORG_NAME_BYTES = 1024
 PLACEHOLDER_TEXT = re.compile(r"^[-—/\\无暂无空]+$")
@@ -189,6 +224,44 @@ def is_bare_generic_org_suffix(name: str) -> bool:
     return compact in BARE_GENERIC_ORG_SUFFIXES
 
 
+def is_unit_rate_price(text: str, end_pos: int | None = None, *, header: str = "") -> bool:
+    """Return True if a money span or its header denotes a unit rate (e.g. 6元/KWh, 25元/平方米, 单价)."""
+    if header and ("单价" in header or "元/" in header):
+        return True
+    if end_pos is not None and 0 <= end_pos <= len(text):
+        if UNIT_RATE_SUFFIX_RE.match(text[end_pos:]):
+            return True
+    return bool(UNIT_RATE_INLINE_RE.search(text))
+
+
+def has_strong_body_termination(doc: Document) -> tuple[str, Span] | None:
+    """Detect unambiguous termination/void/failed-bid declarations in amendment-titled notices."""
+    for b in doc.blocks:
+        if b["kind"] == "table":
+            continue
+        text = b.get("text", "")
+        if text.lstrip().startswith(("历史附件", "附件")):
+            break
+        unit = TextUnit(text, b["index"])
+        for offset_base, line in _iter_lines_with_offsets(text):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            for ending_kind, pat in BODY_TERMINATION_PATTERNS:
+                if m := pat.search(line):
+                    start = offset_base + m.start()
+                    end = offset_base + m.end()
+                    return ending_kind, unit.span(start, end)
+    return None
+
+
+def _iter_lines_with_offsets(text: str):
+    offset = 0
+    for raw in text.splitlines(keepends=True):
+        yield offset, raw.rstrip("\r\n")
+        offset += len(raw)
+
+
 def is_junk_org_name(name: str) -> bool:
     """Return True if an extracted organization string is a placeholder, header label, or glued notice clause."""
     cleaned = name.strip()
@@ -199,11 +272,11 @@ def is_junk_org_name(name: str) -> bool:
     compact = re.sub(r"[\s：:]+", "", cleaned)
     if compact in JUNK_ORG_HEADERS or is_bare_generic_org_suffix(cleaned):
         return True
-    if JUNK_ORG_CLAUSE_RE.search(cleaned):
+    if JUNK_ORG_CLAUSE_RE.search(cleaned) or JUNK_ORG_PROSE_RE.search(cleaned):
         return True
     if "\n" in cleaned or "\r" in cleaned:
         return True
-    if len(cleaned) > 120 and any(p in cleaned for p in ("。", "；", "：")):
+    if len(cleaned) > 80 and not ORG_VALID_ENTITY_END_RE.search(cleaned):
         return True
     return False
 
@@ -434,6 +507,8 @@ def attach_common_metadata(
     loc_span = find_region_span(doc, buyer_span=buyer_span)
     if loc_span is None and title_span is not None:
         loc_span = find_title_region_span(doc, title_span)
+    if loc_span is None and buyer_span is not None:
+        loc_span = find_buyer_region_span(doc, buyer_span)
     if loc_span is not None:
         if (loc := ctx.region(loc_span)) is not None:
             fact["location"] = loc

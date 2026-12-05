@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, find_region_span, html_to_document, resolve_region
+from miaoqia.sdk import (
+    Document, ExtractionContext, find_buyer_region_span, find_region_span, html_to_document, resolve_region,
+)
 from miaoqia.sdk.regions import CITIES, PROVINCES, REGION_CODES
 from miaoqia.sdk.validation import validate_extraction, validate_field_quotes
 
@@ -125,3 +127,25 @@ def test_find_region_span_priority_and_verbatim_provenance():
     assert resolve_region("胡杨河市基础设施建设项目") == "659010"
     assert resolve_region("昆山市第一人民医院医疗设备项目") == "320583"
     assert resolve_region("包河区智慧校园项目") == "340111"
+
+    # 6. Wave 4A: Hubei/nationwide county expansion, 项目监管地 label, buyer fallback & central-SOE HQ guard.
+    assert resolve_region("江夏区体育馆维修改造项目") == "420115"
+    assert resolve_region("大冶市人民医院设备采购") == "420281"
+    html_label = "<h1>设备采购招标公告</h1><p>项目监管地：大冶市</p><p>招标人：某工业有限公司</p>"
+    doc_label = Document(html_to_document(html_label, SNP))
+    span_label = find_region_span(doc_label, buyer_span=doc_label.find_labeled(["招标人"]))
+    assert span_label is not None and span_label.text == "大冶市"
+    assert resolve_region(span_label.text) == "420281"
+
+    html_buyer = "<h1>工程建设项目招标公告</h1><p>招标人：江夏区人民医院</p>"
+    doc_buyer = Document(html_to_document(html_buyer, SNP))
+    buyer_sp = doc_buyer.find_labeled(["招标人"])
+    assert find_region_span(doc_buyer, buyer_span=buyer_sp) is None
+    fb_span = find_buyer_region_span(doc_buyer, buyer_sp)
+    assert fb_span is not None and fb_span.text == "江夏区"
+    assert resolve_region(fb_span.text) == "420115"
+    assert doc_buyer.quote(fb_span.locator()) == "江夏区"
+
+    html_soe = "<h1>基础设施项目招标公告</h1><p>招标人：中国建筑集团有限公司</p>"
+    doc_soe = Document(html_to_document(html_soe, SNP))
+    assert find_buyer_region_span(doc_soe, doc_soe.find_labeled(["招标人"])) is None

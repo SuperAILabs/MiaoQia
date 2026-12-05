@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1471,7 +1472,7 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	if err := json.Unmarshal([]byte(brandParityRaw), &bpFields); err != nil {
 		t.Fatal(err)
 	}
-	wantBrands := []string{"联塑", "壳牌", "华为云", "华为", "新华三", "迈瑞"}
+	wantBrands := []string{"联塑", "壳牌", "华为", "新华三", "迈瑞"}
 	if gotBrands := bpFields.brands(); !slices.Equal(gotBrands, wantBrands) {
 		t.Fatalf("Go brands() parity mismatch: got=%v want=%v", gotBrands, wantBrands)
 	}
@@ -1866,5 +1867,156 @@ func TestPublicAnalyticsAuthenticatedRoute(t *testing.T) {
 	resRemoved.Body.Close()
 	if resRemoved.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for removed member, got %d", resRemoved.StatusCode)
+	}
+}
+
+func TestPublicSearchAuthorityWave4AParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	discAll := map[string]bool{"public:synthetic": true}
+
+	// 1. Consortium candidate members + >10 candidates must match without truncation, while summary caps to 10.
+	var lotJSON string
+	{
+		var brs []string
+		for i := 1; i <= 11; i++ {
+			if i < 11 {
+				brs = append(brs, `{"stage":"candidate","rank":`+strconv.Itoa(i)+`,"bidder":{"name_raw":"候选公司`+strconv.Itoa(i)+`有限公司"}}`)
+			} else {
+				brs = append(brs, `{"stage":"candidate","rank":11,"bidder":{"name_raw":"中铁十一局联合体"},"consortium_members":[{"name_raw":"中铁十一局集团有限公司（联合体牵头人）、中铁勘察所（特殊普通合伙）"},{"name_raw":"上海设计分院"}]}`)
+			}
+		}
+		lotJSON = `[{"bid_results":[` + strings.Join(brs, ",") + `]}]`
+	}
+	var candFact publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`",
+		"version":1,
+		"classification":"public",
+		"info_domain":"INF-PROC",
+		"rights_tags":["public:synthetic"],
+		"notice_type":"candidate",
+		"title":{"value":"大型市政工程候选人公示"},
+		"lots":`+lotJSON+`
+	}`), &candFact)
+
+	if !candFact.matches(searchapi.PublicQuery{Winner: "中铁勘察所"}, ref, discAll) {
+		t.Fatalf("expected candidate consortium member >10 rank to match Winner query")
+	}
+	if !candFact.matches(searchapi.PublicQuery{Winner: "上海设计分院"}, ref, discAll) {
+		t.Fatalf("expected candidate consortium member to match Winner query")
+	}
+	hit := buildNoticeHit(ref, candFact)
+	if len(hit.Summary.Candidates) != 10 {
+		t.Fatalf("expected summary.Candidates capped to 10, got %d (%v)", len(hit.Summary.Candidates), hit.Summary.Candidates)
+	}
+
+	// 2. CJK + ASCII boundary requirement matching parity (ISO9001认证 / 建筑工程（二级） / 施工总承包、安全生产).
+	var reqFact publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`",
+		"version":1,
+		"classification":"public",
+		"info_domain":"INF-PROC",
+		"rights_tags":["public:synthetic"],
+		"notice_type":"tender",
+		"title":{"value":"智慧园区综合工程招标公告"},
+		"lots":[{
+			"requirements":[
+				{"text":{"value":"具备建筑工程施工总承包二级及以上资质和有效的安全生产许可证"}},
+				{"text":{"value":"通过ISO9001质量管理体系认证"}}
+			]
+		}]
+	}`), &reqFact)
+	for _, rq := range []string{"ISO9001认证", "建筑工程（二级）", "施工总承包、安全生产", "ISO-9001"} {
+		if !reqFact.matches(searchapi.PublicQuery{Requirement: rq}, ref, discAll) {
+			t.Fatalf("expected requirement query %q to match cjk-aligned authority", rq)
+		}
+	}
+	if reqFact.matches(searchapi.PublicQuery{Requirement: "---"}, ref, discAll) {
+		t.Fatalf("expected punctuation-only requirement query not to match")
+	}
+
+	// 3. Brand normalization matches wrapper aliases (H3C -> 新华三, 迈瑞医疗 -> 迈瑞) and rejects stone junk (山西黑).
+	var brandFact publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`",
+		"version":1,
+		"classification":"public",
+		"info_domain":"INF-PROC",
+		"rights_tags":["public:synthetic"],
+		"notice_type":"tender",
+		"title":{"value":"实验室升级及石材采购招标公告"},
+		"lots":[{"items":[{"name":{"value":"核心交换机"},"brand_required":{"value":"H3C、山西黑"}}]}]
+	}`), &brandFact)
+	bHit := buildNoticeHit(ref, brandFact)
+	if !slices.Equal(bHit.Summary.Brands, []string{"新华三"}) {
+		t.Fatalf("expected collapsed canonical brand [新华三] without 山西黑, got %v", bHit.Summary.Brands)
+	}
+	if !brandFact.matches(searchapi.PublicQuery{Brand: "H3C"}, ref, discAll) {
+		t.Fatalf("expected q.Brand=H3C to match canonical brand 新华三")
+	}
+
+	// 4. Non-terminal amendment inherits ProjectLink deadline while terminal award does NOT.
+	ddlTime := time.Date(2026, 12, 25, 1, 30, 0, 0, time.UTC)
+	var amdFact publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`",
+		"version":1,
+		"classification":"public",
+		"info_domain":"INF-PROC",
+		"rights_tags":["public:synthetic"],
+		"notice_type":"amendment",
+		"title":{"value":"某工程更正公告"}
+	}`), &amdFact)
+	amdFact.ProjectLink = &dataapi.FactProjectLink{
+		ProjectID:   "pp_01JXYZ00000000000000000010",
+		Stage:       "amended",
+		NoticeCount: 2,
+	}
+	amdFact.ProjectLink.BidSubmissionAt.SetTo(ddlTime)
+	if !amdFact.matches(searchapi.PublicQuery{DeadlineFrom: func() *time.Time { t := ddlTime.Add(-time.Hour); return &t }()}, ref, discAll) {
+		t.Fatalf("expected amendment to inherit ProjectLink.BidSubmissionAt for DeadlineFrom filter")
+	}
+	amdHit := buildNoticeHit(ref, amdFact)
+	if amdHit.Summary.DeadlineAt == nil || !amdHit.Summary.DeadlineAt.Equal(ddlTime) {
+		t.Fatalf("expected amendment summary.DeadlineAt=%v, got %v", ddlTime, amdHit.Summary.DeadlineAt)
+	}
+
+	// 5. Wave 4A single-province/city portal region fallback in matches + buildNoticeHit; national portal stays empty.
+	var fbFact publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`",
+		"version":1,
+		"classification":"public",
+		"info_domain":"INF-PROC",
+		"rights_tags":["public:hubei-ggzy-construction"],
+		"notice_type":"tender",
+		"title":{"value":"湖北某工程招标公告"}
+	}`), &fbFact)
+	if !fbFact.matches(searchapi.PublicQuery{Region: "420000"}, ref, map[string]bool{"public:hubei-ggzy-construction": true}) {
+		t.Fatalf("expected hubei-ggzy-construction notice without explicit location to match region=420000")
+	}
+	fbHit := buildNoticeHit(ref, fbFact)
+	if fbHit.Summary.Region != "420000" || fbHit.Summary.RegionName != "湖北省" {
+		t.Fatalf("expected fallback Region=420000 RegionName=湖北省, got %q / %q", fbHit.Summary.Region, fbHit.Summary.RegionName)
+	}
+	fbFact.Region.Code = "420100"
+	fbExplicitHit := buildNoticeHit(ref, fbFact)
+	if fbExplicitHit.Summary.Region != "420100" {
+		t.Fatalf("expected explicit location 420100 to override fallback, got %q", fbExplicitHit.Summary.Region)
+	}
+	var natFact publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`",
+		"version":1,
+		"classification":"public",
+		"info_domain":"INF-PROC",
+		"rights_tags":["public:national-public-resources"],
+		"notice_type":"tender",
+		"title":{"value":"全国某工程招标公告"}
+	}`), &natFact)
+	natHit := buildNoticeHit(ref, natFact)
+	if natHit.Summary.Region != "" || natFact.matches(searchapi.PublicQuery{Region: "420000"}, ref, map[string]bool{"public:national-public-resources": true}) {
+		t.Fatalf("expected national portal without location never to get fallback region, got %q", natHit.Summary.Region)
 	}
 }

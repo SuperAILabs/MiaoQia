@@ -379,3 +379,57 @@ def test_wave1_junk_code_buyer_normalization_and_v2_stage_refresh(plane):
     (proj_v2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-V2-STAGE"]
     assert proj_v2["id"] == proj_v1["id"]
     assert proj_v2["stage"] == "awarded"
+
+
+def test_wave4a_chronological_stage_reopen_and_main_title_priority(plane):
+    """Wave 4A: chronological 二次招标 re-opens terminated projects; main works beat 监理 titles."""
+    from miaoqia.kernel import ids
+
+    # 1. Pure compute_project_stage chronological re-opening tests (order-independent)
+    term_m = {
+        "id": "ntc_" + "1" * 26,
+        "notice_type": "termination",
+        "title": {"value": "某城市道路工程终止公告"},
+        "published_at": {"value": "2026-10-15T08:00:00Z"},
+    }
+    rebid_m = {
+        "id": "ntc_" + "2" * 26,
+        "notice_type": "tender",
+        "title": {"value": "某城市道路工程施工（二次招标）招标公告"},
+        "published_at": {"value": "2026-10-20T08:00:00Z"},
+    }
+    same_day_rebid = {
+        "id": "ntc_" + "3" * 26,
+        "notice_type": "tender",
+        "title": {"value": "某城市道路工程（二次）公开招标公告"},
+        "published_at": {"value": "2026-10-15T08:00:00Z"},
+    }
+    assert projects.compute_project_stage([term_m, rebid_m]) == "announced"
+    assert projects.compute_project_stage([rebid_m, term_m]) == "announced"
+    assert projects.compute_project_stage([term_m, same_day_rebid]) == "announced"
+    assert projects.compute_project_stage([
+        term_m,
+        rebid_m,
+        {"id": "ntc_" + "4" * 26, "notice_type": "candidate", "title": {"value": "某城市道路工程（二次）候选人公示"}, "published_at": {"value": "2026-10-25T08:00:00Z"}},
+    ]) == "candidate_published"
+    # Earlier tender + later termination still stays terminated!
+    old_tender = {
+        "id": "ntc_" + "0" * 26,
+        "notice_type": "tender",
+        "title": {"value": "某城市道路工程招标公告"},
+        "published_at": {"value": "2026-10-01T08:00:00Z"},
+    }
+    assert projects.compute_project_stage([old_tender, term_m]) == "terminated"
+
+    # 2. Ancillary 监理 notice arriving earlier with smaller ULID loses project title to main 施工 tender
+    tender, _ = _revisions(plane)
+    sup_facts = copy.deepcopy(list(tender.facts))
+    sup_facts[0]["project_code"]["value"] = "W4A-MAIN-TITLE"
+    sup_facts[0]["title"]["value"] = "合肥市市政管网工程施工监理招标公告"
+    main_facts = copy.deepcopy(list(tender.facts))
+    main_facts[0]["project_code"]["value"] = "W4A-MAIN-TITLE"
+    main_facts[0]["title"]["value"] = "合肥市市政管网工程施工招标公告"
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-sup", facts=tuple(sup_facts)))
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-main", facts=tuple(main_facts)))
+    (proj_title,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W4A-MAIN-TITLE"]
+    assert proj_title["title"]["value"] == "合肥市市政管网工程施工招标公告"

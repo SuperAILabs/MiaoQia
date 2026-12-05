@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/superailabs/miaoqia/services/contracts"
@@ -406,10 +407,11 @@ func (a publicSearchAuthority) confirmChunk(ctx context.Context, q searchapi.Pub
 	if value.FactID != request.FactID || value.Version != request.Version || value.Ordinal != request.Ordinal {
 		return hit, searchapi.ErrPublicUnavailable
 	}
+	chunkRegion := effectiveRegionCodeFromRaw(value.Metadata.Region.Or(""), value.RightsTags)
 	if !a.discoveryAllows(value.RightsTags) ||
 		(q.Identifier != "" && !strings.EqualFold(strings.TrimSpace(q.Identifier), strings.TrimSpace(ref.ID)) && !containsFoldTrimmed(value.Metadata.Identifiers, q.Identifier)) ||
-		(q.Region != "" && !regionMatches(value.Metadata.Region.Or(""), q.Region)) ||
-		(len(q.Regions) != 0 && !regionMatchesAny(value.Metadata.Region.Or(""), q.Regions)) ||
+		(q.Region != "" && !regionMatches(chunkRegion, q.Region)) ||
+		(len(q.Regions) != 0 && !regionMatchesAny(chunkRegion, q.Regions)) ||
 		(q.NoticeType != "" && q.NoticeType != value.Metadata.NoticeType.Or("")) ||
 		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, value.Metadata.NoticeType.Or(""))) {
 		return hit, nil
@@ -658,6 +660,55 @@ func isSixDigits(s string) bool {
 	return true
 }
 
+var sourceFallbackRegion = map[string]string{
+	"anhui-ggzy-construction":             "340000",
+	"anhui-government-procurement-spa":    "340000",
+	"chongqing-ggzy-trade-014":            "500000",
+	"hefei-ggzy-engineer":                 "340100",
+	"henan-ggzy-homepage-direct":          "410000",
+	"henan-government-procurement-home":   "410000",
+	"hubei-ggzy-construction":             "420000",
+	"hubei-government-procurement-homepage": "420000",
+	"hunan-ggzy-construction":             "430000",
+	"hunan-government-procurement":        "430000",
+	"jiangxi-ggzy-announcements":          "360000",
+	"js-218-206-153-6-trade":              "320000",
+	"jsjyztb-web-list":                    "320623",
+	"luzhou-ggzy-tzgg":                    "510500",
+	"scbid-zbxx":                          "510000",
+	"shaanxi-ggzy-construction":           "610000",
+	"shaanxi-government-procurement":      "610000",
+	"shanxi-prec":                         "140000",
+	"sichuan-ggzy-construction":           "510000",
+	"suzhou-ggzy-trade":                   "320500",
+	"tibet-ggzy-construction":             "540000",
+	"tibet-government-procurement-home":   "540000",
+	"xinjiang-ggzy-construction":          "650000",
+	"xinjiang-government-procurement-home": "650000",
+	"xuzhou-ggzy":                         "320300",
+	"ygcgfwpt-transaction":                "361100",
+}
+
+func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
+	if code := strings.TrimSpace(raw); code != "" {
+		return code
+	}
+	var pubSources []string
+	for _, tag := range rightsTags {
+		if sid, ok := strings.CutPrefix(tag, "public:"); ok && sid != "" {
+			pubSources = append(pubSources, sid)
+		}
+	}
+	if len(pubSources) == 1 {
+		return sourceFallbackRegion[pubSources[0]]
+	}
+	return ""
+}
+
+func (f publicFactFields) effectiveRegionCode() string {
+	return effectiveRegionCodeFromRaw(f.Region.Code, f.RightsTags)
+}
+
 func regionMatches(factCode, queryCode string) bool {
 	if queryCode == "" {
 		return true
@@ -783,16 +834,19 @@ var junkOrgHeaders = map[string]bool{
 	"包号": true, "包件号": true, "标段": true, "标段号": true, "标段名称": true, "分包号": true,
 	"项目名称": true, "物资名称": true, "货物名称": true, "设备名称": true, "产品名称": true, "标的名称": true, "服务名称": true,
 	"联系地址": true, "联系方式": true, "联系人": true, "地址": true, "电话": true, "邮编": true, "备注": true, "序号": true, "合计": true, "小计": true,
+	"预计需求金额": true, "预计需求金额（万元）": true, "预计需求金额(万元)": true, "预算金额": true,
 }
 
 var (
 	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$`)
-	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]`)
+	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]`)
+	junkOrgProseRe       = regexp.MustCompile(`[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件`)
 	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?)\s*[：:]\s*`)
 	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
 	winnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
 	orgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／]+|\s*(?:和|与|及)\s*)`)
-	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院)[）)]?$`)
+	orgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)\s*[）)]\s*$`)
+	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
 )
 
 func trimUnbalancedBrackets(s string) string {
@@ -817,7 +871,7 @@ func isJunkOrgName(raw string) bool {
 	if cleaned == "" || len(cleaned) > 1024 || utf8.RuneCountInString(cleaned) < 2 {
 		return true
 	}
-	if junkOrgInvalidRe.MatchString(cleaned) || junkOrgClauseRe.MatchString(cleaned) {
+	if junkOrgInvalidRe.MatchString(cleaned) || junkOrgClauseRe.MatchString(cleaned) || junkOrgProseRe.MatchString(cleaned) {
 		return true
 	}
 	if strings.ContainsAny(cleaned, "\r\n") {
@@ -832,7 +886,7 @@ func isJunkOrgName(raw string) bool {
 	if junkOrgHeaders[compact] {
 		return true
 	}
-	if utf8.RuneCountInString(cleaned) > 120 && strings.ContainsAny(cleaned, "。；：") {
+	if utf8.RuneCountInString(cleaned) > 80 && !orgEntityEndRe.MatchString(cleaned) {
 		return true
 	}
 	return false
@@ -841,9 +895,11 @@ func isJunkOrgName(raw string) bool {
 func cleanSplitOrgPart(raw string) string {
 	cleaned := winnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
 	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = trimUnbalancedBrackets(cleaned)
 	// Strip stray wrapper words around consortium member delimiters like "... （"
 	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
+	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = trimUnbalancedBrackets(cleaned)
 	return cleaned
 }
@@ -894,40 +950,47 @@ func normalizeSearchText(s string) string {
 	return strings.ToLower(b.String())
 }
 
+func bidResultOrgNames(br publicBidResultFields) (names []string, usccs []string) {
+	var memberNames []string
+	for _, m := range br.ConsortiumMembers {
+		memberNames = appendSplitOrgNames(memberNames, m.NameRaw)
+		if u := strings.TrimSpace(m.USCC); u != "" {
+			usccs = append(usccs, u)
+		}
+	}
+	skipBidderWrapper := false
+	if br.Bidder != nil && len(memberNames) > 0 {
+		rawBidder := strings.TrimSpace(br.Bidder.NameRaw)
+		if strings.Contains(rawBidder, "联合体") || len(appendSplitOrgNames(nil, rawBidder)) > 1 {
+			skipBidderWrapper = true
+		} else {
+			for _, mn := range memberNames {
+				if rawBidder != mn && strings.Contains(rawBidder, mn) {
+					skipBidderWrapper = true
+					break
+				}
+			}
+		}
+	}
+	if br.Bidder != nil {
+		if !skipBidderWrapper {
+			names = appendSplitOrgNames(names, br.Bidder.NameRaw)
+		}
+		if u := strings.TrimSpace(br.Bidder.USCC); u != "" {
+			usccs = append(usccs, u)
+		}
+	}
+	names = append(names, memberNames...)
+	return names, usccs
+}
+
 func (f publicFactFields) winners() (names []string, usccs []string) {
 	for _, lot := range f.Lots {
 		for _, br := range lot.BidResults {
 			if br.Stage == "award" || (br.IsWinner != nil && *br.IsWinner) {
-				var memberNames []string
-				for _, m := range br.ConsortiumMembers {
-					memberNames = appendSplitOrgNames(memberNames, m.NameRaw)
-					if u := strings.TrimSpace(m.USCC); u != "" {
-						usccs = append(usccs, u)
-					}
-				}
-				skipBidderWrapper := false
-				if br.Bidder != nil && len(memberNames) > 0 {
-					rawBidder := strings.TrimSpace(br.Bidder.NameRaw)
-					if strings.Contains(rawBidder, "联合体") || len(appendSplitOrgNames(nil, rawBidder)) > 1 {
-						skipBidderWrapper = true
-					} else {
-						for _, mn := range memberNames {
-							if rawBidder != mn && strings.Contains(rawBidder, mn) {
-								skipBidderWrapper = true
-								break
-							}
-						}
-					}
-				}
-				if br.Bidder != nil {
-					if !skipBidderWrapper {
-						names = appendSplitOrgNames(names, br.Bidder.NameRaw)
-					}
-					if u := strings.TrimSpace(br.Bidder.USCC); u != "" {
-						usccs = append(usccs, u)
-					}
-				}
-				names = append(names, memberNames...)
+				brNames, brUSCCs := bidResultOrgNames(br)
+				names = append(names, brNames...)
+				usccs = append(usccs, brUSCCs...)
 			}
 		}
 	}
@@ -965,6 +1028,93 @@ func tagMatchesAny(semTags, wants []string) bool {
 		}
 	}
 	return false
+}
+
+var cjkEnglishStopwords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true,
+	"be": true, "but": true, "by": true, "for": true, "if": true, "in": true,
+	"into": true, "is": true, "it": true, "no": true, "not": true, "of": true,
+	"on": true, "or": true, "s": true, "such": true, "t": true, "that": true,
+	"the": true, "their": true, "then": true, "there": true, "these": true, "they": true,
+	"this": true, "to": true, "was": true, "will": true, "with": true,
+}
+
+func isCJKScriptRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Hangul, r)
+}
+
+func extractCJKQuerySubtokens(query string) (tokens []string, hasNonSpace bool) {
+	norm := normalizeSearchText(query)
+	var cur []rune
+	curKind := 0 // 0=none, 1=non-cjk alnum, 2=cjk
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		tok := string(cur)
+		if !(curKind == 1 && cjkEnglishStopwords[tok]) {
+			tokens = append(tokens, tok)
+		}
+		cur = cur[:0]
+		curKind = 0
+	}
+	for _, r := range norm {
+		if !unicode.IsSpace(r) {
+			hasNonSpace = true
+		}
+		switch {
+		case isCJKScriptRune(r):
+			if curKind != 2 {
+				flush()
+				curKind = 2
+			}
+			cur = append(cur, r)
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			if curKind != 1 {
+				flush()
+				curKind = 1
+			}
+			cur = append(cur, r)
+		default:
+			flush()
+		}
+	}
+	flush()
+	return tokens, hasNonSpace
+}
+
+// cjkTokensMatchAny aligns requirement matching with OpenSearch's cjk analyzer:
+// splitting query runs across whitespace, punctuation, and ASCII<->CJK boundaries.
+func cjkTokensMatchAny(fields []string, query string) bool {
+	if strings.TrimSpace(query) == "" {
+		return true
+	}
+	tokens, hasNonSpace := extractCJKQuerySubtokens(query)
+	if len(tokens) == 0 {
+		return !hasNonSpace
+	}
+	normalized := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if trimmed := strings.TrimSpace(f); trimmed != "" {
+			normalized = append(normalized, normalizeSearchText(trimmed))
+		}
+	}
+	if len(normalized) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		matched := false
+		for _, hay := range normalized {
+			if strings.Contains(hay, tok) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func tokensMatchAny(fields []string, query string) bool {
@@ -1156,6 +1306,15 @@ func (f publicFactFields) hasAnyCategory(codes []string) bool {
 	return false
 }
 
+func isTerminalDeadlineNoticeType(noticeType string) bool {
+	switch noticeType {
+	case "award", "candidate", "contract", "acceptance", "termination", "failure":
+		return true
+	default:
+		return false
+	}
+}
+
 func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 	var earliest time.Time
 	found := false
@@ -1170,6 +1329,18 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 					earliest = ddl.At.Value
 					found = true
 				}
+			}
+		}
+	}
+	if !found && f.ProjectLink != nil && !isTerminalDeadlineNoticeType(string(f.NoticeType)) {
+		switch kind {
+		case "bid_submission":
+			if ts, ok := f.ProjectLink.BidSubmissionAt.Get(); ok && !ts.IsZero() {
+				return ts.UTC(), true
+			}
+		case "doc_obtain_end":
+			if ts, ok := f.ProjectLink.DocObtainEndAt.Get(); ok && !ts.IsZero() {
+				return ts.UTC(), true
 			}
 		}
 	}
@@ -1202,10 +1373,10 @@ func (f publicFactFields) candidates() []string {
 	var items []rankedCandidate
 	for _, lot := range f.Lots {
 		for _, br := range lot.BidResults {
-			if br.Stage != "candidate" || br.Bidder == nil {
+			if br.Stage != "candidate" {
 				continue
 			}
-			names := appendSplitOrgNames(nil, br.Bidder.NameRaw)
+			names, _ := bidResultOrgNames(br)
 			if len(names) == 0 {
 				continue
 			}
@@ -1220,10 +1391,16 @@ func (f publicFactFields) candidates() []string {
 		return items[i].rank < items[j].rank
 	})
 	var flat []string
+	seen := make(map[string]bool)
 	for _, it := range items {
-		flat = append(flat, it.names...)
+		for _, name := range it.names {
+			if !seen[name] {
+				seen[name] = true
+				flat = append(flat, name)
+			}
+		}
 	}
-	return uniqueCappedStrings(flat, 10, 512)
+	return flat
 }
 
 func (f publicFactFields) lotBoolFlag(getter func(publicLotFields) *bool) (bool, bool) {
@@ -1253,7 +1430,10 @@ var junkBrands = map[string]bool{
 	"国产品牌": true, "国产": true, "进口品牌": true, "进口": true,
 	"同等档次": true, "同档次": true, "参考品牌": true, "指定品牌": true,
 	"按附件要求": true, "详见招标文件": true, "详见采购文件": true,
+	"品牌不限": true, "无品牌": true, "一线品牌": true, "知名品牌": true, "国标": true, "优质": true, "定制": true, "自产": true,
 	"无": true, "暂无": true, "不限": true, "-": true, "/": true, "—": true,
+	"山西黑": true, "中国黑": true, "芝麻黑": true, "芝麻灰": true, "芝麻白": true, "黄锈石": true, "黄金麻": true,
+	"五莲红": true, "五莲花": true, "福鼎黑": true, "蒙古黑": true, "鲁灰": true, "青石": true, "花岗岩": true, "大理石": true,
 	"北京": true, "北京市": true, "上海": true, "上海市": true, "天津": true, "天津市": true, "重庆": true, "重庆市": true,
 	"深圳": true, "深圳市": true, "广州": true, "广州市": true, "成都": true, "成都市": true, "杭州": true, "杭州市": true,
 	"南京": true, "南京市": true, "苏州": true, "苏州市": true, "合肥": true, "合肥市": true, "长沙": true, "长沙市": true,
@@ -1311,7 +1491,7 @@ func compileBrandRules(specs []brandRuleSpec) []canonicalBrandRule {
 }
 
 var (
-	canonicalBrandRules = compileBrandRules([]brandRuleSpec{
+	canonicalBrandSpecs = []brandRuleSpec{
 		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
 		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
 		{"联影", []string{"联影", "联影医疗", "上海联影", "UIH"}},
@@ -1368,7 +1548,17 @@ var (
 		{"格力", []string{"格力"}},
 		{"美的", []string{"美的"}},
 		{"海尔", []string{"海尔"}},
-	})
+	}
+	canonicalBrandRules    = compileBrandRules(canonicalBrandSpecs)
+	canonicalBrandAliasMap = func() map[string]string {
+		m := make(map[string]string, 128)
+		for _, spec := range canonicalBrandSpecs {
+			for _, alias := range spec.aliases {
+				m[strings.ToLower(alias)] = spec.canonical
+			}
+		}
+		return m
+	}()
 	strongTextBrandRules = compileBrandRules([]brandRuleSpec{
 		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
 		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
@@ -1415,6 +1605,9 @@ func normalizeBrand(raw string) string {
 	b := strings.TrimSpace(raw)
 	if utf8.RuneCountInString(b) >= 3 && strings.HasSuffix(b, "牌") && b != "壳牌" {
 		b = strings.TrimSpace(strings.TrimSuffix(b, "牌"))
+	}
+	if canonical, ok := canonicalBrandAliasMap[strings.ToLower(b)]; ok {
+		return canonical
 	}
 	return b
 }
@@ -1803,11 +1996,12 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		Ref:   ref,
 		Title: strings.TrimSpace(f.Title.Value),
 	}
+	reg := f.effectiveRegionCode()
 	summary := &searchapi.PublicHitSummary{
 		NoticeType:          truncateUTF8Bytes(string(f.NoticeType), 64),
 		ProcurementCategory: truncateUTF8Bytes(f.effectiveProcurementCategory(), 64),
-		Region:              truncateUTF8Bytes(f.Region.Code, 64),
-		RegionName:          regionCodeToName(f.Region.Code),
+		Region:              truncateUTF8Bytes(reg, 64),
+		RegionName:          regionCodeToName(reg),
 		Categories:          f.categoryCodes(),
 		EvaluationMethod:    f.firstEvaluationMethod(),
 		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
@@ -1817,7 +2011,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	}
 	winnerNames, _ := f.winners()
 	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
-	summary.Candidates = f.candidates()
+	summary.Candidates = uniqueCappedStrings(f.candidates(), 10, 512)
 	if pub, ok := sanitizePublishedAt(f.PublishedAt, f.ObservedAt); ok {
 		t := pub.UTC()
 		summary.PublishedAt = &t
@@ -2041,8 +2235,9 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	method := strings.TrimSpace(f.Method)
 	tradingSys := strings.TrimSpace(f.TradingSystem)
 	stage := f.effectiveProjectStage()
-	if !regionMatches(f.Region.Code, q.Region) ||
-		!regionMatchesAny(f.Region.Code, q.Regions) ||
+	reg := f.effectiveRegionCode()
+	if !regionMatches(reg, q.Region) ||
+		!regionMatchesAny(reg, q.Regions) ||
 		(q.NoticeType != "" && q.NoticeType != string(f.NoticeType)) ||
 		(len(q.NoticeTypes) != 0 && !slices.Contains(q.NoticeTypes, string(f.NoticeType))) ||
 		(q.ProcurementCategory != "" && q.ProcurementCategory != procCat) ||
@@ -2091,10 +2286,10 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	if q.FundingSource != "" && !tokensMatchAny([]string{f.FundingSource.Value}, q.FundingSource) {
 		return false
 	}
-	if q.Brand != "" && !tokensMatchAny(f.brands(), q.Brand) {
+	if q.Brand != "" && !tokensMatchAny(f.brands(), normalizeBrand(q.Brand)) {
 		return false
 	}
-	if q.Requirement != "" && !tokensMatchAny(f.requirements(), q.Requirement) {
+	if q.Requirement != "" && !cjkTokensMatchAny(f.requirements(), q.Requirement) {
 		return false
 	}
 	if q.SMEPolicy != "" && !tokensMatchAny(f.smePolicies(), q.SMEPolicy) {

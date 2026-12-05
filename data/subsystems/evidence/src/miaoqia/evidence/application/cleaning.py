@@ -49,7 +49,7 @@ from .pipeline import (
 log = logging.getLogger("miaoqia.evidence.cleaning")
 
 LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
-DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.7.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.8.0"
 VALID_CLEAN_MODES = ("dev", "prod")
 DEFAULT_DAILY_TOKEN_BUDGET = 2_000_000
 DEFAULT_DEV_LIMIT = 25
@@ -521,6 +521,82 @@ def _record_cleaning_run(
         _release_lease(conn, snapshot_id=snapshot_id, cleaner_version=cleaner_version, owner_id=owner_id)
 
 
+def _persist_non_procurement_supersession(
+    conn: Connection,
+    *,
+    snapshot_id: str,
+    cleaner_version: str,
+    run_mode: str,
+    cleaner: packs.PackCleaner,
+    outcome: ProposalOutcome,
+    owner_id: str | None = None,
+) -> str | None:
+    """Record a superseding suspect empty-facts revision when a prior pure-LLM revision is retracted."""
+    existing = conn.execute(
+        text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+        {"s": snapshot_id, "e": cleaner_version},
+    ).scalar_one_or_none()
+    if existing is not None:
+        _record_cleaning_run(
+            conn,
+            snapshot_id=snapshot_id,
+            cleaner_version=cleaner_version,
+            status="non_procurement",
+            run_mode=run_mode,
+            revision_id=existing,
+            model=outcome.model,
+            prompt_tokens=outcome.prompt_tokens,
+            completion_tokens=outcome.completion_tokens,
+            reasoning_tokens=outcome.reasoning_tokens,
+            latency_ms=outcome.latency_ms,
+            owner_id=owner_id,
+        )
+        return existing
+
+    revision_id = ids.new("exr")
+    inserted_rev = conn.execute(
+        text("""
+            INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+            VALUES (:id, :s, :e, :pid, :pv, '[]'::jsonb, 'suspect', CAST(:w AS jsonb))
+            ON CONFLICT (snapshot_id, extractor) DO NOTHING
+            RETURNING id
+        """),
+        {
+            "id": revision_id,
+            "s": snapshot_id,
+            "e": cleaner_version,
+            "pid": cleaner.pack_id,
+            "pv": cleaner.pack_version,
+            "w": json.dumps([
+                {
+                    "code": "NON_PROCUREMENT_DOCUMENT",
+                    "field_path": "",
+                    "message": "模型判定历史纯LLM修订所属文档为非采购类页面",
+                }
+            ], ensure_ascii=False),
+        },
+    ).scalar_one_or_none()
+    effective_rev = inserted_rev or conn.execute(
+        text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+        {"s": snapshot_id, "e": cleaner_version},
+    ).scalar_one_or_none()
+    _record_cleaning_run(
+        conn,
+        snapshot_id=snapshot_id,
+        cleaner_version=cleaner_version,
+        status="non_procurement",
+        run_mode=run_mode,
+        revision_id=effective_rev,
+        model=outcome.model,
+        prompt_tokens=outcome.prompt_tokens,
+        completion_tokens=outcome.completion_tokens,
+        reasoning_tokens=outcome.reasoning_tokens,
+        latency_ms=outcome.latency_ms,
+        owner_id=owner_id,
+    )
+    return effective_rev
+
+
 def _persist_cleaned_revision(
     conn: Connection,
     *,
@@ -703,6 +779,13 @@ def _claim_candidates(
                                 r.snapshot_id, r.id AS rev_id, r.extractor, r.facts, r.quality_status, r.warnings
                             FROM evd_extraction_revisions r
                             ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
+                        ),
+                        latest_rule_revisions AS (
+                            SELECT DISTINCT ON (r.snapshot_id)
+                                r.snapshot_id, r.id AS rule_rev_id, r.facts AS rule_facts, r.quality_status AS rule_quality_status
+                            FROM evd_extraction_revisions r
+                            WHERE r.extractor NOT LIKE 'proc.llm-cleaner@%'
+                            ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
                         )
                         SELECT
                             ls.id, ls.source_id, ls.source_key, ls.document_ref, ls.rights_tags,
@@ -730,8 +813,8 @@ def _claim_candidates(
                                          CROSS JOIN LATERAL jsonb_array_elements(
                                              CASE WHEN jsonb_typeof(lot->'bid_results') = 'array' THEN lot->'bid_results' ELSE '[]'::jsonb END
                                          ) br
-                                         WHERE COALESCE(BTRIM(br->'bidder'->>'name_raw'), '') <> ''
-                                           AND BTRIM(br->'bidder'->>'name_raw') NOT IN (
+                                         WHERE regexp_replace(COALESCE(br->'bidder'->>'name_raw', ''), '[\\s：:]+', '', 'g') <> ''
+                                           AND regexp_replace(COALESCE(br->'bidder'->>'name_raw', ''), '[\\s：:]+', '', 'g') NOT IN (
                                                '名称', '投标人名称', '中标人名称', '中标单位', '中标单位名称',
                                                '中标供应商', '中标供应商名称', '供应商名称', '单位名称', '详见附件'
                                            )
@@ -788,9 +871,11 @@ def _claim_candidates(
                                      OR lr.facts->0->'search_keywords' IS NULL
                                      THEN 6
                                 ELSE 9
-                            END AS priority
+                            END AS priority,
+                            lrule.rule_rev_id, lrule.rule_facts, lrule.rule_quality_status, lr.extractor AS prior_extractor
                         FROM latest_snapshots ls
                         LEFT JOIN latest_revisions lr ON lr.snapshot_id = ls.id
+                        LEFT JOIN latest_rule_revisions lrule ON lrule.snapshot_id = ls.id
                         LEFT JOIN evd_cleaning_runs cr
                             ON cr.snapshot_id = ls.id AND cr.cleaner_version = :cleaner_version
                         WHERE (
@@ -828,8 +913,8 @@ def _claim_candidates(
                                       CROSS JOIN LATERAL jsonb_array_elements(
                                           CASE WHEN jsonb_typeof(lot->'bid_results') = 'array' THEN lot->'bid_results' ELSE '[]'::jsonb END
                                       ) br
-                                      WHERE COALESCE(BTRIM(br->'bidder'->>'name_raw'), '') <> ''
-                                        AND BTRIM(br->'bidder'->>'name_raw') NOT IN (
+                                      WHERE regexp_replace(COALESCE(br->'bidder'->>'name_raw', ''), '[\\s：:]+', '', 'g') <> ''
+                                        AND regexp_replace(COALESCE(br->'bidder'->>'name_raw', ''), '[\\s：:]+', '', 'g') NOT IN (
                                             '名称', '投标人名称', '中标人名称', '中标单位', '中标单位名称',
                                             '中标供应商', '中标供应商名称', '供应商名称', '单位名称', '详见附件'
                                         )
@@ -989,7 +1074,13 @@ def _process_candidate(
                         budget_stop.set()
                         return _ItemOutcome(status="budget_exhausted")
 
-        snap_id, src_id, src_key, document_ref, rights_tags, rev_id, facts, rev_q, _rev_w, _prio = row
+        snap_id, src_id, src_key, document_ref, rights_tags, rev_id, facts, rev_q, _rev_w, _prio = row[:10]
+        rule_rev_id = row[10] if len(row) > 10 else rev_id
+        rule_facts = row[11] if len(row) > 11 else facts
+        rule_q = row[12] if len(row) > 12 else rev_q
+        prior_has_public_rev = (
+            rev_id is not None and rev_q != "suspect" and isinstance(facts, list) and len(facts) > 0
+        )
 
         # 1. Load normalized Document from immutable object store (outside DB tx, bounded read).
         try:
@@ -1010,10 +1101,10 @@ def _process_candidate(
                 )
             return _ItemOutcome(status="error")
 
-        # 2. Load snapshot attachment receipts & base rule fact/evidence if single-fact revision exists.
+        # 2. Load snapshot attachment receipts & base deterministic rule fact/evidence if single-fact rule revision exists.
         base_fact: dict | None = None
         base_evidence: dict[str, dict] = {}
-        if rev_id is not None and rev_q != "suspect" and isinstance(facts, list) and len(facts) > 1:
+        if rule_rev_id is not None and rule_q != "suspect" and isinstance(rule_facts, list) and len(rule_facts) > 1:
             with database.tx() as conn:
                 _record_cleaning_run(
                     conn,
@@ -1027,8 +1118,8 @@ def _process_candidate(
             return _ItemOutcome(status="skipped")
         with database.tx() as conn:
             attachments = _load_attachments(conn, snap_id)
-            if rev_id is not None and rev_q != "suspect" and isinstance(facts, list) and len(facts) == 1:
-                base_fact = facts[0]
+            if rule_rev_id is not None and rule_q != "suspect" and isinstance(rule_facts, list) and len(rule_facts) == 1:
+                base_fact = rule_facts[0]
                 ev_rows = conn.execute(
                     text("""
                         SELECT id, snapshot_id, pipeline_version, locator, quote_hash
@@ -1080,19 +1171,30 @@ def _process_candidate(
         )
         if is_non_proc and base_fact is None:
             with database.tx() as conn:
-                _record_cleaning_run(
-                    conn,
-                    snapshot_id=snap_id,
-                    cleaner_version=cleaner_version,
-                    status="non_procurement",
-                    run_mode=run_mode,
-                    model=outcome.model,
-                    prompt_tokens=outcome.prompt_tokens,
-                    completion_tokens=outcome.completion_tokens,
-                    reasoning_tokens=outcome.reasoning_tokens,
-                    latency_ms=outcome.latency_ms,
-                    owner_id=owner_id,
-                )
+                if prior_has_public_rev:
+                    _persist_non_procurement_supersession(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        run_mode=run_mode,
+                        cleaner=cleaner,
+                        outcome=outcome,
+                        owner_id=owner_id,
+                    )
+                else:
+                    _record_cleaning_run(
+                        conn,
+                        snapshot_id=snap_id,
+                        cleaner_version=cleaner_version,
+                        status="non_procurement",
+                        run_mode=run_mode,
+                        model=outcome.model,
+                        prompt_tokens=outcome.prompt_tokens,
+                        completion_tokens=outcome.completion_tokens,
+                        reasoning_tokens=outcome.reasoning_tokens,
+                        latency_ms=outcome.latency_ms,
+                        owner_id=owner_id,
+                    )
             return _ItemOutcome(status="non_procurement", **usage_kwargs)
 
         # 4. Deterministic verbatim verification & safe merge (no DB lock held).

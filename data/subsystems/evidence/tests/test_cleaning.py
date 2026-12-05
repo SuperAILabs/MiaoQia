@@ -1378,7 +1378,7 @@ def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatc
     assert stats["rule_llm_audit"]["llm_fill"] >= 1
     assert stats["verification_tiers"]["l2"]["accepted"] == 1
     assert stats["verification_tiers"]["l3"]["accepted"] == 3
-    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.7.0"
+    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.8.0"
 
 
 def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleaning_env):
@@ -2005,3 +2005,145 @@ def test_reextract_rule_upgrades_include_unmatched_and_cli_flags(cleaning_env, m
     assert clean_cli.main(["--reextract-rules", "--limit", "10"]) == 0
     assert clean_cli.main(["--reextract-rules", "--limit", "10", "--include-unmatched"]) == 0
     assert seen_flags == [False, True]
+
+
+def test_clean_080_uses_rule_base_over_070_and_retracts_pure_llm_non_procurement(cleaning_env):
+    """0.8.0 ignores prior LLM 0.7.0 hallucinations when a rule base exists, and supersedes pure-LLM non-proc snapshots cleanly."""
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.kernel import ids, reqctx
+
+    database, store, pipeline, _ = cleaning_env
+    base_time = datetime(2026, 11, 20, tzinfo=timezone.utc)
+
+    # Case A: snapshot with BOTH deterministic rule revision (0.5.4) and polluted 0.7.0 LLM revision
+    s_rule_and_070 = _ingest(
+        database,
+        bare_pipeline := pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:rule-plus-070",
+            media_type="text/html",
+            raw=(
+                "<html><body>"
+                "<h1>某医院HIS系统及核心机房运维项目招标公告</h1>"
+                "<p>采购人：某市第一人民医院</p>"
+                "<p>发布日期：2026-11-20</p>"
+                "<p>项目预算：200万元。</p>"
+                "</body></html>"
+            ).encode("utf-8"),
+            rights_tags=("public:ccgp-central",),
+            observed_at=base_time,
+            source_url="https://example.gov.cn/rule-plus-070",
+        ),
+    )
+
+    # Case B: pure-LLM 0.7.0 snapshot with NO rule revision, now judged non_procurement by 0.8.0
+    bare_no_ext = Pipeline(store, [])
+    s_pure_070 = _ingest(
+        database,
+        bare_no_ext,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:pure-070-nonproc",
+            media_type="text/html",
+            raw="<html><body><h1>系统停机维护通知</h1><p>今晚升级维护。</p></body></html>".encode("utf-8"),
+            rights_tags=("public:ccgp-central",),
+            observed_at=base_time,
+            source_url="https://example.gov.cn/pure-070-nonproc",
+        ),
+    )
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        # Pollute s_rule_and_070 with a 0.7.0 LLM revision containing legacy medical_equipment bleed
+        ev_rows = conn.execute(
+            text("SELECT id, snapshot_id, pipeline_version, locator, quote_hash FROM evd_evidence_refs WHERE snapshot_id = :s"),
+            {"s": s_rule_and_070.snapshot_ref},
+        ).all()
+        title_ev = ev_rows[0][0]
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES (:id, :sid, 'proc.llm-cleaner@0.7.0', 'INF-PROC', '1.10.9', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+            """),
+            {
+                "id": ids.new("exr"),
+                "sid": s_rule_and_070.snapshot_ref,
+                "facts": json.dumps([{
+                    "notice_type": "tender",
+                    "title": {"value": "某医院HIS系统及核心机房运维项目招标公告", "prov": {"evidence_ref": title_ev, "method": "rule", "confidence": 1.0, "extractor": "proc.tender-notice@0.5.4"}},
+                    "buyer": {"name_raw": "某市第一人民医院", "prov": {"evidence_ref": title_ev, "method": "model", "confidence": 0.9, "extractor": "proc.llm-cleaner@0.7.0"}},
+                    "subject_categories": [
+                        {"category": {"scheme": "miaoqia:procurement-subject", "scheme_version": "1.0.0", "code": "medical_equipment", "confidence": 0.8}, "prov": {"evidence_ref": title_ev, "method": "model", "confidence": 0.8, "extractor": "proc.llm-cleaner@0.7.0"}, "scope": "notice_subject", "source_field": "/title/value"},
+                    ],
+                }], ensure_ascii=False),
+            },
+        )
+        # Seed s_pure_070 with ONLY a 0.7.0 revision (status='suspect' or missing key field so claim picks it up, OR missing decision_brief -> priority 4)
+        p_ev = ids.new("ev")
+        conn.execute(
+            text("""
+                INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                VALUES (:id, :sid, 'doc.html@1.0.0', CAST(:loc AS jsonb), :qh)
+            """),
+            {"id": p_ev, "sid": s_pure_070.snapshot_ref, "loc": json.dumps({"block": 0, "char_start": 0, "char_end": 8}), "qh": "sha256:" + "0" * 64},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES (:id, :sid, 'proc.llm-cleaner@0.7.0', 'INF-PROC', '1.10.9', CAST(:facts AS jsonb), 'warning', CAST(:warn AS jsonb))
+            """),
+            {
+                "id": ids.new("exr"),
+                "sid": s_pure_070.snapshot_ref,
+                "facts": json.dumps([{
+                    "notice_type": "tender",
+                    "title": {"value": "系统停机维护通知", "prov": {"evidence_ref": p_ev, "method": "model", "confidence": 0.8, "extractor": "proc.llm-cleaner@0.7.0"}},
+                }], ensure_ascii=False),
+                "warn": json.dumps([{"code": "MISSING_KEY_FIELD", "field_path": "/buyer", "message": "missing"}]),
+            },
+        )
+
+    def _wave4_proposer(doc):
+        t = doc.blocks[0]["text"]
+        if "系统停机维护通知" in t:
+            return {"is_procurement_notice": False, "non_procurement": True}
+        return {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "某医院HIS系统及核心机房运维项目招标公告",
+            "buyer_quote": "某市第一人民医院",
+            "procurement_category": "services",
+            "trading_system": "government_procurement",
+            "subject_categories": [
+                {"code": "it_software", "evidence_quote": "HIS系统及核心机房运维项目"},
+                {"code": "medical_equipment", "evidence_quote": "某医院HIS系统及核心机房运维项目招标公告"},
+            ],
+            "decision_brief": {"summary": "某市第一人民医院招标HIS系统及核心机房运维项目，预算200万元。", "evidence_quote": "某医院HIS系统及核心机房运维项目招标公告"},
+            "search_keywords": [{"keyword": "HIS", "evidence_quote": "HIS系统及核心机房运维项目"}],
+        }
+
+    summary = clean_snapshots_with_llm(
+        database, store, PACKS, _wave4_proposer, limit=10, mode="prod", cleaner_version="proc.llm-cleaner@0.8.0"
+    )
+    assert summary.cleaned == 1
+    assert summary.non_procurement == 1
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        # Check Case A: 0.8.0 superseded 0.7.0 cleanly, pruned medical_equipment, kept rule base + it_software
+        rev_a = conn.execute(
+            text("SELECT extractor, facts, quality_status FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"s": s_rule_and_070.snapshot_ref},
+        ).one()
+        assert rev_a[0] == "proc.llm-cleaner@0.8.0"
+        codes_a = [sc["category"]["code"] for sc in rev_a[1][0]["subject_categories"]]
+        assert "medical_equipment" not in codes_a and "it_software" in codes_a
+
+        # Check Case B: 0.8.0 superseded pure-0.7.0 non-procurement with facts=[], quality_status='suspect'
+        rev_b = conn.execute(
+            text("SELECT extractor, facts, quality_status FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"s": s_pure_070.snapshot_ref},
+        ).one()
+        assert rev_b[0] == "proc.llm-cleaner@0.8.0"
+        assert rev_b[1] == []
+        assert rev_b[2] == "suspect"
+        assert cleaning_mod.DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.8.0"

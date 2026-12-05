@@ -713,6 +713,7 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 	}
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.Tags = mapSliceAliases(q.Tags, nil)
+	q.Brand = normalizeBrand(q.Brand)
 	return q, conflictDetail
 }
 

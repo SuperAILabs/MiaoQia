@@ -251,6 +251,15 @@ fixtures:
 - schema: FactProjectLink
   base: {project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1, stage: awarded, notice_count: 3}
   cases:
+  - name: 项目关联可携带有效截止时间
+    valid: true
+    patch:
+    - op: add
+      path: /bid_submission_at
+      value: '2026-12-20T01:30:00Z'
+    - op: add
+      path: /doc_obtain_end_at
+      value: '2026-12-10T09:00:00Z'
   - name: 项目关联拒绝额外字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]

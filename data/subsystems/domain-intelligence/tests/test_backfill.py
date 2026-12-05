@@ -186,3 +186,62 @@ def test_relink_pending_notices_resolves_via_resolutions_table(plane, monkeypatc
     with reqctx.use(reqctx.service("domain-intelligence")):
         second = relink_pending_notices(plane[1], plane[3].extractions, batch_size=10)
     assert second["scanned"] == 0 and second["processed"] == 0
+
+
+def test_wave4a_refresh_projects_and_current_notices_zero_token(plane, monkeypatch):
+    from miaoqia.domain_intelligence.application import backfill as backfill_mod
+    from miaoqia.domain_intelligence.application.backfill import (
+        refresh_current_notices,
+        refresh_projects,
+    )
+    from test_projects import _materialize, _revisions
+
+    revs = _revisions(plane)
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "compute_project_stage", lambda members: "terminated")
+        mp.setattr(projects, "_selected_title_member", lambda members: members[-1])
+        for rev in revs:
+            # Use anhui-ggzy-construction so fallback region_code=340000 when location omitted.
+            an_facts = copy.deepcopy(list(rev.facts))
+            for f in an_facts:
+                f.pop("location", None)
+            rev_an = dataclasses.replace(
+                rev,
+                source_id="anhui-ggzy-construction",
+                facts=tuple(an_facts),
+                rights_tags=("public:anhui-ggzy-construction",),
+            )
+            _materialize(plane, rev_an)
+
+    (proj,) = _projects(plane)
+    assert proj["stage"] == "terminated"
+    notices = _facts(plane[1])
+    assert len(notices) == 2
+
+    # Simulate legacy dom_proc_notices_current lacking region_code.
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(text("UPDATE dom_proc_notices_current SET region_code = NULL"))
+
+    # Run refresh_projects -> recomputes stage='awarded' + main tender title + syncs dom_proc_notices_current.
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res_p = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
+        res_p_again = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
+    assert res_p["updated"] == 1 and res_p["stage_changed"] == 1
+    assert res_p_again["updated"] == 0
+    (updated_pp,) = _projects(plane)
+    assert updated_pp["version"] == proj["version"] + 1
+    assert updated_pp["stage"] == "awarded"
+
+    # Run refresh_current_notices -> fills region_code='340000' while keeping project_id & project_stage='awarded'.
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res_c = refresh_current_notices(plane[1], batch_size=10)
+    assert res_c["updated"] == 2
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rows = conn.execute(
+            text("SELECT region_code, project_id, project_stage FROM dom_proc_notices_current ORDER BY fact_id")
+        ).all()
+        assert len(rows) == 2
+        assert all(r.region_code == "340000" and r.project_id == proj["id"] and r.project_stage == "awarded" for r in rows)
+        tender_title = next(n["title"]["value"] for n in notices if n["notice_type"] == "tender")
+        assert updated_pp["title"]["value"] == tender_title and tender_title != proj["title"]["value"]
+        assert backfill_mod.RULE == projects.RULE

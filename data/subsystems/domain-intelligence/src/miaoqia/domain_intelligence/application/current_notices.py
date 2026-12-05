@@ -9,11 +9,12 @@ from sqlalchemy import Connection, text
 from ..domain.notice_projection import extract_notice_current
 
 
-def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str) -> None:
+def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str, force: bool = False) -> None:
     """Atomically upsert the typed current-state projection for an INF-PROC tendering.notice."""
     projected = extract_notice_current(fact, source_id=source_id)
+    op = "<=" if force else "<"
     conn.execute(
-        text("""
+        text(f"""
             INSERT INTO dom_proc_notices_current (
                 fact_id, current_version, source_id, notice_type, trading_system, method,
                 procurement_category, title, project_code, project_id, project_stage, buyer_name, buyer_uscc,
@@ -52,7 +53,7 @@ def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str) 
                 bid_submission_at    = EXCLUDED.bid_submission_at,
                 observed_at          = EXCLUDED.observed_at,
                 recorded_at          = EXCLUDED.recorded_at
-            WHERE dom_proc_notices_current.current_version < EXCLUDED.current_version
+            WHERE dom_proc_notices_current.current_version {op} EXCLUDED.current_version
         """),
         projected,
     )

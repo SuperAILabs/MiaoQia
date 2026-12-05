@@ -15,11 +15,11 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_region_span, find_title_region_span
+from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
-from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span
+from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span, is_unit_rate_price
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
@@ -90,7 +90,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.1"
+    version = "0.2.2"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -145,6 +145,8 @@ class ResultNoticeExtractor:
         loc_span = find_region_span(doc, buyer_span=buyer_span)
         if loc_span is None:
             loc_span = find_title_region_span(doc, title)
+        if loc_span is None:
+            loc_span = find_buyer_region_span(doc, buyer_span)
         if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc
@@ -199,7 +201,9 @@ class ResultNoticeExtractor:
         label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|采\s*购\s*人)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
         for u in doc.units():
             if (m := label.search(u.text)):
-                return u.span(m.start(1), m.end(1))
+                cand = clean_org_span(u.span(m.start(1), m.end(1)))
+                if cand is not None and _within_org_bytes(cand):
+                    return cand
         section = False
         for b in doc.blocks:
             text = b.get("text", "")
@@ -210,15 +214,17 @@ class ResultNoticeExtractor:
                 continue
             if section:
                 if (m := re.match(r"^\s*(?:单位)?名\s*称[：:]\s*(\S.{2,60}?)\s*$", text)):
-                    return TextUnit(text, b["index"]).span(m.start(1), m.end(1))
+                    cand = clean_org_span(TextUnit(text, b["index"]).span(m.start(1), m.end(1)))
+                    if cand is not None and _within_org_bytes(cand):
+                        return cand
                 if re.search(r"代理机构信息|项目联系方式", text):
                     break
         # 表格排版的采购人信息：文本单元保留换行，仍按小节边界读取。
         for u in doc.units():
             m = re.search(r"采购人信息\s+名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
-                cand = u.span(m.start(1), m.end(1))
-                if _within_org_bytes(cand):
+                cand = clean_org_span(u.span(m.start(1), m.end(1)))
+                if cand is not None and _within_org_bytes(cand):
                     return cand
         found = clean_org_span(doc.find_labeled(["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位", "发包人", "公示单位"]))
         if found is not None and _within_org_bytes(found):
@@ -302,7 +308,7 @@ class ResultNoticeExtractor:
                     warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将“详见附件”当作组织"})
                     pending_result = None
                     continue
-                supplier_span = unit.span(m.start(1), m.end(1))
+                supplier_span = clean_org_span(unit.span(m.start(1), m.end(1)))
                 if not _within_org_bytes(supplier_span):
                     pending_result = None
                     continue
@@ -315,12 +321,13 @@ class ResultNoticeExtractor:
                 continue
             if (m := AMOUNT.match(text)):
                 span = unit.span(m.start(1), m.end(1))
+                is_unit = is_unit_rate_price(span.text)
                 if pending_result is not None and "price" not in pending_result:
                     if (money := self._money(ctx, span)) is not None:
                         pending_result["price"] = money
-                        pending_result["price_kind"] = "total"
+                        pending_result["price_kind"] = "unit" if is_unit else "total"
                         pending_result["price_kind_prov"] = money["prov"]
-                elif fact.get("result_details_pending") and "award_amount" not in fact:
+                elif fact.get("result_details_pending") and "award_amount" not in fact and not is_unit:
                     if (money := self._money(ctx, span)) is not None:
                         fact["award_amount"] = money
 
@@ -343,7 +350,7 @@ class ResultNoticeExtractor:
                         continue
                     m = re.fullmatch(r"\s*中标供应商名称\s+采购内容\s+中标（成交）金额\s+([^\n]+)\s*\n[^\n]+\n\s*([0-9]+(?:\.[0-9]+)?%)\s*", u.text)
                     if m and not lots:
-                        cand_span = u.span(m.start(1), m.end(1))
+                        cand_span = clean_org_span(u.span(m.start(1), m.end(1)))
                         if not _within_org_bytes(cand_span):
                             continue
                         key = "1"
@@ -358,7 +365,7 @@ class ResultNoticeExtractor:
             rate_spans: dict[str, list[Span]] = {}
             non_rate_lots: set[str] = set()
             for r, row in enumerate(grid[1:], start=1):
-                name = row[name_col]
+                name = clean_org_span(row[name_col])
                 if name is None or name.row != r or name.col != name_col or PENDING.search(name.text) or not _within_org_bytes(name):
                     continue
                 key = _lot_key(row[lot_col].text) if lot_col is not None and row[lot_col] else "1"
@@ -372,9 +379,10 @@ class ResultNoticeExtractor:
                 if addr_col is not None and (a := row[addr_col]):
                     result["bidder"]["address"] = ctx.text(a)
                 if (p := row[price_col]):
+                    is_unit = is_unit_rate_price(p.text, header=header[price_col])
                     if (money := self._money(ctx, p, default_unit="万元" if "万元" in header[price_col] else ("元" if "元" in header[price_col] else None))):
                         result["price"] = money
-                        result["price_kind"] = "total"
+                        result["price_kind"] = "unit" if is_unit else "total"
                         result["price_kind_prov"] = money["prov"]
                         non_rate_lots.add(key)
                     elif re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", p.text.strip()):
@@ -403,13 +411,22 @@ class ResultNoticeExtractor:
         results = lot.setdefault("bid_results", [])
         unit_sum = False
         for u, m in found:
-            result = self._result(ctx, key, "award", u.span(m.start(1), m.end(1)), len(results))
+            bidder_span = clean_org_span(u.span(m.start(1), m.end(1)))
+            if bidder_span is None or not _within_org_bytes(bidder_span):
+                continue
+            result = self._result(ctx, key, "award", bidder_span, len(results))
             result.update(result_kind="contract_award", is_winner=True)
             price_span = u.span(m.start(3), m.end(3))
             if (money := self._money(ctx, price_span)) is not None:
                 result["price"] = money
+                is_unit = is_unit_rate_price(u.text, end_pos=m.end(3))
                 kind_span = u.span(m.start(2), m.end(2)) if m.group(2) else price_span
-                result["price_kind"] = "annual_unit_sum" if m.group(2) else "total"
+                if m.group(2):
+                    result["price_kind"] = "annual_unit_sum"
+                elif is_unit:
+                    result["price_kind"] = "unit"
+                else:
+                    result["price_kind"] = "total"
                 result["price_kind_prov"] = ctx.prov(kind_span, 0.95)
                 unit_sum = unit_sum or bool(m.group(2))
             results.append(result)
@@ -444,12 +461,13 @@ class ResultNoticeExtractor:
                             warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
                             pending_result = None
                             continue
-                        if PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val):
+                        val_clean = clean_org_span(val)
+                        if val_clean is None or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val_clean):
                             pending_result = None
                             continue
                         lot = lots.setdefault("1", {"lot_key": "1"})
                         results = lot.setdefault("bid_results", [])
-                        pending_result = self._result(ctx, "1", "award", val, len(results))
+                        pending_result = self._result(ctx, "1", "award", val_clean, len(results))
                         pending_result.update(result_kind="contract_award", is_winner=True)
                         results.append(pending_result)
                     elif (pm := KV_AWARD_PRICE.fullmatch(label)):
@@ -461,12 +479,13 @@ class ResultNoticeExtractor:
                         if val is None:
                             continue
                         unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
+                        is_unit = is_unit_rate_price(val.text, header=label)
                         if (money := self._money(ctx, val, default_unit=unit)) is not None:
                             if needs_winner_price:
                                 pending_result["price"] = money
-                                pending_result["price_kind"] = "total"
+                                pending_result["price_kind"] = "unit" if is_unit else "total"
                                 pending_result["price_kind_prov"] = money["prov"]
-                            elif needs_award_amount:
+                            elif needs_award_amount and not is_unit:
                                 fact["award_amount"] = money
 
     def _consortium(self, doc, ctx, lots) -> None:
@@ -525,7 +544,9 @@ class ResultNoticeExtractor:
                 continue
             if (m := RANKED_LINE.match(text)):
                 results = lots[current]["bid_results"]
-                name = unit.span(m.start(2), m.end(2))
+                name = clean_org_span(unit.span(m.start(2), m.end(2)))
+                if name is None or not _within_org_bytes(name):
+                    continue
                 result = self._result(ctx, current, "award", name, len(results))
                 result.update(result_kind="framework_shortlist", is_winner=False, rank=int(m.group(1)))
                 results.append(result)
@@ -549,7 +570,7 @@ class ResultNoticeExtractor:
             unit = "元" if price_row is not None and "元" in label_text(grid[price_row][0]) else None
             results = []
             for c in range(1, len(grid[name_row])):
-                name = grid[name_row][c]
+                name = clean_org_span(grid[name_row][c])
                 if name is None or name.col != c or not _within_org_bytes(name):          # 合并单元格覆盖的位置不是新的候选人
                     continue
                 rank = len(results) + 1
@@ -591,7 +612,7 @@ class ResultNoticeExtractor:
                 unit = "亿元" if "亿元" in ph else ("万元" if "万元" in ph else ("元" if "元" in ph else None))
             results: list[dict] = []
             for r, row in enumerate(grid[1:], start=1):
-                name = row[name_col]
+                name = clean_org_span(row[name_col])
                 if (
                     name is None
                     or name.row != r
@@ -637,12 +658,13 @@ class ResultNoticeExtractor:
                         continue
                     if (cm := KV_CANDIDATE_LABEL.fullmatch(label)):
                         val = _next_row_value(row, c, cell)
-                        if val is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val):
+                        val_clean = clean_org_span(val) if val is not None else None
+                        if val_clean is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val_clean):
                             pending_result = None
                             continue
                         raw_r = cm.group(1) or cm.group(2) or ""
                         rank = _parse_rank(raw_r, len(results) + 1)
-                        result = self._result(ctx, "1", "candidate", val, len(results))
+                        result = self._result(ctx, "1", "candidate", val_clean, len(results))
                         result["rank"] = rank
                         results.append(result)
                         pending_result = result
@@ -682,8 +704,8 @@ class ResultNoticeExtractor:
                     while name_end > name_start and text[name_end - 1] in " \t\u3000。；;，,.":
                         name_end -= 1
                     if name_end > name_start:
-                        name_span = unit.span(name_start, name_end)
-                        if not PENDING.search(name_span.text) and _within_org_bytes(name_span):
+                        name_span = clean_org_span(unit.span(name_start, name_end))
+                        if name_span is not None and not PENDING.search(name_span.text) and _within_org_bytes(name_span):
                             result = self._result(ctx, "1", "candidate", name_span, len(results))
                             result["rank"] = rank
                             if uscc_span is not None:

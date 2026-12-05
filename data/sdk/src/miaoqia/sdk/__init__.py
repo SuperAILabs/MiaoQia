@@ -13,7 +13,7 @@ from .normalize import (
     pdf_to_document,
     plain_text_to_document,
 )
-from .regions import find_region_span, find_title_region_span, resolve_region
+from .regions import find_buyer_region_span, find_region_span, find_title_region_span, resolve_region
 
 __all__ = [
     "Document",
@@ -32,4 +32,5 @@ __all__ = [
     "resolve_region",
     "find_region_span",
     "find_title_region_span",
+    "find_buyer_region_span",
 ]
