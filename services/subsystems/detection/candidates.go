@@ -13,8 +13,19 @@ import (
 
 type searchCandidates struct{ percolator searchapi.Percolator }
 
+func (c searchCandidates) percolateTenants(ctx context.Context, fact searchapi.Fact) ([]string, error) {
+	tenants, err := c.percolator.Percolate(ctx, fact)
+	if errors.Is(err, searchapi.ErrPercolatorNotReady) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tenants, nil
+}
+
 func (c searchCandidates) Tenants(ctx context.Context, cell string, ref api.FactRef) ([]string, error) {
-	return c.percolator.Percolate(ctx, searchapi.Fact{Cell: cell, FactID: ref.ID, Version: ref.Version,
+	return c.percolateTenants(ctx, searchapi.Fact{Cell: cell, FactID: ref.ID, Version: ref.Version,
 		ObjectType: ref.ObjectType, InfoDomain: ref.InfoDomain})
 }
 
@@ -46,7 +57,7 @@ func projectFactUnits(units []api.Unit) []searchapi.FactUnit {
 }
 
 func (c searchCandidates) TenantsFor(ctx context.Context, cell string, ref api.FactRef, units []api.Unit) ([]string, error) {
-	return c.percolator.Percolate(ctx, searchapi.Fact{Cell: cell, FactID: ref.ID, Version: ref.Version,
+	return c.percolateTenants(ctx, searchapi.Fact{Cell: cell, FactID: ref.ID, Version: ref.Version,
 		ObjectType: ref.ObjectType, InfoDomain: ref.InfoDomain, Units: projectFactUnits(units)})
 }
 
@@ -104,7 +115,7 @@ func (c searchCandidates) MatchAndRecordWatches(ctx context.Context, cell string
 	if len(units) == 0 {
 		return []string{}, nil
 	}
-	matched, err := c.percolator.Percolate(ctx, fact)
+	matched, err := c.percolateTenants(ctx, fact)
 	if err != nil {
 		return nil, err
 	}

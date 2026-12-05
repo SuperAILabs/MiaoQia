@@ -2,6 +2,7 @@ package detection
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -20,13 +21,17 @@ func ctxWithTenant(tenant string) context.Context {
 }
 
 type spyPercolator struct {
-	facts []searchapi.Fact
+	facts        []searchapi.Fact
+	percolateErr error
 }
 
 func (s *spyPercolator) Register(context.Context, searchapi.WatchQuery) error { return nil }
 func (s *spyPercolator) Remove(context.Context, string) error                 { return nil }
 func (s *spyPercolator) Percolate(_ context.Context, fact searchapi.Fact) ([]string, error) {
 	s.facts = append(s.facts, fact)
+	if s.percolateErr != nil {
+		return nil, s.percolateErr
+	}
 	return []string{"tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1"}, nil
 }
 
@@ -154,5 +159,34 @@ func TestSearchCandidatesTenantsForProjectsRichDisplayFields(t *testing.T) {
 		!slices.Equal(u.SemanticTags, []string{"三甲医院"}) || u.DecisionBrief != "三甲医院采购迈瑞彩超" ||
 		u.AmountCNY == nil || *u.AmountCNY != 1800000 || u.AuthorizationRequired == nil || !*u.AuthorizationRequired {
 		t.Fatalf("projected FactUnit mismatch: %#v", u)
+	}
+}
+
+func TestSearchCandidatesEmptyCellPercolatorNotReady(t *testing.T) {
+	spy := &spyPercolator{percolateErr: searchapi.ErrPercolatorNotReady}
+	c := searchCandidates{percolator: spy}
+	ref := api.FactRef{ID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXX9", Version: 1, ObjectType: "tendering.notice", InfoDomain: "INF-PROC"}
+	units := []api.Unit{{FactType: "tendering.notice", Domain: "INF-PROC", Display: api.Display{Title: "空租户订阅测试"}}}
+
+	if got, err := c.Tenants(context.Background(), "cell-01", ref); err != nil || len(got) != 0 {
+		t.Fatalf("Tenants on ErrPercolatorNotReady = (%v, %v), want ([], nil)", got, err)
+	}
+	if got, err := c.TenantsFor(context.Background(), "cell-01", ref, units); err != nil || len(got) != 0 {
+		t.Fatalf("TenantsFor on ErrPercolatorNotReady = (%v, %v), want ([], nil)", got, err)
+	}
+	if got, err := c.MatchAndRecordWatches(ctxWithTenant("tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1"), "cell-01", ref, units); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("fallback MatchAndRecordWatches on ErrPercolatorNotReady = (%v, %v), want ([], nil)", got, err)
+	}
+
+	dbErr := errors.New("db unavailable")
+	spy.percolateErr = dbErr
+	if _, err := c.Tenants(context.Background(), "cell-01", ref); !errors.Is(err, dbErr) {
+		t.Fatalf("Tenants must fail closed on non-not-ready errors, got %v", err)
+	}
+	if _, err := c.TenantsFor(context.Background(), "cell-01", ref, units); !errors.Is(err, dbErr) {
+		t.Fatalf("TenantsFor must fail closed on non-not-ready errors, got %v", err)
+	}
+	if _, err := c.MatchAndRecordWatches(ctxWithTenant("tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1"), "cell-01", ref, units); !errors.Is(err, dbErr) {
+		t.Fatalf("fallback MatchAndRecordWatches must fail closed on non-not-ready errors, got %v", err)
 	}
 }
