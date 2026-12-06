@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -644,4 +645,216 @@ func (f *publicKafkaTest) waitCommits(t *testing.T, expected map[int32]int64) {
 		case <-poll.C:
 		}
 	}
+}
+
+func TestPublicProjectorSkipsPreReplayStartPrefix(t *testing.T) {
+	dsn := os.Getenv("MIAOQIA_TEST_PG")
+	if dsn == "" {
+		t.Skip("MIAOQIA_TEST_PG must name local Postgres service")
+	}
+	database := publicProjectionDB(t, dsn)
+	osStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/_bulk" {
+			_, _ = w.Write([]byte(`{"errors":false,"items":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"acknowledged":true}`))
+	}))
+	t.Cleanup(osStub.Close)
+	index, err := NewPublicOpenSearch(osStub.URL, "test-"+randomPublicID(), osStub.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.Service(t.Context(), "search")
+	published := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	makeEnvelope := func(factID string, version int64) outbox.Envelope {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"info_domain": "INF-PROC", "fact_id": factID, "changed_fields": []string{"/title"},
+			"rights_tags": []string{"synthetic"}, "snapshot_ref": ids.New("snp"), "revision_ref": ids.New("exr"),
+			"object_type": "tendering.procurement_project", "fact_version": version, "schema_version": "1.0.0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outbox.Envelope{
+			SpecVersion: "1.0", ID: ids.New("evt"), Source: "miaoqia/domain-intelligence",
+			Subject: factID, Type: "domain.fact.upserted.v1",
+			Time: published, Zone: reqctx.ZonePublic, DataContentType: "application/json", Data: payload,
+		}
+	}
+	insertEventAndDelivery := func(factID string, version int64, topic string, partition int32, offset int64, outcome string, withDelivery bool) int64 {
+		t.Helper()
+		env := makeEnvelope(factID, version)
+		var seq int64
+		err := database.Tx(ctx, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `INSERT INTO sea_public_event (event_id, envelope) VALUES ($1, $2) RETURNING seq`, env.ID, env).Scan(&seq); err != nil {
+				return err
+			}
+			if !withDelivery {
+				return nil
+			}
+			sha := bytes.Repeat([]byte{byte(seq & 0xff)}, 32)
+			if outcome == "journaled" {
+				_, err := tx.Exec(ctx, `INSERT INTO sea_public_delivery (topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq) VALUES ($1,$2,$3,$4,'journaled',$5)`,
+					topic, partition, offset, sha, seq)
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO sea_public_delivery (topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq) VALUES ($1,$2,$3,$4,$5,NULL)`,
+				topic, partition, offset, sha, outcome)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+
+	// seq 1, 2: contiguous pre-ReplayStart events (offset 0,1 < start 2) -> skippable in one batch
+	seq1 := insertEventAndDelivery(ids.New("pp"), 1, "public.domain", 0, 0, "journaled", true)
+	seq2 := insertEventAndDelivery(ids.New("pp"), 1, "public.domain", 0, 1, "journaled", true)
+	// seq 3: cross-boundary deduplicated event (has delivery offset 0<2 on p1 AND offset 3>=start 2 on p0) -> MUST NOT skip
+	ppCross := ids.New("pp")
+	seq3 := insertEventAndDelivery(ppCross, 1, "public.domain", 1, 0, "journaled", true)
+	if err := database.Tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO sea_public_delivery (topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq) VALUES ('public.domain',0,3,$1,'journaled',$2)`,
+			bytes.Repeat([]byte{9}, 32), seq3)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// seq 4: strictly pre-ReplayStart again (p1 offset 1 < start 5) -> skippable after seq 3
+	seq4 := insertEventAndDelivery(ids.New("pp"), 1, "public.domain", 1, 1, "journaled", true)
+	// seq 5: missing sea_public_delivery -> MUST NOT skip
+	ppNoDelivery := ids.New("pp")
+	seq5 := insertEventAndDelivery(ppNoDelivery, 1, "public.domain", 0, 99, "journaled", false)
+	// seq 6: delivery in unknown partition 7 (absent from start) -> MUST NOT skip
+	ppUnknownPart := ids.New("pp")
+	seq6 := insertEventAndDelivery(ppUnknownPart, 1, "public.domain", 7, 0, "journaled", true)
+	// seq 7: pre-ReplayStart, followed by seq 8 with continuation (pending_after != "") -> seq 8 MUST NOT skip
+	seq7 := insertEventAndDelivery(ids.New("pp"), 1, "public.domain", 0, 1, "journaled", false) // no delivery -> wait, give delivery on p1 offset 2
+	if err := database.Tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO sea_public_delivery (topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq) VALUES ('public.domain',1,2,$1,'journaled',$2)`,
+			bytes.Repeat([]byte{7}, 32), seq7)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ppCont := ids.New("pp")
+	seq8 := insertEventAndDelivery(ppCont, 1, "public.domain", 1, 3, "journaled", true)
+
+	var loadedSubjects []string
+	// Custom wrapper to exercise continuation (pending_after != "") on seq8.
+	contSource := &testContinuationProjectionSource{
+		fn: func(_ context.Context, env outbox.Envelope, after string) (PublicMutationPage, error) {
+			loadedSubjects = append(loadedSubjects, env.Subject+"@"+after)
+			if env.Subject == ppCont && after == "" {
+				return PublicMutationPage{NextAfter: "page1"}, nil
+			}
+			return PublicMutationPage{}, nil
+		},
+	}
+
+	projector, err := NewPublicProjector(database, index, contSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basis := PublicBuildBasis{
+		SnapshotID: "snap-prefix-skip",
+		AsOf:       published,
+		ReplayStart: PublicOffsets{
+			"public.evidence":    {0: 0},
+			"public.domain":      {0: 2, 1: 5},
+			"public.entity":      {0: 0},
+			"public.acquisition": {0: 0},
+		},
+	}
+	gen, err := projector.BeginBuild(ctx, basis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := projector.BuildStatus(ctx, gen)
+	if err != nil || status.AppliedSequence != 0 {
+		t.Fatalf("BeginBuild must keep AppliedSequence == 0, got %+v err=%v", status, err)
+	}
+	if err := projector.LoadSnapshot(ctx, gen, basis.SnapshotID, nil, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) One ApplyNext skips seq1..seq2 in one batch with 0 owner loads.
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("skip prefix 1..2: ok=%t err=%v", ok, err)
+	}
+	status, _ = projector.BuildStatus(ctx, gen)
+	if status.AppliedSequence != seq2 || len(loadedSubjects) != 0 {
+		t.Fatalf("expected AppliedSequence=%d and 0 loads, got %d loads=%v", seq2, status.AppliedSequence, loadedSubjects)
+	}
+
+	// 2) Next ApplyNext handles cross-boundary seq3 via owner load.
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("apply seq3: ok=%t err=%v", ok, err)
+	}
+	status, _ = projector.BuildStatus(ctx, gen)
+	if status.AppliedSequence != seq3 || !slices.Equal(loadedSubjects, []string{ppCross + "@"}) {
+		t.Fatalf("expected seq3 loaded, got seq=%d loads=%v", status.AppliedSequence, loadedSubjects)
+	}
+
+	// 3) Next ApplyNext skips seq4 with no additional load.
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("skip seq4: ok=%t err=%v", ok, err)
+	}
+	status, _ = projector.BuildStatus(ctx, gen)
+	if status.AppliedSequence != seq4 || len(loadedSubjects) != 1 {
+		t.Fatalf("expected seq4 skipped, got seq=%d loads=%v", status.AppliedSequence, loadedSubjects)
+	}
+
+	// 4) Next ApplyNext loads seq5 (missing delivery).
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("apply seq5: ok=%t err=%v", ok, err)
+	}
+	status, _ = projector.BuildStatus(ctx, gen)
+	if status.AppliedSequence != seq5 || len(loadedSubjects) != 2 {
+		t.Fatalf("expected seq5 loaded, got seq=%d loads=%v", status.AppliedSequence, loadedSubjects)
+	}
+
+	// 5) Next ApplyNext loads seq6 (unknown partition).
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("apply seq6: ok=%t err=%v", ok, err)
+	}
+	status, _ = projector.BuildStatus(ctx, gen)
+	if status.AppliedSequence != seq6 || len(loadedSubjects) != 3 {
+		t.Fatalf("expected seq6 loaded, got seq=%d loads=%v", status.AppliedSequence, loadedSubjects)
+	}
+
+	// 6) Verify pending_after != "" never skips even when seq > applied_seq has pre-ReplayStart delivery:
+	// First skip seq7 naturally, then test seq8 after forcing a non-empty pending_after on seq7.
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("skip seq7: ok=%t err=%v", ok, err)
+	}
+	if err := database.Tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE sea_public_generation SET applied_seq=$2, pending_after='resume_tok' WHERE name=$1`, gen, seq7)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// seq8 is pre-ReplayStart (p1 offset 3 < 5), yet pending_after != "" forces LoadPublicMutationPage!
+	if ok, err := projector.ApplyNext(ctx, gen); err != nil || !ok {
+		t.Fatalf("apply seq8 with pending_after: ok=%t err=%v", ok, err)
+	}
+	if len(loadedSubjects) != 4 || loadedSubjects[3] != ppCont+"@resume_tok" {
+		t.Fatalf("expected seq8 loaded with pending_after, got %v (seq8=%d)", loadedSubjects, seq8)
+	}
+	_ = seq1
+	_ = ppNoDelivery
+	_ = ppUnknownPart
+}
+
+type testContinuationProjectionSource struct {
+	fn func(context.Context, outbox.Envelope, string) (PublicMutationPage, error)
+}
+
+func (s *testContinuationProjectionSource) LoadPublicMutationPage(ctx context.Context, env outbox.Envelope, after string) (PublicMutationPage, error) {
+	return s.fn(ctx, env, after)
 }

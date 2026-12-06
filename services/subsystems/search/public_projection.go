@@ -243,6 +243,8 @@ func (p *PublicProjector) LoadSnapshot(ctx context.Context, generation, snapshot
 	})
 }
 
+const publicReplaySkipBatch = 10000
+
 // ApplyNext advances one durable event after the snapshot. Run it for each live
 // generation, including a retained rollback target. Failure leaves the event
 // pending; partial external writes are safe to retry by business revision.
@@ -260,6 +262,24 @@ func (p *PublicProjector) ApplyNext(ctx context.Context, generation string) (boo
 		}
 		if err != nil {
 			return err
+		}
+		if build.pendingAfter == "" && hasPositiveReplayStart(build.Basis.ReplayStart) {
+			canSkip, err := canSkipPublicEvent(ctx, tx, seq, build.Basis.ReplayStart)
+			if err != nil {
+				return err
+			}
+			if canSkip {
+				skipTo, ok, err := findSkippablePrefixEnd(ctx, tx, build.AppliedSequence, build.Basis.ReplayStart, publicReplaySkipBatch)
+				if err != nil {
+					return err
+				}
+				if ok {
+					_, err = tx.Exec(ctx, `UPDATE sea_public_generation SET applied_seq=$2, pending_after='' WHERE name=$1`,
+						generation, skipTo)
+					advanced = err == nil
+					return err
+				}
+			}
 		}
 		page, err := p.source.LoadPublicMutationPage(ctx, event, build.pendingAfter)
 		if err != nil {
@@ -280,6 +300,101 @@ func (p *PublicProjector) ApplyNext(ctx context.Context, generation string) (boo
 		return err
 	})
 	return advanced && err == nil, err
+}
+
+func hasPositiveReplayStart(offsets PublicOffsets) bool {
+	for _, partitions := range offsets {
+		for _, offset := range partitions {
+			if offset > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func canSkipPublicEvent(ctx context.Context, tx pgx.Tx, seq int64, start PublicOffsets) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT topic, kafka_partition, kafka_offset, outcome FROM sea_public_delivery WHERE journal_seq = $1`, seq)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var topic string
+		var partition int32
+		var offset int64
+		var outcome string
+		if err := rows.Scan(&topic, &partition, &offset, &outcome); err != nil {
+			return false, err
+		}
+		count++
+		if outcome != "journaled" {
+			return false, nil
+		}
+		partitions, ok := start[topic]
+		if !ok {
+			return false, nil
+		}
+		startOff, ok := partitions[partition]
+		if !ok || offset >= startOff {
+			return false, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func findSkippablePrefixEnd(ctx context.Context, tx pgx.Tx, afterSeq int64, start PublicOffsets, limit int) (int64, bool, error) {
+	var topics []string
+	var parts []int32
+	var starts []int64
+	for topic, partitions := range start {
+		for partition, offset := range partitions {
+			topics = append(topics, topic)
+			parts = append(parts, partition)
+			starts = append(starts, offset)
+		}
+	}
+	var skipTo *int64
+	err := tx.QueryRow(ctx, `
+		WITH batch AS (
+			SELECT seq FROM sea_public_event
+			WHERE seq > $1
+			ORDER BY seq
+			LIMIT $2
+		),
+		unskippable AS (
+			SELECT b.seq
+			FROM batch b
+			WHERE NOT EXISTS (
+				SELECT 1 FROM sea_public_delivery d
+				WHERE d.journal_seq = b.seq AND d.outcome = 'journaled'
+			)
+			OR EXISTS (
+				SELECT 1 FROM sea_public_delivery d
+				LEFT JOIN unnest($3::text[], $4::int4[], $5::int8[]) AS rs(topic, p, start_off)
+					ON rs.topic = d.topic AND rs.p = d.kafka_partition
+				WHERE d.journal_seq = b.seq
+					AND (d.outcome <> 'journaled' OR rs.start_off IS NULL OR d.kafka_offset >= rs.start_off)
+			)
+		),
+		first_stop AS (
+			SELECT min(seq) AS stop_seq FROM unskippable
+		)
+		SELECT max(b.seq)
+		FROM batch b, first_stop fs
+		WHERE fs.stop_seq IS NULL OR b.seq < fs.stop_seq
+	`, afterSeq, limit, topics, parts, starts).Scan(&skipTo)
+	if err != nil {
+		return 0, false, err
+	}
+	if skipTo == nil || *skipTo <= afterSeq {
+		return 0, false, nil
+	}
+	return *skipTo, true, nil
 }
 
 func continuedPublicEvent(event outbox.Envelope) bool {
