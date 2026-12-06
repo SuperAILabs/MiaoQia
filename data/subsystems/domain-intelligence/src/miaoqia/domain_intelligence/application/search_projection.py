@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
+import json
 import re
 import time
 
@@ -555,29 +556,29 @@ class Projection:
 
         partner_stage = None
         partner_ns = f"{partner_src}:buyer-project-code"
-        partner_pid = conn.execute(
-            text("""SELECT project_id FROM dom_project_keys
-                    WHERE namespace = :ns AND buyer_key = :bk AND project_code = :pc LIMIT 1"""),
-            {"ns": partner_ns, "bk": buyer_key, "pc": code},
+        partner_sk = json.dumps([partner_ns, buyer_key, code], ensure_ascii=False)
+        partner_content = conn.execute(
+            text("""SELECT v.content FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.procurement_project'
+                      AND f.source_id = :ns
+                      AND f.source_key = :sk
+                      AND f.ordinal = 0
+                    LIMIT 1"""),
+            {"ns": partner_ns, "sk": partner_sk},
         ).scalar_one_or_none()
-        if partner_pid:
-            partner_content = conn.execute(
-                text("""SELECT v.content FROM dom_facts f
-                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                        WHERE f.id = :pid"""),
-                {"pid": partner_pid},
-            ).scalar_one_or_none()
-            if isinstance(partner_content, dict):
-                try:
-                    psrc = _sources(conn, partner_content)
-                except ProvenanceIntegrityError:
-                    psrc = frozenset()
-                if psrc and psrc <= approved_sources:
-                    p_scope = _mirror_title_scope(_wrapped(partner_content, "title") or "")
-                    ps = partner_content.get("stage")
-                    if p_scope == scope and isinstance(ps, str):
-                        if _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(current_stage or "", 0):
-                            partner_stage = ps
+        if isinstance(partner_content, dict):
+            try:
+                psrc = _sources(conn, partner_content)
+            except ProvenanceIntegrityError:
+                psrc = frozenset()
+            if psrc and psrc <= approved_sources:
+                p_scope = _mirror_title_scope(_wrapped(partner_content, "title") or "")
+                ps = partner_content.get("stage")
+                if p_scope == scope and isinstance(ps, str):
+                    if _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(current_stage or "", 0):
+                        partner_stage = ps
         return group_key, partner_stage
 
     def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):
