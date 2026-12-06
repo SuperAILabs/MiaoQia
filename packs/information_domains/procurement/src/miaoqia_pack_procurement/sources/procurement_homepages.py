@@ -24,34 +24,77 @@ def _field(url: SplitResult, name: str) -> str | None:
 class HenanProcurementHomepage(TradeHtmlBoard):
     source_id = "henan-government-procurement-home"
     list_url = "https://zfcg.henan.gov.cn/"
-    row_xpath = "//li[a[contains(@href, '/henan/content?') and contains(@href, 'channelCode=H600101')]]"
+    _channel_specs = {
+        "published": ("H600101", "/cmsweb35rc67w/henan/cgxx/cggg/webinfo/", "", True),
+        "results": ("H600102", "/cmsweb35rc67w/henan/cgxx/jggg/webinfo/", "H600102:", True),
+        "contracts": ("H601401", "/cmsweb35rc67w/henan/htysgg/htgg/webinfo/", "H601401:", False),
+    }
+    channels = tuple(_channel_specs)
+    row_xpath = "//li[a[contains(@href, '/henan/content?')]]"
     detail_path = re.compile(r"/henan/content")
     _body_prefix = "/cmsweb35rc67w/henan/cgxx/cggg/webinfo/"
-    _body_path = re.compile(rf"{_body_prefix}20\d{{2}}/\d{{2}}/\d{{2}}/[0-9]{{1,32}}\.htm")
+    _body_path = re.compile(
+        r"/cmsweb35rc67w/henan/(?:cgxx/(?:cggg|jggg)/webinfo/20\d{2}/\d{2}/\d{2}"
+        r"|htysgg/htgg/webinfo/20\d{2}/\d{2})/[0-9]{1,32}\.htm"
+    )
+    _body_markers = ("项目编号", "合同编号", "采购项目名称", "采购人", "中标", "成交")
+
+    def _channel_info_id(self, url: SplitResult, code: str, *, require_bz: bool = False) -> str | None:
+        if _field(url, "channelCode") != code:
+            return None
+        if require_bz and _field(url, "bz") != "1":
+            return None
+        identifier = _field(url, "infoId")
+        return identifier if identifier and re.fullmatch(r"[0-9]{1,32}", identifier) else None
 
     def detail_address(self, href: str) -> SplitResult | None:
         url = super().detail_address(href)
-        if url and _field(url, "channelCode") == "H600101" and _field(url, "bz") == "1" and self.notice_key(url):
+        if url and self.notice_key(url):
             return url
         return None
 
     def notice_key(self, address: SplitResult) -> str | None:
+        code = _field(address, "channelCode")
         identifier = _field(address, "infoId")
-        return identifier if identifier and re.fullmatch(r"[0-9]{1,32}", identifier) else None
+        if not identifier or not re.fullmatch(r"[0-9]{1,32}", identifier):
+            return None
+        if code == "H600101":
+            return identifier if _field(address, "bz") == "1" else None
+        for ch_code, _, prefix, _ in self._channel_specs.values():
+            if code == ch_code:
+                return f"{prefix}{identifier}"
+        return None
 
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        spec = self._channel_specs.get(channel)
+        if spec is None:
+            raise ValueError("unknown Henan procurement channel")
+        code, _, _, _ = spec
         listing = super().parse_list(channel, response)
-        if any(ref.published is None for ref in listing.refs):
+        filtered = tuple(
+            ref for ref in listing.refs
+            if (parsed := super(HenanProcurementHomepage, self).detail_address(ref.source_url)) is not None
+            and _field(parsed, "channelCode") == code
+        )
+        if not filtered:
+            raise ValueError("no source announcement links recognized on the list")
+        if any(ref.published is None for ref in filtered):
             raise ValueError("Henan procurement list row lacks publication date")
-        return ListPage(listing.refs, False, coverage_gap="homepage_current_window")
+        return ListPage(filtered, False, coverage_gap="homepage_current_window")
 
     def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
-        address = self.detail_address(ref.source_url)
-        if (channel not in self.channels or address is None or not ref.source_key
-                or self.notice_key(address) != ref.source_key or ref.published is None):
+        spec = self._channel_specs.get(channel)
+        if spec is None:
+            raise ValueError("unknown Henan procurement channel")
+        code, body_prefix, prefix, has_day = spec
+        address = super().detail_address(ref.source_url)
+        info_id = self._channel_info_id(address, code, require_bz=(code == "H600101")) if address else None
+        expected_key = f"{prefix}{info_id}" if info_id else None
+        if info_id is None or expected_key != ref.source_key or ref.published is None:
             raise ValueError("invalid Henan procurement announcement identity or date")
-        published = ref.published.isoformat().replace("-", "/")
-        url = self.list_url.rstrip("/") + f"{self._body_prefix}{published}/{ref.source_key}.htm"
+        parts = ref.published.isoformat().split("-")
+        date_path = "/".join(parts if has_day else parts[:2])
+        url = self.list_url.rstrip("/") + f"{body_prefix}{date_path}/{info_id}.htm"
         return (DetailFetch(ref.source_key, FetchRequest("GET", url)),)
 
     def check_detail(self, response: FetchResponse) -> None:
@@ -60,10 +103,11 @@ class HenanProcurementHomepage(TradeHtmlBoard):
             raise ValueError("response outside the Henan procurement body route")
         self._announcement(response_html(response))
 
-    @staticmethod
-    def _announcement(root: HtmlElement) -> str:
+    @classmethod
+    def _announcement(cls, root: HtmlElement) -> str:
         tables = root.xpath("//body/table[contains(concat(' ', normalize-space(@class), ' '), ' Content ')]")
-        if len(tables) != 1 or "项目编号" not in visible_text(tables[0]):
+        text = visible_text(tables[0]) if len(tables) == 1 else ""
+        if len(tables) != 1 or not any(marker in text for marker in cls._body_markers):
             raise ValueError("missing Henan procurement announcement body")
         return serialize(tables[0], with_tail=False)
 

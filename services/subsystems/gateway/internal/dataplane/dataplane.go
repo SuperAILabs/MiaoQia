@@ -72,12 +72,12 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 		SnapshotSavedAt: ev.ObservedAt.UTC(),
 		Source: api.EvidenceSource{
 			Name:      ev.SourceID,
-			Title:     ev.SourceTitle.Or(""),
+			Title:     truncateRunes(ev.SourceTitle.Or(""), 500),
 			URL:       ev.SourceURL.Or(""),
 			Reachable: true,
 		},
-		Snippet: ev.Snippet.Or(""),
-		Context: ev.Context.Or(""),
+		Snippet: truncateRunes(ev.Snippet.Or(""), 4000),
+		Context: truncateRunes(ev.Context.Or(""), 20000),
 	}
 	if objID, ok := ev.ObjectID.Get(); ok && ppID.MatchString(objID) {
 		out.ObjectID = objID
@@ -86,7 +86,7 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 		out.Region = reg
 	}
 	if out.Source.Title == "" {
-		out.Source.Title = ev.SourceKey
+		out.Source.Title = truncateRunes(ev.SourceKey, 500)
 	}
 	if loc, ok := ev.Locator.Get(); ok {
 		locMap := map[string]int{"block": loc.Block}
@@ -109,9 +109,23 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 		if err != nil {
 			return nil, fmt.Errorf("%w：%v", errInvalid, err)
 		}
-		out.Locator = string(raw)
+		out.Locator = truncateRunes(string(raw), 200)
 	}
 	return out, nil
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	count := 0
+	for idx := range s {
+		if count == maxRunes {
+			return s[:idx]
+		}
+		count++
+	}
+	return s
 }
 
 // PublicData 实现 api.PublicData。
@@ -336,20 +350,43 @@ func page(items []map[string]any, cursor string, limit int) ([]map[string]any, s
 	return items[offset:end], next, nil
 }
 
+func appendCategoryCodes(out []string, raw any) []string {
+	cats, _ := raw.([]any)
+	for _, c := range cats {
+		cm, _ := c.(map[string]any)
+		if code, _ := cm["code"].(string); code != "" {
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
 func lotCategories(lot map[string]any) []string {
 	var out []string
 	items, _ := lot["items"].([]any)
 	for _, it := range items {
 		m, _ := it.(map[string]any)
-		cats, _ := m["categories"].([]any)
-		for _, c := range cats {
-			cm, _ := c.(map[string]any)
-			if code, _ := cm["code"].(string); code != "" {
-				out = append(out, code)
-			}
+		out = appendCategoryCodes(out, m["categories"])
+	}
+	winners, _ := lot["winners"].([]any)
+	for _, w := range winners {
+		wm, _ := w.(map[string]any)
+		awardedItems, _ := wm["awarded_items"].([]any)
+		for _, it := range awardedItems {
+			m, _ := it.(map[string]any)
+			out = appendCategoryCodes(out, m["categories"])
 		}
 	}
 	return out
+}
+
+func categoryMatchesAny(code string, wanted []string) bool {
+	for _, want := range wanted {
+		if want != "" && (code == want || strings.HasPrefix(code, want+"-")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Section 实现 api.PublicData。
@@ -380,14 +417,14 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			if !ok {
 				return nil, fmt.Errorf("%w：标包", errInvalid)
 			}
-			if len(req.Categories) > 0 && !slices.ContainsFunc(lotCategories(lot), func(c string) bool { return slices.Contains(req.Categories, c) }) {
+			if len(req.Categories) > 0 && !slices.ContainsFunc(lotCategories(lot), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
 				continue
 			}
 			all = append(all, lot)
 		}
 		if len(all) == 0 {
 			out.Status, out.ReasonCode = "empty", "no_confirmed_lots"
-			if len(req.Categories) > 0 {
+			if len(lots) > 0 && len(req.Categories) > 0 {
 				out.ReasonCode = "no_matching_categories"
 			}
 			return out, nil

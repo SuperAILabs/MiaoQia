@@ -411,7 +411,7 @@ def test_shaanxi_requests_and_detail_use_publisher_identifier(handler_type, bran
 @pytest.mark.parametrize("native_key", [UUID, "798C5AF546FD400A8D8BD22F4741AD30"])
 def test_sichuan_dated_construction_query_and_scoped_detail(native_key):
     handler = SichuanWorks()
-    channel, = handler.channels
+    channel = handler.channels[0]
     request = handler.list_request(channel, WINDOW, 2)
     query = json.loads(request.json_body)
     assert request.method == "POST" and urlsplit(request.url).path == handler.list_path
@@ -755,3 +755,68 @@ def test_json_error_and_missing_records_cannot_count_as_empty(handler_type):
         _listing(handler, '{"code":403}', "application/json")
     with pytest.raises(ValueError):
         _listing(handler, '{"data":[]}', "application/json")
+
+
+@pytest.mark.parametrize(("channel", "category"), [
+    ("construction-candidates", "002001006"),
+    ("construction-contracts", "002001007"),
+    ("construction-awards", "002001008"),
+])
+def test_sichuan_result_candidate_and_contract_channels(channel, category):
+    handler = SichuanWorks()
+    req = handler.list_request(channel, WINDOW, 1)
+    assert json.loads(req.json_body)["condition"][0]["equal"] == category
+    path = f"/jyxx/002001/{category}/20261118/{UUID}.html"
+    row = {"categorynum": category, "linkurl": path, "title": "四川结果公告", "webdate": "2026-11-18 08:00:00"}
+    resp = _response(req.url, json.dumps({"result": {"totalcount": 1, "records": [row]}}), "text/plain")
+    (ref,) = handler.parse_list(channel, resp).refs
+    assert ref.source_key == UUID and handler.detail_fetches(channel, ref)[0].request.url == handler.origin + path
+    raw = f'<a id="viewGuid" value="cms_{category}_{UUID}"></a><div id="infoContainer"><h2 id="title">四川结果公告</h2><div id="newsText"><p>中标人：四川建设</p></div></div>'
+    handler.check_detail(_response(ref.source_url, raw))
+    # Cross-channel category mismatch rejected fail-closed.
+    with pytest.raises(ValueError, match="invalid construction announcement row"):
+        handler.parse_list(channel, _response(req.url, json.dumps({"result": {"totalcount": 1, "records": [{**row, "categorynum": "002001001", "linkurl": f"/jyxx/002001/002001001/20261118/{UUID}.html"}]}}), "text/plain"))
+
+
+@pytest.mark.parametrize(("channel", "category"), [
+    ("construction-candidates", "002001004"),
+    ("construction-awards", "002001005"),
+])
+def test_jiangxi_candidate_and_award_channels(channel, category):
+    handler = JiangxiAnnouncements()
+    req = handler.list_request(channel, WINDOW, 1)
+    assert json.loads(req.json_body)["condition"][0]["equal"] == category
+    path = f"/jyxx/002001/{category}/20261118/{UUID}.html"
+    row = {"title": "江西中标公告", "infoid": UUID, "categorynum": category, "linkurl": path, "webdate": "2026-11-18"}
+    resp = _response(req.url, json.dumps({"result": {"totalcount": 1, "records": [row]}}), "application/json")
+    (ref,) = handler.parse_list(channel, resp).refs
+    raw = f'<a id="viewGuid" value="cms_{category}_{UUID}"></a><div class="container"><div class="content"><p class="title">江西中标公告</p><div class="text">中标人：江西单位</div></div></div>'
+    handler.check_detail(_response(ref.source_url, raw))
+
+
+def test_hubei_candidate_and_award_channels_and_object_adapter():
+    handler = HubeiWorks()
+    # 1. Candidates channel: accepts publisher's quirky pageSize=9 alongside 10 rows and publiCity* object fields.
+    cand_req = handler.list_request("construction-candidates", WINDOW, 1)
+    assert urlsplit(cand_req.url).path == "/jyxxAjax/jsgcpbjggs"
+    cand_rows = [{"guid": f"aaaaaaaa-1111-4222-8333-{i:012d}", "publiCityName": f"湖北候选人{i}", "publiCityReferTime": "2026-11-18"} for i in range(10)]
+    cand_page = handler.parse_list("construction-candidates", _response(cand_req.url, json.dumps({"jsgcpbjggsList": cand_rows, "currentPage": 1, "pageSize": 9}), "application/json"))
+    assert len(cand_page.refs) == 10 and cand_page.has_next
+    (cand_fetch,) = handler.detail_fetches("construction-candidates", cand_page.refs[0])
+    assert urlsplit(cand_fetch.request.url).path == "/jyxxAjax/showZbhxrDeatail"
+    cand_detail = _response(cand_fetch.request.url, json.dumps({"object": {"guid": cand_rows[0]["guid"], "publiCityName": "湖北候选人0", "publiCityContent": "<p>第一中标候选人：湖北公司</p>"}}), "application/json")
+    handler.check_detail(cand_detail)
+    assert "第一中标候选人：湖北公司" in hubei_works_html(cand_detail.body)
+
+    # 2. Awards channel: winBidBulletinGuid -> showZbjgDeatail.
+    aw_req = handler.list_request("construction-awards", WINDOW, 1)
+    assert urlsplit(aw_req.url).path == "/jyxxAjax/jsgcZbjggs"
+    aw_rows = [{"guid": "999", "winBidBulletinGuid": UUID, "bulletinName": "湖北中标结果", "bulletinIssueTime": "2026-11-18"}]
+    aw_page = handler.parse_list("construction-awards", _response(aw_req.url, json.dumps({"jsgcZbjggsList": aw_rows, "currentPage": 1, "pageSize": 10}), "application/json"))
+    (aw_ref,) = aw_page.refs
+    assert aw_ref.source_key == UUID
+    (aw_fetch,) = handler.detail_fetches("construction-awards", aw_ref)
+    assert urlsplit(aw_fetch.request.url).path == "/jyxxAjax/showZbjgDeatail"
+    aw_detail = _response(aw_fetch.request.url, json.dumps({"object": {"guid": UUID, "bulletinName": "湖北中标结果", "bulletinContent": "<p>中标人：湖北建工</p>"}}), "application/json")
+    handler.check_detail(aw_detail)
+    assert "中标人：湖北建工" in hubei_works_html(aw_detail.body)

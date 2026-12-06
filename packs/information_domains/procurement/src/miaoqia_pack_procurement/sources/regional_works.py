@@ -447,7 +447,10 @@ class _VerifiedEpointWorks(EwbConstructionBoard):
             markup = row.get("title")
             title = visible_text(checked_html(markup)) if isinstance(markup, str) and markup.strip() else ""
             infoid = row.get("infoid")
-            if (route is None or row.get("categorynum") != route["category"] or key is None or published is None
+            expected_cat = getattr(self, "channel_categories", {}).get(channel)
+            if (route is None or row.get("categorynum") != route["category"]
+                    or (expected_cat is not None and row.get("categorynum") != expected_cat)
+                    or key is None or published is None
                     or not title or ((self.requires_list_infoid or infoid is not None) and native_id(infoid) != key)):
                 raise ValueError("invalid construction announcement row")
             refs.append(DetailRef(key, detail.geturl(), published, title))
@@ -551,24 +554,29 @@ class JiangxiAnnouncements(_VerifiedEpointWorks):
     origin = "https://www.jxsggzy.cn"
     list_url = origin + "/jyxx/002001/002001001/trade.html"
     list_path = "/XZinterface/rest/esinteligentsearch/getFullTextDataNew"
-    channels = ("homepage-trade-announcements",)
+    channel_categories = {
+        "homepage-trade-announcements": "002001001",
+        "construction-candidates": "002001004",
+        "construction-awards": "002001005",
+    }
+    channels = tuple(channel_categories)
     windowed = True
     ordered = False
     page_size = 10
     category = "002001001"
-    detail_path = re.compile(rf"/jyxx/002001/(?P<category>{category})/20\d{{6}}/(?P<notice_id>{_UUID})\.html")
+    detail_path = re.compile(rf"/jyxx/002001/(?P<category>00200100(?:1|4|5))/20\d{{6}}/(?P<notice_id>{_UUID})\.html")
     article_xpath = "//div[@class='container']/div[@class='content']"
     heading_xpath = "./p[@class='title']"
     body_xpath = "./div[@class='text']"
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
-        if channel not in self.channels or type(page) is not int or page < 1:
+        if channel not in self.channel_categories or type(page) is not int or page < 1:
             raise ValueError("invalid Jiangxi construction list request")
         return FetchRequest.post_json(self.origin + self.list_path, {
             "token": "", "pn": (page - 1) * self.page_size, "rn": self.page_size, "sdt": "", "edt": "",
             "wd": "", "inc_wd": "", "exc_wd": "", "fields": "", "cnum": "",
             "sort": '{"webdate":"0","id":"0"}', "ssort": "", "cl": 500, "terminal": "",
-            "condition": [{"fieldName": "categorynum", "equal": self.category, "notEqual": None, "equalList": None,
+            "condition": [{"fieldName": "categorynum", "equal": self.channel_categories[channel], "notEqual": None, "equalList": None,
                            "notEqualList": None, "isLike": True, "likeType": 2}],
             "time": [{"fieldName": "webdate", "startTime": f"{window.since} 00:00:00",
                       "endTime": f"{window.until} 23:59:59"}],
@@ -585,26 +593,32 @@ class SichuanWorks(_VerifiedEpointWorks):
     origin = "https://ggzyjy.sc.gov.cn"
     list_url = origin + "/"
     list_path = "/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew"
-    channels = ("construction-search",)
+    channel_categories = {
+        "construction-search": "002001001",
+        "construction-candidates": "002001006",
+        "construction-contracts": "002001007",
+        "construction-awards": "002001008",
+    }
+    channels = tuple(channel_categories)
     windowed = True
     ordered = False
     page_size = 12
     category = "002001001"
     detail_path = re.compile(
-        rf"/jyxx/002001/(?P<category>{category})/20\d{{6}}/(?P<notice_id>{_UUID}|[0-9a-fA-F]{{32}})\.html"
+        rf"/jyxx/002001/(?P<category>00200100(?:1|6|7|8))/20\d{{6}}/(?P<notice_id>{_UUID}|[0-9a-fA-F]{{32}})\.html"
     )
     article_xpath = "//div[@id='infoContainer']"
     heading_xpath = "./h2[@id='title']"
     body_xpath = "./div[@id='newsText']"
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
-        if channel not in self.channels or type(page) is not int or page < 1:
+        if channel not in self.channel_categories or type(page) is not int or page < 1:
             raise ValueError("invalid Sichuan construction list request")
         return FetchRequest.post_json(self.origin + self.list_path, {
             "token": "", "pn": (page - 1) * self.page_size, "rn": self.page_size, "sdt": "", "edt": "",
             "wd": "", "inc_wd": "", "exc_wd": "", "fields": "", "cnum": "",
             "sort": '{"ordernum":"0","webdate":"0"}', "ssort": "", "cl": 10000, "terminal": "",
-            "condition": [{"fieldName": "categorynum", "equal": self.category, "notEqual": None, "equalList": None,
+            "condition": [{"fieldName": "categorynum", "equal": self.channel_categories[channel], "notEqual": None, "equalList": None,
                            "notEqualList": None, "isLike": True, "likeType": 2}],
             "time": [{"fieldName": "webdate", "startTime": f"{window.since} 00:00:00",
                       "endTime": f"{window.until} 23:59:59"}],
@@ -651,36 +665,81 @@ xinjiang_works_html = XinjiangWorks().to_html
 class HubeiWorks(_FirstPage):
     source_id = "hubei-ggzy-construction"
     origin = "https://www.hbggzyfwpt.cn"
-    channels = ("construction-tenders",)
+    _channel_specs = {
+        "construction-tenders": {
+            "list_path": "/jyxxAjax/jsgcZbgg",
+            "list_key": "jsgcZbggList",
+            "guid_key": "tenderBulletinGuid",
+            "title_key": "bulletinName",
+            "date_keys": ("bulletinIssueTime",),
+            "notice_path": "/jyxx/jsgcZbggDetail",
+            "detail_path": "/jyxxAjax/jsgcZbggDetail",
+            "strict_page_size": True,
+        },
+        "construction-candidates": {
+            "list_path": "/jyxxAjax/jsgcpbjggs",
+            "list_key": "jsgcpbjggsList",
+            "guid_key": "guid",
+            "title_key": "publiCityName",
+            "date_keys": ("publiCityReferTime", "publiCityStartTime"),
+            "notice_path": "/jyxx/jsgcpbjggsDetail",
+            "detail_path": "/jyxxAjax/showZbhxrDeatail",
+            "strict_page_size": False,
+        },
+        "construction-awards": {
+            "list_path": "/jyxxAjax/jsgcZbjggs",
+            "list_key": "jsgcZbjggsList",
+            "guid_key": "winBidBulletinGuid",
+            "title_key": "bulletinName",
+            "date_keys": ("bulletinIssueTime",),
+            "notice_path": "/jyxx/jsgcZbjggsDetail",
+            "detail_path": "/jyxxAjax/showZbjgDeatail",
+            "strict_page_size": True,
+        },
+    }
+    channels = tuple(_channel_specs)
     list_path = "/jyxxAjax/jsgcZbgg"
     detail_path = "/jyxxAjax/jsgcZbggDetail"
     notice_path = "/jyxx/jsgcZbggDetail"
     page_size = 10
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
-        if channel not in self.channels or type(page) is not int or page < 1:
+        spec = self._channel_specs.get(channel)
+        if spec is None or type(page) is not int or page < 1:
             raise ValueError("invalid Hubei construction list request")
-        return FetchRequest("POST", self.origin + self.list_path,
+        return FetchRequest("POST", self.origin + spec["list_path"],
                             form=(("currentPage", str(page)), ("pageSize", str(self.page_size)), ("area", "")))
 
+    @staticmethod
+    def _row_date(row: dict, keys: tuple[str, ...]) -> date | None:
+        for key in keys:
+            ts = row.get(key)
+            if isinstance(ts, str) and re.fullmatch(r"[0-9]{14}", ts):
+                ts = ts[:8]
+            if (parsed := _date(ts)) is not None:
+                return parsed
+        return None
+
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
-        self._check_list(channel, response)
+        spec = self._channel_specs.get(channel)
+        if spec is None or require_official(self.origin, response).path != spec["list_path"]:
+            raise ValueError("response is outside the official Hubei listing route")
         payload = _json_response(response, accept_html_label=True)
-        rows = _json_rows(payload.get("jsgcZbggList"))
+        rows = _json_rows(payload.get(spec["list_key"]))
         reported = payload.get("currentPage")
-        if type(reported) is not int or reported < 1 or payload.get("pageSize") != self.page_size or len(rows) > self.page_size:
+        reported_size = payload.get("pageSize")
+        valid_size = (reported_size == self.page_size if spec["strict_page_size"]
+                      else type(reported_size) is int and reported_size in (self.page_size, self.page_size - 1))
+        if type(reported) is not int or reported < 1 or not valid_size or len(rows) > self.page_size:
             raise ValueError("invalid Hubei construction pagination metadata")
         refs = {}
         for row in rows:
-            guid = self._guid(row.get("tenderBulletinGuid"))
-            title = row.get("bulletinName")
-            timestamp = row.get("bulletinIssueTime")
-            if isinstance(timestamp, str) and re.fullmatch(r"[0-9]{14}", timestamp):
-                timestamp = timestamp[:8]
-            published = _date(timestamp)
+            guid = self._guid(row.get(spec["guid_key"]))
+            title = row.get(spec["title_key"])
+            published = self._row_date(row, spec["date_keys"])
             if not guid or not isinstance(title, str) or not title.strip() or published is None or guid in refs:
                 raise ValueError("invalid or duplicate Hubei construction announcement row")
-            url = self.origin + self.notice_path + "?" + urlencode({"guid": guid})
+            url = self.origin + spec["notice_path"] + "?" + urlencode({"guid": guid})
             refs[guid] = DetailRef(guid, url, published, title.strip())
         return ListPage(tuple(refs.values()), len(rows) == self.page_size,
                         coverage_gap=None if len(rows) == self.page_size else "unverified_archive_boundary",
@@ -699,21 +758,33 @@ class HubeiWorks(_FirstPage):
         return self._guid(values[0]) if len(parameters) == len(values) == 1 else None
 
     def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
-        guid = self._locator_guid(ref.source_url, self.notice_path)
-        if channel not in self.channels or guid is None or guid != ref.source_key:
+        spec = self._channel_specs.get(channel)
+        if spec is None:
+            raise ValueError("invalid Hubei construction channel")
+        guid = self._locator_guid(ref.source_url, spec["notice_path"])
+        if guid is None or guid != ref.source_key:
             raise ValueError("invalid Hubei construction detail reference")
-        url = self.origin + self.detail_path + "?" + urlencode({"guid": guid})
+        url = self.origin + spec["detail_path"] + "?" + urlencode({"guid": guid})
         return (DetailFetch(guid, FetchRequest("GET", url)),)
 
     @classmethod
     def _announcement(cls, payload: dict, guid: str | None = None) -> str:
-        tender = _json_object(payload.get("tender"))
-        identity = cls._guid(tender.get("tenderBulletinGuid"))
+        if isinstance(payload.get("tender"), dict):
+            obj = payload["tender"]
+            id_key, title_keys, body_keys = "tenderBulletinGuid", ("bulletinName",), ("bulletinContent",)
+        elif isinstance(payload.get("object"), dict):
+            obj = payload["object"]
+            id_key = "guid"
+            title_keys = ("bulletinName", "publiCityName")
+            body_keys = ("bulletinContent", "publiCityContent")
+        else:
+            raise ValueError("missing Hubei construction announcement object")
+        identity = cls._guid(obj.get(id_key))
         if identity is None or (guid is not None and guid != identity):
             raise ValueError("Hubei construction announcement identity does not match detail request")
-        title = tender.get("bulletinName")
-        markup = tender.get("bulletinContent")
-        if not isinstance(title, str) or not title.strip() or not isinstance(markup, str) or not markup.strip():
+        title = next((obj.get(k) for k in title_keys if isinstance(obj.get(k), str) and obj[k].strip()), None)
+        markup = next((obj.get(k) for k in body_keys if isinstance(obj.get(k), str) and obj[k].strip()), None)
+        if not title or not markup:
             raise ValueError("missing Hubei construction announcement title or body")
         body = checked_html(markup)
         if not visible_text(body):
@@ -722,7 +793,11 @@ class HubeiWorks(_FirstPage):
 
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)
-        guid = self._locator_guid(response.url, self.detail_path)
+        guid = next(
+            (g for spec in self._channel_specs.values()
+             if (g := self._locator_guid(response.url, spec["detail_path"])) is not None),
+            None,
+        )
         if guid is None:
             raise ValueError("response is outside the Hubei construction detail route")
         self._announcement(_json_response(response, accept_html_label=True), guid)

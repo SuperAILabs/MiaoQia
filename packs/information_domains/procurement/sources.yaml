@@ -49,7 +49,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.hunan_ccgp:HunanProcurementCategory
     access: {min_interval_seconds: 5, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 5}
+    schedule: {every_minutes: 180, lookback_days: 1, max_pages: 2, backfill_max_pages: 5}
   - source_id: hefei-ggzy-engineer
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:HefeiWorks

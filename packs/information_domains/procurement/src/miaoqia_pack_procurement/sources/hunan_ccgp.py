@@ -121,16 +121,22 @@ class HunanGovernmentProcurement:
 class HunanProcurementCategory(HunanGovernmentProcurement):
     """The dated notice category linked from the homepage's procurement section."""
 
-    channels = ("public-procurement",)
+    channel_codes = {
+        "public-procurement": "160-945988",
+        "procurement-results": "160-986968",
+        "procurement-contracts": "160-142462",
+        "procurement-terminations": "160-253440",
+    }
+    channels = tuple(channel_codes)
     windowed = True
     category_code = "160-945988"
     page_size = 100
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
-        if channel not in self.channels or type(page) is not int or page < 1:
+        if channel not in self.channel_codes or type(page) is not int or page < 1:
             raise ValueError("invalid Hunan category page")
         return FetchRequest.post_json(_ORIGIN + _CATEGORY, {
-            "categoryCode": self.category_code,
+            "categoryCode": self.channel_codes[channel],
             "pageNo": page,
             "pageSize": self.page_size,
             "publishDateBegin": window.since.isoformat(),

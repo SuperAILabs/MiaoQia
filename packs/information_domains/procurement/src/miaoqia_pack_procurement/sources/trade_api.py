@@ -327,29 +327,38 @@ class RudongNoticeBoard(_JsonNotice):
     source_id = "jsjyztb-web-list"
     contract_version = 1
     origin = "http://rudong.net"
-    channels = ("2",)
+    _list_paths = {
+        "2": "/admin-api/web/notice/page-all",
+        "4": "/admin-api/web/waitcompany/page-all",
+        "5": "/admin-api/web/wincompany/page-all",
+        "6": "/admin-api/web/noticecontract/page-all",
+    }
+    channels = tuple(_list_paths)
     windowed = True
     page_size = 10
     maximum_public_page = 6
     list_path = "/admin-api/web/notice/page-all"
     detail_path = "/admin-api/web/notice/detail-all"
     public_path = "/web/filedetail"
-    title_fields = ("proname",)
+    title_fields = ("proname", "htname")
     content_fields = ("ggcontent",)
     headers = ACCEPT_JSON + (("Referer", f"{origin}/web/list?dbtype=2"),)
+
+    def _headers_for(self, channel: str) -> tuple[tuple[str, str], ...]:
+        return ACCEPT_JSON + (("Referer", f"{self.origin}/web/list?dbtype={channel}"),)
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         _require_channel(channel, self.channels)
         if not 1 <= page <= self.maximum_public_page:
             raise ValueError("page outside Rudong public pagination range")
-        locator = _locator(self.origin, self.list_path, pageNo=str(page), pageSize=str(self.page_size),
+        locator = _locator(self.origin, self._list_paths[channel], pageNo=str(page), pageSize=str(self.page_size),
                            proname="", zbtype="", starttime=f"{window.since} 00:00:00",
                            endtime=f"{window.until} 23:59:59")
-        return FetchRequest("GET", locator, headers=self.headers)
+        return FetchRequest("GET", locator, headers=self._headers_for(channel))
 
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
         _require_channel(channel, self.channels)
-        address, body = _api_response(self.origin, response, self.list_path)
+        address, body = _api_response(self.origin, response, self._list_paths[channel])
         query = parse_qs(address.query, keep_blank_values=True)
         pages = query.get("pageNo", ())
         if len(pages) != 1 or not re.fullmatch(r"[1-9]", pages[0]) or int(pages[0]) > self.maximum_public_page:
@@ -361,7 +370,7 @@ class RudongNoticeBoard(_JsonNotice):
         rows = _rows(data, "list")
 
         def build(row: dict) -> DetailRef | None:
-            key, title = _first_id(row, "id"), _first_text(row, "proname")
+            key, title = _first_id(row, "id"), _first_text(row, *self.title_fields)
             tenant = _first_id(row, "tenantId")
             package = _first_id(row, "probdid")
             published = publication_date(_first_text(row, "fbtime"))
@@ -390,11 +399,12 @@ class RudongNoticeBoard(_JsonNotice):
                 or parse_qs(address.query).get("dbtype") != [channel] or stable != ref.source_key):
             raise ValueError("invalid source detail identity")
         locator = _locator(self.origin, self.detail_path, dbtype=channel, id=key, probdid=package, tenantId=tenant)
-        return (DetailFetch(f"{stable}/body", FetchRequest("GET", locator, headers=self.headers)),)
+        return (DetailFetch(f"{stable}/body", FetchRequest("GET", locator, headers=self._headers_for(channel))),)
 
     def check_detail(self, response: FetchResponse) -> date:
         address, body = _api_response(self.origin, response, self.detail_path)
-        if body.get("code") != 0 or parse_qs(address.query).get("dbtype") != list(self.channels):
+        dbtypes = parse_qs(address.query).get("dbtype", ())
+        if body.get("code") != 0 or len(dbtypes) != 1 or dbtypes[0] not in self.channels:
             raise ValueError("Rudong detail did not return a successful notice")
         detail = self.document_payload(body)
         _detail_id(address, detail, "id", "id", required=True)

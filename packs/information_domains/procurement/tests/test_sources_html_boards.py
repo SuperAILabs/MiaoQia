@@ -457,6 +457,25 @@ def test_henan_open_procurement_fetches_the_official_body_fragment():
     with pytest.raises(ValueError, match="announcement body"):
         handler.check_detail(FetchResponse(200, "text/html", b'<h2>Header only</h2>', detail.request.url))
 
+    # Multi-channel homepage support: results (H600102 -> YYYY/MM/DD) and contracts (H601401 -> YYYY/MM).
+    res_href = "/henan/content?infoId=888&amp;channelCode=H600102&amp;bz=1"
+    ctr_href = "/henan/content?infoId=999&amp;channelCode=H601401&amp;bz=1"
+    multi_html = (f'<ul><li><span>2026-11-19</span><a href="{res_href}">结果公告</a></li>'
+                  f'<li><span>2026-11-19</span><a href="{ctr_href}">合同公告</a></li></ul>').encode()
+    res_page = handler.parse_list("results", FetchResponse(200, "text/html", multi_html, request.url))
+    (res_ref,) = res_page.refs
+    assert res_ref.source_key == "H600102:888"
+    (res_detail,) = handler.detail_fetches("results", res_ref)
+    assert res_detail.request.url.endswith("/henan/cgxx/jggg/webinfo/2026/11/19/888.htm")
+    handler.check_detail(FetchResponse(200, "text/html", b'<table class="Content"><tr><td>\xe4\xb8\xad\xe6\xa0\x87\xe4\xba\xba\xef\xbc\x9aA</td></tr></table>', res_detail.request.url))
+
+    ctr_page = handler.parse_list("contracts", FetchResponse(200, "text/html", multi_html, request.url))
+    (ctr_ref,) = ctr_page.refs
+    assert ctr_ref.source_key == "H601401:999"
+    (ctr_detail,) = handler.detail_fetches("contracts", ctr_ref)
+    assert ctr_detail.request.url.endswith("/henan/htysgg/htgg/webinfo/2026/11/999.htm")
+    handler.check_detail(FetchResponse(200, "text/html", b'<table class="Content"><tr><td>\xe5\x90\x88\xe5\x90\x8c\xe7\xbc\x96\xe5\x8f\xb7\xef\xbc\x9aHT-1</td></tr></table>', ctr_detail.request.url))
+
 
 def test_html_text_handles_utf8_bom_gb18030_and_rejects_binary_or_non_text_codecs():
     from miaoqia_pack_procurement.sources import html_text

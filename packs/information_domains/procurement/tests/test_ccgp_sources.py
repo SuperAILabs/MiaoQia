@@ -251,7 +251,7 @@ def test_hunan_does_not_parse_a_mislabeled_access_gate_as_json():
 
 def test_hunan_category_preflight_shares_query_and_uses_stable_window_identity():
     handler = HunanProcurementCategory()
-    channel, = handler.channels
+    channel = handler.channels[0]
     now = datetime(2026, 11, 19, 2, tzinfo=timezone.utc)
     first = handler.list_plan(channel, WINDOW, 2, now)
     later = handler.list_plan(channel, WINDOW, 2, now + timedelta(seconds=5))
@@ -281,7 +281,7 @@ def test_hunan_category_accepts_only_explicit_preflight_clearance(result, error)
 
 def test_hunan_category_checks_requested_date_and_preserves_detail_identity():
     handler = HunanProcurementCategory()
-    channel, = handler.channels
+    channel = handler.channels[0]
     request = handler.list_request(channel, WINDOW, 2)
     row = {"articleId": "fixture/a+b=", "title": "合成采购公告", "publishDateString": DAY.isoformat()}
     response = portal({"total": 101, "empty": False, "data": [row]}, request.url)
@@ -297,3 +297,19 @@ def test_hunan_category_checks_requested_date_and_preserves_detail_identity():
     empty = portal({"total": 0, "empty": True, "data": []}, request.url)
     verified = handler.parse_list(channel, empty).for_request(1, window=WINDOW)
     assert verified.refs == () and not verified.has_next and verified.coverage_gap is None
+
+
+@pytest.mark.parametrize(("channel", "expected_code"), [
+    ("procurement-results", "160-986968"),
+    ("procurement-contracts", "160-142462"),
+    ("procurement-terminations", "160-253440"),
+])
+def test_hunan_category_supports_result_contract_and_termination_channels(channel, expected_code):
+    handler = HunanProcurementCategory()
+    assert channel in handler.channels
+    req = handler.list_request(channel, WINDOW, 1)
+    assert json.loads(req.json_body)["categoryCode"] == expected_code
+    row = {"articleId": f"{channel}/art1==", "title": f"湖南{channel}公告", "publishDateString": DAY.isoformat()}
+    page = handler.parse_list(channel, portal({"total": 1, "empty": False, "data": [row]}, req.url)).for_request(1, window=WINDOW)
+    (ref,) = page.refs
+    assert ref.source_key == row["articleId"] and handler.detail_fetches(channel, ref)[0].request.url.endswith("parentId=622707")

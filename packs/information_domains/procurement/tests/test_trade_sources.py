@@ -642,6 +642,20 @@ def test_rudong_checks_date_window_and_stops_at_public_page_boundary():
     with pytest.raises(ValueError, match="missing or duplicated"):
         page(1, 2, [row, row])
 
+    # Unlocked dbtype=4 (candidates), 5 (awards), 6 (contracts) share detail-all while preserving <= page 6 ceiling.
+    for ch, path in [
+        ("4", "/admin-api/web/waitcompany/page-all"),
+        ("5", "/admin-api/web/wincompany/page-all"),
+        ("6", "/admin-api/web/noticecontract/page-all"),
+    ]:
+        r = handler.list_request(ch, WINDOW, 1)
+        assert urlsplit(r.url).path == path
+        p = handler.parse_list(ch, _json(_rudong_list(1, [row | {"id": f"rd-{ch}"}]), r.url)).for_request(1, window=WINDOW)
+        (ref_ch,) = p.refs
+        assert ref_ch.source_key == f"{ch}:42:rd-{ch}"
+        (d_ch,) = handler.detail_fetches(ch, ref_ch)
+        handler.check_detail(_json({"code": 0, "data": {"baseRespDTO": JSON_CASES[2][4]["data"]["baseRespDTO"] | {"id": f"rd-{ch}"}}}, d_ch.request.url))
+
 
 @pytest.fixture
 def luzhou_row():

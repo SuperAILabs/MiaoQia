@@ -140,18 +140,19 @@
   - **支持对象范围**：当前阶段**仅支持 `pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`；线上约 56.9% 公告已归属项目，未关联项目的单条公告 `summary.project_id` 为 `null`，无对象页可查）。
   - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`["summary", "lots", "parent_projects", "notice_timeline"]`）、视角口径 `basis` 与查看计量 `meter`。
 - **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目详情：
-  - `summary`：采购项目摘要与带 `ev_` 溯源引用的核心结构化字段；
-  - `lots`：标包与中标明细（支持 `?mine=true` 按当前租户档案品类过滤；若该公告标包尚未完成细粒度解析，会正常返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`）；
-  - `notice_timeline`：该项目关联的全生命周期公告时间线（支持 `limit` `1..20` 与 `cursor` 翻页）；
+  - `summary`：采购项目摘要与核心结构化字段（含 `budget`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner` 与带 `ev_` 溯源引用）；
+  - `lots`：标包与中标明细（多标包、单非默认标号标包或带独立名称/中标明细的确认标包；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤，若项目尚无确认标包则返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`，若标包存在但均不命中我方品类则返回 `reason_code: "no_matching_categories"`）；
+  - `notice_timeline`：该项目关联的全生命周期公告时间线（支持 `limit` `1..20` 与 `cursor` 翻页，透传 `procurement_category`、`location`、`budget`、`max_price`、`award_amount`、`decision_brief`、`amendment` 等关键元字段）；
   - `parent_projects`：上级投资项目（当前阶段返回 `status: "not_connected"`）。
-- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
-- **当前未接入边界（非检索异常）**：`GET /v1/evidence/{evidenceID}` 当前固定返回 `503 evidence_unavailable`（数据平面证据载荷尚未绑定所属对象与来源元数据），`prj_*` / `org_*` 对象页及 `/v1/research/*` 亦暂未开放。
+- **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护）。
+- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；其中 `ROLE-PRIME` 提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
+- **当前未接入边界（非检索异常）**：`prj_*` / `org_*` 对象页及 `/v1/research/*` 暂未开放。
 
 ## 8. 持久检索订阅（SavedSearchWatch）与新增命中流
 
 当需要将高价值搜索条件固化为长期自动监控（无需 Agent 每次全量轮询 `POST /v1/search`）时，可使用 `:8090` 网关上的租户级检索订阅接口：
 
-- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`notice_types`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`min_amount_cny`、`max_amount_cny`、`authorization_required`，除 `fact_types` 与 `exclude_keywords` 外至少须指定一个有效过滤维度；单租户上限 100 条）。
+- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`procurement_categories`、`notice_types`、`exclude_project_stages`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`min_amount_cny`、`max_amount_cny`、`consortium_allowed`、`authorization_required`，除 `fact_types`、`exclude_keywords` 与 `exclude_project_stages` 外至少须指定一个正向过滤维度；单租户上限 100 条）。
 - **`GET /v1/search/watches`**：列出当前租户的检索订阅（可选 `?status=active|paused`）。
 - **`GET /v1/search/watches/{watchID}` / `PATCH /v1/search/watches/{watchID}` / `DELETE /v1/search/watches/{watchID}`**：查看详情、暂停/恢复监控（`status: "paused" | "active"`）或更新过滤条件（传入 `query` 时完整替换）、删除订阅（同时级联清理命中流）。
 - **`GET /v1/search/watches/{watchID}/hits`**：按 `matched_at DESC` 倒序分页拉取新入库公告命中结果（`limit` 默认 20/最大 50、支持 `next_cursor` 游标翻页以及 `since` RFC3339 时间戳增量拉取），返回公告标题、类型、区域、采购人、中标人、金额、决策简报与所属项目 `procurement_project_id`。

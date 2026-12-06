@@ -114,6 +114,13 @@ func (f *fakeDataAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			evMap := resp["evidence"].(map[string]any)
 			evMap["object_id"] = nil
 		}
+		if ref == "ev_OVERSIZED" {
+			evMap := resp["evidence"].(map[string]any)
+			evMap["display_level"] = "full_text"
+			evMap["source_title"] = strings.Repeat("标", 600)
+			evMap["snippet"] = strings.Repeat("摘", 4500)
+			evMap["context"] = strings.Repeat("文", 20500)
+		}
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
@@ -456,5 +463,59 @@ func TestEvidenceAdapterResolvesLinkedUnlinkedAndNotFound(t *testing.T) {
 
 	if _, err := adapter.Resolve(ctx, "ev_MISSING", "object_page"); !errors.Is(err, api.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for null evidence, got %v", err)
+	}
+}
+
+func TestWave4CDataplaneLotsEmptyReasonAwardedCategoriesAndEvidenceTruncation(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	obj := api.Object{ID: pp, Type: "procurement_project", Name: "x", InfoDomain: "INF-PROC"}
+
+	// 1. Empty underlying lots with ?mine=true (ReqCategories non-empty) must keep reason_code = no_confirmed_lots.
+	f.tamper = func(_, r map[string]any) {
+		r["fact"].(map[string]any)["lots"] = []any{}
+	}
+	emptyLots, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20, Categories: []string{"CAT-VALVE"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyLots.Status != "empty" || emptyLots.ReasonCode != "no_confirmed_lots" {
+		t.Fatalf("empty lots with Categories must stay no_confirmed_lots, got %+v", emptyLots)
+	}
+
+	// 2. Non-empty lots where winners[].awarded_items[].categories matches via prefix keeps matching lot, else no_matching_categories.
+	f.tamper = func(_, r map[string]any) {
+		r["fact"].(map[string]any)["lots"] = []any{
+			map[string]any{
+				"id": "lot_01JAAAAAAAAAAAAAAAAAAAAAAW", "lot_key": "W1",
+				"winners": []any{map[string]any{
+					"awarded_items": []any{map[string]any{
+						"categories": []any{map[string]any{"code": "CAT-VALVE-BALL"}},
+					}},
+				}},
+			},
+		}
+	}
+	matched, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20, Categories: []string{"CAT-VALVE"}})
+	if err != nil || matched.Status != "ok" || len(matched.Items) != 1 || matched.Items[0]["lot_key"] != "W1" {
+		t.Fatalf("expected prefix match on winners.awarded_items, got %+v err=%v", matched, err)
+	}
+	f.tamper = nil
+
+	// 3. EvidenceAdapter truncates oversized SourceTitle / Snippet / Context safely by rune count.
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	client, err := dataread.NewWithHTTPClient(srv.URL, &http.Client{Transport: binding.Transport{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := EvidenceAdapter{Data: client}
+	evBig, err := adapter.Resolve(ctx, "ev_OVERSIZED", "object_page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len([]rune(evBig.Source.Title)) != 500 || len([]rune(evBig.Snippet)) != 4000 || len([]rune(evBig.Context)) != 20000 {
+		t.Fatalf("unexpected truncated rune lengths: title=%d snippet=%d context=%d",
+			len([]rune(evBig.Source.Title)), len([]rune(evBig.Snippet)), len([]rune(evBig.Context)))
 	}
 }
