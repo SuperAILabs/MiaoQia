@@ -20,7 +20,7 @@
   - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限；开启 `group_by: "project"` 时返回去重后的项目分组数。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
   - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`project_stages`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
-  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`project_id`、`project_stage`、`project_notice_count`）。
+  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，未归属项目的独立公告亦可直接据此溯源原文，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
 
 ---
 
@@ -140,12 +140,12 @@
   - **支持对象范围**：当前阶段**仅支持 `pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`；线上约 56.9% 公告已归属项目，未关联项目的单条公告 `summary.project_id` 为 `null`，无对象页可查）。
   - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`["summary", "lots", "parent_projects", "notice_timeline"]`）、视角口径 `basis` 与查看计量 `meter`。
 - **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目详情：
-  - `summary`：采购项目摘要与核心结构化字段（含 `budget`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner` 与带 `ev_` 溯源引用）；
+  - `summary`：采购项目摘要与核心结构化字段（含 `budget`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包自动归并去重的 `winners` 与 `award_amount`（单标包保留原 `prov`，多标包采用精确十进制求和））；
   - `lots`：标包与中标明细（多标包、单非默认标号标包或带独立名称/中标明细的确认标包；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤，若项目尚无确认标包则返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`，若标包存在但均不命中我方品类则返回 `reason_code: "no_matching_categories"`）；
   - `notice_timeline`：该项目关联的全生命周期公告时间线（支持 `limit` `1..20` 与 `cursor` 翻页，透传 `procurement_category`、`location`、`budget`、`max_price`、`award_amount`、`decision_brief`、`amendment` 等关键元字段）；
   - `parent_projects`：上级投资项目（当前阶段返回 `status: "not_connected"`）。
-- **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护）。
-- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；其中 `ROLE-PRIME` 提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
+- **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意由检索 `summary.primary_evidence_id` 或字段 `prov.evidence_ref` 提供的 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护。注意：`req_*`/`lot_*`/`ntc_*`/`bdr_*` 不是证据 ID，切勿篡改前缀调用此接口）。
+- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（`0.3.0`，支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；在投商机类预设默认启用 `group_by: "project"` 与 `exclude_project_stages: ["awarded", "contracted", "terminated", "failed", "candidate_published"]` 自动剔除已结束/终止项目；`SP-TENDER-WORKS-CANDIDATE` 聚焦工程总包与渠道分包切入（已从 `ROLE-MFR` 移除），其中 `ROLE-PRIME` 仍提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
 - **当前未接入边界（非检索异常）**：`prj_*` / `org_*` 对象页及 `/v1/research/*` 暂未开放。
 
 ## 8. 持久检索订阅（SavedSearchWatch）与新增命中流

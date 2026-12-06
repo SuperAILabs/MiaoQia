@@ -714,6 +714,10 @@ components:
           type: array
           maxItems: 32
           items: {type: string, minLength: 1, maxLength: 512}
+        exclude_project_stages:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
         brand:
           type: string
           maxLength: 512
@@ -757,6 +761,9 @@ components:
           type: integer
           minimum: 1
           maximum: 50
+        group_by:
+          type: string
+          enum: [project]
     SearchPreset:
       type: object
       additionalProperties: false

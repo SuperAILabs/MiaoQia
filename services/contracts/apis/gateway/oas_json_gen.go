@@ -2580,6 +2580,39 @@ func (s *OptSearchPresetQueryKind) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes SearchPresetRequestGroupBy as json.
+func (o OptSearchPresetRequestGroupBy) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes SearchPresetRequestGroupBy from json.
+func (o *OptSearchPresetRequestGroupBy) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptSearchPresetRequestGroupBy to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptSearchPresetRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptSearchPresetRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes SignalContext as json.
 func (o OptSignalContext) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -3710,6 +3743,16 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ExcludeProjectStages != nil {
+			e.FieldStart("exclude_project_stages")
+			e.ArrStart()
+			for _, elem := range s.ExcludeProjectStages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Brand.Set {
 			e.FieldStart("brand")
 			s.Brand.Encode(e)
@@ -3831,7 +3874,7 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSearchPresetQuery = [28]string{
+var jsonFieldsNameOfSearchPresetQuery = [29]string{
 	0:  "kind",
 	1:  "domain",
 	2:  "regions",
@@ -3840,26 +3883,27 @@ var jsonFieldsNameOfSearchPresetQuery = [28]string{
 	5:  "categories",
 	6:  "methods",
 	7:  "trading_systems",
-	8:  "brand",
-	9:  "requirement",
-	10: "sme_policy",
-	11: "evaluation_method",
-	12: "consortium_allowed",
-	13: "authorization_required",
-	14: "min_budget_cny",
-	15: "max_budget_cny",
-	16: "min_max_price_cny",
-	17: "max_max_price_cny",
-	18: "min_award_cny",
-	19: "max_award_cny",
-	20: "min_amount_cny",
-	21: "max_amount_cny",
-	22: "from",
-	23: "before",
-	24: "deadline_from",
-	25: "deadline_before",
-	26: "doc_obtain_from",
-	27: "doc_obtain_before",
+	8:  "exclude_project_stages",
+	9:  "brand",
+	10: "requirement",
+	11: "sme_policy",
+	12: "evaluation_method",
+	13: "consortium_allowed",
+	14: "authorization_required",
+	15: "min_budget_cny",
+	16: "max_budget_cny",
+	17: "min_max_price_cny",
+	18: "max_max_price_cny",
+	19: "min_award_cny",
+	20: "max_award_cny",
+	21: "min_amount_cny",
+	22: "max_amount_cny",
+	23: "from",
+	24: "before",
+	25: "deadline_from",
+	26: "deadline_before",
+	27: "doc_obtain_from",
+	28: "doc_obtain_before",
 }
 
 // Decode decodes SearchPresetQuery from json.
@@ -4003,6 +4047,25 @@ func (s *SearchPresetQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"trading_systems\"")
+			}
+		case "exclude_project_stages":
+			if err := func() error {
+				s.ExcludeProjectStages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeProjectStages = append(s.ExcludeProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_project_stages\"")
 			}
 		case "brand":
 			if err := func() error {
@@ -4293,12 +4356,19 @@ func (s *SearchPresetRequest) encodeFields(e *jx.Encoder) {
 		e.FieldStart("page_size")
 		e.Int(s.PageSize)
 	}
+	{
+		if s.GroupBy.Set {
+			e.FieldStart("group_by")
+			s.GroupBy.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfSearchPresetRequest = [3]string{
+var jsonFieldsNameOfSearchPresetRequest = [4]string{
 	0: "query",
 	1: "sort",
 	2: "page_size",
+	3: "group_by",
 }
 
 // Decode decodes SearchPresetRequest from json.
@@ -4341,6 +4411,16 @@ func (s *SearchPresetRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"page_size\"")
+			}
+		case "group_by":
+			if err := func() error {
+				s.GroupBy.Reset()
+				if err := s.GroupBy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"group_by\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -4394,6 +4474,44 @@ func (s *SearchPresetRequest) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *SearchPresetRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SearchPresetRequestGroupBy as json.
+func (s SearchPresetRequestGroupBy) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SearchPresetRequestGroupBy from json.
+func (s *SearchPresetRequestGroupBy) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SearchPresetRequestGroupBy to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SearchPresetRequestGroupBy(v) {
+	case SearchPresetRequestGroupByProject:
+		*s = SearchPresetRequestGroupByProject
+	default:
+		*s = SearchPresetRequestGroupBy(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SearchPresetRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SearchPresetRequestGroupBy) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

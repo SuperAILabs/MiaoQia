@@ -1568,6 +1568,52 @@ func (o OptSearchPresetQueryKind) Or(d SearchPresetQueryKind) SearchPresetQueryK
 	return d
 }
 
+// NewOptSearchPresetRequestGroupBy returns new OptSearchPresetRequestGroupBy with value set to v.
+func NewOptSearchPresetRequestGroupBy(v SearchPresetRequestGroupBy) OptSearchPresetRequestGroupBy {
+	return OptSearchPresetRequestGroupBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSearchPresetRequestGroupBy is optional SearchPresetRequestGroupBy.
+type OptSearchPresetRequestGroupBy struct {
+	Value SearchPresetRequestGroupBy
+	Set   bool
+}
+
+// IsSet returns true if OptSearchPresetRequestGroupBy was set.
+func (o OptSearchPresetRequestGroupBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSearchPresetRequestGroupBy) Reset() {
+	var v SearchPresetRequestGroupBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSearchPresetRequestGroupBy) SetTo(v SearchPresetRequestGroupBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSearchPresetRequestGroupBy) Get() (v SearchPresetRequestGroupBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSearchPresetRequestGroupBy) Or(d SearchPresetRequestGroupBy) SearchPresetRequestGroupBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptSearchPresetTier returns new OptSearchPresetTier with value set to v.
 func NewOptSearchPresetTier(v SearchPresetTier) OptSearchPresetTier {
 	return OptSearchPresetTier{
@@ -2245,6 +2291,7 @@ type SearchPresetQuery struct {
 	Categories            []string                 `json:"categories"`
 	Methods               []string                 `json:"methods"`
 	TradingSystems        []string                 `json:"trading_systems"`
+	ExcludeProjectStages  []string                 `json:"exclude_project_stages"`
 	Brand                 OptString                `json:"brand"`
 	Requirement           OptString                `json:"requirement"`
 	SmePolicy             OptString                `json:"sme_policy"`
@@ -2305,6 +2352,11 @@ func (s *SearchPresetQuery) GetMethods() []string {
 // GetTradingSystems returns the value of TradingSystems.
 func (s *SearchPresetQuery) GetTradingSystems() []string {
 	return s.TradingSystems
+}
+
+// GetExcludeProjectStages returns the value of ExcludeProjectStages.
+func (s *SearchPresetQuery) GetExcludeProjectStages() []string {
+	return s.ExcludeProjectStages
 }
 
 // GetBrand returns the value of Brand.
@@ -2445,6 +2497,11 @@ func (s *SearchPresetQuery) SetMethods(val []string) {
 // SetTradingSystems sets the value of TradingSystems.
 func (s *SearchPresetQuery) SetTradingSystems(val []string) {
 	s.TradingSystems = val
+}
+
+// SetExcludeProjectStages sets the value of ExcludeProjectStages.
+func (s *SearchPresetQuery) SetExcludeProjectStages(val []string) {
+	s.ExcludeProjectStages = val
 }
 
 // SetBrand sets the value of Brand.
@@ -2604,9 +2661,10 @@ func (s *SearchPresetQueryKind) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/SearchPresetRequest
 type SearchPresetRequest struct {
-	Query    SearchPresetQuery `json:"query"`
-	Sort     SearchPresetSort  `json:"sort"`
-	PageSize int               `json:"page_size"`
+	Query    SearchPresetQuery             `json:"query"`
+	Sort     SearchPresetSort              `json:"sort"`
+	PageSize int                           `json:"page_size"`
+	GroupBy  OptSearchPresetRequestGroupBy `json:"group_by"`
 }
 
 // GetQuery returns the value of Query.
@@ -2624,6 +2682,11 @@ func (s *SearchPresetRequest) GetPageSize() int {
 	return s.PageSize
 }
 
+// GetGroupBy returns the value of GroupBy.
+func (s *SearchPresetRequest) GetGroupBy() OptSearchPresetRequestGroupBy {
+	return s.GroupBy
+}
+
 // SetQuery sets the value of Query.
 func (s *SearchPresetRequest) SetQuery(val SearchPresetQuery) {
 	s.Query = val
@@ -2637,6 +2700,45 @@ func (s *SearchPresetRequest) SetSort(val SearchPresetSort) {
 // SetPageSize sets the value of PageSize.
 func (s *SearchPresetRequest) SetPageSize(val int) {
 	s.PageSize = val
+}
+
+// SetGroupBy sets the value of GroupBy.
+func (s *SearchPresetRequest) SetGroupBy(val OptSearchPresetRequestGroupBy) {
+	s.GroupBy = val
+}
+
+type SearchPresetRequestGroupBy string
+
+const (
+	SearchPresetRequestGroupByProject SearchPresetRequestGroupBy = "project"
+)
+
+// AllValues returns all SearchPresetRequestGroupBy values.
+func (SearchPresetRequestGroupBy) AllValues() []SearchPresetRequestGroupBy {
+	return []SearchPresetRequestGroupBy{
+		SearchPresetRequestGroupByProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SearchPresetRequestGroupBy) MarshalText() ([]byte, error) {
+	switch s {
+	case SearchPresetRequestGroupByProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SearchPresetRequestGroupBy) UnmarshalText(data []byte) error {
+	switch SearchPresetRequestGroupBy(data) {
+	case SearchPresetRequestGroupByProject:
+		*s = SearchPresetRequestGroupByProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type SearchPresetRequiredSlotsItem string

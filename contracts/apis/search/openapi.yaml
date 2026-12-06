@@ -364,6 +364,7 @@ components:
             properties:
               key: {type: string, minLength: 1, maxLength: 64}
               value: {type: string, minLength: 1, maxLength: 256}
+        primary_evidence_id: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
     PublicFacetBucket:
       type: object
       additionalProperties: false

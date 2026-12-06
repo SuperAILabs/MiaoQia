@@ -145,7 +145,8 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 	}
 	openBid := byID["SP-TENDER-OPEN-BID"]
 	if openBid.Request.Query.DeadlineFrom == nil || !openBid.Request.Query.DeadlineFrom.Equal(res.GeneratedAt) ||
-		len(openBid.Request.Query.Regions) != 2 || len(openBid.Request.Query.Categories) != 2 {
+		len(openBid.Request.Query.Regions) != 2 || len(openBid.Request.Query.Categories) != 2 ||
+		openBid.Request.GroupBy != "project" || len(openBid.Request.Query.ExcludeProjectStages) != 5 {
 		t.Fatalf("unexpected SP-TENDER-OPEN-BID: %+v", openBid)
 	}
 	docEnd := byID["SP-TENDER-DOC-DEADLINE"]
@@ -158,8 +159,23 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 		t.Fatalf("unexpected SP-TENDER-COMPETITOR-INTEL: %+v", comp)
 	}
 	authBrand := byID["SP-TENDER-AUTH-BRAND"]
-	if authBrand.Request.Query.Brand != "迈瑞" || len(authBrand.AppliedProfileFields) != 3 || len(authBrand.Request.Query.Categories) != 2 {
+	if authBrand.Request.Query.Brand != "迈瑞" || len(authBrand.AppliedProfileFields) != 3 ||
+		len(authBrand.Request.Query.Categories) != 2 || authBrand.Request.GroupBy != "project" {
 		t.Fatalf("unexpected SP-TENDER-AUTH-BRAND: %+v", authBrand)
+	}
+	if byID["SP-TENDER-INTENT-EARLY"].Request.GroupBy != "project" {
+		t.Fatalf("expected SP-TENDER-INTENT-EARLY group_by=project, got %+v", byID["SP-TENDER-INTENT-EARLY"].Request)
+	}
+
+	// Verify ROLE-MFR does NOT receive SP-TENDER-WORKS-CANDIDATE.
+	resMFR, err := svc.ListSearchPresets(user, "ROLE-MFR", "", "", false)
+	if err != nil {
+		t.Fatalf("ROLE-MFR ListSearchPresets failed: %v", err)
+	}
+	for _, p := range resMFR.Presets {
+		if p.ID == "SP-TENDER-WORKS-CANDIDATE" {
+			t.Fatalf("ROLE-MFR must not receive SP-TENDER-WORKS-CANDIDATE")
+		}
 	}
 
 	// Verify Server adapter (convert to generated gw.SearchPresetList) + filtering.
@@ -492,6 +508,22 @@ func TestLoadSearchPresetsRejectsInvalidDirsAndMalformedYAML(t *testing.T) {
 	)
 	if loaded, err := LoadSearchPresets(entityKindPacks); err != nil || len(loaded) != 1 || loaded[0].Query.Kind != "entity" {
 		t.Fatalf("expected valid query.kind 'entity', got len=%d err=%v", len(loaded), err)
+	}
+
+	// Invalid group_by and invalid exclude_project_stages rejected.
+	badGroupBy := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      group_by: none\n      page_size: 20\n",
+	)
+	if _, err := LoadSearchPresets(badGroupBy); err == nil {
+		t.Fatal("expected error for invalid group_by 'none'")
+	}
+	badStage := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      page_size: 20\n      query: { exclude_project_stages: [unknown_stage] }\n",
+	)
+	if _, err := LoadSearchPresets(badStage); err == nil {
+		t.Fatal("expected error for invalid query.exclude_project_stages value")
 	}
 }
 

@@ -3,6 +3,7 @@ import copy
 import dataclasses
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import time
 
 import pytest
 from sqlalchemy import text
@@ -437,7 +438,9 @@ def test_wave4a_chronological_stage_reopen_and_main_title_priority(plane):
 
 def test_wave4b_confirmed_project_lots_budget_location_and_round_isolation(plane):
     """Wave 4B: confirmed multi/named lots, placeholder rejection, round isolation, and project-level budget/location."""
+    from miaoqia import evidence
     from miaoqia.contracts import models
+    from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
     tender, award = _revisions(plane)
@@ -563,3 +566,112 @@ def test_wave4b_confirmed_project_lots_budget_location_and_round_isolation(plane
     assert rnd_body["lots"][0]["budget"]["value"] == "12000000"
     assert rnd_body["lots"][0]["status"] == "open"
     assert "ending" not in rnd_body["lots"][0]
+
+
+def test_wave5a_terminated_project_context_observed_at_single_lot_and_v2_resynth(plane):
+    """Wave 5A Tasks 2 & 3: same-source multi-notice project_context on prepare_read,
+    observed_at chronological fallback, nameless single-lot award merge, and same-identity v2 resynth."""
+    from miaoqia import evidence
+    from miaoqia.contracts import models
+    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.kernel import ids
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1) Task 3a: v1 tender missing published_at followed later by termination, then observed_at-newer round-2 tender
+    t1 = copy.deepcopy(list(tender.facts))
+    t1[0]["id"], t1[0]["version"] = "ntc_" + "1" * 26, 1
+    t1[0]["project_code"]["value"] = "W5A-OBS"
+    t1[0].pop("published_at", None)
+    t1[0]["observed_at"] = "2026-10-01T08:00:00Z"
+    term = copy.deepcopy(list(tender.facts))
+    term[0]["id"], term[0]["version"] = "ntc_" + "2" * 26, 1
+    term[0]["notice_type"] = "termination"
+    term[0]["project_code"]["value"] = "W5A-OBS"
+    term[0]["title"]["value"] = "合肥某工程终止公告"
+    term[0]["published_at"] = {"value": "2026-10-05T08:00:00Z", "precision": "second", "prov": prov}
+    t2 = copy.deepcopy(list(tender.facts))
+    t2[0]["id"], t2[0]["version"] = "ntc_" + "3" * 26, 1
+    t2[0]["project_code"]["value"] = "W5A-OBS"
+    t2[0]["title"]["value"] = "合肥某工程二次招标公告"
+    t2[0].pop("published_at", None)
+    t2[0]["observed_at"] = "2026-10-12T08:00:00Z"
+    reopen_body = projects._build_project_body([t1[0], term[0], t2[0]], "pp_" + "O" * 26)
+    assert reopen_body["stage"] == "announced"
+    assert reopen_body["title"]["value"] == "合肥某工程二次招标公告"
+
+    # 2) Task 3b + Task 2: tender with 1 confirmed named lot + nameless award + termination, materialized in same source
+    t_s = copy.deepcopy(list(tender.facts))
+    t_s[0]["project_code"]["value"] = "W5A-SL-001"
+    t_s[0]["published_at"] = {"value": "2026-10-01T08:00:00Z", "precision": "second", "prov": prov}
+    t_s[0]["lots"] = [{
+        "lot_key": "01",
+        "name": {"value": "放射科CT设备采购包", "prov": prov},
+        "budget": {"value": "3000000", "currency": "CNY", "prov": prov},
+    }]
+    aw_s = copy.deepcopy(list(award.facts))
+    aw_s[0]["project_code"]["value"] = "W5A-SL-001"
+    aw_s[0]["published_at"] = {"value": "2026-10-15T08:00:00Z", "precision": "second", "prov": prov}
+    aw_s[0]["lots"] = [{
+        "lot_key": "default",
+        "bid_results": [{
+            "id": "bdr_" + "W" * 26, "stage": "award", "is_winner": True, "price_kind": "total",
+            "bidder": {"name_raw": "东软医疗系统股份有限公司", "prov": prov},
+            "price": {"value": "2880000", "currency": "CNY", "prov": prov},
+        }],
+    }]
+    term_s = copy.deepcopy(list(tender.facts))
+    term_s[0]["notice_type"] = "termination"
+    term_s[0]["project_code"]["value"] = "W5A-SL-001"
+    term_s[0]["title"]["value"] = "放射科CT设备采购废标终止公告"
+    term_s[0]["published_at"] = {"value": "2026-10-20T08:00:00Z", "precision": "second", "prov": prov}
+
+    # First materialize single-lot merge with award (using a dedicated single-lot project code so project stays awarded)
+    t_m = copy.deepcopy(t_s)
+    t_m[0]["project_code"]["value"] = "W5A-SL-AWARD"
+    aw_m = copy.deepcopy(aw_s)
+    aw_m[0]["project_code"]["value"] = "W5A-SL-AWARD"
+    rev_t = dataclasses.replace(tender, id=ids.new("exr"), source_key="w5a-m-t", facts=tuple(t_m))
+    rev_a = dataclasses.replace(award, id=ids.new("exr"), source_key="w5a-m-a", facts=tuple(aw_m))
+    _materialize(plane, rev_t)
+    _materialize(plane, rev_a)
+    (sl_proj,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W5A-SL-AWARD"]
+    models.ProcurementProject.model_validate(sl_proj)
+    assert len(sl_proj["lots"]) == 1
+    assert sl_proj["lots"][0]["lot_key"] == "01"
+    assert sl_proj["lots"][0]["winners"][0]["bidder"]["name_raw"] == "东软医疗系统股份有限公司"
+    assert sl_proj["lots"][0]["award_amount"]["value"] == "2880000"
+
+    # Task 3c: same-identity v2 source update keeps pending_revision until backfill.refresh_projects resynthesizes pp_*!
+    t_m_v2 = copy.deepcopy(t_m)
+    t_m_v2[0]["lots"][0]["budget"]["value"] = "3500000"
+    rev_v2 = dataclasses.replace(tender, id=ids.new("exr"), source_key="w5a-m-t", facts=tuple(t_m_v2))
+    _materialize(plane, rev_v2)
+    (sl_proj_pending,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W5A-SL-AWARD"]
+    assert sl_proj_pending["version"] == 2
+    by_ref = {rev_t.id: rev_t, rev_a.id: rev_a, rev_v2.id: rev_v2}
+
+    class _Ext:
+        def revision(self, ref_id):
+            return by_ref.get(ref_id) or plane[3].extractions.revision(ref_id)
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        backfill.refresh_projects(plane[1], _Ext())
+    (sl_proj_v2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W5A-SL-AWARD"]
+    assert sl_proj_v2["version"] == 3
+    assert sl_proj_v2["lots"][0]["budget"]["value"] == "3500000"
+
+    # Task 2: multi-notice same-source terminated project via prepare_read (proves pp_closure.sources <= notice_closure.sources)
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w5a-term-t", facts=tuple(t_s)))
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w5a-term-x", facts=tuple(term_s)))
+    tender_fact = next(n for n in _facts(plane[1]) if (n.get("project_code") or {}).get("value") == "W5A-SL-001" and n["notice_type"] == "tender")
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="opportunity_search")):
+        q = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]), authorize=lambda groups, purpose: True)
+        units_page, groups = q.prepare_read(
+            lambda sel: sel.fact_units(tender_fact["id"], Basis("current")),
+            deadline=time.monotonic() + 30.0,
+        )
+    assert groups
+    stages = [(u.get("display") or {}).get("project_stage") for u in units_page.items]
+    assert stages and all(s == "terminated" for s in stages)

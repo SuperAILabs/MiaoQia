@@ -1885,6 +1885,11 @@
           "minimum": 1,
           "maximum": 50
         },
+        "group_by": {
+          "enum": [
+            "project"
+          ]
+        },
         "query": {
           "type": "object",
           "additionalProperties": false,
@@ -1987,6 +1992,27 @@
                   "government_procurement",
                   "construction_bidding",
                   "soe_procurement"
+                ]
+              }
+            },
+            "exclude_project_stages": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "intent",
+                  "announced",
+                  "amended",
+                  "candidate_published",
+                  "awarded",
+                  "contracted",
+                  "accepted",
+                  "partially_accepted",
+                  "acceptance_failed",
+                  "failed",
+                  "terminated"
                 ]
               }
             },

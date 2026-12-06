@@ -590,7 +590,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		`"item_names^2"`,
 		`"brands^2"`,
 		`"brands":{"operator":"and","query":"迈瑞"}`,
-		`"requirements":{"operator":"and","query":"医疗器械经营许可证"}`,
+		`"match_phrase":{"requirements":"医疗器械经营许可证"}`,
 		`"sme_policies":{"operator":"and","query":"中小企业"}`,
 		`"term":{"semantic_tags.raw":"三甲医院"}`,
 		`"terms":{"semantic_tags.raw":["智慧医疗","维保服务"]}`,
@@ -1400,5 +1400,23 @@ func TestPublicSearchStripsUnverifiedTotalsWhenPartialCandidatesWithheld(t *test
 	page, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 5, Query: api.PublicQuery{Kind: api.PublicFact}})
 	if err != nil || len(page.Hits) != 1 || page.Facets != nil || page.TotalHits != nil {
 		t.Fatalf("expected unverified facets and total_hits stripped on partial withhold, got %+v err=%v", page, err)
+	}
+}
+
+func TestPublicSearchRequirementMatchPhrase(t *testing.T) {
+	dsl, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Requirement: "一级建造师 建筑工程"}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{
+		`"match_phrase":{"requirements":"一级建造师"}`,
+		`"match_phrase":{"requirements":"建筑工程"}`,
+	} {
+		if !bytes.Contains(dsl, []byte(needle)) {
+			t.Fatalf("expected requirement match_phrase %s in %s", needle, dsl)
+		}
+	}
+	if bytes.Contains(dsl, []byte(`"operator":"and"`)) {
+		t.Fatalf("requirement query must not use operator:and bigram match: %s", dsl)
 	}
 }

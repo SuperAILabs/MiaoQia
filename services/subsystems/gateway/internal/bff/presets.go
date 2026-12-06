@@ -103,6 +103,7 @@ type PresetQueryTemplate struct {
 	Categories            []string `yaml:"categories"`
 	Methods               []string `yaml:"methods"`
 	TradingSystems        []string `yaml:"trading_systems"`
+	ExcludeProjectStages  []string `yaml:"exclude_project_stages"`
 	EvaluationMethod      string   `yaml:"evaluation_method"`
 	ConsortiumAllowed     *bool    `yaml:"consortium_allowed"`
 	AuthorizationRequired *bool    `yaml:"authorization_required"`
@@ -128,6 +129,7 @@ type PresetTemplate struct {
 	Roles           []string            `yaml:"roles"`
 	Tier            string              `yaml:"tier"`
 	Sort            string              `yaml:"sort"`
+	GroupBy         string              `yaml:"group_by"`
 	PageSize        int                 `yaml:"page_size"`
 	Query           PresetQueryTemplate `yaml:"query"`
 	TimeWindows     PresetTimeWindows   `yaml:"time_windows"`
@@ -146,6 +148,7 @@ type SearchPresetQuery struct {
 	Categories            []string   `json:"categories,omitempty"`
 	Methods               []string   `json:"methods,omitempty"`
 	TradingSystems        []string   `json:"trading_systems,omitempty"`
+	ExcludeProjectStages  []string   `json:"exclude_project_stages,omitempty"`
 	Brand                 string     `json:"brand,omitempty"`
 	Requirement           string     `json:"requirement,omitempty"`
 	SMEPolicy             string     `json:"sme_policy,omitempty"`
@@ -171,6 +174,7 @@ type SearchPresetQuery struct {
 type SearchPresetRequest struct {
 	Query    SearchPresetQuery `json:"query"`
 	Sort     string            `json:"sort"`
+	GroupBy  string            `json:"group_by,omitempty"`
 	PageSize int               `json:"page_size"`
 }
 
@@ -293,6 +297,20 @@ func validPresetString(s string) bool {
 	return len(s) <= maxPresetStringBytes && utf8.ValidString(s)
 }
 
+var validPresetProjectStages = map[string]bool{
+	"intent":              true,
+	"announced":           true,
+	"amended":             true,
+	"candidate_published": true,
+	"awarded":             true,
+	"contracted":          true,
+	"accepted":            true,
+	"partially_accepted":  true,
+	"acceptance_failed":   true,
+	"failed":              true,
+	"terminated":          true,
+}
+
 func validPresetAmount(v *float64) bool {
 	return v == nil || (!math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= maxPresetAmountCNY)
 }
@@ -325,6 +343,11 @@ func validatePresetTemplate(item PresetTemplate) error {
 	default:
 		return fmt.Errorf("invalid sort %q", item.Sort)
 	}
+	switch item.GroupBy {
+	case "", "project":
+	default:
+		return fmt.Errorf("invalid group_by %q", item.GroupBy)
+	}
 	if item.PageSize < 1 || item.PageSize > 50 {
 		return fmt.Errorf("page_size %d out of range [1,50]", item.PageSize)
 	}
@@ -339,7 +362,7 @@ func validatePresetTemplate(item PresetTemplate) error {
 			return fmt.Errorf("query scalar string exceeds %d bytes or is invalid UTF-8", maxPresetStringBytes)
 		}
 	}
-	for _, list := range [][]string{q.NoticeTypes, q.ProcurementCategories, q.Categories, q.Methods, q.TradingSystems} {
+	for _, list := range [][]string{q.NoticeTypes, q.ProcurementCategories, q.Categories, q.Methods, q.TradingSystems, q.ExcludeProjectStages} {
 		if len(list) > maxPresetFilterItems {
 			return fmt.Errorf("query filter slice exceeds %d items", maxPresetFilterItems)
 		}
@@ -347,6 +370,11 @@ func validatePresetTemplate(item PresetTemplate) error {
 			if v == "" || !validPresetString(v) {
 				return fmt.Errorf("query filter item %q invalid", v)
 			}
+		}
+	}
+	for _, st := range q.ExcludeProjectStages {
+		if !validPresetProjectStages[st] {
+			return fmt.Errorf("invalid query.exclude_project_stages value %q", st)
 		}
 	}
 	for _, w := range [][2]*int{
@@ -521,6 +549,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 			Categories:            cloneStrings(tpl.Query.Categories),
 			Methods:               cloneStrings(tpl.Query.Methods),
 			TradingSystems:        cloneStrings(tpl.Query.TradingSystems),
+			ExcludeProjectStages:  cloneStrings(tpl.Query.ExcludeProjectStages),
 			EvaluationMethod:      tpl.Query.EvaluationMethod,
 			ConsortiumAllowed:     tpl.Query.ConsortiumAllowed,
 			AuthorizationRequired: tpl.Query.AuthorizationRequired,
@@ -574,6 +603,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 			Request: SearchPresetRequest{
 				Query:    q,
 				Sort:     tpl.Sort,
+				GroupBy:  tpl.GroupBy,
 				PageSize: tpl.PageSize,
 			},
 			ProfileBindings:      cloneStrings(tpl.ProfileBindings),

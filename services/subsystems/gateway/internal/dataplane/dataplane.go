@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -409,6 +410,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	case "summary":
 		item := pick(f.raw, summaryFields)
 		item["id"], item["version"] = f.meta.ID, f.meta.Version
+		enrichSummaryFromLots(item, f.raw["lots"])
 		all = []map[string]any{item}
 	case "lots":
 		lots, _ := f.raw["lots"].([]any)
@@ -440,6 +442,89 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	}
 	out.Status, out.Items, out.NextCursor = "ok", items, next
 	return out, nil
+}
+
+func enrichSummaryFromLots(item map[string]any, rawLots any) {
+	lots, _ := rawLots.([]any)
+	if len(lots) == 0 {
+		return
+	}
+	var winners []any
+	seenWinners := map[string]bool{}
+	var lotAwards []map[string]any
+	for _, l := range lots {
+		lot, ok := l.(map[string]any)
+		if !ok {
+			continue
+		}
+		if lotWinners, ok := lot["winners"].([]any); ok {
+			for _, wRaw := range lotWinners {
+				w, ok := wRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				bidder, _ := w["bidder"].(map[string]any)
+				nameRaw, _ := bidder["name_raw"].(string)
+				trimmed := strings.TrimSpace(nameRaw)
+				if trimmed != "" {
+					if seenWinners[trimmed] {
+						continue
+					}
+					seenWinners[trimmed] = true
+				}
+				winners = append(winners, w)
+			}
+		}
+		if aw, ok := lot["award_amount"].(map[string]any); ok {
+			if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
+				lotAwards = append(lotAwards, aw)
+			}
+		}
+	}
+	if len(winners) > 0 {
+		item["winners"] = winners
+	}
+	if _, exists := item["award_amount"]; exists || len(lotAwards) == 0 {
+		return
+	}
+	if len(lotAwards) == 1 {
+		item["award_amount"] = lotAwards[0]
+		return
+	}
+	sum := new(big.Rat)
+	var currency string
+	maxScale := 0
+	for _, aw := range lotAwards {
+		cur, _ := aw["currency"].(string)
+		cur = strings.TrimSpace(cur)
+		if cur == "" {
+			return
+		}
+		if currency == "" {
+			currency = cur
+		} else if cur != currency {
+			return
+		}
+		valStr := strings.TrimSpace(aw["value"].(string))
+		r, ok := new(big.Rat).SetString(valStr)
+		if !ok {
+			return
+		}
+		if dot := strings.IndexByte(valStr, '.'); dot >= 0 {
+			if sc := len(valStr) - dot - 1; sc > maxScale {
+				maxScale = sc
+			}
+		}
+		sum.Add(sum, r)
+	}
+	formatted := sum.FloatString(maxScale)
+	if maxScale > 0 && strings.ContainsRune(formatted, '.') {
+		formatted = strings.TrimRight(strings.TrimRight(formatted, "0"), ".")
+	}
+	item["award_amount"] = map[string]any{
+		"value":    formatted,
+		"currency": currency,
+	}
 }
 
 func refsOf(f *fact) ([]noticeRef, error) {

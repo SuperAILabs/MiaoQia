@@ -2543,6 +2543,7 @@ type PublicHitSummary struct {
 	SearchKeywords        []string                                 `json:"search_keywords"`
 	DecisionBrief         OptString                                `json:"decision_brief"`
 	FlexibleAttributes    []PublicHitSummaryFlexibleAttributesItem `json:"flexible_attributes"`
+	PrimaryEvidenceID     OptString                                `json:"primary_evidence_id"`
 }
 
 // GetNoticeType returns the value of NoticeType.
@@ -2685,6 +2686,11 @@ func (s *PublicHitSummary) GetFlexibleAttributes() []PublicHitSummaryFlexibleAtt
 	return s.FlexibleAttributes
 }
 
+// GetPrimaryEvidenceID returns the value of PrimaryEvidenceID.
+func (s *PublicHitSummary) GetPrimaryEvidenceID() OptString {
+	return s.PrimaryEvidenceID
+}
+
 // SetNoticeType sets the value of NoticeType.
 func (s *PublicHitSummary) SetNoticeType(val OptString) {
 	s.NoticeType = val
@@ -2823,6 +2829,11 @@ func (s *PublicHitSummary) SetDecisionBrief(val OptString) {
 // SetFlexibleAttributes sets the value of FlexibleAttributes.
 func (s *PublicHitSummary) SetFlexibleAttributes(val []PublicHitSummaryFlexibleAttributesItem) {
 	s.FlexibleAttributes = val
+}
+
+// SetPrimaryEvidenceID sets the value of PrimaryEvidenceID.
+func (s *PublicHitSummary) SetPrimaryEvidenceID(val OptString) {
+	s.PrimaryEvidenceID = val
 }
 
 type PublicHitSummaryFlexibleAttributesItem struct {

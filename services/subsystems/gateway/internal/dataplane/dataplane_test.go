@@ -519,3 +519,89 @@ func TestWave4CDataplaneLotsEmptyReasonAwardedCategoriesAndEvidenceTruncation(t 
 			len([]rune(evBig.Source.Title)), len([]rune(evBig.Snippet)), len([]rune(evBig.Context)))
 	}
 }
+
+func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	obj := api.Object{ID: pp, Type: "procurement_project"}
+
+	// 1. Single-lot award preserves winners and exact lot award_amount + prov
+	singleProv := map[string]any{"confidence": 0.95, "evidence_ref": "ev_01AAAAAAAAAAAAAAAAAAAAAAA1"}
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["lots"] = []any{
+			map[string]any{
+				"id":      "lot_01AAAAAAAAAAAAAAAAAAAAAAA1",
+				"lot_key": "01",
+				"winners": []any{
+					map[string]any{"bidder": map[string]any{"name_raw": "东软医疗系统股份有限公司"}},
+				},
+				"award_amount": map[string]any{"value": "2880000", "currency": "CNY", "prov": singleProv},
+			},
+		}
+	}
+	s1, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s1.Items) != 1 {
+		t.Fatalf("single-lot summary failed: %+v err=%v", s1, err)
+	}
+	w1, _ := s1.Items[0]["winners"].([]any)
+	aw1, _ := s1.Items[0]["award_amount"].(map[string]any)
+	if len(w1) != 1 || aw1 == nil || aw1["value"] != "2880000" || aw1["prov"] == nil {
+		t.Fatalf("expected single-lot winners + award_amount with prov, got item=%+v", s1.Items[0])
+	}
+
+	// 2. Multi-lot award deduplicates repeated winner names and uses exact big.Rat decimal sum without prov
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["lots"] = []any{
+			map[string]any{
+				"id":      "lot_01AAAAAAAAAAAAAAAAAAAAAAA1",
+				"lot_key": "01",
+				"winners": []any{
+					map[string]any{"bidder": map[string]any{"name_raw": " 中建三局集团有限公司 "}},
+					map[string]any{"bidder": map[string]any{"name_raw": "中铁十一局"}},
+				},
+				"award_amount": map[string]any{"value": "1000000.10", "currency": "CNY", "prov": singleProv},
+			},
+			map[string]any{
+				"id":      "lot_01AAAAAAAAAAAAAAAAAAAAAAA2",
+				"lot_key": "02",
+				"winners": []any{
+					map[string]any{"bidder": map[string]any{"name_raw": "中建三局集团有限公司"}},
+				},
+				"award_amount": map[string]any{"value": "2500000.25", "currency": "CNY", "prov": singleProv},
+			},
+		}
+	}
+	s2, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s2.Items) != 1 {
+		t.Fatalf("multi-lot summary failed: %+v err=%v", s2, err)
+	}
+	w2, _ := s2.Items[0]["winners"].([]any)
+	aw2, _ := s2.Items[0]["award_amount"].(map[string]any)
+	if len(w2) != 2 || aw2 == nil || aw2["value"] != "3500000.35" || aw2["currency"] != "CNY" {
+		t.Fatalf("expected 2 deduplicated winners and exact sum 3500000.35, got winners=%+v aw=%+v", w2, aw2)
+	}
+	if _, hasProv := aw2["prov"]; hasProv {
+		t.Fatalf("synthetic multi-lot sum must not attach single-lot prov: %+v", aw2)
+	}
+
+	// 3. Tender-only project with no winners/award_amount omits both fields
+	f.tamper = nil
+	s3, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s3.Items) != 1 {
+		t.Fatalf("tender-only summary failed: %+v err=%v", s3, err)
+	}
+	if _, ok := s3.Items[0]["winners"]; ok {
+		t.Fatalf("did not expect winners on lot without winners: %+v", s3.Items[0])
+	}
+	if _, ok := s3.Items[0]["award_amount"]; ok {
+		t.Fatalf("did not expect award_amount on lot without award_amount: %+v", s3.Items[0])
+	}
+}

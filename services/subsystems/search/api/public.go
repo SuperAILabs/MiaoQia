@@ -146,6 +146,7 @@ type PublicHitSummary struct {
 	SearchKeywords        []string                  `json:"search_keywords,omitempty"`
 	DecisionBrief         string                    `json:"decision_brief,omitempty"`
 	FlexibleAttributes    []PublicFlexibleAttribute `json:"flexible_attributes,omitempty"`
+	PrimaryEvidenceID     string                    `json:"primary_evidence_id,omitempty"`
 	ProjectID             string                    `json:"project_id,omitempty"`
 	ProjectStage          string                    `json:"project_stage,omitempty"`
 	ProjectNoticeCount    *int64                    `json:"project_notice_count,omitempty"`

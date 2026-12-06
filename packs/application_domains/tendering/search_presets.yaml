@@ -3,7 +3,7 @@
 # 同时供前端工作台快捷入口、Agent 工具模板与检索相关性回归评测复用。
 search_presets:
   id: SPR-TENDER
-  version: 0.2.0
+  version: 0.3.0
   items:
     - id: SP-TENDER-OPEN-BID
       order: 1
@@ -13,11 +13,13 @@ search_presets:
       roles: [ROLE-BIDDER, ROLE-MFR, ROLE-DEALER, ROLE-PRIME]
       tier: primary
       sort: deadline_asc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         notice_types: [tender, negotiation, consultation, inquiry]
+        exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
       time_windows:
         deadline_from_offset_days: 0
       profile_bindings: [regions, categories]
@@ -30,11 +32,13 @@ search_presets:
       roles: [ROLE-BIDDER, ROLE-PRIME, ROLE-MFR, ROLE-DEALER]
       tier: primary
       sort: budget_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         notice_types: [tender, prequalification]
+        exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
         min_amount_cny: 1000000
       time_windows:
         deadline_from_offset_days: 0
@@ -48,6 +52,7 @@ search_presets:
       roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
       tier: primary
       sort: budget_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
@@ -117,11 +122,13 @@ search_presets:
       roles: [ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
       tier: enriched
       sort: deadline_asc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         notice_types: [tender, prequalification, framework]
+        exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
       time_windows:
         doc_obtain_from_offset_days: 0
         doc_obtain_before_offset_days: 5
@@ -136,11 +143,13 @@ search_presets:
       roles: [ROLE-BIDDER, ROLE-PRIME]
       tier: enriched
       sort: budget_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         consortium_allowed: true
+        exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
         min_amount_cny: 2000000
       time_windows:
         deadline_from_offset_days: 0
@@ -155,12 +164,14 @@ search_presets:
       roles: [ROLE-BIDDER, ROLE-DEALER, ROLE-MFR]
       tier: enriched
       sort: deadline_asc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         trading_systems: [government_procurement]
         sme_policy: 中小企业
+        exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
       time_windows:
         deadline_from_offset_days: 0
       profile_bindings: [regions, categories]
@@ -173,6 +184,7 @@ search_presets:
       roles: [ROLE-MFR, ROLE-DEALER, ROLE-BIDDER]
       tier: enriched
       sort: published_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
@@ -190,12 +202,14 @@ search_presets:
       roles: [ROLE-PRIME, ROLE-BIDDER]
       tier: primary
       sort: budget_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         procurement_categories: [works]
         notice_types: [tender, prequalification]
+        exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
         min_amount_cny: 5000000
       time_windows:
         deadline_from_offset_days: 0
@@ -206,7 +220,7 @@ search_presets:
       name: 工程中标候选与成交追踪
       say: 近 30 天内工程类中标候选人公示、中标结果与施工合同签约，适合总包对标与材料分包切入
       objective: APP-TENDER.B03
-      roles: [ROLE-PRIME, ROLE-MFR, ROLE-DEALER]
+      roles: [ROLE-PRIME, ROLE-DEALER]
       tier: primary
       sort: published_desc
       page_size: 20

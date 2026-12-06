@@ -3942,9 +3942,15 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.PrimaryEvidenceID.Set {
+			e.FieldStart("primary_evidence_id")
+			s.PrimaryEvidenceID.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [28]string{
+var jsonFieldsNameOfPublicHitSummary = [29]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
@@ -3973,6 +3979,7 @@ var jsonFieldsNameOfPublicHitSummary = [28]string{
 	25: "search_keywords",
 	26: "decision_brief",
 	27: "flexible_attributes",
+	28: "primary_evidence_id",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -4323,6 +4330,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"flexible_attributes\"")
+			}
+		case "primary_evidence_id":
+			if err := func() error {
+				s.PrimaryEvidenceID.Reset()
+				if err := s.PrimaryEvidenceID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"primary_evidence_id\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

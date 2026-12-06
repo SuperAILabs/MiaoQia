@@ -228,12 +228,19 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		{"buyer", q.Buyer}, {"agency", q.Agency}, {"project_owner", q.ProjectOwner},
 		{"single_source_supplier", q.SingleSourceSupplier},
 		{"funding_source", q.FundingSource}, {"brands", q.Brand},
-		{"requirements", q.Requirement}, {"sme_policies", q.SMEPolicy},
+		{"sme_policies", q.SMEPolicy},
 	} {
 		if field.value != "" {
 			must = append(must, map[string]any{"match": map[string]any{
 				field.name: map[string]any{"query": field.value, "operator": "and"},
 			}})
+		}
+	}
+	if q.Requirement != "" {
+		// Align OpenSearch with authority's contiguous substring semantics (cjkTokensMatchAny)
+		// so disjoint CJK bigrams cannot trigger false-positive hits and strip total_hits/facets.
+		for _, tok := range strings.Fields(q.Requirement) {
+			must = append(must, map[string]any{"match_phrase": map[string]any{"requirements": tok}})
 		}
 	}
 	if q.Winner != "" {

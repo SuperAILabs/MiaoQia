@@ -510,14 +510,16 @@ func publicReaderError(err error) error {
 }
 
 type publicOrgField struct {
-	NameRaw string `json:"name_raw"`
-	USCC    string `json:"uscc"`
+	NameRaw string               `json:"name_raw"`
+	USCC    string               `json:"uscc"`
+	Prov    contracts.Provenance `json:"prov"`
 }
 
 type publicMoneyField struct {
-	Value    string `json:"value"`
-	Currency string `json:"currency"`
-	Raw      string `json:"raw"`
+	Value    string               `json:"value"`
+	Currency string               `json:"currency"`
+	Raw      string               `json:"raw"`
+	Prov     contracts.Provenance `json:"prov"`
 }
 
 type publicCategoryCode struct {
@@ -2063,6 +2065,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	if stage := f.effectiveProjectStage(); stage != "" {
 		summary.ProjectStage = stage
 	}
+	summary.PrimaryEvidenceID = f.primaryEvidenceID()
 
 	if summary.DecisionBrief != "" {
 		hit.Excerpt = summary.DecisionBrief
@@ -2104,7 +2107,110 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
 		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0 ||
-		s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
+		s.PrimaryEvidenceID != "" || s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
+}
+
+func validEvidenceID(s string) bool {
+	if len(s) != 29 || !strings.HasPrefix(s, "ev_") {
+		return false
+	}
+	for i := 3; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isUpper := (c >= 'A' && c <= 'H') || c == 'J' || c == 'K' || c == 'M' || c == 'N' || (c >= 'P' && c <= 'T') || (c >= 'V' && c <= 'Z')
+		if !isDigit && !isUpper {
+			return false
+		}
+	}
+	return true
+}
+
+func (f publicFactFields) primaryEvidenceID() string {
+	add := func(ref string) (string, bool) {
+		trimmed := strings.TrimSpace(ref)
+		if validEvidenceID(trimmed) {
+			return trimmed, true
+		}
+		return "", false
+	}
+	if id, ok := add(f.Title.Prov.EvidenceRef); ok {
+		return id
+	}
+	if f.Budget != nil {
+		if id, ok := add(f.Budget.Prov.EvidenceRef); ok {
+			return id
+		}
+	}
+	if f.AwardAmount != nil {
+		if id, ok := add(f.AwardAmount.Prov.EvidenceRef); ok {
+			return id
+		}
+	}
+	if f.Buyer != nil {
+		if id, ok := add(f.Buyer.Prov.EvidenceRef); ok {
+			return id
+		}
+	}
+	if f.MaxPrice != nil {
+		if id, ok := add(f.MaxPrice.Prov.EvidenceRef); ok {
+			return id
+		}
+	}
+	if f.Contract != nil {
+		if f.Contract.Amount != nil {
+			if id, ok := add(f.Contract.Amount.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+		if f.Contract.Supplier != nil {
+			if id, ok := add(f.Contract.Supplier.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+	}
+	for _, lot := range f.Lots {
+		if id, ok := add(lot.Name.Prov.EvidenceRef); ok {
+			return id
+		}
+		if lot.Budget != nil {
+			if id, ok := add(lot.Budget.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+		if lot.MaxPrice != nil {
+			if id, ok := add(lot.MaxPrice.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+		if lot.Conditions != nil {
+			if id, ok := add(lot.Conditions.Scope.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+		for _, br := range lot.BidResults {
+			if br.Bidder != nil {
+				if id, ok := add(br.Bidder.Prov.EvidenceRef); ok {
+					return id
+				}
+			}
+			if br.Price != nil {
+				if id, ok := add(br.Price.Prov.EvidenceRef); ok {
+					return id
+				}
+			}
+		}
+		for _, it := range lot.Items {
+			if id, ok := add(it.Name.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+		for _, req := range lot.Requirements {
+			if id, ok := add(req.Text.Prov.EvidenceRef); ok {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 func (f publicFactFields) searchableTexts(refID string, winnerNames []string, winnerUSCCs []string) []string {

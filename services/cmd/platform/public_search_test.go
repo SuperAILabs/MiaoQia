@@ -2020,3 +2020,65 @@ func TestPublicSearchAuthorityWave4AParity(t *testing.T) {
 		t.Fatalf("expected national portal without location never to get fallback region, got %q", natHit.Summary.Region)
 	}
 }
+
+func TestPublicSearchPrimaryEvidenceID(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	evTitle := "ev_01AAAAAAAAAAAAAAAAAAAAAAA1"
+	evBudget := "ev_01AAAAAAAAAAAAAAAAAAAAAAA2"
+	evLot := "ev_01AAAAAAAAAAAAAAAAAAAAAAA3"
+
+	// 1) Unlinked notice (ProjectLink == nil) exposes title prov primary_evidence_id
+	var f1 publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"未聚合招标公告","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evTitle+`"}},
+		"budget":{"value":"100000","currency":"CNY","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evBudget+`"}}
+	}`), &f1); err != nil {
+		t.Fatal(err)
+	}
+	h1 := buildNoticeHit(ref, f1)
+	if h1.Summary == nil || h1.Summary.ProjectID != "" || h1.Summary.PrimaryEvidenceID != evTitle {
+		t.Fatalf("expected unlinked primary_evidence_id=%s, got %+v", evTitle, h1.Summary)
+	}
+
+	// 2) Linked notice rejects non-ev_ ID (e.g. req_...) on title and falls back to budget -> lots
+	var f2 publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"某工程招标公告","prov":{"confidence":0.9,"method":"rule","evidence_ref":"req_01AAAAAAAAAAAAAAAAAAAAAAA1"}},
+		"budget":{"value":"200000","currency":"CNY","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evBudget+`"}}
+	}`), &f2); err != nil {
+		t.Fatal(err)
+	}
+	h2 := buildNoticeHit(ref, f2)
+	if h2.Summary == nil || h2.Summary.PrimaryEvidenceID != evBudget {
+		t.Fatalf("expected budget fallback %s, got %+v", evBudget, h2.Summary)
+	}
+
+	// 3) Lot provenance fallback when top-level fields lack valid ev_
+	var f3 publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"标包溯源测试","prov":{"confidence":0.9,"method":"rule","evidence_ref":"invalid"}},
+		"lots":[{"lot_key":"1","requirements":[{"kind":"qualification","text":{"value":"一级建造师","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evLot+`"}}}]}]
+	}`), &f3); err != nil {
+		t.Fatal(err)
+	}
+	h3 := buildNoticeHit(ref, f3)
+	if h3.Summary == nil || h3.Summary.PrimaryEvidenceID != evLot {
+		t.Fatalf("expected lot fallback %s, got %+v", evLot, h3.Summary)
+	}
+
+	// 4) Empty when no valid ev_ exists anywhere
+	var f4 publicFactFields
+	if err := json.Unmarshal([]byte(`{"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],"title":{"value":"无证据"}}`), &f4); err != nil {
+		t.Fatal(err)
+	}
+	h4 := buildNoticeHit(ref, f4)
+	if h4.Summary != nil {
+		t.Fatalf("expected nil summary with no valid fields other than title, got %+v", h4.Summary)
+	}
+}

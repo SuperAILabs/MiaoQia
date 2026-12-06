@@ -427,6 +427,12 @@ class Queries:
                 """),
                 {"n": notice_id, "v": notice_ver},
             ).scalar_one_or_none()
+        if project_id is None and basis.view == "current":
+            if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
+                project_id = conn.execute(
+                    text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :n AND project_id IS NOT NULL LIMIT 1"),
+                    {"n": notice_id},
+                ).scalar_one_or_none()
         if not project_id:
             return None
 
@@ -448,8 +454,12 @@ class Queries:
                 pp_closure = requirements.read(conn, project)
             except Unbound:
                 return None
-            if not (frozenset(pp_closure.sources).issubset(notice_closure.sources)
-                    and frozenset(pp_closure.references).issubset(notice_closure.references)):
+            # A multi-notice pp_ spans more exr_ references than any single notice, so check
+            # source closure and public rights_tags containment rather than reference equality.
+            if not (
+                frozenset(pp_closure.sources).issubset(notice_closure.sources)
+                and set(project.get("rights_tags") or ()).issubset(set(fact.get("rights_tags") or ()))
+            ):
                 return None
             self._collect_requirements(pp_closure)
         elif not self._allowed(conn, project, deadline=deadline):

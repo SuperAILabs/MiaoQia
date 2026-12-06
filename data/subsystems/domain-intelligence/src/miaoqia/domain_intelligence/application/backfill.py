@@ -14,6 +14,7 @@ from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
 from .projects import (
     RULE,
+    _active_round_members_for,
     _build_project_body,
     _emit,
     _selected_title_member,
@@ -243,7 +244,8 @@ def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> 
     if not members or is_junk_project_code((prev.get("project_code") or {}).get("value")):
         return False, None
     ordered = _sorted_project_members(members)
-    selected = _selected_title_member(ordered)
+    _, round_members = _active_round_members_for(ordered)
+    selected = _selected_title_member(round_members)
     if not (
         isinstance((selected.get("title") or {}).get("value"), str)
         and isinstance(selected.get("buyer"), dict)
