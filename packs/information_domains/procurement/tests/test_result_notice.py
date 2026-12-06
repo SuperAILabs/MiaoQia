@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.4"
+    assert ex.version == "0.2.5"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -758,3 +758,57 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     assert by_lot["3"]["bidder"]["name_raw"] == "新乡第三工程有限公司"
     assert "price" not in by_lot["3"]  # % unit must NEVER be parsed as CNY money
     assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+
+def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
+    """Wave 7A: match title-less Henan GP H600102 result bodies, skip UI banners for title, and reject tenders/contracts."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+
+    h600102_html = """
+    <p>中小微企业融资申请</p>
+    <p>一、项目基本情况</p>
+    <p>1、采购项目编号：豫财招标采购-2026-1491</p>
+    <p>2、采购项目名称：河南省直第三人民医院移动式C形臂X射线机（三维）采购项目</p>
+    <p>3、采购方式：公开招标</p>
+    <p>二、采购项目用途、数量、简要技术要求、合同履行日期：</p>
+    <p>三、中标情况</p>
+    <table>
+      <tr><th>包号</th><th>采购内容</th><th>供应商名称</th><th>地 址</th><th>中标金额</th><th>单位</th><th>备注信息</th></tr>
+      <tr><td>豫政采(2)20261961-1</td><td>移动式C形臂X射线机</td><td>河南禾栗商贸有限公司</td><td>郑州市</td><td>1,710,000.00</td><td>元</td><td>96.5分</td></tr>
+    </table>
+    <p>七、凡对本次公告内容提出询问，请按以下方式联系</p>
+    <p>1.采购人信息</p>
+    <p>名 称：河南省直第三人民医院</p>
+    """
+    doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
+    ex = ResultNoticeExtractor()
+    assert ex.version == "0.2.5"
+    assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    assert fact["title"]["value"] == "河南省直第三人民医院移动式C形臂X射线机（三维）采购项目"
+    assert fact["buyer"]["name_raw"] == "河南省直第三人民医院"
+    assert fact["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "河南禾栗商贸有限公司"
+    assert fact["lots"][0]["bid_results"][0]["price"]["value"] == "1710000"
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+    # Negative 1: Henan H600101 tender notice starting with the same UI banner must NOT match
+    h600101_html = """
+    <p>中小微企业融资申请</p>
+    <p>一、项目基本情况</p>
+    <p>1、项目编号：豫财招标采购-2026-1500</p>
+    <p>2、项目名称：某医院设备采购项目</p>
+    <p>三、获取招标文件</p>
+    """
+    assert ex.applies(Document(prod_html(h600101_html, "snp_" + "1" * 26)), {}) is False
+
+    # Negative 2: Henan H601401 contract notice must NOT match even if text mentions 中标情况
+    h601401_html = """
+    <p>一、合同编号：豫财招标采购-2026-1353-2</p>
+    <p>二、合同名称：某设备采购合同</p>
+    <p>三、中标情况</p>
+    """
+    assert ex.applies(Document(prod_html(h601401_html, "snp_" + "2" * 26)), {}) is False

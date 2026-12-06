@@ -58,7 +58,7 @@ def test_replay_creates_snapshot_revision_evidence_and_valid_events(evd):
     reader = SqlExtractions(dsns["app"])
     revision = reader.revision(result.revisions[0])
     reader.close()
-    assert revision.pack_id == "INF-PROC" and revision.extractor == "proc.result-notice@0.2.4"
+    assert revision.pack_id == "INF-PROC" and revision.extractor == "proc.result-notice@0.2.5"
     assert revision.source_key.startswith("https://www.ccgp.gov.cn/")
     # 每个字段的证据引用都已登记，并指向本快照
     refs = {ref for _, ref in evidence_links(list(revision.facts))}
@@ -112,7 +112,7 @@ def test_procurement_pipeline_routes_by_main_title(evd, title, body, expected_st
     expected_extractor = {
         "tender": "proc.tender-notice@0.5.4",
         "amendment": "proc.amendment-notice@0.1.1",
-    }.get(expected_stage, "proc.result-notice@0.2.4")
+    }.get(expected_stage, "proc.result-notice@0.2.5")
     assert revision.extractor == expected_extractor
     assert revision.quality_status != "suspect"
     fact, = revision.facts
@@ -242,7 +242,7 @@ def test_load_document_keeps_bounded_read_for_current_object_store():
 def test_failed_semantic_validation_is_recorded_as_suspect(evd):
     """领域语义校验不通过的解析结果记为 suspect（进入复核），下游不物化。"""
     database, pipeline, _ = evd
-    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.4")]
+    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.5")]
 
     def reject(document, facts, evidence):
         return ["人为注入的语义错误"]
@@ -263,7 +263,7 @@ def test_failed_semantic_validation_is_recorded_as_suspect(evd):
 def test_extractor_fields_without_matching_quote_are_suspect(evd):
     """解析器伪造的证据（定位处原文与取值不一致）被证据完整性校验拦下。"""
     database, pipeline, _ = evd
-    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.4")]
+    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.5")]
 
     class Forger:
         id, version, fact_types = "proc.forger", "0.0.1", ("tendering.notice",)

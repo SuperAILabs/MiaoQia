@@ -36,6 +36,11 @@ BODY_CANDIDATE_HEAD = re.compile(
 BODY_CANDIDATE_DECL = re.compile(r"现将(?:中标|成交)?候选(?:人|供应商)公示如下")
 BODY_ATTACHMENT_LINE = re.compile(r"^\s*(?:历史)?附件[：:]")
 BODY_RESULT_EXPLICIT = re.compile(r"(?:中标|成交)结果(?:公告|公示)")
+BODY_RESULT_SECTION = re.compile(
+    r"^\s*(?:[二三四]、\s*(?:中标|成交)情况|(?:五|六)、\s*(?:中标|成交)公告发布的媒介)[：:]?\s*$"
+)
+BODY_PROJECT_NAME = re.compile(r"^\s*(?:\d+[、.．]\s*)?(?:采购)?项目名称[：:]\s*(.+?)\s*$")
+UI_BANNER_LINE = re.compile(r"^(?:中小微企业融资申请|一、项目基本情况[：:]?|打印|关闭|返回|收藏|分享)$")
 CODE = re.compile(r"(?:项目编号|招标编号|采购编号)[：:]\s*([A-Za-z0-9][A-Za-z0-9_\-/]*)")
 PUBLISHED_LABELS = ["公示时间", "发布时间", "发布日期", "公告时间", "公告日期", "公告发布时间", "信息时间"]
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
@@ -91,7 +96,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.4"
+    version = "0.2.5"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -114,7 +119,23 @@ class ResultNoticeExtractor:
             classified = classify_title_text(first_line)
             if classified is not None:
                 return classified in RESULT_KINDS
-        return bool(RESULT_TITLE.search(head)) and not NOT_RESULT.search(head)
+        if bool(RESULT_TITLE.search(head)) and not NOT_RESULT.search(head):
+            return True
+        if not NOT_RESULT.search(head) and "合同编号" not in head and self._has_body_result_section(doc):
+            return True
+        return False
+
+    def _has_body_result_section(self, doc: Document) -> bool:
+        """无一级标题的省级站点（如河南政采）按正文“二/三、中标(成交)情况”识别结果公告。"""
+        non_tables = [b for b in doc.blocks if b["kind"] != "table"]
+        prefix = "\n".join(b.get("text", "") for b in non_tables[:5])
+        if any(tok in prefix for tok in ("合同编号", "废标", "流标", "更正内容", "终止公告")):
+            return False
+        return any(
+            BODY_RESULT_SECTION.match(line.strip())
+            for b in non_tables
+            for line in b.get("text", "").splitlines()
+        )
 
     def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:
         res = ExtractionResult()
@@ -178,8 +199,10 @@ class ResultNoticeExtractor:
 
     # ---------- 通用 ----------
     def _title(self, doc: Document) -> Span | None:
-        """明确的采购结果公告标题优先；其他既有格式使用首个文本块的第一行。"""
-        for b in sorted(doc.blocks[:3], key=lambda b: not b.get("text", "").endswith("采购的结果公告")):
+        """明确的采购结果公告标题优先；避开前端按钮横幅时取“采购项目名称”；其他格式取首块首行。"""
+        candidates = sorted(doc.blocks[:3], key=lambda b: not b.get("text", "").endswith("采购的结果公告"))
+        first_span: Span | None = None
+        for b in candidates:
             text = b.get("text", "")
             if b["kind"] == "table" or not text.strip():
                 continue
@@ -187,8 +210,27 @@ class ResultNoticeExtractor:
             unit = TextUnit(text, b["index"])
             start = len(line) - len(line.lstrip())
             end = len(line.rstrip())
-            return unit.span(start, end) if end > start else None
-        return None
+            if end <= start:
+                continue
+            first_span = unit.span(start, end)
+            break
+        if first_span is not None and UI_BANNER_LINE.match(first_span.text.strip()):
+            for b in doc.blocks[:10]:
+                if b["kind"] == "table":
+                    continue
+                text = b.get("text", "")
+                offset = 0
+                for raw_line in text.splitlines(keepends=True):
+                    line = raw_line.rstrip("\r\n")
+                    if (m := BODY_PROJECT_NAME.match(line)):
+                        raw_val = m.group(1)
+                        val = raw_val.strip()
+                        if val:
+                            s = m.start(1) + (len(raw_val) - len(raw_val.lstrip()))
+                            e = s + len(val)
+                            return TextUnit(text, b["index"]).span(offset + s, offset + e)
+                    offset += len(raw_line)
+        return first_span
 
     def _first(self, doc: Document, pattern: re.Pattern, group: int = 1) -> Span | None:
         for u in doc.units():

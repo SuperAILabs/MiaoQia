@@ -2022,7 +2022,7 @@ def test_wave7b_agency_fee_award_rejection_and_guard_overlay_pruning():
     })
     assert "award_amount" not in lres.facts[0]
 
-    rctx = ExtractionContext(doc, "proc.result-notice@0.2.4")
+    rctx = ExtractionContext(doc, "proc.result-notice@0.2.5")
     base_fact = {
         "notice_type": "award",
         "title": rctx.text(TextUnit(doc.blocks[0]["text"], 0).span(0, len(doc.blocks[0]["text"])), method="rule"),
