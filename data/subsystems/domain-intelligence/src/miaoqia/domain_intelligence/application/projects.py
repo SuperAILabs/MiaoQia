@@ -18,7 +18,7 @@ from miaoqia.kernel import ids, outbox, payloads
 from ..domain.notice_projection import _instant_dt, is_junk_project_code, sanitize_published_at
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.4.0"
+RULE = "procurement-project@0.5.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256

@@ -245,3 +245,45 @@ def test_wave4a_refresh_projects_and_current_notices_zero_token(plane, monkeypat
         tender_title = next(n["title"]["value"] for n in notices if n["notice_type"] == "tender")
         assert updated_pp["title"]["value"] == tender_title and tender_title != proj["title"]["value"]
         assert backfill_mod.RULE == projects.RULE
+
+
+def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, monkeypatch):
+    """Bumping projects.RULE prevents dom_versions_derivation_unique collision when body changes without new notice versions."""
+    from miaoqia.domain_intelligence.application.backfill import refresh_projects
+    from test_projects import _materialize, _revisions
+
+    assert projects.RULE == "procurement-project@0.5.0"
+    revs = _revisions(plane)
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "RULE", "procurement-project@0.4.0")
+        mp.setattr(projects, "_merge_project_lots", lambda round_members, project_id, round_idx: [])
+        for rev in reversed(revs):
+            an_facts = copy.deepcopy(list(rev.facts))
+            for f in an_facts:
+                f.pop("location", None)
+                prov = f["project_code"]["prov"]
+                if f.get("lots"):
+                    f["lots"][0]["lot_key"] = "01"
+                    f["lots"][0]["name"] = {"value": "土建施工一标段", "prov": prov}
+            rev_an = dataclasses.replace(
+                rev,
+                source_id="anhui-ggzy-construction",
+                facts=tuple(an_facts),
+                rights_tags=("public:anhui-ggzy-construction",),
+            )
+            _materialize(plane, rev_an)
+
+    (proj,) = _projects(plane)
+    assert proj.get("lots") in (None, [])
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
+        second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
+
+    assert first["rule"] == "procurement-project@0.5.0"
+    assert first["updated"] == 1
+    assert second["updated"] == 0
+    (refreshed,) = _projects(plane)
+    assert refreshed["version"] == proj["version"] + 1
+    assert refreshed["revision_ref"] == proj["revision_ref"]
+    assert len(refreshed["lots"]) == 1
