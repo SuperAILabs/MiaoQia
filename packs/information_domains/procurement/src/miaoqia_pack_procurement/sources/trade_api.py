@@ -331,7 +331,6 @@ class RudongNoticeBoard(_JsonNotice):
         "2": "/admin-api/web/notice/page-all",
         "4": "/admin-api/web/waitcompany/page-all",
         "5": "/admin-api/web/wincompany/page-all",
-        "6": "/admin-api/web/noticecontract/page-all",
     }
     channels = tuple(_list_paths)
     windowed = True
@@ -421,6 +420,17 @@ class RudongNoticeBoard(_JsonNotice):
     @staticmethod
     def document_payload(envelope: dict) -> dict:
         return _object(_object(envelope, "data"), "baseRespDTO")
+
+    def render_document(self, payload: dict) -> str:
+        title = _first_text(payload, *self.title_fields)
+        content = _first_text(payload, *self.content_fields)
+        if not content:
+            raise ValueError("announcement body missing")
+        root = checked_html(content)
+        body = root.find("body")
+        if body is None or not visible_text(body):
+            raise ValueError("announcement body has no visible content")
+        return notice_markup(root, title)
 
 
 class LuzhouNotices:

@@ -39,10 +39,8 @@ class HenanProcurementHomepage(TradeHtmlBoard):
     )
     _body_markers = ("项目编号", "合同编号", "采购项目名称", "采购人", "中标", "成交")
 
-    def _channel_info_id(self, url: SplitResult, code: str, *, require_bz: bool = False) -> str | None:
-        if _field(url, "channelCode") != code:
-            return None
-        if require_bz and _field(url, "bz") != "1":
+    def _channel_info_id(self, url: SplitResult, code: str) -> str | None:
+        if _field(url, "channelCode") != code or _field(url, "bz") != "1":
             return None
         identifier = _field(url, "infoId")
         return identifier if identifier and re.fullmatch(r"[0-9]{1,32}", identifier) else None
@@ -54,12 +52,12 @@ class HenanProcurementHomepage(TradeHtmlBoard):
         return None
 
     def notice_key(self, address: SplitResult) -> str | None:
+        if _field(address, "bz") != "1":
+            return None
         code = _field(address, "channelCode")
         identifier = _field(address, "infoId")
         if not identifier or not re.fullmatch(r"[0-9]{1,32}", identifier):
             return None
-        if code == "H600101":
-            return identifier if _field(address, "bz") == "1" else None
         for ch_code, _, prefix, _ in self._channel_specs.values():
             if code == ch_code:
                 return f"{prefix}{identifier}"
@@ -88,7 +86,7 @@ class HenanProcurementHomepage(TradeHtmlBoard):
             raise ValueError("unknown Henan procurement channel")
         code, body_prefix, prefix, has_day = spec
         address = super().detail_address(ref.source_url)
-        info_id = self._channel_info_id(address, code, require_bz=(code == "H600101")) if address else None
+        info_id = self._channel_info_id(address, code) if address else None
         expected_key = f"{prefix}{info_id}" if info_id else None
         if info_id is None or expected_key != ref.source_key or ref.published is None:
             raise ValueError("invalid Henan procurement announcement identity or date")

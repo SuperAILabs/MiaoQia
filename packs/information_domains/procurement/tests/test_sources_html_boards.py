@@ -458,10 +458,13 @@ def test_henan_open_procurement_fetches_the_official_body_fragment():
         handler.check_detail(FetchResponse(200, "text/html", b'<h2>Header only</h2>', detail.request.url))
 
     # Multi-channel homepage support: results (H600102 -> YYYY/MM/DD) and contracts (H601401 -> YYYY/MM).
+    # Municipal contract links omit bz=1 (hosted under city subpaths like /zhoukou/) and must be excluded cleanly.
     res_href = "/henan/content?infoId=888&amp;channelCode=H600102&amp;bz=1"
     ctr_href = "/henan/content?infoId=999&amp;channelCode=H601401&amp;bz=1"
+    city_ctr_href = "/henan/content?infoId=998&amp;channelCode=H601401"
     multi_html = (f'<ul><li><span>2026-11-19</span><a href="{res_href}">结果公告</a></li>'
-                  f'<li><span>2026-11-19</span><a href="{ctr_href}">合同公告</a></li></ul>').encode()
+                  f'<li><span>2026-11-19</span><a href="{ctr_href}">省级合同公告</a></li>'
+                  f'<li><span>2026-11-19</span><a href="{city_ctr_href}">地市合同公告</a></li></ul>').encode()
     res_page = handler.parse_list("results", FetchResponse(200, "text/html", multi_html, request.url))
     (res_ref,) = res_page.refs
     assert res_ref.source_key == "H600102:888"
