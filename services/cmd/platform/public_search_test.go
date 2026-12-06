@@ -2082,3 +2082,116 @@ func TestPublicSearchPrimaryEvidenceID(t *testing.T) {
 		t.Fatalf("expected nil summary with no valid fields other than title, got %+v", h4.Summary)
 	}
 }
+
+func TestWave5BProjectionParityNormalizationAndGuards(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	rights := map[string]bool{"public:test": true}
+
+	// 1) Pure supervision labeled works -> services, 119.62B budget suppressed, glued buyer stripped,
+	// junk brands dropped, and requirement(kind=authorization) overrides false lot flag.
+	var supFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender","procurement_category":"works",
+		"title":{"value":"S36高速环境保护技术服务及工程监理招标公告"},
+		"buyer":{"name_raw":"中国安能集团第二工程局有限公司 二、招标项目名称：S36项目"},
+		"budget":{"value":"11962000000","currency":"CNY","raw":"11962000000元"},
+		"lots":[{
+			"authorization_required":false,
+			"requirements":[{"kind":"authorization","text":{"value":"须提供生产厂家授权书或原厂售后服务承诺"}}],
+			"items":[
+				{"name":{"value":"图书"},"brand_required":{"value":"图书"}},
+				{"name":{"value":"种子"},"brand_required":{"value":"宝萝1号"}},
+				{"name":{"value":"设备"},"brand_required":{"value":"迈瑞"}}
+			]
+		}]
+	}`), &supFact); err != nil {
+		t.Fatal(err)
+	}
+	supHit := buildNoticeHit(ref, supFact)
+	if supHit.Summary.ProcurementCategory != "services" {
+		t.Fatalf("expected services, got %q", supHit.Summary.ProcurementCategory)
+	}
+	if supHit.Summary.Buyer != "中国安能集团第二工程局有限公司" {
+		t.Fatalf("expected stripped buyer, got %q", supHit.Summary.Buyer)
+	}
+	if supHit.Summary.BudgetCNY != nil || supHit.Summary.EffectiveAmountCNY != nil {
+		t.Fatalf("expected 119.62B service budget suppressed, got %+v", supHit.Summary)
+	}
+	if len(supHit.Summary.Brands) != 1 || supHit.Summary.Brands[0] != "迈瑞" {
+		t.Fatalf("expected only [迈瑞], got %+v", supHit.Summary.Brands)
+	}
+	if supHit.Summary.AuthorizationRequired == nil || !*supHit.Summary.AuthorizationRequired {
+		t.Fatalf("expected authorization_required=true override, got %+v", supHit.Summary.AuthorizationRequired)
+	}
+	if !supFact.matches(searchapi.PublicQuery{ProcurementCategory: "services"}, ref, rights) {
+		t.Fatalf("expected normalized services to match query")
+	}
+
+	// 2) School playground 75.784B suppressed; contact tail stripped; consortium member suffixes stripped.
+	var schoolFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"contract",
+		"title":{"value":"四川省南部县职业技术学校运动场建设项目合同公告"},
+		"buyer":{"name_raw":"隆回县自来水公司、隆回县花门街道桃洪西路48号、周章卫、13707398908"},
+		"contract":{
+			"amount_kind":"fixed",
+			"amount":{"value":"7578400000","currency":"CNY","raw":"7578400000.00"},
+			"supplier":{"name_raw":"中铁十二局集团有限公司，中铁十二局第一工程有限公司（联合体成员1），中享设计集团有限公司（联合体成员二）"}
+		}
+	}`), &schoolFact); err != nil {
+		t.Fatal(err)
+	}
+	sh := buildNoticeHit(ref, schoolFact)
+	if sh.Summary.ProcurementCategory != "works" || sh.Summary.Buyer != "隆回县自来水公司" || sh.Summary.AwardAmountCNY != nil {
+		t.Fatalf("unexpected school summary: %+v", sh.Summary)
+	}
+	if len(sh.Summary.Winners) != 3 || sh.Summary.Winners[1] != "中铁十二局第一工程有限公司" || sh.Summary.Winners[2] != "中享设计集团有限公司" {
+		t.Fatalf("unexpected cleaned consortium winners: %+v", sh.Summary.Winners)
+	}
+
+	// 3) Genuine urban village EPC >= 20B is kept, while tiny 92.68803 / 1 / 单价：192.00元 are rejected.
+	var epcFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"award",
+		"title":{"value":"某学校周边城中村改造工程总承包中标结果公告"},
+		"lots":[{
+			"bid_results":[{"stage":"award","price_kind":"total","price":{"value":"2000000000","currency":"CNY","raw":"20亿元"},"bidder":{"name_raw":"安徽建工（联合体成员1：中铁四局，联合体成员2：中建三局）"}}]
+		}]
+	}`), &epcFact); err != nil {
+		t.Fatal(err)
+	}
+	eh := buildNoticeHit(ref, epcFact)
+	if eh.Summary.AwardAmountCNY == nil || *eh.Summary.AwardAmountCNY != 2000000000 || len(eh.Summary.Winners) != 3 {
+		t.Fatalf("expected kept 20B EPC award & split consortium, got %+v", eh.Summary)
+	}
+	for _, bad := range []publicMoneyField{
+		{Value: "92.68803", Currency: "CNY", Raw: "92.688030元"},
+		{Value: "1", Currency: "CNY", Raw: "1元"},
+		{Value: "192.00", Currency: "CNY", Raw: "单价：192.00元"},
+	} {
+		if _, ok := parseCNYAmount(&bad); ok {
+			t.Fatalf("expected tiny/unit-rate money rejected: %+v", bad)
+		}
+	}
+
+	// 4) Single-province cross-check overrides cross-province false positives while preserving intra-province & national portals.
+	if got := effectiveRegionCodeFromRaw("320321", []string{"public:jiangxi-ggzy-construction"}); got != "320321" {
+		// Sanity check unknown source does not coerce
+		t.Fatalf("expected unknown source to preserve raw code, got %q", got)
+	}
+	if got := effectiveRegionCodeFromRaw("320321", []string{"public:jiangxi-ggzy-announcements"}); got != "360000" {
+		t.Fatalf("expected jiangxi cross-province 320321 -> 360000, got %q", got)
+	}
+	if got := effectiveRegionCodeFromRaw("652800", []string{"public:sichuan-ggzy-construction"}); got != "510000" {
+		t.Fatalf("expected sichuan cross-province 652800 -> 510000, got %q", got)
+	}
+	if got := effectiveRegionCodeFromRaw("420100", []string{"public:hubei-ggzy-construction"}); got != "420100" {
+		t.Fatalf("expected intra-province 420100 preserved on hubei, got %q", got)
+	}
+	if got := effectiveRegionCodeFromRaw("320321", []string{"public:national-public-resources"}); got != "320321" {
+		t.Fatalf("expected national portal code preserved, got %q", got)
+	}
+}

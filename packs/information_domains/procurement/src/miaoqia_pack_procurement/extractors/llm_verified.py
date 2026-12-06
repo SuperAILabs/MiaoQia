@@ -44,11 +44,13 @@ from ._common import (
     SUBJECT_CATEGORY_SCHEME_VERSION,
     UNIT_RATE_INLINE_RE,
     UNIT_RATE_SUFFIX_RE,
+    UNIT_RATE_PREFIX_RE,
     has_strong_body_termination,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_blocked_security_or_it_title,
     is_junk_org_name,
+    normalize_procurement_category,
 )
 
 SUPPORTED_NOTICE_TYPES = (
@@ -428,7 +430,7 @@ _TOTAL_INVESTMENT_CONTEXT_RE = re.compile(
 _SELF_BUDGET_CONTEXT_RE = re.compile(
     r"(?:本次招标|本标段|本项目采购|合同估算价|最高限价|招标控制价|预算金额|采购预算|招标预算)"
 )
-_SUB_SERVICE_BUDGET_TITLE_RE = re.compile(r"监理|设计|勘察|造价|咨询|检测|代理|跟踪审计")
+_SUB_SERVICE_BUDGET_TITLE_RE = re.compile(r"监理|设计|勘察|造价|咨询|检测|代理|跟踪审计|技术服务|环境保护|环评|评估|审查|图审|可研|测绘")
 
 
 def _span_prefix_text(doc: Document, span) -> str:
@@ -534,6 +536,8 @@ def _verify_instant(
     field_path: str,
     confidence: float,
     warnings: list[dict],
+    *,
+    pick_last: bool = False,
 ) -> dict | None:
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
@@ -542,7 +546,7 @@ def _verify_instant(
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选时间未在原文逐字命中：{quote!r}")
         return None
-    parsed = ctx.instant(span, confidence=confidence, method="model")
+    parsed = ctx.instant(span, confidence=confidence, method="model", pick_last=pick_last)
     if parsed is None:
         _warn(warnings, "UNVERIFIED_MODEL_DATE", field_path, f"模型候选时间无法确定性解析：{span.text!r}")
         return None
@@ -802,6 +806,7 @@ def _verify_lot_deadlines(
         at = _verify_instant(
             doc, ctx, item.get("at_quote"), _hint_block(item, "at"),
             f"{lot_path}/deadlines/{idx}/at", confidence, warnings,
+            pick_last=(dtype == "doc_obtain_end"),
         )
         if at is None:
             continue
@@ -832,6 +837,12 @@ _JUNK_BRAND_VALUES = frozenset({
     "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
     "按附件要求", "详见招标文件", "详见采购文件",
     "无", "暂无", "不限", "-", "/", "—",
+    # Generic category/noun placeholders & crop varieties that pollute top_brands
+    "图书", "教材", "报刊", "期刊", "文献", "电子书",
+    "蔬菜", "水果", "粮食", "大米", "面粉", "食用油", "猪肉", "牛肉", "羊肉", "鸡肉", "鸡蛋", "牛奶", "鲜奶",
+    "苗木", "种子", "树苗", "化肥", "农药", "饲料", "宝萝1号",
+    "办公用品", "劳保用品", "耗材", "配件", "辅材", "设备", "仪器", "家具", "服装", "工作服", "校服", "制服",
+    "其他", "其它", "通用", "标准", "常规", "常规品牌", "详见参数", "详见技术参数", "详见规格",
     # Natural stone / material names often misclassified as equipment brands
     "山西黑", "中国黑", "芝麻黑", "芝麻灰", "芝麻白", "黄锈石", "黄金麻",
     "五莲红", "五莲花", "福鼎黑", "蒙古黑", "鲁灰", "青石", "花岗岩", "大理石",
@@ -1652,6 +1663,18 @@ def verify_model_extraction(
     )):
         fact["subject_categories"] = subject_cats
 
+    raw_proc_cat = fact.get("procurement_category") or (
+        (base_fact or {}).get("procurement_category") if enrichment_mode else None
+    )
+    subj_code_list = [
+        sc["category"]["code"]
+        for sc in (fact.get("subject_categories") or (base_fact or {}).get("subject_categories") or ())
+        if isinstance(sc, dict) and isinstance((sc.get("category") or {}).get("code"), str)
+    ]
+    if (norm_proc_cat := normalize_procurement_category(raw_proc_cat, anchor_title_text or "", subj_code_list)) in VALID_PROCUREMENT_CATEGORIES:
+        if "procurement_category" in fact or raw_proc_cat is not None or not enrichment_mode:
+            fact["procurement_category"] = norm_proc_cat
+
     needs_ending = (
         notice_type in ("termination", "failure")
         and "ending" not in fact
@@ -1774,7 +1797,14 @@ def verify_model_extraction(
                 lot_obj["name"] = lot_name
 
             lot_cat = raw_lot.get("procurement_category")
-            if isinstance(lot_cat, str) and lot_cat in VALID_PROCUREMENT_CATEGORIES:
+            norm_lot_cat = normalize_procurement_category(
+                lot_cat if isinstance(lot_cat, str) else None,
+                ((lot_name or {}).get("value") or anchor_title_text or ""),
+                subj_code_list,
+            )
+            if isinstance(lot_cat, str) and norm_lot_cat in VALID_PROCUREMENT_CATEGORIES:
+                lot_obj["procurement_category"] = norm_lot_cat
+            elif isinstance(lot_cat, str) and lot_cat in VALID_PROCUREMENT_CATEGORIES:
                 lot_obj["procurement_category"] = lot_cat
 
             for mf in ("bid_bond", "document_fee"):

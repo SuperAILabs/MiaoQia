@@ -1185,3 +1185,123 @@ def test_wave4a_effective_region_fallback_and_go_python_parity():
     ) == "420100"
     assert effective_region_code({"rights_tags": ["public:national-public-resources"]}) is None
     assert effective_region_code({"rights_tags": ["public:hubei-ggzy-construction", "public:anhui-ggzy-construction"]}) is None
+
+
+def test_wave5b_projection_hygiene_and_go_python_parity():
+    """Wave 5B Python<->Go parity: procurement_category, org/brand hygiene, amount outlier guards, and auth sync."""
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    go_src = (REPO / "services/cmd/platform/public_search_authority.go").read_text(encoding="utf-8")
+    for pattern_lit in ("包件名称", "宝萝1号", "环境保护技术服务", "运动场", "单价|费率"):
+        assert pattern_lit in go_src
+
+    # 1. Pure supervision labeled "works" -> "services", missing proc_cat inferred, unit rate/tiny/school outlier suppressed
+    sup_fact = {
+        "id": "ntc_" + "5" * 26, "version": 1, "notice_type": "tender",
+        "procurement_category": "works",
+        "title": {"value": "S36高速环境保护技术服务及工程监理招标公告"},
+        "buyer": {"name_raw": "中国安能集团第二工程局有限公司 二、招标项目名称：S36项目"},
+        "budget": {"value": "11962000000", "currency": "CNY", "raw": "11962000000元"},
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "authorization_required": False,
+            "requirements": [{"kind": "authorization", "text": {"value": "须提供生产厂家授权书或原厂售后服务承诺"}}],
+            "items": [
+                {"name": {"value": "图书"}, "brand_required": {"value": "图书"}},
+                {"name": {"value": "种子"}, "brand_required": {"value": "宝萝1号"}},
+                {"name": {"value": "设备"}, "brand_required": {"value": "迈瑞"}},
+            ],
+        }],
+    }
+    meta1 = extract_search_metadata_fields(sup_fact)
+    cur1 = extract_notice_current(sup_fact, source_id="sichuan-ggzy-construction")
+    assert meta1["procurement_category"] == cur1["procurement_category"] == "services"
+    assert meta1["buyer"] == cur1["buyer_name"] == "中国安能集团第二工程局有限公司"
+    assert meta1["brands"] == ["迈瑞"]
+    assert meta1["authorization_required"] is True
+    assert "budget_cny" not in meta1 and cur1["budget_cny"] is None
+
+    # 2. School playground 75.784亿 suppressed, 92.68803元 suppressed, 1元 suppressed; consortium suffixes stripped
+    school_fact = {
+        "id": "ntc_" + "6" * 26, "version": 1, "notice_type": "contract",
+        "title": {"value": "四川省南部县职业技术学校运动场建设项目合同公告"},
+        "buyer": {"name_raw": "隆回县自来水公司、隆回县花门街道桃洪西路48号、周章卫、13707398908"},
+        "contract": {
+            "amount_kind": "fixed",
+            "amount": {"value": "7578400000", "currency": "CNY", "raw": "7578400000.00"},
+            "supplier": {"name_raw": "中铁十二局集团有限公司，中铁十二局第一工程有限公司（联合体成员1），中享设计集团有限公司（联合体成员二）"},
+        },
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    meta2 = extract_search_metadata_fields(school_fact)
+    cur2 = extract_notice_current(school_fact, source_id="sichuan-ggzy-construction")
+    assert meta2["procurement_category"] == cur2["procurement_category"] == "works"
+    assert meta2["buyer"] == cur2["buyer_name"] == "隆回县自来水公司"
+    assert "award_amount_cny" not in meta2 and cur2["award_amount_cny"] is None
+    assert meta2["winners"] == cur2["winner_names"] == ["中铁十二局集团有限公司", "中铁十二局第一工程有限公司", "中享设计集团有限公司"]
+
+    # 3. 100.004 sum-before-round still allowed while 92.68803, 1, 单价：192.00元 suppressed; genuine EPC 20亿 kept
+    epc_fact = {
+        "id": "ntc_" + "7" * 26, "version": 1, "notice_type": "award",
+        "title": {"value": "某学校周边城中村改造工程总承包中标结果公告"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "price_kind": "total", "price": {"value": "2000000000", "currency": "CNY", "raw": "20亿元"}, "bidder": {"name_raw": "安徽建工（联合体成员1：中铁四局，联合体成员2：中建三局）"}},
+            ],
+        }],
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    meta3 = extract_search_metadata_fields(epc_fact)
+    cur3 = extract_notice_current(epc_fact, source_id="anhui-ggzy-construction")
+    assert meta3["award_amount_cny"] == 2000000000.0 and float(cur3["award_amount_cny"]) == 2000000000.0
+    assert meta3["winners"] == ["安徽建工", "中铁四局", "中建三局"]
+
+    tiny_cases = [
+        {"value": "92.68803", "currency": "CNY", "raw": "92.688030元"},
+        {"value": "1", "currency": "CNY", "raw": "1元"},
+        {"value": "192.00", "currency": "CNY", "raw": "单价：192.00元"},
+    ]
+    for money_obj in tiny_cases:
+        tf = {
+            "id": "ntc_" + "8" * 26, "version": 1, "notice_type": "contract",
+            "title": {"value": "某医疗器械采购合同公告"},
+            "contract": {"amount_kind": "fixed", "amount": money_obj},
+            "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+        }
+        m_t = extract_search_metadata_fields(tf)
+        assert "award_amount_cny" not in m_t
+        assert m_t["procurement_category"] == "goods"
+
+    # 4. Single-province portal cross-check overrides cross-province historical false positives,
+    # while preserving intra-province city/county codes and national portals.
+    assert (
+        effective_region_code(
+            {"location": {"code": "320321"}, "rights_tags": ["public:jiangxi-ggzy-announcements"]}
+        )
+        == "360000"
+    )
+    assert (
+        effective_region_code(
+            {"location": {"code": "652800"}},
+            source_id="sichuan-ggzy-construction",
+        )
+        == "510000"
+    )
+    assert (
+        effective_region_code(
+            {"location": {"code": "420100"}, "rights_tags": ["public:hubei-ggzy-construction"]}
+        )
+        == "420100"
+    )
+    assert (
+        effective_region_code(
+            {"location": {"code": "320321"}, "rights_tags": ["public:national-public-resources"]}
+        )
+        == "320321"
+    )

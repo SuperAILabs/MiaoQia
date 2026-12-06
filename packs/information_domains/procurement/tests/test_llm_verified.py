@@ -1862,3 +1862,40 @@ def test_wave4a_total_investment_guard_unit_rate_brand_and_termination_reclassif
     assert "notice_type" in added_t and "buyer" in added_t
     assert set(merged_ev_t) == {ref for _, ref in evidence_links([merged_t])}
     assert not validate_extraction(amd_doc, [merged_t], merged_ev_t)
+
+
+def test_wave5b_doc_obtain_end_service_category_and_junk_brands():
+    doc = Document({
+        "snapshot_ref": "snp_" + "E" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某公路环境保护技术服务及工程监理招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "项目总投资11962000000元；最高限价：3600000元；文件获取时间：2026年12月4日至2026年12月11日 17:00。"},
+            {"index": 2, "kind": "paragraph", "text": "采购货物清单：图书，宝萝1号，迈瑞。"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res = verify_model_extraction(doc, ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "procurement_category": "works",
+        "title_quote": "某公路环境保护技术服务及工程监理招标公告",
+        "budget_quote": "11962000000元",
+        "max_price_quote": "3600000元",
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [{"type": "doc_obtain_end", "at_quote": "2026年12月4日至2026年12月11日 17:00"}],
+            "items": [
+                {"name_quote": "图书", "brand_required_quote": "图书"},
+                {"name_quote": "宝萝1号", "brand_required_quote": "宝萝1号"},
+                {"name_quote": "迈瑞", "brand_required_quote": "迈瑞"},
+            ],
+        }],
+    })
+    f = res.facts[0]
+    assert f["procurement_category"] == "services"
+    assert "budget" not in f
+    assert f["max_price"]["value"] == "3600000"
+    assert f["lots"][0]["deadlines"][0]["at"]["value"] == "2026-12-11T09:00:00Z"
+    assert [it.get("brand_required", {}).get("value") for it in f["lots"][0]["items"]] == [None, None, "迈瑞"]

@@ -125,7 +125,15 @@ JUNK_ORG_HEADERS = frozenset({
     "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
     "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
     "预计需求金额", "预计需求金额（万元）", "预计需求金额(万元)", "预算金额",
+    "包件名称", "标包名称", "分包名称",
 })
+_GLUED_ORG_CLAUSE_RE = re.compile(
+    r"\s+(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:招标|采购)?(?:项目名称|项目编号|项目概况|项目基本情况|联系方式|联系地址|联系方法)[：:].*$"
+)
+_GLUED_PHONE_RE = re.compile(r"(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})")
+_ORG_ENTITY_ANCHOR_RE = re.compile(
+    r"(?:公司|集团|医院|局|委员会|中心|大学|学院|研究院|厂|学校|政府)(?:[（(][^（()）]{1,24}[）)])?[、，,]"
+)
 JUNK_ORG_CLAUSE_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
     r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]"
@@ -224,9 +232,86 @@ def is_bare_generic_org_suffix(name: str) -> bool:
     return compact in BARE_GENERIC_ORG_SUFFIXES
 
 
+UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*[：:]")
+_PURE_ENG_SERVICE_TITLE_RE = re.compile(
+    r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
+    r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
+    r"|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
+)
+_WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
+)
+_WORKS_INFER_TITLE_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程"
+    r"|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
+    r"|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设"
+)
+_SERVICES_INFER_TITLE_RE = re.compile(
+    r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维"
+    r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
+)
+_GOODS_INFER_TITLE_RE = re.compile(
+    r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
+    r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
+)
+_GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
+_GOODS_SUBJECT_CATS = frozenset({
+    "medical_equipment", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
+})
+
+
+def normalize_procurement_category(
+    raw_cat: str | None,
+    title: str,
+    subject_categories: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    """Normalize explicit procurement_category and infer unambiguous missing categories symmetrically."""
+    cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
+    t = title or ""
+    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t))
+    if cat == "works" and is_pure_eng_svc:
+        return "services"
+    if cat in ("goods", "works", "services"):
+        return cat
+    if is_pure_eng_svc:
+        return "services"
+    if _WORKS_INFER_TITLE_RE.search(t):
+        return "works"
+    if _GOODS_INFER_TITLE_RE.search(t) and not _GOODS_EXCLUDE_RE.search(t):
+        return "goods"
+    if _SERVICES_INFER_TITLE_RE.search(t):
+        return "services"
+    if any(sc in _GOODS_SUBJECT_CATS for sc in subject_categories) and not _GOODS_EXCLUDE_RE.search(t):
+        return "goods"
+    return None
+
+
+def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_obj: dict | None = None) -> bool:
+    """Reject >= 500M CNY parent project total investments attached to pure supervision/consulting/design budgets."""
+    if not isinstance(money_obj, dict) or money_obj.get("currency") != "CNY":
+        return False
+    t = title or ""
+    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t)):
+        return False
+    try:
+        from decimal import Decimal
+        bval = Decimal(str(money_obj["value"]))
+        if bval < Decimal("500000000"):
+            return False
+        if isinstance(max_price_obj, dict) and max_price_obj.get("currency") == "CNY":
+            mp = Decimal(str(max_price_obj["value"]))
+            if mp > 0 and bval <= mp * Decimal("5"):
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def is_unit_rate_price(text: str, end_pos: int | None = None, *, header: str = "") -> bool:
-    """Return True if a money span or its header denotes a unit rate (e.g. 6元/KWh, 25元/平方米, 单价)."""
+    """Return True if a money span or its header denotes a unit rate (e.g. 6元/KWh, 单价：192.00元)."""
     if header and ("单价" in header or "元/" in header):
+        return True
+    if UNIT_RATE_PREFIX_RE.search(text):
         return True
     if end_pos is not None and 0 <= end_pos <= len(text):
         if UNIT_RATE_SUFFIX_RE.match(text[end_pos:]):
@@ -281,11 +366,31 @@ def is_junk_org_name(name: str) -> bool:
     return False
 
 
+def strip_glued_org_tail(text: str) -> str:
+    cleaned = _GLUED_ORG_CLAUSE_RE.sub("", text).rstrip()
+    if _GLUED_PHONE_RE.search(cleaned):
+        if m := _ORG_ENTITY_ANCHOR_RE.search(cleaned):
+            cleaned = cleaned[: m.end() - 1].rstrip()
+    return cleaned
+
+
 def clean_org_span(span: Span | None) -> Span | None:
     if span is None:
         return None
-    if is_junk_org_name(span.text):
+    raw = span.text
+    lead = len(raw) - len(raw.lstrip())
+    trimmed = strip_glued_org_tail(raw.strip())
+    if not trimmed or is_junk_org_name(trimmed):
         return None
+    if trimmed != raw and span.block_end is None and raw[lead:].startswith(trimmed):
+        return Span(
+            text=trimmed,
+            block=span.block,
+            char_start=span.char_start + lead,
+            char_end=span.char_start + lead + len(trimmed),
+            row=span.row,
+            col=span.col,
+        )
     return span
 
 

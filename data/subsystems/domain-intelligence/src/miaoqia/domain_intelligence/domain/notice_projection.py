@@ -20,8 +20,48 @@ MAX_NOTICE_RICH_LIST_BYTES = 8192
 MAX_SEARCH_TEXT_ITEM_BYTES = 1024
 MAX_SEARCH_SCOPE_ITEM_BYTES = 2048
 MAX_CNY_AMOUNT = Decimal("50000000000")
+_SERVICE_BUDGET_OUTLIER_CNY = Decimal("500000000")
+_SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
 _MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
+_UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*[：:]")
+_UNIT_RATE_INLINE_RE = re.compile(
+    r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
+    re.IGNORECASE,
+)
+_PURE_ENG_SERVICE_TITLE_RE = re.compile(
+    r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
+    r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
+    r"|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
+)
+_WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
+)
+_WORKS_INFER_TITLE_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程"
+    r"|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
+    r"|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设"
+)
+_SERVICES_INFER_TITLE_RE = re.compile(
+    r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维"
+    r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
+)
+_GOODS_INFER_TITLE_RE = re.compile(
+    r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
+    r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
+)
+_GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
+_GOODS_SUBJECT_CATS = frozenset({
+    "medical_equipment", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
+})
+_SMALL_FACILITY_TITLE_RE = re.compile(r"学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍")
+_MAJOR_INFRA_EXEMPT_RE = re.compile(
+    r"城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包"
+)
+_OEM_AUTH_REQ_POS_RE = re.compile(
+    r"原厂|制造商|生产厂家|生产厂商|生产企业|代理商授权|产品授权|经销授权|总代理授权|售后服务承诺|授权书|授权函"
+)
+_OEM_AUTH_REQ_NEG_RE = re.compile(r"无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权")
 _JUNK_PROJECT_CODES = frozenset({
     "/", "-", "—", "--", "无", "暂无", "空", "不详",
     "见附件", "详见附件", "无编号", "暂无编号", "未编号",
@@ -70,6 +110,11 @@ _JUNK_BRAND_VALUES = frozenset({
     "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
     "无", "暂无", "不限", "-", "/", "—",
     "按附件要求", "详见招标文件", "详见采购文件",
+    "图书", "教材", "报刊", "期刊", "文献", "电子书",
+    "蔬菜", "水果", "粮食", "大米", "面粉", "食用油", "猪肉", "牛肉", "羊肉", "鸡肉", "鸡蛋", "牛奶", "鲜奶",
+    "苗木", "种子", "树苗", "化肥", "农药", "饲料", "宝萝1号",
+    "办公用品", "劳保用品", "耗材", "配件", "辅材", "设备", "仪器", "家具", "服装", "工作服", "校服", "制服",
+    "其他", "其它", "通用", "标准", "常规", "常规品牌", "详见参数", "详见技术参数", "详见规格",
     "山西黑", "中国黑", "芝麻黑", "芝麻灰", "芝麻白", "黄锈石", "黄金麻",
     "五莲红", "五莲花", "福鼎黑", "蒙古黑", "鲁灰", "青石", "花岗岩", "大理石",
     # Major Chinese provinces/municipalities/cities occasionally misextracted as brand strings.
@@ -424,24 +469,42 @@ SOURCE_FALLBACK_REGION: dict[str, str] = {
 
 
 def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | None:
-    """Resolve authoritative GB/T 2260 region code with strictly single-province/city portal fallback."""
-    location = fact.get("location")
-    if isinstance(location, dict):
-        code = location.get("code")
-        if isinstance(code, str) and code.strip():
-            return code.strip()
+    """Resolve authoritative GB/T 2260 region code with single-province/city portal cross-check and fallback."""
+    fallback: str | None = None
     if isinstance(source_id, str) and source_id.strip():
-        return SOURCE_FALLBACK_REGION.get(source_id.strip())
-    rights_tags = fact.get("rights_tags")
-    if isinstance(rights_tags, (list, tuple)):
-        pub_sources = [
-            tag[len("public:") :]
-            for tag in rights_tags
-            if isinstance(tag, str) and tag.startswith("public:") and len(tag) > len("public:")
-        ]
-        if len(pub_sources) == 1:
-            return SOURCE_FALLBACK_REGION.get(pub_sources[0])
-    return None
+        fallback = SOURCE_FALLBACK_REGION.get(source_id.strip())
+    else:
+        rights_tags = fact.get("rights_tags")
+        if isinstance(rights_tags, (list, tuple)):
+            pub_sources = [
+                tag[len("public:") :]
+                for tag in rights_tags
+                if isinstance(tag, str) and tag.startswith("public:") and len(tag) > len("public:")
+            ]
+            if len(pub_sources) == 1:
+                fallback = SOURCE_FALLBACK_REGION.get(pub_sources[0])
+
+    location = fact.get("location")
+    code = ""
+    if isinstance(location, dict):
+        raw_code = location.get("code")
+        if isinstance(raw_code, str):
+            code = raw_code.strip()
+
+    if code:
+        if (
+            fallback
+            and len(code) == 6
+            and code.isascii()
+            and code.isdigit()
+            and len(fallback) == 6
+            and fallback.isascii()
+            and fallback.isdigit()
+            and code[:2] != fallback[:2]
+        ):
+            return fallback
+        return code
+    return fallback
 
 
 def derive_fallback_project_stage(fact: dict) -> str:
@@ -511,7 +574,15 @@ _JUNK_ORG_HEADERS = frozenset({
     "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
     "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
     "预计需求金额", "预计需求金额（万元）", "预计需求金额(万元)", "预算金额",
+    "包件名称", "标包名称", "分包名称",
 })
+_GLUED_ORG_CLAUSE_RE = re.compile(
+    r"\s+(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:招标|采购)?(?:项目名称|项目编号|项目概况|项目基本情况|联系方式|联系地址|联系方法)[：:].*$"
+)
+_GLUED_PHONE_RE = re.compile(r"(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})")
+_ORG_ENTITY_ANCHOR_RE = re.compile(
+    r"(?:公司|集团|医院|局|委员会|中心|大学|学院|研究院|厂|学校|政府)(?:[（(][^（()）]{1,24}[）)])?[、，,]"
+)
 _JUNK_ORG_INVALID_RE = re.compile(
     r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$"
     r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
@@ -526,20 +597,30 @@ _JUNK_ORG_PROSE_RE = re.compile(
     r"|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件"
 )
 _WINNER_SPLIT_RE = re.compile(
-    r"[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?)\s*[：:]\s*"
+    r"[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*"
 )
 _WINNER_PREFIX_RE = re.compile(
-    r"^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*"
+    r"^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*"
 )
 _WINNER_CREDIT_SUFFIX_RE = re.compile(
     r"\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$"
 )
-_ORG_SUFFIX_SPLIT_RE = re.compile(r"(?:[、/／]+|\s*(?:和|与|及)\s*)")
-_ORG_ROLE_SUFFIX_RE = re.compile(r"\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)\s*[）)]\s*$")
+_ORG_SUFFIX_SPLIT_RE = re.compile(r"(?:[、/／，,]+|\s*(?:和|与|及)\s*)")
+_ORG_ROLE_SUFFIX_RE = re.compile(
+    r"\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$"
+)
 _ORG_ENTITY_END_RE = re.compile(
     r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)"
     r"(?:[（(][^（()）]{1,24}[）)])?$"
 )
+
+
+def _strip_glued_org_tail(text: str) -> str:
+    cleaned = _GLUED_ORG_CLAUSE_RE.sub("", text).rstrip()
+    if _GLUED_PHONE_RE.search(cleaned):
+        if m := _ORG_ENTITY_ANCHOR_RE.search(cleaned):
+            cleaned = cleaned[: m.end() - 1].rstrip()
+    return cleaned
 
 
 def _trim_unbalanced_brackets(text: str) -> str:
@@ -555,7 +636,7 @@ def _trim_unbalanced_brackets(text: str) -> str:
 def _is_junk_org_name(name: str | None) -> bool:
     if not isinstance(name, str):
         return True
-    cleaned = _trim_unbalanced_brackets(name)
+    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(name))
     if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
         return True
     if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned) or _JUNK_ORG_PROSE_RE.search(cleaned):
@@ -576,7 +657,7 @@ def _safe_org_name(org: object) -> str | None:
     raw = org.get("name_raw")
     if not isinstance(raw, str):
         return None
-    cleaned = _trim_unbalanced_brackets(raw)
+    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(raw))
     if _is_junk_org_name(cleaned):
         return None
     return cleaned
@@ -623,6 +704,70 @@ def _add_bounded_unique(
     seen.add(cleaned)
     target.append(cleaned)
     budget[0] += size
+
+
+def _normalize_procurement_category(
+    raw_cat: str | None,
+    title: str,
+    subject_categories: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
+    t = title or ""
+    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t))
+    if cat == "works" and is_pure_eng_svc:
+        return "services"
+    if cat in ("goods", "works", "services"):
+        return cat
+    if is_pure_eng_svc:
+        return "services"
+    if _WORKS_INFER_TITLE_RE.search(t):
+        return "works"
+    if _GOODS_INFER_TITLE_RE.search(t) and not _GOODS_EXCLUDE_RE.search(t):
+        return "goods"
+    if _SERVICES_INFER_TITLE_RE.search(t):
+        return "services"
+    if any(sc in _GOODS_SUBJECT_CATS for sc in subject_categories) and not _GOODS_EXCLUDE_RE.search(t):
+        return "goods"
+    return None
+
+
+def _is_implausible_service_budget(val: Decimal | None, title: str, max_price: Decimal | None = None) -> bool:
+    if val is None or val < _SERVICE_BUDGET_OUTLIER_CNY:
+        return False
+    t = title or ""
+    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t)):
+        return False
+    if max_price is not None and max_price > Decimal(0) and val <= max_price * Decimal(5):
+        return False
+    return True
+
+
+def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bool:
+    if val is None or val < _SMALL_FACILITY_OUTLIER_CNY:
+        return False
+    t = title or ""
+    return bool(_SMALL_FACILITY_TITLE_RE.search(t) and not _MAJOR_INFRA_EXEMPT_RE.search(t))
+
+
+def _derive_budget_cny(fact: dict) -> Decimal | None:
+    val = _derive_lot_sum_cny(fact, "budget")
+    if val is None:
+        return None
+    title = _text_value(fact.get("title")) or ""
+    max_price = _derive_lot_sum_cny(fact, "max_price")
+    if _is_implausible_service_budget(val, title, max_price) or _is_implausible_small_facility_amount(val, title):
+        return None
+    return val
+
+
+def _derive_max_price_cny(fact: dict) -> Decimal | None:
+    mp = _derive_lot_sum_cny(fact, "max_price")
+    if mp is None:
+        return None
+    title = _text_value(fact.get("title")) or ""
+    if _is_implausible_small_facility_amount(mp, title):
+        return None
+    return mp
 
 
 def _derive_lot_sum_cny(fact: dict, field: str) -> Decimal | None:
@@ -775,6 +920,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if isinstance(req, dict):
                 rtext = _text_value(req.get("text"))
                 _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
+                if req.get("kind") == "authorization" and rtext:
+                    if _OEM_AUTH_REQ_POS_RE.search(rtext) and not _OEM_AUTH_REQ_NEG_RE.search(rtext):
+                        auth_vals.add(True)
                 grade = _text_value(req.get("grade_required"))
                 if grade and (not rtext or grade not in rtext):
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
@@ -829,11 +977,11 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if extra_identifiers:
         out["extra_identifiers"] = extra_identifiers[:64]
 
-    proc_cat = fact.get("procurement_category")
-    if isinstance(proc_cat, str) and proc_cat.strip():
-        out["procurement_category"] = proc_cat.strip()
-    elif len(lot_proc_categories) == 1:
-        out["procurement_category"] = next(iter(lot_proc_categories))
+    raw_proc_cat = fact.get("procurement_category")
+    if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
+        raw_proc_cat = next(iter(lot_proc_categories))
+    if (norm_proc_cat := _normalize_procurement_category(raw_proc_cat, _text_value(fact.get("title")) or "", categories)) is not None:
+        out["procurement_category"] = norm_proc_cat
 
     for key in ("method", "trading_system"):
         val = fact.get(key)
@@ -963,8 +1111,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if auth_vals:
         out["authorization_required"] = True if True in auth_vals else False
 
-    budget_val = _quantize_cny(_derive_lot_sum_cny(fact, "budget"))
-    max_price_val = _quantize_cny(_derive_lot_sum_cny(fact, "max_price"))
+    budget_val = _quantize_cny(_derive_budget_cny(fact))
+    max_price_val = _quantize_cny(_derive_max_price_cny(fact))
     if budget_val is not None and budget_val > 0 and max_price_val is not None and max_price_val < budget_val * 0.05:
         max_price_val = None
     award_val = _quantize_cny(_derive_award_amount_cny(fact))
@@ -1000,20 +1148,29 @@ def _cny_decimal(obj: object) -> Decimal | None:
         return None
     if not val.is_finite() or val < Decimal(0) or val > MAX_CNY_AMOUNT:
         return None
-    if val >= Decimal("10000000000"):
-        raw_text = obj.get("raw")
-        if isinstance(raw_text, str) and "万元" in raw_text and _WANYUAN_TYPO_RE.search(raw_text):
+    if Decimal(0) < val <= Decimal(1):
+        return None
+    if Decimal(0) < val < Decimal(1000) and (val * Decimal(1000)) % Decimal(1) != Decimal(0):
+        return None
+    raw_text = obj.get("raw")
+    if isinstance(raw_text, str):
+        if _UNIT_RATE_PREFIX_RE.search(raw_text) or _UNIT_RATE_INLINE_RE.search(raw_text):
+            return None
+        if val >= Decimal("10000000000") and "万元" in raw_text and _WANYUAN_TYPO_RE.search(raw_text):
             return None
     return val
 
 
 def _derive_award_amount_cny(fact: dict) -> Decimal | None:
+    title = _text_value(fact.get("title")) or ""
     if fact.get("award_amount") is not None:
-        return _cny_decimal(fact.get("award_amount"))
+        val = _cny_decimal(fact.get("award_amount"))
+        return None if _is_implausible_small_facility_amount(val, title) else val
     if fact.get("notice_type") == "contract":
         contract = fact.get("contract")
         if isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
-            return _cny_decimal(contract.get("amount"))
+            val = _cny_decimal(contract.get("amount"))
+            return None if _is_implausible_small_facility_amount(val, title) else val
         return None
     if fact.get("notice_type") != "award":
         return None
@@ -1042,7 +1199,7 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         if price is None:
             return None
         total += price
-    if total > MAX_CNY_AMOUNT:
+    if total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title):
         return None
     return total
 
@@ -1078,11 +1235,11 @@ def _clean_winner_name(name: str) -> str:
     cleaned = _WINNER_PREFIX_RE.sub("", name.strip())
     cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
     cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
-    cleaned = _trim_unbalanced_brackets(cleaned)
+    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
     if cleaned.endswith("联合体"):
         cleaned = cleaned[: -len("联合体")].strip()
     cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
-    return _trim_unbalanced_brackets(cleaned)
+    return _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
 
 
 def _split_org_list(raw_name: object) -> list[str]:
@@ -1177,9 +1334,13 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
 
+    lot_proc_categories: set[str] = set()
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
+        lcat = lot.get("procurement_category")
+        if isinstance(lcat, str) and lcat.strip():
+            lot_proc_categories.add(lcat.strip())
         for item in lot.get("items") or []:
             if isinstance(item, dict):
                 for cat in item.get("categories") or []:
@@ -1202,6 +1363,10 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
     title = _text_value(fact.get("title")) or ""
+    raw_proc_cat = fact.get("procurement_category")
+    if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
+        raw_proc_cat = next(iter(lot_proc_categories))
+    norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title, categories)
 
     return {
         "fact_id": fact["id"],
@@ -1210,7 +1375,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "notice_type": fact["notice_type"],
         "trading_system": fact.get("trading_system"),
         "method": fact.get("method"),
-        "procurement_category": fact.get("procurement_category"),
+        "procurement_category": norm_proc_cat,
         "title": title,
         "project_code": _safe_project_code(fact.get("project_code")),
         "project_id": fact.get("project_id"),
@@ -1221,7 +1386,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "winner_usccs": winner_usccs,
         "categories": categories,
         "region_code": effective_region_code(fact, source_id=source_id),
-        "budget_cny": _cny_decimal(fact.get("budget")),
+        "budget_cny": _derive_budget_cny(fact),
         "award_amount_cny": _derive_award_amount_cny(fact),
         "published_at": published_at_dt,
         "bid_submission_at": bid_submission_at,

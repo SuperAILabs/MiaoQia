@@ -135,6 +135,9 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
 		`"order":{"amount_sum":"desc"}`, `"shard_size":100`, `"size":5`,
 		`"超声"`, `"彩超"`, `"维保"`,
+		`"arr":"winners.raw"`, `"arr":"brands.raw"`,
+		`"doc[params.amt].size() == 0 ? 0.0 : doc[params.amt].value / Math.max(1, doc[params.arr].size())"`,
+		`"top_buyers":{"aggs":{"amount_sum":{"sum":{"field":"award_amount_cny"}}`,
 	} {
 		if !strings.Contains(string(rawJSON), want) {
 			t.Fatalf("missing %s in OpenSearch analytics request: %s", want, rawJSON)

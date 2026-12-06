@@ -441,3 +441,58 @@ def test_t0_rule_subject_categories_and_negative_guards():
     assert len(brs_ua) == 1
     assert brs_ua[0]["bidder"]["name_raw"] == "安徽设计院有限公司"
     assert brs_ua[0]["price_kind"] == "unit"
+
+
+def test_wave5b_range_end_amendment_deadlines_org_tail_and_category():
+    from miaoqia_pack_procurement.extractors._common import (
+        clean_org_span,
+        is_unit_rate_price,
+        normalize_procurement_category,
+    )
+
+    # 1. doc_obtain_end picks end of range + supervision >= 500M total investment budget rejected
+    td = _doc(
+        "<h1>S36公路工程环境保护技术服务工作招标公告</h1>"
+        "<p>招标人：某交通集团 二、招标项目名称：S36环境保护技术服务</p>"
+        "<p>采购单位：隆回县自来水公司、隆回县花门街道桃洪西路48号、周章卫、13707398908</p>"
+        "<p>预算金额：11962000000元</p>"
+        "<p>招标文件获取时间：2026年12月4日至2026年12月11日 17:00</p>"
+        "<p>投标截止时间：2026年12月29日 09:30</p>"
+    )
+    tres, _ = _run_and_validate(TenderNoticeExtractor(), td)
+    tf = tres.facts[0]
+    assert "budget" not in tf
+    assert tf["buyer"]["name_raw"] == "某交通集团"
+    ddls = {d["type"]: d["at"]["value"] for d in tf["lots"][0]["deadlines"]}
+    assert ddls["doc_obtain_end"] == "2026-12-11T09:00:00Z"
+    assert ddls["bid_submission"] == "2026-12-29T01:30:00Z"
+
+    # Second buyer format test (address + phone tail stripped cleanly with verbatim Span)
+    td2 = _doc(
+        "<h1>某供水改造工程施工招标公告</h1>"
+        "<p>招标人：隆回县自来水公司、隆回县花门街道桃洪西路48号、周章卫、13707398908</p>"
+    )
+    tres2, _ = _run_and_validate(TenderNoticeExtractor(), td2)
+    assert tres2.facts[0]["buyer"]["name_raw"] == "隆回县自来水公司"
+
+    # 2. Amendment deadline extraction picks revised later timestamp
+    ad = _doc(
+        "<h1>某市政工程更正公告</h1>"
+        "<p>招标人：合肥市水务局</p>"
+        "<p>更正事项：原投标截止时间2026年12月10日 09:30变更为2026年12月18日 14:30。</p>"
+        "<p>投标截止时间：由2026年12月10日 09:30变更为2026年12月18日 14:30</p>"
+    )
+    ares, _ = _run_and_validate(AmendmentNoticeExtractor(), ad)
+    am_ddls = {d["type"]: d["at"]["value"] for d in ares.facts[0]["lots"][0]["deadlines"]}
+    assert am_ddls["bid_submission"] == "2026-12-18T06:30:00Z"
+
+    # 3. Unit rate prefix + junk header + procurement category normalization
+    assert is_unit_rate_price("单价：192.00元") is True
+    assert normalize_procurement_category("works", "某高速公路工程施工监理招标公告") == "services"
+    assert normalize_procurement_category("works", "某医院综合楼施工及监理总承包工程") == "works"
+    assert normalize_procurement_category(None, "某园区房建施工总承包招标公告") == "works"
+    assert normalize_procurement_category(None, "某医院CT彩超医疗设备采购中标公告") == "goods"
+    assert normalize_procurement_category(None, "某园区物业管理及安保服务采购") == "services"
+    assert normalize_procurement_category(None, "某医院超声设备维保服务采购") == "services"
+    junk_doc = _doc("<p>招标人：包件名称</p>")
+    assert clean_org_span(junk_doc.find_labeled(["招标人"])) is None

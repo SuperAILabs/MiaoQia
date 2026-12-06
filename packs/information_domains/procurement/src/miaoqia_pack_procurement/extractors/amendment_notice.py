@@ -84,10 +84,13 @@ class AmendmentNoticeExtractor:
         if summary_span is not None:
             amendment["summary"] = ctx.text(summary_span, confidence=0.9)
 
+        lot_entry: dict = {"lot_key": lot_key}
+        if deadlines := self._deadlines(doc, ctx, lot_key):
+            lot_entry["deadlines"] = deadlines
         fact: dict = {
             "notice_type": notice_type,
             "title": ctx.text(title_span),
-            "lots": [{"lot_key": lot_key}],
+            "lots": [lot_entry],
             "amendment": amendment,
         }
         attach_common_metadata(
@@ -144,3 +147,23 @@ class AmendmentNoticeExtractor:
                 continue
             return span
         return None
+
+    @staticmethod
+    def _deadlines(doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
+        out: list[dict] = []
+        for typ, labels in (
+            (
+                "bid_submission",
+                [
+                    "更正后投标截止时间", "变更后投标截止时间", "延期后投标截止时间",
+                    "投标文件递交截止时间", "提交投标文件截止时间", "响应文件提交截止时间",
+                    "递交响应文件截止时间", "递交投标文件截止时间", "投标截止时间",
+                ],
+            ),
+            ("bid_opening", ["更正后开标时间", "变更后开标时间", "开标时间", "开启时间"]),
+            ("doc_obtain_end", ["更正后招标文件获取截止时间", "招标文件获取截止时间", "招标文件售卖截止时间"]),
+        ):
+            s = doc.find_labeled(labels)
+            if s and (t := ctx.instant(s, pick_last=True)):
+                out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
+        return out

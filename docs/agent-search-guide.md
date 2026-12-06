@@ -85,7 +85,7 @@
 
 | `sort` 值 | 适用意图 | 排序规则 / 复合打分逻辑 |
 |---|---|---|
-| `opportunity` | 寻找可参与的最新商机线索 | 基础相关性 × 有效发布时间指数衰减（优先 `published_at`，缺省自动回退 `observed_at`；2 天内满权重，`scale=10d, decay=0.5`）× **仍在截标期内**（`bid_submission_at > anchor` 权重 `1.35`，已过截止期 `0.55`）× **信息完整度**（`decision_brief` `1.1`、`effective_amount_cny` `1.1`） |
+| `opportunity` | 寻找可参与的最新商机线索 | 基础相关性 × 有效发布时间指数衰减（优先 `published_at`，缺省自动回退 `observed_at`；2 天内满权重，`scale=10d, decay=0.5`）× **仍在截标期内**（`bid_submission_at > anchor` 权重 `1.35`，已过截止期 `0.55`，已过标书获取截止期 `doc_obtain_end_at <= anchor` 再降权 `0.45`）× **信息完整度**（`decision_brief` `1.1`、`effective_amount_cny` `1.1`） |
 | `research` | 历史行情调研、中标复盘与竞品情报 | 基础相关性 × 极缓时间衰减（30 天内无衰减，`scale=180d, decay=0.85`）× **结果阶段强加权**（`award`/`candidate`/`contract` `2.5`、`tender`/`amendment`/`intent` `0.4`；做纯中标统计仍可显式限 `notice_types`）× **结果情报完整度**（`winners` 或 `candidates` `1.2`、`award_amount_cny` `1.15`、`brands` `1.15`、`decision_brief` `1.1`） |
 | `urgent` | 临近截标的紧急商机排查 | 基础相关性 × **距截标越近越靠前**（未截止标按 `bid_submission_at` 指数衰减 `offset=0s, scale=5d, decay=0.5, weight=2.0`；已过期或无截止日降权至 `0.15`） |
 | `high_value` | 高相关性下的大额项目发现 | 基础相关性 × **对数金额加权**（`log2p(effective_amount_cny * 0.0001)`，避免超大单完全压制文本不相关的结果）× 有效发布时间衰减（3 天内满权重，`scale=14d, decay=0.5`） |
@@ -123,7 +123,7 @@
 - **响应核心字段**：
   - **规模概览**：`indexed_as_of`、`total_notices`（精确命中公告数）、`total_projects`（按 `project_group_key` 统计的去重项目总数）。
   - **金额统计（`amount_stats`）**：`priced_count`（有报价公告数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；无有效金额时仅返回 `priced_count: 0, sum_cny: 0`）。
-  - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_provinces`（省级区域，已自动规避省市区重复计数并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。
+  - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_provinces`（省级区域，已自动规避省市区重复计数并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。其中 `top_winners` 与 `top_brands` 的 `amount_sum_cny` 对单公告多中标人（如联合体）或多品目多品牌按数组项数**均分归因**（避免同一张公告金额被放大多倍），而全局 `amount_stats.sum_cny` 及 `top_buyers`/`top_provinces` 仍严格保持单公告精确原额（与 PostgreSQL 零元偏差对账）。
   - **时间趋势（`trend`）**：按时间升序返回非空时间桶序列（`bucket_start`、`notice_count`、`project_count`、`amount_sum_cny`）。
 - **典型用法与跨阶段口径提示**：
   - **避免跨阶段重复累加金额**：同一项目往往同时存在预算阶段（`tender`/`consultation`/`negotiation`）与结果阶段（`award`/`contract`）公告。计算市场份额、中标规模或竞品排名时，建议显式过滤 `notice_types: ["award"]`（或配合 `amount_field: "award"`）；测算在招预算盘子时，建议过滤 `notice_types: ["tender", "consultation", "negotiation", "inquiry"]`（配合 `amount_field: "budget"`）。

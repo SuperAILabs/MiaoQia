@@ -852,6 +852,8 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		`"weight":0.3`,
 		`"weight":1.35`,
 		`"weight":0.55`,
+		`"doc_obtain_end_at"`,
+		`"weight":0.45`,
 		`"sort":[{"_score":"desc"},{"key":"asc"}]`,
 	} {
 		if !bytes.Contains(oppBody, []byte(needle)) {

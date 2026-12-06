@@ -170,9 +170,9 @@ class ExtractionContext:
                 "prov": self.prov(span, confidence, method=method)}
 
     def instant(self, span: Span, confidence: float = 0.95, tz: str = "+08:00",
-                *, method: str = "rule") -> dict | None:
+                *, method: str = "rule", pick_last: bool = False) -> dict | None:
         _validate_method(method)
-        parsed = zh.parse_datetime(span.text, tz)
+        parsed = zh.parse_datetime(span.text, tz, pick_last=pick_last)
         if parsed is None:
             return None
         value, precision, tz_raw = parsed

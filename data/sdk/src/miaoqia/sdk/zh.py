@@ -87,16 +87,28 @@ DATE = re.compile(
 COMPACT_DATE = re.compile(r"(?<![A-Za-z0-9_-])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?![A-Za-z0-9_-])")
 
 
-def parse_datetime(text: str, tz: str = "+08:00") -> tuple[str, str, str] | None:
+def parse_datetime(text: str, tz: str = "+08:00", *, pick_last: bool = False) -> tuple[str, str, str] | None:
     """返回 (UTC 时间 RFC 3339, 精度 day|minute|second, 原始时区)。精度为日时取原始时区当日零点。"""
     sign = 1 if tz[0] == "+" else -1
     offset = timezone(sign * timedelta(hours=int(tz[1:3]), minutes=int(tz[4:6])))
-    m = DATE.search(text)
+    m = None
+    if pick_last:
+        all_dates = list(DATE.finditer(text))
+        if all_dates:
+            m = all_dates[-1]
+    else:
+        m = DATE.search(text)
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         ampm, hh, mm, ss = m.group(4), m.group(5), m.group(6), m.group(7)
     else:
-        cm = COMPACT_DATE.search(text)
+        cm = None
+        if pick_last:
+            all_compact = list(COMPACT_DATE.finditer(text))
+            if all_compact:
+                cm = all_compact[-1]
+        else:
+            cm = COMPACT_DATE.search(text)
         if not cm:
             return None
         y, mo, d = int(cm.group(1)), int(cm.group(2)), int(cm.group(3))

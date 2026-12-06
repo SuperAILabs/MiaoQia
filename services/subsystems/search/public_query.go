@@ -538,6 +538,7 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "effective_published_at"}}}}}, "weight": 0.3},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"gt": origin}}}, "weight": 1.35},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.55},
+				map[string]any{"filter": map[string]any{"range": map[string]any{"doc_obtain_end_at": map[string]any{"lte": origin}}}, "weight": 0.45},
 				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "decision_brief"}}, "weight": 1.1},
 				map[string]any{"filter": map[string]any{"exists": map[string]any{"field": "effective_amount_cny"}}, "weight": 1.1},
 			},

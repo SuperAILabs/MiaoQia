@@ -692,19 +692,23 @@ var sourceFallbackRegion = map[string]string{
 }
 
 func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
-	if code := strings.TrimSpace(raw); code != "" {
-		return code
-	}
 	var pubSources []string
 	for _, tag := range rightsTags {
 		if sid, ok := strings.CutPrefix(tag, "public:"); ok && sid != "" {
 			pubSources = append(pubSources, sid)
 		}
 	}
+	fallback := ""
 	if len(pubSources) == 1 {
-		return sourceFallbackRegion[pubSources[0]]
+		fallback = sourceFallbackRegion[pubSources[0]]
 	}
-	return ""
+	if code := strings.TrimSpace(raw); code != "" {
+		if fallback != "" && isSixDigits(code) && isSixDigits(fallback) && code[:2] != fallback[:2] {
+			return fallback
+		}
+		return code
+	}
+	return fallback
 }
 
 func (f publicFactFields) effectiveRegionCode() string {
@@ -733,10 +737,27 @@ func regionMatches(factCode, queryCode string) bool {
 }
 
 var (
-	maxAuthorityCNYRat   = new(big.Rat).SetInt64(50_000_000_000)
-	minWanyuanTypoCNYRat = new(big.Rat).SetInt64(10_000_000_000)
-	wanyuanTypoPattern   = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
-	minValidPublishedAt  = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	maxAuthorityCNYRat      = new(big.Rat).SetInt64(50_000_000_000)
+	minWanyuanTypoCNYRat    = new(big.Rat).SetInt64(10_000_000_000)
+	serviceBudgetOutlierRat = new(big.Rat).SetInt64(500_000_000)
+	smallFacilityOutlierRat = new(big.Rat).SetInt64(2_000_000_000)
+	oneCNYRat               = big.NewRat(1, 1)
+	thousandCNYRat          = big.NewRat(1000, 1)
+	fiveRat                 = big.NewRat(5, 1)
+	wanyuanTypoPattern      = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
+	unitRatePrefixRe        = regexp.MustCompile(`(?:单价|费率|下浮率|折扣率)\s*[：:]`)
+	unitRateInlineRe        = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)(?:$|[^A-Za-z0-9\p{Han}])`)
+	pureEngServiceTitleRe   = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划`)
+	worksConstructionExempt = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
+	worksInferTitleRe       = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设`)
+	servicesInferTitleRe    = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目`)
+	goodsInferTitleRe       = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜`)
+	goodsExcludeRe          = regexp.MustCompile(`施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
+	smallFacilityTitleRe    = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
+	majorInfraExemptRe      = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
+	oemAuthReqPosRe         = regexp.MustCompile(`原厂|制造商|生产厂家|生产厂商|生产企业|代理商授权|产品授权|经销授权|总代理授权|售后服务承诺|授权书|授权函`)
+	oemAuthReqNegRe         = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
+	minValidPublishedAt     = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
 func parseCNYRat(m *publicMoneyField) (*big.Rat, bool) {
@@ -751,10 +772,44 @@ func parseCNYRat(m *publicMoneyField) (*big.Rat, bool) {
 	if !ok || r.Sign() < 0 || r.Cmp(maxAuthorityCNYRat) > 0 {
 		return nil, false
 	}
+	if r.Sign() > 0 && r.Cmp(oneCNYRat) <= 0 {
+		return nil, false
+	}
+	if r.Sign() > 0 && r.Cmp(thousandCNYRat) < 0 {
+		if !new(big.Rat).Mul(r, thousandCNYRat).IsInt() {
+			return nil, false
+		}
+	}
+	if unitRatePrefixRe.MatchString(m.Raw) || unitRateInlineRe.MatchString(m.Raw) {
+		return nil, false
+	}
 	if r.Cmp(minWanyuanTypoCNYRat) >= 0 && strings.Contains(m.Raw, "万元") && wanyuanTypoPattern.MatchString(m.Raw) {
 		return nil, false
 	}
 	return r, true
+}
+
+func isImplausibleServiceBudgetRat(r *big.Rat, title string, maxPrice *big.Rat) bool {
+	if r == nil || r.Cmp(serviceBudgetOutlierRat) < 0 {
+		return false
+	}
+	if !pureEngServiceTitleRe.MatchString(title) || worksConstructionExempt.MatchString(title) {
+		return false
+	}
+	if maxPrice != nil && maxPrice.Sign() > 0 {
+		fiveMax := new(big.Rat).Mul(maxPrice, fiveRat)
+		if r.Cmp(fiveMax) <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func isImplausibleSmallFacilityAmountRat(r *big.Rat, title string) bool {
+	if r == nil || r.Cmp(smallFacilityOutlierRat) < 0 {
+		return false
+	}
+	return smallFacilityTitleRe.MatchString(title) && !majorInfraExemptRe.MatchString(title)
 }
 
 // quantizeCNYRat mirrors Python Decimal.quantize(Decimal("0.01")) (ROUND_HALF_EVEN)
@@ -789,39 +844,52 @@ func parseCNYAmount(m *publicMoneyField) (float64, bool) {
 }
 
 func (f publicFactFields) deriveAwardCNY() (float64, bool) {
-	if f.AwardAmount != nil {
-		return parseCNYAmount(f.AwardAmount)
-	}
-	if f.NoticeType == "contract" {
+	var finalRat *big.Rat
+	switch {
+	case f.AwardAmount != nil:
+		r, ok := parseCNYRat(f.AwardAmount)
+		if !ok {
+			return 0, false
+		}
+		finalRat = r
+	case f.NoticeType == "contract":
 		if f.Contract == nil || f.Contract.AmountKind == "ceiling" || f.Contract.AmountKind == "estimated" {
 			return 0, false
 		}
-		return parseCNYAmount(f.Contract.Amount)
-	}
-	if f.NoticeType != "award" || f.ResultDetailsPending {
-		return 0, false
-	}
-	total := new(big.Rat)
-	winners := 0
-	for _, lot := range f.Lots {
-		for _, br := range lot.BidResults {
-			if br.Stage == "award" && br.ResultKind != "framework_shortlist" && (br.IsWinner == nil || *br.IsWinner) {
-				if br.PriceKind != "total" {
-					return 0, false
+		r, ok := parseCNYRat(f.Contract.Amount)
+		if !ok {
+			return 0, false
+		}
+		finalRat = r
+	case f.NoticeType == "award" && !f.ResultDetailsPending:
+		total := new(big.Rat)
+		winners := 0
+		for _, lot := range f.Lots {
+			for _, br := range lot.BidResults {
+				if br.Stage == "award" && br.ResultKind != "framework_shortlist" && (br.IsWinner == nil || *br.IsWinner) {
+					if br.PriceKind != "total" {
+						return 0, false
+					}
+					amt, ok := parseCNYRat(br.Price)
+					if !ok {
+						return 0, false
+					}
+					total.Add(total, amt)
+					winners++
 				}
-				amt, ok := parseCNYRat(br.Price)
-				if !ok {
-					return 0, false
-				}
-				total.Add(total, amt)
-				winners++
 			}
 		}
-	}
-	if winners == 0 {
+		if winners == 0 {
+			return 0, false
+		}
+		finalRat = total
+	default:
 		return 0, false
 	}
-	return quantizeCNYRat(total)
+	if isImplausibleSmallFacilityAmountRat(finalRat, f.Title.Value) {
+		return 0, false
+	}
+	return quantizeCNYRat(finalRat)
 }
 
 var junkOrgHeaders = map[string]bool{
@@ -834,22 +902,37 @@ var junkOrgHeaders = map[string]bool{
 	"中标供应商": true, "中标供应商名称": true, "成交供应商": true, "成交供应商名称": true, "成交人": true,
 	"投标人": true, "投标人名称": true, "报价人": true, "报价人名称": true, "候选人": true, "候选人名称": true,
 	"包号": true, "包件号": true, "标段": true, "标段号": true, "标段名称": true, "分包号": true,
+	"包件名称": true, "标包名称": true, "分包名称": true,
 	"项目名称": true, "物资名称": true, "货物名称": true, "设备名称": true, "产品名称": true, "标的名称": true, "服务名称": true,
 	"联系地址": true, "联系方式": true, "联系人": true, "地址": true, "电话": true, "邮编": true, "备注": true, "序号": true, "合计": true, "小计": true,
 	"预计需求金额": true, "预计需求金额（万元）": true, "预计需求金额(万元)": true, "预算金额": true,
 }
 
 var (
+	gluedOrgClauseRe     = regexp.MustCompile(`\s+(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:招标|采购)?(?:项目名称|项目编号|项目概况|项目基本情况|联系方式|联系地址|联系方法)[：:].*$`)
+	gluedPhoneRe         = regexp.MustCompile(`(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})`)
+	orgEntityAnchorRe    = regexp.MustCompile(`(?:公司|集团|医院|局|委员会|中心|大学|学院|研究院|厂|学校|政府)(?:[（(][^（()）]{1,24}[）)])?[、，,]`)
 	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$`)
 	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]`)
 	junkOrgProseRe       = regexp.MustCompile(`[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件`)
-	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*)?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?)\s*[：:]\s*`)
-	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
+	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*`)
+	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
 	winnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
-	orgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／]+|\s*(?:和|与|及)\s*)`)
-	orgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员单位|成员方|成员)\s*[）)]\s*$`)
+	orgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／，,]+|\s*(?:和|与|及)\s*)`)
+	orgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$`)
 	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
 )
+
+func stripGluedOrgTail(s string) string {
+	cleaned := strings.TrimSpace(gluedOrgClauseRe.ReplaceAllString(s, ""))
+	if gluedPhoneRe.MatchString(cleaned) {
+		if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
+			_, sepSize := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
+			cleaned = strings.TrimSpace(cleaned[:loc[1]-sepSize])
+		}
+	}
+	return cleaned
+}
 
 func trimUnbalancedBrackets(s string) string {
 	s = strings.TrimSpace(s)
@@ -869,7 +952,7 @@ func trimUnbalancedBrackets(s string) string {
 }
 
 func isJunkOrgName(raw string) bool {
-	cleaned := trimUnbalancedBrackets(raw)
+	cleaned := trimUnbalancedBrackets(stripGluedOrgTail(raw))
 	if cleaned == "" || len(cleaned) > 1024 || utf8.RuneCountInString(cleaned) < 2 {
 		return true
 	}
@@ -894,15 +977,26 @@ func isJunkOrgName(raw string) bool {
 	return false
 }
 
+func safeOrgName(org *publicOrgField) string {
+	if org == nil {
+		return ""
+	}
+	cleaned := trimUnbalancedBrackets(stripGluedOrgTail(org.NameRaw))
+	if isJunkOrgName(cleaned) {
+		return ""
+	}
+	return cleaned
+}
+
 func cleanSplitOrgPart(raw string) string {
 	cleaned := winnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
 	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = trimUnbalancedBrackets(cleaned)
+	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
 	// Strip stray wrapper words around consortium member delimiters like "... （"
 	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
 	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = trimUnbalancedBrackets(cleaned)
+	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
 	return cleaned
 }
 
@@ -1201,30 +1295,54 @@ func keywordFiltersMatch(fields, titleFields []string, q searchapi.PublicQuery) 
 	return true
 }
 
-func (f publicFactFields) deriveLotSumCNY(top *publicMoneyField, lotGetter func(publicLotFields) *publicMoneyField) (float64, bool) {
+func (f publicFactFields) deriveLotSumRat(top *publicMoneyField, lotGetter func(publicLotFields) *publicMoneyField) (*big.Rat, bool) {
 	if top != nil {
-		return parseCNYAmount(top)
+		return parseCNYRat(top)
 	}
 	if len(f.Lots) == 0 {
-		return 0, false
+		return nil, false
 	}
 	total := new(big.Rat)
 	for _, lot := range f.Lots {
 		r, ok := parseCNYRat(lotGetter(lot))
 		if !ok {
-			return 0, false
+			return nil, false
 		}
 		total.Add(total, r)
+	}
+	return total, true
+}
+
+func (f publicFactFields) deriveLotSumCNY(top *publicMoneyField, lotGetter func(publicLotFields) *publicMoneyField) (float64, bool) {
+	total, ok := f.deriveLotSumRat(top, lotGetter)
+	if !ok {
+		return 0, false
 	}
 	return quantizeCNYRat(total)
 }
 
 func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
-	return f.deriveLotSumCNY(f.Budget, func(l publicLotFields) *publicMoneyField { return l.Budget })
+	b, ok := f.deriveLotSumRat(f.Budget, func(l publicLotFields) *publicMoneyField { return l.Budget })
+	if !ok {
+		return 0, false
+	}
+	mp, hasMP := f.deriveLotSumRat(f.MaxPrice, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	var mpPtr *big.Rat
+	if hasMP {
+		mpPtr = mp
+	}
+	if isImplausibleServiceBudgetRat(b, f.Title.Value, mpPtr) || isImplausibleSmallFacilityAmountRat(b, f.Title.Value) {
+		return 0, false
+	}
+	return quantizeCNYRat(b)
 }
 
 func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
-	mp, ok := f.deriveLotSumCNY(f.MaxPrice, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	mpRat, ok := f.deriveLotSumRat(f.MaxPrice, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	if !ok || isImplausibleSmallFacilityAmountRat(mpRat, f.Title.Value) {
+		return 0, false
+	}
+	mp, ok := quantizeCNYRat(mpRat)
 	if !ok {
 		return 0, false
 	}
@@ -1244,23 +1362,77 @@ func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
 	return f.deriveAwardCNY()
 }
 
+var goodsSubjectCategories = map[string]bool{
+	"medical_equipment":    true,
+	"industrial_equipment": true,
+	"building_materials":   true,
+	"office_supplies":      true,
+	"food_catering":        true,
+	"vehicles_fuel":        true,
+}
+
+func normalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
+	cat := strings.TrimSpace(rawCat)
+	pureEngSvc := pureEngServiceTitleRe.MatchString(title) && !worksConstructionExempt.MatchString(title)
+	if cat == "works" && pureEngSvc {
+		return "services"
+	}
+	if cat == "goods" || cat == "works" || cat == "services" {
+		return cat
+	}
+	if pureEngSvc {
+		return "services"
+	}
+	if worksInferTitleRe.MatchString(title) {
+		return "works"
+	}
+	if goodsInferTitleRe.MatchString(title) && !goodsExcludeRe.MatchString(title) {
+		return "goods"
+	}
+	if servicesInferTitleRe.MatchString(title) {
+		return "services"
+	}
+	for _, sc := range subjectCats {
+		if goodsSubjectCategories[sc] && !goodsExcludeRe.MatchString(title) {
+			return "goods"
+		}
+	}
+	return ""
+}
+
 func (f publicFactFields) effectiveProcurementCategory() string {
-	if c := strings.TrimSpace(f.ProcurementCategory); c != "" {
-		return c
+	raw := strings.TrimSpace(f.ProcurementCategory)
+	if raw == "" {
+		var distinct string
+		for _, lot := range f.Lots {
+			c := strings.TrimSpace(lot.ProcurementCategory)
+			if c == "" {
+				continue
+			}
+			if distinct == "" {
+				distinct = c
+			} else if distinct != c {
+				distinct = ""
+				break
+			}
+		}
+		raw = distinct
 	}
-	var distinct string
+	return normalizeProcurementCategory(raw, f.Title.Value, f.categoryCodes())
+}
+
+func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 	for _, lot := range f.Lots {
-		c := strings.TrimSpace(lot.ProcurementCategory)
-		if c == "" {
-			continue
-		}
-		if distinct == "" {
-			distinct = c
-		} else if distinct != c {
-			return ""
+		for _, req := range lot.Requirements {
+			if req.Kind == "authorization" {
+				t := strings.TrimSpace(req.Text.Value)
+				if t != "" && oemAuthReqPosRe.MatchString(t) && !oemAuthReqNegRe.MatchString(t) {
+					return true, true
+				}
+			}
 		}
 	}
-	return distinct
+	return f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired })
 }
 
 func (f publicFactFields) hasCategory(code string) bool {
@@ -1434,6 +1606,11 @@ var junkBrands = map[string]bool{
 	"按附件要求": true, "详见招标文件": true, "详见采购文件": true,
 	"品牌不限": true, "无品牌": true, "一线品牌": true, "知名品牌": true, "国标": true, "优质": true, "定制": true, "自产": true,
 	"无": true, "暂无": true, "不限": true, "-": true, "/": true, "—": true,
+	"图书": true, "教材": true, "报刊": true, "期刊": true, "文献": true, "电子书": true,
+	"蔬菜": true, "水果": true, "粮食": true, "大米": true, "面粉": true, "食用油": true, "猪肉": true, "牛肉": true, "羊肉": true, "鸡肉": true, "鸡蛋": true, "牛奶": true, "鲜奶": true,
+	"苗木": true, "种子": true, "树苗": true, "化肥": true, "农药": true, "饲料": true, "宝萝1号": true,
+	"办公用品": true, "劳保用品": true, "耗材": true, "配件": true, "辅材": true, "设备": true, "仪器": true, "家具": true, "服装": true, "工作服": true, "校服": true, "制服": true,
+	"其他": true, "其它": true, "通用": true, "标准": true, "常规": true, "常规品牌": true, "详见参数": true, "详见技术参数": true, "详见规格": true,
 	"山西黑": true, "中国黑": true, "芝麻黑": true, "芝麻灰": true, "芝麻白": true, "黄锈石": true, "黄金麻": true,
 	"五莲红": true, "五莲花": true, "福鼎黑": true, "蒙古黑": true, "鲁灰": true, "青石": true, "花岗岩": true, "大理石": true,
 	"北京": true, "北京市": true, "上海": true, "上海市": true, "天津": true, "天津市": true, "重庆": true, "重庆市": true,
@@ -2008,8 +2185,8 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		EvaluationMethod:    f.firstEvaluationMethod(),
 		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
 	}
-	if f.Buyer != nil && !isJunkOrgName(f.Buyer.NameRaw) {
-		summary.Buyer = truncateUTF8Bytes(f.Buyer.NameRaw, 512)
+	if buyerName := safeOrgName(f.Buyer); buyerName != "" {
+		summary.Buyer = truncateUTF8Bytes(buyerName, 512)
 	}
 	winnerNames, _ := f.winners()
 	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
@@ -2045,7 +2222,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	if ca, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed }); ok {
 		summary.ConsortiumAllowed = &ca
 	}
-	if ar, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired }); ok {
+	if ar, ok := f.effectiveAuthorizationRequired(); ok {
 		summary.AuthorizationRequired = &ar
 	}
 	if smes := f.smePolicies(); len(smes) > 0 {
@@ -2226,8 +2403,8 @@ func (f publicFactFields) searchableTexts(refID string, winnerNames []string, wi
 			out = append(out, org.USCC)
 		}
 	}
-	if f.Buyer != nil && !isJunkOrgName(f.Buyer.NameRaw) {
-		out = append(out, f.Buyer.NameRaw)
+	if buyerName := safeOrgName(f.Buyer); buyerName != "" {
+		out = append(out, buyerName)
 	}
 	out = append(out, winnerNames...)
 	out = append(out, f.candidates()...)
@@ -2304,7 +2481,8 @@ func orgNameMatches(org *publicOrgField, needle string) bool {
 	if needle == "" {
 		return true
 	}
-	return org != nil && !isJunkOrgName(org.NameRaw) && tokensMatchAny([]string{org.NameRaw}, needle)
+	name := safeOrgName(org)
+	return name != "" && tokensMatchAny([]string{name}, needle)
 }
 
 func amountInRange(amount float64, ok bool, low, high *float64) bool {
@@ -2370,7 +2548,7 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		}
 	}
 	if q.AuthorizationRequired != nil {
-		val, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired })
+		val, ok := f.effectiveAuthorizationRequired()
 		if !ok || val != *q.AuthorizationRequired {
 			return false
 		}

@@ -149,3 +149,19 @@ def test_find_region_span_priority_and_verbatim_provenance():
     html_soe = "<h1>基础设施项目招标公告</h1><p>招标人：中国建筑集团有限公司</p>"
     doc_soe = Document(html_to_document(html_soe, SNP))
     assert find_buyer_region_span(doc_soe, doc_soe.find_labeled(["招标人"])) is None
+
+    # 7. Wave 5B: boundary disambiguation & newly added Sichuan/Jiangxi/Hunan/Jiangsu/Anhui counties.
+    assert resolve_region("[永丰县]吉安市永丰县桥北中心城区排水系统提升改造工程") == "360825"
+    assert resolve_region("某省海丰县市政工程项目") is None
+    assert resolve_region("江苏省徐州市丰县市政工程") == "320321"
+    assert resolve_region("[丰县]某项目招标公告") == "320321"
+    assert resolve_region("新邵县陈家坊镇等5个乡镇江村等25个村高标准农田建设项目") == "430522"
+    assert resolve_region("某省新设乡镇江村道路硬化工程") is None
+    assert resolve_region("黄山市屯溪区奕棋镇江村村和美乡村精品示范村项目EPCO") == "341002"
+    assert resolve_region("江苏省镇江第一人民医院设备采购") == "321100"
+    assert resolve_region("巴中市巴州区现代设施农业产业园建设项目") == "511902"
+    assert resolve_region("新疆巴州政务信息化项目") == "652800"
+    assert resolve_region("射洪市2026年高标准农田建设项目（金华片区）（二次）") == "510981"
+    assert resolve_region("浙江省金华市义乌市设备采购") == "330782"
+    assert resolve_region("达川区屏南片区老旧小区改造项目") == "511703"
+    assert resolve_region("中国电信海安分公司检测设施运行维护项目") == "320685"

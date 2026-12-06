@@ -10,7 +10,13 @@ import re
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
 
-from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span, is_unit_rate_price
+from ._common import (
+    MAX_ORG_NAME_BYTES,
+    attach_title_subject_categories,
+    clean_org_span,
+    is_implausible_service_budget,
+    is_unit_rate_price,
+)
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
@@ -120,10 +126,13 @@ class TenderNoticeExtractor:
                     buyer_span = chosen
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
+        max_price_obj = None
+        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and not is_unit_rate_price(s.text) and (mp := ctx.money(s)) is not None:
+            fact["max_price"] = mp
+            max_price_obj = mp
         if (s := doc.find_labeled(BUDGET_LABELS)) and not is_unit_rate_price(s.text) and (m := ctx.money(s)) is not None:
-            fact["budget"] = m
-        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and not is_unit_rate_price(s.text) and (m := ctx.money(s)) is not None:
-            fact["max_price"] = m
+            if not is_implausible_service_budget(m, title.text, max_price_obj):
+                fact["budget"] = m
         loc_span = find_region_span(doc, buyer_span=buyer_span)
         if loc_span is None:
             loc_span = find_title_region_span(doc, title)
@@ -249,8 +258,13 @@ class TenderNoticeExtractor:
             ("doc_obtain_end", ["招标文件售卖截止时间为", "招标文件获取截止时间", "招标文件售卖截止时间"]),
         ):
             s = doc.find_labeled(labels)
-            if s and (t := ctx.instant(s)):
+            if s and (t := ctx.instant(s, pick_last=(typ == "doc_obtain_end"))):
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
+        if not any(d["type"] == "doc_obtain_end" for d in out):
+            if s := doc.find_labeled(["招标文件获取时间", "获取招标文件时间", "文件获取时间", "采购文件获取时间"]):
+                if any(sep in s.text for sep in ("至", "到", "~", "—")):
+                    if t := ctx.instant(s, pick_last=True):
+                        out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
         return out
 
     def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:

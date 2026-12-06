@@ -188,6 +188,21 @@ func convertAnalyticsBuckets(raw *rawAnalyticsTerms) []api.PublicAnalyticsBucket
 	return out
 }
 
+func equalSplitSubAggs(amountOSField, arrayField string) map[string]any {
+	return map[string]any{
+		"amount_sum": map[string]any{
+			"sum": map[string]any{
+				"script": map[string]any{
+					"lang":   "painless",
+					"source": "doc[params.amt].size() == 0 ? 0.0 : doc[params.amt].value / Math.max(1, doc[params.arr].size())",
+					"params": map[string]any{"amt": amountOSField, "arr": arrayField},
+				},
+			},
+		},
+		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+	}
+}
+
 func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string, allowedSources ...[]string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
 	subAggs := map[string]any{
 		"amount_sum":    map[string]any{"sum": map[string]any{"field": amountOSField}},
@@ -198,10 +213,10 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		"amount_stats":          map[string]any{"stats": map[string]any{"field": amountOSField}},
 		"amount_percentiles":    map[string]any{"percentiles": map[string]any{"field": amountOSField, "percents": []int{25, 50, 75, 90}}},
 		"top_buyers":            analyticsTermsAgg("buyer.raw", req.TopN, "", "", req.RankBy, subAggs),
-		"top_winners":           analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, subAggs),
+		"top_winners":           analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "winners.raw")),
 		"top_candidates":        analyticsTermsAgg("candidates.raw", req.TopN, "", "", req.RankBy, subAggs),
 		"top_agencies":          analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, subAggs),
-		"top_brands":            analyticsTermsAgg("brands.raw", req.TopN, "", "", req.RankBy, subAggs),
+		"top_brands":            analyticsTermsAgg("brands.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "brands.raw")),
 		"top_provinces":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, subAggs),
 		"top_cities":            analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", "[0-9]{2}0000", req.RankBy, subAggs),
 		"top_categories":        analyticsTermsAgg("categories", req.TopN, "", "", req.RankBy, subAggs),
