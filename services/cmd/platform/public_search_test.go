@@ -2256,4 +2256,101 @@ func TestWave5BProjectionParityNormalizationAndGuards(t *testing.T) {
 	if mlh.Summary.ProjectStage != "awarded" {
 		t.Fatalf("expected result-amendment stage awarded, got %q", mlh.Summary.ProjectStage)
 	}
+
+	// 6) Wave 7B Go authority parity:
+	//    - zero / unitless ￥84.867 / <1000 budget / colon-less 单价0.45元 / 元/株 suppressed (while 100.004 preserved)
+	//    - 总投资 budget > 1.05 * max_price prefers control price as effective_amount_cny
+	//    - 医疗器械生产企业许可证 does not trigger authorization_required
+	//    - pure guard/property service drops security_weak_current while 道闸 preserves it
+	//    - Karl Storz canonicalizes to 卡尔史托斯
+	//    - trailing （/） stripped & parenthetical consortium split without corrupting （集团）/（有限合伙）
+	var w7Guard publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"某单位物业保安服务采购招标公告"},
+		"budget":{"value":"0","currency":"CNY","raw":"0元"},
+		"max_price":{"value":"84.867","currency":"CNY","raw":"￥84.867"},
+		"subject_categories":[{"category":{"code":"security_weak_current"}},{"category":{"code":"property_service"}}],
+		"lots":[{
+			"requirements":[{"kind":"authorization","text":{"value":"须具有医疗器械生产企业许可证及辐射安全许可证"}}],
+			"items":[{"name":{"value":"腹腔镜"},"brand_required":{"value":"Karl Storz"}}]
+		}]
+	}`), &w7Guard); err != nil {
+		t.Fatal(err)
+	}
+	w7gh := buildNoticeHit(ref, w7Guard)
+	if w7gh.Summary.BudgetCNY != nil || w7gh.Summary.MaxPriceCNY != nil || w7gh.Summary.EffectiveAmountCNY != nil {
+		t.Fatalf("expected 0 / unitless ￥84.867 amounts suppressed, got %+v", w7gh.Summary)
+	}
+	if w7gh.Summary.AuthorizationRequired != nil && *w7gh.Summary.AuthorizationRequired {
+		t.Fatalf("expected license-only requirement not to trigger authorization_required")
+	}
+	if !slices.Equal(w7gh.Summary.Categories, []string{"property_service"}) || w7Guard.hasCategory("security_weak_current") {
+		t.Fatalf("expected pure guard notice to drop security_weak_current, got %v", w7gh.Summary.Categories)
+	}
+	if !slices.Equal(w7gh.Summary.Brands, []string{"卡尔史托斯"}) {
+		t.Fatalf("expected Karl Storz -> [卡尔史托斯], got %v", w7gh.Summary.Brands)
+	}
+
+	var w7Gate publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"award",
+		"title":{"value":"某小区物业安保及智慧道闸安防设施中标公告"},
+		"budget":{"value":"500000","currency":"CNY","raw":"总投资50万元"},
+		"max_price":{"value":"450000","currency":"CNY","raw":"45万元"},
+		"subject_categories":[{"category":{"code":"security_weak_current"}}],
+		"lots":[{
+			"requirements":[{"kind":"authorization","text":{"value":"须提供原厂项目授权书"}}],
+			"bid_results":[
+				{"stage":"award","bidder":{"name_raw":"安徽建工路港建设集团有限公司（/）"}},
+				{"stage":"award","bidder":{"name_raw":"合肥城建投资控股有限公司（中铁四局集团有限公司、中铁建工集团有限公司）"}},
+				{"stage":"award","bidder":{"name_raw":"中煤科工重庆设计研究院（集团）有限公司"}},
+				{"stage":"award","bidder":{"name_raw":"合肥高新创业投资中心（有限合伙）"}}
+			]
+		}]
+	}`), &w7Gate); err != nil {
+		t.Fatal(err)
+	}
+	w7ah := buildNoticeHit(ref, w7Gate)
+	if !w7Gate.hasCategory("security_weak_current") {
+		t.Fatalf("expected 道闸 cue to retain security_weak_current")
+	}
+	if w7ah.Summary.AuthorizationRequired == nil || !*w7ah.Summary.AuthorizationRequired {
+		t.Fatalf("expected explicit OEM authorization letter to trigger authorization_required")
+	}
+	if w7ah.Summary.EffectiveAmountCNY == nil || *w7ah.Summary.EffectiveAmountCNY != 450000 {
+		t.Fatalf("expected 总投资 1.11x budget to prefer control price 450000, got %v", w7ah.Summary.EffectiveAmountCNY)
+	}
+	wantWinners := []string{
+		"安徽建工路港建设集团有限公司",
+		"合肥城建投资控股有限公司",
+		"中铁四局集团有限公司",
+		"中铁建工集团有限公司",
+		"中煤科工重庆设计研究院（集团）有限公司",
+	}
+	if !slices.Equal(w7ah.Summary.Winners, wantWinners) {
+		t.Fatalf("unexpected Wave 7B winners: got %v, want %v", w7ah.Summary.Winners, wantWinners)
+	}
+	allW7Names, _ := w7Gate.winners()
+	if !slices.Contains(allW7Names, "合肥高新创业投资中心（有限合伙）") {
+		t.Fatalf("expected （有限合伙） org preserved intact, got %v", allW7Names)
+	}
+	for _, bad := range []publicMoneyField{
+		{Value: "84.867", Currency: "CNY", Raw: "￥84.867"},
+		{Value: "0.45", Currency: "CNY", Raw: "单价0.45元"},
+		{Value: "35", Currency: "CNY", Raw: "35元/株"},
+	} {
+		if _, ok := parseCNYAmount(&bad); ok {
+			t.Fatalf("expected Wave 7B noisy money rejected: %+v", bad)
+		}
+	}
+	zeroAward := publicFactFields{
+		NoticeType:  "award",
+		AwardAmount: &publicMoneyField{Value: "0", Currency: "CNY", Raw: "0元"},
+	}
+	if _, ok := zeroAward.deriveAwardCNY(); ok {
+		t.Fatalf("expected zero award_amount_cny suppressed on search projection")
+	}
 }

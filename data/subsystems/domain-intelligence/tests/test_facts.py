@@ -748,3 +748,35 @@ def test_wave4b_watch_filter_display_fields_projected():
         assert not list(jsonschema.Draft202012Validator(schema).iter_errors(
             {"basis": {"view": "current", "recorded_cutoff": None}, "next_cursor": None, "items": items}
         ))
+
+
+def test_wave7b_views_prefer_max_price_display_and_suppress_tiny_budget():
+    """Wave 7B: lot_opportunity_units suppresses <1000 budgets and prefers max_price on single-lot total-investment display."""
+    from miaoqia.domain_intelligence.domain.views import lot_opportunity_units
+
+    tiny_budget_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW7",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "测试低错预算剔除招标公告"},
+        "lots": [{"lot_key": "1", "budget": {"value": "84.867", "currency": "CNY", "raw": "￥84.867"}}],
+    }
+    u_tiny = lot_opportunity_units(tiny_budget_fact)[0]
+    assert "budget" not in u_tiny["fields"]
+    assert "amount_cny" not in u_tiny["display"]
+
+    invest_fact = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW8",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某园区项目总投资与控制价对比招标公告"},
+        "budget": {"value": "5000000", "currency": "CNY", "raw": "总投资500万元"},
+        "max_price": {"value": "4500000", "currency": "CNY", "raw": "450万元"},
+        "lots": [{"lot_key": "1"}],
+    }
+    u_inv = lot_opportunity_units(invest_fact)[0]
+    # Strict separation of fields.budget & fields.max_price preserved, while display shows control price 4500000
+    assert u_inv["fields"]["budget"]["value"] == "5000000"
+    assert u_inv["fields"]["max_price"]["value"] == "4500000"
+    assert u_inv["display"]["amount_cny"] == 4500000
+

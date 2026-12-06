@@ -1411,3 +1411,171 @@ def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg
     finally:
         reader.close()
     assert mut_h_only["project_stage"] == "announced"
+
+
+def test_wave7b_projection_precision_and_uncoded_anhui_hefei_mirror(plane, pg_factory):
+    """Wave 7B Python<->Go parity: zero/unitless budget, total-investment ratio, OEM auth, guard sec_weak exclusion, Karl Storz, parenthetical consortium split, and uncoded Anhui-Hefei mirror dedup."""
+    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        _split_org_list,
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    # 1. Zero amount, ￥84.867 unitless award, <1000 budget, colon-less 单价0.45元, 元/株 unit rate suppressed; 100.004 preserved
+    zero_fact = {
+        "id": "ntc_" + "D" * 26, "version": 1, "notice_type": "tender",
+        "title": {"value": "某医院物业保安服务项目招标公告"},
+        "budget": {"value": "0", "currency": "CNY", "raw": "0元"},
+        "max_price": {"value": "84.867", "currency": "CNY", "raw": "￥84.867"},
+        "subject_categories": [
+            {"category": {"code": "security_weak_current"}},
+            {"category": {"code": "property_service"}},
+        ],
+        "lots": [{
+            "lot_key": "1",
+            "requirements": [
+                {"kind": "authorization", "text": {"value": "须具备医疗器械生产企业许可证或辐射安全许可证"}},
+            ],
+            "items": [{"name": {"value": "内窥镜"}, "brand_required": {"value": "Karl Storz"}}],
+        }],
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    m0 = extract_search_metadata_fields(zero_fact)
+    c0 = extract_notice_current(zero_fact, source_id="henan-government-procurement-home")
+    assert "budget_cny" not in m0 and c0["budget_cny"] is None
+    assert "max_price_cny" not in m0 and "effective_amount_cny" not in m0
+    assert m0.get("authorization_required") is not True
+    assert m0["categories"] == ["property_service"] and c0["categories"] == ["property_service"]
+    assert m0["brands"] == ["卡尔史托斯"]
+
+    #道闸 cue preserves security_weak_current
+    gate_fact = {
+        **zero_fact,
+        "id": "ntc_" + "E" * 26,
+        "title": {"value": "某小区物业安保及智慧道闸安防设施采购招标公告"},
+        "budget": {"value": "500000", "currency": "CNY", "raw": "总投资 50万元"},
+        "max_price": {"value": "450000", "currency": "CNY", "raw": "45万元"},
+        "lots": [{
+            "lot_key": "1",
+            "requirements": [{"kind": "authorization", "text": {"value": "须提供原厂项目授权书"}}],
+        }],
+    }
+    mg = extract_search_metadata_fields(gate_fact)
+    assert "security_weak_current" in mg["categories"]
+    assert mg["authorization_required"] is True
+    assert mg["effective_amount_cny"] == 450000.0  # 总投资 1.11x prefers max_price (>1.05x)
+
+    # Unitless ￥84.867 award & colon-less 单价0.45元 / 元/株 suppressed; 100.004 sum-before-round still works
+    for bad_award in (
+        {"value": "84.867", "currency": "CNY", "raw": "￥84.867"},
+        {"value": "0.45", "currency": "CNY", "raw": "单价0.45元"},
+        {"value": "35", "currency": "CNY", "raw": "35元/株"},
+    ):
+        af = {
+            "id": "ntc_" + "F" * 26, "version": 1, "notice_type": "award",
+            "title": {"value": "某绿化苗木及耗材中标公告"},
+            "award_amount": bad_award,
+            "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+        }
+        assert "award_amount_cny" not in extract_search_metadata_fields(af)
+
+    sum_fact = {
+        "id": "ntc_" + "G" * 26, "version": 1, "notice_type": "award",
+        "title": {"value": "小数加总测试中标公告"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "price_kind": "total", "price": {"value": "100.004", "currency": "CNY"}},
+                {"stage": "award", "price_kind": "total", "price": {"value": "100.004", "currency": "CNY"}},
+            ],
+        }],
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(sum_fact)["award_amount_cny"] == 200.01
+
+    # 2. Winner hygiene: strip trailing （/）, split parenthetical consortium without corrupting （集团）/（四川）/（有限合伙）/（华东分公司）
+    assert _split_org_list("安徽建工路港建设集团有限公司（/）") == ["安徽建工路港建设集团有限公司"]
+    assert _split_org_list("合肥城建投资控股有限公司（中铁四局集团有限公司、安徽省建筑设计研究总院股份有限公司）") == [
+        "合肥城建投资控股有限公司",
+        "中铁四局集团有限公司",
+        "安徽省建筑设计研究总院股份有限公司",
+    ]
+    assert _split_org_list("中煤科工重庆设计研究院（集团）有限公司") == ["中煤科工重庆设计研究院（集团）有限公司"]
+    assert _split_org_list("中鑫华筑（四川）建设有限公司") == ["中鑫华筑（四川）建设有限公司"]
+    assert _split_org_list("合肥高新创业投资中心（有限合伙）") == ["合肥高新创业投资中心（有限合伙）"]
+    assert _split_org_list("中国建筑第八工程局有限公司（华东分公司）") == ["中国建筑第八工程局有限公司（华东分公司）"]
+
+    # 3. Uncoded Hefei notice matches coded Anhui partner via dom_proc_notices_current and adopts code/stage; uncoded-uncoded uses title key
+    dsns, operator = pg_factory(), pg_factory()
+    db.migrate(dsns["owner"], ACQ_MIGRATIONS)
+    reader_name = urlsplit(dsns["app"]).username
+    operator_name = urlsplit(operator["app"]).username
+    provision(dsns["owner"], reader_name, operator_name)
+    with psycopg.connect(dsns["owner"]) as conn:
+        for sid in ("anhui-ggzy-construction", "hefei-ggzy-engineer"):
+            conn.execute("INSERT INTO acq_sources(source_id,handler,access) VALUES (%s,'test:Handler','{}') ON CONFLICT DO NOTHING", (sid,))
+    reader = Registry(dsns["app"])
+    try:
+        with reqctx.use(CTX):
+            reader.ensure_reader()
+
+        # Populate dom_proc_notices_current + coded Anhui partner + uncoded Hefei mirror
+        art_ah = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="anhui-ggzy-construction", source_key="w7-mirror-ah",
+            rights_tags=["public:anhui-ggzy-construction"],
+        )
+        art_hf_uncoded = replace(
+            corpus_artifact(CORPUS / "official-building-tender-20261026"),
+            source_id="hefei-ggzy-engineer", source_key="w7-mirror-hf-uncoded",
+            rights_tags=["public:hefei-ggzy-engineer"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            ra_id = plane[2].ingest(conn, art_ah).revisions[0]
+            rh_id = plane[2].ingest(conn, art_hf_uncoded).revisions[0]
+        rev_a = plane[3].extractions.revision(ra_id)
+        rev_h = plane[3].extractions.revision(rh_id)
+        hf_fact = dict(rev_h.facts[0])
+        hf_fact.pop("project_code", None)
+        rev_h_uncoded = replace(rev_h, facts=(hf_fact,))
+
+        _materialize(plane, rev_a)
+        _materialize(plane, rev_h_uncoded)
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            backfill.refresh_current_notices(plane[1], limit=100)
+
+        events = _facts_events(plane)
+        ah_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:anhui-ggzy-construction" in e["data"]["rights_tags"])
+        hf_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
+
+        both_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["anhui-ggzy-construction", "hefei-ggzy-engineer"])))
+        mut_ah = _mutations(both_handle, ah_ev)[0]
+        mut_hf = _mutations(both_handle, hf_ev)[0]
+        assert mut_hf["project_group_key"] == mut_ah["project_group_key"]
+        assert mut_hf["project_group_key"].startswith("grp:anhui-ggzy:main:")
+        assert mut_hf["project_stage"] == "awarded"
+
+        # Verify partial index dom_proc_notices_current_buyer is usable even with enable_seqscan=off
+        with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+            conn.execute(text("SET LOCAL enable_seqscan = off"))
+            plan_lines = "\n".join(
+                conn.execute(
+                    text("""
+                        EXPLAIN (COSTS OFF)
+                        SELECT title, project_code, project_stage, observed_at
+                        FROM dom_proc_notices_current
+                        WHERE buyer_name IS NOT NULL
+                          AND octet_length(buyer_name) <= 1024
+                          AND buyer_name = :bname
+                          AND source_id = :psrc
+                        ORDER BY observed_at DESC
+                        LIMIT 50
+                    """),
+                    {"psrc": "anhui-ggzy-construction", "bname": "合成测试采购人"},
+                ).scalars().all()
+            )
+            assert "dom_proc_notices_current_buyer" in plan_lines
+    finally:
+        reader.close()
+

@@ -18,18 +18,22 @@ from miaoqia.kernel import ids, outbox, payloads
 from ..domain.notice_projection import (
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
+    _LOT1_OR_UNIT_RAW_RE,
     _RESULT_AMEND_TITLE_RE,
+    _TOTAL_INVEST_RAW_RE,
     _WORKS_CONSTRUCTION_EXEMPT_RE,
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
+    _cny_decimal,
     _instant_dt,
+    _raw_money_text,
     derive_project_effective_deadlines,
     is_junk_project_code,
     sanitize_published_at,
 )
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.6.0"
+RULE = "procurement-project@0.7.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -167,6 +171,79 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _PLACEHOLDER_LOT_NAME_RE = re.compile(
     r"^(?:默认(?:标[包段])?|标[包段]?\s*[1一]|第[1一]标[包段]?|包\s*[1一]|分包\s*[1一]|本项目|全部|无|/|—|-)$"
 )
+_LOT_TOKEN_MAP = {
+    "一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
+    "四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
+    "七": "7", "Ⅶ": "7", "八": "8", "Ⅷ": "8", "九": "9", "Ⅸ": "9",
+    "十": "10", "Ⅹ": "10",
+}
+_LOT_SEG_PATTERNS = (
+    re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)"),
+    re.compile(r"(?<![总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
+    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*标段?\s*[）)]"),
+    re.compile(r"(?<![一二三四五六七八九十0-9])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包)"),
+)
+_LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
+
+
+def _normalize_lot_num(raw: str) -> str:
+    s = raw.strip().upper()
+    if s in _LOT_TOKEN_MAP:
+        return _LOT_TOKEN_MAP[s]
+    if s.isdigit():
+        return str(int(s))
+    if len(s) >= 2 and s[0] == "十":
+        return "1" + (_LOT_TOKEN_MAP.get(s[1:], s[1:]) if len(s) == 2 else s[1:])
+    if len(s) == 2 and s[1] == "十" and s[0] in _LOT_TOKEN_MAP:
+        return _LOT_TOKEN_MAP[s[0]] + "0"
+    return s
+
+
+def _extract_explicit_lot_discriminator(m: dict) -> str | None:
+    texts: list[str] = []
+    m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+    if len(m_lots) == 1:
+        lname = ((m_lots[0].get("name") or {}).get("value") or "").strip() if isinstance(m_lots[0].get("name"), dict) else ""
+        if lname and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(lname):
+            texts.append(lname)
+    title = ((m.get("title") or {}).get("value") or "").strip() if isinstance(m.get("title"), dict) else ""
+    if title:
+        texts.append(title)
+    for text in texts:
+        seg_hits: set[str] = set()
+        for pat in _LOT_SEG_PATTERNS:
+            for match in pat.finditer(text):
+                seg_hits.add(f"seg:{_normalize_lot_num(match.group(1))}")
+        if len(seg_hits) == 1:
+            return next(iter(seg_hits))
+        if len(seg_hits) > 1:
+            return None
+    for text in texts:
+        phase_hits = {f"phase:{_normalize_lot_num(match.group(1))}" for match in _LOT_PHASE_RE.finditer(text)}
+        if len(phase_hits) == 1:
+            return next(iter(phase_hits))
+        if len(phase_hits) > 1:
+            return None
+    return None
+
+
+def _is_inflated_member_budget(m: dict) -> bool:
+    m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+    if len(m_lots) > 1:
+        return False
+    raw_b = m.get("budget") or (m_lots[0].get("budget") if len(m_lots) == 1 else None)
+    raw_mp = m.get("max_price") or (m_lots[0].get("max_price") if len(m_lots) == 1 else None)
+    b_dec = _cny_decimal(raw_b, allow_multi_lot=True)
+    mp_dec = _cny_decimal(raw_mp, allow_multi_lot=True)
+    if b_dec is None or mp_dec is None or mp_dec < Decimal("10000"):
+        return False
+    if _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
+        return False
+    if b_dec > mp_dec * Decimal("1.5"):
+        return True
+    if _TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_b)) and b_dec > mp_dec * Decimal("1.05"):
+        return True
+    return False
 
 
 def _valid_member_pub_dt(m: dict) -> datetime | None:
@@ -312,14 +389,22 @@ def _lot_award_amount(winners: list[dict], active_lot_count: int, notice_award: 
 def _merge_lot_member_fields(entry: dict, touching: list[dict], m: dict, l: dict) -> None:
     """Merge a member notice lot's descriptive fields, deadlines, and bid results into an aggregated lot entry."""
     touching.append(m)
+    m_lots = [x for x in (m.get("lots") or ()) if isinstance(x, dict)]
     if isinstance(l.get("name"), dict) and ((l["name"].get("value") or "").strip()) and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(l["name"]["value"].strip()):
         if "name" not in entry or m.get("notice_type") == "amendment":
             entry["name"] = l["name"]
+    elif "name" not in entry and isinstance(m.get("title"), dict) and (m["title"].get("value") or "").strip():
+        entry["name"] = m["title"]
     for field in (
         "procurement_category", "budget", "max_price", "consortium_allowed", "authorization_required",
         "conditions", "project_name", "project_code", "project_owner", "estimated_contract_amount",
     ):
         val = l.get(field)
+        if val is None and len(m_lots) == 1 and field in ("budget", "max_price", "procurement_category"):
+            if field == "budget" and _is_inflated_member_budget(m):
+                val = None
+            else:
+                val = m.get(field)
         if val is not None and (field not in entry or m.get("notice_type") == "amendment"):
             entry[field] = val
     for list_field in ("items", "requirements"):
@@ -357,51 +442,73 @@ def _merge_project_lots(round_members: list[dict], project_id: str, round_idx: i
     # Preserve deterministic insertion order across tender -> amendment -> candidate -> award
     grouped: dict[str, dict] = {}
     touching: dict[str, list[dict]] = {}
-    has_confirmed = False
+    single_lot_discs: dict[str, str] = {}
     for m in round_members:
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
-        if any(_is_confirmed_notice_lot(l, len(m_lots)) for l in m_lots):
-            has_confirmed = True
-            break
+        if len(m_lots) == 1:
+            if disc := _extract_explicit_lot_discriminator(m):
+                single_lot_discs[m["id"]] = disc
+    split_by_title = len(set(single_lot_discs.values())) >= 2
+
+    has_confirmed = split_by_title
+    if not has_confirmed:
+        for m in round_members:
+            m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+            if any(_is_confirmed_notice_lot(l, len(m_lots)) for l in m_lots):
+                has_confirmed = True
+                break
     if not has_confirmed:
         return []
+
+    def _get_or_create_group(gkey: str, lot_key: str, raw_id: object) -> dict:
+        entry = grouped.get(gkey)
+        if entry is None:
+            lot_id = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else _deterministic_lot_id(
+                f"{project_id}|{round_idx}|{gkey}"
+            )
+            entry = {
+                "id": lot_id,
+                "lot_key": lot_key,
+                "_deadlines": {},
+                "_candidates": [],
+                "_cand_seen": set(),
+                "_winners": [],
+                "_win_seen": set(),
+                "_shortlist": [],
+                "_short_seen": set(),
+                "_notice_award": None,
+            }
+            grouped[gkey] = entry
+            touching[gkey] = []
+        return entry
 
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
     for m in round_members:
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
-        if len(m_lots) == 1 and not _is_confirmed_notice_lot(m_lots[0], 1):
-            unconfirmed_single_lots.append((m, m_lots[0]))
-            continue
+        if len(m_lots) == 1:
+            disc = single_lot_discs.get(m["id"])
+            if split_by_title:
+                if disc is None:
+                    continue
+                l = m_lots[0]
+                entry = _get_or_create_group(f"title:{disc}", disc, l.get("lot_id"))
+                _merge_lot_member_fields(entry, touching[f"title:{disc}"], m, l)
+                continue
+            if not _is_confirmed_notice_lot(m_lots[0], 1):
+                unconfirmed_single_lots.append((m, m_lots[0]))
+                continue
         for l in m_lots:
             if not _is_confirmed_notice_lot(l, len(m_lots)):
                 continue
             raw_id = l.get("lot_id")
             norm_key = str(l.get("lot_key") or "1").strip() or "1"
             gkey = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else f"k:{norm_key}"
-            entry = grouped.get(gkey)
-            if entry is None:
-                lot_id = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else _deterministic_lot_id(
-                    f"{project_id}|{round_idx}|{gkey}"
-                )
-                entry = {
-                    "id": lot_id,
-                    "lot_key": norm_key,
-                    "_deadlines": {},
-                    "_candidates": [],
-                    "_cand_seen": set(),
-                    "_winners": [],
-                    "_win_seen": set(),
-                    "_shortlist": [],
-                    "_short_seen": set(),
-                    "_notice_award": None,
-                }
-                grouped[gkey] = entry
-                touching[gkey] = []
+            entry = _get_or_create_group(gkey, norm_key, raw_id)
             _merge_lot_member_fields(entry, touching[gkey], m, l)
 
     # Pass 2: if the active round has exactly one confirmed lot, merge nameless single-lot
     # member updates (e.g., award/candidate/contract notices omitting lot_name) into that unique lot.
-    if len(grouped) == 1 and unconfirmed_single_lots:
+    if not split_by_title and len(grouped) == 1 and unconfirmed_single_lots:
         only_gkey, only_entry = next(iter(grouped.items()))
         for m, l in unconfirmed_single_lots:
             _merge_lot_member_fields(only_entry, touching[only_gkey], m, l)
@@ -435,17 +542,68 @@ def _merge_project_lots(round_members: list[dict], project_id: str, round_idx: i
     return out
 
 
-def _pick_project_budget(members: list[dict], selected_id: str) -> dict | None:
+def _sum_lot_budgets(merged_lots: list[dict]) -> tuple[dict | None, Decimal | None, str | None]:
+    if len(merged_lots) < 2:
+        return None, None, None
+    currencies = {(l.get("budget") or {}).get("currency") for l in merged_lots if isinstance(l.get("budget"), dict)}
+    if len(merged_lots) != sum(1 for l in merged_lots if isinstance(l.get("budget"), dict)):
+        return None, None, None
+    if len(currencies) != 1 or None in currencies:
+        return None, None, None
+    cur = next(iter(currencies))
+    total = Decimal(0)
+    try:
+        for l in merged_lots:
+            val = Decimal(str(l["budget"]["value"]))
+            if not val.is_finite() or val < Decimal(0):
+                return None, None, None
+            total += val
+    except (InvalidOperation, KeyError, TypeError):
+        return None, None, None
+    val_str = format(total.normalize(), "f")
+    if "." in val_str:
+        val_str = val_str.rstrip("0").rstrip(".") or "0"
+    out = {"value": val_str, "currency": cur}
+    first_prov = merged_lots[0]["budget"].get("prov")
+    if isinstance(first_prov, dict):
+        out["prov"] = first_prov
+    return out, total, cur
+
+
+def _pick_project_budget(members: list[dict], selected_id: str, merged_lots: list[dict] | None = None) -> dict | None:
     """Prefer main tender-stage notices ahead of ancillary consulting/supervision notices when picking budget."""
     ranked = sorted(
         members,
         key=lambda n: (
+            1 if _is_inflated_member_budget(n) else 0,
             0 if not _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 1,
             0 if n.get("notice_type") in _TENDER_STAGE_TYPES else 1,
             0 if n["id"] == selected_id else 1,
             n["id"],
         ),
     )
+    non_inflated_candidates = [
+        m["budget"] for m in ranked
+        if isinstance(m.get("budget"), dict) and not _is_inflated_member_budget(m)
+    ]
+    lot_sum_dict, lot_sum_dec, lot_cur = _sum_lot_budgets(merged_lots or [])
+    if lot_sum_dict is not None and lot_sum_dec is not None and lot_cur is not None:
+        has_covering_notice = False
+        for m in members:
+            if _is_pure_ancillary_title(((m.get("title") or {}).get("value") or "")) or _is_inflated_member_budget(m):
+                continue
+            b = m.get("budget")
+            if isinstance(b, dict) and b.get("currency") == lot_cur:
+                try:
+                    if Decimal(str(b.get("value"))) >= lot_sum_dec:
+                        has_covering_notice = True
+                        break
+                except (InvalidOperation, TypeError):
+                    pass
+        if not has_covering_notice:
+            return lot_sum_dict
+    if non_inflated_candidates:
+        return non_inflated_candidates[0]
     return next((m["budget"] for m in ranked if isinstance(m.get("budget"), dict)), None)
 
 
@@ -503,8 +661,10 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if val is not None:
             body[field] = val
 
+    merged_lots = _merge_project_lots(round_main, project_id, round_idx)
+
     # Budget: prefer main tender-stage notices in active round (excluding ancillary supervision when main works exist)
-    budget = _pick_project_budget(round_main, selected["id"])
+    budget = _pick_project_budget(round_main, selected["id"], merged_lots=merged_lots)
     if budget is None and len(round_main) < len(ord_main):
         budget = _pick_project_budget(ord_main, selected["id"])
     if budget is None and len(ord_main) < len(ordered):
@@ -512,7 +672,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     if budget is not None:
         body["budget"] = budget
 
-    body["lots"] = _merge_project_lots(round_main, project_id, round_idx)
+    body["lots"] = merged_lots
     return body
 
 

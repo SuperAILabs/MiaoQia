@@ -2256,3 +2256,144 @@ def test_wave6_restore_llm_overlays_zero_tokens_and_cli(cleaning_env, monkeypatc
     assert clean_cli.main(["--restore-overlays", "--packs", str(PACKS), "--snapshot-ids", sid, "--limit", "5"]) == 0
     assert clean_cli.main(["--restore-overlays", "--packs", str(PACKS), "--snapshot-ids", "", "--limit", "5"]) == 0
     assert reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], limit=5).scanned == 0
+
+
+def test_wave7b_reextract_rule_upgrades_auto_preserves_llm_overlay(cleaning_env):
+    """Wave 7B: reextract_rule_upgrades auto-preserves prior proc.llm-cleaner@* overlay with semver bump & post-rule ts."""
+    from miaoqia.evidence.application.cleaning import reextract_rule_upgrades
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+    from miaoqia.evidence.extensions import packs as ext_packs
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.validation import evidence_links
+
+    database, store, _, _ = cleaning_env
+    html = (
+        "<html><body>"
+        "<h1>某机关物业保安服务采购中标结果公告</h1>"
+        "<p>采购人：某市机关事务管理局  项目编号：HN-2026-W7-OVER</p>"
+        "<p>中标人：某安保服务有限公司  中标金额：800000元</p>"
+        "<p>代理服务收费金额：51,800.00元</p>"
+        "</body></html>"
+    )
+    art = Artifact(
+        source_id="anhui-ggzy-construction",
+        source_key="notice:wave7b-auto-preserve",
+        media_type="text/html",
+        raw=html.encode("utf-8"),
+        rights_tags=("public:anhui-ggzy-construction",),
+        observed_at=datetime(2026, 12, 2, tzinfo=timezone.utc),
+    )
+    bare_pipeline = Pipeline(store, [])
+    pipeline = Pipeline(store, ext_packs.load(PACKS))
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing = bare_pipeline.ingest(conn, art)
+    sid = ing.snapshot_ref
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        doc_ref = conn.execute(text("SELECT document_ref FROM evd_snapshots WHERE id = :s"), {"s": sid}).scalar_one()
+        doc_dict = json.loads(store.get(doc_ref).decode("utf-8"))
+        doc_dict["snapshot_ref"] = sid
+        doc = Document(doc_dict)
+
+        rctx = ExtractionContext(doc, "proc.result-notice@0.2.1")
+        hist_rule_fact = {
+            "notice_type": "award",
+            "title": rctx.text(doc.block_span(0), method="rule"),
+            "lots": [{"lot_key": "1"}],
+        }
+        mctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+        hist_llm = copy.deepcopy(hist_rule_fact)
+        hist_llm["decision_brief"] = {
+            "summary": "机关事务管理局保安服务中标，成交80万元。",
+            "prov": mctx.prov(doc.block_span(0), confidence=0.88, method="model"),
+        }
+        hist_llm["subject_categories"] = [
+            {
+                "category": {"scheme": "miaoqia:procurement-subject", "scheme_version": "1.0.0", "code": "security_weak_current"},
+                "prov": mctx.prov(doc.block_span(0), confidence=0.8, method="model"),
+            },
+            {
+                "category": {"scheme": "miaoqia:procurement-subject", "scheme_version": "1.0.0", "code": "property_service"},
+                "prov": mctx.prov(doc.block_span(0), confidence=0.9, method="model"),
+            },
+        ]
+        for ref in [*rctx.evidence.values(), *mctx.evidence.values()]:
+            conn.execute(
+                text("INSERT INTO evd_evidence_refs VALUES (:i, :s, :p, CAST(:l AS jsonb), :q) ON CONFLICT (id) DO NOTHING"),
+                {"i": ref["id"], "s": ref["snapshot_ref"], "p": ref["pipeline_version"], "l": json.dumps(ref["locator"]), "q": ref["quote_hash"]},
+            )
+        t0 = datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc)
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('C', 26), :s, 'proc.result-notice@0.2.1', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, :ts)"),
+            {"s": sid, "f": json.dumps([hist_rule_fact], ensure_ascii=False), "ts": t0},
+        )
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('D', 26), :s, 'proc.llm-cleaner@0.8.0', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, :ts)"),
+            {"s": sid, "f": json.dumps([hist_llm], ensure_ascii=False), "ts": t0 + timedelta(milliseconds=1)},
+        )
+
+    res = reextract_rule_upgrades(database, store, pipeline, packs_dir=PACKS, snapshot_ids=[sid], limit=10)
+    assert res.scanned == 1 and res.reextracted == 1 and res.errors == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        rows = conn.execute(
+            text("SELECT extractor, facts, created_at FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 2"),
+            {"s": sid},
+        ).all()
+        assert rows[0][0] == "proc.llm-cleaner@0.8.1"
+        assert rows[0][2] > rows[1][2]
+        lf = rows[0][1][0]
+        assert lf["decision_brief"]["summary"] == "机关事务管理局保安服务中标，成交80万元。"
+        assert [sc["category"]["code"] for sc in lf["subject_categories"]] == ["property_service"]
+        stored_refs = set(conn.execute(text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"), {"s": sid}).scalars().all())
+        assert {ref for _, ref in evidence_links([lf])} <= stored_refs
+
+    # Negative check: if latest proc.llm-cleaner@* row is a suspect retraction (facts=[]), older valid overlay must NOT resurrect
+    art_ret = Artifact(
+        source_id="anhui-ggzy-construction",
+        source_key="notice:wave7b-retract-no-resurrect",
+        media_type="text/html",
+        raw=html.encode("utf-8"),
+        rights_tags=("public:anhui-ggzy-construction",),
+        observed_at=datetime(2026, 12, 2, tzinfo=timezone.utc),
+    )
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        sid_ret = bare_pipeline.ingest(conn, art_ret).snapshot_ref
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        doc_ref2 = conn.execute(text("SELECT document_ref FROM evd_snapshots WHERE id = :s"), {"s": sid_ret}).scalar_one()
+        doc_dict2 = json.loads(store.get(doc_ref2).decode("utf-8"))
+        doc_dict2["snapshot_ref"] = sid_ret
+        doc2 = Document(doc_dict2)
+        rctx2 = ExtractionContext(doc2, "proc.result-notice@0.2.1")
+        base2 = {"notice_type": "award", "title": rctx2.text(doc2.block_span(0), method="rule"), "lots": [{"lot_key": "1"}]}
+        mctx2 = ExtractionContext(doc2, "proc.llm-cleaner@0.7.0")
+        old_llm = copy.deepcopy(base2)
+        old_llm["decision_brief"] = {"summary": "不应复活的旧摘要。", "prov": mctx2.prov(doc2.block_span(0), confidence=0.88, method="model")}
+        for ref in [*rctx2.evidence.values(), *mctx2.evidence.values()]:
+            conn.execute(
+                text("INSERT INTO evd_evidence_refs VALUES (:i, :s, :p, CAST(:l AS jsonb), :q) ON CONFLICT (id) DO NOTHING"),
+                {"i": ref["id"], "s": ref["snapshot_ref"], "p": ref["pipeline_version"], "l": json.dumps(ref["locator"]), "q": ref["quote_hash"]},
+            )
+        t1 = datetime(2026, 12, 2, 2, 0, tzinfo=timezone.utc)
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('E', 26), :s, 'proc.result-notice@0.2.1', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, :ts)"),
+            {"s": sid_ret, "f": json.dumps([base2], ensure_ascii=False), "ts": t1},
+        )
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('F', 26), :s, 'proc.llm-cleaner@0.7.0', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, :ts)"),
+            {"s": sid_ret, "f": json.dumps([old_llm], ensure_ascii=False), "ts": t1 + timedelta(milliseconds=1)},
+        )
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('G', 26), :s, 'proc.llm-cleaner@0.8.0', 'INF-PROC', '1.10.10', '[]'::jsonb, 'suspect', '[]'::jsonb, :ts)"),
+            {"s": sid_ret, "ts": t1 + timedelta(milliseconds=2)},
+        )
+    res_ret = reextract_rule_upgrades(database, store, pipeline, packs_dir=PACKS, snapshot_ids=[sid_ret], limit=10)
+    assert res_ret.scanned == 1 and res_ret.reextracted == 1 and res_ret.errors == 0
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        latest_ret = conn.execute(
+            text("SELECT extractor, facts FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"s": sid_ret},
+        ).one()
+        assert not latest_ret[0].startswith("proc.llm-cleaner@")
+        assert "decision_brief" not in latest_ret[1][0]
+

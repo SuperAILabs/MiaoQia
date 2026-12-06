@@ -449,6 +449,53 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	return out, nil
 }
 
+func sumSameCurrencyMoney(items []map[string]any) (map[string]any, bool) {
+	if len(items) == 0 {
+		return nil, false
+	}
+	if len(items) == 1 {
+		return items[0], true
+	}
+	sum := new(big.Rat)
+	var currency string
+	maxScale := 0
+	for _, m := range items {
+		cur, _ := m["currency"].(string)
+		cur = strings.TrimSpace(cur)
+		if cur == "" {
+			return nil, false
+		}
+		if currency == "" {
+			currency = cur
+		} else if cur != currency {
+			return nil, false
+		}
+		rawVal, _ := m["value"].(string)
+		valStr := strings.TrimSpace(rawVal)
+		if valStr == "" {
+			return nil, false
+		}
+		r, ok := new(big.Rat).SetString(valStr)
+		if !ok {
+			return nil, false
+		}
+		if dot := strings.IndexByte(valStr, '.'); dot >= 0 {
+			if sc := len(valStr) - dot - 1; sc > maxScale {
+				maxScale = sc
+			}
+		}
+		sum.Add(sum, r)
+	}
+	formatted := sum.FloatString(maxScale)
+	if maxScale > 0 && strings.ContainsRune(formatted, '.') {
+		formatted = strings.TrimRight(strings.TrimRight(formatted, "0"), ".")
+	}
+	return map[string]any{
+		"value":    formatted,
+		"currency": currency,
+	}, true
+}
+
 func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	lots, _ := rawLots.([]any)
 	if len(lots) == 0 {
@@ -457,9 +504,12 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	var winners []any
 	seenWinners := map[string]bool{}
 	var lotAwards []map[string]any
+	var lotMaxPrices []map[string]any
+	allLotsHaveMaxPrice := true
 	for _, l := range lots {
 		lot, ok := l.(map[string]any)
 		if !ok {
+			allLotsHaveMaxPrice = false
 			continue
 		}
 		if lotWinners, ok := lot["winners"].([]any); ok {
@@ -485,50 +535,28 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 				lotAwards = append(lotAwards, aw)
 			}
 		}
+		if mp, ok := lot["max_price"].(map[string]any); ok {
+			if val, ok := mp["value"].(string); ok && strings.TrimSpace(val) != "" {
+				lotMaxPrices = append(lotMaxPrices, mp)
+			} else {
+				allLotsHaveMaxPrice = false
+			}
+		} else {
+			allLotsHaveMaxPrice = false
+		}
 	}
 	if len(winners) > 0 {
 		item["winners"] = winners
 	}
-	if _, exists := item["award_amount"]; exists || len(lotAwards) == 0 {
-		return
-	}
-	if len(lotAwards) == 1 {
-		item["award_amount"] = lotAwards[0]
-		return
-	}
-	sum := new(big.Rat)
-	var currency string
-	maxScale := 0
-	for _, aw := range lotAwards {
-		cur, _ := aw["currency"].(string)
-		cur = strings.TrimSpace(cur)
-		if cur == "" {
-			return
+	if _, exists := item["award_amount"]; !exists && len(lotAwards) > 0 {
+		if summed, ok := sumSameCurrencyMoney(lotAwards); ok {
+			item["award_amount"] = summed
 		}
-		if currency == "" {
-			currency = cur
-		} else if cur != currency {
-			return
-		}
-		valStr := strings.TrimSpace(aw["value"].(string))
-		r, ok := new(big.Rat).SetString(valStr)
-		if !ok {
-			return
-		}
-		if dot := strings.IndexByte(valStr, '.'); dot >= 0 {
-			if sc := len(valStr) - dot - 1; sc > maxScale {
-				maxScale = sc
-			}
-		}
-		sum.Add(sum, r)
 	}
-	formatted := sum.FloatString(maxScale)
-	if maxScale > 0 && strings.ContainsRune(formatted, '.') {
-		formatted = strings.TrimRight(strings.TrimRight(formatted, "0"), ".")
-	}
-	item["award_amount"] = map[string]any{
-		"value":    formatted,
-		"currency": currency,
+	if _, exists := item["max_price"]; !exists && allLotsHaveMaxPrice && len(lotMaxPrices) > 0 {
+		if summed, ok := sumSameCurrencyMoney(lotMaxPrices); ok {
+			item["max_price"] = summed
+		}
 	}
 }
 
@@ -558,8 +586,9 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 	}
 	var winners []any
 	seenWinners := map[string]bool{}
-	var winnerAwards []map[string]any
-	var topAward map[string]any
+	var awardPrices []map[string]any
+	var awardTopAmounts []map[string]any
+	var contractAmounts []map[string]any
 
 	for i := len(refs) - 1; i >= 0; i-- {
 		r := refs[i]
@@ -576,18 +605,18 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 		if _, hasMP := item["max_price"]; !hasMP {
 			if mp, ok := n.raw["max_price"].(map[string]any); ok {
 				item["max_price"] = mp
+			} else if rawLots, _ := n.raw["lots"].([]any); len(rawLots) == 1 {
+				if lot0, ok := rawLots[0].(map[string]any); ok {
+					if mp, ok := lot0["max_price"].(map[string]any); ok {
+						item["max_price"] = mp
+					}
+				}
 			}
 		}
 		nt, _ := n.raw["notice_type"].(string)
 		switch nt {
 		case "award":
-			if topAward == nil {
-				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
-					if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
-						topAward = aw
-					}
-				}
-			}
+			noticePriceCountBefore := len(awardPrices)
 			rawLots, _ := n.raw["lots"].([]any)
 			for _, l := range rawLots {
 				lot, ok := l.(map[string]any)
@@ -612,6 +641,13 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 					if hasWin && !isWin {
 						continue
 					}
+					if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
+						if pr, ok := br["price"].(map[string]any); ok {
+							if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
+								awardPrices = append(awardPrices, pr)
+							}
+						}
+					}
 					bidder, _ := br["bidder"].(map[string]any)
 					nameRaw, _ := bidder["name_raw"].(string)
 					trimmed := strings.TrimSpace(nameRaw)
@@ -622,12 +658,12 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 						seenWinners[trimmed] = true
 					}
 					winners = append(winners, br)
-					if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
-						if pr, ok := br["price"].(map[string]any); ok {
-							if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
-								winnerAwards = append(winnerAwards, pr)
-							}
-						}
+				}
+			}
+			if len(awardPrices) == noticePriceCountBefore {
+				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
+					if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
+						awardTopAmounts = append(awardTopAmounts, aw)
 					}
 				}
 			}
@@ -645,19 +681,14 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 					}
 				}
 			}
-			if topAward == nil {
-				ak, _ := ctr["amount_kind"].(string)
-				if ak != "ceiling" && ak != "estimated" {
-					if amt, ok := ctr["amount"].(map[string]any); ok {
-						if val, ok := amt["value"].(string); ok && strings.TrimSpace(val) != "" {
-							topAward = amt
-						}
+			ak, _ := ctr["amount_kind"].(string)
+			if ak != "ceiling" && ak != "estimated" {
+				if amt, ok := ctr["amount"].(map[string]any); ok {
+					if val, ok := amt["value"].(string); ok && strings.TrimSpace(val) != "" {
+						contractAmounts = append(contractAmounts, amt)
 					}
 				}
 			}
-		}
-		if len(winners) > 0 && (topAward != nil || len(winnerAwards) > 0) {
-			break
 		}
 	}
 
@@ -665,18 +696,11 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 		item["winners"] = winners
 	}
 	if _, hasAW := item["award_amount"]; !hasAW {
-		if len(winnerAwards) > 0 {
-			synth := map[string]any{"lots": []any{map[string]any{}}}
-			lotList := make([]any, 0, len(winnerAwards))
-			for _, pr := range winnerAwards {
-				lotList = append(lotList, map[string]any{"award_amount": pr})
+		for _, cand := range [][]map[string]any{awardPrices, awardTopAmounts, contractAmounts} {
+			if summed, ok := sumSameCurrencyMoney(cand); ok {
+				item["award_amount"] = summed
+				break
 			}
-			enrichSummaryFromLots(synth, lotList)
-			if aw, ok := synth["award_amount"]; ok {
-				item["award_amount"] = aw
-			}
-		} else if topAward != nil {
-			item["award_amount"] = topAward
 		}
 	}
 	return nil

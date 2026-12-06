@@ -742,11 +742,15 @@ var (
 	serviceBudgetOutlierRat = new(big.Rat).SetInt64(500_000_000)
 	smallFacilityOutlierRat = new(big.Rat).SetInt64(2_000_000_000)
 	oneCNYRat               = big.NewRat(1, 1)
+	hundredCNYRat           = big.NewRat(100, 1)
 	thousandCNYRat          = big.NewRat(1000, 1)
 	fiveRat                 = big.NewRat(5, 1)
 	wanyuanTypoPattern      = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
-	unitRatePrefixRe        = regexp.MustCompile(`(?:单价|费率|下浮率|折扣率)\s*[：:]`)
-	unitRateInlineRe        = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)(?:$|[^A-Za-z0-9\p{Han}])`)
+	unitRatePrefixRe        = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
+	unitRateInlineRe        = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
+	totalInvestRawRe        = regexp.MustCompile(`总投资|概算总投资`)
+	pureGuardEscortTitleRe  = regexp.MustCompile(`(?:保安(?:人员|力量)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务`)
+	itWeakCurrentCueRe      = regexp.MustCompile(`视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房`)
 	pureEngServiceTitleRe   = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划`)
 	worksConstructionExempt = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
 	epcTailServiceRe        = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
@@ -756,14 +760,14 @@ var (
 	multiLotLeadStripRe     = regexp.MustCompile(`^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*`)
 	multiLotMarkerRe        = regexp.MustCompile(`(?:第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+)`)
 	multiLotAmountRe        = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
-	multiLotUnitRateAfterRe = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)`)
+	multiLotUnitRateAfterRe = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
 	worksInferTitleRe       = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设`)
 	servicesInferTitleRe    = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目`)
 	goodsInferTitleRe       = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜`)
 	goodsExcludeRe          = regexp.MustCompile(`施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
 	smallFacilityTitleRe    = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
 	majorInfraExemptRe      = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
-	oemAuthReqPosRe         = regexp.MustCompile(`原厂|制造商|生产厂家|生产厂商|生产企业|代理商授权|产品授权|经销授权|总代理授权|售后服务承诺|授权书|授权函`)
+	oemAuthReqPosRe         = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
 	oemAuthReqNegRe         = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
 	minValidPublishedAt     = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
 )
@@ -890,6 +894,11 @@ func parseCNYRatForField(m *publicMoneyField, allowMultiLot bool) (*big.Rat, boo
 		if !new(big.Rat).Mul(r, thousandCNYRat).IsInt() {
 			return nil, false
 		}
+		if (strings.Contains(m.Raw, "￥") || strings.Contains(m.Raw, "¥")) &&
+			!strings.Contains(m.Raw, "元") &&
+			!new(big.Rat).Mul(r, hundredCNYRat).IsInt() {
+			return nil, false
+		}
 	}
 	if unitRatePrefixRe.MatchString(m.Raw) || unitRateInlineRe.MatchString(m.Raw) {
 		return nil, false
@@ -998,7 +1007,7 @@ func (f publicFactFields) deriveAwardCNY() (float64, bool) {
 	default:
 		return 0, false
 	}
-	if isImplausibleSmallFacilityAmountRat(finalRat, f.Title.Value) {
+	if finalRat.Sign() <= 0 || isImplausibleSmallFacilityAmountRat(finalRat, f.Title.Value) {
 		return 0, false
 	}
 	return quantizeCNYRat(finalRat)
@@ -1033,7 +1042,15 @@ var (
 	orgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／，,]+|\s*(?:和|与|及)\s*)`)
 	orgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$`)
 	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
+	emptyParenSuffixRe   = regexp.MustCompile(`\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$`)
 )
+
+var nonOrgLegalFormSuffixes = map[string]bool{
+	"有限合伙":   true,
+	"普通合伙":   true,
+	"特殊普通合伙": true,
+	"独资企业":   true,
+}
 
 func stripGluedOrgTail(s string) string {
 	cleaned := strings.TrimSpace(gluedOrgClauseRe.ReplaceAllString(s, ""))
@@ -1104,18 +1121,96 @@ func cleanSplitOrgPart(raw string) string {
 	cleaned := winnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
 	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = emptyParenSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
 	// Strip stray wrapper words around consortium member delimiters like "... （"
 	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
 	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = emptyParenSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
 	return cleaned
+}
+
+func splitParentheticalConsortium(cleaned string) ([]string, bool) {
+	runes := []rune(cleaned)
+	n := len(runes)
+	if n < 10 {
+		return nil, false
+	}
+	closeCh := runes[n-1]
+	var openCh rune
+	switch closeCh {
+	case '）':
+		openCh = '（'
+	case ')':
+		openCh = '('
+	default:
+		return nil, false
+	}
+	depth := 0
+	openIdx := -1
+	for i := n - 1; i >= 0; i-- {
+		if runes[i] == closeCh {
+			depth++
+		} else if runes[i] == openCh {
+			depth--
+			if depth == 0 {
+				openIdx = i
+				break
+			}
+		}
+	}
+	if openIdx <= 3 {
+		return nil, false
+	}
+	outer := cleanSplitOrgPart(string(runes[:openIdx]))
+	innerRaw := strings.TrimSpace(string(runes[openIdx+1 : n-1]))
+	if outer == "" || innerRaw == "" {
+		return nil, false
+	}
+	if utf8.RuneCountInString(outer) < 4 || !orgEntityEndRe.MatchString(outer) || isJunkOrgName(outer) {
+		return nil, false
+	}
+	var rawInners []string
+	if orgSuffixSplitRe.MatchString(innerRaw) {
+		rawInners = orgSuffixSplitRe.Split(innerRaw, -1)
+	} else {
+		rawInners = []string{innerRaw}
+	}
+	var cleanInners []string
+	for _, ri := range rawInners {
+		if strings.TrimSpace(ri) == "" {
+			continue
+		}
+		p := cleanSplitOrgPart(ri)
+		if utf8.RuneCountInString(p) < 4 || nonOrgLegalFormSuffixes[p] || !orgEntityEndRe.MatchString(p) || isJunkOrgName(p) {
+			return nil, false
+		}
+		cleanInners = append(cleanInners, p)
+	}
+	if len(cleanInners) == 0 {
+		return nil, false
+	}
+	if len(cleanInners) == 1 {
+		only := cleanInners[0]
+		if strings.HasSuffix(only, "分公司") || strings.HasSuffix(only, "办事处") || strings.HasSuffix(only, "项目部") {
+			return nil, false
+		}
+	}
+	out := make([]string, 0, 1+len(cleanInners))
+	out = append(out, outer)
+	out = append(out, cleanInners...)
+	return out, true
 }
 
 func appendSplitOrgNames(dst []string, raw string) []string {
 	for _, part := range winnerSplitRe.Split(raw, -1) {
 		cleaned := cleanSplitOrgPart(part)
 		if cleaned == "" {
+			continue
+		}
+		if parenSubs, ok := splitParentheticalConsortium(cleaned); ok {
+			dst = append(dst, parenSubs...)
 			continue
 		}
 		if orgSuffixSplitRe.MatchString(cleaned) {
@@ -1435,7 +1530,7 @@ func (f publicFactFields) deriveLotSumCNY(top *publicMoneyField, lotGetter func(
 
 func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	b, ok := f.deriveLotSumRat(f.Budget, true, func(l publicLotFields) *publicMoneyField { return l.Budget })
-	if !ok {
+	if !ok || b.Cmp(thousandCNYRat) < 0 {
 		return 0, false
 	}
 	mp, hasMP := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
@@ -1470,14 +1565,21 @@ func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
 func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
 	budget, hasBudget := f.deriveBudgetCNY()
 	mp, hasMP := f.deriveMaxPriceCNY()
-	if len(f.Lots) <= 1 && hasBudget && hasMP && mp >= 10000 && budget > mp*1.5 {
+	if len(f.Lots) <= 1 && hasBudget && hasMP && mp >= 10000 {
+		budgetRaw := ""
+		if f.Budget != nil {
+			budgetRaw = f.Budget.Raw
+		} else if len(f.Lots) == 1 && f.Lots[0].Budget != nil {
+			budgetRaw = f.Lots[0].Budget.Raw
+		}
 		mpRaw := ""
 		if f.MaxPrice != nil {
 			mpRaw = f.MaxPrice.Raw
 		} else if len(f.Lots) == 1 && f.Lots[0].MaxPrice != nil {
 			mpRaw = f.Lots[0].MaxPrice.Raw
 		}
-		if !lot1OrUnitRawRe.MatchString(mpRaw) {
+		if !lot1OrUnitRawRe.MatchString(mpRaw) &&
+			(budget > mp*1.5 || (totalInvestRawRe.MatchString(budgetRaw) && budget > mp*1.05)) {
 			return mp, true
 		}
 	}
@@ -1564,7 +1666,14 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 	return f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired })
 }
 
+func isPureGuardNotice(title string) bool {
+	return pureGuardEscortTitleRe.MatchString(title) && !itWeakCurrentCueRe.MatchString(title)
+}
+
 func (f publicFactFields) hasCategory(code string) bool {
+	if code == "security_weak_current" && isPureGuardNotice(f.Title.Value) {
+		return false
+	}
 	for _, sc := range f.SubjectCategories {
 		if strings.TrimSpace(sc.Category.Code) == code {
 			return true
@@ -1844,7 +1953,7 @@ var (
 		{"新华医疗", []string{"新华医疗", "Shinva"}},
 		{"美敦力", []string{"美敦力", "Medtronic"}},
 		{"史赛克", []string{"史赛克", "Stryker"}},
-		{"卡尔史托斯", []string{"卡尔史托斯", "Storz"}},
+		{"卡尔史托斯", []string{"卡尔史托斯", "Karl Storz", "KARLSTORZ", "Storz"}},
 		{"徕卡", []string{"徕卡", "Leica"}},
 		{"蔡司", []string{"蔡司", "Zeiss"}},
 		{"施耐德", []string{"施耐德", "Schneider"}},
@@ -1899,7 +2008,7 @@ var (
 		{"新华医疗", []string{"新华医疗", "Shinva"}},
 		{"美敦力", []string{"美敦力", "Medtronic"}},
 		{"史赛克", []string{"史赛克", "Stryker"}},
-		{"卡尔史托斯", []string{"卡尔史托斯"}},
+		{"卡尔史托斯", []string{"卡尔史托斯", "Karl Storz", "KARLSTORZ"}},
 		{"施耐德", []string{"施耐德", "Schneider"}},
 		{"维谛", []string{"维谛", "Vertiv"}},
 		{"麒麟", []string{"银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS"}},
@@ -2208,25 +2317,27 @@ func uniqueCappedStrings(src []string, maxItems, maxBytes int) []string {
 
 func (f publicFactFields) categoryCodes() []string {
 	var codes []string
-	for _, sc := range f.SubjectCategories {
-		if c := strings.TrimSpace(sc.Category.Code); c != "" {
-			codes = append(codes, c)
+	suppressSecWeak := isPureGuardNotice(f.Title.Value)
+	appendCode := func(raw string) {
+		c := strings.TrimSpace(raw)
+		if c == "" || (suppressSecWeak && c == "security_weak_current") {
+			return
 		}
+		codes = append(codes, c)
+	}
+	for _, sc := range f.SubjectCategories {
+		appendCode(sc.Category.Code)
 	}
 	for _, lot := range f.Lots {
 		for _, item := range lot.Items {
 			for _, cat := range item.Categories {
-				if c := strings.TrimSpace(cat.Code); c != "" {
-					codes = append(codes, c)
-				}
+				appendCode(cat.Code)
 			}
 		}
 		for _, br := range lot.BidResults {
 			for _, aitem := range br.AwardedItems {
 				for _, cat := range aitem.Categories {
-					if c := strings.TrimSpace(cat.Code); c != "" {
-						codes = append(codes, c)
-					}
+					appendCode(cat.Code)
 				}
 			}
 		}
@@ -2234,9 +2345,7 @@ func (f publicFactFields) categoryCodes() []string {
 	if f.Contract != nil {
 		for _, citem := range f.Contract.Items {
 			for _, cat := range citem.Categories {
-				if c := strings.TrimSpace(cat.Code); c != "" {
-					codes = append(codes, c)
-				}
+				appendCode(cat.Code)
 			}
 		}
 	}

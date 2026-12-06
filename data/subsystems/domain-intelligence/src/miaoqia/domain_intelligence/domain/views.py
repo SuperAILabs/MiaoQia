@@ -16,7 +16,9 @@ import re
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _BRAND_ALIAS_PATTERNS,
+    _LOT1_OR_UNIT_RAW_RE,
     _STRONG_TEXT_BRAND_PATTERNS,
+    _TOTAL_INVEST_RAW_RE,
     _cny_decimal,
     _instant_dt,
     _is_inverted_deadline,
@@ -24,6 +26,7 @@ from .notice_projection import (
     _is_suppressed_noise_max_price,
     _matching_brands,
     _normalize_brand,
+    _raw_money_text,
     _safe_buyer_name,
     _split_brands_safe,
     _text_value,
@@ -417,6 +420,10 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
         if raw_budget is None and single_lot:
             raw_budget = fact.get("budget")
         budget_field = _money_field(raw_budget)
+        b_dec = _cny_decimal(raw_budget, allow_multi_lot=True) if (budget_field and budget_field["currency"] == "CNY") else None
+        if budget_field is not None and budget_field["currency"] == "CNY" and (b_dec is None or b_dec < Decimal("1000")):
+            budget_field = None
+            b_dec = None
         if budget_field is not None:
             fields["budget"] = budget_field
             evidence["fact.budget"] = _evidence_strict(raw_budget.get("prov") if isinstance(raw_budget, dict) else None)
@@ -425,10 +432,12 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
         if raw_max_price is None and single_lot:
             raw_max_price = fact.get("max_price")
         max_price_field = _money_field(raw_max_price)
+        m_dec = _cny_decimal(raw_max_price, allow_multi_lot=True) if (max_price_field and max_price_field["currency"] == "CNY") else None
         if max_price_field is not None:
-            b_dec = _cny_decimal(budget_field, allow_multi_lot=True) if (budget_field and budget_field["currency"] == "CNY") else None
-            m_dec = _cny_decimal(max_price_field, allow_multi_lot=True) if max_price_field["currency"] == "CNY" else None
-            if not _is_suppressed_noise_max_price(m_dec, b_dec):
+            if _is_suppressed_noise_max_price(m_dec, b_dec):
+                max_price_field = None
+                m_dec = None
+            else:
                 fields["max_price"] = max_price_field
 
         # Bid submission deadline: earliest valid non-inverted deadline on this lot.
@@ -558,8 +567,21 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
         if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("org_id"), str) and fact["buyer"]["org_id"]:
             display["buyer_org_id"] = fact["buyer"]["org_id"]
 
-        # Display amount: budget first, then max_price (search/inbox effective amount parity without mutating fields.budget).
-        disp_money = raw_budget if budget_field is not None else (raw_max_price if max_price_field is not None else None)
+        # Display amount: budget first, then max_price (preferring control price when single-lot budget is inflated/total-investment, without mutating fields.budget).
+        prefer_max_price = (
+            single_lot
+            and b_dec is not None
+            and m_dec is not None
+            and m_dec >= Decimal("10000")
+            and not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_max_price))
+            and (
+                b_dec > m_dec * Decimal("1.5")
+                or (bool(_TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_budget))) and b_dec > m_dec * Decimal("1.05"))
+            )
+        )
+        disp_money = raw_max_price if prefer_max_price else (
+            raw_budget if budget_field is not None else (raw_max_price if max_price_field is not None else None)
+        )
         if disp_money is not None:
             val_str, cur_str, cny_int = _format_money_display(disp_money)
             if val_str and cur_str:

@@ -50,6 +50,8 @@ def test_invalid_date():
 
 def test_money_with_default_unit_from_header():
     assert parse_money("20", default_unit="万元") == ("200000", "CNY")
+    assert parse_money("￥84.867", default_unit="万元") == ("848670", "CNY")
+    assert parse_money("¥ 12.5", default_unit="万元") == ("125000", "CNY")
     assert parse_money("500", default_unit="元") == ("500", "CNY")
     assert parse_money("20") is None                       # 没有单位来源时仍不猜测
 
@@ -59,3 +61,6 @@ def test_datetime_pick_last_range():
     assert parse_datetime(txt) == ("2026-12-03T16:00:00Z", "day", "+08:00")
     assert parse_datetime(txt, pick_last=True) == ("2026-12-11T09:00:00Z", "minute", "+08:00")
     assert parse_datetime("原截止20261210变更为20261218", pick_last=True) == ("2026-12-17T16:00:00Z", "day", "+08:00")
+    # Short range omitting year on the end date
+    assert parse_datetime("2026年11月24日至12月13日", pick_last=True) == ("2026-12-12T16:00:00Z", "day", "+08:00")
+    assert parse_datetime("2026年12月28日至1月5日 17:00", pick_last=True) == ("2027-01-05T09:00:00Z", "minute", "+08:00")

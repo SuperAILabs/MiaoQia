@@ -146,7 +146,7 @@
   - `parent_projects`：上级投资项目（当前阶段返回 `status: "not_connected"`）。
 - **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意由检索 `summary.primary_evidence_id` 或字段 `prov.evidence_ref` 提供的 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护。注意：`req_*`/`lot_*`/`ntc_*`/`bdr_*` 不是证据 ID，切勿篡改前缀调用此接口）。
 - **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（`0.3.0`，支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；在投商机类预设默认启用 `group_by: "project"` 与 `exclude_project_stages: ["awarded", "contracted", "terminated", "failed", "candidate_published"]` 自动剔除已结束/终止项目；`SP-TENDER-WORKS-CANDIDATE` 聚焦工程总包与渠道分包切入（已从 `ROLE-MFR` 移除），其中 `ROLE-PRIME` 仍提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
-- **当前未接入边界（非检索异常）**：`prj_*` / `org_*` 对象页及 `/v1/research/*` 暂未开放。
+- **当前未接入边界（非检索异常）**：`GET /v1/objects/prj_*`（投资项目）与 `GET /v1/objects/org_*`（企业/采购人实体）依赖尚未接入的 `entity-graph` 读取，调用时固定返回 **`HTTP 503`**（`ErrNotWired`，实体图谱暂未接入），以及 `/v1/research/*` 暂未开放，均属预期未接入边界而非系统故障。
 
 ## 8. 持久检索订阅（SavedSearchWatch）与新增命中流
 

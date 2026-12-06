@@ -1,7 +1,7 @@
 """Reconcile current owner versions into a minimal public discovery DTO."""
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
 import json
@@ -23,6 +23,8 @@ from ..domain.notice_projection import (
     _WORKS_CONSTRUCTION_EXEMPT_RE,
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
+    _instant_dt,
+    _safe_org_name,
     derive_fallback_project_stage,
     derive_project_effective_deadlines,
     effective_region_code,
@@ -60,6 +62,12 @@ _MIRROR_PARTNERS = {
 _MIRROR_ANCILLARY_RE = re.compile(
     r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
 )
+_MIRROR_BRACKET_RE = re.compile(r"【[^】]*】|\[[^\]]*\]|[（(]\s*第?[一二三四五六七八九十0-9]+次\s*[）)]")
+_MIRROR_STAGE_SUFFIX_RE = re.compile(
+    r"(?:的)?(?:非政府采购|政府采购)?(?:公开|邀请)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|中标候选人|成交候选人|中标结果|成交结果|结果|招标|采购|询价|磋商|谈判|更正|变更|澄清|补遗|答疑|中标|成交|合同|终止|废标|流标|验收)"
+    r"(?:结果)?(?:公告|公示|通知|函)?$|的$"
+)
+_MIRROR_PUNCT_SPACE_RE = re.compile(r"[\s\-—_（）()【】\[\]、，,。.：:;；/／]+")
 _MIRROR_STAGE_RANK = {
     "intent": 1,
     "announced": 2,
@@ -82,6 +90,17 @@ def _mirror_title_scope(title: str) -> str:
     if not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or (_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t)):
         return "ancillary"
     return "main"
+
+
+def _mirror_core_title(title: str) -> str:
+    s = _MIRROR_BRACKET_RE.sub("", (title or "").strip())
+    for _ in range(2):
+        nxt = _MIRROR_STAGE_SUFFIX_RE.sub("", s).strip()
+        if nxt == s or not nxt:
+            break
+        s = nxt
+    core = _MIRROR_PUNCT_SPACE_RE.sub("", s)
+    return core if len(core) >= 8 else ""
 
 
 def _mirror_buyer_key(buyer: object) -> str | None:
@@ -544,17 +563,90 @@ class Projection:
         partner_src = _MIRROR_PARTNERS.get(src)
         if not group_name or not partner_src or partner_src not in approved_sources:
             return None, None
-        code = ((fact.get("project_code") or {}).get("value") or "").strip()
-        if not code or is_junk_project_code(code):
-            return None, None
         buyer_key = _mirror_buyer_key(fact.get("buyer"))
         if buyer_key is None:
             return None, None
-        scope = _mirror_title_scope(_wrapped(fact, "title") or "")
-        digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
-        group_key = f"grp:{group_name}:{scope}:{digest}"
+        raw_title = _wrapped(fact, "title") or ""
+        scope = _mirror_title_scope(raw_title)
+        core_title = _mirror_core_title(raw_title)
+        code = ((fact.get("project_code") or {}).get("value") or "").strip()
+        has_valid_code = bool(code and not is_junk_project_code(code))
+
+        has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+        buyer_name = _safe_org_name(fact.get("buyer"))
+        fact_obs_dt = _instant_dt(fact.get("observed_at"))
+        partner_rows: list[dict] = []
+        if has_curr and buyer_name and len(buyer_name.encode("utf-8")) <= 1024:
+            partner_rows = conn.execute(
+                text("""
+                    SELECT title, project_code, project_stage, observed_at
+                    FROM dom_proc_notices_current
+                    WHERE buyer_name IS NOT NULL
+                      AND octet_length(buyer_name) <= 1024
+                      AND buyer_name = :bname
+                      AND source_id = :psrc
+                    ORDER BY observed_at DESC
+                    LIMIT 50
+                """),
+                {"psrc": partner_src, "bname": buyer_name},
+            ).mappings().all()
+
+        def _within_window(row_obs: object) -> bool:
+            if fact_obs_dt is None:
+                return True
+            row_dt = _instant_dt(row_obs) if not isinstance(row_obs, datetime) else row_obs
+            if row_dt is None or row_dt.tzinfo is None:
+                return True
+            return abs(row_dt - fact_obs_dt) <= timedelta(days=90)
+
+        def _matching_title_rows() -> list[dict]:
+            if not core_title or not partner_rows:
+                return []
+            matched: list[dict] = []
+            for row in partner_rows:
+                row_title = row.get("title") or ""
+                if (
+                    _within_window(row.get("observed_at"))
+                    and _mirror_title_scope(row_title) == scope
+                    and _mirror_core_title(row_title) == core_title
+                ):
+                    matched.append(row)
+            return matched
 
         partner_stage = None
+
+        def _maybe_upgrade_stage(ps: object) -> None:
+            nonlocal partner_stage
+            if isinstance(ps, str) and _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(
+                partner_stage or current_stage or "", 0
+            ):
+                partner_stage = ps
+
+        if not has_valid_code:
+            matched_rows = _matching_title_rows()
+            if not matched_rows:
+                return None, None
+            adopted_code = next(
+                (
+                    str(r["project_code"]).strip()
+                    for r in matched_rows
+                    if isinstance(r.get("project_code"), str) and not is_junk_project_code(r["project_code"])
+                ),
+                None,
+            )
+            for r in matched_rows:
+                _maybe_upgrade_stage(r.get("project_stage"))
+            if adopted_code:
+                code = adopted_code
+                digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
+                group_key = f"grp:{group_name}:{scope}:{digest}"
+            else:
+                digest = hashlib.sha256(f"{buyer_key}|{core_title}".encode("utf-8")).hexdigest()[:16]
+                return f"grp:{group_name}:{scope}:t:{digest}", partner_stage
+        else:
+            digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
+            group_key = f"grp:{group_name}:{scope}:{digest}"
+
         partner_ns = f"{partner_src}:buyer-project-code"
         partner_sk = json.dumps([partner_ns, buyer_key, code], ensure_ascii=False)
         partner_content = conn.execute(
@@ -576,9 +668,20 @@ class Projection:
             if psrc and psrc <= approved_sources:
                 p_scope = _mirror_title_scope(_wrapped(partner_content, "title") or "")
                 ps = partner_content.get("stage")
-                if p_scope == scope and isinstance(ps, str):
-                    if _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(current_stage or "", 0):
-                        partner_stage = ps
+                if p_scope == scope:
+                    _maybe_upgrade_stage(ps)
+
+        if has_curr and partner_rows:
+            for r in partner_rows:
+                rc = (r.get("project_code") or "").strip() if isinstance(r.get("project_code"), str) else ""
+                rt = r.get("title") or ""
+                if (rc and rc == code and _mirror_title_scope(rt) == scope) or (
+                    core_title and _within_window(r.get("observed_at"))
+                    and _mirror_title_scope(rt) == scope
+                    and _mirror_core_title(rt) == core_title
+                ):
+                    _maybe_upgrade_stage(r.get("project_stage"))
+
         return group_key, partner_stage
 
     def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):

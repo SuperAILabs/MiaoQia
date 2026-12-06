@@ -47,9 +47,10 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
 
     原文未写单位时不猜测，返回 None；除非调用方给出 default_unit（例如表头“投标保证金（万元）”）。
     """
-    if default_unit is not None and re.fullmatch(r"\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*", text):
+    if default_unit is not None and re.fullmatch(r"\s*(?:[￥¥]\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*", text):
         try:
-            return _fmt(Decimal(text.strip().replace(",", "")) * UNITS[default_unit]), "CNY"
+            num_str = text.strip().lstrip("￥¥").strip().replace(",", "")
+            return _fmt(Decimal(num_str) * UNITS[default_unit]), "CNY"
         except InvalidOperation:
             return None
     t = text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
@@ -96,7 +97,7 @@ _MULTI_LOT_AMOUNT_RE = re.compile(
     r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
 )
 _MULTI_LOT_UNIT_RATE_AFTER_RE = re.compile(
-    r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)",
+    r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)",
     re.IGNORECASE,
 )
 
@@ -158,6 +159,12 @@ DATE = re.compile(
 COMPACT_DATE = re.compile(r"(?<![A-Za-z0-9_-])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?![A-Za-z0-9_-])")
 
 
+_RANGE_TAIL_MONTH_DAY_RE = re.compile(
+    r"^\s*(?:至|到|~|～|—|–|-)\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+    r"(?:\s*(上午|下午)?\s*(\d{1,2})\s*(?:时|点|:|：)\s*(\d{1,2})?\s*(?:分)?\s*(?:(?::|：)\s*(\d{1,2})\s*秒?)?)?"
+)
+
+
 def parse_datetime(text: str, tz: str = "+08:00", *, pick_last: bool = False) -> tuple[str, str, str] | None:
     """返回 (UTC 时间 RFC 3339, 精度 day|minute|second, 原始时区)。精度为日时取原始时区当日零点。"""
     sign = 1 if tz[0] == "+" else -1
@@ -172,6 +179,14 @@ def parse_datetime(text: str, tz: str = "+08:00", *, pick_last: bool = False) ->
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         ampm, hh, mm, ss = m.group(4), m.group(5), m.group(6), m.group(7)
+        if pick_last:
+            tail = _RANGE_TAIL_MONTH_DAY_RE.match(text[m.end():])
+            if tail:
+                end_mo, end_d = int(tail.group(1)), int(tail.group(2))
+                if (end_mo, end_d) < (mo, d):
+                    y += 1
+                mo, d = end_mo, end_d
+                ampm, hh, mm, ss = tail.group(3), tail.group(4), tail.group(5), tail.group(6)
     else:
         cm = None
         if pick_last:

@@ -181,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_id=args.source_id,
                 include_unmatched=args.include_unmatched,
                 snapshot_ids=target_sids,
+                packs_dir=args.packs,
             )
         finally:
             database.close()

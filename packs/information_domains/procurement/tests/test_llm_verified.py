@@ -1990,3 +1990,53 @@ def test_wave6_overlay_extraction_brand_hygiene_and_bid_result_price_merge():
     assert merged["lots"][0]["bid_results"][0]["bidder"]["uscc"] == "91510100MA61234567"
     assert "lots.bid_results.price" in added and "lots.bid_results.bidder.uscc" in added
     assert set(pruned_ev) == {ref for _, ref in evidence_links([merged])}
+
+
+def test_wave7b_agency_fee_award_rejection_and_guard_overlay_pruning():
+    """Wave 7B: reject proxy agency service fees on award_amount and prune pure-guard security_weak_current overlays."""
+    from miaoqia.sdk.document import TextUnit
+    from miaoqia_pack_procurement.extractors.llm_verified import extract_model_only_overlay
+
+    doc = Document({
+        "document_version": "1.0",
+        "snapshot_ref": "snp_01JXYZ000000000000000000W7",
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某机关物业保安服务采购中标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市机关事务管理局  项目编号：HN-2026-W7B"},
+            {"index": 2, "kind": "paragraph", "text": "中标人：某安保有限公司"},
+            {"index": 3, "kind": "paragraph", "text": "六、代理服务收费标准及金额：收费金额：51,800.00元"},
+        ],
+    })
+    lctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    lres = verify_model_extraction(doc, lctx, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "procurement_category": "services",
+        "title_quote": doc.blocks[0]["text"],
+        "buyer_quote": "某市机关事务管理局",
+        "award_amount_quote": "51,800.00元",
+        "lots": [{"lot_key": "1", "bid_results": [{"bidder_quote": "某安保有限公司"}]}],
+        "subject_categories": ["security_weak_current", "property_service"],
+    })
+    assert "award_amount" not in lres.facts[0]
+
+    rctx = ExtractionContext(doc, "proc.result-notice@0.2.4")
+    base_fact = {
+        "notice_type": "award",
+        "title": rctx.text(TextUnit(doc.blocks[0]["text"], 0).span(0, len(doc.blocks[0]["text"])), method="rule"),
+    }
+    hist_llm = {
+        "award_amount": {"value": "51800", "currency": "CNY", "raw": "51,800.00元", "prov": lctx.prov(doc.block_span(3), 0.9, method="model")},
+        "subject_categories": [
+            {"category": {"scheme": "miaoqia:procurement-subject", "scheme_version": "1.0.0", "code": "security_weak_current"},
+             "prov": lctx.prov(doc.block_span(0), 0.9, method="model")},
+            {"category": {"scheme": "miaoqia:procurement-subject", "scheme_version": "1.0.0", "code": "property_service"},
+             "prov": lctx.prov(doc.block_span(0), 0.9, method="model")},
+        ],
+    }
+    overlay = extract_model_only_overlay(hist_llm, base_fact, doc=doc, llm_evidence=lctx.evidence)
+    assert "award_amount" not in overlay
+    assert [sc["category"]["code"] for sc in overlay["subject_categories"]] == ["property_service"]
+

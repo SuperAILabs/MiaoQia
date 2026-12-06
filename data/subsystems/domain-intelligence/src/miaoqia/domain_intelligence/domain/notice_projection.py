@@ -26,10 +26,21 @@ _SERVICE_BUDGET_OUTLIER_CNY = Decimal("500000000")
 _SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
 _MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
-_UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*[：:]")
+_UNIT_RATE_PREFIX_RE = re.compile(r"(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])")
 _UNIT_RATE_INLINE_RE = re.compile(
-    r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
+    r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
+)
+_TOTAL_INVEST_RAW_RE = re.compile(r"总投资|概算总投资")
+_PURE_GUARD_ESCORT_TITLE_RE = re.compile(
+    r"(?:保安(?:人员|力量)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
+    r"|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员"
+    r"|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品"
+    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务"
+)
+_IT_WEAK_CURRENT_CUE_RE = re.compile(
+    r"视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发"
+    r"|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
 )
 _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
@@ -67,7 +78,7 @@ _MAJOR_INFRA_EXEMPT_RE = re.compile(
     r"城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包"
 )
 _OEM_AUTH_REQ_POS_RE = re.compile(
-    r"原厂|制造商|生产厂家|生产厂商|生产企业|代理商授权|产品授权|经销授权|总代理授权|售后服务承诺|授权书|授权函"
+    r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函"
 )
 _OEM_AUTH_REQ_NEG_RE = re.compile(r"无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权")
 _JUNK_PROJECT_CODES = frozenset({
@@ -211,7 +222,7 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("新华医疗", ("新华医疗", "Shinva")),
     ("美敦力", ("美敦力", "Medtronic")),
     ("史赛克", ("史赛克", "Stryker")),
-    ("卡尔史托斯", ("卡尔史托斯", "Storz")),
+    ("卡尔史托斯", ("卡尔史托斯", "Karl Storz", "KARLSTORZ", "Storz")),
     ("徕卡", ("徕卡", "Leica")),
     ("蔡司", ("蔡司", "Zeiss")),
     ("施耐德", ("施耐德", "Schneider")),
@@ -257,7 +268,7 @@ _STRONG_TEXT_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("新华医疗", ("新华医疗", "Shinva")),
     ("美敦力", ("美敦力", "Medtronic")),
     ("史赛克", ("史赛克", "Stryker")),
-    ("卡尔史托斯", ("卡尔史托斯",)),
+    ("卡尔史托斯", ("卡尔史托斯", "Karl Storz", "KARLSTORZ")),
     ("施耐德", ("施耐德", "Schneider")),
     ("维谛", ("维谛", "Vertiv")),
     ("麒麟", ("银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS")),
@@ -345,6 +356,17 @@ def _is_junk_brand(value: str | None) -> bool:
     if _COMPANY_BRAND_SUFFIX_RE.search(cleaned):
         return True
     return False
+
+
+def _is_pure_guard_notice(title: str) -> bool:
+    t = title or ""
+    return bool(_PURE_GUARD_ESCORT_TITLE_RE.search(t) and not _IT_WEAK_CURRENT_CUE_RE.search(t))
+
+
+def _filter_blocked_categories(categories: list[str], title: str) -> list[str]:
+    if _is_pure_guard_notice(title):
+        return [c for c in categories if c != "security_weak_current"]
+    return categories
 
 
 def _is_suppressed_noise_max_price(mp: float | Decimal | None, budget: float | Decimal | None) -> bool:
@@ -642,6 +664,8 @@ _ORG_ENTITY_END_RE = re.compile(
     r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)"
     r"(?:[（(][^（()）]{1,24}[）)])?$"
 )
+_EMPTY_PAREN_SUFFIX_RE = re.compile(r"\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$")
+_NON_ORG_LEGAL_FORM_SUFFIXES = frozenset({"有限合伙", "普通合伙", "特殊普通合伙", "独资企业"})
 
 
 def _strip_glued_org_tail(text: str) -> str:
@@ -782,7 +806,7 @@ def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bo
 
 def _derive_budget_cny(fact: dict) -> Decimal | None:
     val = _derive_lot_sum_cny(fact, "budget")
-    if val is None:
+    if val is None or val < Decimal(1000):
         return None
     title = _text_value(fact.get("title")) or ""
     max_price = _derive_lot_sum_cny(fact, "max_price")
@@ -1022,6 +1046,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
 
+    title_str = _text_value(fact.get("title")) or ""
+    categories = _filter_blocked_categories(categories, title_str)
     if categories:
         out["categories"] = categories[:64]
 
@@ -1062,7 +1088,6 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
     ]
     is_medical = "medical_equipment" in seen_categories
-    title_str = _text_value(fact.get("title")) or ""
     if title_str:
         for parent in _matching_brands(title_str, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
@@ -1157,6 +1182,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if award_val is not None:
         out["award_amount_cny"] = award_val
     lots_list = fact.get("lots") if isinstance(fact.get("lots"), list) else []
+    budget_raw = _raw_money_text(fact.get("budget")) or (
+        _raw_money_text(lots_list[0].get("budget")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
+    )
     mp_raw = _raw_money_text(fact.get("max_price")) or (
         _raw_money_text(lots_list[0].get("max_price")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
     )
@@ -1165,8 +1193,11 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         and budget_val is not None
         and max_price_val is not None
         and max_price_val >= 10000.0
-        and budget_val > max_price_val * 1.5
         and not _LOT1_OR_UNIT_RAW_RE.search(mp_raw)
+        and (
+            budget_val > max_price_val * 1.5
+            or (bool(_TOTAL_INVEST_RAW_RE.search(budget_raw)) and budget_val > max_price_val * 1.05)
+        )
     )
     effective_val = (
         max_price_val if prefer_max_price else (budget_val if budget_val is not None else (max_price_val if max_price_val is not None else award_val))
@@ -1209,6 +1240,14 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
         return None
     if Decimal(0) < val < Decimal(1000) and (val * Decimal(1000)) % Decimal(1) != Decimal(0):
         return None
+    if (
+        isinstance(raw_text, str)
+        and Decimal(0) < val < Decimal(1000)
+        and ("￥" in raw_text or "¥" in raw_text)
+        and "元" not in raw_text
+        and (val * Decimal(100)) % Decimal(1) != Decimal(0)
+    ):
+        return None
     if isinstance(raw_text, str):
         if _UNIT_RATE_PREFIX_RE.search(raw_text) or _UNIT_RATE_INLINE_RE.search(raw_text):
             return None
@@ -1221,11 +1260,15 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
     title = _text_value(fact.get("title")) or ""
     if fact.get("award_amount") is not None:
         val = _cny_decimal(fact.get("award_amount"))
+        if val is None or val <= Decimal(0):
+            return None
         return None if _is_implausible_small_facility_amount(val, title) else val
     if fact.get("notice_type") == "contract":
         contract = fact.get("contract")
         if isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
             val = _cny_decimal(contract.get("amount"))
+            if val is None or val <= Decimal(0):
+                return None
             return None if _is_implausible_small_facility_amount(val, title) else val
         return None
     if fact.get("notice_type") != "award":
@@ -1255,7 +1298,7 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         if price is None:
             return None
         total += price
-    if total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title):
+    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title):
         return None
     return total
 
@@ -1291,11 +1334,54 @@ def _clean_winner_name(name: str) -> str:
     cleaned = _WINNER_PREFIX_RE.sub("", name.strip())
     cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
     cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
+    cleaned = _EMPTY_PAREN_SUFFIX_RE.sub("", cleaned)
     cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
     if cleaned.endswith("联合体"):
         cleaned = cleaned[: -len("联合体")].strip()
     cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
+    cleaned = _EMPTY_PAREN_SUFFIX_RE.sub("", cleaned)
     return _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
+
+
+def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
+    if len(cleaned) < 10 or not cleaned.endswith(("）", ")")):
+        return None
+    close_ch = cleaned[-1]
+    open_ch = "（" if close_ch == "）" else "("
+    depth = 0
+    open_idx = -1
+    for i in range(len(cleaned) - 1, -1, -1):
+        ch = cleaned[i]
+        if ch == close_ch:
+            depth += 1
+        elif ch == open_ch:
+            depth -= 1
+            if depth == 0:
+                open_idx = i
+                break
+    if open_idx <= 3:
+        return None
+    outer = _clean_winner_name(cleaned[:open_idx])
+    inner_raw = cleaned[open_idx + 1 : -1].strip()
+    if not outer or not inner_raw:
+        return None
+    if len(outer) < 4 or not _ORG_ENTITY_END_RE.search(outer) or _is_junk_org_name(outer):
+        return None
+    raw_inners = _ORG_SUFFIX_SPLIT_RE.split(inner_raw) if _ORG_SUFFIX_SPLIT_RE.search(inner_raw) else [inner_raw]
+    clean_inners = [_clean_winner_name(p) for p in raw_inners if p.strip()]
+    if not clean_inners:
+        return None
+    if any(
+        len(p) < 4
+        or p in _NON_ORG_LEGAL_FORM_SUFFIXES
+        or not _ORG_ENTITY_END_RE.search(p)
+        or _is_junk_org_name(p)
+        for p in clean_inners
+    ):
+        return None
+    if len(clean_inners) == 1 and clean_inners[0].endswith(("分公司", "办事处", "项目部")):
+        return None
+    return [outer, *clean_inners]
 
 
 def _split_org_list(raw_name: object) -> list[str]:
@@ -1305,6 +1391,9 @@ def _split_org_list(raw_name: object) -> list[str]:
     for part in _WINNER_SPLIT_RE.split(raw_name):
         cleaned = _clean_winner_name(part)
         if not cleaned:
+            continue
+        if paren_split := _split_parenthetical_consortium(cleaned):
+            out.extend(paren_split)
             continue
         if _ORG_SUFFIX_SPLIT_RE.search(cleaned):
             sub_parts = _ORG_SUFFIX_SPLIT_RE.split(cleaned)
@@ -1419,6 +1508,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
     title = _text_value(fact.get("title")) or ""
+    categories = _filter_blocked_categories(categories, title)
     raw_proc_cat = fact.get("procurement_category")
     if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
         raw_proc_cat = next(iter(lot_proc_categories))

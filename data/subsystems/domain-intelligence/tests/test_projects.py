@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.6.0"
+    assert projects.RULE == "procurement-project@0.7.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -730,3 +730,58 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     ))
     (auto_p2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-AUTO-001"]
     assert auto_p2["version"] == 2 and auto_p2["location"]["code"] == "340100"
+
+
+def test_wave7b_multilot_title_split_and_budget_aggregation(plane):
+    """Wave 7B: split single-lot multi-notice projects when >=2 distinct lot discriminators exist, sum budgets, skip inflated budgets, and avoid over-splitting normal tender+award."""
+    from miaoqia.contracts import models
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def mk_notice(idx: int, title: str, budget_val: str, max_val: str | None = None, budget_raw: str | None = None) -> dict:
+        out = {
+            "id": f"ntc_{idx:026d}",
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": title, "prov": prov},
+            "buyer": {"name_raw": "含山县某建设单位", "prov": prov},
+            "project_code": {"value": "W7B-ML-001", "prov": prov},
+            "published_at": {"value": f"2026-11-0{idx}T08:00:00Z", "precision": "second", "prov": prov},
+            "observed_at": f"2026-11-0{idx}T09:00:00Z",
+            "budget": {"value": budget_val, "currency": "CNY", **({"raw": budget_raw} if budget_raw else {}), "prov": prov},
+            "lots": [{"lot_key": "1"}],
+        }
+        if max_val is not None:
+            out["max_price"] = {"value": max_val, "currency": "CNY", "prov": prov}
+        return out
+
+    # 3 distinct lot discriminators (含第一标段 / 2标段 / 标段三), including 1 inflated total-investment notice budget
+    n1 = mk_notice(1, "含山县某学校新建工程第一标段招标公告", "1000000")
+    n2 = mk_notice(2, "含山县某学校新建工程2标段招标公告", "2000000")
+    n3 = mk_notice(3, "含山县某学校新建工程标段三招标公告", "3000000")
+    n_unmatched = mk_notice(4, "含山县某学校新建工程前期总投资公告", "90000000", max_val="6000000", budget_raw="总投资9000万元")
+
+    body = projects._build_project_body([n1, n2, n3, n_unmatched], "pp_" + "M" * 26)
+    models.ProcurementProject.model_validate({
+        "id": "pp_" + "M" * 26,
+        "version": 1,
+        "schema_version": "1.3.0",
+        "info_domain": "INF-PROC",
+        "classification": "public",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "snapshot_ref": "snp_" + "0" * 26,
+        "revision_ref": "exr_" + "0" * 26,
+        "observed_at": "2026-11-04T09:00:00Z",
+        "recorded_at": "2026-11-04T09:00:00Z",
+        **body,
+    })
+    assert [l["lot_key"] for l in body["lots"]] == ["seg:1", "seg:2", "seg:3"]
+    assert body["budget"]["value"] == "6000000"  # Sum of per-lot budgets 1M + 2M + 3M, skipping inflated 90M total investment
+
+    # Single-discriminator project (only 一标段 across tender + award) must NOT split
+    single_t = mk_notice(5, "某医院综合楼一标段招标公告", "5000000")
+    single_a = {**mk_notice(6, "某医院综合楼（一标段）中标公告", "4800000"), "notice_type": "award"}
+    body_single = projects._build_project_body([single_t, single_a], "pp_" + "S" * 26)
+    assert body_single["lots"] == []
+

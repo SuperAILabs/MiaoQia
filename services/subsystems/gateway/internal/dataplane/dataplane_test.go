@@ -647,4 +647,71 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 		t.Fatalf("expected summary fallback to fail closed when award notice rights are denied")
 	}
 	delete(f.deny, awardNtc)
+
+	// 5. Wave 7B: expose max_price summed across lots, sum same-winner multi-award notice_refs, and do not double-count award+contract.
+	contractNtc := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA3"
+	awardNtc2 := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA2"
+	f.versions[awardNtc2] = []map[string]any{{
+		"id": awardNtc2, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"notice_type": "award", "title": text("同中标人多包结果"), "rights_tags": []any{"corpus:x"},
+		"max_price": map[string]any{"value": "3600000", "currency": "CNY"},
+		"lots": []any{
+			map[string]any{"lot_key": "1", "bid_results": []any{
+				map[string]any{"stage": "award", "is_winner": true, "price_kind": "total", "bidder": map[string]any{"name_raw": "同中标人有限公司"}, "price": map[string]any{"value": "1000000.25", "currency": "CNY"}},
+			}},
+			map[string]any{"lot_key": "2", "bid_results": []any{
+				map[string]any{"stage": "award", "is_winner": true, "price_kind": "total", "bidder": map[string]any{"name_raw": "同中标人有限公司"}, "price": map[string]any{"value": "2000000.50", "currency": "CNY"}},
+			}},
+		},
+	}}
+	f.versions[contractNtc] = []map[string]any{{
+		"id": contractNtc, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"notice_type": "contract", "title": text("合同公告"), "rights_tags": []any{"corpus:x"},
+		"contract": map[string]any{
+			"amount_kind": "fixed",
+			"amount":      map[string]any{"value": "3000000.75", "currency": "CNY"},
+			"supplier":    map[string]any{"name_raw": "同中标人有限公司"},
+		},
+	}}
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["lots"] = []any{}
+		fact["notice_refs"] = []any{
+			map[string]any{"id": tenderNtc, "version": 1},
+			map[string]any{"id": awardNtc2, "version": 1},
+			map[string]any{"id": contractNtc, "version": 1},
+		}
+	}
+	s5, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s5.Items) != 1 {
+		t.Fatalf("wave7b notice_refs summary failed: %+v err=%v", s5, err)
+	}
+	w5, _ := s5.Items[0]["winners"].([]any)
+	aw5, _ := s5.Items[0]["award_amount"].(map[string]any)
+	mp5, _ := s5.Items[0]["max_price"].(map[string]any)
+	if len(w5) != 1 || aw5 == nil || aw5["value"] != "3000000.75" || mp5 == nil || mp5["value"] != "3600000" {
+		t.Fatalf("expected summed same-winner award 3000000.75 (not double-counted with contract) + max_price 3600000, got %+v", s5.Items[0])
+	}
+
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["lots"] = []any{
+			map[string]any{"id": "lot_01AAAAAAAAAAAAAAAAAAAAAAA1", "lot_key": "01", "max_price": map[string]any{"value": "1200000", "currency": "CNY"}},
+			map[string]any{"id": "lot_01AAAAAAAAAAAAAAAAAAAAAAA2", "lot_key": "02", "max_price": map[string]any{"value": "1800000", "currency": "CNY"}},
+		}
+	}
+	s6, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s6.Items) != 1 {
+		t.Fatalf("wave7b lots max_price summary failed: %+v err=%v", s6, err)
+	}
+	mp6, _ := s6.Items[0]["max_price"].(map[string]any)
+	if mp6 == nil || mp6["value"] != "3000000" {
+		t.Fatalf("expected lots max_price sum 3000000, got %+v", s6.Items[0])
+	}
 }

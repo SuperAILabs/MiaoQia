@@ -430,6 +430,12 @@ _TOTAL_INVESTMENT_CONTEXT_RE = re.compile(
 _SELF_BUDGET_CONTEXT_RE = re.compile(
     r"(?:本次招标|本标段|本项目采购|合同估算价|最高限价|招标控制价|预算金额|采购预算|招标预算)"
 )
+_AGENCY_FEE_CONTEXT_RE = re.compile(
+    r"(?:代理服务收费|代理服务费|招标代理费|采购代理费|服务收费|收费金额|保证金|工本费|标书费|文件售价)"
+)
+_AWARD_MONEY_CONTEXT_RE = re.compile(
+    r"(?:中标金额|成交金额|中标价|成交价|中标（成交）金额|中标\(成交\)金额|合同金额|中标总价)"
+)
 _SUB_SERVICE_BUDGET_TITLE_RE = re.compile(r"监理|设计|勘察|造价|咨询|检测|代理|跟踪审计|技术服务|环境保护|环评|评估|审查|图审|可研|测绘")
 
 
@@ -462,6 +468,60 @@ def _span_is_parent_total_investment(doc: Document, span) -> bool:
     return bool(_TOTAL_INVESTMENT_CONTEXT_RE.search(prefix) and not _SELF_BUDGET_CONTEXT_RE.search(prefix))
 
 
+def _locator_is_agency_fee_context(doc: Document, locator: object, quote_text: str) -> bool:
+    if not isinstance(locator, dict):
+        return False
+    block_idx = locator.get("block")
+    if not isinstance(block_idx, int) or not 0 <= block_idx < len(doc.blocks):
+        return False
+    block = doc.blocks[block_idx]
+    if not isinstance(block, dict):
+        return False
+    prefix = ""
+    if block.get("kind") == "table":
+        row, col, cstart = locator.get("row"), locator.get("col"), locator.get("char_start")
+        rows = block.get("rows") or []
+        if isinstance(row, int) and isinstance(col, int) and 0 <= row < len(rows) and isinstance(cstart, int):
+            parts = []
+            for prev_c in range(col):
+                cell = rows[row][prev_c] if prev_c < len(rows[row]) else None
+                if isinstance(cell, dict) and isinstance(cell.get("text"), str):
+                    parts.append(cell["text"])
+            if 0 <= col < len(rows[row]) and isinstance(rows[row][col], dict):
+                ct = rows[row][col].get("text")
+                if isinstance(ct, str):
+                    parts.append(ct[max(0, cstart - 32) : cstart])
+            prefix = " ".join(parts)
+    else:
+        cstart = locator.get("char_start")
+        text = block.get("text")
+        if isinstance(text, str) and isinstance(cstart, int):
+            prefix = text[max(0, cstart - 32) : cstart]
+    try:
+        span_text = doc.quote(locator) or ""
+    except Exception:
+        span_text = ""
+    combined = f"{prefix} {span_text} {quote_text}".strip()
+    if _AGENCY_FEE_CONTEXT_RE.search(combined) and not _AWARD_MONEY_CONTEXT_RE.search(combined):
+        return True
+    if block_idx > 0 and not _AWARD_MONEY_CONTEXT_RE.search(combined):
+        prev_block = doc.blocks[block_idx - 1]
+        if isinstance(prev_block, dict) and prev_block.get("kind") != "table":
+            prev_text = str(prev_block.get("text") or "")
+            if _AGENCY_FEE_CONTEXT_RE.search(prev_text) and not _AWARD_MONEY_CONTEXT_RE.search(prev_text):
+                return True
+    return False
+
+
+def _span_is_agency_fee_context(doc: Document, span) -> bool:
+    locator = {"block": getattr(span, "block", None), "char_start": getattr(span, "char_start", None)}
+    if (row := getattr(span, "row", None)) is not None:
+        locator["row"] = row
+    if (col := getattr(span, "col", None)) is not None:
+        locator["col"] = col
+    return _locator_is_agency_fee_context(doc, locator, span.text)
+
+
 def _verify_money(
     doc: Document,
     ctx: ExtractionContext,
@@ -474,6 +534,7 @@ def _verify_money(
     allow_unit_price: bool = True,
     unit_rate_flag: list[bool] | None = None,
     reject_total_investment: bool = False,
+    reject_agency_fee: bool = False,
 ) -> dict | None:
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
@@ -494,6 +555,9 @@ def _verify_money(
         return None
     if reject_total_investment and _span_is_parent_total_investment(doc, span):
         _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", field_path, f"母项目总投资不可写入本次招标预算：{span.text!r}")
+        return None
+    if reject_agency_fee and _span_is_agency_fee_context(doc, span):
+        _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"代理服务费/收费金额不可写入中标成交金额：{span.text!r}")
         return None
     money_obj = ctx.money(span, confidence=confidence, method="model")
     if money_obj is None:
@@ -1535,6 +1599,7 @@ def verify_model_extraction(
             f"/{field_name}", confidence, warnings,
             allow_unit_price=False,
             reject_total_investment=(field_name == "budget"),
+            reject_agency_fee=(field_name == "award_amount"),
         )) is not None:
             fact[field_name] = money
 
@@ -2584,6 +2649,7 @@ def extract_model_only_overlay(
     base_fact: dict | None = None,
     *,
     doc: Document | None = None,
+    llm_evidence: dict[str, dict] | None = None,
 ) -> dict:
     """Strip legacy deterministic rule fields from a historical LLM revision, retaining only clean model-sourced enrichments."""
     if not isinstance(llm_fact, dict):
@@ -2609,6 +2675,14 @@ def extract_model_only_overlay(
             continue
         if sf == "project_code" and _is_junk_project_code_merge(val):
             continue
+        if sf == "award_amount":
+            aw_raw = str(val.get("raw") or "")
+            if _AGENCY_FEE_CONTEXT_RE.search(aw_raw) and not _AWARD_MONEY_CONTEXT_RE.search(aw_raw):
+                continue
+            ev_ref = (val.get("prov") or {}).get("evidence_ref") if isinstance(val.get("prov"), dict) else None
+            ev_obj = llm_evidence.get(ev_ref) if (isinstance(llm_evidence, dict) and isinstance(ev_ref, str)) else None
+            if doc is not None and isinstance(ev_obj, dict) and _locator_is_agency_fee_context(doc, ev_obj.get("locator"), aw_raw):
+                continue
         overlay[sf] = copy.deepcopy(val)
 
     base_mp = base_fact.get("max_price") if isinstance(base_fact, dict) else None
@@ -2673,6 +2747,13 @@ def extract_model_only_overlay(
                 if not isinstance(tag_val, str) or not tag_val.strip():
                     continue
                 if "SME" in str(it.get("category") or "") and _is_title_leak_sme(tag_val):
+                    continue
+            elif list_field == "subject_categories":
+                cat_obj = it.get("category") if isinstance(it.get("category"), dict) else {}
+                cat_code = cat_obj.get("code", "")
+                if cat_code == "medical_equipment" and is_blocked_medical_title(title_val):
+                    continue
+                if cat_code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val):
                     continue
             kept_list.append(copy.deepcopy(it))
         if kept_list:

@@ -21,6 +21,7 @@ from collections import Counter, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -297,12 +298,14 @@ def reextract_rule_upgrades(
     max_scan: int | None = None,
     include_unmatched: bool = True,
     snapshot_ids: list[str] | tuple[str, ...] | None = None,
+    packs_dir: str | Path | None = None,
 ) -> ReextractSummary:
     """阶段 0 确定性规则补跑（零 Token）：对现有最新快照中尚未运行当前规则版本的快照执行确定性提取。
 
     当 ``include_unmatched=False`` 时，仅扫描已有非 LLM（确定性规则）历史修订、需要升级到新版规则的快照，
     跳过 0 修订或仅含 ``proc.llm-cleaner@*`` 修订的历史无匹配快照；直接读取既有规范化文档并追加新修订，
-    无需重抓原件、无需新建快照、消耗零 Token。
+    无需重抓原件、无需新建快照、消耗零 Token。若提供 ``packs_dir`` 且快照此前存在有效
+    ``proc.llm-cleaner@*`` 修订，自动以零 Token 保留并重建其 ``method='model'`` 增强覆层。
     """
     summary = ReextractSummary()
     if limit <= 0 or not pipeline.extractors:
@@ -310,6 +313,10 @@ def reextract_rule_upgrades(
     target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
     if snapshot_ids is not None and not target_sids:
         return summary
+
+    cleaner = packs.load_llm_cleaner(packs_dir) if packs_dir is not None else None
+    if cleaner is not None and not callable(cleaner.overlay):
+        cleaner = None
 
     current_refs = [pe.ref for pe in pipeline.extractors]
     scan_cap = max_scan if max_scan is not None else max(limit * 20, 5000)
@@ -421,6 +428,27 @@ def reextract_rule_upgrades(
                             attachments=attachments,
                         )
                         created_here = 0
+                        last_rule_rev_id: str | None = None
+                        prior_llm_fact: dict | None = None
+                        if cleaner is not None:
+                            prior_row = conn.execute(
+                                text("""
+                                    SELECT facts, quality_status
+                                    FROM evd_extraction_revisions
+                                    WHERE snapshot_id = :s
+                                      AND extractor LIKE 'proc.llm-cleaner@%'
+                                    ORDER BY created_at DESC, id DESC
+                                    LIMIT 1
+                                """),
+                                {"s": snap_id},
+                            ).first()
+                            if (
+                                prior_row is not None
+                                and prior_row[1] != "suspect"
+                                and isinstance(prior_row[0], list)
+                                and len(prior_row[0]) == 1
+                            ):
+                                prior_llm_fact = prior_row[0][0]
                         for pe in applicable:
                             exists = conn.execute(
                                 text("SELECT 1 FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
@@ -431,6 +459,39 @@ def reextract_rule_upgrades(
                             rev_id, _ = pipeline._extract(conn, doc, art, pe, persist_empty=True)
                             if rev_id is not None:
                                 created_here += 1
+                                last_rule_rev_id = rev_id
+                        if created_here > 0 and last_rule_rev_id is not None and prior_llm_fact is not None and cleaner is not None:
+                            rule_row = conn.execute(
+                                text("SELECT facts, quality_status, created_at FROM evd_extraction_revisions WHERE id = :id"),
+                                {"id": last_rule_rev_id},
+                            ).first()
+                            if (
+                                rule_row is not None
+                                and rule_row[1] != "suspect"
+                                and isinstance(rule_row[0], list)
+                                and len(rule_row[0]) == 1
+                            ):
+                                rule_ts = rule_row[2]
+                                if rule_ts.tzinfo is None:
+                                    rule_ts = rule_ts.replace(tzinfo=timezone.utc)
+                                overlay_ts = max(datetime.now(timezone.utc), rule_ts + timedelta(milliseconds=1))
+                                overlay_ver = _next_overlay_version(conn, snap_id)
+                                o_status, o_rev = _merge_and_persist_overlay(
+                                    conn,
+                                    snap_id=snap_id,
+                                    src_id=src_id,
+                                    src_key=src_key,
+                                    rights_tags=list(tags),
+                                    doc=doc,
+                                    rule_fact=rule_row[0][0],
+                                    llm_fact=prior_llm_fact,
+                                    cleaner=cleaner,
+                                    overlay_version=overlay_ver,
+                                    attachments=attachments,
+                                    created_at=overlay_ts,
+                                )
+                                if o_status == "restored" and o_rev is not None:
+                                    created_here += 1
                     if created_here > 0:
                         summary.reextracted += 1
                         summary.new_revisions += created_here
@@ -662,6 +723,7 @@ def _persist_cleaned_revision(
     rule_llm_diff: dict[str, Any] | None = None,
     verification_stats: dict[str, Any] | None = None,
     owner_id: str | None = None,
+    created_at: datetime | None = None,
 ) -> str | None:
     existing = conn.execute(
         text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
@@ -688,24 +750,33 @@ def _persist_cleaned_revision(
         return None
 
     revision_id = ids.new("exr")
-    inserted_rev = conn.execute(
-        text("""
+    if created_at is not None:
+        insert_sql = text("""
+            INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings, created_at)
+            VALUES (:id, :s, :e, :pid, :pv, CAST(:f AS jsonb), :q, CAST(:w AS jsonb), :ts)
+            ON CONFLICT (snapshot_id, extractor) DO NOTHING
+            RETURNING id
+        """)
+    else:
+        insert_sql = text("""
             INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
             VALUES (:id, :s, :e, :pid, :pv, CAST(:f AS jsonb), :q, CAST(:w AS jsonb))
             ON CONFLICT (snapshot_id, extractor) DO NOTHING
             RETURNING id
-        """),
-        {
-            "id": revision_id,
-            "s": snapshot_id,
-            "e": cleaner_version,
-            "pid": cleaner.pack_id,
-            "pv": cleaner.pack_version,
-            "f": json.dumps([final_fact], ensure_ascii=False),
-            "q": q_status,
-            "w": json.dumps(rev_warnings, ensure_ascii=False),
-        },
-    ).scalar_one_or_none()
+        """)
+    insert_params: dict[str, Any] = {
+        "id": revision_id,
+        "s": snapshot_id,
+        "e": cleaner_version,
+        "pid": cleaner.pack_id,
+        "pv": cleaner.pack_version,
+        "f": json.dumps([final_fact], ensure_ascii=False),
+        "q": q_status,
+        "w": json.dumps(rev_warnings, ensure_ascii=False),
+    }
+    if created_at is not None:
+        insert_params["ts"] = created_at
+    inserted_rev = conn.execute(insert_sql, insert_params).scalar_one_or_none()
     if inserted_rev is None:
         if owner_id is not None:
             _release_lease(conn, snapshot_id=snapshot_id, cleaner_version=cleaner_version, owner_id=owner_id)
@@ -1556,6 +1627,122 @@ def clean_snapshots_with_llm(
     return summary
 
 
+def _next_overlay_version(conn: Connection, snap_id: str) -> str:
+    """Select an unused strict-semver proc.llm-cleaner@0.8.<patch> tag for auto-preserved rule upgrades."""
+    existing = {
+        str(r[0])
+        for r in conn.execute(
+            text("""
+                SELECT extractor FROM evd_extraction_revisions
+                WHERE snapshot_id = :s AND extractor LIKE 'proc.llm-cleaner@%'
+                UNION
+                SELECT cleaner_version FROM evd_cleaning_runs
+                WHERE snapshot_id = :s AND cleaner_version LIKE 'proc.llm-cleaner@%'
+            """),
+            {"s": snap_id},
+        ).all()
+    }
+    patch = 1
+    while f"proc.llm-cleaner@0.8.{patch}" in existing:
+        patch += 1
+    return f"proc.llm-cleaner@0.8.{patch}"
+
+
+def _merge_and_persist_overlay(
+    conn: Connection,
+    *,
+    snap_id: str,
+    src_id: str,
+    src_key: str,
+    rights_tags: list[str],
+    doc: Document,
+    rule_fact: dict,
+    llm_fact: dict,
+    cleaner: packs.PackCleaner,
+    overlay_version: str,
+    attachments: tuple[Attachment, ...],
+    created_at: datetime | None = None,
+) -> tuple[str, str | None]:
+    """Zero-token overlay build + merge + strict validation + persistence inside an open transaction."""
+    import inspect
+
+    snap_ev = _load_snapshot_evidence(conn, snap_id)
+    overlay_kwargs: dict[str, Any] = {"doc": doc}
+    if "llm_evidence" in inspect.signature(cleaner.overlay).parameters:
+        overlay_kwargs["llm_evidence"] = snap_ev
+    overlay = cleaner.overlay(llm_fact, rule_fact, **overlay_kwargs)
+    if not overlay:
+        _record_cleaning_run(
+            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
+            status="unchanged", run_mode="prod", model="overlay-restore",
+        )
+        return "unchanged", None
+
+    final_fact, final_evidence, fields_added = cleaner.merge(
+        rule_fact,
+        snap_ev,
+        overlay,
+        snap_ev,
+        doc=doc,
+    )
+    if callable(cleaner.normalize_category):
+        if cleaner.normalize_category(final_fact) and "procurement_category" not in fields_added:
+            fields_added.append("procurement_category")
+
+    if not fields_added:
+        _record_cleaning_run(
+            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
+            status="unchanged", run_mode="prod", model="overlay-restore",
+        )
+        return "unchanged", None
+    if not cleaner.is_complete(final_fact):
+        _record_cleaning_run(
+            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
+            status="skipped", run_mode="prod", model="overlay-restore",
+            error="incomplete_notice_fact",
+        )
+        return "skipped", None
+
+    rev_warnings = list((final_fact.get("quality") or {}).get("warnings") or [])
+    if any(part.required and part.status == "pending" for part in attachments):
+        if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
+            rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
+
+    errors = validate_extraction(
+        doc, [final_fact], final_evidence, semantic_validator=cleaner.semantic_validator
+    )
+    q_status = quality_status(errors, rev_warnings, [final_fact])
+    if errors or q_status == "suspect":
+        log.warning("overlay validation failed snapshot=%s errors=%s", snap_id, errors[:3])
+        _record_cleaning_run(
+            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
+            status="error", run_mode="prod", model="overlay-restore",
+            error="validation_failed: " + "; ".join(errors[:3]),
+        )
+        return "error", None
+
+    new_rev = _persist_cleaned_revision(
+        conn,
+        snapshot_id=snap_id,
+        source_id=src_id,
+        source_key=src_key,
+        rights_tags=rights_tags,
+        cleaner_version=overlay_version,
+        run_mode="prod",
+        cleaner=cleaner,
+        final_fact=final_fact,
+        final_evidence=final_evidence,
+        q_status=q_status,
+        rev_warnings=rev_warnings,
+        fields_added=fields_added,
+        outcome=ProposalOutcome(candidate=None, status="ok", model="overlay-restore"),
+        created_at=created_at,
+    )
+    if new_rev is None:
+        return "skipped", None
+    return "restored", new_rev
+
+
 def restore_llm_overlays(
     database: db.Database,
     store: ObjectStore,
@@ -1653,95 +1840,32 @@ def restore_llm_overlays(
                     summary.errors += 1
                     continue
 
-                rule_fact = rule_facts[0]
-                llm_fact = llm_facts[0]
-                overlay = cleaner.overlay(llm_fact, rule_fact, doc=doc)
-                if not overlay:
-                    with database.tx() as conn:
-                        _record_cleaning_run(
-                            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-                            status="unchanged", run_mode="prod", model="overlay-restore",
-                        )
-                    summary.unchanged += 1
-                    continue
-
-                with database.tx() as conn:
-                    attachments = _load_attachments(conn, snap_id)
-                    snap_ev = _load_snapshot_evidence(conn, snap_id)
-
-                final_fact, final_evidence, fields_added = cleaner.merge(
-                    rule_fact,
-                    snap_ev,
-                    overlay,
-                    snap_ev,
-                    doc=doc,
-                )
-                if callable(cleaner.normalize_category):
-                    if cleaner.normalize_category(final_fact) and "procurement_category" not in fields_added:
-                        fields_added.append("procurement_category")
-
-                if not fields_added:
-                    with database.tx() as conn:
-                        _record_cleaning_run(
-                            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-                            status="unchanged", run_mode="prod", model="overlay-restore",
-                        )
-                    summary.unchanged += 1
-                    continue
-                if not cleaner.is_complete(final_fact):
-                    with database.tx() as conn:
-                        _record_cleaning_run(
-                            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-                            status="skipped", run_mode="prod", model="overlay-restore",
-                            error="incomplete_notice_fact",
-                        )
-                    summary.skipped += 1
-                    continue
-
-                rev_warnings = list((final_fact.get("quality") or {}).get("warnings") or [])
-                if any(part.required and part.status == "pending" for part in attachments):
-                    if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
-                        rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
-
-                errors = validate_extraction(
-                    doc, [final_fact], final_evidence, semantic_validator=cleaner.semantic_validator
-                )
-                q_status = quality_status(errors, rev_warnings, [final_fact])
-                if errors or q_status == "suspect":
-                    log.warning("overlay validation failed snapshot=%s errors=%s", snap_id, errors[:3])
-                    with database.tx() as conn:
-                        _record_cleaning_run(
-                            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-                            status="error", run_mode="prod", model="overlay-restore",
-                            error="validation_failed: " + "; ".join(errors[:3]),
-                        )
-                    summary.errors += 1
-                    continue
-
                 token = otel_context.attach(tracing.context_from(root_traceparent()))
                 try:
                     with database.tx() as conn:
-                        new_rev = _persist_cleaned_revision(
+                        attachments = _load_attachments(conn, snap_id)
+                        o_status, new_rev = _merge_and_persist_overlay(
                             conn,
-                            snapshot_id=snap_id,
-                            source_id=src_id,
-                            source_key=src_key,
+                            snap_id=snap_id,
+                            src_id=src_id,
+                            src_key=src_key,
                             rights_tags=list(rights_tags or []),
-                            cleaner_version=overlay_version,
-                            run_mode="prod",
+                            doc=doc,
+                            rule_fact=rule_facts[0],
+                            llm_fact=llm_facts[0],
                             cleaner=cleaner,
-                            final_fact=final_fact,
-                            final_evidence=final_evidence,
-                            q_status=q_status,
-                            rev_warnings=rev_warnings,
-                            fields_added=fields_added,
-                            outcome=ProposalOutcome(candidate=None, status="ok", model="overlay-restore"),
+                            overlay_version=overlay_version,
+                            attachments=attachments,
                         )
-                    if new_rev is None:
-                        summary.skipped += 1
-                    else:
+                    if o_status == "restored" and new_rev is not None:
                         summary.restored += 1
                         summary.revisions.append(new_rev)
+                    elif o_status == "unchanged":
+                        summary.unchanged += 1
+                    elif o_status == "skipped":
+                        summary.skipped += 1
+                    else:
+                        summary.errors += 1
                 except Exception as exc:  # noqa: BLE001
                     log.warning("overlay persist failed snapshot=%s error=%s", snap_id, exc)
                     summary.errors += 1

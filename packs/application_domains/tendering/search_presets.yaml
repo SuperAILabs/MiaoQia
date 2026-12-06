@@ -18,7 +18,7 @@ search_presets:
       query:
         kind: notice
         domain: INF-PROC
-        notice_types: [tender, negotiation, consultation, inquiry]
+        notice_types: [tender, prequalification, negotiation, consultation, inquiry]
         exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
       time_windows:
         deadline_from_offset_days: 0
