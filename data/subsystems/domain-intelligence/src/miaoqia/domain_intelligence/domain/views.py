@@ -21,6 +21,7 @@ from .notice_projection import (
     _instant_dt,
     _is_inverted_deadline,
     _is_junk_brand,
+    _is_suppressed_noise_max_price,
     _matching_brands,
     _normalize_brand,
     _safe_buyer_name,
@@ -425,13 +426,9 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             raw_max_price = fact.get("max_price")
         max_price_field = _money_field(raw_max_price)
         if max_price_field is not None:
-            keep_max = True
-            if budget_field is not None and budget_field["currency"] == "CNY" and max_price_field["currency"] == "CNY":
-                b_dec = _cny_decimal(budget_field)
-                m_dec = _cny_decimal(max_price_field)
-                if b_dec is not None and b_dec > 0 and m_dec is not None and m_dec < b_dec * Decimal("0.05"):
-                    keep_max = False
-            if keep_max:
+            b_dec = _cny_decimal(budget_field, allow_multi_lot=True) if (budget_field and budget_field["currency"] == "CNY") else None
+            m_dec = _cny_decimal(max_price_field, allow_multi_lot=True) if max_price_field["currency"] == "CNY" else None
+            if not _is_suppressed_noise_max_price(m_dec, b_dec):
                 fields["max_price"] = max_price_field
 
         # Bid submission deadline: earliest valid non-inverted deadline on this lot.
@@ -467,7 +464,8 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             if isinstance(item.get("name"), dict) and isinstance(item["name"].get("value"), str):
                 p_item["name"] = {"value": item["name"]["value"]}
             raw_brand = _text_value(item.get("brand_required"))
-            if raw_brand and not _is_junk_brand(raw_brand):
+            norm_brand = _normalize_brand(raw_brand) if raw_brand else ""
+            if norm_brand and not _is_junk_brand(norm_brand):
                 p_item["brand_required"] = {"value": raw_brand}
             if isinstance(item.get("model_required"), dict) and isinstance(item["model_required"].get("value"), str):
                 p_item["model_required"] = {"value": item["model_required"]["value"]}

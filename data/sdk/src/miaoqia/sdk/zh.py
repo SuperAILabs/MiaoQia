@@ -80,6 +80,77 @@ def _fmt(v: Decimal) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
+_MULTI_LOT_LEAD_STRIP_RE = re.compile(
+    r"^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?"
+    r"(?:人民币|RMB|约)?\s*"
+)
+_MULTI_LOT_MARKER_RE = re.compile(
+    r"(?:"
+    r"第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)"
+    r"|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)"
+    r"|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+"
+    r")"
+)
+_MULTI_LOT_AMOUNT_RE = re.compile(
+    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+    r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
+)
+_MULTI_LOT_UNIT_RATE_AFTER_RE = re.compile(
+    r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩)",
+    re.IGNORECASE,
+)
+
+
+def parse_multi_lot_money_cny(text: str) -> Decimal | None:
+    """Sum explicit per-lot CNY amounts when raw text lists lot allocations without a leading total."""
+    if not isinstance(text, str):
+        return None
+    stripped = _MULTI_LOT_LEAD_STRIP_RE.sub("", text.strip(), count=1).strip()
+    if not stripped:
+        return None
+    matches = list(_MULTI_LOT_MARKER_RE.finditer(stripped))
+    if len(matches) < 2 or matches[0].start() != 0:
+        return None
+
+    total = Decimal(0)
+    for idx, marker in enumerate(matches):
+        seg_start = marker.end()
+        seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(stripped)
+        seg = stripped[seg_start:seg_end]
+        if idx == len(matches) - 1 and "。" in seg:
+            seg = seg.split("。", 1)[0]
+        seg_norm = seg.replace("，", ",").replace("（", "(").replace("）", ")")
+        amt_matches = list(_MULTI_LOT_AMOUNT_RE.finditer(seg_norm))
+        if not amt_matches:
+            return None
+        chosen: Decimal | None = None
+        for m in amt_matches:
+            if _MULTI_LOT_UNIT_RATE_AFTER_RE.match(seg_norm[m.end():]):
+                return None
+            unit_key = m.group(2) or m.group(3)
+            try:
+                val = Decimal(m.group(1).replace(",", "")) * UNITS[unit_key]
+            except (InvalidOperation, KeyError):
+                return None
+            prefix = seg_norm[max(0, m.start() - 12):m.start()]
+            has_incl = "含税" in prefix and "不含税" not in prefix
+            if has_incl:
+                chosen = val
+                break
+            if chosen is None:
+                chosen = val
+        if chosen is None or chosen <= 0:
+            return None
+        total += chosen
+    return total if total > 0 else None
+
+
+def parse_multi_lot_money(text: str) -> tuple[str, str] | None:
+    """Return (formatted CNY decimal string, 'CNY') when text is a multi-lot allocation without leading total."""
+    total = parse_multi_lot_money_cny(text)
+    return (_fmt(total), "CNY") if total is not None else None
+
+
 DATE = re.compile(
     r"(\d{4})\s*(?:年|-|/|\.)\s*(\d{1,2})\s*(?:月|-|/|\.)\s*(\d{1,2})\s*日?"
     r"(?:\s*(上午|下午)?\s*(\d{1,2})\s*(?:时|点|:|：)\s*(\d{1,2})?\s*(?:分)?\s*(?:(?::|：)\s*(\d{1,2})\s*秒?)?)?"

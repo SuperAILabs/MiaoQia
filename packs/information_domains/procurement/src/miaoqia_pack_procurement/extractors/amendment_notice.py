@@ -51,11 +51,34 @@ SKIP_LINE = re.compile(
     r"^(?:更正事项|变更事项|更正日期|变更日期|澄清日期|首次公告日期|原公告)[：:]"
 )
 ATTACHMENT_LINE = re.compile(r"^\s*(?:历史)?附件")
+_POSTPONE_DEADLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "bid_submission",
+        re.compile(
+            r"(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间|截标时间|递交截止时间)"
+            r"[^。\n]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;]{8,40})"
+        ),
+    ),
+    (
+        "bid_opening",
+        re.compile(
+            r"(?:开标时间|开启时间|评审时间)"
+            r"[^。\n]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;]{8,40})"
+        ),
+    ),
+    (
+        "doc_obtain_end",
+        re.compile(
+            r"(?:招标文件|采购文件|磋商文件|谈判文件)(?:获取|下载|发售|售卖)(?:截止)?时间"
+            r"[^。\n]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;]{8,40})"
+        ),
+    ),
+)
 
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.0"
+    version = "0.1.1"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -151,6 +174,7 @@ class AmendmentNoticeExtractor:
     @staticmethod
     def _deadlines(doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
         out: list[dict] = []
+        found_types: set[str] = set()
         for typ, labels in (
             (
                 "bid_submission",
@@ -166,4 +190,25 @@ class AmendmentNoticeExtractor:
             s = doc.find_labeled(labels)
             if s and (t := ctx.instant(s, pick_last=True)):
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
+                found_types.add(typ)
+        for typ, pat in _POSTPONE_DEADLINE_PATTERNS:
+            if typ in found_types:
+                continue
+            for b in doc.blocks:
+                if b["kind"] == "table":
+                    continue
+                text = b.get("text", "")
+                if ATTACHMENT_LINE.match(text):
+                    break
+                if m := pat.search(text):
+                    unit = TextUnit(text, b["index"])
+                    sub_raw = m.group(1)
+                    ltrim = len(sub_raw) - len(sub_raw.lstrip())
+                    rtrim = len(sub_raw.rstrip())
+                    if rtrim > ltrim:
+                        sub_span = unit.span(m.start(1) + ltrim, m.start(1) + rtrim)
+                        if (t := ctx.instant(sub_span, pick_last=True)) is not None:
+                            out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
+                            found_types.add(typ)
+                            break
         return out

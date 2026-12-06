@@ -604,4 +604,47 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 	if _, ok := s3.Items[0]["award_amount"]; ok {
 		t.Fatalf("did not expect award_amount on lot without award_amount: %+v", s3.Items[0])
 	}
+
+	// 4. Wave 6 P1-A②: Unpartitioned single-lot awarded project with lots=[] falls back to rights-checked notice_refs
+	//    to expose winners + award_amount in /sections/summary, and fails closed if award dependency is denied.
+	awardNtc := "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	tenderNtc := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA0"
+	f.versions[tenderNtc] = []map[string]any{notice(tenderNtc, t1)}
+	f.versions[awardNtc] = []map[string]any{{
+		"id": awardNtc, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"notice_type": "award", "title": text("无分包名中标结果公告"), "rights_tags": []any{"corpus:x"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"bid_results": []any{map[string]any{
+				"stage": "award", "is_winner": true, "price_kind": "total",
+				"bidder": map[string]any{"name_raw": "成都华润燃气设计有限公司"},
+				"price":  map[string]any{"value": "1490640", "currency": "CNY", "prov": singleProv},
+			}},
+		}},
+	}}
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["lots"] = []any{}
+		fact["notice_refs"] = []any{
+			map[string]any{"id": tenderNtc, "version": 1},
+			map[string]any{"id": awardNtc, "version": 1},
+		}
+	}
+	s4, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s4.Items) != 1 {
+		t.Fatalf("unpartitioned summary fallback failed: %+v err=%v", s4, err)
+	}
+	w4, _ := s4.Items[0]["winners"].([]any)
+	aw4, _ := s4.Items[0]["award_amount"].(map[string]any)
+	if len(w4) != 1 || aw4 == nil || aw4["value"] != "1490640" || aw4["prov"] == nil {
+		t.Fatalf("expected unpartitioned fallback winners + award_amount 1490640, got %+v", s4.Items[0])
+	}
+	f.deny[awardNtc] = "tnt_a"
+	if _, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20}); err == nil {
+		t.Fatalf("expected summary fallback to fail closed when award notice rights are denied")
+	}
+	delete(f.deny, awardNtc)
 }

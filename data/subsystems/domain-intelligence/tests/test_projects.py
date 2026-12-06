@@ -675,3 +675,58 @@ def test_wave5a_terminated_project_context_observed_at_single_lot_and_v2_resynth
     assert groups
     stages = [(u.get("display") or {}).get("project_stage") for u in units_page.items]
     assert stages and all(s == "terminated" for s in stages)
+
+
+def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh(plane):
+    """Wave 6-1: works+supervision isolates supervision lots/budget/stage, result amendment stages as awarded, and llm-cleaner v2 refreshes pp_."""
+    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.kernel import ids
+
+    assert projects.RULE == "procurement-project@0.6.0"
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1. Mixed works + supervision (EPC监理) keeps main works stage/lots/budget while isolating supervision lots/fees
+    works_t = copy.deepcopy(list(tender.facts))
+    works_t[0]["project_code"]["value"] = "W6-MIX-001"
+    works_t[0]["title"]["value"] = "怀远经开区汽车零部件产业园建设一期施工总承包招标公告"
+    works_t[0]["budget"] = {"value": "120000000", "currency": "CNY", "prov": prov}
+    works_t[0]["published_at"] = {"value": "2026-10-01T08:00:00Z", "precision": "second", "prov": prov}
+    works_t[0]["lots"] = [{"lot_key": "01", "name": {"value": "主厂房施工标段", "prov": prov}, "consortium_allowed": True}]
+
+    sup_aw = copy.deepcopy(list(award.facts))
+    sup_aw[0]["project_code"]["value"] = "W6-MIX-001"
+    sup_aw[0]["title"]["value"] = "怀远经开区汽车零部件产业园建设一期项目EPC监理中标结果公告"
+    sup_aw[0]["published_at"] = {"value": "2026-10-15T08:00:00Z", "precision": "second", "prov": prov}
+    sup_aw[0]["lots"] = [{"lot_key": "1", "name": {"value": "监理费率1%标段", "prov": prov}, "consortium_allowed": False}]
+
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w6-mix-w", facts=tuple(works_t)))
+    _materialize(plane, dataclasses.replace(award, id=ids.new("exr"), source_key="w6-mix-s", facts=tuple(sup_aw)))
+    (mix_proj,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-MIX-001"]
+    assert mix_proj["stage"] == "announced"
+    assert mix_proj["budget"]["value"] == "120000000"
+    assert len(mix_proj["lots"]) == 1 and mix_proj["lots"][0]["name"]["value"] == "主厂房施工标段"
+    assert mix_proj["lots"][0]["consortium_allowed"] is True
+
+    # 2. Result-amendment title sets project stage to awarded
+    assert projects.compute_project_stage([
+        {"id": "ntc_" + "A" * 26, "notice_type": "tender", "title": {"value": "某工程招标公告"}},
+        {"id": "ntc_" + "B" * 26, "notice_type": "amendment", "title": {"value": "某工程中标结果变更公告"}},
+    ]) == "awarded"
+
+    # 3. proc.llm-cleaner@0.7.1 v2 arriving on linked notice refreshes pp_ automatically WITHOUT requiring manual backfill!
+    t_llm_base = copy.deepcopy(list(tender.facts))
+    t_llm_base[0]["project_code"]["value"] = "W6-AUTO-001"
+    t_llm_base[0].pop("location", None)
+    t_llm_base[0]["lots"] = [{"lot_key": "01", "name": {"value": "核心交换机标包", "prov": prov}}]
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w6-auto-1", facts=tuple(t_llm_base)))
+    (auto_p1,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-AUTO-001"]
+    assert auto_p1["version"] == 1 and "location" not in auto_p1
+
+    t_llm_v2 = copy.deepcopy(t_llm_base)
+    t_llm_v2[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+    _materialize(plane, dataclasses.replace(
+        tender, id=ids.new("exr"), extractor="proc.llm-cleaner@0.7.1", source_key="w6-auto-1", facts=tuple(t_llm_v2),
+    ))
+    (auto_p2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-AUTO-001"]
+    assert auto_p2["version"] == 2 and auto_p2["location"]["code"] == "340100"

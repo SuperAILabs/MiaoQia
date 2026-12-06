@@ -496,3 +496,82 @@ def test_wave5b_range_end_amendment_deadlines_org_tail_and_category():
     assert normalize_procurement_category(None, "某医院超声设备维保服务采购") == "services"
     junk_doc = _doc("<p>招标人：包件名称</p>")
     assert clean_org_span(junk_doc.find_labeled(["招标人"])) is None
+
+
+def test_wave6_epc_supervision_shortlist_tender_sichuan_amt_multilot_and_amend_postpone():
+    from miaoqia_pack_procurement.extractors._common import normalize_procurement_category
+
+    # 1. EPC-监理 / 工程总承包-全过程咨询 -> services (unless explicit 施工及监理)
+    assert normalize_procurement_category("works", "怀远经开区汽车零部件产业园建设一期项目EPC监理招标公告") == "services"
+    assert normalize_procurement_category("works", "砀山县皖北区域大健康产业园项目（EPC）全过程咨询项目中标候选人公示") == "services"
+    assert normalize_procurement_category("works", "武汉天河站集疏运系统工程施工及监理EPC总承包") == "works"
+
+    # 2. 入围招标公告 routes cleanly to TenderNoticeExtractor (tender) and NOT ResultNoticeExtractor
+    shortlist_tender = _doc(
+        "<h1>通号（郑州）电气化局集团有限公司2026年第二批站前专业物资集中采购入围招标公告</h1>"
+        "<p>招标人：通号（郑州）电气化局集团有限公司</p>"
+    )
+    assert TenderNoticeExtractor().applies(shortlist_tender, {"source_id": "national-public-resources"}) is True
+    assert ResultNoticeExtractor().applies(shortlist_tender, {"source_id": "national-public-resources"}) is False
+    st_res, _ = _run_and_validate(TenderNoticeExtractor(), shortlist_tender)
+    assert st_res.facts[0]["notice_type"] == "tender"
+
+    # 3. Sichuan 中标金额（元/%） accepts numeric yuan (as price_kind=total) and rejects % fee rates
+    sc_award = _doc(
+        "<h1>江油市城乡燃气设施升级与智慧化改造项目设计中标结果公告</h1>"
+        "<table>"
+        "<tr><td>招标人</td><td>江油市住建局</td></tr>"
+        "<tr><td>中标人</td><td>成都华润燃气设计有限公司</td></tr>"
+        "<tr><td>中标金额（元/%）</td><td>1490640.000</td></tr>"
+        "</table>"
+    )
+    sc_res, _ = _run_and_validate(ResultNoticeExtractor(), sc_award)
+    sc_br = sc_res.facts[0]["lots"][0]["bid_results"][0]
+    assert sc_br["price"]["value"] == "1490640" and sc_br["price_kind"] == "total"
+
+    sc_rate = _doc(
+        "<h1>某费率招标项目中标结果公告</h1>"
+        "<table>"
+        "<tr><td>招标人</td><td>江油市住建局</td></tr>"
+        "<tr><td>中标人</td><td>某测绘公司</td></tr>"
+        "<tr><td>中标金额（元/%）</td><td>76.50%</td></tr>"
+        "</table>"
+    )
+    sr_res, _ = _run_and_validate(ResultNoticeExtractor(), sc_rate)
+    assert "price" not in sr_res.facts[0]["lots"][0]["bid_results"][0]
+
+    # 4. Multi-lot budget.raw summing (including 含税 preference, without double-counting 总预算...其中)
+    ml_doc1 = _doc(
+        "<h1>多包预算测试招标公告</h1>"
+        "<p>招标人：合肥市水务局</p>"
+        "<p>预算金额：第1包17.84万元;第2包33.45万元</p>"
+    )
+    ml_res1, _ = _run_and_validate(TenderNoticeExtractor(), ml_doc1)
+    assert ml_res1.facts[0]["budget"]["value"] == "512900"
+
+    ml_doc2 = _doc(
+        "<h1>标段含税不含税多包预算招标公告</h1>"
+        "<p>招标人：合肥市水务局</p>"
+        "<p>预算金额：标段1不含税13554000元,含税14773860元；标段2不含税9036000元,含税9849240元。本项目一年一签。</p>"
+    )
+    ml_res2, _ = _run_and_validate(TenderNoticeExtractor(), ml_doc2)
+    assert ml_res2.facts[0]["budget"]["value"] == "24623100"
+
+    ml_doc3 = _doc(
+        "<h1>带总预算前缀多包预算招标公告</h1>"
+        "<p>招标人：合肥市水务局</p>"
+        "<p>预算金额：本项目年度总预算85万元，其中一包预算42.5万元，二包预算42.5万元。</p>"
+    )
+    ml_res3, _ = _run_and_validate(TenderNoticeExtractor(), ml_doc3)
+    assert ml_res3.facts[0]["budget"]["value"] == "850000"
+
+    # 5. Free-text amendment postponement deadlines without colon labels
+    amd_free = _doc(
+        "<h1>合肥市某市政工程澄清更正公告</h1>"
+        "<p>招标人：合肥市水务局</p>"
+        "<p>一、更正内容</p>"
+        "<p>本项目原定投标文件递交截止时间及开标时间为2026年12月10日9时30分，现延期至2026年12月22日 14:30，请各潜在投标人悉知。</p>"
+    )
+    af_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_free)
+    af_ddls = {d["type"]: d["at"]["value"] for d in af_res.facts[0]["lots"][0]["deadlines"]}
+    assert af_ddls["bid_submission"] == "2026-12-22T06:30:00Z"

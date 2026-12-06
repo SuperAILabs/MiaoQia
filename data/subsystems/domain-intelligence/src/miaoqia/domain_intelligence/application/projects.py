@@ -15,10 +15,21 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads
 
-from ..domain.notice_projection import _instant_dt, is_junk_project_code, sanitize_published_at
+from ..domain.notice_projection import (
+    _EPC_TAIL_SERVICE_RE,
+    _JOINT_WORKS_SUP_RE,
+    _RESULT_AMEND_TITLE_RE,
+    _WORKS_CONSTRUCTION_EXEMPT_RE,
+    TERMINAL_DEADLINE_NOTICE_TYPES,
+    TERMINAL_PROJECT_STAGES,
+    _instant_dt,
+    derive_project_effective_deadlines,
+    is_junk_project_code,
+    sanitize_published_at,
+)
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.5.0"
+RULE = "procurement-project@0.6.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -132,6 +143,15 @@ _NOTICE_TYPE_TITLE_PRIORITY = {
 _ANCILLARY_SERVICE_TITLE_RE = re.compile(
     r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
 )
+
+
+def _is_pure_ancillary_title(title: str) -> bool:
+    t = title or ""
+    if not _ANCILLARY_SERVICE_TITLE_RE.search(t):
+        return False
+    if not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t):
+        return True
+    return bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
 _REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
 _ACTIVE_REOPEN_TYPES = frozenset({
     "tender", "prequalification", "inquiry", "consultation",
@@ -222,16 +242,23 @@ def _active_round_members_for(ordered: list[dict]) -> tuple[int, list[dict]]:
 
 
 def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:
-    def _key(n: dict) -> tuple[int, int, str, str]:
+    def _key(n: dict) -> tuple[int, int, int, str]:
         is_sel = 0 if n["id"] == selected["id"] else 1
-        is_anc = 1 if _ANCILLARY_SERVICE_TITLE_RE.search(((n.get("title") or {}).get("value") or "")) else 0
+        is_anc = 1 if _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 0
         is_tender = 0 if n.get("notice_type") in _TENDER_STAGE_TYPES else 1
         return (is_sel, is_anc, is_tender, n["id"])
     return sorted(members, key=_key)
 
 
+def _effective_member_type(m: dict) -> str | None:
+    nt = m.get("notice_type")
+    if nt == "amendment" and _RESULT_AMEND_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
+        return "award"
+    return nt
+
+
 def _derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> str | None:
-    types = {n.get("notice_type") for n in touching_notices}
+    types = {_effective_member_type(n) for n in touching_notices}
     if "acceptance" in types:
         results = {((n.get("acceptance") or {}).get("result") or "") for n in touching_notices if n.get("notice_type") == "acceptance"}
         if "failed" in results:
@@ -413,7 +440,7 @@ def _pick_project_budget(members: list[dict], selected_id: str) -> dict | None:
     ranked = sorted(
         members,
         key=lambda n: (
-            0 if not _ANCILLARY_SERVICE_TITLE_RE.search(((n.get("title") or {}).get("value") or "")) else 1,
+            0 if not _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 1,
             0 if n.get("notice_type") in _TENDER_STAGE_TYPES else 1,
             0 if n["id"] == selected_id else 1,
             n["id"],
@@ -422,26 +449,48 @@ def _pick_project_budget(members: list[dict], selected_id: str) -> dict | None:
     return next((m["budget"] for m in ranked if isinstance(m.get("budget"), dict)), None)
 
 
-def _build_project_body(members: list[dict], project_id: str) -> dict:
+def _build_project_body(members: list[dict], project_id: str, prev: dict | None = None) -> dict:
     ordered = sorted(
         {m["id"]: m for m in members}.values(),
         key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]),
     )
     round_idx, round_members = _active_round_members_for(ordered)
+    round_main = [
+        m for m in round_members if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+    ] or round_members
+    ord_main = [
+        m for m in ordered if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+    ] or ordered
     selected = _selected_title_member(round_members)
     stage = compute_project_stage(ordered)
-    body: dict = {
-        "stage": stage,
-        "title": selected["title"],
-        "buyer": selected["buyer"],
-        "project_code": selected["project_code"],
-        "notice_ids": [n["id"] for n in ordered],
-        "notice_refs": [{"id": n["id"], "version": n["version"]} for n in ordered],
-    }
+
     chron = sorted(
         ordered,
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
+    round_ids = {m["id"] for m in round_members}
+    prio = _prioritized_members(round_members, selected) + [
+        m for m in _prioritized_members(ordered, selected) if m["id"] not in round_ids
+    ]
+    buyer = (
+        selected.get("buyer")
+        or next((m["buyer"] for m in prio if isinstance(m.get("buyer"), dict)), None)
+        or (prev.get("buyer") if isinstance(prev, dict) else None)
+    )
+    project_code = (
+        selected.get("project_code")
+        or next((m["project_code"] for m in prio if isinstance(m.get("project_code"), dict)), None)
+        or (prev.get("project_code") if isinstance(prev, dict) else None)
+    )
+    body: dict = {
+        "stage": stage,
+        "title": selected["title"],
+        "buyer": buyer,
+        "notice_ids": [n["id"] for n in ordered],
+        "notice_refs": [{"id": n["id"], "version": n["version"]} for n in ordered],
+    }
+    if project_code is not None:
+        body["project_code"] = project_code
     first_pub = next(
         (n["published_at"] for n in chron if isinstance(n.get("published_at"), dict) and _valid_member_pub_dt(n) is not None),
         None,
@@ -449,23 +498,21 @@ def _build_project_body(members: list[dict], project_id: str) -> dict:
     if first_pub is not None:
         body["first_published_at"] = first_pub
 
-    round_ids = {m["id"] for m in round_members}
-    prio = _prioritized_members(round_members, selected) + [
-        m for m in _prioritized_members(ordered, selected) if m["id"] not in round_ids
-    ]
     for field in ("trading_system", "method", "procurement_category", "approval_code", "agency", "project_owner", "location"):
         val = next((m[field] for m in prio if m.get(field) is not None), None)
         if val is not None:
             body[field] = val
 
-    # Budget: prefer main tender-stage notices in active round, falling back to earlier round only if absent
-    budget = _pick_project_budget(round_members, selected["id"])
-    if budget is None and len(round_members) < len(ordered):
+    # Budget: prefer main tender-stage notices in active round (excluding ancillary supervision when main works exist)
+    budget = _pick_project_budget(round_main, selected["id"])
+    if budget is None and len(round_main) < len(ord_main):
+        budget = _pick_project_budget(ord_main, selected["id"])
+    if budget is None and len(ord_main) < len(ordered):
         budget = _pick_project_budget(ordered, selected["id"])
     if budget is not None:
         body["budget"] = budget
 
-    body["lots"] = _merge_project_lots(round_members, project_id, round_idx)
+    body["lots"] = _merge_project_lots(round_main, project_id, round_idx)
     return body
 
 
@@ -474,7 +521,7 @@ def _selected_title_member(members) -> dict:
     return min(
         members,
         key=lambda n: (
-            1 if _ANCILLARY_SERVICE_TITLE_RE.search(((n.get("title") or {}).get("value") or "")) else 0,
+            1 if _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 0,
             _NOTICE_TYPE_TITLE_PRIORITY.get(n["notice_type"], 5),
             _member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc),
             n["id"],
@@ -484,11 +531,15 @@ def _selected_title_member(members) -> dict:
 
 def compute_project_stage(members) -> str:
     """Compute order-independent canonical project stage across all linked notices."""
-    types = {m.get("notice_type") for m in members}
+    main = [
+        m for m in members if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+    ]
+    eff_members = main or list(members)
+    types = {_effective_member_type(m) for m in eff_members}
     if "acceptance" in types:
         results = {
             ((m.get("acceptance") or {}).get("result") or "")
-            for m in members if m.get("notice_type") == "acceptance"
+            for m in eff_members if m.get("notice_type") == "acceptance"
         }
         if "failed" in results:
             return "acceptance_failed"
@@ -502,15 +553,15 @@ def compute_project_stage(members) -> str:
     if types & {"termination", "failure"}:
         term_dts = [
             dt
-            for m in members
+            for m in eff_members
             if m.get("notice_type") in ("termination", "failure")
             and (dt := _member_order_dt(m)) is not None
         ]
         if term_dts:
             t_end = max(term_dts)
             reopened_types: set[str] = set()
-            for m in members:
-                nt = m.get("notice_type")
+            for m in eff_members:
+                nt = _effective_member_type(m)
                 if nt not in _ACTIVE_REOPEN_TYPES:
                     continue
                 mdt = _member_order_dt(m)
@@ -622,7 +673,13 @@ def _has_any_prior_link_row(conn, notice_id: str, version: int) -> bool:
     """), {"n": notice_id, "v": version}).scalar_one())
 
 
-def _sync_notices_current_project(conn, project_id: str, project: dict) -> None:
+def _sync_notices_current_project(
+    conn,
+    project_id: str,
+    project: dict,
+    *,
+    members: list[dict] | tuple[dict, ...] | None = None,
+) -> None:
     notice_ids = list(project.get("notice_ids") or ())
     if not notice_ids:
         return
@@ -636,6 +693,25 @@ def _sync_notices_current_project(conn, project_id: str, project: dict) -> None:
         """),
         {"pid": project_id, "stage": project["stage"], "cnt": len(notice_ids), "ids": notice_ids},
     )
+    if members and project.get("stage") not in TERMINAL_PROJECT_STAGES:
+        eff_deadlines = derive_project_effective_deadlines(project.get("stage"), members)
+        eff_bid_str = eff_deadlines.get("bid_submission_at")
+        if eff_bid_str:
+            eff_bid_dt = datetime.fromisoformat(eff_bid_str.replace("Z", "+00:00"))
+            conn.execute(
+                text("""
+                    UPDATE dom_proc_notices_current
+                    SET bid_submission_at = :eff_bid
+                    WHERE fact_id = ANY(:ids)
+                      AND bid_submission_at IS NULL
+                      AND notice_type <> ALL(:term_types)
+                """),
+                {
+                    "eff_bid": eff_bid_dt,
+                    "ids": notice_ids,
+                    "term_types": list(TERMINAL_DEADLINE_NOTICE_TYPES),
+                },
+            )
 
 
 def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = None):
@@ -655,14 +731,19 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     {"p": prior_pid, "v": prev["version"]}).scalars().all()
                 if notice["id"] in {m["id"] for m in members}:
                     updated_members = [m for m in members if m["id"] != notice["id"]] + [notice]
-                    if compute_project_stage(updated_members) != prev.get("stage"):
+                    stage_diff = compute_project_stage(updated_members) != prev.get("stage")
+                    prev_code = ((prev.get("project_code") or {}).get("value") or "").strip()
+                    new_code = ((notice.get("project_code") or {}).get("value") or "").strip()
+                    conflicting_code = bool(prev_code and new_code and prev_code != new_code)
+                    is_llm_clean = str(getattr(revision, "extractor", "")).startswith("proc.llm-cleaner@")
+                    if stage_diff or (is_llm_clean and not conflicting_code):
                         project = _write_project(conn, revision, notice, prior_pid, members, prev, proj_row.source_id, proj_row.source_key)
                         active_project = project or prev
                         project_id = prior_pid
                         identity, status = None, "confirmed"
                         stage_refreshed = True
                         if active_project:
-                            _sync_notices_current_project(conn, project_id, active_project)
+                            _sync_notices_current_project(conn, project_id, active_project, members=updated_members)
                         if project and prev.get("stage") != project["stage"]:
                             _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                                   **{"from": prev.get("stage"), "to": project["stage"]})
@@ -693,7 +774,8 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
         project = _write_project(conn, revision, notice, project_id, members, prev, namespace, lock)
         active_project = project or prev
         if active_project:
-            _sync_notices_current_project(conn, project_id, active_project)
+            merged_members = list({m["id"]: m for m in [*members, notice]}.values())
+            _sync_notices_current_project(conn, project_id, active_project, members=merged_members)
         if project and (not prev or prev["stage"] != project["stage"]):
             _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                   **{"from": prev["stage"] if prev else None, "to": project["stage"]})
@@ -733,7 +815,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
 def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
     members = sorted({m["id"]: m for m in [*members, notice]}.values(), key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]))
-    body = _build_project_body(members, project_id)
+    body = _build_project_body(members, project_id, prev=prev)
     rights = sorted({tag for n in members for tag in n["rights_tags"]})
     derivation = hashlib.sha256(json.dumps([RULE, [(n["id"], n["version"]) for n in members]],
                                           sort_keys=True).encode()).hexdigest()
@@ -790,7 +872,8 @@ def refresh_enriched_member(conn, revision, notice, receipt):
         project = _write_project(conn, revision, notice, project_id, members, prev, row.source_id, row.source_key)
         active = project or prev
         if active:
-            _sync_notices_current_project(conn, project_id, active)
+            merged_members = list({m["id"]: m for m in [*members, notice]}.values())
+            _sync_notices_current_project(conn, project_id, active, members=merged_members)
     reason = {"rule": RULE, "enrichment_receipt": receipt, "source_base_version": base["version"],
               "project_version": project["version"] if project else None}
     conn.execute(text("INSERT INTO dom_notice_links VALUES (:n,:v,:p,:s,CAST(:r AS jsonb))"),

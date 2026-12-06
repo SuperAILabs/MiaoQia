@@ -27,6 +27,7 @@ RESULT_KINDS = ("award", "candidate", "framework")
 NOT_RESULT = re.compile(
     r"(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同)(?:结果)?(?:公告|公示|通知|函)"
     r"|(?:中标|成交|结果|候选人|候选供应商|入围)(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|取消)(?:公告|公示|通知|函)?"
+    r"|入围(?:公开)?(?:招标|采购|遴选|比选|磋商|谈判|询价|询比)公告"
     r"|采购意向|招标计划(?:公开|公告|公示)?"
 )   # 结果的更正与其他阶段由各自解析器处理
 BODY_CANDIDATE_HEAD = re.compile(
@@ -61,7 +62,7 @@ KV_AWARD_WINNER = re.compile(
 )
 KV_AWARD_PRICE = re.compile(
     r"^(?:中标价|中标金额|中标价格|成交金额|成交价|中标[（(]成交[)）]金额|投标报价|中标总价)"
-    r"(?:[（(](?:人民币)?(亿元|万元|元)[)）])?$"
+    r"(?:[（(](?:人民币)?(亿元|万元|元)(?:\s*[/／]\s*[%％])?[)）])?$"
 )
 KV_CANDIDATE_LABEL = re.compile(
     r"^(?:第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?"
@@ -90,7 +91,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.2"
+    version = "0.2.3"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -478,8 +479,14 @@ class ResultNoticeExtractor:
                         val = _next_row_value(row, c, cell)
                         if val is None:
                             continue
+                        val_text = val.text.strip()
+                        if any(tok in val_text for tok in ("%", "％", "费率", "折扣", "下浮", "让利")):
+                            continue
+                        if "/" in label and is_unit_rate_price(val_text):
+                            continue
                         unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
-                        is_unit = is_unit_rate_price(val.text, header=label)
+                        clean_header = re.sub(r"[/／]\s*[%％]", "", label)
+                        is_unit = is_unit_rate_price(val_text, header=clean_header)
                         if (money := self._money(ctx, val, default_unit=unit)) is not None:
                             if needs_winner_price:
                                 pending_result["price"] = money

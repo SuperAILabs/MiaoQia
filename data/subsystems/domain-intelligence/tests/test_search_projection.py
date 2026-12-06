@@ -1305,3 +1305,109 @@ def test_wave5b_projection_hygiene_and_go_python_parity():
         )
         == "320321"
     )
+
+
+def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg_factory):
+    """Wave 6 search projection & Python-Go parity: multi-lot raw sum, control price preference, EPC-监理, brands, result-amendment, Anhui-Hefei mirror dedup."""
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        derive_fallback_project_stage,
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+    from miaoqia.kernel import ids
+
+    # 1. Single-lot works budget > 1.5*max_price prefers control price as effective_amount_cny (and keeps works budget_cny),
+    #    while EPC-监理 normalizes to services with >=500M service budget suppressed and valid max_price preserved.
+    works_invest = {
+        "id": "ntc_" + "A" * 26, "version": 1, "notice_type": "tender",
+        "procurement_category": "works",
+        "title": {"value": "景德镇市中山南路历史文化遗产保护利用项目招标公告"},
+        "budget": {"value": "2000000000", "currency": "CNY", "raw": "200000万元"},
+        "max_price": {"value": "13250000", "currency": "CNY", "raw": "1325.00万元"},
+        "lots": [{"lot_key": "1", "items": [{"name": {"value": "设备"}, "brand_required": {"value": "国产化、FibroScan、Center、XX制衣总厂、深圳开立、联想智慧科技、上海联影医疗科技有限公司"}}]}],
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    m1 = extract_search_metadata_fields(works_invest)
+    assert m1["procurement_category"] == "works"
+    assert m1["budget_cny"] == 2000000000.0
+    assert m1["max_price_cny"] == 13250000.0
+    assert m1["effective_amount_cny"] == 13250000.0
+    assert m1["brands"] == ["开立", "联想", "联影"]
+
+    epc_sup = {
+        "id": "ntc_" + "C" * 26, "version": 1, "notice_type": "tender",
+        "procurement_category": "works",
+        "title": {"value": "怀远经开区汽车零部件产业园建设一期项目EPC监理招标公告"},
+        "budget": {"value": "2000000000", "currency": "CNY", "raw": "200000万元"},
+        "max_price": {"value": "13250000", "currency": "CNY", "raw": "1325.00万元"},
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    m_epc = extract_search_metadata_fields(epc_sup)
+    assert m_epc["procurement_category"] == "services"
+    assert "budget_cny" not in m_epc
+    assert m_epc["max_price_cny"] == 13250000.0
+    assert m_epc["effective_amount_cny"] == 13250000.0
+
+    # 2. Multi-lot budget.raw historical sum + result-amendment stage
+    ml_amd = {
+        "id": "ntc_" + "B" * 26, "version": 1, "notice_type": "amendment",
+        "title": {"value": "固镇县公安局机房搬迁及改造项目采购结果变更公告"},
+        "budget": {"value": "178400", "currency": "CNY", "raw": "第1包17.84万元;第2包33.45万元"},
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    m2 = extract_search_metadata_fields(ml_amd)
+    c2 = extract_notice_current(ml_amd, source_id="anhui-government-procurement-spa")
+    assert m2["budget_cny"] == 512900.0 and float(c2["budget_cny"]) == 512900.0
+    assert derive_fallback_project_stage(ml_amd) == "awarded" and c2["project_stage"] == "awarded"
+
+    # 3. Cross-source mirror dedup (anhui-ggzy-construction <-> hefei-ggzy-engineer)
+    dsns, operator = pg_factory(), pg_factory()
+    db.migrate(dsns["owner"], ACQ_MIGRATIONS)
+    reader_name = urlsplit(dsns["app"]).username
+    operator_name = urlsplit(operator["app"]).username
+    provision(dsns["owner"], reader_name, operator_name)
+    with psycopg.connect(dsns["owner"]) as conn:
+        for sid in ("anhui-ggzy-construction", "hefei-ggzy-engineer"):
+            conn.execute("INSERT INTO acq_sources(source_id,handler,access) VALUES (%s,'test:Handler','{}') ON CONFLICT DO NOTHING", (sid,))
+    reader = Registry(dsns["app"])
+    try:
+        with reqctx.use(CTX):
+            reader.ensure_reader()
+
+        art_t = replace(
+            corpus_artifact(CORPUS / "official-building-tender-20261026"),
+            source_id="hefei-ggzy-engineer", source_key="mirror-hefei-1",
+            rights_tags=["public:hefei-ggzy-engineer"],
+        )
+        art_a = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="anhui-ggzy-construction", source_key="mirror-anhui-1",
+            rights_tags=["public:anhui-ggzy-construction"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rt_id = plane[2].ingest(conn, art_t).revisions[0]
+            ra_id = plane[2].ingest(conn, art_a).revisions[0]
+        rev_t = plane[3].extractions.revision(rt_id)
+        rev_a = plane[3].extractions.revision(ra_id)
+        _materialize(plane, rev_t)
+        _materialize(plane, rev_a)
+
+        events = _facts_events(plane)
+        hefei_notice_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
+        anhui_notice_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:anhui-ggzy-construction" in e["data"]["rights_tags"])
+
+        # When BOTH mirrors are approved -> identical grp:anhui-ggzy:main:... key & hefei reconciles stage -> awarded!
+        both_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["anhui-ggzy-construction", "hefei-ggzy-engineer"])))
+        mut_h = _mutations(both_handle, hefei_notice_ev)[0]
+        mut_a = _mutations(both_handle, anhui_notice_ev)[0]
+        assert mut_h["project_group_key"].startswith("grp:anhui-ggzy:main:")
+        assert mut_h["project_group_key"] == mut_a["project_group_key"]
+        assert mut_h["project_stage"] == "awarded"
+
+        # When ONLY hefei is approved -> falls back cleanly to its own pp_ without mirror group leak!
+        only_hefei_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer"])))
+        mut_h_only = _mutations(only_hefei_handle, hefei_notice_ev)[0]
+        assert mut_h_only["project_group_key"].startswith("pp_")
+    finally:
+        reader.close()
+    assert mut_h_only["project_stage"] == "announced"

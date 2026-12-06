@@ -1,9 +1,11 @@
 """独立数据清洗与增强流水线测试：迁移 0002、阶段 A 历史重提取、阶段 B LLM 清洗与下游物化。"""
 from __future__ import annotations
 
+import copy
 import json
 import threading
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -2147,3 +2149,110 @@ def test_clean_080_uses_rule_base_over_070_and_retracts_pure_llm_non_procurement
         assert rev_b[1] == []
         assert rev_b[2] == "suspect"
         assert cleaning_mod.DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.8.0"
+
+
+def test_wave6_restore_llm_overlays_zero_tokens_and_cli(cleaning_env, monkeypatch):
+    """Wave 6-0: zero-token restore_llm_overlays recovers overwritten @0.6.0 model fields without re-importing rule junk."""
+    from miaoqia.evidence import clean as clean_cli
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.evidence.application.cleaning import reextract_rule_upgrades, restore_llm_overlays
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+    from miaoqia.evidence.extensions import packs as ext_packs
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.validation import evidence_links
+
+    database, store, pipeline, dsns = cleaning_env
+    html = (
+        "<html><body>"
+        "<h1>合肥市某智慧安防改造项目中标结果公告</h1>"
+        "<p>采购人：合肥市公安局  项目编号：HF-2026-W6</p>"
+        "<p>预算金额：3000000元</p>"
+        "<p>中标人：中电科数字科技有限公司</p>"
+        "</body></html>"
+    )
+    art = Artifact(
+        source_id="anhui-ggzy-construction",
+        source_key="notice:wave6-overlay",
+        media_type="text/html",
+        raw=html.encode("utf-8"),
+        rights_tags=("public:anhui-ggzy-construction",),
+        observed_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+    )
+    pipeline = Pipeline(store, ext_packs.load(PACKS))
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing = pipeline.ingest(conn, art)
+    sid = ing.snapshot_ref
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        doc_ref = conn.execute(text("SELECT document_ref FROM evd_snapshots WHERE id = :s"), {"s": sid}).scalar_one()
+        doc_dict = json.loads(store.get(doc_ref).decode("utf-8"))
+        doc_dict["snapshot_ref"] = sid
+        doc = Document(doc_dict)
+
+        # Simulate historical 0.6.0 revision: valid model decision_brief + poisoned legacy 0.2.1 agency ("名称：毒化")
+        r_old = conn.execute(
+            text("SELECT id, facts, created_at FROM evd_extraction_revisions WHERE snapshot_id = :s"), {"s": sid}
+        ).one()
+        ev_refs = conn.execute(text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"), {"s": sid}).scalars().all()
+        base_f = copy.deepcopy(r_old[1][0])
+        mctx = ExtractionContext(doc, "proc.llm-cleaner@0.6.0")
+        brief_span = doc.block_span(0)
+        brief_field = {
+            "summary": "合肥市公安局招标智慧安防改造项目，预算300万元。",
+            "prov": mctx.prov(brief_span, confidence=0.85, method="model"),
+        }
+        hist_llm = copy.deepcopy(base_f)
+        hist_llm["decision_brief"] = brief_field
+        hist_llm["agency"] = {
+            "name_raw": "名称：毒化代理机构",
+            "prov": {"evidence_ref": ev_refs[0], "method": "rule", "confidence": 0.9, "extractor": "proc.result-notice@0.2.1"},
+        }
+        for ref in mctx.evidence.values():
+            conn.execute(
+                text("INSERT INTO evd_evidence_refs VALUES (:i, :s, :p, CAST(:l AS jsonb), :q) ON CONFLICT (id) DO NOTHING"),
+                {"i": ref["id"], "s": ref["snapshot_ref"], "p": ref["pipeline_version"], "l": json.dumps(ref["locator"]), "q": ref["quote_hash"]},
+            )
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('A', 26), :s, 'proc.llm-cleaner@0.6.0', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, :ts)"),
+            {"s": sid, "f": json.dumps([hist_llm], ensure_ascii=False), "ts": r_old[2] + timedelta(milliseconds=1)},
+        )
+        # Newer rule upgrade proc.result-notice@0.2.3 then overwrote latest_rev without decision_brief!
+        rule_v2 = copy.deepcopy(base_f)
+        rule_v2.pop("decision_brief", None)
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES ('exr_' || repeat('B', 26), :s, 'proc.result-notice@0.2.3-sim', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, :ts)"),
+            {"s": sid, "f": json.dumps([rule_v2], ensure_ascii=False), "ts": r_old[2] + timedelta(milliseconds=2)},
+        )
+
+    time.sleep(0.02)
+    # Restore at zero tokens via restore_llm_overlays
+    res = restore_llm_overlays(database, store, PACKS, limit=10)
+    assert res.scanned == 1 and res.restored == 1 and res.errors == 0
+    # Second run is completely idempotent via evd_cleaning_runs / revision uniqueness
+    res2 = restore_llm_overlays(database, store, PACKS, limit=10)
+    assert res2.scanned == 0 and res2.restored == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        latest = conn.execute(
+            text("SELECT extractor, facts FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"s": sid},
+        ).one()
+        assert latest[0] == "proc.llm-cleaner@0.7.1"
+        lf = latest[1][0]
+        assert lf["decision_brief"]["summary"] == "合肥市公安局招标智慧安防改造项目，预算300万元。"
+        assert "agency" not in lf  # Legacy rule junk must NOT be re-imported!
+        stored_refs = set(conn.execute(text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"), {"s": sid}).scalars().all())
+        assert {ref for _, ref in evidence_links([lf])} <= stored_refs
+        cr = conn.execute(
+            text("SELECT status, prompt_tokens, completion_tokens FROM evd_cleaning_runs WHERE snapshot_id = :s AND cleaner_version = 'proc.llm-cleaner@0.7.1'"),
+            {"s": sid},
+        ).one()
+        assert tuple(cr) == ("cleaned", 0, 0)
+
+    # CLI wiring smoke check (--restore-overlays without LLM env vars + --snapshot-ids allowlist)
+    monkeypatch.setenv("MIAOQIA_EVIDENCE_DB_DSN", dsns["owner"])
+    monkeypatch.setenv("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR", str(store.root))
+    monkeypatch.setenv("MIAOQIA_PACKS_DIR", str(PACKS))
+    assert clean_cli.main(["--restore-overlays", "--packs", str(PACKS), "--snapshot-ids", sid, "--limit", "5"]) == 0
+    assert clean_cli.main(["--restore-overlays", "--packs", str(PACKS), "--snapshot-ids", "", "--limit", "5"]) == 0
+    assert reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], limit=5).scanned == 0

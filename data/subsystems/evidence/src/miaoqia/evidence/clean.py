@@ -48,6 +48,7 @@ from .application.cleaning import (
     cleaning_stats,
     reextract_legacy_snapshots,
     reextract_rule_upgrades,
+    restore_llm_overlays,
 )
 from .application.pipeline import Pipeline
 from .extensions import packs
@@ -90,18 +91,25 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 0A: deterministically re-normalize and re-extract doc.html-dev@0.1.0 snapshots (0 tokens)")
     ap.add_argument("--reextract-rules", action="store_true",
                     help="Stage 0B: run newly added/updated deterministic extractors on existing snapshots (0 tokens)")
+    ap.add_argument("--restore-overlays", action="store_true",
+                    help="Stage 0C: deterministically restore model-only enrichments overwritten by rule upgrades (0 tokens)")
     ap.add_argument("--include-unmatched", action="store_true",
                     help="With --reextract-rules, also scan snapshots without prior deterministic rule revisions")
     ap.add_argument("--clean-llm", action="store_true",
                     help="Stage 1: run decoupled Extract-then-Verify full-field LLM cleaning via OpenAI Responses API")
     ap.add_argument("--stats", action="store_true",
                     help="Print JSON telemetry summary of evd_cleaning_runs and legacy snapshot backlog")
-    ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run")
+    ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run (0 means unlimited for --restore-overlays)")
     ap.add_argument("--source-id", help="Optional source_id filter")
+    ap.add_argument("--snapshot-ids", help="Optional comma-separated snapshot_id allowlist (for targeted --reextract-rules / --restore-overlays)")
     ap.add_argument("--retry-errors", action="store_true",
                     help="With --clean-llm, also retry snapshots previously recorded with status='error'")
     ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
                     help=f"Extractor version tag for LLM cleaning revisions (default: {DEFAULT_CLEANER_VERSION})")
+    ap.add_argument("--overlay-version", default="proc.llm-cleaner@0.7.1",
+                    help="Extractor version tag for restored overlay revisions (default: proc.llm-cleaner@0.7.1)")
+    ap.add_argument("--overlay-batch-size", type=int, default=200,
+                    help="Batch size per scan page for --restore-overlays (1..500, default: 200)")
     ap.add_argument("--mode", choices=VALID_CLEAN_MODES, default=_env_clean_mode(),
                     help="LLM cleaning routing mode: dev (budget-capped sampling) or prod (full coverage)")
     ap.add_argument("--daily-token-budget", type=int, default=None,
@@ -113,9 +121,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     args = ap.parse_args(argv)
 
-    modes = sum(map(bool, (args.reextract_legacy, args.reextract_rules, args.clean_llm, args.stats)))
+    modes = sum(map(bool, (args.reextract_legacy, args.reextract_rules, args.restore_overlays, args.clean_llm, args.stats)))
     if modes != 1:
-        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --clean-llm, or --stats")
+        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --restore-overlays, --clean-llm, or --stats")
 
     dsn = os.environ.get("MIAOQIA_EVIDENCE_DB_DSN")
     if not dsn:
@@ -156,6 +164,11 @@ def main(argv: list[str] | None = None) -> int:
         limit = args.limit if args.limit is not None else 500
         if not 1 <= limit <= 5000:
             ap.error("--limit for --reextract-rules must be between 1 and 5000")
+        target_sids = (
+            [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
+            if args.snapshot_ids is not None
+            else None
+        )
         database = db.Database(dsn)
         try:
             store = open_object_store(objects, read_only=True)
@@ -167,6 +180,34 @@ def main(argv: list[str] | None = None) -> int:
                 limit=limit,
                 source_id=args.source_id,
                 include_unmatched=args.include_unmatched,
+                snapshot_ids=target_sids,
+            )
+        finally:
+            database.close()
+        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+        return 0
+
+    if args.restore_overlays:
+        limit = args.limit if args.limit is not None else 0
+        if limit < 0:
+            ap.error("--limit for --restore-overlays must be >= 0")
+        target_sids = (
+            [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
+            if args.snapshot_ids is not None
+            else None
+        )
+        database = db.Database(dsn)
+        try:
+            store = open_object_store(objects, read_only=True)
+            summary = restore_llm_overlays(
+                database,
+                store,
+                args.packs,
+                limit=limit,
+                batch_size=args.overlay_batch_size,
+                source_id=args.source_id,
+                snapshot_ids=target_sids,
+                overlay_version=args.overlay_version,
             )
         finally:
             database.close()

@@ -241,6 +241,10 @@ _PURE_ENG_SERVICE_TITLE_RE = re.compile(
 _WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
 )
+_EPC_TAIL_SERVICE_RE = re.compile(
+    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
+)
+_JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
 _WORKS_INFER_TITLE_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程"
     r"|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
@@ -268,7 +272,8 @@ def normalize_procurement_category(
     """Normalize explicit procurement_category and infer unambiguous missing categories symmetrically."""
     cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
     t = title or ""
-    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t))
+    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
     if cat == "works" and is_pure_eng_svc:
         return "services"
     if cat in ("goods", "works", "services"):
@@ -291,7 +296,8 @@ def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_
     if not isinstance(money_obj, dict) or money_obj.get("currency") != "CNY":
         return False
     t = title or ""
-    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t)):
+    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc)):
         return False
     try:
         from decimal import Decimal

@@ -2026,8 +2026,9 @@ func TestPublicSearchPrimaryEvidenceID(t *testing.T) {
 	evTitle := "ev_01AAAAAAAAAAAAAAAAAAAAAAA1"
 	evBudget := "ev_01AAAAAAAAAAAAAAAAAAAAAAA2"
 	evLot := "ev_01AAAAAAAAAAAAAAAAAAAAAAA3"
+	evAward := "ev_01AAAAAAAAAAAAAAAAAAAAAAA4"
 
-	// 1) Unlinked notice (ProjectLink == nil) exposes title prov primary_evidence_id
+	// 1) Unlinked notice prioritizes substantive amount (budget) ahead of title
 	var f1 publicFactFields
 	if err := json.Unmarshal([]byte(`{
 		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
@@ -2038,48 +2039,63 @@ func TestPublicSearchPrimaryEvidenceID(t *testing.T) {
 		t.Fatal(err)
 	}
 	h1 := buildNoticeHit(ref, f1)
-	if h1.Summary == nil || h1.Summary.ProjectID != "" || h1.Summary.PrimaryEvidenceID != evTitle {
-		t.Fatalf("expected unlinked primary_evidence_id=%s, got %+v", evTitle, h1.Summary)
+	if h1.Summary == nil || h1.Summary.ProjectID != "" || h1.Summary.PrimaryEvidenceID != evBudget {
+		t.Fatalf("expected substantive budget primary_evidence_id=%s, got %+v", evBudget, h1.Summary)
 	}
 
-	// 2) Linked notice rejects non-ev_ ID (e.g. req_...) on title and falls back to budget -> lots
+	// 2) Award/bid result price beats budget/buyer/title
 	var f2 publicFactFields
 	if err := json.Unmarshal([]byte(`{
 		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
-		"notice_type":"tender",
-		"title":{"value":"某工程招标公告","prov":{"confidence":0.9,"method":"rule","evidence_ref":"req_01AAAAAAAAAAAAAAAAAAAAAAA1"}},
-		"budget":{"value":"200000","currency":"CNY","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evBudget+`"}}
+		"notice_type":"award",
+		"title":{"value":"某工程中标公告","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evTitle+`"}},
+		"budget":{"value":"200000","currency":"CNY","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evBudget+`"}},
+		"award_amount":{"value":"185000","currency":"CNY","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evAward+`"}}
 	}`), &f2); err != nil {
 		t.Fatal(err)
 	}
 	h2 := buildNoticeHit(ref, f2)
-	if h2.Summary == nil || h2.Summary.PrimaryEvidenceID != evBudget {
-		t.Fatalf("expected budget fallback %s, got %+v", evBudget, h2.Summary)
+	if h2.Summary == nil || h2.Summary.PrimaryEvidenceID != evAward {
+		t.Fatalf("expected award_amount primary_evidence_id=%s, got %+v", evAward, h2.Summary)
 	}
 
-	// 3) Lot provenance fallback when top-level fields lack valid ev_
+	// 3) Lot requirement provenance beats fallback title when top-level amounts are absent
 	var f3 publicFactFields
 	if err := json.Unmarshal([]byte(`{
 		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
 		"notice_type":"tender",
-		"title":{"value":"标包溯源测试","prov":{"confidence":0.9,"method":"rule","evidence_ref":"invalid"}},
+		"title":{"value":"标包溯源测试","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evTitle+`"}},
 		"lots":[{"lot_key":"1","requirements":[{"kind":"qualification","text":{"value":"一级建造师","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evLot+`"}}}]}]
 	}`), &f3); err != nil {
 		t.Fatal(err)
 	}
 	h3 := buildNoticeHit(ref, f3)
 	if h3.Summary == nil || h3.Summary.PrimaryEvidenceID != evLot {
-		t.Fatalf("expected lot fallback %s, got %+v", evLot, h3.Summary)
+		t.Fatalf("expected lot fallback %s ahead of title, got %+v", evLot, h3.Summary)
 	}
 
-	// 4) Empty when no valid ev_ exists anywhere
+	// 4) Title serves as final fallback when no other field has valid ev_
 	var f4 publicFactFields
-	if err := json.Unmarshal([]byte(`{"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],"title":{"value":"无证据"}}`), &f4); err != nil {
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"仅标题证据","prov":{"confidence":0.9,"method":"rule","evidence_ref":"`+evTitle+`"}}
+	}`), &f4); err != nil {
 		t.Fatal(err)
 	}
 	h4 := buildNoticeHit(ref, f4)
-	if h4.Summary != nil {
-		t.Fatalf("expected nil summary with no valid fields other than title, got %+v", h4.Summary)
+	if h4.Summary == nil || h4.Summary.PrimaryEvidenceID != evTitle {
+		t.Fatalf("expected title fallback %s, got %+v", evTitle, h4.Summary)
+	}
+
+	// 5) Empty when no valid ev_ exists anywhere
+	var f5 publicFactFields
+	if err := json.Unmarshal([]byte(`{"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],"title":{"value":"无证据"}}`), &f5); err != nil {
+		t.Fatal(err)
+	}
+	h5 := buildNoticeHit(ref, f5)
+	if h5.Summary != nil {
+		t.Fatalf("expected nil summary with no valid fields other than title, got %+v", h5.Summary)
 	}
 }
 
@@ -2193,5 +2209,51 @@ func TestWave5BProjectionParityNormalizationAndGuards(t *testing.T) {
 	}
 	if got := effectiveRegionCodeFromRaw("320321", []string{"public:national-public-resources"}); got != "320321" {
 		t.Fatalf("expected national portal code preserved, got %q", got)
+	}
+
+	// 5) Wave 6 Python-Go parity: multi-lot budget.raw sum, single-lot budget > 1.5*max_price effective amount,
+	//    EPC-监理 -> services, brand aliases/company-suffix filtering, and result-amendment stage -> awarded.
+	var wave6Fact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"procurement_category":"works",
+		"title":{"value":"怀远经开区汽车零部件产业园建设一期项目EPC监理招标公告"},
+		"budget":{"value":"2000000000","currency":"CNY","raw":"200000万元"},
+		"max_price":{"value":"13250000","currency":"CNY","raw":"1325.00万元"},
+		"lots":[{"items":[{"name":{"value":"设备"},"brand_required":{"value":"国产化、FibroScan、Center、XX制衣总厂、深圳开立、联想智慧科技、上海联影医疗科技有限公司"}}]}]
+	}`), &wave6Fact); err != nil {
+		t.Fatal(err)
+	}
+	w6h := buildNoticeHit(ref, wave6Fact)
+	if w6h.Summary.ProcurementCategory != "services" {
+		t.Fatalf("expected EPC-监理 -> services, got %q", w6h.Summary.ProcurementCategory)
+	}
+	if w6h.Summary.MaxPriceCNY == nil || *w6h.Summary.MaxPriceCNY != 13250000 {
+		t.Fatalf("expected valid max_price 13250000 kept, got %v", w6h.Summary.MaxPriceCNY)
+	}
+	if w6h.Summary.EffectiveAmountCNY == nil || *w6h.Summary.EffectiveAmountCNY != 13250000 {
+		t.Fatalf("expected effective_amount_cny=13250000 over parent total investment, got %v", w6h.Summary.EffectiveAmountCNY)
+	}
+	wantW6Brands := []string{"开立", "联想", "联影"}
+	if !slices.Equal(w6h.Summary.Brands, wantW6Brands) {
+		t.Fatalf("expected %v brands, got %v", wantW6Brands, w6h.Summary.Brands)
+	}
+
+	var multiLotFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"amendment",
+		"title":{"value":"固镇县公安局机房搬迁及改造项目采购结果变更公告"},
+		"budget":{"value":"178400","currency":"CNY","raw":"第1包17.84万元;第2包33.45万元"}
+	}`), &multiLotFact); err != nil {
+		t.Fatal(err)
+	}
+	mlh := buildNoticeHit(ref, multiLotFact)
+	if mlh.Summary.BudgetCNY == nil || *mlh.Summary.BudgetCNY != 512900 {
+		t.Fatalf("expected multi-lot sum 512900, got %v", mlh.Summary.BudgetCNY)
+	}
+	if mlh.Summary.ProjectStage != "awarded" {
+		t.Fatalf("expected result-amendment stage awarded, got %q", mlh.Summary.ProjectStage)
 	}
 }

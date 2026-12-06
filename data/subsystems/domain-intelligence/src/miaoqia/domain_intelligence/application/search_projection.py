@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
+import hashlib
 import re
 import time
 
@@ -16,6 +17,9 @@ from miaoqia.sdk.derivation import fingerprint
 from ..api import FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
 from ..domain.notice_projection import (
+    _EPC_TAIL_SERVICE_RE,
+    _JOINT_WORKS_SUP_RE,
+    _WORKS_CONSTRUCTION_EXEMPT_RE,
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
     derive_fallback_project_stage,
@@ -44,6 +48,51 @@ EVENT_SOURCES = {
 }
 MAX_BATCH = 32
 _FACT_ID = re.compile(r"(ntc|pp)_[0-9A-HJKMNP-TV-Z]{26}")
+_PROVINCIAL_MIRROR_GROUPS = {
+    "anhui-ggzy-construction": "anhui-ggzy",
+    "hefei-ggzy-engineer": "anhui-ggzy",
+}
+_MIRROR_PARTNERS = {
+    "anhui-ggzy-construction": "hefei-ggzy-engineer",
+    "hefei-ggzy-engineer": "anhui-ggzy-construction",
+}
+_MIRROR_ANCILLARY_RE = re.compile(
+    r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
+)
+_MIRROR_STAGE_RANK = {
+    "intent": 1,
+    "announced": 2,
+    "amended": 3,
+    "candidate_published": 4,
+    "awarded": 5,
+    "terminated": 5,
+    "failed": 5,
+    "contracted": 6,
+    "partially_accepted": 7,
+    "acceptance_failed": 7,
+    "accepted": 7,
+}
+
+
+def _mirror_title_scope(title: str) -> str:
+    t = title or ""
+    if not _MIRROR_ANCILLARY_RE.search(t):
+        return "main"
+    if not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or (_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t)):
+        return "ancillary"
+    return "main"
+
+
+def _mirror_buyer_key(buyer: object) -> str | None:
+    if not isinstance(buyer, dict):
+        return None
+    if isinstance(buyer.get("uscc"), str) and buyer["uscc"].strip():
+        return "uscc:" + buyer["uscc"].strip()
+    raw = buyer.get("name_raw")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    cleaned = re.sub(r"\s+", " ", raw.strip().replace("(", "（").replace(")", "）"))
+    return ("name:" + cleaned) if cleaned else None
 _CURRENT = """
 SELECT f.id, f.object_type, f.current_version, v.content
 FROM dom_facts f JOIN dom_fact_versions v ON (v.fact_id,v.version) = (f.id,f.current_version)
@@ -390,6 +439,9 @@ class Projection:
                 raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
             candidates.append((fact, kind, sources))
         source_ids = frozenset().union(*(groups for _, _, groups in candidates))
+        for mirror_src, partner_src in _MIRROR_PARTNERS.items():
+            if mirror_src in source_ids:
+                source_ids |= {partner_src}
         if trigger is not None:
             source_id, previous = trigger
             source_ids |= {source_id}
@@ -483,6 +535,51 @@ class Projection:
                     out[f"_effective_{ts_key}"] = ts_val
         return out
 
+    def _resolve_mirror_group(self, conn, fact, sources, approved_sources, current_stage):
+        if len(sources) != 1:
+            return None, None
+        src = next(iter(sources))
+        group_name = _PROVINCIAL_MIRROR_GROUPS.get(src)
+        partner_src = _MIRROR_PARTNERS.get(src)
+        if not group_name or not partner_src or partner_src not in approved_sources:
+            return None, None
+        code = ((fact.get("project_code") or {}).get("value") or "").strip()
+        if not code or is_junk_project_code(code):
+            return None, None
+        buyer_key = _mirror_buyer_key(fact.get("buyer"))
+        if buyer_key is None:
+            return None, None
+        scope = _mirror_title_scope(_wrapped(fact, "title") or "")
+        digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
+        group_key = f"grp:{group_name}:{scope}:{digest}"
+
+        partner_stage = None
+        partner_ns = f"{partner_src}:buyer-project-code"
+        partner_pid = conn.execute(
+            text("""SELECT project_id FROM dom_project_keys
+                    WHERE namespace = :ns AND buyer_key = :bk AND project_code = :pc LIMIT 1"""),
+            {"ns": partner_ns, "bk": buyer_key, "pc": code},
+        ).scalar_one_or_none()
+        if partner_pid:
+            partner_content = conn.execute(
+                text("""SELECT v.content FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.id = :pid"""),
+                {"pid": partner_pid},
+            ).scalar_one_or_none()
+            if isinstance(partner_content, dict):
+                try:
+                    psrc = _sources(conn, partner_content)
+                except ProvenanceIntegrityError:
+                    psrc = frozenset()
+                if psrc and psrc <= approved_sources:
+                    p_scope = _mirror_title_scope(_wrapped(partner_content, "title") or "")
+                    ps = partner_content.get("stage")
+                    if p_scope == scope and isinstance(ps, str):
+                        if _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(current_stage or "", 0):
+                            partner_stage = ps
+        return group_key, partner_stage
+
     def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):
         fact_id = fact["id"]
         old = conn.execute(text("SELECT * FROM dom_search_projection WHERE fact_id=:id"),
@@ -513,6 +610,13 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
+                mirror_key, partner_stage = self._resolve_mirror_group(
+                    conn, fact, sources, approved_sources, mutation.get("project_stage"),
+                )
+                if mirror_key:
+                    mutation["project_group_key"] = mirror_key
+                if partner_stage:
+                    mutation["project_stage"] = partner_stage
         texts = ()
         if live and kind == "notice" and self.notice_chunks is not None:
             document = self.notice_chunks.read(

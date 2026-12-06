@@ -9,6 +9,7 @@ import re
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.zh import parse_multi_lot_money
 
 from ._common import (
     MAX_ORG_NAME_BYTES,
@@ -36,6 +37,12 @@ MOBILE = re.compile(r"1[3-9]\d{9}|0\d{2,3}-?\d{7,8}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
+
+
+def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span) -> dict | None:
+    if (multi := parse_multi_lot_money(span.text)) is not None:
+        return {"value": multi[0], "currency": multi[1], "raw": span.text, "prov": ctx.prov(span, 0.95)}
+    return ctx.money(span)
 
 
 class TenderNoticeExtractor:
@@ -127,10 +134,10 @@ class TenderNoticeExtractor:
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
         max_price_obj = None
-        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and not is_unit_rate_price(s.text) and (mp := ctx.money(s)) is not None:
+        if (s := doc.find_labeled(MAX_PRICE_LABELS)) and not is_unit_rate_price(s.text) and (mp := _extract_money_or_multi_lot(ctx, s)) is not None:
             fact["max_price"] = mp
             max_price_obj = mp
-        if (s := doc.find_labeled(BUDGET_LABELS)) and not is_unit_rate_price(s.text) and (m := ctx.money(s)) is not None:
+        if (s := doc.find_labeled(BUDGET_LABELS)) and not is_unit_rate_price(s.text) and (m := _extract_money_or_multi_lot(ctx, s)) is not None:
             if not is_implausible_service_budget(m, title.text, max_price_obj):
                 fact["budget"] = m
         loc_span = find_region_span(doc, buyer_span=buyer_span)

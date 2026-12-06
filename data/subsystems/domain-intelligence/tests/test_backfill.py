@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@0.5.0"
+    assert projects.RULE == "procurement-project@0.6.0"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,10 +280,51 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@0.5.0"
+    assert first["rule"] == "procurement-project@0.6.0"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
     assert refreshed["version"] == proj["version"] + 1
     assert refreshed["revision_ref"] == proj["revision_ref"]
     assert len(refreshed["lots"]) == 1
+
+
+def test_wave6_refresh_projects_falls_back_when_selected_lacks_project_code_or_buyer(plane):
+    """P1-A①: refresh_projects does NOT skip stale pp_ whose selected member v2 dropped project_code/buyer."""
+    from miaoqia.domain_intelligence.application.backfill import refresh_projects
+    from miaoqia.kernel import ids
+    from test_projects import _materialize, _revisions
+
+    revs = _revisions(plane)
+    tender, award = revs
+    prov = tender.facts[0]["title"]["prov"]
+    t_f = copy.deepcopy(list(tender.facts))
+    t_f[0].pop("location", None)
+    t_f[0]["project_code"]["value"] = "W6-STALE-001"
+    t_f[0]["lots"] = [{"lot_key": "01", "name": {"value": "管网采购一包", "prov": prov}}]
+    rev1 = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="w6-stale-t", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(t_f),
+    )
+    _materialize(plane, rev1)
+
+    # Simulate rule re-extract v2 where selected tender lost project_code while prev pp_ has it
+    t_v2 = copy.deepcopy(t_f)
+    t_v2[0].pop("project_code", None)
+    t_v2[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+    rev2 = dataclasses.replace(rev1, id=ids.new("exr"), facts=tuple(t_v2))
+    _materialize(plane, rev2)
+
+    (proj_before,) = _projects(plane)
+    assert proj_before["version"] == 1 and "location" not in proj_before
+
+    reader = types.SimpleNamespace(
+        revision=lambda ref: rev2 if ref == rev2.id else plane[3].extractions.revision(ref)
+    )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res = refresh_projects(plane[1], reader, batch_size=10)
+    assert res["updated"] == 1
+    (proj_after,) = _projects(plane)
+    assert proj_after["version"] == 2
+    assert proj_after["project_code"]["value"] == "W6-STALE-001"
+    assert proj_after["location"]["code"] == "340100"

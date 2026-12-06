@@ -1,4 +1,5 @@
 """采购公告 Extract-then-Verify（llm_verified）测试。"""
+import copy
 from functools import partial
 from pathlib import Path
 
@@ -1899,3 +1900,93 @@ def test_wave5b_doc_obtain_end_service_category_and_junk_brands():
     assert f["max_price"]["value"] == "3600000"
     assert f["lots"][0]["deadlines"][0]["at"]["value"] == "2026-12-11T09:00:00Z"
     assert [it.get("brand_required", {}).get("value") for it in f["lots"][0]["items"]] == [None, None, "迈瑞"]
+
+
+def test_wave6_overlay_extraction_brand_hygiene_and_bid_result_price_merge():
+    from miaoqia.sdk.document import TextUnit
+    from miaoqia_pack_procurement.extractors.llm_verified import (
+        extract_model_only_overlay,
+        merge_verified_fact,
+        normalize_fact_procurement_category,
+    )
+
+    doc = Document({
+        "snapshot_ref": "snp_" + "F" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某医院彩超及被服采购EPC监理中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市第一人民医院  项目编号：HF-2026-009"},
+            {"index": 2, "kind": "paragraph", "text": "预算金额：3336331800元  最高限价：13250000元"},
+            {"index": 3, "kind": "paragraph", "text": "中标人：成都华润公司（91510100MA61234567） 中标金额：1490640.00元"},
+            {"index": 4, "kind": "paragraph", "text": "要求品牌：国产化，FibroScan，Center，XX制衣总厂，深圳开立，联想智慧科技"},
+        ],
+    })
+    rctx = ExtractionContext(doc, "proc.result-notice@0.2.3")
+    base_fact = {
+        "notice_type": "award",
+        "title": rctx.text(TextUnit(doc.blocks[0]["text"], 0).span(0, len(doc.blocks[0]["text"])), method="rule"),
+        "project_code": rctx.text(TextUnit(doc.blocks[1]["text"], 1).span(19, 30), method="rule"),
+        "procurement_category": "works",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": rctx.new_id("bdr", "1", "award", "0", "成都华润公司"),
+                "stage": "award",
+                "result_kind": "contract_award",
+                "is_winner": True,
+                "bidder": rctx.org(TextUnit(doc.blocks[3]["text"], 3).span(4, 10), method="rule"),
+            }],
+        }],
+    }
+    lctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    lres = verify_model_extraction(doc, lctx, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "procurement_category": "works",
+        "title_quote": doc.blocks[0]["text"],
+        "buyer_quote": "某市第一人民医院",
+        "budget_quote": "3336331800元",
+        "max_price_quote": "13250000元",
+        "lots": [{
+            "lot_key": "1",
+            "items": [
+                {"name_quote": "国产化", "brand_required_quote": "国产化"},
+                {"name_quote": "FibroScan", "brand_required_quote": "FibroScan"},
+                {"name_quote": "XX制衣总厂", "brand_required_quote": "XX制衣总厂"},
+                {"name_quote": "深圳开立", "brand_required_quote": "深圳开立"},
+                {"name_quote": "联想智慧科技", "brand_required_quote": "联想智慧科技"},
+            ],
+            "bid_results": [{
+                "bidder_quote": "成都华润公司",
+                "bidder_uscc_quote": "91510100MA61234567",
+                "price_quote": "1490640.00元",
+                "price_kind": "total",
+            }],
+        }],
+    })
+    lf = lres.facts[0]
+    # Narrow noise guard keeps valid 13250000 max_price even with 3.336B parent investment!
+    assert lf["max_price"]["value"] == "13250000"
+    # Junk & unmapped factory brands dropped, while 深圳开立 / 联想智慧科技 alias-kept!
+    kept_brands = [it.get("brand_required", {}).get("value") for it in lf["lots"][0]["items"]]
+    assert kept_brands == [None, None, None, "深圳开立", "联想智慧科技"]
+
+    # Inject a poisoned @0.2.1 rule field ("名称：...") alongside model fields, ensure extract_model_only_overlay strips it!
+    legacy_poisoned = copy.deepcopy(lf)
+    bad_ev = rctx.evidence
+    legacy_poisoned["agency"] = {
+        "name_raw": "名称：毒化代理",
+        "prov": {"evidence_ref": base_fact["title"]["prov"]["evidence_ref"], "method": "rule", "confidence": 0.9, "extractor": "proc.result-notice@0.2.1"},
+    }
+    overlay = extract_model_only_overlay(legacy_poisoned, base_fact, doc=doc)
+    assert "agency" not in overlay
+    assert overlay["procurement_category"] == "services"
+    merged, pruned_ev, added = merge_verified_fact(base_fact, bad_ev, overlay, {**lctx.evidence, **bad_ev}, doc=doc)
+    normalize_fact_procurement_category(merged)
+    assert merged["buyer"]["name_raw"] == "某市第一人民医院"
+    assert merged["procurement_category"] == "services"
+    assert merged["lots"][0]["bid_results"][0]["price"]["value"] == "1490640"
+    assert merged["lots"][0]["bid_results"][0]["bidder"]["uscc"] == "91510100MA61234567"
+    assert "lots.bid_results.price" in added and "lots.bid_results.bidder.uscc" in added
+    assert set(pruned_ev) == {ref for _, ref in evidence_links([merged])}

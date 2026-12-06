@@ -246,16 +246,21 @@ def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> 
     ordered = _sorted_project_members(members)
     _, round_members = _active_round_members_for(ordered)
     selected = _selected_title_member(round_members)
+    rev_holder = selected if isinstance(selected.get("revision_ref"), str) else next(
+        (m for m in ordered if isinstance(m.get("revision_ref"), str)),
+        None,
+    )
+    if rev_holder is None:
+        return False, None
+    new_body = _build_project_body(ordered, project_id, prev=prev)
     if not (
-        isinstance((selected.get("title") or {}).get("value"), str)
-        and isinstance(selected.get("buyer"), dict)
-        and isinstance(selected.get("project_code"), dict)
-        and isinstance(selected.get("revision_ref"), str)
+        isinstance((new_body.get("title") or {}).get("value"), str)
+        and isinstance(new_body.get("buyer"), dict)
+        and isinstance(new_body.get("project_code"), dict)
     ):
         return False, None
-    new_body = _build_project_body(ordered, project_id)
     old_body = {k: v for k, v in prev.items() if k not in META}
-    return new_body != old_body, selected
+    return new_body != old_body, rev_holder
 
 
 def refresh_projects(
@@ -361,7 +366,7 @@ def refresh_projects(
                 )
                 active_project = project or prev
                 if active_project:
-                    _sync_notices_current_project(conn, row.id, active_project)
+                    _sync_notices_current_project(conn, row.id, active_project, members=list(members_now))
                 if project:
                     updated += 1
                     if prev.get("stage") != project["stage"]:

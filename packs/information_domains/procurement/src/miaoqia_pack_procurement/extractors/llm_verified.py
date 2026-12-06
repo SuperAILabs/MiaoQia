@@ -507,10 +507,17 @@ def _verify_money(
 
 
 def _is_implausible_unit_max_price(max_price: dict, budget: dict | None) -> bool:
-    if not isinstance(budget, dict) or max_price.get("currency") != "CNY" or budget.get("currency") != "CNY":
+    if max_price.get("currency") != "CNY":
         return False
     try:
-        return Decimal(str(budget["value"])) > 0 and Decimal(str(max_price["value"])) < Decimal(str(budget["value"])) * Decimal("0.05")
+        mp_val = Decimal(str(max_price["value"]))
+        if mp_val < Decimal("1000"):
+            return True
+        if isinstance(budget, dict) and budget.get("currency") == "CNY":
+            b_val = Decimal(str(budget["value"]))
+            if mp_val < Decimal("10000") and b_val >= Decimal("1000000"):
+                return True
+        return False
     except (InvalidOperation, KeyError, TypeError):
         return False
 
@@ -832,9 +839,10 @@ def _verify_lot_deadlines(
 
 _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
-    "国产品牌", "国产", "进口品牌", "进口",
+    "国产品牌", "国产", "国产化", "国产设备", "进口品牌", "进口",
     "同等档次", "同档次", "参考品牌", "指定品牌",
     "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
+    "无要求", "待定", "FibroScan", "Center",
     "按附件要求", "详见招标文件", "详见采购文件",
     "无", "暂无", "不限", "-", "/", "—",
     # Generic category/noun placeholders & crop varieties that pollute top_brands
@@ -865,6 +873,10 @@ _JUNK_BRAND_VALUES = frozenset({
     "甘肃", "青海", "内蒙古", "宁夏", "新疆", "西藏",
 })
 _JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
+_BRAND_COMPANY_SUFFIX_RE = re.compile(
+    r"(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$"
+)
+_BRAND_COMPANY_KEEP_ALIASES = frozenset({"深圳开立", "开立生物", "联想智慧", "联想智慧科技", "联想开天"})
 _SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪·þ¨▇ \t　"
 _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
@@ -888,6 +900,8 @@ def _is_junk_brand(value: str | None) -> bool:
     if not isinstance(value, str):
         return True
     cleaned = value.strip()
+    if cleaned in _BRAND_COMPANY_KEEP_ALIASES:
+        return False
     if not cleaned or cleaned in _JUNK_BRAND_VALUES or len(cleaned) > 40:
         return True
     if any(ch in cleaned for ch in ("。", "；")):
@@ -895,6 +909,8 @@ def _is_junk_brand(value: str | None) -> bool:
     if "需与" in cleaned and "相同" in cleaned:
         return True
     if any(noise in cleaned for noise in _JUNK_BRAND_NOISE):
+        return True
+    if _BRAND_COMPANY_SUFFIX_RE.search(cleaned):
         return True
     return False
 
@@ -2384,25 +2400,50 @@ def merge_verified_fact(
                 target_lot[lf] = copy.deepcopy(llm_lot[lf])
                 lot_meta_added.add(f"lots.{lf}")
 
-        # Enrich missing awarded_items on existing deterministic bid_results matched by (stage, bidder.name_raw).
+        # Enrich missing awarded_items, price, and bidder.uscc on existing deterministic bid_results
+        # matched by (stage, bidder.name_raw).
         if isinstance(target_lot.get("bid_results"), list) and isinstance(llm_lot.get("bid_results"), list):
-            llm_items_by_bidder: dict[tuple[str, str], list[dict]] = {}
+            llm_br_by_bidder: dict[tuple[str, str], dict] = {}
             for lbr in llm_lot["bid_results"]:
-                if not isinstance(lbr, dict) or not lbr.get("awarded_items"):
+                if not isinstance(lbr, dict):
                     continue
                 bname = (lbr.get("bidder") or {}).get("name_raw") if isinstance(lbr.get("bidder"), dict) else None
                 stage = lbr.get("stage")
                 if isinstance(bname, str) and isinstance(stage, str):
-                    llm_items_by_bidder.setdefault((stage, bname), lbr["awarded_items"])
-            if llm_items_by_bidder:
+                    llm_br_by_bidder.setdefault((stage, bname), lbr)
+            if llm_br_by_bidder:
                 for tbr in target_lot["bid_results"]:
-                    if not isinstance(tbr, dict) or tbr.get("awarded_items"):
+                    if not isinstance(tbr, dict):
                         continue
                     bname = (tbr.get("bidder") or {}).get("name_raw") if isinstance(tbr.get("bidder"), dict) else None
                     stage = tbr.get("stage")
-                    if isinstance(bname, str) and isinstance(stage, str) and (stage, bname) in llm_items_by_bidder:
-                        tbr["awarded_items"] = copy.deepcopy(llm_items_by_bidder[(stage, bname)])
+                    if not (isinstance(bname, str) and isinstance(stage, str)):
+                        continue
+                    match_lbr = llm_br_by_bidder.get((stage, bname))
+                    if not isinstance(match_lbr, dict):
+                        continue
+                    if not tbr.get("awarded_items") and match_lbr.get("awarded_items"):
+                        tbr["awarded_items"] = copy.deepcopy(match_lbr["awarded_items"])
                         lot_meta_added.add("lots.bid_results.awarded_items")
+                    if "price" not in tbr and isinstance(match_lbr.get("price"), dict):
+                        tbr["price"] = copy.deepcopy(match_lbr["price"])
+                        if isinstance(match_lbr.get("price_kind"), str):
+                            tbr["price_kind"] = match_lbr["price_kind"]
+                        if isinstance(match_lbr.get("price_kind_prov"), dict):
+                            tbr["price_kind_prov"] = copy.deepcopy(match_lbr["price_kind_prov"])
+                        lot_meta_added.add("lots.bid_results.price")
+                    t_bidder = tbr.get("bidder")
+                    l_bidder = match_lbr.get("bidder")
+                    if (
+                        isinstance(t_bidder, dict)
+                        and isinstance(l_bidder, dict)
+                        and "uscc" not in t_bidder
+                        and "uscc" in l_bidder
+                        and "uscc_prov" in l_bidder
+                    ):
+                        t_bidder["uscc"] = l_bidder["uscc"]
+                        t_bidder["uscc_prov"] = copy.deepcopy(l_bidder["uscc_prov"])
+                        lot_meta_added.add("lots.bid_results.bidder.uscc")
     for lf in sorted(lot_meta_added):
         fields_added.append(lf)
 
@@ -2517,6 +2558,306 @@ def merge_verified_fact(
     used_refs = {ref for _, ref in evidence_links([merged])}
     pruned_ev = {k: v for k, v in combined_ev.items() if k in used_refs}
     return merged, pruned_ev, fields_added
+
+
+def _is_model_prov_obj(obj: object) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    prov = obj.get("prov") if "prov" in obj else obj
+    if not isinstance(prov, dict):
+        return False
+    ext = str(prov.get("extractor") or "")
+    return prov.get("method") == "model" or ext.startswith("proc.llm-cleaner@")
+
+
+def _clean_overlay_brand(val: object) -> dict | None:
+    if not isinstance(val, dict) or not _is_model_prov_obj(val):
+        return None
+    raw = val.get("value")
+    if not isinstance(raw, str) or _is_junk_brand(raw):
+        return None
+    return copy.deepcopy(val)
+
+
+def extract_model_only_overlay(
+    llm_fact: dict,
+    base_fact: dict | None = None,
+    *,
+    doc: Document | None = None,
+) -> dict:
+    """Strip legacy deterministic rule fields from a historical LLM revision, retaining only clean model-sourced enrichments."""
+    if not isinstance(llm_fact, dict):
+        return {}
+    overlay: dict = {}
+    notice_type = (base_fact.get("notice_type") if isinstance(base_fact, dict) else None) or llm_fact.get("notice_type")
+    llm_nt = llm_fact.get("notice_type")
+    if isinstance(llm_nt, str):
+        overlay["notice_type"] = llm_nt
+
+    title_val = ""
+    if isinstance(base_fact, dict) and isinstance(base_fact.get("title"), dict):
+        title_val = str(base_fact["title"].get("value") or "")
+    elif isinstance(llm_fact.get("title"), dict):
+        title_val = str(llm_fact["title"].get("value") or "")
+
+    for sf in (
+        "project_code", "notice_code", "approval_code", "funding_source",
+        "budget", "max_price", "award_amount", "published_at", "location",
+    ):
+        val = llm_fact.get(sf)
+        if not isinstance(val, dict) or not _is_model_prov_obj(val):
+            continue
+        if sf == "project_code" and _is_junk_project_code_merge(val):
+            continue
+        overlay[sf] = copy.deepcopy(val)
+
+    base_mp = base_fact.get("max_price") if isinstance(base_fact, dict) else None
+    if _is_inflated_total_investment_budget(overlay.get("budget"), overlay.get("max_price") or base_mp, title_val):
+        overlay.pop("budget", None)
+
+    for org_field in _MERGEABLE_ORG_FIELDS:
+        val = llm_fact.get(org_field)
+        if not isinstance(val, dict):
+            continue
+        name_raw = val.get("name_raw")
+        if _is_junk_org_placeholder(name_raw) or (isinstance(name_raw, str) and is_junk_org_name(name_raw)):
+            continue
+        if _is_model_prov_obj(val):
+            cleaned_org = copy.deepcopy(val)
+            if "uscc" in cleaned_org and not _is_model_prov_obj(cleaned_org.get("uscc_prov")):
+                cleaned_org.pop("uscc", None)
+                cleaned_org.pop("uscc_prov", None)
+            overlay[org_field] = cleaned_org
+        elif (
+            isinstance(base_fact, dict)
+            and isinstance(base_fact.get(org_field), dict)
+            and base_fact[org_field].get("name_raw") == name_raw
+            and "uscc" in val
+            and _is_model_prov_obj(val.get("uscc_prov"))
+        ):
+            overlay[org_field] = {
+                "name_raw": name_raw,
+                "prov": copy.deepcopy(base_fact[org_field]["prov"]),
+                "uscc": val["uscc"],
+                "uscc_prov": copy.deepcopy(val["uscc_prov"]),
+            }
+
+    raw_cat = llm_fact.get("procurement_category")
+    norm_cat = normalize_procurement_category(raw_cat if isinstance(raw_cat, str) else None, title_val)
+    if norm_cat in VALID_PROCUREMENT_CATEGORIES:
+        overlay["procurement_category"] = norm_cat
+    if isinstance(llm_fact.get("trading_system"), str) and llm_fact["trading_system"] in VALID_TRADING_SYSTEMS:
+        overlay["trading_system"] = llm_fact["trading_system"]
+    if isinstance(llm_fact.get("method"), str) and llm_fact["method"] in VALID_METHODS:
+        overlay["method"] = llm_fact["method"]
+
+    if isinstance(llm_fact.get("contacts"), list):
+        kept_contacts = [
+            copy.deepcopy(c)
+            for c in llm_fact["contacts"]
+            if isinstance(c, dict) and (_is_model_prov_obj(c.get("name")) or _is_model_prov_obj(c.get("phone")) or _is_model_prov_obj(c.get("email")))
+        ]
+        if kept_contacts:
+            overlay["contacts"] = kept_contacts
+
+    for list_field in ("flexible_attributes", "semantic_tags", "search_keywords", "subject_categories"):
+        items = llm_fact.get(list_field)
+        if not isinstance(items, list):
+            continue
+        kept_list = []
+        for it in items:
+            if not isinstance(it, dict) or not _is_model_prov_obj(it):
+                continue
+            if list_field == "semantic_tags":
+                tag_val = it.get("value")
+                if not isinstance(tag_val, str) or not tag_val.strip():
+                    continue
+                if "SME" in str(it.get("category") or "") and _is_title_leak_sme(tag_val):
+                    continue
+            kept_list.append(copy.deepcopy(it))
+        if kept_list:
+            overlay[list_field] = kept_list
+
+    if isinstance(llm_fact.get("decision_brief"), dict) and _is_model_prov_obj(llm_fact["decision_brief"]):
+        overlay["decision_brief"] = copy.deepcopy(llm_fact["decision_brief"])
+
+    if isinstance(llm_fact.get("contract"), dict):
+        ctr_out = {
+            cf: copy.deepcopy(llm_fact["contract"][cf])
+            for cf in ("signed_at", "code", "name", "term_start", "term_end")
+            if isinstance(llm_fact["contract"].get(cf), dict) and _is_model_prov_obj(llm_fact["contract"][cf])
+        }
+        if ctr_out:
+            overlay["contract"] = ctr_out
+
+    if isinstance(llm_fact.get("ending"), dict) and _is_model_prov_obj(llm_fact["ending"].get("reason")):
+        overlay["ending"] = copy.deepcopy(llm_fact["ending"])
+    elif llm_fact.get("notice_type") in ("termination", "failure") and notice_type != llm_fact.get("notice_type"):
+        # Avoid re-triggering notice_type flip when ending wasn't model-verified.
+        overlay["notice_type"] = notice_type
+
+    if isinstance(llm_fact.get("amendment"), dict):
+        amd = llm_fact["amendment"]
+        if isinstance(amd.get("summary"), dict) and _is_model_prov_obj(amd["summary"]):
+            amd_out = {"amends_notice_ids": [], "changes": [], "summary": copy.deepcopy(amd["summary"])}
+            if isinstance(amd.get("original_reference"), dict):
+                amd_out["original_reference"] = copy.deepcopy(amd["original_reference"])
+            overlay["amendment"] = amd_out
+        elif llm_fact.get("notice_type") in ("amendment", "clarification") and notice_type != llm_fact.get("notice_type"):
+            overlay["notice_type"] = notice_type
+
+    if llm_fact.get("result_details_pending") is True:
+        overlay["result_details_pending"] = True
+
+    base_bidders_by_lot: dict[str, set[tuple[str, str]]] = {}
+    if isinstance(base_fact, dict):
+        for blot in base_fact.get("lots") or []:
+            if not isinstance(blot, dict) or not isinstance(blot.get("lot_key"), str):
+                continue
+            bset = base_bidders_by_lot.setdefault(blot["lot_key"], set())
+            for br in blot.get("bid_results") or []:
+                if isinstance(br, dict) and isinstance(br.get("stage"), str):
+                    bn = (br.get("bidder") or {}).get("name_raw") if isinstance(br.get("bidder"), dict) else None
+                    if isinstance(bn, str) and bn.strip() and not _is_junk_org_placeholder(bn):
+                        bset.add((br["stage"], bn))
+
+    doc_full_text = _doc_full_text(doc) if doc is not None else ""
+    out_lots: list[dict] = []
+    for lot in llm_fact.get("lots") or []:
+        if not isinstance(lot, dict) or not isinstance(lot.get("lot_key"), str) or not lot["lot_key"].strip():
+            continue
+        lkey = lot["lot_key"]
+        ol: dict = {"lot_key": lkey}
+        lot_title = (lot.get("name") or {}).get("value") if isinstance(lot.get("name"), dict) else ""
+        for lf in ("name", "budget", "max_price", "bid_bond", "document_fee"):
+            lv = lot.get(lf)
+            if isinstance(lv, dict) and _is_model_prov_obj(lv):
+                ol[lf] = copy.deepcopy(lv)
+        if _is_inflated_total_investment_budget(ol.get("budget"), ol.get("max_price") or overlay.get("max_price"), str(lot_title or title_val)):
+            ol.pop("budget", None)
+
+        if isinstance(lot.get("procurement_category"), str):
+            lnorm = normalize_procurement_category(lot["procurement_category"], str(lot_title or title_val))
+            if lnorm in VALID_PROCUREMENT_CATEGORIES:
+                ol["procurement_category"] = lnorm
+        if isinstance(lot.get("evaluation_method"), str) and lot["evaluation_method"] in VALID_EVALUATION_METHODS:
+            ol["evaluation_method"] = lot["evaluation_method"]
+        if isinstance(lot.get("consortium_allowed"), bool):
+            ol["consortium_allowed"] = lot["consortium_allowed"]
+        if isinstance(lot.get("authorization_required"), bool):
+            auth_val = lot["authorization_required"]
+            if auth_val and doc is not None and not _OEM_AUTH_POSITIVE_RE.search(doc_full_text):
+                auth_val = False
+            ol["authorization_required"] = auth_val
+
+        if isinstance(lot.get("deadlines"), list):
+            ddls = [
+                copy.deepcopy(d) for d in lot["deadlines"]
+                if isinstance(d, dict) and _is_model_prov_obj(d.get("at"))
+            ]
+            if ddls:
+                ol["deadlines"] = ddls
+
+        if isinstance(lot.get("items"), list):
+            items_out = []
+            for it in lot["items"]:
+                if not isinstance(it, dict) or not _is_model_prov_obj(it.get("name")):
+                    continue
+                oit = copy.deepcopy(it)
+                if "brand_required" in oit and _clean_overlay_brand(oit["brand_required"]) is None:
+                    oit.pop("brand_required", None)
+                items_out.append(oit)
+            if items_out:
+                ol["items"] = items_out
+
+        if isinstance(lot.get("requirements"), list):
+            reqs = [
+                copy.deepcopy(r) for r in lot["requirements"]
+                if isinstance(r, dict) and _is_model_prov_obj(r.get("text"))
+            ]
+            if reqs:
+                ol["requirements"] = reqs
+
+        if isinstance(lot.get("conditions"), dict):
+            cond_out = {}
+            for ck, cv in lot["conditions"].items():
+                if not isinstance(cv, dict) or not _is_model_prov_obj(cv):
+                    continue
+                if ck == "sme_policy" and isinstance(cv.get("value"), str) and _is_title_leak_sme(cv["value"]):
+                    continue
+                cond_out[ck] = copy.deepcopy(cv)
+            if cond_out:
+                ol["conditions"] = cond_out
+
+        if isinstance(lot.get("bid_results"), list):
+            brs_out = []
+            existing_bidders = base_bidders_by_lot.get(lkey, set())
+            for br in lot["bid_results"]:
+                if not isinstance(br, dict) or not isinstance(br.get("bidder"), dict):
+                    continue
+                bname = br["bidder"].get("name_raw")
+                if not isinstance(bname, str) or _is_junk_org_placeholder(bname) or is_junk_org_name(bname):
+                    continue
+                stage = br.get("stage")
+                bidder_is_model = _is_model_prov_obj(br["bidder"])
+                price_is_model = _is_model_prov_obj(br.get("price"))
+                uscc_is_model = _is_model_prov_obj(br["bidder"].get("uscc_prov"))
+                raw_aitems = br.get("awarded_items") if isinstance(br.get("awarded_items"), list) else []
+                model_aitems = []
+                for ai in raw_aitems:
+                    if not isinstance(ai, dict) or not _is_model_prov_obj(ai.get("name")):
+                        continue
+                    oai = copy.deepcopy(ai)
+                    if "brand" in oai and _clean_overlay_brand(oai["brand"]) is None:
+                        oai.pop("brand", None)
+                    model_aitems.append(oai)
+                if not bidder_is_model and not ((stage, bname) in existing_bidders and (price_is_model or uscc_is_model or model_aitems)):
+                    continue
+                obr = copy.deepcopy(br)
+                if not price_is_model:
+                    obr.pop("price", None)
+                    obr.pop("price_kind", None)
+                    obr.pop("price_kind_prov", None)
+                if "uscc" in obr["bidder"] and not uscc_is_model:
+                    obr["bidder"].pop("uscc", None)
+                    obr["bidder"].pop("uscc_prov", None)
+                if model_aitems:
+                    obr["awarded_items"] = model_aitems
+                else:
+                    obr.pop("awarded_items", None)
+                if "consortium_members" in obr:
+                    cms = [cm for cm in (obr["consortium_members"] or []) if _is_model_prov_obj(cm)]
+                    if cms:
+                        obr["consortium_members"] = cms
+                    else:
+                        obr.pop("consortium_members", None)
+                brs_out.append(obr)
+            if brs_out:
+                ol["bid_results"] = brs_out
+
+        if len(ol) > 1:
+            out_lots.append(ol)
+    if out_lots:
+        overlay["lots"] = out_lots
+    return overlay
+
+
+def normalize_fact_procurement_category(fact: dict) -> bool:
+    """Re-apply deterministic procurement_category rules to a merged fact; returns True if modified."""
+    if not isinstance(fact, dict):
+        return False
+    title_val = (fact.get("title") or {}).get("value") if isinstance(fact.get("title"), dict) else ""
+    sc_codes = [
+        (sc.get("category") or {}).get("code")
+        for sc in (fact.get("subject_categories") or ())
+        if isinstance(sc, dict) and isinstance((sc.get("category") or {}).get("code"), str)
+    ]
+    raw_cat = fact.get("procurement_category") if isinstance(fact.get("procurement_category"), str) else None
+    norm = normalize_procurement_category(raw_cat, str(title_val or ""), sc_codes)
+    if norm is not None and norm != raw_cat:
+        fact["procurement_category"] = norm
+        return True
+    return False
 
 
 def is_complete_notice_fact(fact: dict) -> bool:

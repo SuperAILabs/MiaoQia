@@ -411,6 +411,11 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		item := pick(f.raw, summaryFields)
 		item["id"], item["version"] = f.meta.ID, f.meta.Version
 		enrichSummaryFromLots(item, f.raw["lots"])
+		if shouldEnrichSummaryFromNoticeRefs(f.raw, item) {
+			if err := p.enrichSummaryFromNoticeRefs(ctx, req.Basis, f, item); err != nil {
+				return nil, err
+			}
+		}
 		all = []map[string]any{item}
 	case "lots":
 		lots, _ := f.raw["lots"].([]any)
@@ -525,6 +530,156 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 		"value":    formatted,
 		"currency": currency,
 	}
+}
+
+func shouldEnrichSummaryFromNoticeRefs(raw map[string]any, item map[string]any) bool {
+	if lots, _ := raw["lots"].([]any); len(lots) > 0 {
+		return false
+	}
+	stage, _ := raw["stage"].(string)
+	switch stage {
+	case "awarded", "contracted", "accepted", "partially_accepted", "acceptance_failed", "candidate_published":
+	default:
+		return false
+	}
+	_, hasWinners := item["winners"]
+	_, hasAward := item["award_amount"]
+	return !hasWinners || !hasAward
+}
+
+func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis, f *fact, item map[string]any) error {
+	refs, err := refsOf(f)
+	if err != nil {
+		return err
+	}
+	basis, err := toWire(b)
+	if err != nil {
+		return err
+	}
+	var winners []any
+	seenWinners := map[string]bool{}
+	var winnerAwards []map[string]any
+	var topAward map[string]any
+
+	for i := len(refs) - 1; i >= 0; i-- {
+		r := refs[i]
+		n, err := p.read(ctx, r.ID, basis, &r.Version)
+		if err != nil {
+			if errors.Is(err, api.ErrNotFound) {
+				return fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+			}
+			return err
+		}
+		if n.meta.InfoDomain != procDomain {
+			return fmt.Errorf("%w：公告信息领域", errInvalid)
+		}
+		if _, hasMP := item["max_price"]; !hasMP {
+			if mp, ok := n.raw["max_price"].(map[string]any); ok {
+				item["max_price"] = mp
+			}
+		}
+		nt, _ := n.raw["notice_type"].(string)
+		switch nt {
+		case "award":
+			if topAward == nil {
+				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
+					if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
+						topAward = aw
+					}
+				}
+			}
+			rawLots, _ := n.raw["lots"].([]any)
+			for _, l := range rawLots {
+				lot, ok := l.(map[string]any)
+				if !ok {
+					continue
+				}
+				brs, _ := lot["bid_results"].([]any)
+				for _, brRaw := range brs {
+					br, ok := brRaw.(map[string]any)
+					if !ok {
+						continue
+					}
+					rk, _ := br["result_kind"].(string)
+					if rk == "framework_shortlist" {
+						continue
+					}
+					brStage, _ := br["stage"].(string)
+					isWin, hasWin := br["is_winner"].(bool)
+					if brStage != "award" && !(hasWin && isWin) {
+						continue
+					}
+					if hasWin && !isWin {
+						continue
+					}
+					bidder, _ := br["bidder"].(map[string]any)
+					nameRaw, _ := bidder["name_raw"].(string)
+					trimmed := strings.TrimSpace(nameRaw)
+					if trimmed != "" {
+						if seenWinners[trimmed] {
+							continue
+						}
+						seenWinners[trimmed] = true
+					}
+					winners = append(winners, br)
+					if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
+						if pr, ok := br["price"].(map[string]any); ok {
+							if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
+								winnerAwards = append(winnerAwards, pr)
+							}
+						}
+					}
+				}
+			}
+		case "contract":
+			ctr, _ := n.raw["contract"].(map[string]any)
+			if ctr == nil {
+				continue
+			}
+			if sup, ok := ctr["supplier"].(map[string]any); ok {
+				if nameRaw, _ := sup["name_raw"].(string); strings.TrimSpace(nameRaw) != "" {
+					trimmed := strings.TrimSpace(nameRaw)
+					if !seenWinners[trimmed] {
+						seenWinners[trimmed] = true
+						winners = append(winners, map[string]any{"stage": "award", "is_winner": true, "bidder": sup})
+					}
+				}
+			}
+			if topAward == nil {
+				ak, _ := ctr["amount_kind"].(string)
+				if ak != "ceiling" && ak != "estimated" {
+					if amt, ok := ctr["amount"].(map[string]any); ok {
+						if val, ok := amt["value"].(string); ok && strings.TrimSpace(val) != "" {
+							topAward = amt
+						}
+					}
+				}
+			}
+		}
+		if len(winners) > 0 && (topAward != nil || len(winnerAwards) > 0) {
+			break
+		}
+	}
+
+	if _, hasW := item["winners"]; !hasW && len(winners) > 0 {
+		item["winners"] = winners
+	}
+	if _, hasAW := item["award_amount"]; !hasAW {
+		if len(winnerAwards) > 0 {
+			synth := map[string]any{"lots": []any{map[string]any{}}}
+			lotList := make([]any, 0, len(winnerAwards))
+			for _, pr := range winnerAwards {
+				lotList = append(lotList, map[string]any{"award_amount": pr})
+			}
+			enrichSummaryFromLots(synth, lotList)
+			if aw, ok := synth["award_amount"]; ok {
+				item["award_amount"] = aw
+			}
+		} else if topAward != nil {
+			item["award_amount"] = topAward
+		}
+	}
+	return nil
 }
 
 func refsOf(f *fact) ([]noticeRef, error) {

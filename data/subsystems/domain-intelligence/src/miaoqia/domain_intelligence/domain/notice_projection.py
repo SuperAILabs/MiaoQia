@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import re
 
+from miaoqia.sdk.zh import parse_multi_lot_money_cny
+
 MAX_PROJECT_CODE_CHARS = 128
 MAX_PROJECT_CODE_BYTES = 512
 MAX_BUYER_NAME_BYTES = 1024
@@ -37,6 +39,12 @@ _PURE_ENG_SERVICE_TITLE_RE = re.compile(
 _WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
 )
+_EPC_TAIL_SERVICE_RE = re.compile(
+    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
+)
+_JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
+_RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
+_LOT1_OR_UNIT_RAW_RE = re.compile(r"^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价")
 _WORKS_INFER_TITLE_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程"
     r"|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
@@ -105,9 +113,10 @@ _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
 _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
-    "国产品牌", "国产", "进口品牌", "进口",
+    "国产品牌", "国产", "国产化", "国产设备", "进口品牌", "进口",
     "同等档次", "同档次", "参考品牌", "指定品牌",
     "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
+    "无要求", "待定", "FibroScan", "Center",
     "无", "暂无", "不限", "-", "/", "—",
     "按附件要求", "详见招标文件", "详见采购文件",
     "图书", "教材", "报刊", "期刊", "文献", "电子书",
@@ -136,6 +145,9 @@ _JUNK_BRAND_VALUES = frozenset({
     "甘肃", "青海", "内蒙古", "宁夏", "新疆", "西藏",
 })
 _JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
+_COMPANY_BRAND_SUFFIX_RE = re.compile(
+    r"(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$"
+)
 
 def _compile_brand_patterns(
     specs: tuple[tuple[str, tuple[str, ...]], ...],
@@ -180,7 +192,7 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("山石网科", ("山石网科",)),
     ("迪普", ("迪普", "迪普科技")),
     ("安恒", ("安恒", "安恒信息")),
-    ("联想", ("联想", "Lenovo")),
+    ("联想", ("联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天")),
     ("戴尔", ("戴尔", "Dell")),
     ("惠普", ("惠普", "HP", "HPE")),
     ("思科", ("思科", "Cisco")),
@@ -192,7 +204,7 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("贝克曼", ("贝克曼", "贝克曼库尔特", "Beckman")),
     ("希森美康", ("希森美康", "Sysmex")),
     ("鱼跃", ("鱼跃", "Yuwell")),
-    ("开立", ("开立", "开立医疗", "Sonoscape")),
+    ("开立", ("开立", "开立医疗", "Sonoscape", "深圳开立", "开立生物")),
     ("理邦", ("理邦", "Edan")),
     ("威高", ("威高", "Weigao")),
     ("万东", ("万东", "万东医疗", "Wandong")),
@@ -266,7 +278,7 @@ _MEDICAL_NEUSOFT_RE = re.compile(r"东软|(?<![A-Za-z0-9])Neusoft(?![A-Za-z0-9])
 
 def _normalize_brand(raw: str) -> str:
     cleaned = raw.strip()
-    if len(cleaned) >= 3 and cleaned.endswith("牌") and cleaned != "壳牌":
+    if len(cleaned) >= 3 and cleaned.endswith("牌") and not cleaned.endswith("品牌") and cleaned != "壳牌":
         cleaned = cleaned[:-1].strip()
     if not cleaned:
         return ""
@@ -329,6 +341,20 @@ def _is_junk_brand(value: str | None) -> bool:
     if "需与" in cleaned and "相同" in cleaned:
         return True
     if any(noise in cleaned for noise in _JUNK_BRAND_NOISE):
+        return True
+    if _COMPANY_BRAND_SUFFIX_RE.search(cleaned):
+        return True
+    return False
+
+
+def _is_suppressed_noise_max_price(mp: float | Decimal | None, budget: float | Decimal | None) -> bool:
+    """Reject tiny unit-price/doc-fee numbers mistakenly placed in max_price while keeping valid control prices."""
+    if mp is None:
+        return False
+    mp_dec = Decimal(str(mp))
+    if mp_dec < Decimal("1000"):
+        return True
+    if budget is not None and mp_dec < Decimal("10000") and Decimal(str(budget)) >= Decimal("1000000"):
         return True
     return False
 
@@ -528,6 +554,9 @@ def derive_fallback_project_stage(fact: dict) -> str:
     if nt == "candidate":
         return "candidate_published"
     if nt in ("amendment", "clarification"):
+        title = _text_value(fact.get("title")) or ""
+        if _RESULT_AMEND_TITLE_RE.search(title):
+            return "awarded"
         return "amended"
     if nt in (
         "tender", "prequalification", "inquiry", "consultation",
@@ -713,7 +742,8 @@ def _normalize_procurement_category(
 ) -> str | None:
     cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
     t = title or ""
-    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t))
+    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
     if cat == "works" and is_pure_eng_svc:
         return "services"
     if cat in ("goods", "works", "services"):
@@ -735,7 +765,8 @@ def _is_implausible_service_budget(val: Decimal | None, title: str, max_price: D
     if val is None or val < _SERVICE_BUDGET_OUTLIER_CNY:
         return False
     t = title or ""
-    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t)):
+    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc)):
         return False
     if max_price is not None and max_price > Decimal(0) and val <= max_price * Decimal(5):
         return False
@@ -772,8 +803,9 @@ def _derive_max_price_cny(fact: dict) -> Decimal | None:
 
 def _derive_lot_sum_cny(fact: dict, field: str) -> Decimal | None:
     """Return top-level CNY amount or, if top-level is absent, sum across all lots when every lot has a CNY amount."""
+    allow_multi = field in ("budget", "max_price")
     if fact.get(field) is not None:
-        return _cny_decimal(fact.get(field))
+        return _cny_decimal(fact.get(field), allow_multi_lot=allow_multi)
     lots = fact.get("lots")
     if not isinstance(lots, list) or not lots:
         return None
@@ -782,7 +814,7 @@ def _derive_lot_sum_cny(fact: dict, field: str) -> Decimal | None:
     for lot in lots:
         if not isinstance(lot, dict):
             return None
-        val = _cny_decimal(lot.get(field))
+        val = _cny_decimal(lot.get(field), allow_multi_lot=allow_multi)
         if val is None:
             return None
         total += val
@@ -878,12 +910,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             brand_val = _text_value(item.get("brand_required"))
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
         if brand_val:
+            is_med_here = "medical_equipment" in seen_categories
             for part in _split_brands_safe(brand_val):
-                if _is_junk_brand(part):
-                    continue
                 cleaned_brand = _normalize_brand(part)
-                if not _is_junk_brand(cleaned_brand):
+                if cleaned_brand and not _is_junk_brand(cleaned_brand):
                     raw_brand_parts.append(cleaned_brand)
+                elif cleaned_brand and _COMPANY_BRAND_SUFFIX_RE.search(cleaned_brand):
+                    for parent in _matching_brands(part, _BRAND_ALIAS_PATTERNS, is_medical=is_med_here):
+                        raw_brand_parts.append(parent)
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -1113,7 +1147,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
 
     budget_val = _quantize_cny(_derive_budget_cny(fact))
     max_price_val = _quantize_cny(_derive_max_price_cny(fact))
-    if budget_val is not None and budget_val > 0 and max_price_val is not None and max_price_val < budget_val * 0.05:
+    if _is_suppressed_noise_max_price(max_price_val, budget_val):
         max_price_val = None
     award_val = _quantize_cny(_derive_award_amount_cny(fact))
     if budget_val is not None:
@@ -1122,7 +1156,21 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         out["max_price_cny"] = max_price_val
     if award_val is not None:
         out["award_amount_cny"] = award_val
-    effective_val = budget_val if budget_val is not None else (max_price_val if max_price_val is not None else award_val)
+    lots_list = fact.get("lots") if isinstance(fact.get("lots"), list) else []
+    mp_raw = _raw_money_text(fact.get("max_price")) or (
+        _raw_money_text(lots_list[0].get("max_price")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
+    )
+    prefer_max_price = (
+        len(lots_list) <= 1
+        and budget_val is not None
+        and max_price_val is not None
+        and max_price_val >= 10000.0
+        and budget_val > max_price_val * 1.5
+        and not _LOT1_OR_UNIT_RAW_RE.search(mp_raw)
+    )
+    effective_val = (
+        max_price_val if prefer_max_price else (budget_val if budget_val is not None else (max_price_val if max_price_val is not None else award_val))
+    )
     if effective_val is not None:
         out["effective_amount_cny"] = effective_val
 
@@ -1134,7 +1182,11 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     return out
 
 
-def _cny_decimal(obj: object) -> Decimal | None:
+def _raw_money_text(obj: object) -> str:
+    return str(obj.get("raw") or "") if isinstance(obj, dict) else ""
+
+
+def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | None:
     if not isinstance(obj, dict):
         return None
     if obj.get("currency") != "CNY":
@@ -1142,17 +1194,21 @@ def _cny_decimal(obj: object) -> Decimal | None:
     raw = obj.get("value")
     if not isinstance(raw, str) or not raw.strip():
         return None
-    try:
-        val = Decimal(raw.strip())
-    except InvalidOperation:
-        return None
+    raw_text = obj.get("raw")
+    val: Decimal | None = None
+    if allow_multi_lot and isinstance(raw_text, str):
+        val = parse_multi_lot_money_cny(raw_text)
+    if val is None:
+        try:
+            val = Decimal(raw.strip())
+        except InvalidOperation:
+            return None
     if not val.is_finite() or val < Decimal(0) or val > MAX_CNY_AMOUNT:
         return None
     if Decimal(0) < val <= Decimal(1):
         return None
     if Decimal(0) < val < Decimal(1000) and (val * Decimal(1000)) % Decimal(1) != Decimal(0):
         return None
-    raw_text = obj.get("raw")
     if isinstance(raw_text, str):
         if _UNIT_RATE_PREFIX_RE.search(raw_text) or _UNIT_RATE_INLINE_RE.search(raw_text):
             return None
