@@ -1590,33 +1590,33 @@ def restore_llm_overlays(
             with database.tx() as conn:
                 rows = conn.execute(
                     text("""
-                        WITH latest_rev AS (
-                            SELECT DISTINCT ON (r.snapshot_id)
-                                r.snapshot_id, r.id AS rev_id, r.extractor, r.facts, r.quality_status
-                            FROM evd_extraction_revisions r
-                            ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
-                        ),
-                        latest_llm AS (
-                            SELECT DISTINCT ON (r.snapshot_id)
-                                r.snapshot_id, r.id AS llm_rev_id, r.extractor AS llm_extractor, r.facts AS llm_facts, r.quality_status AS llm_q
-                            FROM evd_extraction_revisions r
-                            WHERE r.extractor LIKE 'proc.llm-cleaner@%'
-                            ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
-                        )
                         SELECT s.id, s.source_id, s.source_key, s.document_ref, s.rights_tags,
                                lr.facts, lr.quality_status,
-                               ll.llm_facts, ll.llm_q
+                               ll.facts AS llm_facts, ll.quality_status AS llm_q
                         FROM evd_snapshots s
-                        JOIN latest_rev lr ON lr.snapshot_id = s.id
-                        JOIN latest_llm ll ON ll.snapshot_id = s.id
-                        WHERE s.id COLLATE "C" > :after
+                        CROSS JOIN LATERAL (
+                            SELECT r.extractor, r.facts, r.quality_status
+                            FROM evd_extraction_revisions r
+                            WHERE r.snapshot_id = s.id
+                            ORDER BY r.created_at DESC, r.id DESC
+                            LIMIT 1
+                        ) lr
+                        CROSS JOIN LATERAL (
+                            SELECT r.facts, r.quality_status
+                            FROM evd_extraction_revisions r
+                            WHERE r.snapshot_id = s.id
+                              AND r.extractor LIKE 'proc.llm-cleaner@%'
+                            ORDER BY r.created_at DESC, r.id DESC
+                            LIMIT 1
+                        ) ll
+                        WHERE s.id > :after
                           AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
                           AND (CAST(:sids AS text[]) IS NULL OR s.id = ANY(CAST(:sids AS text[])))
                           AND lr.extractor NOT LIKE 'proc.llm-cleaner@%'
                           AND lr.quality_status <> 'suspect'
                           AND jsonb_typeof(lr.facts) = 'array' AND jsonb_array_length(lr.facts) = 1
-                          AND ll.llm_q <> 'suspect'
-                          AND jsonb_typeof(ll.llm_facts) = 'array' AND jsonb_array_length(ll.llm_facts) = 1
+                          AND ll.quality_status <> 'suspect'
+                          AND jsonb_typeof(ll.facts) = 'array' AND jsonb_array_length(ll.facts) = 1
                           AND NOT EXISTS (
                               SELECT 1 FROM evd_extraction_revisions rx
                               WHERE rx.snapshot_id = s.id AND rx.extractor = :overlay_ver
@@ -1625,7 +1625,7 @@ def restore_llm_overlays(
                               SELECT 1 FROM evd_cleaning_runs crx
                               WHERE crx.snapshot_id = s.id AND crx.cleaner_version = :overlay_ver
                           )
-                        ORDER BY s.id COLLATE "C"
+                        ORDER BY s.id
                         LIMIT :lim
                     """),
                     {
