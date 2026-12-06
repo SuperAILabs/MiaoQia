@@ -30,8 +30,12 @@ def test_new_sources_with_handlers_have_an_explicit_parsing_decision():
     staged = {"crecgec-home", "tibet-ggzy-construction", "xinjiang-government-procurement-home", "ymzec-trade-info"}
     for source_id in staged:
         assert documents[source_id].live_parse is False, source_id
+    retired_staged = {"scbid-zbxx"}
     for source_id, entry in sources.catalog(PACKS).items():
         if entry.declaration is None or source_id in legacy_live or source_id in staged:
+            continue
+        if source_id in retired_staged:
+            assert entry.admission == "staged" and documents[source_id].live_parse is True, source_id
             continue
         assert entry.admission == "active" and documents[source_id].live_parse is True, source_id
 
@@ -185,7 +189,7 @@ def test_railway_materials_discovers_notice_links_but_rejects_unverified_bodies(
 
 @pytest.fixture
 def scbid():
-    return sources.load(PACKS)["scbid-zbxx"].handler
+    return sources.catalog(PACKS)["scbid-zbxx"].declaration.handler
 
 
 def scbid_listing(page):

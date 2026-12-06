@@ -393,7 +393,7 @@ def test_repository_declarations_load():
         "tibet-government-procurement-home", "hubei-ggzy-construction", "shanxi-prec", "xinjiang-ggzy-construction",
         "sichuan-ggzy-construction", "henan-ggzy-homepage-direct", "hunan-ggzy-construction",
         "jiangxi-ggzy-announcements", "shaanxi-ggzy-construction", "shaanxi-government-procurement",
-        "scbid-zbxx", "jsjyztb-web-list",
+        "jsjyztb-web-list",
     }
     assert declared["anhui-government-procurement-spa"].access.min_interval_seconds >= 10
 

@@ -229,7 +229,7 @@ def test_fact_marked_suspect_by_the_extractor_is_not_materialized(plane):
     """证据与契约都合法、但解析器主动标为 suspect 的事实：修订为 suspect，不物化（评审 P2 回归）；warning 照常物化。"""
     from miaoqia.sdk import ExtractionResult
     evd_db, dom_db, pipeline, materializer, _ = plane
-    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.3")]
+    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.4")]
 
     def marking(status):
         class Marking:

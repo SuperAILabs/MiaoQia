@@ -26,10 +26,9 @@ sources:
     handler: miaoqia_pack_procurement.sources.html_boards:RailwayMaterialsBoard
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 60}
   - source_id: scbid-zbxx
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.html_boards:SichuanBiddingBoard
     access: {min_interval_seconds: 5, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 180, lookback_days: 2, max_pages: 2, backfill_max_pages: 2}
   - source_id: ygcgfwpt-transaction
     admission: active
     handler: miaoqia_pack_procurement.sources.html_boards:ShangraoProcurementBoard

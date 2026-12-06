@@ -155,6 +155,27 @@ def test_hubei_homepage_scope_and_stable_notice_key():
     with pytest.raises(ValueError, match="announcement container"):
         handler.check_detail(page('<footer><h2>公共导航</h2><p>项目编号：OTHER</p></footer>', fetch.request.url))
 
+    # Wave 7A: multi-tab provincial/city discovery + 19-digit snowflake IDs, excluding area-1-1/area-4-2//ysjg/, and award detail markers.
+    snowflake_path = "/notice/202611/notice_1998765432109876543.html"
+    multi_tab_body = f"""
+        <div id="area-1-1"><ul><li><a href="{HUBEI_PATH}">通知公告排除</a><span>2026-11-19</span></li></ul></div>
+        <div id="area-4-2"><ul><li><a href="{snowflake_path}">监督检查排除</a><span>2026-11-19</span></li></ul></div>
+        <div id="area-1-4"><ul>
+          <li><a href="/ysjg/202611/123.html">预算结果排除</a><span>2026-11-19</span></li>
+          <li><a href="/notice/202611/notice_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html">省级中标结果公告</a><span>2026-11-19</span></li>
+        </ul></div>
+        <div id="area-2-4"><ul>
+          <li><a href="{snowflake_path}">地市中标结果公告</a><span>2026-11-19</span></li>
+        </ul></div>
+    """
+    multi_page = handler.parse_list(channel, page(multi_tab_body, HUBEI_HOME))
+    assert [r.source_key for r in multi_page.refs] == [
+        "b" * 32,
+        "1998765432109876543",
+    ]
+    award_markup = '<div class="con_info"><h2>中标结果公告</h2><div class="art_con"><p>四、中标（成交）信息：供应商甲</p></div></div>'
+    handler.check_detail(page(award_markup, HUBEI_HOME.rstrip("/") + snowflake_path))
+
 
 def test_hunan_home_query_keeps_original_bytes_and_reusable_portal_document_adapter():
     handler = HunanGovernmentProcurement()

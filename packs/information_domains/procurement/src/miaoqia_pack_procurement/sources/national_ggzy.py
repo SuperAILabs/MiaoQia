@@ -28,15 +28,22 @@ log = logging.getLogger(__name__)
 
 class NationalPublicResources:
     source_id = "national-public-resources"
-    channels = (f"{SOURCE_CENTRAL_SOE}:{CLASSIFY_CONSTRUCTION}",)
+    channels = ("2:01", "1:01:0104", "1:02:0202", "1:02:0201")
     windowed = True
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
-        source, classify = channel.split(":")
-        return FetchRequest("POST", LIST_URL, form=(
+        parts = channel.split(":")
+        if len(parts) not in (2, 3) or any(not p for p in parts):
+            raise ValueError(f"invalid national channel {channel!r}")
+        source, classify = parts[0], parts[1]
+        form: list[tuple[str, str]] = [
             ("SOURCE_TYPE", source), ("DEAL_TIME", "06"), ("TIMEBEGIN", window.since.isoformat()),
-            ("TIMEEND", window.until.isoformat()), ("DEAL_CLASSIFY", classify), ("PAGENUMBER", str(page))),
-            headers=(("Referer", f"{BASE}/deal/dealList.html"),))
+            ("TIMEEND", window.until.isoformat()), ("DEAL_CLASSIFY", classify), ("PAGENUMBER", str(page)),
+        ]
+        if len(parts) == 3:
+            form.append(("DEAL_STAGE", parts[2]))
+        return FetchRequest("POST", LIST_URL, form=tuple(form),
+                            headers=(("Referer", f"{BASE}/deal/dealList.html"),))
 
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
         body = json_body(response)

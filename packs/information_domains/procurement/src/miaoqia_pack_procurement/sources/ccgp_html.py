@@ -14,7 +14,12 @@ from .ccgp_http import (checked_document, checked_html, official_url, publicatio
 _CENTRAL_LIST = "/cggg/zygg/gkzb/"
 _CENTRAL_PAGER = re.compile(rf"{_CENTRAL_LIST}index(?:_([1-9]\d*))?\.htm")
 _CENTRAL_DETAIL = re.compile(rf"{_CENTRAL_LIST}20\d{{4}}/t20\d{{6}}_(\d+)\.htm")
-_HUBEI_DETAIL = re.compile(r"/notice/20\d{4}/notice_([0-9a-fA-F]{32})\.html")
+_HUBEI_DETAIL = re.compile(r"/notice/20\d{4}/notice_([0-9a-fA-F]{32}|\d{16,22})\.html")
+_HUBEI_HOME_TABS = (
+    "area-1-2", "area-1-4", "area-1-5", "area-1-6",
+    "area-2-2", "area-2-4", "area-2-5", "area-2-6",
+)
+_HUBEI_DETAIL_MARKERS = ("采购方式", "项目编号", "中标（成交）信息", "中标(成交)信息", "中标金额", "成交金额")
 _CENTRAL_ROWS = '//ul[contains(concat(" ", normalize-space(@class), " "), " c_list_bid ")]/li'
 _HAS_CLASS = 'contains(concat(" ", normalize-space(@class), " "), $token)'
 _CENTRAL_PAGER_SCRIPT = re.compile(
@@ -153,17 +158,18 @@ class HubeiGovernmentProcurement(_StaticNotices):
         if final.path != "/":
             raise ValueError("response is outside the Hubei homepage")
         refs: dict[str, DetailRef] = {}
-        for anchor in doc.xpath('//*[@id="area-1-2"]//a[@href]'):
-            identity = self._identity(response.url, anchor.get("href"))
-            if identity is None:
-                continue
-            key, url = identity
-            title = visible_text(anchor)
-            if not title:
-                raise ValueError("Hubei list row lacks title")
-            row_text = " ".join(anchor.xpath("ancestor::li[1]//text()[not(ancestor::a)]"))
-            published = publication_date(row_text)
-            refs.setdefault(key, DetailRef(key, url, published, title))
+        for tab_id in _HUBEI_HOME_TABS:
+            for anchor in doc.xpath(f'//*[@id="{tab_id}"]//a[@href]'):
+                identity = self._identity(response.url, anchor.get("href"))
+                if identity is None:
+                    continue
+                key, url = identity
+                title = visible_text(anchor)
+                if not title:
+                    raise ValueError("Hubei list row lacks title")
+                row_text = " ".join(anchor.xpath("ancestor::li[1]//text()[not(ancestor::a)]"))
+                published = publication_date(row_text)
+                refs.setdefault(key, DetailRef(key, url, published, title))
         if not refs:
             raise ValueError("Hubei homepage tender tab contains no recognized notices")
         return ListPage(tuple(refs.values()), False, coverage_gap="homepage_current_window")
@@ -178,7 +184,7 @@ def _hubei_detail(doc: HtmlElement) -> HtmlElement:
         raise ValueError("Hubei detail lacks a unique announcement container")
     bodies = details[0].xpath(f".//*[{_HAS_CLASS}]", token=" art_con ")
     if len(bodies) != 1 or not any(map(visible_text, details[0].xpath(".//h1|.//h2"))) or not any(
-        marker in visible_text(bodies[0]) for marker in ("采购方式", "项目编号")
+        marker in visible_text(bodies[0]) for marker in _HUBEI_DETAIL_MARKERS
     ):
         raise ValueError("Hubei detail lacks announcement title or body")
     return details[0]

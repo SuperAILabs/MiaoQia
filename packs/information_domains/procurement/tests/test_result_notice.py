@@ -714,3 +714,47 @@ def test_oversized_org_names_are_omitted_by_tender_and_result_extractors():
     assert "buyer" not in fact
     assert [r["bidder"]["name_raw"] for r in _results(fact)] == ["正常科技股份有限公司"]
     assert set(rctx.evidence) == {ref for _, ref in evidence_links(rres.facts)}
+
+
+def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
+    """Wave 7A: extract Henan 7-col tables with separate 单位 col, reject % unit as CNY, and parse headerless lot continuations across 6-col item tables."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+
+    html = """
+    <h1>河南省某医疗设备多包采购中标结果公告</h1>
+    <p>项目编号：HN-2026-007</p>
+    <p>采购人：河南省人民医院</p>
+    <table>
+      <tr><th>包号</th><th>采购内容</th><th>供应商名称</th><th>地 址</th><th>中标金额</th><th>单位</th><th>备注信息</th></tr>
+      <tr><td>1</td><td>设备A</td><td>郑州第一医疗有限公司</td><td>郑州市金水区</td><td>125000.50</td><td>元</td><td>/</td></tr>
+    </table>
+    <table>
+      <tr><th>序号</th><th>货物名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价(元)</th></tr>
+      <tr><td>1</td><td>监护仪</td><td>迈瑞</td><td>M1</td><td>2</td><td>62500.25</td></tr>
+    </table>
+    <table>
+      <tr><td>2</td><td>设备B</td><td>洛阳第二科技股份有限公司</td><td>洛阳市涧西区</td><td>88.50</td><td>万元</td><td>/</td></tr>
+      <tr><td>3</td><td>维保折扣标</td><td>新乡第三工程有限公司</td><td>新乡市红旗区</td><td>92.5</td><td>%</td><td>折扣</td></tr>
+    </table>
+    <p>五、评审专家名单：张三、李四</p>
+    <table>
+      <tr><td>4</td><td>非续表干扰</td><td>开封干扰公司</td><td>开封市</td><td>500</td><td>万元</td><td>/</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "0" * 26))
+    ex = ResultNoticeExtractor()
+    assert ex.version == "0.2.4"
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    by_lot = {lot["lot_key"]: lot["bid_results"][0] for lot in fact["lots"]}
+    assert set(by_lot) == {"1", "2", "3"}
+    assert by_lot["1"]["bidder"]["name_raw"] == "郑州第一医疗有限公司"
+    assert by_lot["1"]["price"]["value"] == "125000.5"
+    assert by_lot["2"]["bidder"]["name_raw"] == "洛阳第二科技股份有限公司"
+    assert by_lot["2"]["price"]["value"] == "885000"
+    assert by_lot["3"]["bidder"]["name_raw"] == "新乡第三工程有限公司"
+    assert "price" not in by_lot["3"]  # % unit must NEVER be parsed as CNY money
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}

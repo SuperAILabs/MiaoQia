@@ -99,11 +99,21 @@ def test_anhui_ccgp_list_and_detail():
 
 def test_national_list_and_detail():
     h = NationalPublicResources()
-    assert h.windowed and h.channels == ("2:01",)
+    assert h.windowed and h.channels == ("2:01", "1:01:0104", "1:02:0202", "1:02:0201")
     req = h.list_request("2:01", TODAY, 1)
     assert req.method == "POST" and req.url == "https://www.ggzy.gov.cn/information/pubTradingInfo/getTradList"
     form = dict(req.form)
     assert form["SOURCE_TYPE"] == "2" and form["TIMEBEGIN"] == form["TIMEEND"] == "2026-11-11"
+    assert "DEAL_STAGE" not in form
+
+    for chan, src, cls, stage in (
+        ("1:01:0104", "1", "01", "0104"),
+        ("1:02:0202", "1", "02", "0202"),
+        ("1:02:0201", "1", "02", "0201"),
+    ):
+        sreq = h.list_request(chan, TODAY, 2)
+        sform = dict(sreq.form)
+        assert (sform["SOURCE_TYPE"], sform["DEAL_CLASSIFY"], sform["DEAL_STAGE"], sform["PAGENUMBER"]) == (src, cls, stage, "2")
 
     page = h.parse_list("2:01", response("national_list_central.json", "application/json"))
     assert len(page.refs) == 20 and page.has_next
