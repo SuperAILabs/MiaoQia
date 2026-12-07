@@ -706,6 +706,10 @@ components:
           type: array
           maxItems: 32
           items: {type: string, minLength: 1, maxLength: 512}
+        exclude_categories:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 512}
         methods:
           type: array
           maxItems: 32

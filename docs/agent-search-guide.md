@@ -55,6 +55,7 @@
    - `procurement_category` / `procurement_categories`：`goods`（货物）、`works`（工程）、`services`（服务）；
    - `category` / `categories`：全部 **19 个行业主题分类完整枚举**：
      - `construction_engineering`（房屋建筑工程）、`municipal_infrastructure`（市政基础设施）、`water_conservancy_agriculture`（水利农林）、`electrical_power`（电力电气）、`consulting_design`（勘察设计监理）、`property_service`（物业管理服务）、`environmental_protection`（环保环卫水务）、`transport_logistics`（交通运输物流）、`financial_legal_admin`（金融法律审计）、`it_software`（信息化软件）、`security_weak_current`（安防弱电集成）、`medical_equipment`（医疗器械设备）、`industrial_equipment`（工业机电设备）、`education_research`（教育科研仪器）、`building_materials`（建筑材料）、`office_supplies`（办公设备家具）、`food_catering`（食堂食材餐饮）、`vehicles_fuel`（车辆燃油）、`other`（其他）；
+   - `exclude_categories`：按行业主题分类反向排除多标签交叉噪声（数组，支持上述 19 个标准枚举及中文别名），在 `POST /v1/search` 与 `POST /v1/search/analytics` 均生效；典型多标签消歧组合如 `categories: ["it_software"], exclude_categories: ["medical_equipment", "property_service"]` 或工程大标排除物业/维修混贴 `procurement_categories: ["works"], exclude_categories: ["property_service"]`；
    - `method` / `methods`：采购方式（`open_tender`、`invited_tender`、`negotiation`、`consultation`、`inquiry`、`single_source`、`framework`、`comparison`、`direct`、`e_mall`、`selection`、`other`）；
    - `trading_system` / `trading_systems`：`government_procurement`（政采）、`construction_bidding`（工程）、`soe_procurement`（国企采购）；
    - `evaluation_method` / `evaluation_methods`：`comprehensive_scoring`（综合评分法）、`lowest_price`（最低评标价法）、`other`；
@@ -115,7 +116,7 @@
 除逐条拉取公告外，Agent 可直接调用 `POST /v1/search/analytics` 对全量匹配的公开招采公告执行实时聚合统计（`size` 仅采样核验，不返还明细，免除手动翻页累加），用于一次请求掌握细分市场规模、价格中位数/分位数、头部采购人/中标人/代理/品牌格局及时间趋势。
 
 - **请求参数**：
-  - `query`（必填）：与 `POST /v1/search` 完全一致的结构化过滤与关键词条件，同样支持全量中文枚举别名（`医疗器械`、`安徽省`、`已中标`、`长三角` 等）；仅支持 `kind: "notice"`（未传时自动设为 `notice`）。
+  - `query`（必填）：与 `POST /v1/search` 完全一致的结构化过滤与关键词条件，同样支持全量中文枚举别名（`医疗器械`、`安徽省`、`已中标`、`长三角` 等）及 `exclude_categories` 分类反向排除（如 `categories: ["it_software"], exclude_categories: ["medical_equipment", "property_service"]`）；仅支持 `kind: "notice"`（未传时自动设为 `notice`）。
   - `amount_field`（可选，默认 `effective`）：指定统计金额与分布分位数所用的金额口径：`effective`（有效金额，按预算→最高限价→中标额优先级）、`budget`（预算）、`max_price`（最高限价）、`award`（中标/合同额）。
   - `interval`（可选，默认 `month`）：时间趋势 `trend` 的时间桶粒度，支持 `day` | `week` | `month`（按东八区 `+08:00` 对齐，优先使用 `effective_published_at`）。
   - `rank_by`（可选，默认 `count`）：各排行维度分桶排序依据：`count`（按公告数降序）、`projects`（按去重项目数降序）、`amount`（按指定 `amount_field` 总金额降序）。
@@ -140,13 +141,13 @@
   - **支持对象范围**：当前阶段**仅支持 `pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`；线上约 56.9% 公告已归属项目，未关联项目的单条公告 `summary.project_id` 为 `null`，无对象页可查）。
   - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`["summary", "lots", "parent_projects", "notice_timeline"]`）、视角口径 `basis` 与查看计量 `meter`。
 - **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目详情：
-  - `summary`：采购项目摘要与核心结构化字段（含 `budget`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包自动归并去重的 `winners` 与 `award_amount`（单标包保留原 `prov`，多标包采用精确十进制求和））；
-  - `lots`：标包与中标明细（多标包、单非默认标号标包或带独立名称/中标明细的确认标包；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤，若项目尚无确认标包则返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`，若标包存在但均不命中我方品类则返回 `reason_code: "no_matching_categories"`）；
+  - `summary`：采购项目摘要与核心结构化字段（含 `budget`、`max_price`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包与关联公告自动归并、联合体拆分去重后的 `winners`（若尚无中标结果而处于候选人公示期则返回 `candidates`）与 `award_amount`（单标包保留原 `prov`，多标包或跨分段合同按 `(currency, value)` 去重并精确十进制求和））；
+  - `lots`：标包与中标明细（多标包、单非默认标号标包或带独立名称/中标明细的确认标包；`winners` 与 `candidates` 均已自动执行联合体实体拆分与去重；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤，若项目尚无确认标包则返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`，若标包存在但均不命中我方品类则返回 `reason_code: "no_matching_categories"`）；
   - `notice_timeline`：该项目关联的全生命周期公告时间线（支持 `limit` `1..20` 与 `cursor` 翻页，透传 `procurement_category`、`location`、`budget`、`max_price`、`award_amount`、`decision_brief`、`amendment` 等关键元字段）；
   - `parent_projects`：上级投资项目（当前阶段返回 `status: "not_connected"`）。
 - **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意由检索 `summary.primary_evidence_id` 或字段 `prov.evidence_ref` 提供的 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护。注意：`req_*`/`lot_*`/`ntc_*`/`bdr_*` 不是证据 ID，切勿篡改前缀调用此接口）。
 - **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（`0.3.0`，支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；在投商机类预设默认启用 `group_by: "project"` 与 `exclude_project_stages: ["awarded", "contracted", "terminated", "failed", "candidate_published"]` 自动剔除已结束/终止项目；`SP-TENDER-WORKS-CANDIDATE` 聚焦工程总包与渠道分包切入（已从 `ROLE-MFR` 移除），其中 `ROLE-PRIME` 仍提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
-- **当前未接入边界（非检索异常）**：`GET /v1/objects/prj_*`（投资项目）与 `GET /v1/objects/org_*`（企业/采购人实体）依赖尚未接入的 `entity-graph` 读取，调用时固定返回 **`HTTP 503`**（`ErrNotWired`，实体图谱暂未接入），以及 `/v1/research/*` 暂未开放，均属预期未接入边界而非系统故障。
+- **当前未接入边界（非检索异常）**：`GET /v1/objects/prj_*`（投资项目）与 `GET /v1/objects/org_*`（企业/采购人实体）依赖尚未接入的 `entity-graph` 读取，调用时固定返回 **`HTTP 503`**（`ErrNotWired`，实体图谱暂未接入），以及 `/v1/research/*` 暂未开放，均属预期未接入边界而非系统故障。**替代方案**：查询采购人/中标企业/历史竞品画像，请使用 `POST /v1/search`（按 `buyer` / `winner` 过滤）与 `POST /v1/search/analytics`（获取 `top_buyers`、`top_winners`、`top_candidates`、`amount_stats`、`trend`）。
 
 ## 8. 持久检索订阅（SavedSearchWatch）与新增命中流
 

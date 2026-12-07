@@ -3723,6 +3723,16 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ExcludeCategories != nil {
+			e.FieldStart("exclude_categories")
+			e.ArrStart()
+			for _, elem := range s.ExcludeCategories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Methods != nil {
 			e.FieldStart("methods")
 			e.ArrStart()
@@ -3874,36 +3884,37 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSearchPresetQuery = [29]string{
+var jsonFieldsNameOfSearchPresetQuery = [30]string{
 	0:  "kind",
 	1:  "domain",
 	2:  "regions",
 	3:  "notice_types",
 	4:  "procurement_categories",
 	5:  "categories",
-	6:  "methods",
-	7:  "trading_systems",
-	8:  "exclude_project_stages",
-	9:  "brand",
-	10: "requirement",
-	11: "sme_policy",
-	12: "evaluation_method",
-	13: "consortium_allowed",
-	14: "authorization_required",
-	15: "min_budget_cny",
-	16: "max_budget_cny",
-	17: "min_max_price_cny",
-	18: "max_max_price_cny",
-	19: "min_award_cny",
-	20: "max_award_cny",
-	21: "min_amount_cny",
-	22: "max_amount_cny",
-	23: "from",
-	24: "before",
-	25: "deadline_from",
-	26: "deadline_before",
-	27: "doc_obtain_from",
-	28: "doc_obtain_before",
+	6:  "exclude_categories",
+	7:  "methods",
+	8:  "trading_systems",
+	9:  "exclude_project_stages",
+	10: "brand",
+	11: "requirement",
+	12: "sme_policy",
+	13: "evaluation_method",
+	14: "consortium_allowed",
+	15: "authorization_required",
+	16: "min_budget_cny",
+	17: "max_budget_cny",
+	18: "min_max_price_cny",
+	19: "max_max_price_cny",
+	20: "min_award_cny",
+	21: "max_award_cny",
+	22: "min_amount_cny",
+	23: "max_amount_cny",
+	24: "from",
+	25: "before",
+	26: "deadline_from",
+	27: "deadline_before",
+	28: "doc_obtain_from",
+	29: "doc_obtain_before",
 }
 
 // Decode decodes SearchPresetQuery from json.
@@ -4009,6 +4020,25 @@ func (s *SearchPresetQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "exclude_categories":
+			if err := func() error {
+				s.ExcludeCategories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeCategories = append(s.ExcludeCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_categories\"")
 			}
 		case "methods":
 			if err := func() error {

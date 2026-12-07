@@ -1727,6 +1727,16 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ExcludeCategories != nil {
+			e.FieldStart("exclude_categories")
+			e.ArrStart()
+			for _, elem := range s.ExcludeCategories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Method.Set {
 			e.FieldStart("method")
 			s.Method.Encode(e)
@@ -1974,7 +1984,7 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsRequestQuery = [53]string{
+var jsonFieldsNameOfPublicAnalyticsRequestQuery = [54]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -1991,43 +2001,44 @@ var jsonFieldsNameOfPublicAnalyticsRequestQuery = [53]string{
 	13: "procurement_categories",
 	14: "category",
 	15: "categories",
-	16: "method",
-	17: "methods",
-	18: "trading_system",
-	19: "trading_systems",
-	20: "buyer",
-	21: "agency",
-	22: "project_owner",
-	23: "winner",
-	24: "single_source_supplier",
-	25: "funding_source",
-	26: "brand",
-	27: "requirement",
-	28: "sme_policy",
-	29: "tag",
-	30: "tags",
-	31: "evaluation_method",
-	32: "evaluation_methods",
-	33: "consortium_allowed",
-	34: "authorization_required",
-	35: "min_budget_cny",
-	36: "max_budget_cny",
-	37: "min_max_price_cny",
-	38: "max_max_price_cny",
-	39: "min_award_cny",
-	40: "max_award_cny",
-	41: "min_amount_cny",
-	42: "max_amount_cny",
-	43: "from",
-	44: "before",
-	45: "deadline_from",
-	46: "deadline_before",
-	47: "doc_obtain_from",
-	48: "doc_obtain_before",
-	49: "project_id",
-	50: "project_stage",
-	51: "project_stages",
-	52: "exclude_project_stages",
+	16: "exclude_categories",
+	17: "method",
+	18: "methods",
+	19: "trading_system",
+	20: "trading_systems",
+	21: "buyer",
+	22: "agency",
+	23: "project_owner",
+	24: "winner",
+	25: "single_source_supplier",
+	26: "funding_source",
+	27: "brand",
+	28: "requirement",
+	29: "sme_policy",
+	30: "tag",
+	31: "tags",
+	32: "evaluation_method",
+	33: "evaluation_methods",
+	34: "consortium_allowed",
+	35: "authorization_required",
+	36: "min_budget_cny",
+	37: "max_budget_cny",
+	38: "min_max_price_cny",
+	39: "max_max_price_cny",
+	40: "min_award_cny",
+	41: "max_award_cny",
+	42: "min_amount_cny",
+	43: "max_amount_cny",
+	44: "from",
+	45: "before",
+	46: "deadline_from",
+	47: "deadline_before",
+	48: "doc_obtain_from",
+	49: "doc_obtain_before",
+	50: "project_id",
+	51: "project_stage",
+	52: "project_stages",
+	53: "exclude_project_stages",
 }
 
 // Decode decodes PublicAnalyticsRequestQuery from json.
@@ -2269,6 +2280,25 @@ func (s *PublicAnalyticsRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "exclude_categories":
+			if err := func() error {
+				s.ExcludeCategories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeCategories = append(s.ExcludeCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_categories\"")
 			}
 		case "method":
 			if err := func() error {
@@ -5827,6 +5857,16 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ExcludeCategories != nil {
+			e.FieldStart("exclude_categories")
+			e.ArrStart()
+			for _, elem := range s.ExcludeCategories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Method.Set {
 			e.FieldStart("method")
 			s.Method.Encode(e)
@@ -6074,7 +6114,7 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [53]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [54]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -6091,43 +6131,44 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [53]string{
 	13: "procurement_categories",
 	14: "category",
 	15: "categories",
-	16: "method",
-	17: "methods",
-	18: "trading_system",
-	19: "trading_systems",
-	20: "buyer",
-	21: "agency",
-	22: "project_owner",
-	23: "winner",
-	24: "single_source_supplier",
-	25: "funding_source",
-	26: "brand",
-	27: "requirement",
-	28: "sme_policy",
-	29: "tag",
-	30: "tags",
-	31: "evaluation_method",
-	32: "evaluation_methods",
-	33: "consortium_allowed",
-	34: "authorization_required",
-	35: "min_budget_cny",
-	36: "max_budget_cny",
-	37: "min_max_price_cny",
-	38: "max_max_price_cny",
-	39: "min_award_cny",
-	40: "max_award_cny",
-	41: "min_amount_cny",
-	42: "max_amount_cny",
-	43: "from",
-	44: "before",
-	45: "deadline_from",
-	46: "deadline_before",
-	47: "doc_obtain_from",
-	48: "doc_obtain_before",
-	49: "project_id",
-	50: "project_stage",
-	51: "project_stages",
-	52: "exclude_project_stages",
+	16: "exclude_categories",
+	17: "method",
+	18: "methods",
+	19: "trading_system",
+	20: "trading_systems",
+	21: "buyer",
+	22: "agency",
+	23: "project_owner",
+	24: "winner",
+	25: "single_source_supplier",
+	26: "funding_source",
+	27: "brand",
+	28: "requirement",
+	29: "sme_policy",
+	30: "tag",
+	31: "tags",
+	32: "evaluation_method",
+	33: "evaluation_methods",
+	34: "consortium_allowed",
+	35: "authorization_required",
+	36: "min_budget_cny",
+	37: "max_budget_cny",
+	38: "min_max_price_cny",
+	39: "max_max_price_cny",
+	40: "min_award_cny",
+	41: "max_award_cny",
+	42: "min_amount_cny",
+	43: "max_amount_cny",
+	44: "from",
+	45: "before",
+	46: "deadline_from",
+	47: "deadline_before",
+	48: "doc_obtain_from",
+	49: "doc_obtain_before",
+	50: "project_id",
+	51: "project_stage",
+	52: "project_stages",
+	53: "exclude_project_stages",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -6369,6 +6410,25 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "exclude_categories":
+			if err := func() error {
+				s.ExcludeCategories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeCategories = append(s.ExcludeCategories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_categories\"")
 			}
 		case "method":
 			if err := func() error {

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1420,5 +1421,28 @@ func TestPublicSearchRequirementMatchPhrase(t *testing.T) {
 	}
 	if bytes.Contains(dsl, []byte(`"operator":"and"`)) {
 		t.Fatalf("requirement query must not use operator:and bigram match: %s", dsl)
+	}
+}
+
+func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
+	q := trimPublicQuery(api.PublicQuery{
+		Domain:            "INF-PROC",
+		Categories:        []string{"it_software"},
+		ExcludeCategories: []string{" medical_equipment ", "property_service"},
+	})
+	if !slices.Equal(q.ExcludeCategories, []string{"medical_equipment", "property_service"}) {
+		t.Fatalf("expected trimmed ExcludeCategories, got %+v", q.ExcludeCategories)
+	}
+	dsl, err := json.Marshal(buildPublicBoolQuery(q, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dsl), `"terms":{"categories":["medical_equipment","property_service"]}`) ||
+		!strings.Contains(string(dsl), `"ref.kind":"notice"`) {
+		t.Fatalf("expected exclude_categories must_not terms clause and notice kind guard in DSL: %s", dsl)
+	}
+	// Analytics uses buildPublicBoolQuery underneath and therefore enforces exclude_categories as well.
+	if validPublicQueryFilters(api.PublicQuery{ExcludeCategories: []string{"   "}}) {
+		t.Fatalf("expected empty item in ExcludeCategories to fail validPublicQueryFilters")
 	}
 }

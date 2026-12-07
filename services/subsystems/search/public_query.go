@@ -106,7 +106,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			filters = append(filters, terms("source_ids", allowedSources[0]))
 			// Multi-source facts (pp_* / non-notice queries) require ALL doc.source_ids to be allowed,
 			// so supplement fast terms matching with a painless subset guard whenever non-notice docs may match.
-			mayIncludeMultiSource := !defaultNoticeKind && q.Kind != api.PublicNotice && len(q.ExcludeProjectStages) == 0
+			mayIncludeMultiSource := !defaultNoticeKind && q.Kind != api.PublicNotice && len(q.ExcludeProjectStages) == 0 && len(q.ExcludeCategories) == 0
 			if mayIncludeMultiSource {
 				filters = append(filters, map[string]any{
 					"script": map[string]any{
@@ -120,7 +120,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			}
 		}
 	}
-	if (defaultNoticeKind || len(q.ExcludeProjectStages) > 0) && q.Kind == "" {
+	if (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0) && q.Kind == "" {
 		filters = append(filters, term("ref.kind", string(api.PublicNotice)))
 	}
 	for _, field := range []struct{ name, value string }{
@@ -263,6 +263,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	if len(q.ExcludeProjectStages) > 0 {
 		mustNot = append(mustNot, terms("project_stage", q.ExcludeProjectStages))
+	}
+	if len(q.ExcludeCategories) > 0 {
+		mustNot = append(mustNot, terms("categories", q.ExcludeCategories))
 	}
 	if len(mustNot) > 0 {
 		query["must_not"] = mustNot
@@ -686,6 +689,13 @@ func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
 		}
 		q.ExcludeProjectStages = trimmed
 	}
+	if len(q.ExcludeCategories) > 0 {
+		trimmed := make([]string, len(q.ExcludeCategories))
+		for i, c := range q.ExcludeCategories {
+			trimmed[i] = strings.TrimSpace(c)
+		}
+		q.ExcludeCategories = trimmed
+	}
 	return q
 }
 
@@ -814,7 +824,7 @@ func validPublicQueryFilters(q api.PublicQuery) bool {
 	for _, list := range [][]string{
 		q.KeywordsAny, q.KeywordsAll, q.ExcludeKeywords, q.TitleKeywords,
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
-		q.Categories, q.Methods, q.TradingSystems, q.ProjectStages, q.ExcludeProjectStages, q.Tags, q.EvaluationMethods,
+		q.Categories, q.ExcludeCategories, q.Methods, q.TradingSystems, q.ProjectStages, q.ExcludeProjectStages, q.Tags, q.EvaluationMethods,
 	} {
 		if len(list) > maxPublicFilterItems {
 			return false

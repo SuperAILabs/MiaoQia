@@ -314,7 +314,7 @@ func publicOrganizationRequest(ref searchapi.PublicRef) (dataapi.PublicOrganizat
 
 func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 	return q.ProcurementCategory != "" || len(q.ProcurementCategories) != 0 ||
-		q.Category != "" || len(q.Categories) != 0 ||
+		q.Category != "" || len(q.Categories) != 0 || len(q.ExcludeCategories) != 0 ||
 		q.Method != "" || len(q.Methods) != 0 ||
 		q.TradingSystem != "" || len(q.TradingSystems) != 0 ||
 		q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 ||
@@ -2799,6 +2799,7 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		(len(q.ProcurementCategories) != 0 && !slices.Contains(q.ProcurementCategories, procCat)) ||
 		(q.Category != "" && !f.hasCategory(q.Category)) ||
 		(len(q.Categories) != 0 && !f.hasAnyCategory(q.Categories)) ||
+		(len(q.ExcludeCategories) != 0 && f.hasAnyCategory(q.ExcludeCategories)) ||
 		(q.Method != "" && q.Method != method) ||
 		(len(q.Methods) != 0 && !slices.Contains(q.Methods, method)) ||
 		(q.TradingSystem != "" && q.TradingSystem != tradingSys) ||

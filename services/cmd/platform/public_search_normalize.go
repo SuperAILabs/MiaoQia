@@ -674,6 +674,22 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 	}
 	q.Category = mapScalarAlias(q.Category, subjectCategoryAliases)
 	q.Categories = mapSliceAliases(q.Categories, subjectCategoryAliases)
+	q.ExcludeCategories = mapSliceAliases(q.ExcludeCategories, subjectCategoryAliases)
+	if conflictDetail == "" && q.Category != "" && slices.Contains(q.ExcludeCategories, q.Category) {
+		conflictDetail = fmt.Sprintf("query.category (%q) 与 query.exclude_categories 冲突", q.Category)
+	}
+	if conflictDetail == "" && len(q.Categories) > 0 && len(q.ExcludeCategories) > 0 && !slices.Contains(q.Categories, "") {
+		allCatExcluded := true
+		for _, cat := range q.Categories {
+			if !slices.Contains(q.ExcludeCategories, cat) {
+				allCatExcluded = false
+				break
+			}
+		}
+		if allCatExcluded {
+			conflictDetail = "query.categories 与 query.exclude_categories 品类全部冲突"
+		}
+	}
 	var methodConflict string
 	q.Method, q.Methods, methodConflict = normalizeMethodsSlice(q.Method, q.Methods)
 	if conflictDetail == "" {
@@ -875,6 +891,7 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 		{"query.exclude_keywords", q.ExcludeKeywords}, {"query.title_keywords", q.TitleKeywords},
 		{"query.regions", q.Regions}, {"query.notice_types", q.NoticeTypes},
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
+		{"query.exclude_categories", q.ExcludeCategories},
 		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},
 		{"query.project_stages", q.ProjectStages},
 		{"query.exclude_project_stages", q.ExcludeProjectStages},
@@ -920,6 +937,12 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 			if !spec.has(val) {
 				return fmt.Sprintf("%s[%d]=%q 无效，支持: %s", spec.sliceName, idx, val, spec.allowed)
 			}
+		}
+	}
+	catAllowed := sortedMapKeys(subjectCategoryCodeLabels)
+	for idx, val := range q.ExcludeCategories {
+		if subjectCategoryCodeLabels[val] == "" {
+			return fmt.Sprintf("query.exclude_categories[%d]=%q 无效，支持: %s", idx, val, catAllowed)
 		}
 	}
 	stageAllowed := sortedMapKeys(projectStageCodeLabels)

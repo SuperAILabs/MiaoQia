@@ -66,6 +66,7 @@ type PublicQuery struct {
 	ProcurementCategories []string   `json:"procurement_categories,omitempty"`
 	Category              string     `json:"category,omitempty"`
 	Categories            []string   `json:"categories,omitempty"`
+	ExcludeCategories     []string   `json:"exclude_categories,omitempty"`
 	Method                string     `json:"method,omitempty"`
 	Methods               []string   `json:"methods,omitempty"`
 	TradingSystem         string     `json:"trading_system,omitempty"`

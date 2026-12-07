@@ -630,3 +630,48 @@ func TestListSearchPresetsSingleflightCoalescesConcurrentMisses(t *testing.T) {
 		t.Fatalf("expected all %d callers to receive ProfileContextVersion=11, got %d", n, count)
 	}
 }
+
+func TestWave8AHardenedPresets(t *testing.T) {
+	packsDir := filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "packs"))
+	loaded, err := LoadSearchPresets(packsDir)
+	if err != nil {
+		t.Fatalf("LoadSearchPresets(%s) failed: %v", packsDir, err)
+	}
+	svc := &Service{
+		Authz:   decider(func(authz.Request) (bool, error) { return true, nil }),
+		Now:     func() time.Time { return time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC) },
+		Presets: loaded,
+	}
+	user := reqctx.With(context.Background(), reqctx.Context{
+		Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1", Cell: "cell-01",
+		Principal: reqctx.Principal{ID: "usr_w8a", Kind: "user"},
+	})
+	res, err := svc.ListSearchPresets(user, "", "", "", false)
+	if err != nil {
+		t.Fatalf("ListSearchPresets failed: %v", err)
+	}
+	byID := make(map[string]SearchPreset, len(res.Presets))
+	for _, p := range res.Presets {
+		byID[p.ID] = p
+	}
+	rw := byID["SP-TENDER-RECENT-WINNERS"]
+	if rw.Request.GroupBy != "project" || rw.Request.Query.MinAmountCNY == nil || *rw.Request.Query.MinAmountCNY != 1000000 || rw.Request.Query.MinAwardCNY != nil {
+		t.Fatalf("expected SP-TENDER-RECENT-WINNERS group_by=project + min_amount_cny=1000000 (no min_award_cny), got %+v", rw.Request)
+	}
+	wc := byID["SP-TENDER-WORKS-CANDIDATE"]
+	if wc.Request.GroupBy != "project" {
+		t.Fatalf("expected SP-TENDER-WORKS-CANDIDATE group_by=project, got %+v", wc.Request)
+	}
+	pb := byID["SP-TENDER-PRICE-BENCHMARK"]
+	if pb.Request.GroupBy != "project" || pb.Request.Query.From == nil {
+		t.Fatalf("expected SP-TENDER-PRICE-BENCHMARK group_by=project and 180d from window, got %+v", pb.Request)
+	}
+	ab := byID["SP-TENDER-AUTH-BRAND"]
+	if !slices.Equal(ab.Request.Query.ExcludeProjectStages, []string{"terminated", "failed"}) {
+		t.Fatalf("expected SP-TENDER-AUTH-BRAND exclude_project_stages=[terminated failed], got %+v", ab.Request.Query.ExcludeProjectStages)
+	}
+	epc := byID["SP-TENDER-WORKS-EPC-LARGE"]
+	if !slices.Equal(epc.Request.Query.ExcludeCategories, []string{"property_service"}) {
+		t.Fatalf("expected SP-TENDER-WORKS-EPC-LARGE exclude_categories=[property_service], got %+v", epc.Request.Query.ExcludeCategories)
+	}
+}

@@ -1203,7 +1203,8 @@ func (s *PublicAnalyticsBucket) SetAmountSumCny(val float64) {
 type PublicAnalyticsRequest struct {
 	// 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
 	// 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
-	// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+	// 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT
+	// 排除行业主题分类）、title_keywords（标题 OR
 	// 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
 	// 含边界，before/deadline_before/doc_obtain_before
 	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
@@ -1370,7 +1371,8 @@ func (s *PublicAnalyticsRequestInterval) UnmarshalText(data []byte) error {
 
 // 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
 // 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
-// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+// 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT
+// 排除行业主题分类）、title_keywords（标题 OR
 // 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
 // 含边界，before/deadline_before/doc_obtain_before
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
@@ -1392,6 +1394,7 @@ type PublicAnalyticsRequestQuery struct {
 	ProcurementCategories []string                           `json:"procurement_categories"`
 	Category              OptString                          `json:"category"`
 	Categories            []string                           `json:"categories"`
+	ExcludeCategories     []string                           `json:"exclude_categories"`
 	Method                OptString                          `json:"method"`
 	Methods               []string                           `json:"methods"`
 	TradingSystem         OptString                          `json:"trading_system"`
@@ -1509,6 +1512,11 @@ func (s *PublicAnalyticsRequestQuery) GetCategory() OptString {
 // GetCategories returns the value of Categories.
 func (s *PublicAnalyticsRequestQuery) GetCategories() []string {
 	return s.Categories
+}
+
+// GetExcludeCategories returns the value of ExcludeCategories.
+func (s *PublicAnalyticsRequestQuery) GetExcludeCategories() []string {
+	return s.ExcludeCategories
 }
 
 // GetMethod returns the value of Method.
@@ -1774,6 +1782,11 @@ func (s *PublicAnalyticsRequestQuery) SetCategory(val OptString) {
 // SetCategories sets the value of Categories.
 func (s *PublicAnalyticsRequestQuery) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetExcludeCategories sets the value of ExcludeCategories.
+func (s *PublicAnalyticsRequestQuery) SetExcludeCategories(val []string) {
+	s.ExcludeCategories = val
 }
 
 // SetMethod sets the value of Method.
@@ -3297,7 +3310,8 @@ func (s *PublicSearchPageTotalRelation) UnmarshalText(data []byte) error {
 type PublicSearchRequest struct {
 	// 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
 	// 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
-	// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+	// 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT
+	// 排除行业主题分类）、title_keywords（标题 OR
 	// 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
 	// 含边界，before/deadline_before/doc_obtain_before
 	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
@@ -3395,7 +3409,8 @@ func (s *PublicSearchRequestGroupBy) UnmarshalText(data []byte) error {
 
 // 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR
 // 语义）。keywords_any（OR 精确/短语）、keywords_all（AND
-// 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR
+// 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT
+// 排除行业主题分类）、title_keywords（标题 OR
 // 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from
 // 含边界，before/deadline_before/doc_obtain_before
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
@@ -3417,6 +3432,7 @@ type PublicSearchRequestQuery struct {
 	ProcurementCategories []string                        `json:"procurement_categories"`
 	Category              OptString                       `json:"category"`
 	Categories            []string                        `json:"categories"`
+	ExcludeCategories     []string                        `json:"exclude_categories"`
 	Method                OptString                       `json:"method"`
 	Methods               []string                        `json:"methods"`
 	TradingSystem         OptString                       `json:"trading_system"`
@@ -3534,6 +3550,11 @@ func (s *PublicSearchRequestQuery) GetCategory() OptString {
 // GetCategories returns the value of Categories.
 func (s *PublicSearchRequestQuery) GetCategories() []string {
 	return s.Categories
+}
+
+// GetExcludeCategories returns the value of ExcludeCategories.
+func (s *PublicSearchRequestQuery) GetExcludeCategories() []string {
+	return s.ExcludeCategories
 }
 
 // GetMethod returns the value of Method.
@@ -3799,6 +3820,11 @@ func (s *PublicSearchRequestQuery) SetCategory(val OptString) {
 // SetCategories sets the value of Categories.
 func (s *PublicSearchRequestQuery) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetExcludeCategories sets the value of ExcludeCategories.
+func (s *PublicSearchRequestQuery) SetExcludeCategories(val []string) {
+	s.ExcludeCategories = val
 }
 
 // SetMethod sets the value of Method.

@@ -2411,3 +2411,57 @@ func TestWave8APrecisionParityControlPriceCategoryAndBrands(t *testing.T) {
 		t.Fatalf("expected pure guard/logistics to suppress both sec_weak and it_software, got %v", gdh.Summary.Categories)
 	}
 }
+
+func TestWave8AExcludeCategoriesNormalizeAndAuthorityParity(t *testing.T) {
+	normReq, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		Query: searchapi.PublicQuery{
+			Domain:            "INF-PROC",
+			Categories:        []string{"信息化"},
+			ExcludeCategories: []string{"医疗器械", "物业"},
+		},
+		PageSize: 10,
+	})
+	if conflict != "" {
+		t.Fatalf("unexpected conflict: %s", conflict)
+	}
+	if !slices.Equal(normReq.Query.ExcludeCategories, []string{"medical_equipment", "property_service"}) {
+		t.Fatalf("expected normalized exclude_categories, got %+v", normReq.Query.ExcludeCategories)
+	}
+	if msg := validatePublicQueryDetail(normReq.Query); msg != "" {
+		t.Fatalf("unexpected validation error: %s", msg)
+	}
+
+	// Conflicts with single Category or all Categories
+	if _, c1 := normalizePublicQuery(searchapi.PublicQuery{Category: "医疗器械", ExcludeCategories: []string{"medical_equipment"}}); c1 == "" {
+		t.Fatalf("expected conflict between category and exclude_categories")
+	}
+	if _, c2 := normalizePublicQuery(searchapi.PublicQuery{Categories: []string{"it_software"}, ExcludeCategories: []string{"it_software", "property_service"}}); c2 == "" {
+		t.Fatalf("expected conflict when exclude_categories excludes all categories")
+	}
+	// Invalid exclude_categories rejected by validatePublicQueryDetail
+	if msg := validatePublicQueryDetail(searchapi.PublicQuery{ExcludeCategories: []string{"not_a_real_cat"}}); msg == "" {
+		t.Fatalf("expected invalid exclude_categories code to be rejected")
+	}
+	if !hasProcurementMetaFilter(searchapi.PublicQuery{ExcludeCategories: []string{"property_service"}}) {
+		t.Fatalf("expected hasProcurementMetaFilter to detect ExcludeCategories")
+	}
+
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	rights := map[string]bool{"public:test": true}
+	var multiFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"智慧医院信息化平台建设招标公告"},
+		"subject_categories":[{"category":{"code":"it_software"}},{"category":{"code":"medical_equipment"}}]
+	}`), &multiFact); err != nil {
+		t.Fatal(err)
+	}
+	if multiFact.matches(normReq.Query, ref, rights) {
+		t.Fatalf("expected exclude_categories=[medical_equipment property_service] to exclude notice carrying medical_equipment")
+	}
+	normReq.Query.ExcludeCategories = []string{"property_service"}
+	if !multiFact.matches(normReq.Query, ref, rights) {
+		t.Fatalf("expected exclude_categories=[property_service] to retain notice without property_service")
+	}
+}

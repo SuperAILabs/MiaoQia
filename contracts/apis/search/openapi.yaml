@@ -200,7 +200,7 @@ components:
         query: &publicQuery
           type: object
           additionalProperties: false
-          description: 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。keywords_any（OR 精确/短语）、keywords_all（AND 精确/短语）、exclude_keywords（NOT 排除）、title_keywords（标题 OR 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。
+          description: 文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。keywords_any（OR 精确/短语）、keywords_all（AND 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT 排除行业主题分类）、title_keywords（标题 OR 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。
           properties:
             kind: &kind {type: string, enum: [notice, chunk, fact, entity]}
             text: &queryString {type: string, maxLength: 512}
@@ -221,6 +221,7 @@ components:
             procurement_categories: *queryStringList
             category: *queryString
             categories: *queryStringList
+            exclude_categories: *queryStringList
             method: *queryString
             methods: *queryStringList
             trading_system: *queryString

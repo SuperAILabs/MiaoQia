@@ -70,12 +70,13 @@ search_presets:
       roles: [ROLE-MFR, ROLE-DEALER]
       tier: primary
       sort: published_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         notice_types: [award, candidate, contract]
-        min_award_cny: 1000000
+        min_amount_cny: 1000000
       time_windows:
         from_offset_days: -14
       profile_bindings: [regions, categories]
@@ -100,17 +101,20 @@ search_presets:
     - id: SP-TENDER-PRICE-BENCHMARK
       order: 6
       name: 历史限价与成交对标
-      say: 按品类与区域回溯历史最高限价与中标成交额，为投标报价提供区间基准
+      say: 按品类与区域回溯近 180 天历史最高限价与中标成交额，为投标报价提供区间基准
       objective: APP-TENDER.B04
       roles: [ROLE-BIDDER, ROLE-MFR, ROLE-DEALER, ROLE-PRIME]
       tier: primary
       sort: budget_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice
         domain: INF-PROC
         notice_types: [award, candidate, contract]
         min_amount_cny: 100000
+      time_windows:
+        from_offset_days: -180
       profile_bindings: [regions, categories]
       required_slots: [text]
 
@@ -190,6 +194,7 @@ search_presets:
         kind: notice
         domain: INF-PROC
         authorization_required: true
+        exclude_project_stages: [terminated, failed]
       time_windows:
         from_offset_days: -30
       profile_bindings: [regions, categories, brand]
@@ -209,6 +214,7 @@ search_presets:
         domain: INF-PROC
         procurement_categories: [works]
         notice_types: [tender, prequalification]
+        exclude_categories: [property_service]
         exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
         min_amount_cny: 5000000
       time_windows:
@@ -223,6 +229,7 @@ search_presets:
       roles: [ROLE-PRIME, ROLE-DEALER]
       tier: primary
       sort: published_desc
+      group_by: project
       page_size: 20
       query:
         kind: notice

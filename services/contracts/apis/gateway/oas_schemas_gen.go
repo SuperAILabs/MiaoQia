@@ -2289,6 +2289,7 @@ type SearchPresetQuery struct {
 	NoticeTypes           []string                 `json:"notice_types"`
 	ProcurementCategories []string                 `json:"procurement_categories"`
 	Categories            []string                 `json:"categories"`
+	ExcludeCategories     []string                 `json:"exclude_categories"`
 	Methods               []string                 `json:"methods"`
 	TradingSystems        []string                 `json:"trading_systems"`
 	ExcludeProjectStages  []string                 `json:"exclude_project_stages"`
@@ -2342,6 +2343,11 @@ func (s *SearchPresetQuery) GetProcurementCategories() []string {
 // GetCategories returns the value of Categories.
 func (s *SearchPresetQuery) GetCategories() []string {
 	return s.Categories
+}
+
+// GetExcludeCategories returns the value of ExcludeCategories.
+func (s *SearchPresetQuery) GetExcludeCategories() []string {
+	return s.ExcludeCategories
 }
 
 // GetMethods returns the value of Methods.
@@ -2487,6 +2493,11 @@ func (s *SearchPresetQuery) SetProcurementCategories(val []string) {
 // SetCategories sets the value of Categories.
 func (s *SearchPresetQuery) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetExcludeCategories sets the value of ExcludeCategories.
+func (s *SearchPresetQuery) SetExcludeCategories(val []string) {
+	s.ExcludeCategories = val
 }
 
 // SetMethods sets the value of Methods.
