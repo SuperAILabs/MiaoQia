@@ -9,6 +9,7 @@ import re
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.zh import parse_money
 
 from ._common import (
     PLACEHOLDER_TEXT,
@@ -76,9 +77,20 @@ _POSTPONE_DEADLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_AMENDED_MONEY_RE = re.compile(
+    r"(?P<labels>(?:预算金额|采购预算|招标控制价|最高(?:投标)?限价|拦标价)"
+    r"(?:[、/／与和及\s]*(?:预算金额|采购预算|招标控制价|最高(?:投标)?限价|拦标价))*)"
+    r"[^。\n]{0,80}?(?:更正为|变更为|更改为|修改为|调整为)\s*[：:“\"「『]?\s*"
+    r"(?:(?:预算金额|采购预算|招标控制价|最高(?:投标)?限价|拦标价|人民币)[、/／与和及：:\s]*)*"
+    r"(?P<amount>[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))"
+)
+_BUDGET_LABEL_RE = re.compile(r"预算金额|采购预算")
+_MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦标价")
+
+
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.1"
+    version = "0.1.2"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -110,12 +122,21 @@ class AmendmentNoticeExtractor:
         lot_entry: dict = {"lot_key": lot_key}
         if deadlines := self._deadlines(doc, ctx, lot_key):
             lot_entry["deadlines"] = deadlines
+        amended_budget, amended_max_price = self._amended_amounts(doc, ctx)
+        if amended_budget is not None:
+            lot_entry["budget"] = dict(amended_budget)
+        if amended_max_price is not None:
+            lot_entry["max_price"] = dict(amended_max_price)
         fact: dict = {
             "notice_type": notice_type,
             "title": ctx.text(title_span),
             "lots": [lot_entry],
             "amendment": amendment,
         }
+        if amended_budget is not None:
+            fact["budget"] = dict(amended_budget)
+        if amended_max_price is not None:
+            fact["max_price"] = dict(amended_max_price)
         attach_common_metadata(
             doc,
             ctx,
@@ -212,3 +233,34 @@ class AmendmentNoticeExtractor:
                             found_types.add(typ)
                             break
         return out
+
+    @staticmethod
+    def _amended_amounts(doc: Document, ctx: ExtractionContext) -> tuple[dict | None, dict | None]:
+        budget_span: Span | None = None
+        max_price_span: Span | None = None
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            stripped = text.strip()
+            if not stripped:
+                continue
+            if ATTACHMENT_LINE.match(stripped) or STOP_SECTION.match(stripped):
+                break
+            unit = TextUnit(text, b["index"])
+            for m in _AMENDED_MONEY_RE.finditer(text):
+                labels_text = m.group("labels")
+                is_budget = bool(_BUDGET_LABEL_RE.search(labels_text))
+                is_max_price = bool(_MAX_PRICE_LABEL_RE.search(labels_text))
+                if not is_budget and not is_max_price:
+                    continue
+                amt_span = unit.span(m.start("amount"), m.end("amount"))
+                if parse_money(amt_span.text) is None:
+                    continue
+                if is_budget:
+                    budget_span = amt_span
+                if is_max_price:
+                    max_price_span = amt_span
+        amended_budget = ctx.money(budget_span) if budget_span is not None else None
+        amended_max_price = ctx.money(max_price_span) if max_price_span is not None else None
+        return amended_budget, amended_max_price

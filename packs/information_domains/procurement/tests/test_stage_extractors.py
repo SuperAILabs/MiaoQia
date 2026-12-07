@@ -575,3 +575,41 @@ def test_wave6_epc_supervision_shortlist_tender_sichuan_amt_multilot_and_amend_p
     af_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_free)
     af_ddls = {d["type"]: d["at"]["value"] for d in af_res.facts[0]["lots"][0]["deadlines"]}
     assert af_ddls["bid_submission"] == "2026-12-22T06:30:00Z"
+
+    # 6. Amended budget and max_price correction clauses
+    amd_amt = _doc(
+        "<h1>东至县公安局车管所建设项目更正公告</h1>"
+        "<p>采购人：东至县公安局交通管理大队</p>"
+        "<p>二、更正信息</p>"
+        "<p>更正内容：</p>"
+        '<p>招标公告中“预算金额、最高限价：15244537.69万元”，更正为“预算金额、最高限价：15244537.69元”。</p>'
+        "<p>更正日期：2026年12月7日</p>"
+    )
+    amt_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_amt)
+    assert amt_res.facts[0]["budget"]["value"] == "15244537.69"
+    assert amt_res.facts[0]["max_price"]["value"] == "15244537.69"
+    assert amt_res.facts[0]["lots"][0]["budget"]["value"] == "15244537.69"
+    assert amt_res.facts[0]["lots"][0]["max_price"]["value"] == "15244537.69"
+    assert amt_res.facts[0]["budget"] is not amt_res.facts[0]["lots"][0]["budget"]
+    assert amt_res.facts[0]["max_price"] is not amt_res.facts[0]["lots"][0]["max_price"]
+
+    # 7. Multi-clause amended budgets emit zero orphan ev_ refs, and stop at STOP_SECTION / ATTACHMENT_LINE
+    amd_multi_amt = _doc(
+        "<h1>某设备采购更正公告</h1>"
+        "<p>采购人：合肥市第一人民医院</p>"
+        "<p>1. 预算金额：100万元，更正为：120万元。</p>"
+        "<p>2. 经二次核定，预算金额：120万元，更正为：150万元。</p>"
+        "<p>四、凡对本次公告内容提出询问，请按以下方式联系。</p>"
+        "<p>预算金额：150万元，更正为：999万元。</p>"
+    )
+    multi_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_multi_amt)
+    assert multi_res.facts[0]["budget"]["value"] == "1500000"
+
+    amd_attach_stop = _doc(
+        "<h1>某工程更正公告</h1>"
+        "<p>采购人：合肥市水务局</p>"
+        "<p>附件：历史更正文件</p>"
+        "<p>最高限价：200万元，更正为：300万元。</p>"
+    )
+    att_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_attach_stop)
+    assert "max_price" not in att_res.facts[0]

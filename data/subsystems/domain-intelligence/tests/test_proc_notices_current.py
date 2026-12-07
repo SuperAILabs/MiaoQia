@@ -539,3 +539,13 @@ def test_wave1_cny_cap_wanyuan_typo_published_at_and_fallback_stage(tmp_path):
         {"lot_key": "2", "bid_results": [{"id": "bdr_2", "stage": "award", "price_kind": "total", "price": {"value": "30000000000", "currency": "CNY", "prov": _prov()}}]},
     ]
     assert extract_notice_current(multi_over_fact, source_id="src-test")["award_amount_cny"] is None
+
+    # Single-lot ancillary notice with inflated notice budget vs lot budget (300M vs 2.33M)
+    sup_fact = _sample_award_fact(award_amount=None)
+    sup_fact["notice_type"] = "tender"
+    sup_fact["title"] = {"value": "中信银行合肥智算中心项目施工监理服务招标公告", "prov": _prov()}
+    sup_fact["budget"] = {"value": "300000000", "currency": "CNY", "raw": "30000万元"}
+    sup_fact["lots"] = [
+        {"lot_key": "1", "budget": {"value": "2330000", "currency": "CNY", "raw": "233万元"}},
+    ]
+    assert extract_notice_current(sup_fact, source_id="src-test")["budget_cny"] == Decimal("2330000")

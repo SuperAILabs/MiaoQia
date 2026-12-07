@@ -2711,4 +2711,15 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 			t.Fatalf("expected max_price_cny preserved for %s", rawJSON)
 		}
 	}
+
+	// Single-lot ancillary notice with inflated notice budget vs lot.budget (300M vs 2.33M -> 2330000)
+	var supGF publicFactFields
+	supJSON := `{"id":"` + testPublicNotice + `","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"tender","title":{"value":"中信银行合肥智算中心项目施工监理服务招标公告"},"budget":{"value":"300000000","currency":"CNY","raw":"30000万元"},"lots":[{"lot_key":"1","budget":{"value":"2330000","currency":"CNY","raw":"233万元"}}]}`
+	if err := json.Unmarshal([]byte(supJSON), &supGF); err != nil {
+		t.Fatal(err)
+	}
+	supHit := buildNoticeHit(ref, supGF)
+	if supHit.Summary.BudgetCNY == nil || *supHit.Summary.BudgetCNY != 2330000 {
+		t.Fatalf("expected single-lot supervision budget downgraded to 2330000, got %v", supHit.Summary.BudgetCNY)
+	}
 }

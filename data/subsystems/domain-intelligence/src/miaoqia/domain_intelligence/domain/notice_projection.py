@@ -896,6 +896,20 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
     if val is None or val < Decimal(1000):
         return None
     title = _text_value(fact.get("title")) or ""
+    lots = fact.get("lots")
+    if (
+        fact.get("budget") is not None
+        and isinstance(lots, list)
+        and len(lots) == 1
+        and isinstance(lots[0], dict)
+        and lots[0].get("budget") is not None
+    ):
+        lb = _cny_decimal(lots[0].get("budget"), allow_multi_lot=True)
+        if lb is not None and lb >= Decimal("10000") and (
+            (_is_pure_ancillary_title(title) and val >= lb * Decimal("2"))
+            or val >= lb * Decimal("10")
+        ):
+            val = lb
     max_price = _derive_lot_sum_cny(fact, "max_price")
     if _is_implausible_service_budget(val, title, max_price) or _is_implausible_small_facility_amount(val, title):
         return None

@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.9.2"
+    assert projects.RULE == "procurement-project@0.9.3"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -1156,5 +1156,100 @@ def test_wave10a_projects_budget_dedupe_subprojects_and_award_rollup(plane):
     body_nolot = projects._build_project_body([nolot_aw], "pp_" + "Y" * 26)
     assert body_nolot["lots"] == []
     assert body_nolot["award_amount"]["value"] == "1250000"
+
+    # 7. Single-lot ancillary notice with inflated notice capex budget vs lot budget (300M vs 2.33M)
+    sup_t = mk(
+        "S",
+        "tender",
+        "中信银行合肥智算中心项目施工监理服务招标公告",
+        pub="2026-11-01T09:00:00Z",
+        budget={"value": "300000000", "currency": "CNY", "raw": "30000万元", "prov": prov},
+        lots=[{
+            "lot_key": "1",
+            "name": {"value": "中信银行合肥智算中心项目施工监理服务", "prov": prov},
+            "budget": {"value": "2330000", "currency": "CNY", "raw": "233万元", "prov": prov},
+        }],
+    )
+    body_sup = projects._build_project_body([sup_t], "pp_" + "S" * 26)
+    assert body_sup["budget"]["value"] == "2330000"
+
+    # 8. Single-lot amendment updating lot.budget overrides inflated tender capex budget
+    amd_t = mk(
+        "T",
+        "tender",
+        "东至县车管所项目招标公告",
+        pub="2026-12-03T09:00:00Z",
+        budget={"value": "152445376900", "currency": "CNY", "raw": "15244537.69万元", "prov": prov},
+        lots=[{"lot_key": "1", "name": {"value": "东至县车管所项目", "prov": prov}}],
+    )
+    amd_fix = mk(
+        "U",
+        "amendment",
+        "东至县车管所项目更正公告",
+        pub="2026-12-07T09:00:00Z",
+        lots=[{
+            "lot_key": "1",
+            "name": {"value": "东至县车管所项目", "prov": prov},
+            "budget": {"value": "15244537.69", "currency": "CNY", "raw": "15244537.69元", "prov": prov},
+        }],
+    )
+    body_amd = projects._build_project_body([amd_t, amd_fix], "pp_" + "T" * 26)
+    assert body_amd["budget"]["value"] == "15244537.69"
+
+    # 9. Candidate spaced-decimal '0' price repaired in project lot candidates
+    cand_spaced = mk(
+        "V",
+        "candidate",
+        "某设施农业一体化示范项目候选人公示",
+        pub="2026-11-21T09:00:00Z",
+        lots=[
+            {"lot_key": "1", "name": {"value": "工程A标", "prov": prov}},
+            {
+                "lot_key": "2",
+                "name": {"value": "工程B标", "prov": prov},
+                "bid_results": [{
+                    "id": "bdr_" + "C" * 26,
+                    "stage": "candidate",
+                    "rank": 1,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "安徽建设集团有限公司", "prov": prov},
+                    "price": {"value": "0", "currency": "CNY", "raw": "925047800 .00元", "prov": prov},
+                }],
+            },
+        ],
+    )
+    body_spaced = projects._build_project_body([cand_spaced], "pp_" + "U" * 26)
+    assert body_spaced["lots"][1]["candidates"][0]["price"]["value"] == "925047800"
+
+    # 10. Unconfirmed single-lot inflated notice budget falls back to lot.budget, and unconfirmed award spaced-decimal '0' is repaired
+    unconf_sup = mk(
+        "W",
+        "tender",
+        "某大楼施工监理项目招标公告",
+        pub="2026-11-01T09:00:00Z",
+        budget={"value": "300000000", "currency": "CNY", "raw": "30000万元", "prov": prov},
+        lots=[{"lot_key": "1", "budget": {"value": "2330000", "currency": "CNY", "raw": "233万元", "prov": prov}}],
+    )
+    body_unconf_sup = projects._build_project_body([unconf_sup], "pp_" + "W" * 26)
+    assert body_unconf_sup["budget"]["value"] == "2330000"
+
+    unconf_aw = mk(
+        "Y",
+        "award",
+        "某医院设备采购中标公告",
+        pub="2026-11-22T09:00:00Z",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "bdr_" + "D" * 26,
+                "stage": "award",
+                "price_kind": "total",
+                "bidder": {"name_raw": "迈瑞医疗公司", "prov": prov},
+                "price": {"value": "0", "currency": "CNY", "raw": "1250000 .00元", "prov": prov},
+            }],
+        }],
+    )
+    body_unconf_aw = projects._build_project_body([unconf_aw], "pp_" + "Z" * 26)
+    assert body_unconf_aw["award_amount"]["value"] == "1250000"
 
 

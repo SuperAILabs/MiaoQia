@@ -1656,6 +1656,15 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	if !ok || b.Cmp(thousandCNYRat) < 0 {
 		return 0, false
 	}
+	epcTailSvc := epcTailServiceRe.MatchString(f.Title.Value) && !jointWorksSupRe.MatchString(f.Title.Value)
+	pureAncillary := pureEngServiceTitleRe.MatchString(f.Title.Value) && (!worksConstructionExempt.MatchString(f.Title.Value) || epcTailSvc)
+	if f.Budget != nil && len(f.Lots) == 1 && f.Lots[0].Budget != nil {
+		if lb, lbOK := parseCNYRatForField(f.Lots[0].Budget, true); lbOK && lb.Cmp(tenThousandCNYRat) >= 0 {
+			if (pureAncillary && b.Cmp(new(big.Rat).Mul(lb, twoRat)) >= 0) || b.Cmp(new(big.Rat).Mul(lb, tenRat)) >= 0 {
+				b = lb
+			}
+		}
+	}
 	mp, hasMP := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
 	var mpPtr *big.Rat
 	if hasMP {
@@ -1672,8 +1681,6 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 			mpRaw = f.Lots[0].MaxPrice.Raw
 		}
 		if !lot1OrUnitRawRe.MatchString(mpRaw) {
-			epcTailSvc := epcTailServiceRe.MatchString(f.Title.Value) && !jointWorksSupRe.MatchString(f.Title.Value)
-			pureAncillary := pureEngServiceTitleRe.MatchString(f.Title.Value) && (!worksConstructionExempt.MatchString(f.Title.Value) || epcTailSvc)
 			if pureAncillary && b.Cmp(new(big.Rat).Mul(mp, twoRat)) >= 0 {
 				return 0, false
 			}

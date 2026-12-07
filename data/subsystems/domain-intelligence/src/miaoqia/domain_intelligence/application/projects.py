@@ -36,7 +36,7 @@ from ..domain.notice_projection import (
 )
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.9.2"
+RULE = "procurement-project@0.9.3"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -345,6 +345,41 @@ def _is_inflated_member_budget(m: dict) -> bool:
     return False
 
 
+def _is_inflated_notice_budget_vs_lot(m: dict) -> bool:
+    """Detect single-lot notices whose notice-level budget reflects total project capex while lot.budget holds the lot budget."""
+    m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+    if len(m_lots) != 1:
+        return False
+    raw_nb = m.get("budget")
+    raw_lb = m_lots[0].get("budget")
+    if not isinstance(raw_nb, dict) or not isinstance(raw_lb, dict):
+        return False
+    nb = _cny_decimal(raw_nb, allow_multi_lot=True)
+    lb = _cny_decimal(raw_lb, allow_multi_lot=True)
+    if nb is None or lb is None or lb < Decimal("10000"):
+        return False
+    title = ((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""
+    if _is_pure_ancillary_title(title) and nb >= lb * Decimal("2"):
+        return True
+    return nb >= lb * Decimal("10")
+
+
+def _repair_spaced_decimal_money(m: dict | None) -> dict | None:
+    """Repair spaced-decimal CNY money dicts whose parsed value fell back to 0 (e.g. '925047800 .00元')."""
+    if not isinstance(m, dict) or m.get("currency") != "CNY" or not isinstance(m.get("raw"), str):
+        return m
+    try:
+        cur_val = Decimal(str(m.get("value")))
+    except (InvalidOperation, TypeError):
+        return m
+    if cur_val != Decimal(0):
+        return m
+    repaired = _cny_decimal(m)
+    if repaired is not None and repaired > Decimal(0):
+        return {**m, "value": _format_decimal_str(repaired)}
+    return m
+
+
 def _valid_member_pub_dt(m: dict) -> datetime | None:
     pub_raw = (m.get("published_at") or {}).get("value") if isinstance(m.get("published_at"), dict) else None
     obs_raw = m.get("observed_at")
@@ -581,6 +616,8 @@ def _merge_lot_member_fields(
         elif field == "budget" and len(m_lots) == 1 and _is_inflated_member_budget(m):
             val = None
         if val is not None and (field not in entry or m.get("notice_type") == "amendment"):
+            if field in ("budget", "max_price") and isinstance(val, dict):
+                val = _repair_spaced_decimal_money(val)
             if field == "budget" and m.get("notice_type") == "amendment":
                 entry["_amended_budget"] = True
             entry[field] = val
@@ -596,6 +633,16 @@ def _merge_lot_member_fields(
     for br in l.get("bid_results") or ():
         if not isinstance(br, dict):
             continue
+        repaired_price = _repair_spaced_decimal_money(br.get("price")) if isinstance(br.get("price"), dict) else None
+        repaired_amt = _repair_spaced_decimal_money(br.get("amount")) if isinstance(br.get("amount"), dict) else None
+        if (repaired_price is not None and repaired_price is not br.get("price")) or (
+            repaired_amt is not None and repaired_amt is not br.get("amount")
+        ):
+            br = {
+                **br,
+                **({"price": repaired_price} if repaired_price is not None else {}),
+                **({"amount": repaired_amt} if repaired_amt is not None else {}),
+            }
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
         br_key = (br.get("stage"), bidder_name, br.get("rank"))
         if br.get("stage") == "candidate":
@@ -971,6 +1018,7 @@ def _sum_lot_budgets(
 
 
 def _normalize_budget_dict(b: dict) -> dict:
+    b = _repair_spaced_decimal_money(b) or b
     raw_text = b.get("raw")
     if isinstance(raw_text, str) and b.get("currency") == "CNY":
         multi = parse_multi_lot_money_cny(raw_text)
@@ -1004,7 +1052,7 @@ def _pick_project_budget(
 ) -> dict | None:
     """Prefer latest amendment and main tender-stage notices ahead of ancillary notices when picking budget."""
     def _rank_key(n: dict) -> tuple:
-        is_inf = 1 if _is_inflated_member_budget(n) else 0
+        is_inf = 1 if (_is_inflated_member_budget(n) or _is_inflated_notice_budget_vs_lot(n)) else 0
         is_anc = 1 if _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 0
         is_amd = _is_whole_project_amendment(n, merged_lots)
         stage_bucket = 0 if is_amd else (1 if n.get("notice_type") in _TENDER_STAGE_TYPES else 2)
@@ -1015,8 +1063,13 @@ def _pick_project_budget(
     ranked = sorted(members, key=_rank_key)
     non_inflated_candidates = [
         _normalize_budget_dict(m["budget"]) for m in ranked
-        if isinstance(m.get("budget"), dict) and not _is_inflated_member_budget(m)
+        if isinstance(m.get("budget"), dict)
+        and not _is_inflated_member_budget(m)
+        and not _is_inflated_notice_budget_vs_lot(m)
     ]
+    if merged_lots and len(merged_lots) == 1 and isinstance(merged_lots[0].get("budget"), dict):
+        if amended_lot_budget or not non_inflated_candidates:
+            return _normalize_budget_dict(merged_lots[0]["budget"])
     lot_sum_dict, lot_sum_dec, lot_cur = _sum_lot_budgets(
         merged_lots or [],
         amend_only_lot_ids=amend_only_lot_ids,
@@ -1046,6 +1099,9 @@ def _pick_project_budget(
             return lot_sum_dict
     if non_inflated_candidates:
         return non_inflated_candidates[0]
+    for m in ranked:
+        if _is_inflated_notice_budget_vs_lot(m):
+            return _normalize_budget_dict(m["lots"][0]["budget"])
     return None
 
 
@@ -1079,7 +1135,7 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
                     else:
                         bkey = f"a:{br.get('id') or anon_idx}|{br['price'].get('value') or ''}"
                         anon_idx += 1
-                    notice_bidders.setdefault(bkey, []).append(br["price"])
+                    notice_bidders.setdefault(bkey, []).append(_repair_spaced_decimal_money(br["price"]) or br["price"])
         if notice_bidders:
             updated_keys = set(notice_bidders)
             win_entries = [(k, p) for k, p in win_entries if k not in updated_keys]
@@ -1091,7 +1147,7 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
             return summed
     for m in reversed(chron_main):
         if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
-            return m["award_amount"]
+            return _repair_spaced_decimal_money(m["award_amount"]) or m["award_amount"]
     contract_amts: list[tuple[dict, Decimal]] = []
     contract_seen: set[tuple[object, str]] = set()
     for m in chron_main:
