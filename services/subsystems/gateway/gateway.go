@@ -105,6 +105,7 @@ func Public(ctx context.Context, issuer, audience string, h http.Handler, resolv
 var publicRoutes = []string{
 	"GET /v1/objects/{objectID}",
 	"GET /v1/objects/{objectID}/sections/{section}",
+	"GET /v1/notices/{noticeID}",
 	"GET /v1/evidence/{evidenceID}",
 	"GET /v1/search/presets",
 }

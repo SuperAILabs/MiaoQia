@@ -30,14 +30,24 @@ type watchServer struct {
 
 var _ searchcontract.Handler = (*watchServer)(nil)
 
-func sanitizeWatchProtocolDetail(err error) string {
+func sanitizeWatchProtocolDetail(status int, err error) string {
 	if err == nil {
 		return ""
 	}
 	msg := strings.Join(strings.Fields(err.Error()), " ")
+	if status == http.StatusBadRequest && (strings.Contains(msg, "SavedSearchWatchQuery") || strings.Contains(msg, `decode field "query"`)) {
+		cause := msg
+		for _, marker := range []string{"decode SavedSearchWatchQuery:", `decode field "query":`} {
+			if _, after, ok := strings.Cut(cause, marker); ok {
+				cause = strings.TrimSpace(after)
+			}
+		}
+		cause = strings.TrimPrefix(cause, "callback: ")
+		msg = "invalid watch query: " + cause + "；query 可用字段：fact_types, regions, categories, exclude_categories, notice_types, procurement_categories, keywords_any, keywords_all, exclude_keywords, brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, exclude_project_stages"
+	}
 	runes := []rune(msg)
-	if len(runes) > 240 {
-		return string(runes[:237]) + "..."
+	if len(runes) > 480 {
+		return string(runes[:477]) + "..."
 	}
 	return msg
 }
@@ -63,7 +73,7 @@ func writeWatchProtocolError(_ context.Context, w http.ResponseWriter, _ *http.R
 		Code:   searchcontract.NewOptString(code),
 	}
 	if status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusForbidden {
-		if detail := sanitizeWatchProtocolDetail(err); detail != "" {
+		if detail := sanitizeWatchProtocolDetail(status, err); detail != "" {
 			p.Detail = searchcontract.NewOptString(detail)
 		}
 	}

@@ -149,6 +149,16 @@ var summaryFields = []string{"title", "stage", "trading_system", "method", "proc
 var noticeFields = []string{"notice_type", "title", "notice_code", "published_at",
 	"procurement_category", "location", "budget", "max_price", "award_amount", "decision_brief", "amendment"}
 
+// 单条公告详情页的字段白名单（严格剔除 rights_tags / snapshot_ref / revision_ref / classification）。
+var publicNoticeDetailFields = []string{
+	"notice_type", "title", "notice_code", "project_code", "approval_code", "investment_project_id",
+	"trading_system", "method", "procurement_category", "buyer", "agency", "project_owner",
+	"single_source_supplier", "location", "published_at", "budget", "max_price", "award_amount",
+	"lots", "contract", "acceptance", "amendment", "decision_brief", "funding_source",
+	"subject_categories", "semantic_tags", "search_keywords", "flexible_attributes",
+	"result_details_pending", "quality",
+}
+
 const (
 	maxNotices = 200 // 聚合成员的上限：超过时按读取失败处理，不截断
 	procDomain = "INF-PROC"
@@ -319,6 +329,61 @@ func (p PublicData) Resolve(ctx context.Context, id string, b api.Basis) (*api.O
 		}
 	}
 	return obj, nil
+}
+
+// ReadNotice 实现 api.NoticeReader：经 data-api 权利准入读取单条公开公告并按白名单裁剪。
+func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*api.NoticeData, error) {
+	if !noticeID.MatchString(id) {
+		return nil, api.ErrNotFound
+	}
+	basis, err := toWire(b)
+	if err != nil {
+		return nil, err
+	}
+	version, err := pinned(b, id)
+	if err != nil {
+		return nil, err
+	}
+	f, err := p.read(ctx, id, basis, version)
+	if err != nil {
+		return nil, err
+	}
+	if f.meta.InfoDomain != procDomain {
+		return nil, fmt.Errorf("%w：信息领域", errInvalid)
+	}
+	notice := pick(f.raw, publicNoticeDetailFields)
+	if rawLots, ok := notice["lots"].([]any); ok {
+		normLots := make([]any, 0, len(rawLots))
+		for _, l := range rawLots {
+			if lot, okLot := l.(map[string]any); okLot {
+				normLots = append(normLots, normalizeLotBidders(lot))
+			}
+		}
+		notice["lots"] = normLots
+	}
+	var projID string
+	if pid, _ := f.raw["project_id"].(string); ppID.MatchString(pid) {
+		projID = pid
+	} else if pl, ok := f.raw["project_link"].(map[string]any); ok {
+		if pid, _ := pl["project_id"].(string); ppID.MatchString(pid) {
+			projID = pid
+		}
+	}
+	var reg string
+	if loc, ok := f.raw["location"].(map[string]any); ok {
+		if code, _ := loc["code"].(string); region.MatchString(code) {
+			reg = code
+		}
+	}
+	return &api.NoticeData{
+		ID:         f.meta.ID,
+		Version:    f.meta.Version,
+		ProjectID:  projID,
+		Region:     reg,
+		InfoDomain: f.meta.InfoDomain,
+		AsOf:       f.at,
+		Notice:     notice,
+	}, nil
 }
 
 func pick(raw map[string]any, fields []string) map[string]any {

@@ -2778,4 +2778,21 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if slices.Contains(buildNoticeHit(ref, shieldGF).Summary.Categories, "medical_equipment") {
 		t.Fatalf("expected 机房屏蔽/射线防护改造 excluded from medical_equipment")
 	}
+
+	// Wave 11A-3: symmetric | and uppercase OR query_text matching in authority confirmation
+	if !textQueryMatches([]string{"某医院CT设备采购项目"}, nil, "CT OR 核磁") {
+		t.Fatalf("expected OR query to match left branch")
+	}
+	if !textQueryMatches([]string{"某医院核磁共振采购项目"}, nil, "CT | 核磁") {
+		t.Fatalf("expected pipe OR query to match right branch")
+	}
+	if textQueryMatches([]string{"某医院电梯维保采购项目"}, nil, "CT OR 核磁") {
+		t.Fatalf("expected OR query not to match unrelated text")
+	}
+	if !textQueryMatches([]string{"华为 交换机采购项目"}, nil, "华为 交换机 OR 锐捷 交换机") {
+		t.Fatalf("expected multi-token OR query to match matching branch")
+	}
+	if textQueryMatches([]string{"华为 服务器采购项目"}, nil, "华为 交换机 OR 锐捷 交换机") {
+		t.Fatalf("expected multi-token OR query to require all tokens of matched branch")
+	}
 }

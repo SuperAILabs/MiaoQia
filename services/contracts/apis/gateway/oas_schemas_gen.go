@@ -692,6 +692,109 @@ func (s *MeterReceiptOutcome) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/NoticeDetail
+type NoticeDetail struct {
+	NoticeID             string             `json:"notice_id"`
+	Version              int64              `json:"version"`
+	ProcurementProjectID OptString          `json:"procurement_project_id"`
+	Basis                Basis              `json:"basis"`
+	AsOf                 OptDateTime        `json:"as_of"`
+	Notice               NoticeDetailNotice `json:"notice"`
+	Meter                MeterReceipt       `json:"meter"`
+	Watermark            Watermark          `json:"watermark"`
+}
+
+// GetNoticeID returns the value of NoticeID.
+func (s *NoticeDetail) GetNoticeID() string {
+	return s.NoticeID
+}
+
+// GetVersion returns the value of Version.
+func (s *NoticeDetail) GetVersion() int64 {
+	return s.Version
+}
+
+// GetProcurementProjectID returns the value of ProcurementProjectID.
+func (s *NoticeDetail) GetProcurementProjectID() OptString {
+	return s.ProcurementProjectID
+}
+
+// GetBasis returns the value of Basis.
+func (s *NoticeDetail) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetAsOf returns the value of AsOf.
+func (s *NoticeDetail) GetAsOf() OptDateTime {
+	return s.AsOf
+}
+
+// GetNotice returns the value of Notice.
+func (s *NoticeDetail) GetNotice() NoticeDetailNotice {
+	return s.Notice
+}
+
+// GetMeter returns the value of Meter.
+func (s *NoticeDetail) GetMeter() MeterReceipt {
+	return s.Meter
+}
+
+// GetWatermark returns the value of Watermark.
+func (s *NoticeDetail) GetWatermark() Watermark {
+	return s.Watermark
+}
+
+// SetNoticeID sets the value of NoticeID.
+func (s *NoticeDetail) SetNoticeID(val string) {
+	s.NoticeID = val
+}
+
+// SetVersion sets the value of Version.
+func (s *NoticeDetail) SetVersion(val int64) {
+	s.Version = val
+}
+
+// SetProcurementProjectID sets the value of ProcurementProjectID.
+func (s *NoticeDetail) SetProcurementProjectID(val OptString) {
+	s.ProcurementProjectID = val
+}
+
+// SetBasis sets the value of Basis.
+func (s *NoticeDetail) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetAsOf sets the value of AsOf.
+func (s *NoticeDetail) SetAsOf(val OptDateTime) {
+	s.AsOf = val
+}
+
+// SetNotice sets the value of Notice.
+func (s *NoticeDetail) SetNotice(val NoticeDetailNotice) {
+	s.Notice = val
+}
+
+// SetMeter sets the value of Meter.
+func (s *NoticeDetail) SetMeter(val MeterReceipt) {
+	s.Meter = val
+}
+
+// SetWatermark sets the value of Watermark.
+func (s *NoticeDetail) SetWatermark(val Watermark) {
+	s.Watermark = val
+}
+
+type NoticeDetailNotice map[string]jx.Raw
+
+func (s *NoticeDetailNotice) init() NoticeDetailNotice {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/ObjectName
 type ObjectName struct {
 	ID   string     `json:"id"`

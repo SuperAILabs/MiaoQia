@@ -383,4 +383,43 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 	if detail, _ := prob["detail"].(string); detail == "" {
 		t.Fatalf("expected non-empty problem detail for 400 watch error, got %+v", prob)
 	}
+
+	// 12. Wave 11A-3: unknown field inside watch query returns allowed query field hint
+	reqUnknown := httptest.NewRequest(http.MethodPost, "/v1/search/watches", strings.NewReader(`{"name":"hint-watch","query":{"unknown_filter":"abc"}}`))
+	reqUnknown.Header.Set("Content-Type", "application/json")
+	reqUnknown.Header.Set("Authorization", "Bearer test-token")
+	reqUnknown = reqUnknown.WithContext(ctxA)
+	recUnknown := httptest.NewRecorder()
+	mux.ServeHTTP(recUnknown, reqUnknown)
+	if recUnknown.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown watch query field, got %d body=%s", recUnknown.Code, recUnknown.Body.String())
+	}
+	var probUnknown map[string]any
+	if err := json.Unmarshal(recUnknown.Body.Bytes(), &probUnknown); err != nil {
+		t.Fatal(err)
+	}
+	detailUnknown, _ := probUnknown["detail"].(string)
+	for _, want := range []string{"unexpected field", "unknown_filter", "fact_types", "exclude_project_stages", "procurement_categories", "consortium_allowed"} {
+		if !strings.Contains(detailUnknown, want) {
+			t.Fatalf("expected %q in watch 400 detail without truncation, got %q", want, detailUnknown)
+		}
+	}
+
+	// Top-level unknown field should not spuriously append SavedSearchWatchQuery field list
+	reqTopUnknown := httptest.NewRequest(http.MethodPost, "/v1/search/watches", strings.NewReader(`{"name":"hint-watch","top_unknown":1}`))
+	reqTopUnknown.Header.Set("Content-Type", "application/json")
+	reqTopUnknown.Header.Set("Authorization", "Bearer test-token")
+	reqTopUnknown = reqTopUnknown.WithContext(ctxA)
+	recTopUnknown := httptest.NewRecorder()
+	mux.ServeHTTP(recTopUnknown, reqTopUnknown)
+	if recTopUnknown.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for top-level unknown field, got %d body=%s", recTopUnknown.Code, recTopUnknown.Body.String())
+	}
+	var probTop map[string]any
+	if err := json.Unmarshal(recTopUnknown.Body.Bytes(), &probTop); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := probTop["detail"].(string); strings.Contains(d, "query 可用字段") {
+		t.Fatalf("did not expect watch query hint for top-level unknown field, got %q", d)
+	}
 }

@@ -213,19 +213,18 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		}})
 	}
 	if q.Text != "" {
-		multiMatch := map[string]any{"multi_match": map[string]any{
-			"query":    q.Text,
-			"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "candidates", "decision_brief", "scopes", "item_specs", "text"},
-			"type":     "cross_fields",
-			"operator": "and",
-		}}
-		if fields := strings.Fields(q.Text); len(fields) == 1 {
+		clauses := splitTextOrClauses(q.Text)
+		if len(clauses) == 1 {
+			must = append(must, buildSingleTextClause(clauses[0]))
+		} else if len(clauses) > 1 {
+			should := make([]any, 0, len(clauses))
+			for _, clause := range clauses {
+				should = append(should, buildSingleTextClause(clause))
+			}
 			must = append(must, map[string]any{"bool": map[string]any{
-				"should":               []any{multiMatch, termCaseInsensitive("identifiers", fields[0])},
+				"should":               should,
 				"minimum_should_match": 1,
 			}})
-		} else {
-			must = append(must, multiMatch)
 		}
 	}
 	for _, field := range []struct{ name, value string }{
@@ -991,4 +990,41 @@ func (s *publicSearcher) decode(encoded string) (publicPageToken, error) {
 	}
 	err = json.Unmarshal(plain, &token)
 	return token, err
+}
+
+func splitTextOrClauses(raw string) []string {
+	var clauses []string
+	for _, pipePart := range strings.Split(raw, "|") {
+		var cur []string
+		for _, tok := range strings.Fields(pipePart) {
+			if tok == "OR" {
+				if len(cur) > 0 {
+					clauses = append(clauses, strings.Join(cur, " "))
+					cur = cur[:0]
+				}
+				continue
+			}
+			cur = append(cur, tok)
+		}
+		if len(cur) > 0 {
+			clauses = append(clauses, strings.Join(cur, " "))
+		}
+	}
+	return clauses
+}
+
+func buildSingleTextClause(clause string) any {
+	multiMatch := map[string]any{"multi_match": map[string]any{
+		"query":    clause,
+		"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "candidates", "decision_brief", "scopes", "item_specs", "text"},
+		"type":     "cross_fields",
+		"operator": "and",
+	}}
+	if fields := strings.Fields(clause); len(fields) == 1 {
+		return map[string]any{"bool": map[string]any{
+			"should":               []any{multiMatch, termCaseInsensitive("identifiers", fields[0])},
+			"minimum_should_match": 1,
+		}}
+	}
+	return multiMatch
 }

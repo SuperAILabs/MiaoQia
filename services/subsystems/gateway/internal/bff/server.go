@@ -18,20 +18,32 @@ type Server struct{ Service *Service }
 
 var _ gw.Handler = (*Server)(nil)
 
-func sanitizeProtocolErrorDetail(err error) string {
+func sanitizeProtocolErrorDetail(r *http.Request, err error) string {
 	if err == nil {
 		return ""
 	}
 	msg := strings.Join(strings.Fields(err.Error()), " ")
+	path := ""
+	if r != nil && r.URL != nil {
+		path = r.URL.Path
+	}
+	switch {
+	case strings.Contains(path, "/v1/objects/ntc_") || (strings.Contains(msg, "objectID") && strings.Contains(msg, "ntc_")):
+		msg = "invalid objectID: /v1/objects/{objectID} 仅支持 pp_/prj_/org_ 对象（请使用检索结果中的 procurement_project_id）；如需查看单条或未归属项目的公告，请调用 GET /v1/notices/{noticeID} 或 GET /v1/evidence/{primary_evidence_id}"
+	case strings.Contains(msg, "objectID"):
+		msg += "；支持的对象前缀：pp_ / prj_ / org_（公告请调用 GET /v1/notices/{noticeID}）"
+	case strings.Contains(msg, "section"):
+		msg += "；procurement_project 可用分区：summary, lots, parent_projects, notice_timeline"
+	}
 	runes := []rune(msg)
-	if len(runes) > 240 {
-		return string(runes[:237]) + "..."
+	if len(runes) > 360 {
+		return string(runes[:357]) + "..."
 	}
 	return msg
 }
 
 // WriteProtocolError 使生成服务端的解码与校验错误遵循同一 Problem 契约。
-func WriteProtocolError(_ context.Context, w http.ResponseWriter, _ *http.Request, err error) {
+func WriteProtocolError(_ context.Context, w http.ResponseWriter, r *http.Request, err error) {
 	status := ogenerrors.ErrorCode(err)
 	p := gw.Problem{
 		Type:   "https://errors.miaoqia.com/invalid_request",
@@ -40,7 +52,7 @@ func WriteProtocolError(_ context.Context, w http.ResponseWriter, _ *http.Reques
 		Code:   gw.NewOptString("invalid_request"),
 	}
 	if status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusForbidden {
-		if detail := sanitizeProtocolErrorDetail(err); detail != "" {
+		if detail := sanitizeProtocolErrorDetail(r, err); detail != "" {
 			p.Detail = gw.NewOptString(detail)
 		}
 	}
@@ -109,6 +121,14 @@ func (s *Server) ResolveEvidence(ctx context.Context, p gw.ResolveEvidenceParams
 		return nil, err
 	}
 	return convert[gw.EvidenceView](e)
+}
+
+func (s *Server) GetNoticeDetail(ctx context.Context, p gw.GetNoticeDetailParams) (*gw.NoticeDetail, error) {
+	n, err := s.Service.GetNotice(ctx, p.NoticeID, string(p.View.Or(gw.ViewCurrent)), p.IdempotencyKey.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.NoticeDetail](n)
 }
 
 func (s *Server) ListSearchPresets(ctx context.Context, p gw.ListSearchPresetsParams) (*gw.SearchPresetList, error) {

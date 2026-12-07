@@ -104,6 +104,22 @@ type PublicData interface {
 	Section(ctx context.Context, req SectionRequest) (*SectionData, error)
 }
 
+// NoticeData 是单条公共公告经权利准入与字段白名单裁剪后的只读详情。
+type NoticeData struct {
+	ID         string
+	Version    int
+	ProjectID  string
+	Region     string
+	InfoDomain string
+	AsOf       time.Time
+	Notice     map[string]any
+}
+
+// NoticeReader 为可选扩展接口：支持按 ntc_* 公告标识读取单条公开公告详情。
+type NoticeReader interface {
+	ReadNotice(ctx context.Context, id string, basis Basis) (*NoticeData, error)
+}
+
 // 展示级别（契约 DisplayLevel），从宽到严。
 const (
 	FullText     = "full_text"

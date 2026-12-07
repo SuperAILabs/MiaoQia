@@ -233,6 +233,17 @@ type Evidence struct {
 	Meter           Meter           `json:"meter"`
 }
 
+type NoticeDetail struct {
+	NoticeID             string         `json:"notice_id"`
+	Version              int64          `json:"version"`
+	ProcurementProjectID string         `json:"procurement_project_id,omitempty"`
+	Basis                Basis          `json:"basis"`
+	AsOf                 *time.Time     `json:"as_of,omitempty"`
+	Notice               map[string]any `json:"notice"`
+	Meter                Meter          `json:"meter"`
+	Watermark            Watermark      `json:"watermark"`
+}
+
 // view 是一次请求的视角上下文。
 type view struct {
 	rc                reqctx.Context
@@ -449,6 +460,64 @@ func (s *Service) Page(ctx context.Context, objectID, viewName, signalID, key st
 	}
 	return &Page{Object: objectOut(obj), Basis: basisOut(v.basis), SignalContext: v.signal, ContextUnavailable: v.unavailable,
 		Sections: sections[obj.Type], Meter: *m, Watermark: Watermark{TenantID: v.rc.Tenant, Member: v.rc.Principal.ID, IssuedAt: s.now()}}, nil
+}
+
+// GetNotice 返回按来源权利与数据覆盖范围裁剪后的单条公共公告详情并计一次对象查看。
+func (s *Service) GetNotice(ctx context.Context, noticeID, viewName, key string) (*NoticeDetail, error) {
+	v, err := s.begin(ctx, viewName, "")
+	if err != nil {
+		return nil, err
+	}
+	if s.Public == nil {
+		return nil, failure(503, "public_data_unavailable")
+	}
+	reader, ok := s.Public.(api.NoticeReader)
+	if !ok {
+		return nil, failure(503, "public_data_unavailable")
+	}
+	n, err := reader.ReadNotice(ctx, noticeID, v.basis)
+	switch {
+	case errors.Is(err, api.ErrNotFound):
+		return nil, failure(404, "object_not_found")
+	case err != nil:
+		if !errors.Is(err, api.ErrNotWired) {
+			s.logger().WarnContext(ctx, "公告读取失败", "notice_id", noticeID, "error", err)
+		}
+		return nil, failure(503, "public_data_unavailable")
+	}
+	if s.Entitlements == nil {
+		return nil, failure(503, "entitlement_unavailable")
+	}
+	covered, err := s.Entitlements.Covered(ctx, api.Object{
+		ID:         n.ID,
+		Type:       "notice",
+		Region:     n.Region,
+		InfoDomain: n.InfoDomain,
+	})
+	if err != nil {
+		return nil, failure(503, "entitlement_unavailable")
+	}
+	if !covered {
+		return nil, failure(403, "entitlement.coverage_insufficient")
+	}
+	m, err := s.meter(ctx, v.rc, commerce.ObjectView, n.ID, requestKey(key))
+	if err != nil {
+		return nil, err
+	}
+	out := &NoticeDetail{
+		NoticeID:             n.ID,
+		Version:              int64(n.Version),
+		ProcurementProjectID: n.ProjectID,
+		Basis:                basisOut(v.basis),
+		Notice:               n.Notice,
+		Meter:                *m,
+		Watermark:            Watermark{TenantID: v.rc.Tenant, Member: v.rc.Principal.ID, IssuedAt: s.now()},
+	}
+	if !n.AsOf.IsZero() {
+		t := n.AsOf.UTC()
+		out.AsOf = &t
+	}
+	return out, nil
 }
 
 // sectionCursor 是分区的分页位置：偏移（执行翻页深度上限）与数据平面的游标，绑定租户、查看者、对象、分区、口径与筛选。

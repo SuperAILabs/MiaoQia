@@ -186,6 +186,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/SearchPresetList'
         default: *problem
+  /v1/notices/{noticeID}:
+    get:
+      operationId: getNoticeDetail
+      summary: 单条公告详情（兼容未归属项目的公告与按公告直查）
+      description: >-
+        按公告标识（ntc_*）读取经来源权利与数据覆盖范围裁剪后的公共公告详情（不含内部权利标签与快照引用），并返回所属
+        procurement_project_id（若已归属采购项目）；每次成功读取计一次对象查看计量。
+      x-timeout-ms: 3000
+      x-idempotent: true
+      parameters:
+      - name: noticeID
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^ntc_[0-9A-HJKMNP-TV-Z]{26}$
+      - *view
+      - *requestKey
+      responses:
+        '200':
+          description: 公告详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoticeDetail'
+        default: *problem
 components:
   schemas:
     Problem:
@@ -830,3 +856,36 @@ components:
           maxItems: 64
           items:
             $ref: '#/components/schemas/SearchPreset'
+    NoticeDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - notice_id
+      - version
+      - basis
+      - notice
+      - meter
+      - watermark
+      properties:
+        notice_id:
+          type: string
+          pattern: ^ntc_[0-9A-HJKMNP-TV-Z]{26}$
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        procurement_project_id:
+          type: string
+          pattern: ^pp_[0-9A-HJKMNP-TV-Z]{26}$
+        basis:
+          $ref: '#/components/schemas/Basis'
+        as_of:
+          type: string
+          format: date-time
+        notice:
+          type: object
+          additionalProperties: true
+        meter:
+          $ref: '#/components/schemas/MeterReceipt'
+        watermark:
+          $ref: '#/components/schemas/Watermark'

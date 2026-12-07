@@ -371,11 +371,7 @@ func (a publicSearchAuthority) confirmOrganization(ctx context.Context, q search
 		return hit, nil
 	}
 	if q.Text != "" {
-		fields := []string{value.Name}
-		if len(strings.Fields(q.Text)) == 1 {
-			fields = append(fields, ref.ID, value.Uscc)
-		}
-		if !tokensMatchAny(fields, q.Text) {
+		if !textQueryMatches([]string{value.Name}, []string{ref.ID, value.Uscc}, q.Text) {
 			return hit, nil
 		}
 	}
@@ -423,12 +419,8 @@ func (a publicSearchAuthority) confirmChunk(ctx context.Context, q searchapi.Pub
 		return hit, nil
 	}
 	if q.Text != "" {
-		fields := []string{value.Text}
-		if len(strings.Fields(q.Text)) == 1 {
-			fields = append(fields, ref.ID)
-			fields = append(fields, value.Metadata.Identifiers...)
-		}
-		if !tokensMatchAny(fields, q.Text) {
+		extra := append([]string{ref.ID}, value.Metadata.Identifiers...)
+		if !textQueryMatches([]string{value.Text}, extra, q.Text) {
 			return hit, nil
 		}
 	}
@@ -1572,6 +1564,50 @@ func cjkTokensMatchAny(fields []string, query string) bool {
 		}
 	}
 	return true
+}
+
+func splitTextOrClauses(raw string) []string {
+	var clauses []string
+	for _, pipePart := range strings.Split(raw, "|") {
+		var cur []string
+		for _, tok := range strings.Fields(pipePart) {
+			if tok == "OR" {
+				if len(cur) > 0 {
+					clauses = append(clauses, strings.Join(cur, " "))
+					cur = cur[:0]
+				}
+				continue
+			}
+			cur = append(cur, tok)
+		}
+		if len(cur) > 0 {
+			clauses = append(clauses, strings.Join(cur, " "))
+		}
+	}
+	return clauses
+}
+
+func textQueryMatches(baseFields, singleTokenExtraFields []string, raw string) bool {
+	clauses := splitTextOrClauses(raw)
+	if len(clauses) == 0 {
+		return true
+	}
+	var allFields []string
+	for _, clause := range clauses {
+		fields := baseFields
+		if len(strings.Fields(clause)) == 1 && len(singleTokenExtraFields) > 0 {
+			if allFields == nil {
+				allFields = make([]string, 0, len(baseFields)+len(singleTokenExtraFields))
+				allFields = append(allFields, baseFields...)
+				allFields = append(allFields, singleTokenExtraFields...)
+			}
+			fields = allFields
+		}
+		if tokensMatchAny(fields, clause) {
+			return true
+		}
+	}
+	return false
 }
 
 func tokensMatchAny(fields []string, query string) bool {
@@ -3206,7 +3242,7 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	if !keywordFiltersMatch(searchable, []string{f.Title.Value}, q) {
 		return false
 	}
-	return q.Text == "" || tokensMatchAny(searchable, q.Text)
+	return q.Text == "" || textQueryMatches(searchable, nil, q.Text)
 }
 
 func sanitizePublishedAt(pub *contracts.Instant, obs *time.Time) (time.Time, bool) {

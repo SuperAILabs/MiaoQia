@@ -1023,3 +1023,67 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 		t.Fatalf("expected non-doubled 1x winner price 147691737.47, got %+v", wDup[0])
 	}
 }
+
+func TestReadNoticeWhitelistAndProjectID(t *testing.T) {
+	f, p := setup(t)
+	ctx := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_1", Cell: "cell-01", Purpose: "interactive", Principal: reqctx.Principal{ID: "usr_1", Kind: "user"}})
+	ntcID := "ntc_01JAAAAAAAAAAAAAAAAAAAAAAT"
+	nDoc := notice(ntcID, t1)
+	nDoc["snapshot_ref"] = "snp_secret"
+	nDoc["revision_ref"] = "rev_secret"
+	nDoc["classification"] = "internal_only"
+	nDoc["project_link"] = map[string]any{"project_id": pp}
+	nDoc["lots"] = []any{
+		map[string]any{
+			"lot_key": "1",
+			"winners": []any{
+				map[string]any{"bidder": map[string]any{"name_raw": "常州二建建设有限公司（牵头方）"}},
+				map[string]any{"bidder": map[string]any{"name_raw": "常州二建建设有限公司"}},
+			},
+			"conditions": map[string]any{
+				"sme_policy": map[string]any{"value": "专门面向中小企业采购"},
+			},
+		},
+	}
+	f.versions[ntcID] = []map[string]any{nDoc}
+
+	got, err := p.ReadNotice(ctx, ntcID, current)
+	if err != nil {
+		t.Fatalf("ReadNotice unexpected err: %v", err)
+	}
+	if got.ID != ntcID || got.ProjectID != pp || got.Region != "420100" || got.InfoDomain != "INF-PROC" {
+		t.Fatalf("unexpected ReadNotice metadata: %+v", got)
+	}
+	for _, forbidden := range []string{"rights_tags", "snapshot_ref", "revision_ref", "classification"} {
+		if _, exists := got.Notice[forbidden]; exists {
+			t.Fatalf("expected internal field %q stripped from ReadNotice, got %+v", forbidden, got.Notice)
+		}
+	}
+	if _, ok := got.Notice["title"]; !ok {
+		t.Fatalf("expected whitelisted title in ReadNotice, got %+v", got.Notice)
+	}
+	if lots, _ := got.Notice["lots"].([]any); len(lots) != 1 || lots[0].(map[string]any)["sme_reserved"] != true {
+		t.Fatalf("expected ReadNotice to normalize lot bidders & sme_reserved, got %+v", got.Notice["lots"])
+	}
+	if winners, _ := got.Notice["lots"].([]any)[0].(map[string]any)["winners"].([]any); len(winners) != 1 || winners[0].(map[string]any)["bidder"].(map[string]any)["name_raw"] != "常州二建建设有限公司" {
+		t.Fatalf("expected normalized deduplicated winner, got %+v", got.Notice["lots"])
+	}
+	if _, err := p.ReadNotice(ctx, pp, current); !errors.Is(err, api.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for non-ntc_ id, got %v", err)
+	}
+
+	// Unlinked notice succeeds with empty ProjectID; non-INF-PROC notice is rejected.
+	unlinkedID := "ntc_01JAAAAAAAAAAAAAAAAAAAAAAE"
+	f.versions[unlinkedID] = []map[string]any{notice(unlinkedID, t1)}
+	unlinked, err := p.ReadNotice(ctx, unlinkedID, current)
+	if err != nil || unlinked.ProjectID != "" {
+		t.Fatalf("expected unlinked notice with empty ProjectID, got %+v err=%v", unlinked, err)
+	}
+	wrongDomainID := "ntc_01JAAAAAAAAAAAAAAAAAAAAAAF"
+	wrongDoc := notice(wrongDomainID, t1)
+	wrongDoc["info_domain"] = "INF-ORG"
+	f.versions[wrongDomainID] = []map[string]any{wrongDoc}
+	if _, err := p.ReadNotice(ctx, wrongDomainID, current); !errors.Is(err, errInvalid) {
+		t.Fatalf("expected errInvalid for non-INF-PROC notice, got %v", err)
+	}
+}

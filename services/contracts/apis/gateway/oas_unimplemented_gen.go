@@ -13,6 +13,16 @@ type UnimplementedHandler struct{}
 
 var _ Handler = UnimplementedHandler{}
 
+// GetNoticeDetail implements getNoticeDetail operation.
+//
+// 按公告标识（ntc_*）读取经来源权利与数据覆盖范围裁剪后的公共公告详情（不含内部权利标签与快照引用），并返回所属
+// procurement_project_id（若已归属采购项目）；每次成功读取计一次对象查看计量。.
+//
+// GET /v1/notices/{noticeID}
+func (UnimplementedHandler) GetNoticeDetail(ctx context.Context, params GetNoticeDetailParams) (r *NoticeDetail, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetObjectPage implements getObjectPage operation.
 //
 // 旧组织标识经合并历史解析到存续组织（当前视角）或按记录截止时点解析（signal_time），merged_from

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ogen-go/ogen/ogenerrors"
+	gw "github.com/superailabs/miaoqia/services/contracts/apis/gateway"
+	commerce "github.com/superailabs/miaoqia/services/subsystems/commerce/api"
 	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
@@ -278,4 +280,144 @@ func TestWriteProtocolErrorIncludes4xxDetailAndRedacts5xx(t *testing.T) {
 	if _, hasDetail := p500["detail"]; hasDetail {
 		t.Fatalf("expected 5xx detail omitted, got %+v", p500)
 	}
+}
+
+type stubMeter struct {
+	receipt *commerce.Receipt
+	err     error
+}
+
+func (s stubMeter) RecordView(_ context.Context, _, _, _ string) (*commerce.Receipt, error) {
+	return s.receipt, s.err
+}
+
+type stubNoticePublic struct {
+	api.NotWired
+	readFn func(ctx context.Context, id string, b api.Basis) (*api.NoticeData, error)
+}
+
+func (s stubNoticePublic) ReadNotice(ctx context.Context, id string, b api.Basis) (*api.NoticeData, error) {
+	return s.readFn(ctx, id, b)
+}
+
+func TestGetNoticeDetailAndProtocolHints(t *testing.T) {
+	user := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_1", Cell: "cell-01", Principal: reqctx.Principal{ID: "usr_1", Kind: "user"}})
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	asOf := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	meter := stubMeter{receipt: &commerce.Receipt{
+		Kind: commerce.ObjectView, Target: "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		MeteringDay: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), TimeZone: "Asia/Shanghai",
+		Outcome: "recorded", Used: 1, Limit: 100, ResetsAt: asOf.Add(24 * time.Hour),
+	}}
+	pub := stubNoticePublic{readFn: func(_ context.Context, id string, _ api.Basis) (*api.NoticeData, error) {
+		if id == "ntc_missing" {
+			return nil, api.ErrNotFound
+		}
+		return &api.NoticeData{
+			ID: id, Version: 2, InfoDomain: "INF-PROC", Region: "320100",
+			ProjectID: "pp_01JAAAAAAAAAAAAAAAAAAAAAAA", AsOf: asOf,
+			Notice: map[string]any{"id": id, "title": map[string]any{"value": "公告标题"}},
+		}, nil
+	}}
+
+	svc := &Service{
+		Authz: allow, Public: pub, Evidence: api.NotWiredEvidence{},
+		Entitlements: &stubEntitlements{covered: true}, Meter: meter,
+		Now: func() time.Time { return asOf },
+	}
+	out, err := svc.GetNotice(user, "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA", "current", "req-1")
+	if err != nil {
+		t.Fatalf("GetNotice unexpected error: %v", err)
+	}
+	if out.NoticeID != "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA" || out.Version != 2 || out.ProcurementProjectID != "pp_01JAAAAAAAAAAAAAAAAAAAAAAA" || out.AsOf == nil {
+		t.Fatalf("unexpected GetNotice output: %+v", out)
+	}
+	if code, c := status(t, func() error { _, err := svc.GetNotice(user, "ntc_missing", "current", ""); return err }()); code != 404 || c != "object_not_found" {
+		t.Fatalf("expected 404 object_not_found, got %d %s", code, c)
+	}
+	if _, err := svc.GetNotice(context.Background(), "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA", "current", ""); !errors.Is(err, reqctx.ErrMissing) {
+		t.Fatalf("expected reqctx.ErrMissing when context missing, got %v", err)
+	}
+
+	// Unlinked notice + Server.GetNoticeDetail conversion + quota.exhausted 429 + Public error 503 + Authz deny 403
+	unlinkedPub := stubNoticePublic{readFn: func(_ context.Context, id string, _ api.Basis) (*api.NoticeData, error) {
+		if id == "ntc_err" {
+			return nil, errors.New("backend down")
+		}
+		return &api.NoticeData{ID: id, Version: 1, InfoDomain: "INF-PROC", Region: "320100", Notice: map[string]any{"id": id}}, nil
+	}}
+	srv := &Server{Service: &Service{
+		Authz: allow, Public: unlinkedPub, Evidence: api.NotWiredEvidence{},
+		Entitlements: &stubEntitlements{covered: true}, Meter: meter,
+		Now: func() time.Time { return asOf },
+	}}
+	gwDetail, err := srv.GetNoticeDetail(user, gwNoticeParams("ntc_01JAAAAAAAAAAAAAAAAAAAAAAB"))
+	if err != nil {
+		t.Fatalf("Server.GetNoticeDetail unexpected error: %v", err)
+	}
+	if gwDetail.NoticeID != "ntc_01JAAAAAAAAAAAAAAAAAAAAAAB" || gwDetail.ProcurementProjectID.Set {
+		t.Fatalf("unexpected unlinked Server.GetNoticeDetail: %+v", gwDetail)
+	}
+	if code, _ := status(t, func() error { _, err := srv.Service.GetNotice(user, "ntc_err", "current", ""); return err }()); code != 503 {
+		t.Fatalf("expected 503 on public read error, got %d", code)
+	}
+
+	svcDeniedAuthz := &Service{
+		Authz: decider(func(authz.Request) (bool, error) { return false, nil }),
+		Public: pub, Evidence: api.NotWiredEvidence{}, Entitlements: &stubEntitlements{covered: true}, Meter: meter,
+	}
+	if code, _ := status(t, func() error { _, err := svcDeniedAuthz.GetNotice(user, "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA", "current", ""); return err }()); code != 403 {
+		t.Fatalf("expected 403 on authz deny, got %d", code)
+	}
+
+	svcQuota := &Service{
+		Authz: allow, Public: pub, Evidence: api.NotWiredEvidence{},
+		Entitlements: &stubEntitlements{covered: true},
+		Meter:        stubMeter{err: &commerce.Error{Status: 429, Code: "quota.exhausted", Used: 100, Limit: 100}},
+	}
+	if code, c := status(t, func() error { _, err := svcQuota.GetNotice(user, "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA", "current", ""); return err }()); code != 429 || c != "quota.exhausted" {
+		t.Fatalf("expected 429 quota.exhausted, got %d %s", code, c)
+	}
+
+	svcDenied := &Service{
+		Authz: allow, Public: pub, Evidence: api.NotWiredEvidence{},
+		Entitlements: &stubEntitlements{covered: false}, Meter: meter,
+	}
+	if code, c := status(t, func() error { _, err := svcDenied.GetNotice(user, "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA", "current", ""); return err }()); code != 403 || c != "entitlement.coverage_insufficient" {
+		t.Fatalf("expected 403 coverage insufficient, got %d %s", code, c)
+	}
+
+	recHint := httptest.NewRecorder()
+	reqNtc := httptest.NewRequest(http.MethodGet, "/v1/objects/ntc_01JAAAAAAAAAAAAAAAAAAAAAAA/sections/summary", nil)
+	WriteProtocolError(context.Background(), recHint, reqNtc, &ogenerrors.DecodeParamsError{
+		Err: &ogenerrors.DecodeParamError{Name: "objectID", Err: errors.New("not allowed")},
+	})
+	if recHint.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", recHint.Code)
+	}
+	var pHint map[string]any
+	if err := json.Unmarshal(recHint.Body.Bytes(), &pHint); err != nil {
+		t.Fatal(err)
+	}
+	detail, _ := pHint["detail"].(string)
+	if !strings.Contains(detail, "/v1/notices/{noticeID}") {
+		t.Fatalf("expected actionable ntc_ hint, got %q", detail)
+	}
+
+	recSecHint := httptest.NewRecorder()
+	reqSec := httptest.NewRequest(http.MethodGet, "/v1/objects/pp_01JAAAAAAAAAAAAAAAAAAAAAAA/sections/bad", nil)
+	WriteProtocolError(context.Background(), recSecHint, reqSec, &ogenerrors.DecodeParamsError{
+		Err: &ogenerrors.DecodeParamError{Name: "section", Err: errors.New("not in enum")},
+	})
+	var pSecHint map[string]any
+	if err := json.Unmarshal(recSecHint.Body.Bytes(), &pSecHint); err != nil {
+		t.Fatal(err)
+	}
+	if secDetail, _ := pSecHint["detail"].(string); !strings.Contains(secDetail, "summary") || !strings.Contains(secDetail, "lots") {
+		t.Fatalf("expected actionable section hint, got %q", secDetail)
+	}
+}
+
+func gwNoticeParams(id string) gw.GetNoticeDetailParams {
+	return gw.GetNoticeDetailParams{NoticeID: id}
 }

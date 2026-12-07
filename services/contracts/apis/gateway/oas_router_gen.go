@@ -11,13 +11,16 @@ import (
 )
 
 var (
-	rn8AllowedHeaders = map[string]string{
+	rn10AllowedHeaders = map[string]string{
 		"GET": "Idempotency-Key",
 	}
 	rn2AllowedHeaders = map[string]string{
 		"GET": "Idempotency-Key",
 	}
-	rn4AllowedHeaders = map[string]string{
+	rn5AllowedHeaders = map[string]string{
+		"GET": "Idempotency-Key",
+	}
+	rn7AllowedHeaders = map[string]string{
 		"GET": "Idempotency-Key",
 	}
 )
@@ -100,7 +103,43 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					default:
 						s.notAllowed(w, r, notAllowedParams{
 							allowedMethods: "GET",
-							allowedHeaders: rn8AllowedHeaders,
+							allowedHeaders: rn10AllowedHeaders,
+							acceptPost:     "",
+							acceptPatch:    "",
+						})
+					}
+
+					return
+				}
+
+			case 'n': // Prefix: "notices/"
+
+				if l := len("notices/"); len(elem) >= l && elem[0:l] == "notices/" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				// Param: "noticeID"
+				// Leaf parameter, slashes are prohibited
+				idx := strings.IndexByte(elem, '/')
+				if idx >= 0 {
+					break
+				}
+				args[0] = elem
+				elem = ""
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch r.Method {
+					case "GET":
+						s.handleGetNoticeDetailRequest([1]string{
+							args[0],
+						}, elemIsEscaped, w, r)
+					default:
+						s.notAllowed(w, r, notAllowedParams{
+							allowedMethods: "GET",
+							allowedHeaders: rn2AllowedHeaders,
 							acceptPost:     "",
 							acceptPatch:    "",
 						})
@@ -135,7 +174,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					default:
 						s.notAllowed(w, r, notAllowedParams{
 							allowedMethods: "GET",
-							allowedHeaders: rn2AllowedHeaders,
+							allowedHeaders: rn5AllowedHeaders,
 							acceptPost:     "",
 							acceptPatch:    "",
 						})
@@ -172,7 +211,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						default:
 							s.notAllowed(w, r, notAllowedParams{
 								allowedMethods: "GET",
-								allowedHeaders: rn4AllowedHeaders,
+								allowedHeaders: rn7AllowedHeaders,
 								acceptPost:     "",
 								acceptPatch:    "",
 							})
@@ -334,6 +373,40 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 						r.operationID = "resolveEvidence"
 						r.operationGroup = ""
 						r.pathPattern = "/v1/evidence/{evidenceID}"
+						r.args = args
+						r.count = 1
+						return r, true
+					default:
+						return
+					}
+				}
+
+			case 'n': // Prefix: "notices/"
+
+				if l := len("notices/"); len(elem) >= l && elem[0:l] == "notices/" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				// Param: "noticeID"
+				// Leaf parameter, slashes are prohibited
+				idx := strings.IndexByte(elem, '/')
+				if idx >= 0 {
+					break
+				}
+				args[0] = elem
+				elem = ""
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch method {
+					case "GET":
+						r.name = GetNoticeDetailOperation
+						r.summary = "单条公告详情（兼容未归属项目的公告与按公告直查）"
+						r.operationID = "getNoticeDetail"
+						r.operationGroup = ""
+						r.pathPattern = "/v1/notices/{noticeID}"
 						r.args = args
 						r.count = 1
 						return r, true

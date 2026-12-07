@@ -423,3 +423,35 @@ fixtures:
     - op: add
       path: /presets/0/request/query/min_amount_cny
       value: -1
+- schema: NoticeDetail
+  base:
+    notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    version: 1
+    procurement_project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    basis:
+      view: current
+    as_of: '2026-10-25T16:00:00Z'
+    notice:
+      notice_type: tender
+      title:
+        value: 某市人民医院影像设备采购项目招标公告
+    meter:
+      kind: object_view
+      outcome: counted
+      metering_day: '2026-10-25'
+    watermark:
+      tenant_id: tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      member: usr_demo
+      issued_at: '2026-10-25T16:00:00Z'
+  cases:
+  - name: 未归属项目的单条公告
+    valid: true
+    patch:
+    - op: remove
+      path: /procurement_project_id
+  - name: 非公告前缀被拒
+    valid: false
+    patch:
+    - op: replace
+      path: /notice_id
+      value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1

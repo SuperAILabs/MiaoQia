@@ -1471,4 +1471,23 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	if !strings.Contains(string(dslFactSME), `"ref.kind":"fact"`) || !strings.Contains(string(dslFactSME), `"lang":"painless"`) {
 		t.Fatalf("expected explicit kind=fact with sme_reserved=false to preserve multi-source painless guard, got %s", dslFactSME)
 	}
+
+	for _, orQuery := range []string{"CT OR 核磁", "CT | 核磁"} {
+		dslOR, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicFact, Text: orQuery}, false, []string{"src-a"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := string(dslOR)
+		if !strings.Contains(raw, `"minimum_should_match":1`) || !strings.Contains(raw, `"CT"`) || !strings.Contains(raw, `"核磁"`) {
+			t.Fatalf("expected OR bool.should DSL for %q, got %s", orQuery, raw)
+		}
+	}
+	dslMultiTokenOR, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicFact, Text: "华为 交换机 OR 锐捷 交换机"}, false, []string{"src-a"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawMulti := string(dslMultiTokenOR)
+	if !strings.Contains(rawMulti, `"minimum_should_match":1`) || !strings.Contains(rawMulti, `"华为 交换机"`) || !strings.Contains(rawMulti, `"锐捷 交换机"`) {
+		t.Fatalf("expected multi-token OR bool.should DSL, got %s", rawMulti)
+	}
 }
