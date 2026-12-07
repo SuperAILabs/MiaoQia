@@ -180,3 +180,15 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.soe_and_north_html:beijing_ggzy_html
+  - source_id: shenzhen-ggzy
+    live_parse: true
+    media_type: application/json
+    adapter: miaoqia_pack_procurement.sources.shenzhen_ggzy:shenzhen_ggzy_html
+  - source_id: zhejiang-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:zhejiang_ggzy_html
+  - source_id: beijing-ccgp
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:beijing_ccgp_html

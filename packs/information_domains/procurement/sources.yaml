@@ -234,3 +234,18 @@ sources:
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:BeijingGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+  - source_id: shenzhen-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.shenzhen_ggzy:ShenzhenGgzy
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+  - source_id: zhejiang-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ZhejiangGgzy
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+  - source_id: beijing-ccgp
+    admission: active
+    handler: miaoqia_pack_procurement.sources.soe_and_north_html:BeijingCcgp
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}

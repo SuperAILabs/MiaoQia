@@ -504,3 +504,226 @@ def test_beijing_ggzy_list_pager_and_detail_extraction():
     assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
     assert res.facts[0]["buyer"]["name_raw"] == "北京市政务服务和数据管理局"
     assert res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "中国联合网络通信有限公司北京市分公司"
+
+
+def test_wave10b_shenzhen_ggzy_adapter_and_extraction():
+    from miaoqia_pack_procurement.sources.shenzhen_ggzy import ShenzhenGgzy, shenzhen_ggzy_html
+
+    entry = sources.catalog(PACKS)[ShenzhenGgzy.source_id]
+    assert entry.admission == "active"
+    sz = entry.declaration.handler
+    assert isinstance(sz, ShenzhenGgzy)
+    assert sz.channels == ("gp", "works", "medical-consumables")
+
+    req = sz.list_request("gp", Window(DAY, DAY), 1)
+    assert req.method == "POST"
+    assert urlsplit(req.url).path == ShenzhenGgzy.list_path
+    assert json.loads(req.json_body) == {"page": 1, "size": 20, "channelId": 2850, "siteCode": "szggzy"}
+
+    list_payload = {
+        "code": 200,
+        "data": {
+            "last": False,
+            "totalPages": 3,
+            "content": [
+                {
+                    "contentId": 20798275,
+                    "title": "深圳市某医院医疗设备采购招标公告",
+                    "releaseTime": "2026-12-07 23:35:58",
+                }
+            ],
+        },
+    }
+    page = sz.parse_list("gp", FetchResponse(200, "application/json", json.dumps(list_payload).encode("utf-8"), req.url))
+    assert page.has_next is True
+    assert [(r.source_key, r.published) for r in page.refs] == [("20798275", DAY)]
+    (df,) = sz.detail_fetches("gp", page.refs[0])
+    assert df.request.url == "https://www.szggzy.com/cms/api/v1/trade/content/detail?contentId=20798275"
+
+    detail_payload = {
+        "code": 200,
+        "data": {
+            "title": "深圳市某医院医疗设备采购招标公告",
+            "releaseTime": "2026-12-07 23:35",
+            "txt": (
+                "<style>.hid { display:none; }</style>"
+                "<script>console.log(1)</script>"
+                "<p>项目编号：SZCG2026000123</p>"
+                "<p>项目名称：深圳市某医院医疗设备采购</p>"
+                "<p>预算金额：3500000元</p>"
+                "<p>采购人信息 名称：深圳市第二人民医院</p>"
+            ),
+        },
+    }
+    detail_bytes = json.dumps(detail_payload, ensure_ascii=False).encode("utf-8")
+    sz.check_detail(FetchResponse(200, "application/json", detail_bytes, df.request.url))
+    rendered = shenzhen_ggzy_html(detail_bytes)
+    assert "<h1>深圳市某医院医疗设备采购招标公告</h1>" in rendered
+    assert "发布时间：2026-12-07 23:35" in rendered
+    assert "console.log" not in rendered and ".hid" not in rendered
+
+    ex = TenderNoticeExtractor()
+    doc = Document(html_to_document(rendered, "snp_01JXYZ000000000000000000C1"))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    assert res.facts[0]["buyer"]["name_raw"] == "深圳市第二人民医院"
+    assert res.facts[0]["budget"]["value"] == "3500000"
+
+    # Negative guards for shenzhen-ggzy
+    assert sz.detail_address("https://www.szggzy.com/cms/api/v1/trade/content/detail") is None
+    assert sz.detail_address("https://www.szggzy.com/cms/api/v1/trade/content/detail?foo=bar") is None
+    assert sz.detail_address("https://www.szggzy.com/cms/api/v1/trade/content/detail?contentId=123&foo=bar") is None
+    assert sz.detail_address("https://evil.example/cms/api/v1/trade/content/detail?contentId=123") is None
+    empty_list = {"code": 200, "data": {"last": False, "totalPages": 3, "content": []}}
+    assert sz.parse_list("gp", FetchResponse(200, "application/json", json.dumps(empty_list).encode(), req.url)).has_next is False
+    with pytest.raises(ValueError):
+        sz.parse_list("gp", FetchResponse(200, "application/json", b"{}", "https://evil.example/cms/api/v1/trade/content/page"))
+    with pytest.raises(ValueError):
+        sz.check_detail(FetchResponse(200, "application/json", b"{}", "https://www.szggzy.com/cms/api/v1/trade/content/detail?foo=bar"))
+    with pytest.raises(ValueError):
+        sz.check_detail(FetchResponse(200, "application/json", json.dumps({"code": 200, "data": {"txt": ""}}).encode(), df.request.url))
+    with pytest.raises(SourceBlocked):
+        sz.check_detail(FetchResponse(200, "text/html", "<title>人机验证</title>".encode("utf-8"), df.request.url))
+    with pytest.raises(SourceBlocked):
+        sz.check_detail(FetchResponse(200, "application/json", b'{"code": 403}', df.request.url))
+    with pytest.raises(SourceBlocked):
+        sz.parse_list("gp", FetchResponse(403, "text/html", b"forbidden", req.url))
+
+
+def test_wave10b_zhejiang_ggzy_epoint_and_exclusion():
+    from miaoqia_pack_procurement.sources.jiangsu_epoint import ZhejiangGgzy, zhejiang_ggzy_html
+
+    entry = sources.catalog(PACKS)[ZhejiangGgzy.source_id]
+    assert entry.admission == "active"
+    zj = entry.declaration.handler
+    assert isinstance(zj, ZhejiangGgzy)
+    assert "002002" not in zj.channel_categories.values()
+
+    req = zj.list_request("works-tenders", Window(DAY, DAY), 1)
+    payload_req = json.loads(req.json_body)
+    assert payload_req["cnum"] == "001"
+    assert payload_req["rn"] == 20
+    assert payload_req["condition"][0]["equal"] == "002001001"
+
+    linkurl = "/jyxxgk/002001/002001001/20261207/26df45ec-5d36-45fa-a094-a00b13fe598a.html"
+    list_payload = {
+        "result": {
+            "totalcount": 1,
+            "records": [
+                {
+                    "title": "浙江某实验室装修工程施工招标公告",
+                    "linkurl": linkurl,
+                    "infodate": "2026-12-07 17:05:11",
+                    "categorynum": "002001001",
+                }
+            ],
+        }
+    }
+    page = zj.parse_list("works-tenders", FetchResponse(200, "application/json", json.dumps(list_payload).encode("utf-8"), req.url))
+    assert [(r.source_key, r.published) for r in page.refs] == [("26df45ec-5d36-45fa-a094-a00b13fe598a", DAY)]
+    (df,) = zj.detail_fetches("works-tenders", page.refs[0])
+    assert df.request.url == f"https://ggzy.zj.gov.cn{linkurl}"
+
+    detail_html = (
+        "<html><body><div class='article-info'>"
+        "<h1>浙江某实验室装修工程施工招标公告</h1>"
+        "<div class='info-sources'><div class='info-sources-left'><span class='info-sources-text'>信息发布时间：2026-12-07 15:57:32</span></div>"
+        "<div class='info-sources-right'>字号</div></div>"
+        "<div class='con'><style>.word{color:red;}</style>"
+        "<p>项目编号：ZJ-2026-0001</p>"
+        "<p>项目名称：浙江某实验室装修工程</p>"
+        "<p>招标人：浙江某实验室管委会</p>"
+        "<p>预算金额：1800万元</p>"
+        "</div></div></body></html>"
+    ).encode("utf-8")
+    zj.check_detail(FetchResponse(200, "text/html", detail_html, df.request.url))
+    rendered = zhejiang_ggzy_html(detail_html)
+    assert "浙江某实验室装修工程施工招标公告" in rendered
+    assert ".word{color:red;}" not in rendered and "字号" not in rendered
+
+    ex = TenderNoticeExtractor()
+    doc = Document(html_to_document(rendered, "snp_01JXYZ000000000000000000C3"))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    assert res.facts[0]["buyer"]["name_raw"] == "浙江某实验室管委会"
+    assert res.facts[0]["budget"]["value"] == "18000000"
+
+    # Negative guards for zhejiang-ggzy (including 002002 GP exclusion)
+    assert zj.detail_address("https://ggzy.zj.gov.cn/jyxxgk/002002/002002001/20261207/26df45ec-5d36-45fa-a094-a00b13fe598a.html") is None
+    assert zj.detail_address("https://evil.example/jyxxgk/002001/002001001/20261207/26df45ec-5d36-45fa-a094-a00b13fe598a.html") is None
+    gp_payload = {
+        "result": {
+            "totalcount": 1,
+            "records": [{
+                "title": "政采排除",
+                "linkurl": "/jyxxgk/002002/002002001/20261207/26df45ec-5d36-45fa-a094-a00b13fe598a.html",
+                "infodate": "2026-12-07 10:00:00",
+                "categorynum": "002002001",
+            }],
+        }
+    }
+    with pytest.raises(ValueError):
+        zj.parse_list("works-tenders", FetchResponse(200, "application/json", json.dumps(gp_payload).encode(), req.url))
+    with pytest.raises(SourceBlocked):
+        zj.parse_list("works-tenders", FetchResponse(403, "text/html", b"denied", req.url))
+
+
+def test_wave10b_beijing_ccgp_adapter_and_extraction():
+    from miaoqia_pack_procurement.sources.soe_and_north_html import BeijingCcgp, beijing_ccgp_html
+
+    entry = sources.catalog(PACKS)[BeijingCcgp.source_id]
+    assert entry.admission == "active"
+    bjc = entry.declaration.handler
+    assert isinstance(bjc, BeijingCcgp)
+
+    req1 = bjc.list_request("sj-tenders", Window(DAY, DAY), 1)
+    assert req1.url == "http://www.ccgp-beijing.gov.cn/xxgg/sjxxgg/zbgg/A002004001001index_1.htm"
+    list_html = (
+        "<html><body><ul class='inner-ul'>"
+        "<li><a href='//www.ccgp-beijing.gov.cn/xxgg/sjxxgg/zbgg/2026/12/45afff69352a495a9fa4e0e673a3f0e0.htm'>"
+        "[磋商]丰台后勤综合服务保障竞争性磋商公告</a><span>2026-12-07</span></li>"
+        "</ul><a href='A002004001001index_2.htm'>下一页</a></body></html>"
+    ).encode("utf-8")
+    page = bjc.parse_list("sj-tenders", FetchResponse(200, "text/html", list_html, req1.url))
+    assert page.has_next is True and page.reported_page == 1
+    assert [(r.source_key, r.published) for r in page.refs] == [("sjxxgg/zbgg-45afff69352a495a9fa4e0e673a3f0e0", DAY)]
+    (df,) = bjc.detail_fetches("sj-tenders", page.refs[0])
+    assert df.request.url == "http://www.ccgp-beijing.gov.cn/xxgg/sjxxgg/zbgg/2026/12/45afff69352a495a9fa4e0e673a3f0e0.htm"
+
+    detail_html = (
+        "<html><body>"
+        "<div class='xl-box-t'><h1><p>丰台后勤综合服务保障竞争性磋商公告</p></h1><span>2026-12-07</span></div>"
+        "<div class='mainTextBox'><div class='vT_detail_content w760c'>"
+        "<style>p{color:#000;}</style><script>var z=1;</script>"
+        "<p>项目编号：11000026210200193284-XM001</p>"
+        "<p>项目名称：丰台后勤综合服务保障</p>"
+        "<p>预算金额：287.05 万元（人民币）</p>"
+        "<p>采购人信息 名称：北京市丰台区机关事务服务中心</p>"
+        "</div></div></body></html>"
+    ).encode("utf-8")
+    bjc.check_detail(FetchResponse(200, "text/html", detail_html, df.request.url))
+    rendered = beijing_ccgp_html(detail_html)
+    assert "<h1>丰台后勤综合服务保障竞争性磋商公告</h1>" in rendered
+    assert "发布时间：2026-12-07" in rendered
+    assert "var z=1" not in rendered and "color:#000" not in rendered
+
+    ex = TenderNoticeExtractor()
+    doc = Document(html_to_document(rendered, "snp_01JXYZ000000000000000000C2"))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    assert res.facts[0]["buyer"]["name_raw"] == "北京市丰台区机关事务服务中心"
+    assert res.facts[0]["budget"]["value"] == "2870500"
+
+    # Negative guards for beijing-ccgp
+    assert bjc.detail_address("https://evil.example/xxgg/sjxxgg/zbgg/2026/12/45afff69352a495a9fa4e0e673a3f0e0.htm") is None
+    assert bjc.detail_address("http://www.ccgp-beijing.gov.cn/other/page.htm") is None
+    with pytest.raises(ValueError):
+        bjc.parse_list("sj-tenders", FetchResponse(200, "text/html", list_html, "http://evil.example/xxgg/sjxxgg/zbgg/A002004001001index_1.htm"))
+    with pytest.raises(ValueError):
+        bjc.check_detail(FetchResponse(200, "text/html", b"<html><body><div class='mainTextBox'></div></body></html>", df.request.url))
+    with pytest.raises(SourceBlocked):
+        bjc.check_detail(FetchResponse(200, "text/html", "<title>人机验证</title>".encode("utf-8"), df.request.url))
+

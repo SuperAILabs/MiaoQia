@@ -668,6 +668,7 @@ func isSixDigits(s string) bool {
 var sourceFallbackRegion = map[string]string{
 	"anhui-ggzy-construction":               "340000",
 	"anhui-government-procurement-spa":      "340000",
+	"beijing-ccgp":                          "110000",
 	"beijing-ggzy":                          "110000",
 	"changzhou-ggzy":                        "320400",
 	"chongqing-ggzy-trade-014":              "500000",
@@ -691,6 +692,7 @@ var sourceFallbackRegion = map[string]string{
 	"shanghai-government-procurement":       "310000",
 	"shanxi-government-procurement":         "140000",
 	"shanxi-prec":                           "140000",
+	"shenzhen-ggzy":                         "440300",
 	"shijiazhuang-ggzy-construction":        "130100",
 	"sichuan-ggzy-construction":             "510000",
 	"suzhou-ggzy-trade":                     "320500",
@@ -700,6 +702,7 @@ var sourceFallbackRegion = map[string]string{
 	"xinjiang-government-procurement-home":  "650000",
 	"xuzhou-ggzy":                           "320300",
 	"ygcgfwpt-transaction":                  "361100",
+	"zhejiang-ggzy":                         "330000",
 	"zhejiang-government-procurement":       "330000",
 }
 

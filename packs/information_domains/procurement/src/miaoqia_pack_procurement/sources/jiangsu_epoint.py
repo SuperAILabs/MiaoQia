@@ -38,11 +38,14 @@ class _JiangsuEpointBase:
     contract_version = 2
     windowed = True
     page_size = 10
+    cnum = ""
     list_path = "/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew"
     detail_prefix = "/jyxx"
     time_field = "infodate"
     sort_field = "infodate"
     date_fields: tuple[str, ...] = ("infodate", "webdate", "showdate")
+    body_class_tokens: tuple[str, ...] = ("ewb-trade-right", "ewb-trade-main")
+    strip_extra_xpaths: tuple[str, ...] = ()
     channel_categories: dict[str, str] = {}
 
     @property
@@ -58,7 +61,7 @@ class _JiangsuEpointBase:
     def _detail_pattern(self, channel: str) -> re.Pattern[str]:
         code = re.escape(self._category_code(channel))
         prefix = re.escape(self.detail_prefix)
-        return re.compile(rf"{prefix}/(?P<category>{code}(?:/[0-9]+)*)/20\d{{6}}/(?P<notice_id>{_NOTICE_ID})\.html")
+        return re.compile(rf"{prefix}/(?P<category>(?:[0-9]+/)*{code}(?:/[0-9]+)*)/20\d{{6}}/(?P<notice_id>{_NOTICE_ID})\.html")
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         code = self._category_code(channel)
@@ -74,7 +77,7 @@ class _JiangsuEpointBase:
             "inc_wd": "",
             "exc_wd": "",
             "fields": "title",
-            "cnum": "",
+            "cnum": self.cnum,
             "sort": json.dumps({self.sort_field: "0"}, ensure_ascii=False, separators=(",", ":")),
             "ssort": "title",
             "cl": 500,
@@ -169,17 +172,20 @@ class _JiangsuEpointBase:
 
     @classmethod
     def _extract_body(cls, doc: HtmlElement) -> str:
-        rights = doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-right ')]")
-        body = next((node for node in rights if visible_text(node)), None)
-        if body is None:
-            mains = doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-main ')]")
-            body = next((node for node in mains if visible_text(node)), None)
+        body: HtmlElement | None = None
+        for token in cls.body_class_tokens:
+            nodes = doc.xpath(
+                f"//div[contains(concat(' ', normalize-space(@class), ' '), ' {token} ')]"
+            )
+            body = next((node for node in nodes if visible_text(node)), None)
+            if body is not None:
+                break
         if body is None:
             raise ValueError(f"missing {cls.source_id} notice content container")
 
         body_parts_prefix: list[str] = []
         body_parts_suffix: list[str] = []
-        for unwanted in body.xpath(".//title|.//script|.//style"):
+        for unwanted in body.xpath("|".join([".//title", ".//script", ".//style", *cls.strip_extra_xpaths])):
             parent = unwanted.getparent()
             if parent is not None:
                 parent.remove(unwanted)
@@ -244,5 +250,30 @@ class ChangzhouGgzy(_JiangsuEpointBase):
     }
 
 
+class ZhejiangGgzy(_JiangsuEpointBase):
+    """浙江省公共资源交易服务平台（工程建设 Epoint ES 检索与正文，排除 002002 政采以免重复）。"""
+
+    source_id = "zhejiang-ggzy"
+    origin = "https://ggzy.zj.gov.cn"
+    cnum = "001"
+    page_size = 20
+    detail_prefix = "/jyxxgk"
+    time_field = "infodate"
+    sort_field = "infodate"
+    date_fields = ("infodate", "webdate")
+    body_class_tokens = ("article-info",)
+    strip_extra_xpaths = (
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' info-sources-right ')]",
+    )
+    channel_categories = {
+        "works-tenders": "002001001",
+        "works-candidates": "002001004",
+        "works-awards": "002001005",
+        "works-amendments": "002001006",
+        "works-contracts": "002001009",
+    }
+
+
 jiangsu_ggzy_html = JiangsuGgzy().to_html
 changzhou_ggzy_html = ChangzhouGgzy().to_html
+zhejiang_ggzy_html = ZhejiangGgzy().to_html

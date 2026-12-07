@@ -111,6 +111,9 @@ _FALLBACK_PROCUREMENT_SOURCE_IDS = (
     "ymzec-trade-info",
     "zhejiang-government-procurement",
     "beijing-ggzy",
+    "shenzhen-ggzy",
+    "zhejiang-ggzy",
+    "beijing-ccgp",
 )
 
 

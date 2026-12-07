@@ -19,6 +19,14 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: beijing-ccgp
+  name: 北京市政府采购网
+  base_url: http://www.ccgp-beijing.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: beijing-ggzy
   name: 北京市公共资源交易服务平台
   base_url: https://ggzyfw.beijing.gov.cn/
@@ -358,6 +366,14 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: shenzhen-ggzy
+  name: 深圳公共资源交易公共服务平台
+  base_url: https://www.szggzy.com/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: sichuan-ggzy-construction
   name: 四川省公共资源交易信息网-工程建设公告
   base_url: https://ggzyjy.sc.gov.cn/
@@ -448,6 +464,14 @@ sources:
   readiness_gap: authorized_login_required
   owner: 数据负责人
   priority: pending_review
+- source_id: zhejiang-ggzy
+  name: 浙江省公共资源交易服务平台
+  base_url: https://ggzy.zj.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: zhejiang-government-procurement
   name: 浙江政府采购网
   base_url: https://zfcg.czt.zj.gov.cn/

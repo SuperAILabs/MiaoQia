@@ -163,11 +163,11 @@ portals:
     verticals: [construction_epc, gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: www.cdggzy.com
     alt_domains: []
-    status: ready_local_needs_vps_ipv4
+    status: deferred_access_review
     linked_source_id: null
     tech:
       engine_family: aspnet_webforms
-      access_mode: http_html
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
       endpoints:
         home_url: https://www.cdggzy.com/
@@ -176,14 +176,14 @@ portals:
         detail_url_pattern: null
         sample_detail_url: null
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-08"
       local_mac_result: "HTTP 200 / (97KB) & List.aspx (63KB), zero captcha/WAF; zfcg/JSGC/GQCG/15 districts"
-      cn_vps_result: "ERR Errno 101 Network is unreachable (likely IPv6 AAAA route)"
+      cn_vps_result: "curl -4 8s TCP connect timeout on CN-VPS"
       detail_verified: false
-      blocker_reason: "cn_vps_errno_101_verify_ipv4"
-      recheck_after: null
+      blocker_reason: "cn_vps_ipv4_tcp_timeout_blocked"
+      recheck_after: "2027-01-15"
     priority: P0
-    notes: "填补四川医疗/IT/工程核心缺口的头号地市；CN-VPS 需立即复核 curl -4 IPv4 可达性与 List.aspx 详情渲染。"
+    notes: "CN-VPS 强制 IPv4 复核连续 TCP 连接超时（疑似出口段屏蔽/不可达），转入 deferred_access_review。"
 
   - portal_id: city-zhengzhou-ggzy
     name: 郑州市公共资源交易中心
@@ -193,11 +193,11 @@ portals:
     verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
     primary_domain: zzggzy.zhengzhou.gov.cn
     alt_domains: []
-    status: ready_local_needs_vps_ipv4
+    status: deferred_access_review
     linked_source_id: null
     tech:
       engine_family: epoint_es
-      access_mode: http_json
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: true, candidate: true, contract: true, amendment: true, termination: null }
       endpoints:
         home_url: https://zzggzy.zhengzhou.gov.cn/
@@ -206,14 +206,14 @@ portals:
         detail_url_pattern: "https://zzggzy.zhengzhou.gov.cn{linkurl}"
         sample_detail_url: https://zzggzy.zhengzhou.gov.cn/zfcg/005001/20260325/129d3aa0-54c9-47e5-8564-c1ce2a915312.html
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-08"
       local_mac_result: "POST getFullTextDataNew 200 (54,873 records; incl. zfcg/jsgc/yycg)"
-      cn_vps_result: "ERR Errno 101 Network is unreachable (likely IPv6 AAAA route)"
+      cn_vps_result: "curl -4 8s TCP connect timeout on CN-VPS"
       detail_verified: false
-      blocker_reason: "cn_vps_errno_101_verify_ipv4"
-      recheck_after: null
+      blocker_reason: "cn_vps_ipv4_tcp_timeout_blocked"
+      recheck_after: "2027-01-15"
     priority: P1
-    notes: "含 /zfcg/、/jsgc/ 与医药采购 /yycg/ 5.4 万条；需在 VPS 确认强制 IPv4 可达性及详情页正文。"
+    notes: "CN-VPS 强制 IPv4 复核连续 TCP 连接超时，转入 deferred_access_review 队列定期重查。"
 
   # ==================== 半开放 1 步补齐 ====================
   - portal_id: city-shenzhen-ggzy
@@ -224,12 +224,12 @@ portals:
     verticals: [gov_procurement, construction_epc, medical_equipment, pharma_consumables, it_security]
     primary_domain: www.szggzy.com
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.szggzy.com/static/index.html", list_url: "https://www.szggzy.com/jyfw/list.html?id=jyfwzfcg", list_method: GET, detail_url_pattern: "https://www.szggzy.com/jygg/details.html?contentId={id}", sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 static/index.html (70KB) + details links", cn_vps_result: "HTTP 200 jyfw/list.html (96KB; uses jyfw.js)", detail_verified: false, blocker_reason: "needs_jyfw_js_api_endpoint", recheck_after: null }
+    status: active
+    linked_source_id: shenzhen-ggzy
+    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://www.szggzy.com/static/index.html", list_url: "https://www.szggzy.com/cms/api/v1/trade/content/page", list_method: POST, detail_url_pattern: "https://www.szggzy.com/cms/api/v1/trade/content/detail?contentId={id}", sample_detail_url: "https://www.szggzy.com/cms/api/v1/trade/content/detail?contentId=20798275" } }
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 static/index.html (70KB) + details links", cn_vps_result: "POST /cms/api/v1/trade/content/page 200 (channels 2850/2851/2856) -> GET /detail?contentId=... 200 JSON+HTML", detail_verified: true, blocker_reason: null, recheck_after: null }
     priority: P0
-    notes: "含 jyfwzfcg(政采)、jyfwjsgc(工程)、jyfwyyhc(医用耗材)、jyfwypjy(药品)；CN-VPS list.html 200，读 jyfw.js 即可抽 API。"
+    notes: "已接入 2850(政采全量)、2851(建设工程)、2856(医用耗材) 三通道 JSON 列表与详情。"
 
   - portal_id: city-guangzhou-ggzy
     name: 广州公共资源交易中心

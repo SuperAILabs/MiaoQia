@@ -369,8 +369,69 @@ class BeijingGgzy(_PaginatedHtmlBoard):
         return parts
 
 
+class BeijingCcgp(_PaginatedHtmlBoard):
+    """北京市政府采购网（市级与区级采购/结果/合同/更正静态 .htm 列表与正文）。"""
+
+    source_id = "beijing-ccgp"
+    origin = "http://www.ccgp-beijing.gov.cn"
+    page_size = 20
+    channel_bases = {
+        "sj-tenders": "/xxgg/sjxxgg/zbgg/A002004001001",
+        "sj-awards": "/xxgg/sjxxgg/zbggs/A002004001002",
+        "sj-contracts": "/xxgg/sjxxgg/htgg/A002004001003",
+        "sj-amendments": "/xxgg/sjxxgg/gzgg/A002004001004",
+        "qj-tenders": "/xxgg/qjxxgg/qjzbgg/A002004002001",
+        "qj-awards": "/xxgg/qjxxgg/qjzbggs/A002004002002",
+        "qj-contracts": "/xxgg/qjxxgg/qjhtgg/A002004002003",
+        "qj-amendments": "/xxgg/qjxxgg/qjgzgg/A002004002004",
+    }
+    row_xpath = "//ul[contains(concat(' ', normalize-space(@class), ' '), ' inner-ul ')]/li"
+    detail_path_pattern = re.compile(
+        r"/xxgg/(?P<category>(?:sjxxgg|qjxxgg)/[a-z0-9]+)/20\d{2}/\d{2}/(?P<notice_id>[0-9A-Za-z_-]{8,64})\.htm"
+    )
+    body_class_tokens = ("vT_detail_content", "mainTextBox")
+    strip_xpaths = (".//style", ".//script")
+
+    def _page_url(self, channel: str, page: int) -> str:
+        return f"{self.origin}{self._channel_base(channel)}index_{page}.htm"
+
+    def _page_from_path(self, channel: str, path: str) -> int | None:
+        base = re.escape(self._channel_base(channel))
+        match = re.fullmatch(rf"{base}index_([1-9][0-9]{{0,5}})\.htm", path)
+        return int(match.group(1)) if match is not None else None
+
+    def _has_next_page(self, doc: HtmlElement, current: int) -> bool:
+        target = f"index_{current + 1}.htm"
+        return any(target in (node.get("href") or "") for node in doc.xpath("//a[@href]"))
+
+    @classmethod
+    def _body_prefix_parts(cls, doc: HtmlElement, body: HtmlElement) -> list[str]:
+        parts: list[str] = []
+        if not body.xpath(".//h1"):
+            for xp in (
+                "//div[contains(concat(' ', normalize-space(@class), ' '), ' xl-box-t ')]//h1",
+                "//div[contains(concat(' ', normalize-space(@class), ' '), ' xl-box-t ')]//p",
+                "//title",
+            ):
+                for node in doc.xpath(xp):
+                    title = " ".join(visible_text(node).split())
+                    if title:
+                        parts.append(f"<h1>{escape(title)}</h1>")
+                        break
+                if parts:
+                    break
+        if "发布时间" not in visible_text(body):
+            for node in doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' xl-box-t ')]/span"):
+                meta_text = " ".join(visible_text(node).split())
+                if (m := re.search(r"(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", meta_text)):
+                    parts.append(f"<p>发布时间：{escape(m.group(1))}</p>")
+                    break
+        return parts
+
+
 china_tender_html = ChinaTenderSoe().to_html
 csg_bidding_html = CsgBiddingSoe().to_html
 shijiazhuang_ggzy_html = ShijiazhuangGgzy().to_html
 chnenergy_bidding_html = ChnEnergyBidding().to_html
 beijing_ggzy_html = BeijingGgzy().to_html
+beijing_ccgp_html = BeijingCcgp().to_html

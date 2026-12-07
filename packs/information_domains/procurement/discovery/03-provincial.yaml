@@ -26,12 +26,12 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: www.ccgp-beijing.gov.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-beijing.gov.cn/", list_url: "http://www.ccgp-beijing.gov.cn/xxgg/A002004index_1.htm", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 static .htm index (23KB)", cn_vps_result: "HTTP 200 (24,044B) zero WAF; sub-channel leaf links pending", detail_verified: false, blocker_reason: "needs_leaf_channel_htm_url", recheck_after: null }
-    priority: P1
-    notes: "国内 VPS 直连 200 无拦截，需补一次市级/区级末级 .htm 栏目锚点探针。"
+    status: active
+    linked_source_id: beijing-ccgp
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }, endpoints: { home_url: "http://www.ccgp-beijing.gov.cn/", list_url: "http://www.ccgp-beijing.gov.cn/xxgg/sjxxgg/zbgg/A002004001001index_1.htm", list_method: GET, detail_url_pattern: "http://www.ccgp-beijing.gov.cn/xxgg/{level}/{ch}/{YYYY}/{MM}/{id}.htm", sample_detail_url: "http://www.ccgp-beijing.gov.cn/xxgg/sjxxgg/zbgg/2026/12/45afff69352a495a9fa4e0e673a3f0e0.htm" } }
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 static .htm index (23KB)", cn_vps_result: "LIST HTTP 200 (inner-ul, sjxxgg+qjxxgg 8 channels) -> DETAIL HTTP 200 (xl-box-t + mainTextBox/vT_detail_content, 11-21KB)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "零 WAF 拦阻，覆盖北京市级(sjxxgg)与区级(qjxxgg)政府采购招标/中标/合同/更正全8个通道。"
 
   # ==================== 2. 天津市 (120000) ====================
   - portal_id: prov-tianjin-ggzy
@@ -365,12 +365,12 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: www.ccgp-jiangsu.gov.cn
     alt_domains: []
-    status: partial_needs_1step
+    status: deferred_access_review
     linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }, endpoints: { home_url: "http://www.ccgp-jiangsu.gov.cn/", list_url: "http://www.ccgp-jiangsu.gov.cn/jiangsu/cggg_search.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 on plain http:// (HTTPS SSL EOF)", cn_vps_result: "HTTP 200 (15,894B) on http://.../cggg_search.html", detail_verified: false, blocker_reason: "needs_dynamic_loading_jsp_check", recheck_after: null }
+    tech: { engine_family: custom_html, access_mode: auth_or_challenge_gated, channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }, endpoints: { home_url: "http://www.ccgp-jiangsu.gov.cn/", list_url: "http://www.ccgp-jiangsu.gov.cn/jiangsu/cggg_search.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 on plain http:// (HTTPS SSL EOF)", cn_vps_result: "dynamicLoading.jsp search API returns 验证码不能为空", detail_verified: false, blocker_reason: "captcha_required_on_search_api", recheck_after: "2027-01-15" }
     priority: P1
-    notes: "注意须走 http://（https:// 触发 SSL EOF）；CN-VPS 列表页面直通 200，待核查 dynamicLoading.jsp 查询接口。"
+    notes: "注意须走 http://（https:// 触发 SSL EOF）；实测查询接口强制验证码（验证码不能为空），依平台策略转入 deferred_access_review 队列定期复核。"
 
   # ==================== 11. 浙江省 (330000) ====================
   - portal_id: prov-zhejiang-ggzy
@@ -381,12 +381,12 @@ portals:
     verticals: [construction_epc, gov_procurement, general_goods_services]
     primary_domain: ggzy.zj.gov.cn
     alt_domains: [zjpubservice.zjzwfw.gov.cn]
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: epoint_webbuilder, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.zj.gov.cn/", list_url: "https://ggzy.zj.gov.cn/jyxxgk/002001/002001001/list.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 list.html (24.4KB EpointWebBuilder; zjpubservice SSL EOF)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_webbuilder_rest_route", recheck_after: null }
-    priority: P1
-    notes: "zjpubservice TLS 断连，但 ggzy.zj.gov.cn 通畅，待确认 WebBuilder 列表 REST 接口。"
+    status: active
+    linked_source_id: zhejiang-ggzy
+    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://ggzy.zj.gov.cn/", list_url: "https://ggzy.zj.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://ggzy.zj.gov.cn{linkurl}", sample_detail_url: "https://ggzy.zj.gov.cn/jyxxgk/002001/002001001/20261207/26df45ec-5d36-45fa-a094-a00b13fe598a.html" } }
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 list.html (24.4KB EpointWebBuilder; zjpubservice SSL EOF)", cn_vps_result: "POST Epoint ES cnum=001 HTTP 200 across 002001001..009 -> DETAIL HTML HTTP 200 (article-info)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "已接入工程建设 002001001/004/005/006/009 五通道；显式排除 002002 政采以免与 zhejiang-government-procurement 重复。"
 
   - portal_id: prov-zhejiang-ccgp
     name: 浙江政府采购网
@@ -629,11 +629,11 @@ portals:
     verticals: [construction_epc, gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: ygp.gdzwfw.gov.cn
     alt_domains: []
-    status: partial_needs_1step
+    status: deferred_access_review
     linked_source_id: null
     tech:
       engine_family: custom_json
-      access_mode: http_json
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
       endpoints:
         home_url: https://ygp.gdzwfw.gov.cn/ggzy-portal/
@@ -642,14 +642,14 @@ portals:
         detail_url_pattern: null
         sample_detail_url: null
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-08"
       local_mac_result: "POST search/v2/items 200 JSON (total=121,269); /ygp/api/... 404"
-      cn_vps_result: "POST search/v2/items 200 JSON (total=121,269); JS bundle assets/index-f778f73e.js 200"
+      cn_vps_result: "POST search/v2/items returns errcode 10001 and HTTP 429 rate-limit under probe"
       detail_verified: false
-      blocker_reason: "needs_detail_api_path_from_js"
-      recheck_after: null
+      blocker_reason: "api_errcode_10001_and_http_429_rate_limit"
+      recheck_after: "2027-01-15"
     priority: P0
-    notes: "汇总广东各地（含已迁入的佛山/东莞）；CN-VPS 列表接口 12.1 万条极稳，仅差确认详情 JSON 路径。"
+    notes: "CN-VPS 探测触发 errcode 10001 与 HTTP 429 限流/防刷策略，转入 deferred_access_review 队列后续评估。"
 
   - portal_id: prov-guangdong-ccgp
     name: 广东政府采购网
