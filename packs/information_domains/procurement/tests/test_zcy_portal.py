@@ -1,0 +1,106 @@
+"""Offline unit tests for the parameterized Zcygov 4-province portal adapters."""
+from datetime import date
+import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from miaoqia.acquisition.api.handlers import FetchResponse, SourceBlocked, Window
+from miaoqia.acquisition.application import sources
+from miaoqia.sdk import Document, ExtractionContext
+from miaoqia.sdk.testing import html_to_document
+from miaoqia.sdk.validation import validate_extraction
+from miaoqia_pack_procurement.documents import anhui_ccgp_html
+from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+from miaoqia_pack_procurement.sources.zcy_portal import (
+    GuangxiGovernmentProcurement,
+    GuizhouGovernmentProcurement,
+    ShanghaiGovernmentProcurement,
+    ShanxiGovernmentProcurement,
+)
+from miaoqia_pack_procurement.validation import validate
+
+PACKS = Path(__file__).resolve().parents[3]
+DAY = date(2026, 12, 5)
+PUB_MS = 1764902400000  # 2025-12-05T10:40:00+08:00
+
+
+@pytest.mark.parametrize(
+    ("cls", "channel", "expected_path", "sample_id"),
+    [
+        (ShanghaiGovernmentProcurement, "ZcyAnnouncement2", "/portal/category", "AbCd+EfG/12=="),
+        (GuangxiGovernmentProcurement, "ZcyAnnouncement1", "/portal/category", "GxToken/987=="),
+        (ShanxiGovernmentProcurement, "ZcyAnnouncement1", "/front/search/category", 91827364),
+        (GuizhouGovernmentProcurement, "ZcyAnnouncement3", "/front/search/category", 55443322),
+    ],
+)
+def test_zcy_portal_list_detail_and_adapter(cls, channel, expected_path, sample_id):
+    entry = sources.catalog(PACKS)[cls.source_id]
+    assert entry.admission == "active"
+    handler = entry.declaration.handler
+    assert isinstance(handler, cls)
+
+    req = handler.list_request(channel, Window(DAY, DAY), 2)
+    assert urlsplit(req.url).path == expected_path
+    assert json.loads(req.json_body) == {"categoryCode": channel, "pageNo": 2, "pageSize": 15}
+
+    row = {"articleId": sample_id, "publishDate": PUB_MS, "title": "<em>测试</em>医疗设备采购公开招标公告"}
+    if cls.list_variant == "portal":
+        payload = {"success": True, "result": {"data": {"data": [row]}}}
+    else:
+        payload = {"hits": {"hits": [{"_source": row}]}}
+
+    page = handler.parse_list(
+        channel,
+        FetchResponse(200, "application/json", json.dumps(payload).encode("utf-8"), req.url),
+    )
+    assert page.has_next is False
+    assert page.ordered_by_publication is True
+    (ref,) = page.refs
+    assert ref.source_key == str(sample_id)
+    assert ref.title == "测试医疗设备采购公开招标公告"
+    qs = parse_qs(urlsplit(ref.source_url).query)
+    assert qs["articleId"] == [str(sample_id)]
+
+    (df,) = handler.detail_fetches(channel, ref)
+    assert df.artifact_key == str(sample_id)
+    assert df.request.method == "GET"
+
+    detail_json = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "articleId": sample_id,
+                "title": "上海市某医院磁共振成像系统公开招标公告",
+                "content": (
+                    "<p>项目编号：ZFCG-2026-W8B1</p>"
+                    "<p>采购人：上海市某三甲医院</p>"
+                    "<p>预算金额：680万元</p>"
+                    "<p>投标截止时间：2026年12月25日 09:30</p>"
+                ),
+            }
+        },
+    }).encode("utf-8")
+    handler.check_detail(FetchResponse(200, "application/json", detail_json, df.request.url))
+
+    html = anhui_ccgp_html(detail_json)
+    doc = Document(html_to_document(html, "snp_01JXYZ000000000000000000Z1"))
+    extractor = TenderNoticeExtractor()
+    ctx = ExtractionContext(doc, extractor.version)
+    res = extractor.extract(doc, ctx)
+    errors = validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate)
+    assert errors == []
+    assert res.facts[0]["buyer"]["name_raw"] == "上海市某三甲医院"
+
+
+def test_zcy_portal_rejects_html_challenge_and_bad_channel():
+    handler = ShanghaiGovernmentProcurement()
+    with pytest.raises(ValueError):
+        handler.list_request("ZcyAnnouncement999", Window(DAY, DAY), 1)
+    challenge = b"<html><head><title>\xe8\xae\xbf\xe9\x97\xae\xe9\xaa\x8c\xe8\xaf\x81</title></head><body><p>verify</p></body></html>"
+    with pytest.raises(SourceBlocked):
+        handler.parse_list(
+            "ZcyAnnouncement2",
+            FetchResponse(200, "text/html", challenge, "https://www.zfcg.sh.gov.cn/portal/category"),
+        )

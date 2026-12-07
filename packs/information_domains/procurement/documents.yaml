@@ -60,6 +60,22 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.regional_works:henan_works_html
+  - source_id: shanghai-government-procurement
+    live_parse: true
+    media_type: application/json
+    adapter: miaoqia_pack_procurement.documents:anhui_ccgp_html
+  - source_id: guangxi-government-procurement
+    live_parse: true
+    media_type: application/json
+    adapter: miaoqia_pack_procurement.documents:anhui_ccgp_html
+  - source_id: shanxi-government-procurement
+    live_parse: true
+    media_type: application/json
+    adapter: miaoqia_pack_procurement.documents:anhui_ccgp_html
+  - source_id: guizhou-government-procurement
+    live_parse: true
+    media_type: application/json
+    adapter: miaoqia_pack_procurement.documents:anhui_ccgp_html
   - source_id: shanxi-prec
     live_parse: true
     media_type: text/html

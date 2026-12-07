@@ -1172,7 +1172,7 @@ def test_wave4a_effective_region_fallback_and_go_python_parity():
     assert m is not None, "sourceFallbackRegion map not found in Go public_search_authority.go"
     go_map = dict(re.findall(r'"([^"]+)"\s*:\s*"([0-9]{6})"', m.group(1)))
     assert go_map == SOURCE_FALLBACK_REGION
-    assert len(SOURCE_FALLBACK_REGION) == 26
+    assert len(SOURCE_FALLBACK_REGION) == 30
     for nat in (
         "national-public-resources", "ccgp-central-public-tenders", "bfjsjt-tender",
         "crccep-bidding-mat", "m2-bid-list", "cncecyc-ywgg1gc", "cotenders-news",

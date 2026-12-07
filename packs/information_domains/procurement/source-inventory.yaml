@@ -261,6 +261,38 @@ sources:
   readiness_gap: procurement_front_two_pages_only_full_history_attachments_and_target_runtime_unverified
   owner: 数据负责人
   priority: pending_review
+- source_id: shanghai-government-procurement
+  name: 上海市政府采购网
+  base_url: https://www.zfcg.sh.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: guangxi-government-procurement
+  name: 广西壮族自治区政府采购网
+  base_url: https://zfcg.gxzf.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: shanxi-government-procurement
+  name: 山西省政府采购网
+  base_url: http://www.ccgp-shanxi.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: guizhou-government-procurement
+  name: 贵州省政府采购网
+  base_url: http://www.ccgp-guizhou.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: shanxi-prec
   name: 山西省公共资源交易平台-工程建设
   base_url: https://prec.sxzwfw.gov.cn/

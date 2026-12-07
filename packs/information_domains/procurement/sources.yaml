@@ -85,6 +85,26 @@ sources:
     handler: miaoqia_pack_procurement.sources.regional_works:ShaanxiGovernmentProcurement
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 180, lookback_days: 1, max_pages: 2, backfill_max_pages: 2}
+  - source_id: shanghai-government-procurement
+    admission: active
+    handler: miaoqia_pack_procurement.sources.zcy_portal:ShanghaiGovernmentProcurement
+    access: {min_interval_seconds: 5, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 8}
+  - source_id: guangxi-government-procurement
+    admission: active
+    handler: miaoqia_pack_procurement.sources.zcy_portal:GuangxiGovernmentProcurement
+    access: {min_interval_seconds: 5, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 8}
+  - source_id: shanxi-government-procurement
+    admission: active
+    handler: miaoqia_pack_procurement.sources.zcy_portal:ShanxiGovernmentProcurement
+    access: {min_interval_seconds: 5, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 8}
+  - source_id: guizhou-government-procurement
+    admission: active
+    handler: miaoqia_pack_procurement.sources.zcy_portal:GuizhouGovernmentProcurement
+    access: {min_interval_seconds: 5, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 8}
   - source_id: shanxi-prec
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:ShanxiWorks
