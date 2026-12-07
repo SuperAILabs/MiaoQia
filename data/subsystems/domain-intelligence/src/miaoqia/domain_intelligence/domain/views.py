@@ -577,6 +577,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             and (
                 b_dec > m_dec * Decimal("1.5")
                 or (bool(_TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_budget))) and b_dec > m_dec * Decimal("1.05"))
+                or (proc_cat == "works" and b_dec > m_dec * Decimal("1.15"))
             )
         )
         disp_money = raw_max_price if prefer_max_price else (

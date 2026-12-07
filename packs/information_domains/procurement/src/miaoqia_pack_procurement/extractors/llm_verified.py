@@ -781,11 +781,11 @@ def _verify_subject_categories(
             continue
         if code == "medical_equipment" and is_blocked_medical_title(safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "纯药品/疫苗/动物防疫或医院基建后勤类公告不归类为 medical_equipment")
+                  "纯药品/疫苗/动物防疫、工业科研非医用设备或医院基建后勤类公告不归类为 medical_equipment")
             continue
         if code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  f"纯保安/押运/制服/消防检测/物业保洁类公告不归类为 {code}")
+                  f"纯保安/秩序维护/后勤/押运/制服/消防检测/物业保洁类公告不归类为 {code}")
             continue
         source_field = "/title/value"
         span = None

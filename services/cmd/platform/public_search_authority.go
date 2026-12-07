@@ -749,8 +749,10 @@ var (
 	unitRatePrefixRe        = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
 	unitRateInlineRe        = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe        = regexp.MustCompile(`总投资|概算总投资`)
-	pureGuardEscortTitleRe  = regexp.MustCompile(`(?:保安(?:人员|力量)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务`)
-	itWeakCurrentCueRe      = regexp.MustCompile(`视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房`)
+	pureGuardEscortTitleRe     = regexp.MustCompile(`(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包`)
+	itWeakCurrentCueRe         = regexp.MustCompile(`视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房`)
+	nonMedicalEquipmentTitleRe = regexp.MustCompile(`(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧防疫`)
+	clinicalMedicalCueRe       = regexp.MustCompile(`医疗|医用|临床|病理|放疗|放射科|影像科|体检`)
 	pureEngServiceTitleRe   = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划`)
 	worksConstructionExempt = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
 	epcTailServiceRe        = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
@@ -1579,7 +1581,9 @@ func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
 			mpRaw = f.Lots[0].MaxPrice.Raw
 		}
 		if !lot1OrUnitRawRe.MatchString(mpRaw) &&
-			(budget > mp*1.5 || (totalInvestRawRe.MatchString(budgetRaw) && budget > mp*1.05)) {
+			(budget > mp*1.5 ||
+				(totalInvestRawRe.MatchString(budgetRaw) && budget > mp*1.05) ||
+				(f.effectiveProcurementCategory() == "works" && budget > mp*1.15)) {
 			return mp, true
 		}
 	}
@@ -1670,8 +1674,15 @@ func isPureGuardNotice(title string) bool {
 	return pureGuardEscortTitleRe.MatchString(title) && !itWeakCurrentCueRe.MatchString(title)
 }
 
+func isNonMedicalEquipmentNotice(title string) bool {
+	return nonMedicalEquipmentTitleRe.MatchString(title) && !clinicalMedicalCueRe.MatchString(title)
+}
+
 func (f publicFactFields) hasCategory(code string) bool {
-	if code == "security_weak_current" && isPureGuardNotice(f.Title.Value) {
+	if (code == "security_weak_current" || code == "it_software") && isPureGuardNotice(f.Title.Value) {
+		return false
+	}
+	if code == "medical_equipment" && isNonMedicalEquipmentNotice(f.Title.Value) {
 		return false
 	}
 	for _, sc := range f.SubjectCategories {
@@ -1914,7 +1925,7 @@ var (
 		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
 		{"联影", []string{"联影", "联影医疗", "上海联影", "UIH"}},
 		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
-		{"飞利浦", []string{"飞利浦", "Philips"}},
+		{"飞利浦", []string{"飞利浦", "飞利浦医疗", "Philips"}},
 		{"GE", []string{"GE", "GE医疗", "通用电气"}},
 		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
 		{"富士", []string{"富士", "富士胶片", "Fujifilm"}},
@@ -1963,7 +1974,7 @@ var (
 		{"统信", []string{"统信", "统信软件", "UOS"}},
 		{"达梦", []string{"达梦", "达梦数据库"}},
 		{"人大金仓", []string{"人大金仓"}},
-		{"格力", []string{"格力"}},
+		{"格力", []string{"格力", "GREE格力", "格力电器", "Gree"}},
 		{"美的", []string{"美的"}},
 		{"海尔", []string{"海尔"}},
 	}
@@ -1982,7 +1993,7 @@ var (
 		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
 		{"联影", []string{"联影", "联影医疗", "上海联影"}},
 		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
-		{"飞利浦", []string{"飞利浦", "Philips"}},
+		{"飞利浦", []string{"飞利浦", "飞利浦医疗", "Philips"}},
 		{"GE", []string{"GE医疗"}},
 		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
 		{"富士", []string{"富士胶片", "Fujifilm"}},
@@ -2015,6 +2026,7 @@ var (
 		{"统信", []string{"统信软件", "UOS"}},
 		{"达梦", []string{"达梦数据库"}},
 		{"人大金仓", []string{"人大金仓"}},
+		{"格力", []string{"GREE格力", "格力电器"}},
 	})
 	medicalNeusoftRe     = regexp.MustCompile(`(?i)东软|(?:^|[^A-Za-z0-9])Neusoft(?:$|[^A-Za-z0-9])`)
 	companyBrandSuffixRe = regexp.MustCompile(`(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$`)
@@ -2317,10 +2329,13 @@ func uniqueCappedStrings(src []string, maxItems, maxBytes int) []string {
 
 func (f publicFactFields) categoryCodes() []string {
 	var codes []string
-	suppressSecWeak := isPureGuardNotice(f.Title.Value)
+	suppressGuard := isPureGuardNotice(f.Title.Value)
+	suppressNonMed := isNonMedicalEquipmentNotice(f.Title.Value)
 	appendCode := func(raw string) {
 		c := strings.TrimSpace(raw)
-		if c == "" || (suppressSecWeak && c == "security_weak_current") {
+		if c == "" ||
+			(suppressGuard && (c == "security_weak_current" || c == "it_software")) ||
+			(suppressNonMed && c == "medical_equipment") {
 			return
 		}
 		codes = append(codes, c)

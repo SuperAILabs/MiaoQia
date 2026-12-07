@@ -33,15 +33,22 @@ _UNIT_RATE_INLINE_RE = re.compile(
 )
 _TOTAL_INVEST_RAW_RE = re.compile(r"总投资|概算总投资")
 _PURE_GUARD_ESCORT_TITLE_RE = re.compile(
-    r"(?:保安(?:人员|力量)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
+    r"(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
     r"|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员"
     r"|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品"
-    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务"
+    r"|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?"
+    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包"
 )
 _IT_WEAK_CURRENT_CUE_RE = re.compile(
     r"视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发"
     r"|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
 )
+_NON_MEDICAL_EQUIPMENT_TITLE_RE = re.compile(
+    r"(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)"
+    r"|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗"
+    r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧防疫"
+)
+_CLINICAL_MEDICAL_CUE_RE = re.compile(r"医疗|医用|临床|病理|放疗|放射科|影像科|体检")
 _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
     r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
@@ -183,7 +190,7 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
     ("联影", ("联影", "联影医疗", "上海联影", "UIH")),
     ("西门子", ("西门子", "西门子医疗", "Siemens")),
-    ("飞利浦", ("飞利浦", "Philips")),
+    ("飞利浦", ("飞利浦", "飞利浦医疗", "Philips")),
     ("GE", ("GE", "GE医疗", "通用电气")),
     ("奥林巴斯", ("奥林巴斯", "Olympus")),
     ("富士", ("富士", "富士胶片", "Fujifilm")),
@@ -232,7 +239,7 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("统信", ("统信", "统信软件", "UOS")),
     ("达梦", ("达梦", "达梦数据库")),
     ("人大金仓", ("人大金仓",)),
-    ("格力", ("格力",)),
+    ("格力", ("格力", "GREE格力", "格力电器", "Gree")),
     ("美的", ("美的",)),
     ("海尔", ("海尔",)),
 )
@@ -242,7 +249,7 @@ _STRONG_TEXT_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
     ("联影", ("联影", "联影医疗", "上海联影")),
     ("西门子", ("西门子", "西门子医疗", "Siemens")),
-    ("飞利浦", ("飞利浦", "Philips")),
+    ("飞利浦", ("飞利浦", "飞利浦医疗", "Philips")),
     ("GE", ("GE医疗",)),
     ("奥林巴斯", ("奥林巴斯", "Olympus")),
     ("富士", ("富士胶片", "Fujifilm")),
@@ -275,6 +282,7 @@ _STRONG_TEXT_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("统信", ("统信软件", "UOS")),
     ("达梦", ("达梦数据库",)),
     ("人大金仓", ("人大金仓",)),
+    ("格力", ("GREE格力", "格力电器")),
 )
 
 _BRAND_ALIAS_PATTERNS = _compile_brand_patterns(_CANONICAL_BRAND_SPECS)
@@ -363,10 +371,18 @@ def _is_pure_guard_notice(title: str) -> bool:
     return bool(_PURE_GUARD_ESCORT_TITLE_RE.search(t) and not _IT_WEAK_CURRENT_CUE_RE.search(t))
 
 
+def _is_non_medical_equipment_notice(title: str) -> bool:
+    t = title or ""
+    return bool(_NON_MEDICAL_EQUIPMENT_TITLE_RE.search(t) and not _CLINICAL_MEDICAL_CUE_RE.search(t))
+
+
 def _filter_blocked_categories(categories: list[str], title: str) -> list[str]:
+    out = categories
     if _is_pure_guard_notice(title):
-        return [c for c in categories if c != "security_weak_current"]
-    return categories
+        out = [c for c in out if c not in ("security_weak_current", "it_software")]
+    if _is_non_medical_equipment_notice(title):
+        out = [c for c in out if c != "medical_equipment"]
+    return out
 
 
 def _is_suppressed_noise_max_price(mp: float | Decimal | None, budget: float | Decimal | None) -> bool:
@@ -1197,6 +1213,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         and (
             budget_val > max_price_val * 1.5
             or (bool(_TOTAL_INVEST_RAW_RE.search(budget_raw)) and budget_val > max_price_val * 1.05)
+            or (norm_proc_cat == "works" and budget_val > max_price_val * 1.15)
         )
     )
     effective_val = (

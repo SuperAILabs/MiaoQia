@@ -1579,3 +1579,61 @@ def test_wave7b_projection_precision_and_uncoded_anhui_hefei_mirror(plane, pg_fa
     finally:
         reader.close()
 
+
+def test_wave8a_projection_works_control_price_category_and_brand_parity():
+    """Wave 8A: works 1.15x control-price preference, non-medical & guard/it_software suppression, and Philips/Gree brand aliases."""
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    wk = {
+        "id": "ntc_" + "W" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "procurement_category": "works",
+        "title": {"value": "某高速特大桥主体工程施工招标公告"},
+        "budget": {"value": "1081227800", "currency": "CNY", "raw": "108122.78万元"},
+        "max_price": {"value": "728087300", "currency": "CNY", "raw": "72808.73万元"},
+        "lots": [{"lot_key": "1"}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(wk)["effective_amount_cny"] == 728087300.0
+
+    nm = {
+        "id": "ntc_" + "N" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某材料研究院高能工业CT及超导X射线激光平台采购公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}, {"category": {"code": "industrial_equipment"}}],
+        "lots": [{"lot_key": "1", "items": [
+            {"name": {"value": "激光检测平台"}, "brand_required": {"value": "飞利浦医疗"}},
+            {"name": {"value": "恒温空调"}, "brand_required": {"value": "GREE格力"}},
+        ]}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    mnm = extract_search_metadata_fields(nm)
+    cnm = extract_notice_current(nm, source_id="henan-government-procurement-home")
+    assert mnm["categories"] == ["industrial_equipment"] and cnm["categories"] == ["industrial_equipment"]
+    assert mnm["brands"] == ["飞利浦", "格力"]
+
+    gd = {
+        "id": "ntc_" + "H" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某高校校园秩序维护及后勤保障服务招标公告"},
+        "subject_categories": [
+            {"category": {"code": "security_weak_current"}},
+            {"category": {"code": "it_software"}},
+            {"category": {"code": "property_service"}},
+        ],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    mgd = extract_search_metadata_fields(gd)
+    cgd = extract_notice_current(gd, source_id="henan-government-procurement-home")
+    assert mgd["categories"] == ["property_service"] and cgd["categories"] == ["property_service"]
+
+

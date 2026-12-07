@@ -780,3 +780,18 @@ def test_wave7b_views_prefer_max_price_display_and_suppress_tiny_budget():
     assert u_inv["fields"]["max_price"]["value"] == "4500000"
     assert u_inv["display"]["amount_cny"] == 4500000
 
+    works_ctrl = {
+        "id": "ntc_01JA8ZXXXXXXXXXXXXXXXXXXW9",
+        "version": 1,
+        "notice_type": "tender",
+        "procurement_category": "works",
+        "title": {"value": "某特大桥主体工程施工招标公告"},
+        "budget": {"value": "1081227800", "currency": "CNY", "raw": "108122.78万元"},
+        "max_price": {"value": "728087300", "currency": "CNY", "raw": "最高限价72808.73万元"},
+        "lots": [{"lot_key": "1"}],
+    }
+    u_wk = lot_opportunity_units(works_ctrl)[0]
+    assert u_wk["fields"]["budget"]["value"] == "1081227800"
+    assert u_wk["display"]["amount_cny"] == 728087300
+
+

@@ -34,8 +34,14 @@ MEDICAL_DEVICE_TITLE_RE = re.compile(
     r"|医用|病床|除颤|透析|灭菌器|手术室(?!.{0,8}(?:装修|改造|净化工程|施工|扩建))|影像设备|口腔综合"
 )
 MEDICAL_PHARMA_VET_TITLE_RE = re.compile(
-    r"(?:药品|西药|中成药|中药饮片|疫苗|动物防疫|兽药|畜牧防疫|血清|中药材)(?:采购|配送|集中采购)?"
+    r"(?:药品|西药|中成药|中药饮片|疫苗|动物防疫|动物疫病|兽药|兽医|畜牧防疫|血清|中药材)(?:采购|配送|集中采购)?"
 )
+NON_MEDICAL_EQUIPMENT_TITLE_RE = re.compile(
+    r"(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)"
+    r"|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗"
+    r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧防疫"
+)
+_CLINICAL_MEDICAL_CUE_RE = re.compile(r"医疗|医用|临床|病理|放疗|放射科|影像科|体检")
 HOSPITAL_NON_DEVICE_TITLE_RE = re.compile(
     r"(?:医院|卫生院|门诊部?|住院部?|病房|发热门诊|院区).{0,20}(?:"
     r"建设工程|新建工程|改扩建|改造工程|修缮|装修|防水|消防|空调|保洁|物业|保安|安保|食堂|膳食|被服洗涤|医疗废物"
@@ -44,10 +50,11 @@ HOSPITAL_NON_DEVICE_TITLE_RE = re.compile(
     r")"
 )
 PURE_GUARD_ESCORT_TITLE_RE = re.compile(
-    r"(?:保安(?:人员|力量)?|门卫|巡逻|护卫|特勤)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
+    r"(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
     r"|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员"
     r"|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品"
-    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务"
+    r"|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?"
+    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包"
 )
 IT_WEAK_CURRENT_CUE_RE = re.compile(
     r"视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发"
@@ -531,9 +538,11 @@ def extract_published_at(
 
 
 def is_blocked_medical_title(title: str, quote: str = "") -> bool:
-    """Block employee checkups, pure pharma/vet, or hospital civil works/support unless explicit medical devices appear."""
+    """Block employee checkups, pure pharma/vet, non-medical industrial/physics equipment, or hospital civil works/support."""
     if not title:
         return False
+    if NON_MEDICAL_EQUIPMENT_TITLE_RE.search(title) and not _CLINICAL_MEDICAL_CUE_RE.search(title):
+        return True
     if MEDICAL_DEVICE_TITLE_RE.search(title) or (quote and MEDICAL_DEVICE_TITLE_RE.search(quote)):
         return False
     return bool(

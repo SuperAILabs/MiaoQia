@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.7.0"
+    assert projects.RULE == "procurement-project@0.8.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -784,4 +784,146 @@ def test_wave7b_multilot_title_split_and_budget_aggregation(plane):
     single_a = {**mk_notice(6, "某医院综合楼（一标段）中标公告", "4800000"), "notice_type": "award"}
     body_single = projects._build_project_body([single_t, single_a], "pp_" + "S" * 26)
     assert body_single["lots"] == []
+
+
+def test_wave8a_project_regression_fixes(plane):
+    """Wave 8A: fix 2x tender+amendment sum, multi-seg lot-name fallback to title, multi-lot raw budget sum, total-investment fallback=None, works 1.15x, and contract aggregation."""
+    from miaoqia.contracts import models
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def mk_notice(
+        idx: int,
+        notice_type: str,
+        title: str,
+        *,
+        budget_val: str | None = None,
+        budget_raw: str | None = None,
+        max_val: str | None = None,
+        lots: list[dict] | None = None,
+        contract: dict | None = None,
+        proc_cat: str | None = None,
+    ) -> dict:
+        out: dict = {
+            "id": f"ntc_{idx:026d}",
+            "version": 1,
+            "notice_type": notice_type,
+            "title": {"value": title, "prov": prov},
+            "buyer": {"name_raw": "测试采购单位", "prov": prov},
+            "project_code": {"value": "W8A-001", "prov": prov},
+            "published_at": {"value": f"2026-12-0{min(idx, 9)}T08:00:00Z", "precision": "second", "prov": prov},
+            "observed_at": f"2026-12-0{min(idx, 9)}T09:00:00Z",
+            "lots": lots if lots is not None else [{"lot_key": "1"}],
+        }
+        if proc_cat:
+            out["procurement_category"] = proc_cat
+        if budget_val is not None:
+            out["budget"] = {"value": budget_val, "currency": "CNY", **({"raw": budget_raw} if budget_raw else {}), "prov": prov}
+        if max_val is not None:
+            out["max_price"] = {"value": max_val, "currency": "CNY", "prov": prov}
+        if contract is not None:
+            out["contract"] = contract
+        return out
+
+    # 1. pp_01M91CAW7BTBNGS4F16KTC34T2: tender(二标段) + amendment(lot_key="1", non-placeholder name) must NOT sum 2x
+    t_dup = mk_notice(1, "tender", "某高速路基施工项目二标段招标公告", budget_val="25247753.45", lots=[{"lot_key": "二标段", "name": {"value": "路基二标段", "prov": prov}}])
+    a_dup = mk_notice(2, "amendment", "某高速路基施工项目澄清变更公告", budget_val="25247753.45", lots=[{"lot_key": "1", "name": {"value": "某高速路基施工项目", "prov": prov}}])
+    b_dup = projects._build_project_body([t_dup, a_dup], "pp_" + "A" * 26)
+    assert len(b_dup["lots"]) == 1
+    assert b_dup["budget"]["value"] == "25247753.45"
+
+    # 2. pp_01M91BYVXVADHGQ3PW42XX3982: multi-seg lot name falls back to single-seg title instead of silent drop
+    lot1 = mk_notice(
+        3, "award", "省公安厅网络安全加固及大数据平台适配改造项目第1包中标（成交）结果公告",
+        budget_val="24180000",
+        lots=[{"lot_key": "1", "name": {"value": "省公安厅网络安全加固及大数据平台适配改造项目第1包、第2包、第5包、第6包、第7包", "prov": prov}}],
+    )
+    lot2 = mk_notice(4, "award", "省公安厅网络安全加固及大数据平台适配改造项目第2包中标（成交）结果公告", budget_val="10000000")
+    b_drop = projects._build_project_body([lot1, lot2], "pp_" + "B" * 26)
+    assert [l["lot_key"] for l in b_drop["lots"]] == ["seg:1", "seg:2"]
+    assert b_drop["budget"]["value"] == "34180000"
+
+    # 3. pp_01M91CRF3DTAV1GSKF477WYNXQ: multi-lot budget.raw summed into project budget.value
+    ml_raw = mk_notice(
+        5, "tender", "某医院设备一批采购招标公告",
+        budget_val="980000",
+        budget_raw="第1包98万元；第2包 66万元；第3包84万元；第4包27万元；第5包 20万元；第6包40万元",
+    )
+    b_raw = projects._build_project_body([ml_raw], "pp_" + "C" * 26)
+    assert b_raw["budget"]["value"] == "3350000"
+
+    # 4. pp_01M91BXVBAC0G7NJNPNB019MTW: inflated total-investment member budget must NOT leak via ranked[0] fallback
+    p1 = mk_notice(6, "tender", "某枢纽项目一期工程招标公告")
+    p2 = mk_notice(7, "tender", "某枢纽项目二期工程招标公告", budget_val="2257000000", budget_raw="项目总投资225700万元", max_val="180000000", proc_cat="works")
+    b_inf = projects._build_project_body([p1, p2], "pp_" + "D" * 26)
+    assert "budget" not in b_inf
+    assert all("budget" not in l for l in b_inf["lots"])
+
+    # 5. pp_01M91CEE4N7KZ9QF8PDT2DT52R: works 1.15x control-price threshold (ratio 1.485x) marks budget inflated
+    w_ctrl = mk_notice(8, "tender", "某特大桥主体工程施工招标公告", budget_val="1081227800", max_val="728087300", proc_cat="works")
+    b_ctrl = projects._build_project_body([w_ctrl], "pp_" + "E" * 26)
+    assert "budget" not in b_ctrl
+
+    # 6. Contract supplier & deduplicated contract amount attach on single-lot project
+    ct1 = mk_notice(9, "contract", "某政务云平台合同公告（包1）", contract={"amount_kind": "fixed", "amount": {"value": "28327598.32", "currency": "CNY", "prov": prov}, "supplier": {"name_raw": "阿里云计算有限公司", "prov": prov}})
+    ct_base = mk_notice(1, "tender", "某政务云平台第01包招标公告", lots=[{"lot_key": "01", "name": {"value": "云资源服务01包", "prov": prov}}])
+    b_ct = projects._build_project_body([ct_base, ct1], "pp_" + "F" * 26)
+    assert b_ct["lots"][0]["winners"][0]["bidder"]["name_raw"] == "阿里云计算有限公司"
+    assert b_ct["lots"][0]["award_amount"]["value"] == "28327598.32"
+    models.ProcurementProject.model_validate({
+        "id": "pp_" + "F" * 26,
+        "version": 1,
+        "schema_version": "1.3.0",
+        "info_domain": "INF-PROC",
+        "classification": "public",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "snapshot_ref": "snp_" + "0" * 26,
+        "revision_ref": "exr_" + "0" * 26,
+        "observed_at": "2026-12-09T09:00:00Z",
+        "recorded_at": "2026-12-09T09:00:00Z",
+        **b_ct,
+    })
+
+    # 7. >=2 distinct contract amounts carry valid prov & pass ProcurementProject.model_validate;
+    #    award + ceiling contract with same supplier must NOT duplicate winner or erase award_amount.
+    ct2 = mk_notice(8, "contract", "某政务云平台补充合同公告（包1）", contract={"amount_kind": "fixed", "amount": {"value": "1000000", "currency": "CNY", "prov": prov}, "supplier": {"name_raw": "阿里云计算有限公司", "prov": prov}})
+    b_ct_multi = projects._build_project_body([ct_base, ct1, ct2], "pp_" + "G" * 26)
+    assert len(b_ct_multi["lots"][0]["winners"]) == 1
+    assert b_ct_multi["lots"][0]["award_amount"]["value"] == "29327598.32"
+    assert isinstance(b_ct_multi["lots"][0]["award_amount"].get("prov"), dict)
+    models.ProcurementProject.model_validate({
+        "id": "pp_" + "G" * 26,
+        "version": 1,
+        "schema_version": "1.3.0",
+        "info_domain": "INF-PROC",
+        "classification": "public",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "snapshot_ref": "snp_" + "0" * 26,
+        "revision_ref": "exr_" + "0" * 26,
+        "observed_at": "2026-12-09T09:00:00Z",
+        "recorded_at": "2026-12-09T09:00:00Z",
+        **b_ct_multi,
+    })
+
+    aw_same = {
+        **mk_notice(7, "award", "某政务云平台中标公告", lots=[{
+            "lot_key": "01",
+            "name": {"value": "云资源服务01包", "prov": prov},
+            "bid_results": [{
+                "id": "bdr_" + "A" * 26,
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "price": {"value": "28327598.32", "currency": "CNY", "prov": prov},
+                "bidder": {"name_raw": "阿里云计算有限公司", "prov": prov},
+            }],
+        }]),
+    }
+    ct_ceil = mk_notice(9, "contract", "某政务云平台上限合同公告", contract={"amount_kind": "ceiling", "amount": {"value": "30000000", "currency": "CNY", "prov": prov}, "supplier": {"name_raw": "阿里云计算有限公司", "prov": prov}})
+    b_aw_ceil = projects._build_project_body([ct_base, aw_same, ct_ceil], "pp_" + "H" * 26)
+    assert len(b_aw_ceil["lots"][0]["winners"]) == 1
+    assert b_aw_ceil["lots"][0]["award_amount"]["value"] == "28327598.32"
+
+
 

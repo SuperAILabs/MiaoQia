@@ -2040,3 +2040,54 @@ def test_wave7b_agency_fee_award_rejection_and_guard_overlay_pruning():
     assert "award_amount" not in overlay
     assert [sc["category"]["code"] for sc in overlay["subject_categories"]] == ["property_service"]
 
+
+def test_wave8a_guard_and_non_medical_category_suppression():
+    """Wave 8A: suppress industrial CT/X-ray/laser/vet medical_equipment and guard/logistics it_software/security_weak_current."""
+    from miaoqia_pack_procurement.extractors._common import (
+        classify_title_subject_categories,
+        is_blocked_medical_title,
+        is_blocked_security_or_it_title,
+    )
+
+    for non_med in (
+        "某高校高能工业CT无损检测系统采购公告",
+        "某研究所超导X射线衍射光学激光平台采购招标公告",
+        "某县动物防疫冷链及消杀物资采购公告",
+    ):
+        assert is_blocked_medical_title(non_med) is True
+        assert "medical_equipment" not in classify_title_subject_categories(non_med)
+
+    # Real clinical device keeps medical_equipment
+    assert is_blocked_medical_title("某医院256排医疗CT及X射线机采购公告") is False
+    assert "medical_equipment" in classify_title_subject_categories("某医院256排医疗CT及X射线机采购公告")
+
+    # Guard / logistics / order maintenance suppresses both security_weak_current and it_software
+    guard_title = "某高校校园秩序维护及后勤保障服务外包招标公告"
+    assert is_blocked_security_or_it_title(guard_title) is True
+    cats = classify_title_subject_categories(guard_title)
+    assert "security_weak_current" not in cats and "it_software" not in cats
+    assert "property_service" in cats
+
+    gdoc = Document({
+        "document_version": "1.0",
+        "snapshot_ref": "snp_01JXYZ000000000000000000W8",
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{"index": 0, "kind": "heading", "text": guard_title}],
+    })
+    gctx = ExtractionContext(gdoc, "proc.llm-cleaner@0.8.0")
+    gres = verify_model_extraction(gdoc, gctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "procurement_category": "services",
+        "title_quote": guard_title,
+        "lots": [{"lot_key": "1"}],
+        "subject_categories": [
+            {"code": "security_weak_current", "evidence_quote": guard_title},
+            {"code": "it_software", "evidence_quote": guard_title},
+            {"code": "property_service", "evidence_quote": guard_title},
+        ],
+    })
+    assert [sc["category"]["code"] for sc in gres.facts[0]["subject_categories"]] == ["property_service"]
+
+

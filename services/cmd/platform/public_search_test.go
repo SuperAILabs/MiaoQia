@@ -2354,3 +2354,60 @@ func TestWave5BProjectionParityNormalizationAndGuards(t *testing.T) {
 		t.Fatalf("expected zero award_amount_cny suppressed on search projection")
 	}
 }
+
+func TestWave8APrecisionParityControlPriceCategoryAndBrands(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+
+	// 1. works 1.15x control-price preference
+	var wkFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender","procurement_category":"works",
+		"title":{"value":"某高速特大桥工程施工招标公告"},
+		"budget":{"value":"1081227800","currency":"CNY","raw":"108122.78万元"},
+		"max_price":{"value":"728087300","currency":"CNY","raw":"72808.73万元"},
+		"lots":[{"lot_key":"1"}]
+	}`), &wkFact); err != nil {
+		t.Fatal(err)
+	}
+	wkh := buildNoticeHit(ref, wkFact)
+	if wkh.Summary.EffectiveAmountCNY == nil || *wkh.Summary.EffectiveAmountCNY != 728087300 {
+		t.Fatalf("expected works 1.485x budget to prefer control price 728087300, got %v", wkh.Summary.EffectiveAmountCNY)
+	}
+
+	// 2. Non-medical industrial/vet suppression + guard/logistics suppression of both sec_weak & it_software
+	var nmFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"某材料研究院高能工业CT及超导X射线激光平台采购公告"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}},{"category":{"code":"industrial_equipment"}}],
+		"lots":[{"lot_key":"1","items":[
+			{"name":{"value":"激光检测平台"},"brand_required":{"value":"飞利浦医疗"}},
+			{"name":{"value":"恒温空调"},"brand_required":{"value":"GREE格力"}}
+		]}]
+	}`), &nmFact); err != nil {
+		t.Fatal(err)
+	}
+	nmh := buildNoticeHit(ref, nmFact)
+	if nmFact.hasCategory("medical_equipment") || slices.Contains(nmh.Summary.Categories, "medical_equipment") {
+		t.Fatalf("expected non-medical industrial CT/X-ray/laser to suppress medical_equipment, got %v", nmh.Summary.Categories)
+	}
+	if !slices.Equal(nmh.Summary.Brands, []string{"飞利浦", "格力"}) {
+		t.Fatalf("expected brand canonical aliases [飞利浦 格力], got %v", nmh.Summary.Brands)
+	}
+
+	var gdFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
+		"notice_type":"tender",
+		"title":{"value":"某高校校园秩序维护及后勤保障服务招标公告"},
+		"subject_categories":[{"category":{"code":"security_weak_current"}},{"category":{"code":"it_software"}},{"category":{"code":"property_service"}}]
+	}`), &gdFact); err != nil {
+		t.Fatal(err)
+	}
+	gdh := buildNoticeHit(ref, gdFact)
+	if !slices.Equal(gdh.Summary.Categories, []string{"property_service"}) || gdFact.hasCategory("it_software") || gdFact.hasCategory("security_weak_current") {
+		t.Fatalf("expected pure guard/logistics to suppress both sec_weak and it_software, got %v", gdh.Summary.Categories)
+	}
+}

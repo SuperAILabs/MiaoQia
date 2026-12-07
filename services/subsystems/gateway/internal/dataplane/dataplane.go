@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
@@ -427,7 +428,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			if len(req.Categories) > 0 && !slices.ContainsFunc(lotCategories(lot), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
 				continue
 			}
-			all = append(all, lot)
+			all = append(all, normalizeLotBidders(lot))
 		}
 		if len(all) == 0 {
 			out.Status, out.ReasonCode = "empty", "no_confirmed_lots"
@@ -496,6 +497,198 @@ func sumSameCurrencyMoney(items []map[string]any) (map[string]any, bool) {
 	}, true
 }
 
+var (
+	dpWinnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*`)
+	dpWinnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
+	dpWinnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
+	dpOrgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／，,]+|\s*(?:和|与|及)\s*)`)
+	dpOrgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$`)
+	dpOrgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
+	dpEmptyParenSuffixRe   = regexp.MustCompile(`\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$`)
+	dpNonOrgLegalSuffixes  = map[string]bool{
+		"有限合伙": true, "普通合伙": true, "特殊普通合伙": true, "独资企业": true,
+	}
+)
+
+func dpCleanSplitOrgPart(raw string) string {
+	cleaned := dpWinnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
+	cleaned = dpWinnerCreditSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = dpOrgRoleSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = dpEmptyParenSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
+	cleaned = dpOrgRoleSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = dpEmptyParenSuffixRe.ReplaceAllString(cleaned, "")
+	return strings.TrimSpace(cleaned)
+}
+
+func dpSplitParentheticalConsortium(cleaned string) ([]string, bool) {
+	runes := []rune(cleaned)
+	n := len(runes)
+	if n < 10 {
+		return nil, false
+	}
+	closeCh := runes[n-1]
+	var openCh rune
+	switch closeCh {
+	case '）':
+		openCh = '（'
+	case ')':
+		openCh = '('
+	default:
+		return nil, false
+	}
+	depth := 0
+	openIdx := -1
+	for i := n - 1; i >= 0; i-- {
+		if runes[i] == closeCh {
+			depth++
+		} else if runes[i] == openCh {
+			depth--
+			if depth == 0 {
+				openIdx = i
+				break
+			}
+		}
+	}
+	if openIdx <= 3 {
+		return nil, false
+	}
+	outer := dpCleanSplitOrgPart(string(runes[:openIdx]))
+	innerRaw := strings.TrimSpace(string(runes[openIdx+1 : n-1]))
+	if outer == "" || innerRaw == "" || utf8.RuneCountInString(outer) < 4 || !dpOrgEntityEndRe.MatchString(outer) {
+		return nil, false
+	}
+	rawInners := []string{innerRaw}
+	if dpOrgSuffixSplitRe.MatchString(innerRaw) {
+		rawInners = dpOrgSuffixSplitRe.Split(innerRaw, -1)
+	}
+	var cleanInners []string
+	for _, ri := range rawInners {
+		if strings.TrimSpace(ri) == "" {
+			continue
+		}
+		p := dpCleanSplitOrgPart(ri)
+		if utf8.RuneCountInString(p) < 4 || dpNonOrgLegalSuffixes[p] || !dpOrgEntityEndRe.MatchString(p) {
+			return nil, false
+		}
+		cleanInners = append(cleanInners, p)
+	}
+	if len(cleanInners) == 0 {
+		return nil, false
+	}
+	if len(cleanInners) == 1 {
+		only := cleanInners[0]
+		if strings.HasSuffix(only, "分公司") || strings.HasSuffix(only, "办事处") || strings.HasSuffix(only, "项目部") {
+			return nil, false
+		}
+	}
+	out := make([]string, 0, 1+len(cleanInners))
+	out = append(out, outer)
+	return append(out, cleanInners...), true
+}
+
+func splitConsortiumOrgNames(raw string) []string {
+	var dst []string
+	for _, part := range dpWinnerSplitRe.Split(raw, -1) {
+		cleaned := dpCleanSplitOrgPart(part)
+		if cleaned == "" {
+			continue
+		}
+		if parenSubs, ok := dpSplitParentheticalConsortium(cleaned); ok {
+			dst = append(dst, parenSubs...)
+			continue
+		}
+		if dpOrgSuffixSplitRe.MatchString(cleaned) {
+			subParts := dpOrgSuffixSplitRe.Split(cleaned, -1)
+			var cleanSubs []string
+			allLookOrg := len(subParts) > 1
+			for _, sp := range subParts {
+				subClean := dpCleanSplitOrgPart(sp)
+				if utf8.RuneCountInString(subClean) < 4 || !dpOrgEntityEndRe.MatchString(subClean) {
+					allLookOrg = false
+					break
+				}
+				cleanSubs = append(cleanSubs, subClean)
+			}
+			if allLookOrg {
+				dst = append(dst, cleanSubs...)
+				continue
+			}
+		}
+		dst = append(dst, cleaned)
+	}
+	return dst
+}
+
+func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any) []any {
+	for _, entryRaw := range rawEntries {
+		entry, ok := entryRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		bidder, _ := entry["bidder"].(map[string]any)
+		nameRaw, _ := bidder["name_raw"].(string)
+		trimmed := strings.TrimSpace(nameRaw)
+		if trimmed == "" {
+			dst = append(dst, entry)
+			continue
+		}
+		names := splitConsortiumOrgNames(trimmed)
+		if len(names) == 0 {
+			names = []string{trimmed}
+		}
+		multi := len(names) > 1
+		for _, name := range names {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if !multi && name == trimmed {
+				dst = append(dst, entry)
+				continue
+			}
+			cloned := make(map[string]any, len(entry))
+			for k, v := range entry {
+				cloned[k] = v
+			}
+			clonedBidder := make(map[string]any, len(bidder))
+			for k, v := range bidder {
+				clonedBidder[k] = v
+			}
+			clonedBidder["name_raw"] = name
+			if multi {
+				delete(clonedBidder, "org_id")
+			}
+			cloned["bidder"] = clonedBidder
+			dst = append(dst, cloned)
+		}
+	}
+	return dst
+}
+
+func normalizeLotBidders(lot map[string]any) map[string]any {
+	rawW, hasW := lot["winners"].([]any)
+	rawC, hasC := lot["candidates"].([]any)
+	if !hasW && !hasC {
+		return lot
+	}
+	copied := make(map[string]any, len(lot))
+	for k, v := range lot {
+		copied[k] = v
+	}
+	if hasW {
+		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawW); len(expanded) > 0 {
+			copied["winners"] = expanded
+		}
+	}
+	if hasC {
+		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawC); len(expanded) > 0 {
+			copied["candidates"] = expanded
+		}
+	}
+	return copied
+}
+
 func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	lots, _ := rawLots.([]any)
 	if len(lots) == 0 {
@@ -503,6 +696,8 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	}
 	var winners []any
 	seenWinners := map[string]bool{}
+	var candidates []any
+	seenCandidates := map[string]bool{}
 	var lotAwards []map[string]any
 	var lotMaxPrices []map[string]any
 	allLotsHaveMaxPrice := true
@@ -513,22 +708,10 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			continue
 		}
 		if lotWinners, ok := lot["winners"].([]any); ok {
-			for _, wRaw := range lotWinners {
-				w, ok := wRaw.(map[string]any)
-				if !ok {
-					continue
-				}
-				bidder, _ := w["bidder"].(map[string]any)
-				nameRaw, _ := bidder["name_raw"].(string)
-				trimmed := strings.TrimSpace(nameRaw)
-				if trimmed != "" {
-					if seenWinners[trimmed] {
-						continue
-					}
-					seenWinners[trimmed] = true
-				}
-				winners = append(winners, w)
-			}
+			winners = appendExpandedBidders(winners, seenWinners, lotWinners)
+		}
+		if lotCandidates, ok := lot["candidates"].([]any); ok {
+			candidates = appendExpandedBidders(candidates, seenCandidates, lotCandidates)
 		}
 		if aw, ok := lot["award_amount"].(map[string]any); ok {
 			if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
@@ -547,6 +730,8 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	}
 	if len(winners) > 0 {
 		item["winners"] = winners
+	} else if len(candidates) > 0 {
+		item["candidates"] = candidates
 	}
 	if _, exists := item["award_amount"]; !exists && len(lotAwards) > 0 {
 		if summed, ok := sumSameCurrencyMoney(lotAwards); ok {
@@ -561,18 +746,19 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 }
 
 func shouldEnrichSummaryFromNoticeRefs(raw map[string]any, item map[string]any) bool {
-	if lots, _ := raw["lots"].([]any); len(lots) > 0 {
-		return false
-	}
 	stage, _ := raw["stage"].(string)
 	switch stage {
-	case "awarded", "contracted", "accepted", "partially_accepted", "acceptance_failed", "candidate_published":
+	case "candidate_published":
+		_, hasWinners := item["winners"]
+		_, hasCandidates := item["candidates"]
+		return !hasWinners && !hasCandidates
+	case "awarded", "contracted", "accepted", "partially_accepted", "acceptance_failed":
+		_, hasWinners := item["winners"]
+		_, hasAward := item["award_amount"]
+		return !hasWinners || !hasAward
 	default:
 		return false
 	}
-	_, hasWinners := item["winners"]
-	_, hasAward := item["award_amount"]
-	return !hasWinners || !hasAward
 }
 
 func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis, f *fact, item map[string]any) error {
@@ -586,9 +772,12 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 	}
 	var winners []any
 	seenWinners := map[string]bool{}
+	var candidates []any
+	seenCandidates := map[string]bool{}
 	var awardPrices []map[string]any
 	var awardTopAmounts []map[string]any
 	var contractAmounts []map[string]any
+	seenContractAmts := map[string]bool{}
 
 	for i := len(refs) - 1; i >= 0; i-- {
 		r := refs[i]
@@ -615,6 +804,24 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 		}
 		nt, _ := n.raw["notice_type"].(string)
 		switch nt {
+		case "candidate":
+			rawLots, _ := n.raw["lots"].([]any)
+			for _, l := range rawLots {
+				lot, ok := l.(map[string]any)
+				if !ok {
+					continue
+				}
+				brs, _ := lot["bid_results"].([]any)
+				for _, brRaw := range brs {
+					br, ok := brRaw.(map[string]any)
+					if !ok {
+						continue
+					}
+					if brStage, _ := br["stage"].(string); brStage == "candidate" {
+						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br})
+					}
+				}
+			}
 		case "award":
 			noticePriceCountBefore := len(awardPrices)
 			rawLots, _ := n.raw["lots"].([]any)
@@ -629,11 +836,15 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 					if !ok {
 						continue
 					}
+					brStage, _ := br["stage"].(string)
+					if brStage == "candidate" {
+						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br})
+						continue
+					}
 					rk, _ := br["result_kind"].(string)
 					if rk == "framework_shortlist" {
 						continue
 					}
-					brStage, _ := br["stage"].(string)
 					isWin, hasWin := br["is_winner"].(bool)
 					if brStage != "award" && !(hasWin && isWin) {
 						continue
@@ -648,16 +859,7 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 							}
 						}
 					}
-					bidder, _ := br["bidder"].(map[string]any)
-					nameRaw, _ := bidder["name_raw"].(string)
-					trimmed := strings.TrimSpace(nameRaw)
-					if trimmed != "" {
-						if seenWinners[trimmed] {
-							continue
-						}
-						seenWinners[trimmed] = true
-					}
-					winners = append(winners, br)
+					winners = appendExpandedBidders(winners, seenWinners, []any{br})
 				}
 			}
 			if len(awardPrices) == noticePriceCountBefore {
@@ -674,18 +876,26 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 			}
 			if sup, ok := ctr["supplier"].(map[string]any); ok {
 				if nameRaw, _ := sup["name_raw"].(string); strings.TrimSpace(nameRaw) != "" {
-					trimmed := strings.TrimSpace(nameRaw)
-					if !seenWinners[trimmed] {
-						seenWinners[trimmed] = true
-						winners = append(winners, map[string]any{"stage": "award", "is_winner": true, "bidder": sup})
-					}
+					winners = appendExpandedBidders(winners, seenWinners, []any{
+						map[string]any{"stage": "award", "is_winner": true, "bidder": sup},
+					})
 				}
 			}
 			ak, _ := ctr["amount_kind"].(string)
 			if ak != "ceiling" && ak != "estimated" {
 				if amt, ok := ctr["amount"].(map[string]any); ok {
+					cur, _ := amt["currency"].(string)
 					if val, ok := amt["value"].(string); ok && strings.TrimSpace(val) != "" {
-						contractAmounts = append(contractAmounts, amt)
+						key := strings.TrimSpace(cur) + "|" + strings.TrimSpace(val)
+						if r, okRat := new(big.Rat).SetString(strings.TrimSpace(val)); okRat {
+							s := r.FloatString(6)
+							s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+							key = strings.TrimSpace(cur) + "|" + s
+						}
+						if !seenContractAmts[key] {
+							seenContractAmts[key] = true
+							contractAmounts = append(contractAmounts, amt)
+						}
 					}
 				}
 			}
@@ -694,6 +904,11 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 
 	if _, hasW := item["winners"]; !hasW && len(winners) > 0 {
 		item["winners"] = winners
+	}
+	if _, hasW := item["winners"]; !hasW {
+		if _, hasC := item["candidates"]; !hasC && len(candidates) > 0 {
+			item["candidates"] = candidates
+		}
 	}
 	if _, hasAW := item["award_amount"]; !hasAW {
 		for _, cand := range [][]map[string]any{awardPrices, awardTopAmounts, contractAmounts} {

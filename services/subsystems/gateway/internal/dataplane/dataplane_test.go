@@ -714,4 +714,80 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 	if mp6 == nil || mp6["value"] != "3000000" {
 		t.Fatalf("expected lots max_price sum 3000000, got %+v", s6.Items[0])
 	}
+
+	// 7. Wave 8A: split consortium strings on winners/candidates (summary & lots), surface candidates when winners absent, and deduplicate repeated contract notice amounts even when lots>0.
+	cNtc1 := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA4"
+	cNtc2 := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA5"
+	cNtc3 := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA6"
+	for _, cid := range []string{cNtc1, cNtc2, cNtc3} {
+		f.versions[cid] = []map[string]any{{
+			"id": cid, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+			"notice_type": "contract", "title": text("分段合同公告"), "rights_tags": []any{"corpus:x"},
+			"contract": map[string]any{
+				"amount_kind": "fixed",
+				"amount":      map[string]any{"value": "28327598.32", "currency": "CNY"},
+				"supplier":    map[string]any{"name_raw": "牵头人：甲设计研究院有限公司（乙建筑工程集团有限公司）"},
+			},
+		}}
+	}
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["stage"] = "contracted"
+		fact["lots"] = []any{
+			map[string]any{"id": "lot_01AAAAAAAAAAAAAAAAAAAAAAA1", "lot_key": "01"},
+			map[string]any{"id": "lot_01AAAAAAAAAAAAAAAAAAAAAAA2", "lot_key": "02"},
+		}
+		fact["notice_refs"] = []any{
+			map[string]any{"id": tenderNtc, "version": 1},
+			map[string]any{"id": cNtc1, "version": 1},
+			map[string]any{"id": cNtc2, "version": 1},
+			map[string]any{"id": cNtc3, "version": 1},
+		}
+	}
+	s7, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s7.Items) != 1 {
+		t.Fatalf("wave8a contract dedup + consortium split failed: %+v err=%v", s7, err)
+	}
+	w7, _ := s7.Items[0]["winners"].([]any)
+	aw7, _ := s7.Items[0]["award_amount"].(map[string]any)
+	if len(w7) != 2 || aw7 == nil || aw7["value"] != "28327598.32" {
+		t.Fatalf("expected 2 split consortium winners + deduplicated 28327598.32, got %+v", s7.Items[0])
+	}
+
+	// Candidates summary + consortium split on both summary and lots when winners are empty
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["stage"] = "candidate_published"
+		fact["lots"] = []any{
+			map[string]any{
+				"id":      "lot_01AAAAAAAAAAAAAAAAAAAAAAA1",
+				"lot_key": "01",
+				"candidates": []any{
+					map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "联合体牵头人：丙建设集团有限公司；联合体成员：丁勘察设计院有限公司"}},
+				},
+			},
+		}
+	}
+	s8, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s8.Items) != 1 {
+		t.Fatalf("wave8a candidate summary failed: %+v err=%v", s8, err)
+	}
+	c8, _ := s8.Items[0]["candidates"].([]any)
+	if len(c8) != 2 {
+		t.Fatalf("expected 2 split consortium candidates on summary, got %+v", s8.Items[0])
+	}
+	l8, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
+	if err != nil || len(l8.Items) != 1 {
+		t.Fatalf("wave8a lots consortium split failed: %+v err=%v", l8, err)
+	}
+	lc8, _ := l8.Items[0]["candidates"].([]any)
+	if len(lc8) != 2 {
+		t.Fatalf("expected 2 split consortium candidates on lots, got %+v", l8.Items[0])
+	}
 }
