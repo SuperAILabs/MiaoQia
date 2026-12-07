@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.8"
+    assert ex.version == "0.2.9"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.8"
+    assert ex.version == "0.2.9"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1060,3 +1060,114 @@ def test_wave10a_transposed_candidate_guard_eseal_and_category_exclusions():
     assert "medical_equipment" not in classify_title_subject_categories("某水务集团智能超声波水表及超声波液位计采购")
     assert "medical_equipment" not in classify_title_subject_categories("某农业大学动物医院超声影像及检验设备采购")
     assert "medical_equipment" in classify_title_subject_categories("某人民医院1.5T磁共振及彩超采购")
+
+
+def test_wave11a1_candidate_eval_table_guard_and_shenzhen_banner_awards():
+    """Wave 11A-1: skip eval/expert transposed & review tables, parse Shenzhen bannered award tables & 建设单位, and keep 0 orphan ev_."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors._common import classify_title_subject_categories, normalize_procurement_category
+
+    ex = ResultNoticeExtractor()
+
+    # 1. SC_header-style Sichuan candidate notice with block 3 real candidates + block 4 expert scores + block 7 other bidders eval table
+    sc_html = """
+    <html><body>
+      <h1>花水湾镇电力保障工程土建部分项目施工标段中标候选人公示</h1>
+      <p>招标人：大邑县花水湾镇人民政府</p>
+      <table>
+        <tr><td>中标候选人及排序</td><td>中标候选人名称</td><td>投标报价（元）</td><td>综合评标得分</td></tr>
+        <tr><td>1</td><td>四川宏业电力集团有限公司</td><td>6099983.22</td><td>96.83</td></tr>
+        <tr><td>2</td><td>中成能源集团有限公司</td><td>6285176.97</td><td>90.09</td></tr>
+        <tr><td>3</td><td>四川兴电能源有限公司</td><td>6120879.30</td><td>93.64</td></tr>
+      </table>
+      <table>
+        <tr><td colspan="4">其他投标人（除中标候选人之外的）评审情况</td></tr>
+        <tr><td>投标人名称</td><td>投标报价（元）或否决投标依据条款</td><td>经评审的投标价（元）或否决投标理由</td><td>综合评估得分或备注</td></tr>
+        <tr><td>四川泽坤源建设工程有限公司</td><td>6097270.65</td><td>不一致</td><td>/</td></tr>
+      </table>
+    </body></html>
+    """
+    sc_doc = Document(prod_html(sc_html, "snp_" + "j" * 26))
+    sc_ctx = ExtractionContext(sc_doc, f"{ex.id}@{ex.version}")
+    sc_res = ex.extract(sc_doc, sc_ctx)
+    assert not validate_extraction(sc_doc, sc_res.facts, sc_ctx.evidence)
+    cands = [b["bidder"]["name_raw"] for b in sc_res.facts[0]["lots"][0]["bid_results"]]
+    assert cands == ["四川宏业电力集团有限公司", "中成能源集团有限公司", "四川兴电能源有限公司"]
+    assert set(sc_ctx.evidence) == {ref for _, ref in evidence_links(sc_res.facts)}
+
+    # 2. Only block 7 other-bidders eval table -> must extract ZERO candidates (never emit 综合评估得分或备注 / 经评审的投标价...)
+    sc_only_eval = """
+    <html><body>
+      <h1>某测试工程施工标段中标候选人公示</h1>
+      <p>招标人：某市建设局</p>
+      <table>
+        <tr><td colspan="4">其他投标人（除中标候选人之外的）评审情况</td></tr>
+        <tr><td>投标人名称</td><td>投标报价（元）或否决投标依据条款</td><td>经评审的投标价（元）或否决投标理由</td><td>综合评估得分或备注</td></tr>
+        <tr><td>测试建筑工程有限公司</td><td>5000000</td><td>合格</td><td>88.5</td></tr>
+      </table>
+    </body></html>
+    """
+    sc2_doc = Document(prod_html(sc_only_eval, "snp_" + "k" * 26))
+    sc2_ctx = ExtractionContext(sc2_doc, f"{ex.id}@{ex.version}")
+    sc2_res = ex.extract(sc2_doc, sc2_ctx)
+    assert not sc2_res.facts[0]["lots"][0].get("bid_results")
+
+    # 3. NAT_expert-style transposed table with "中标候选人名称及评分项" and 专家1..专家5 -> ZERO candidates
+    nat_expert_html = """
+    <html><body>
+      <h1>某高速公路项目施工中标候选人公示</h1>
+      <p>招标人：某交通投资集团有限责任公司</p>
+      <table>
+        <tr><td>中标候选人名称及评分项</td><td></td><td>专家1</td><td>专家2</td><td>专家3</td></tr>
+        <tr><td>某建筑工程有限公司</td><td>商务得分</td><td>20</td><td>19.5</td><td>19.8</td></tr>
+      </table>
+    </body></html>
+    """
+    nat_doc = Document(prod_html(nat_expert_html, "snp_" + "l" * 26))
+    nat_ctx = ExtractionContext(nat_doc, f"{ex.id}@{ex.version}")
+    nat_res = ex.extract(nat_doc, nat_ctx)
+    assert not nat_res.facts[0]["lots"][0].get("bid_results")
+
+    # 4. Shenzhen works notice: 建设单位 buyer + B4 TABLE banner "中标单位信息" + header "单位名称" + "中标价（万元）"
+    sz_works_html = """
+    <html><body>
+      <h1>布吉街道某老旧小区改造工程中标结果公示</h1>
+      <table>
+        <tr><td>工程名称</td><td>布吉街道某老旧小区改造工程</td><td>工程类型</td><td>施工</td></tr>
+        <tr><td>建设单位</td><td>深圳市龙岗区吉华街道办事处</td><td>建设地点</td><td>深圳市龙岗区</td></tr>
+      </table>
+      <table>
+        <tr><td colspan="5">中标单位信息</td></tr>
+        <tr><td>序号</td><td>单位名称</td><td>项目经理</td><td>中标价（万元）</td><td>工期</td></tr>
+        <tr><td>1</td><td>深圳市隆金达实业有限公司</td><td>张三</td><td>2748.695814</td><td>180</td></tr>
+      </table>
+      <table>
+        <tr><td colspan="3">投标单位情况</td></tr>
+        <tr><td>序号</td><td>单位名称</td><td>得分</td></tr>
+        <tr><td>2</td><td>陪跑建筑有限公司</td><td>75.0</td></tr>
+      </table>
+    </body></html>
+    """
+    sz_doc = Document(prod_html(sz_works_html, "snp_" + "m" * 26))
+    sz_ctx = ExtractionContext(sz_doc, f"{ex.id}@{ex.version}")
+    sz_res = ex.extract(sz_doc, sz_ctx)
+    assert not validate_extraction(sz_doc, sz_res.facts, sz_ctx.evidence)
+    sz_fact = sz_res.facts[0]
+    assert sz_fact["buyer"]["name_raw"] == "深圳市龙岗区吉华街道办事处"
+    winners = sz_fact["lots"][0]["bid_results"]
+    assert len(winners) == 1
+    assert winners[0]["bidder"]["name_raw"] == "深圳市隆金达实业有限公司"
+    assert winners[0]["price"]["value"] == "27486958.14"
+    assert set(sz_ctx.evidence) == {ref for _, ref in evidence_links(sz_res.facts)}
+
+    # 5. Medical device recall & shielding engineering exclusion
+    for med_title in (
+        "深圳市宝安区空海医院、深圳市宝安区儿童医院耳鼻喉科设备一批",
+        "中国医学科学院肿瘤医院深圳医院改扩建二期开办费病房基础设备一批",
+        "某医院荧光定量PCR仪采购项目中标公告",
+    ):
+        cats = classify_title_subject_categories(med_title)
+        assert "medical_equipment" in cats
+        assert normalize_procurement_category(None, med_title, cats) == "goods"
+    assert "medical_equipment" not in classify_title_subject_categories("某医院CT室机房屏蔽及射线防护改造工程")

@@ -30,6 +30,7 @@ MEDICAL_DEVICE_TITLE_RE = re.compile(
     r"|(?<![A-Za-z0-9])DR(?![A-Za-z0-9])(?!.{0,4}(?:容灾|演练|灾备|备份))"
     r"|(?<![A-Za-z0-9])CT(?![A-Za-z0-9])(?!(?:柜|互感器|/[Pp][Tt]))(?!.{0,4}(?:电流互感|互感器))"
     r"|X射线|监护仪|呼吸机|麻醉机|内镜|内窥镜"
+    r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
     r"|(?:血液|生化|免疫|临床|医用|血气|尿液|凝血|细菌|基因|微生物|流式|核酸).{0,4}分析仪"
     r"|(?:医疗|医学|临床|检验科|医院).{0,4}检验设备"
     r"|医用|病床|除颤|透析|灭菌器|手术室(?!.{0,8}(?:装修|改造|净化工程|施工|扩建))|影像设备|口腔综合"
@@ -37,11 +38,13 @@ MEDICAL_DEVICE_TITLE_RE = re.compile(
 MEDICAL_PHARMA_VET_TITLE_RE = re.compile(
     r"(?:药品|西药|中成药|中药饮片|疫苗|动物防疫|动物疫病|兽药|兽医|畜牧防疫|血清|中药材)(?:采购|配送|集中采购)?"
 )
+_UNCONDITIONAL_NON_MEDICAL_TITLE_RE = re.compile(r"机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?")
 NON_MEDICAL_EQUIPMENT_TITLE_RE = re.compile(
     r"(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)"
     r"|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗"
     r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗"
     r"|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)"
+    r"|机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?"
 )
 _CLINICAL_MEDICAL_CUE_RE = re.compile(r"医疗|医用|临床|病理|放疗|放射科|影像科|体检")
 HOSPITAL_NON_DEVICE_TITLE_RE = re.compile(
@@ -120,7 +123,11 @@ _TITLE_SUBJECT_CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
 )
 
-INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
+INVALID_ORG = re.compile(
+    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$"
+    r"|^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$"
+    r"|综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外"
+)
 JUNK_ORG_HEADERS = frozenset({
     "名称", "单位名称", "机构名称", "企业名称", "公司名称",
     "采购人", "采购人名称", "采购单位", "采购单位名称",
@@ -211,6 +218,8 @@ BUYER_LABELS = [
     "招标单位",
     "发包人名称",
     "发包人",
+    "建设单位名称",
+    "建设单位",
     "甲方名称",
     "甲方",
     "预算单位",
@@ -272,6 +281,7 @@ _SERVICES_INFER_TITLE_RE = re.compile(
 _GOODS_INFER_TITLE_RE = re.compile(
     r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
     r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
+    r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
 )
 _GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
 _GOODS_SUBJECT_CATS = frozenset({
@@ -834,6 +844,8 @@ def is_blocked_medical_title(title: str, quote: str = "") -> bool:
     """Block employee checkups, pure pharma/vet, non-medical industrial/physics equipment, or hospital civil works/support."""
     if not title:
         return False
+    if _UNCONDITIONAL_NON_MEDICAL_TITLE_RE.search(title):
+        return True
     if NON_MEDICAL_EQUIPMENT_TITLE_RE.search(title) and not _CLINICAL_MEDICAL_CUE_RE.search(title):
         return True
     if MEDICAL_DEVICE_TITLE_RE.search(title) or (quote and MEDICAL_DEVICE_TITLE_RE.search(quote)):

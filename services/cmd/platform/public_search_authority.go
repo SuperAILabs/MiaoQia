@@ -769,8 +769,9 @@ var (
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
 	pureGuardEscortTitleRe     = regexp.MustCompile(`(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包`)
 	itWeakCurrentCueRe         = regexp.MustCompile(`视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房`)
-	nonMedicalEquipmentTitleRe = regexp.MustCompile(`(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)`)
-	clinicalMedicalCueRe       = regexp.MustCompile(`医疗|医用|临床|病理|放疗|放射科|影像科|体检`)
+	nonMedicalEquipmentTitleRe      = regexp.MustCompile(`(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)|机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?`)
+	unconditionalNonMedicalTitleRe = regexp.MustCompile(`机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?`)
+	clinicalMedicalCueRe           = regexp.MustCompile(`医疗|医用|临床|病理|放疗|放射科|影像科|体检`)
 	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检`)
 	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
 	epcTailServiceRe           = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
@@ -783,7 +784,7 @@ var (
 	multiLotUnitRateAfterRe    = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
 	worksInferTitleRe          = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设`)
 	servicesInferTitleRe       = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目`)
-	goodsInferTitleRe          = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜`)
+	goodsInferTitleRe          = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT`)
 	goodsExcludeRe             = regexp.MustCompile(`施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
 	smallFacilityTitleRe       = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
 	majorInfraExemptRe         = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
@@ -1126,7 +1127,7 @@ var (
 	esealPlaceholderRe   = regexp.MustCompile(`&&&[^&\n]{1,40}&&&`)
 	gluedPhoneRe         = regexp.MustCompile(`(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})`)
 	orgEntityAnchorRe    = regexp.MustCompile(`(?:公司|集团|医院|局|委员会|中心|大学|学院|研究院|厂|学校|政府)(?:[（(][^（()）]{1,24}[）)])?[、，,]`)
-	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）<>＜＞]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$|^(?:投标报价|响应报价|质量目标|环保目标|安全目标|工期|投标人资质|投标人安全生产|工程总承包项目经理|设计项目负责人|施工项目负责人|技术负责人|施工员|质量员|材料员|资料员|安全员|中标供应商地址|成交供应商地址|候选人地址|投标人地址|详细评)(?:[（(].*[）)])?$`)
+	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）<>＜＞]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$|^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$|综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外|^(?:投标报价|响应报价|质量目标|环保目标|安全目标|工期|投标人资质|投标人安全生产|工程总承包项目经理|设计项目负责人|施工项目负责人|技术负责人|施工员|质量员|材料员|资料员|安全员|中标供应商地址|成交供应商地址|候选人地址|投标人地址|详细评)(?:[（(].*[）)])?$`)
 	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]`)
 	junkOrgProseRe       = regexp.MustCompile(`[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件`)
 	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*`)
@@ -1138,6 +1139,7 @@ var (
 	orgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$`)
 	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
 	emptyParenSuffixRe   = regexp.MustCompile(`\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$`)
+	noConsortiumSuffixRe = regexp.MustCompile(`\s*[（(]\s*无联合体\s*[）)]\s*$`)
 )
 
 var nonOrgLegalFormSuffixes = map[string]bool{
@@ -1178,8 +1180,37 @@ func trimUnbalancedBrackets(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func isJunkOrgName(raw string) bool {
+func collapseCJKSingleSpaces(s string) string {
+	runes := []rune(s)
+	out := make([]rune, 0, len(runes))
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == ' ' || r == '\t' || r == '\u3000' {
+			if len(out) > 0 && unicode.Is(unicode.Han, out[len(out)-1]) {
+				j := i + 1
+				for j < len(runes) && (runes[j] == ' ' || runes[j] == '\t' || runes[j] == '\u3000') {
+					j++
+				}
+				if j < len(runes) && unicode.Is(unicode.Han, runes[j]) {
+					i = j - 1
+					continue
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return string(out)
+}
+
+func normalizeOrgText(raw string) string {
 	cleaned := trimUnbalancedBrackets(stripGluedOrgTail(raw))
+	cleaned = strings.TrimSpace(noConsortiumSuffixRe.ReplaceAllString(cleaned, ""))
+	cleaned = strings.TrimSpace(collapseCJKSingleSpaces(cleaned))
+	return trimUnbalancedBrackets(cleaned)
+}
+
+func isJunkOrgName(raw string) bool {
+	cleaned := normalizeOrgText(raw)
 	if cleaned == "" || len(cleaned) > 1024 || utf8.RuneCountInString(cleaned) < 2 {
 		return true
 	}
@@ -1208,7 +1239,7 @@ func safeOrgName(org *publicOrgField) string {
 	if org == nil {
 		return ""
 	}
-	cleaned := trimUnbalancedBrackets(stripGluedOrgTail(org.NameRaw))
+	cleaned := normalizeOrgText(org.NameRaw)
 	if isJunkOrgName(cleaned) {
 		return ""
 	}
@@ -1223,13 +1254,13 @@ func cleanSplitOrgPart(raw string) string {
 	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = emptyParenSuffixRe.ReplaceAllString(cleaned, "")
+	cleaned = noConsortiumSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
 	// Strip stray wrapper words around consortium member delimiters like "... （"
 	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
 	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
 	cleaned = emptyParenSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
-	return cleaned
+	return normalizeOrgText(cleaned)
 }
 
 func splitParentheticalConsortium(cleaned string) ([]string, bool) {
@@ -1821,6 +1852,9 @@ func isPureGuardNotice(title string) bool {
 }
 
 func isNonMedicalEquipmentNotice(title string) bool {
+	if unconditionalNonMedicalTitleRe.MatchString(title) {
+		return true
+	}
 	return nonMedicalEquipmentTitleRe.MatchString(title) && !clinicalMedicalCueRe.MatchString(title)
 }
 
@@ -2074,7 +2108,7 @@ func compileBrandRules(specs []brandRuleSpec) []canonicalBrandRule {
 
 var (
 	canonicalBrandSpecs = []brandRuleSpec{
-		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
+		{"华为", []string{"华为", "华为云", "华为海思", "Huawei", "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为"}},
 		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
 		{"联影", []string{"联影", "联影医疗", "上海联影", "UIH"}},
 		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
@@ -2102,7 +2136,11 @@ var (
 		{"山石网科", []string{"山石网科"}},
 		{"迪普", []string{"迪普", "迪普科技"}},
 		{"安恒", []string{"安恒", "安恒信息"}},
-		{"联想", []string{"联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天"}},
+		{"联想", []string{"联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天", "联想至像"}},
+		{"奔图", []string{"奔图", "Pantum"}},
+		{"立思辰", []string{"立思辰", "LANXUM"}},
+		{"得实", []string{"得实", "DASCOM"}},
+		{"光电通", []string{"光电通", "TOEC"}},
 		{"戴尔", []string{"戴尔", "Dell"}},
 		{"惠普", []string{"惠普", "HP", "HPE"}},
 		{"思科", []string{"思科", "Cisco"}},
@@ -2189,9 +2227,10 @@ var (
 		{"人大金仓", []string{"人大金仓"}},
 		{"格力", []string{"GREE格力", "格力电器"}},
 	})
-	medicalNeusoftRe     = regexp.MustCompile(`(?i)东软|(?:^|[^A-Za-z0-9])Neusoft(?:$|[^A-Za-z0-9])`)
-	fujiXeroxExcludeRe   = regexp.MustCompile(`富士(?:施乐|胶片商业创新)`)
-	companyBrandSuffixRe = regexp.MustCompile(`(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$`)
+	medicalNeusoftRe      = regexp.MustCompile(`(?i)东软|(?:^|[^A-Za-z0-9])Neusoft(?:$|[^A-Za-z0-9])`)
+	fujiXeroxExcludeRe    = regexp.MustCompile(`富士(?:施乐|胶片商业创新)`)
+	haikangPlaceExcludeRe = regexp.MustCompile(`海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)`)
+	companyBrandSuffixRe  = regexp.MustCompile(`(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$`)
 )
 
 func normalizeBrand(raw string) string {
@@ -2199,6 +2238,7 @@ func normalizeBrand(raw string) string {
 	if utf8.RuneCountInString(b) >= 3 && strings.HasSuffix(b, "牌") && !strings.HasSuffix(b, "品牌") && b != "壳牌" {
 		b = strings.TrimSpace(strings.TrimSuffix(b, "牌"))
 	}
+	b = strings.Join(strings.Fields(b), " ")
 	if canonical, ok := canonicalBrandAliasMap[strings.ToLower(b)]; ok {
 		return canonical
 	}
@@ -2211,9 +2251,12 @@ func appendMatchingBrands(dst []string, text string, rules []canonicalBrandRule,
 	}
 	fujiMasked := ""
 	fujiChecked := false
+	haikangMasked := ""
+	haikangChecked := false
 	for _, rule := range rules {
 		hay := text
-		if rule.canonical == "富士" {
+		switch rule.canonical {
+		case "富士":
 			if !fujiChecked {
 				fujiChecked = true
 				if fujiXeroxExcludeRe.MatchString(text) {
@@ -2222,6 +2265,16 @@ func appendMatchingBrands(dst []string, text string, rules []canonicalBrandRule,
 			}
 			if fujiMasked != "" {
 				hay = fujiMasked
+			}
+		case "海康威视":
+			if !haikangChecked {
+				haikangChecked = true
+				if haikangPlaceExcludeRe.MatchString(text) {
+					haikangMasked = haikangPlaceExcludeRe.ReplaceAllString(text, " ")
+				}
+			}
+			if haikangMasked != "" {
+				hay = haikangMasked
 			}
 		}
 		if rule.re.MatchString(hay) {

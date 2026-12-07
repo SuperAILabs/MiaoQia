@@ -103,7 +103,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.8"
+    version = "0.2.9"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -263,7 +263,7 @@ class ResultNoticeExtractor:
 
     def _buyer(self, doc: Document) -> Span | None:
         """招标人/采购人：“招标人：X”或“采购人信息”小节中的“名称/单位名称：X”。"""
-        label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|采\s*购\s*人)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
+        label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|采\s*购\s*人|建\s*设\s*单\s*位)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
         for u in doc.units():
             if (m := label.search(u.text)):
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
@@ -291,7 +291,10 @@ class ResultNoticeExtractor:
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
                 if cand is not None and _within_org_bytes(cand):
                     return cand
-        found = clean_org_span(doc.find_labeled(["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位", "发包人", "公示单位"]))
+        found = clean_org_span(doc.find_labeled([
+            "招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位",
+            "发包人", "建设单位", "建设单位名称", "公示单位",
+        ]))
         if found is not None and _within_org_bytes(found):
             return found
         return None
@@ -407,8 +410,8 @@ class ResultNoticeExtractor:
             grid = doc.table_grid(b["index"])
             if not grid:
                 continue
-            header_idx, header = _resolve_award_table_header(grid)
-            name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
+            header_idx, header, from_winner_banner = _resolve_award_table_header(grid)
+            name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h, allow_generic_org=from_winner_banner)), None)
             price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h)), None)
             is_kv = (
                 header_idx == 0
@@ -707,21 +710,34 @@ class ResultNoticeExtractor:
             if b["kind"] != "table":
                 continue
             grid = doc.table_grid(b["index"])
+            if not grid:
+                continue
+            unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
+            if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
+                continue
             label = {(row[0].text.replace(" ", "") if row[0] else ""): r for r, row in enumerate(grid)}
             name_row = next(
-                (r for k, r in label.items() if "候选人名称" in k or k in ("中标候选人", "成交候选人", "候选人", "投标人名称")),
+                (
+                    r for k, r in label.items()
+                    if "评分项" not in k
+                    and "评审情况" not in k
+                    and ("候选人名称" in k or k in ("中标候选人", "成交候选人", "候选人", "投标人名称"))
+                ),
                 None,
             )
             if name_row is None:
                 continue
-            row1_label = label_text(grid[1][0]) if len(grid) > 1 and grid[1] else ""
-            if name_row == 0 and not _TRANSPOSED_CANDIDATE_ROW_RE.search(row1_label) and any(
+            row_next_label = label_text(grid[name_row + 1][0]) if name_row + 1 < len(grid) and grid[name_row + 1] else ""
+            if not _TRANSPOSED_CANDIDATE_ROW_RE.search(row_next_label) and any(
                 c is not None and (
-                    any(kw in c.text for kw in ("代码", "报价", "名次", "排名", "工期", "质量", "项目负责人", "得分", "评审", "标段", "信用"))
+                    any(kw in c.text for kw in (
+                        "代码", "报价", "名次", "排名", "工期", "质量", "项目负责人",
+                        "得分", "评审", "标段", "信用", "备注", "否决", "理由", "条款", "专家", "评分",
+                    ))
                     or _is_rank_header(c.text)
                     or _is_candidate_price_header(c.text)
                 )
-                for c in grid[0][1:]
+                for c in grid[name_row][1:]
             ):
                 continue
             rank_row = next((r for k, r in label.items() if k in ("名次", "排名", "排序")), None)
@@ -758,6 +774,9 @@ class ResultNoticeExtractor:
                 continue
             grid = doc.table_grid(b["index"])
             if len(grid) < 2:
+                continue
+            unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
+            if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
                 continue
             header = [s.text if s else "" for s in grid[0]]
             name_col = next((i for i, h in enumerate(header) if _is_candidate_name_header(h)), None)
@@ -880,7 +899,7 @@ class ResultNoticeExtractor:
                         name_end -= 1
                     if name_end > name_start:
                         name_span = clean_org_span(unit.span(name_start, name_end))
-                        if name_span is not None and not PENDING.search(name_span.text) and _within_org_bytes(name_span):
+                        if name_span is not None and not PENDING.search(name_span.text) and not _is_header_noise_org(name_span.text) and _within_org_bytes(name_span):
                             result = self._result(ctx, "1", "candidate", name_span, len(results))
                             result["rank"] = rank
                             if uscc_span is not None:
@@ -936,6 +955,14 @@ _HEADER_NOISE_ORG_NAMES = frozenset({
 _TRANSPOSED_CANDIDATE_ROW_RE = re.compile(
     r"投标报价|响应报价|报价|质量目标|工期|安全目标|环保目标|项目经理|项目负责人|资质证书|安全生产许可证|施工员|质量员|材料员|资料员|安全员|详细评"
 )
+_CANDIDATE_SKIP_BANNER_RE = re.compile(
+    r"其他投标人|除中标候选人之外|否决投标|废标情况|评审情况|类似业绩|项目管理机构|评标专家|主要人员"
+)
+_AWARD_WINNER_BANNER_RE = re.compile(r"^(?:中标|成交)(?:人|单位|供应商)(?:信息|情况|名单)?$")
+_EXPERT_NOISE_ORG_RE = re.compile(r"^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$")
+_EVAL_TABLE_NOISE_ORG_RE = re.compile(
+    r"综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外"
+)
 
 
 def _is_header_noise_org(raw: str) -> bool:
@@ -944,6 +971,8 @@ def _is_header_noise_org(raw: str) -> bool:
         return True
     if cleaned in _HEADER_NOISE_ORG_NAMES:
         return True
+    if _EXPERT_NOISE_ORG_RE.fullmatch(cleaned) or _EVAL_TABLE_NOISE_ORG_RE.search(cleaned):
+        return True
     if _TRANSPOSED_CANDIDATE_ROW_RE.match(cleaned) and (
         len(cleaned) <= 24 or "（" in cleaned or "(" in cleaned or cleaned.endswith(("名", "称", "号", "标", "价", "员", "理", "人"))
     ):
@@ -951,8 +980,8 @@ def _is_header_noise_org(raw: str) -> bool:
     return bool(KV_AWARD_PRICE.fullmatch(cleaned) or KV_AWARD_WINNER.fullmatch(cleaned))
 
 
-def _resolve_award_table_header(grid: list[list[Span | None]]) -> tuple[int, list[str]]:
-    """Detect optional single-cell banner row 0 (e.g. '中标单位') ahead of real column headers in row 1."""
+def _resolve_award_table_header(grid: list[list[Span | None]]) -> tuple[int, list[str], bool]:
+    """Detect optional single-cell banner row 0 (e.g. '中标单位信息') ahead of real column headers in row 1."""
     row0 = [s.text if s else "" for s in grid[0]]
     if len(grid) >= 3:
         unique_row0 = {
@@ -961,20 +990,22 @@ def _resolve_award_table_header(grid: list[list[Span | None]]) -> tuple[int, lis
             if s is not None and s.text.strip()
         }
         if len(unique_row0) <= 1:
+            banner = next(iter(unique_row0.values()), "")
+            from_winner_banner = bool(_AWARD_WINNER_BANNER_RE.fullmatch(re.sub(r"\s+", "", banner)))
             row1 = [s.text if s else "" for s in grid[1]]
-            if any(_is_winner_name_header(h) for h in row1):
-                return 1, row1
-    return 0, row0
+            if any(_is_winner_name_header(h, allow_generic_org=from_winner_banner) for h in row1):
+                return 1, row1, from_winner_banner
+    return 0, row0, False
 
 
 def _looks_like_horizontal_award_table(grid: list[list[Span | None]]) -> bool:
     """Return True when grid represents a multi-column horizontal award table (with or without banner row 0)."""
     if len(grid) < 2:
         return False
-    header_idx, header = _resolve_award_table_header(grid)
+    header_idx, header, from_winner_banner = _resolve_award_table_header(grid)
     if len(grid) < header_idx + 2:
         return False
-    name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
+    name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h, allow_generic_org=from_winner_banner)), None)
     if name_col is None:
         return False
     price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h)), None)
@@ -1015,7 +1046,7 @@ def _next_row_value(row: list[Span | None], col: int, label_cell: Span) -> Span 
 
 def _is_candidate_name_header(h: str) -> bool:
     cleaned = re.sub(r"\s+", "", h)
-    if any(bad in cleaned for bad in ("地址", "信用代码", "代码", "电话", "联系", "邮箱", "备注", "报价", "金额", "价格", "名次", "排名", "排序", "得分", "工期")):
+    if any(bad in cleaned for bad in ("地址", "信用代码", "代码", "电话", "联系", "邮箱", "备注", "报价", "金额", "价格", "名次", "排名", "排序", "得分", "工期", "评分项", "评审情况")):
         return False
     return (
         "候选人名称" in cleaned
@@ -1046,10 +1077,12 @@ def _parse_rank(raw: str, fallback: int) -> int:
     return fallback
 
 
-def _is_winner_name_header(h: str) -> bool:
+def _is_winner_name_header(h: str, *, allow_generic_org: bool = False) -> bool:
     cleaned = re.sub(r"\s+", "", h)
     if any(bad in cleaned for bad in ("地址", "信用代码", "代码", "电话", "联系", "邮箱", "备注", "报价", "金额", "价格")):
         return False
+    if allow_generic_org and cleaned in ("单位名称", "企业名称", "名称"):
+        return True
     return (
         "供应商名称" in cleaned
         or "中标人名称" in cleaned

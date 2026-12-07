@@ -595,7 +595,7 @@ def test_wave10b_zhejiang_ggzy_epoint_and_exclusion():
     from miaoqia_pack_procurement.sources.jiangsu_epoint import ZhejiangGgzy, zhejiang_ggzy_html
 
     entry = sources.catalog(PACKS)[ZhejiangGgzy.source_id]
-    assert entry.admission == "active"
+    assert entry.admission == "staged"
     zj = entry.declaration.handler
     assert isinstance(zj, ZhejiangGgzy)
     assert "002002" not in zj.channel_categories.values()

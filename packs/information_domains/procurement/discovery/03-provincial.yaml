@@ -381,12 +381,12 @@ portals:
     verticals: [construction_epc, gov_procurement, general_goods_services]
     primary_domain: ggzy.zj.gov.cn
     alt_domains: [zjpubservice.zjzwfw.gov.cn]
-    status: active
+    status: staged
     linked_source_id: zhejiang-ggzy
     tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://ggzy.zj.gov.cn/", list_url: "https://ggzy.zj.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://ggzy.zj.gov.cn{linkurl}", sample_detail_url: "https://ggzy.zj.gov.cn/jyxxgk/002001/002001001/20261207/26df45ec-5d36-45fa-a094-a00b13fe598a.html" } }
-    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 list.html (24.4KB EpointWebBuilder; zjpubservice SSL EOF)", cn_vps_result: "POST Epoint ES cnum=001 HTTP 200 across 002001001..009 -> DETAIL HTML HTTP 200 (article-info)", detail_verified: true, blocker_reason: null, recheck_after: null }
-    priority: P0
-    notes: "已接入工程建设 002001001/004/005/006/009 五通道；显式排除 002002 政采以免与 zhejiang-government-procurement 重复。"
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 list.html (24.4KB EpointWebBuilder; zjpubservice SSL EOF)", cn_vps_result: "POST Epoint ES cnum=001 HTTP 200 -> HTML detail only renders summary table; full buyer/amount/winner reside in PDF attachment", detail_verified: false, blocker_reason: "detail_body_in_pdf_attachment", recheck_after: "2027-02-01" }
+    priority: P1
+    notes: "sources.yaml 已降级为 staged；HTML 详情页仅含概要表，招标人/金额/中标人正文位于 PDF 附件，待后续支持 PDF 附件联动后再重新评估上线。"
 
   - portal_id: prov-zhejiang-ccgp
     name: 浙江政府采购网

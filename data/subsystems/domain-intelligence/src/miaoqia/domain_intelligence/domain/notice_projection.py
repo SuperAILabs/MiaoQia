@@ -43,11 +43,13 @@ _IT_WEAK_CURRENT_CUE_RE = re.compile(
     r"视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发"
     r"|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
 )
+_UNCONDITIONAL_NON_MEDICAL_TITLE_RE = re.compile(r"机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?")
 _NON_MEDICAL_EQUIPMENT_TITLE_RE = re.compile(
     r"(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)"
     r"|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗"
     r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗"
     r"|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)"
+    r"|机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?"
 )
 _CLINICAL_MEDICAL_CUE_RE = re.compile(r"医疗|医用|临床|病理|放疗|放射科|影像科|体检")
 _PURE_ENG_SERVICE_TITLE_RE = re.compile(
@@ -78,6 +80,7 @@ _SERVICES_INFER_TITLE_RE = re.compile(
 _GOODS_INFER_TITLE_RE = re.compile(
     r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
     r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
+    r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
 )
 _GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
 _GOODS_SUBJECT_CATS = frozenset({
@@ -191,7 +194,7 @@ def _compile_brand_patterns(
 
 
 _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("华为", ("华为", "华为云", "华为海思", "Huawei")),
+    ("华为", ("华为", "华为云", "华为海思", "Huawei", "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为")),
     ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
     ("联影", ("联影", "联影医疗", "上海联影", "UIH")),
     ("西门子", ("西门子", "西门子医疗", "Siemens")),
@@ -219,7 +222,11 @@ _CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("山石网科", ("山石网科",)),
     ("迪普", ("迪普", "迪普科技")),
     ("安恒", ("安恒", "安恒信息")),
-    ("联想", ("联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天")),
+    ("联想", ("联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天", "联想至像")),
+    ("奔图", ("奔图", "Pantum")),
+    ("立思辰", ("立思辰", "LANXUM")),
+    ("得实", ("得实", "DASCOM")),
+    ("光电通", ("光电通", "TOEC")),
     ("戴尔", ("戴尔", "Dell")),
     ("惠普", ("惠普", "HP", "HPE")),
     ("思科", ("思科", "Cisco")),
@@ -307,6 +314,7 @@ _BRAND_EXACT_ALIAS_MAP: dict[str, str] = {
 }
 _MEDICAL_NEUSOFT_RE = re.compile(r"东软|(?<![A-Za-z0-9])Neusoft(?![A-Za-z0-9])", re.IGNORECASE)
 _FUJI_XEROX_EXCLUDE_RE = re.compile(r"富士(?:施乐|胶片商业创新)")
+_HAIKANG_PLACE_EXCLUDE_RE = re.compile(r"海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)")
 
 
 def _normalize_brand(raw: str) -> str:
@@ -315,7 +323,7 @@ def _normalize_brand(raw: str) -> str:
         cleaned = cleaned[:-1].strip()
     if not cleaned:
         return ""
-    canonical = _BRAND_EXACT_ALIAS_MAP.get(cleaned.lower())
+    canonical = _BRAND_EXACT_ALIAS_MAP.get(" ".join(cleaned.split()).lower())
     return canonical if canonical is not None else cleaned
 
 
@@ -329,12 +337,17 @@ def _matching_brands(
         return []
     matched: list[str] = []
     fuji_masked_text: str | None = None
+    haikang_masked_text: str | None = None
     for canonical, pattern in patterns:
         hay = text
         if canonical == "富士" and _FUJI_XEROX_EXCLUDE_RE.search(text):
             if fuji_masked_text is None:
                 fuji_masked_text = _FUJI_XEROX_EXCLUDE_RE.sub(" ", text)
             hay = fuji_masked_text
+        elif canonical == "海康威视" and _HAIKANG_PLACE_EXCLUDE_RE.search(text):
+            if haikang_masked_text is None:
+                haikang_masked_text = _HAIKANG_PLACE_EXCLUDE_RE.sub(" ", text)
+            hay = haikang_masked_text
         if pattern.search(hay):
             matched.append(canonical)
     if is_medical and _MEDICAL_NEUSOFT_RE.search(text):
@@ -408,6 +421,8 @@ def _is_pure_guard_notice(title: str) -> bool:
 
 def _is_non_medical_equipment_notice(title: str) -> bool:
     t = title or ""
+    if _UNCONDITIONAL_NON_MEDICAL_TITLE_RE.search(t):
+        return True
     return bool(_NON_MEDICAL_EQUIPMENT_TITLE_RE.search(t) and not _CLINICAL_MEDICAL_CUE_RE.search(t))
 
 
@@ -709,6 +724,8 @@ _JUNK_ORG_INVALID_RE = re.compile(
     r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）<>＜＞]+$"
     r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
     r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$"
+    r"|^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$"
+    r"|综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外"
     r"|^(?:投标报价|响应报价|质量目标|环保目标|安全目标|工期|投标人资质|投标人安全生产|工程总承包项目经理|设计项目负责人|施工项目负责人|技术负责人|施工员|质量员|材料员|资料员|安全员|中标供应商地址|成交供应商地址|候选人地址|投标人地址|详细评)(?:[（(].*[）)])?$"
 )
 _JUNK_ORG_CLAUSE_RE = re.compile(
@@ -739,7 +756,16 @@ _ORG_ENTITY_END_RE = re.compile(
     r"(?:[（(][^（()）]{1,24}[）)])?$"
 )
 _EMPTY_PAREN_SUFFIX_RE = re.compile(r"\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$")
+_NO_CONSORTIUM_SUFFIX_RE = re.compile(r"\s*[（(]\s*无联合体\s*[）)]\s*$")
+_CJK_INNER_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])[ \t\u3000]+(?=[\u4e00-\u9fff])")
 _NON_ORG_LEGAL_FORM_SUFFIXES = frozenset({"有限合伙", "普通合伙", "特殊普通合伙", "独资企业"})
+
+
+def _normalize_org_text(text: str) -> str:
+    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(text))
+    cleaned = _NO_CONSORTIUM_SUFFIX_RE.sub("", cleaned).strip()
+    cleaned = _CJK_INNER_SPACE_RE.sub("", cleaned).strip()
+    return _trim_unbalanced_brackets(cleaned)
 
 
 def _strip_glued_org_tail(text: str) -> str:
@@ -767,7 +793,7 @@ def _trim_unbalanced_brackets(text: str) -> str:
 def _is_junk_org_name(name: str | None) -> bool:
     if not isinstance(name, str):
         return True
-    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(name))
+    cleaned = _normalize_org_text(name)
     if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
         return True
     if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned) or _JUNK_ORG_PROSE_RE.search(cleaned):
@@ -788,7 +814,7 @@ def _safe_org_name(org: object) -> str | None:
     raw = org.get("name_raw")
     if not isinstance(raw, str):
         return None
-    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(raw))
+    cleaned = _normalize_org_text(raw)
     if _is_junk_org_name(cleaned):
         return None
     return cleaned
@@ -1503,12 +1529,13 @@ def _clean_winner_name(name: str) -> str:
     cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
     cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
     cleaned = _EMPTY_PAREN_SUFFIX_RE.sub("", cleaned)
+    cleaned = _NO_CONSORTIUM_SUFFIX_RE.sub("", cleaned)
     cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
     if cleaned.endswith("联合体"):
         cleaned = cleaned[: -len("联合体")].strip()
     cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
     cleaned = _EMPTY_PAREN_SUFFIX_RE.sub("", cleaned)
-    return _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
+    return _normalize_org_text(cleaned)
 
 
 def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:

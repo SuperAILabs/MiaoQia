@@ -1938,3 +1938,48 @@ def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
         assert mut_hf["project_stage"] == "awarded"
     finally:
         reader.close()
+
+
+def test_wave11a1_brand_org_and_category_hygiene():
+    """Wave 11A-1: unify bilingual/sub-brand aliases, block 海康路 road noise & 机房屏蔽, purge candidate noise & CJK spaces."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    fact = {
+        "notice_type": "candidate",
+        "procurement_category": None,
+        "title": {"value": "海康路综合整治项目及华为 HUAWEI与Pantum打印机采购"},
+        "buyer": {"name_raw": "深圳市 龙岗区中心医院（无联合体）"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "lots": [{
+            "lot_key": "1",
+            "items": [
+                {"name": {"value": "病房基础设备"}, "brand_required": {"value": "华为 HUAWEI"}},
+                {"name": {"value": "办公打印"}, "brand_required": {"value": "Pantum、LANXUM、DASCOM、TOEC、联想至像"}},
+            ],
+            "bid_results": [
+                {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "广西交通设 计集团有限公司（无联合体）"}},
+                {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "专家1"}},
+                {"stage": "candidate", "rank": 3, "bidder": {"name_raw": "综合评估得分或备注"}},
+                {"stage": "candidate", "rank": 4, "bidder": {"name_raw": "经评审的投标价（元）或否决投标理由"}},
+            ],
+        }],
+    }
+    meta = extract_search_metadata_fields(fact)
+    assert meta["buyer"] == "深圳市龙岗区中心医院"
+    assert meta["candidates"] == ["广西交通设计集团有限公司"]
+    assert set(meta["brands"]) == {"华为", "奔图", "立思辰", "得实", "光电通", "联想"}
+    assert "海康威视" not in meta["brands"]
+
+    shield_meta = extract_search_metadata_fields({
+        "notice_type": "tender",
+        "title": {"value": "某人民医院CT室机房屏蔽及射线防护改造工程"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+    })
+    assert "medical_equipment" not in shield_meta.get("categories", [])
+
+    med_meta = extract_search_metadata_fields({
+        "notice_type": "award",
+        "title": {"value": "深圳市宝安区空海医院、深圳市宝安区儿童医院耳鼻喉科设备一批"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+    })
+    assert med_meta.get("procurement_category") == "goods"

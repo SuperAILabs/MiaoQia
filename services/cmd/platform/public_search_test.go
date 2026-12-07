@@ -2722,4 +2722,60 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if supHit.Summary.BudgetCNY == nil || *supHit.Summary.BudgetCNY != 2330000 {
 		t.Fatalf("expected single-lot supervision budget downgraded to 2330000, got %v", supHit.Summary.BudgetCNY)
 	}
+
+	// Wave 11A-1: brand unification, 海康路 exclusion, 机房屏蔽 exclusion, candidate noise & CJK space hygiene
+	var w11GF publicFactFields
+	w11JSON := `{
+		"id":"` + testPublicNotice + `",
+		"version":1,
+		"info_domain":"INF-PROC",
+		"classification":"public",
+		"rights_tags":["public:test"],
+		"notice_type":"candidate",
+		"title":{"value":"海康路综合整治及医院耳鼻喉科设备一批采购"},
+		"buyer":{"name_raw":"深圳市 龙岗区中心医院（无联合体）"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}}],
+		"lots":[{
+			"lot_key":"1",
+			"items":[
+				{"name":{"value":"交换机"},"brand_required":{"value":"华为 HUAWEI"}},
+				{"name":{"value":"打印设备"},"brand_required":{"value":"Pantum、LANXUM、DASCOM、TOEC、联想至像"}}
+			],
+			"bid_results":[
+				{"stage":"candidate","rank":1,"bidder":{"name_raw":"广西交通设 计集团有限公司（无联合体）"}},
+				{"stage":"candidate","rank":2,"bidder":{"name_raw":"专家1"}},
+				{"stage":"candidate","rank":3,"bidder":{"name_raw":"综合评估得分或备注"}},
+				{"stage":"candidate","rank":4,"bidder":{"name_raw":"经评审的投标价（元）或否决投标理由"}}
+			]
+		}]
+	}`
+	if err := json.Unmarshal([]byte(w11JSON), &w11GF); err != nil {
+		t.Fatal(err)
+	}
+	w11Hit := buildNoticeHit(ref, w11GF)
+	if w11Hit.Summary.Buyer != "深圳市龙岗区中心医院" {
+		t.Fatalf("expected cleaned buyer, got %q", w11Hit.Summary.Buyer)
+	}
+	if !slices.Equal(w11Hit.Summary.Candidates, []string{"广西交通设计集团有限公司"}) {
+		t.Fatalf("expected only clean candidate, got %v", w11Hit.Summary.Candidates)
+	}
+	if w11Hit.Summary.ProcurementCategory != "goods" {
+		t.Fatalf("expected goods procurement_category, got %q", w11Hit.Summary.ProcurementCategory)
+	}
+	for _, wantB := range []string{"华为", "奔图", "立思辰", "得实", "光电通", "联想"} {
+		if !slices.Contains(w11Hit.Summary.Brands, wantB) {
+			t.Fatalf("expected brand %q in %v", wantB, w11Hit.Summary.Brands)
+		}
+	}
+	if slices.Contains(w11Hit.Summary.Brands, "海康威视") {
+		t.Fatalf("expected 海康路 NOT to match 海康威视, got %v", w11Hit.Summary.Brands)
+	}
+
+	var shieldGF publicFactFields
+	if err := json.Unmarshal([]byte(`{"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"tender","title":{"value":"某人民医院CT室机房屏蔽及射线防护改造工程"},"subject_categories":[{"category":{"code":"medical_equipment"}}]}`), &shieldGF); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(buildNoticeHit(ref, shieldGF).Summary.Categories, "medical_equipment") {
+		t.Fatalf("expected 机房屏蔽/射线防护改造 excluded from medical_equipment")
+	}
 }

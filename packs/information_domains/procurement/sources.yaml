@@ -240,7 +240,8 @@ sources:
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
   - source_id: zhejiang-ggzy
-    admission: active
+    # HTML detail page only renders summary table; buyer/amount/winner reside in PDF attachments.
+    admission: staged
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ZhejiangGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
