@@ -47,13 +47,14 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
 
     原文未写单位时不猜测，返回 None；除非调用方给出 default_unit（例如表头“投标保证金（万元）”）。
     """
-    if default_unit is not None and re.fullmatch(r"\s*(?:[￥¥]\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*", text):
+    norm_text = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", text)
+    if default_unit is not None and re.fullmatch(r"\s*(?:[￥¥]\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*", norm_text):
         try:
-            num_str = text.strip().lstrip("￥¥").strip().replace(",", "")
+            num_str = norm_text.strip().lstrip("￥¥").strip().replace(",", "")
             return _fmt(Decimal(num_str) * UNITS[default_unit]), "CNY"
         except InvalidOperation:
             return None
-    t = text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
+    t = norm_text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
     m = re.search(
         r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
         r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))",

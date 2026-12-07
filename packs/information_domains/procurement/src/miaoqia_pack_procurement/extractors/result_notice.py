@@ -103,7 +103,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.7"
+    version = "0.2.8"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -708,10 +708,14 @@ class ResultNoticeExtractor:
                 continue
             grid = doc.table_grid(b["index"])
             label = {(row[0].text.replace(" ", "") if row[0] else ""): r for r, row in enumerate(grid)}
-            name_row = next((r for k, r in label.items() if "候选人名称" in k), None)
+            name_row = next(
+                (r for k, r in label.items() if "候选人名称" in k or k in ("中标候选人", "成交候选人", "候选人", "投标人名称")),
+                None,
+            )
             if name_row is None:
                 continue
-            if name_row == 0 and any(
+            row1_label = label_text(grid[1][0]) if len(grid) > 1 and grid[1] else ""
+            if name_row == 0 and not _TRANSPOSED_CANDIDATE_ROW_RE.search(row1_label) and any(
                 c is not None and (
                     any(kw in c.text for kw in ("代码", "报价", "名次", "排名", "工期", "质量", "项目负责人", "得分", "评审", "标段", "信用"))
                     or _is_rank_header(c.text)
@@ -727,7 +731,7 @@ class ResultNoticeExtractor:
             results = []
             for c in range(1, len(grid[name_row])):
                 name = clean_org_span(grid[name_row][c])
-                if name is None or name.col != c or not _within_org_bytes(name):          # 合并单元格覆盖的位置不是新的候选人
+                if name is None or name.col != c or _is_header_noise_org(name.text) or not _within_org_bytes(name):          # 合并单元格覆盖的位置不是新的候选人
                     continue
                 rank = len(results) + 1
                 if rank_row is not None and grid[rank_row][c] is not None:
@@ -761,6 +765,11 @@ class ResultNoticeExtractor:
                 continue
             if name_col == 1 and header[0] and KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(header[0])):
                 continue
+            if name_col == 0 and any(
+                len(r_cells) > 0 and r_cells[0] is not None and _TRANSPOSED_CANDIDATE_ROW_RE.search(r_cells[0].text)
+                for r_cells in grid[1:min(6, len(grid))]
+            ):
+                continue
             rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
             price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
             uscc_col = next((i for i, h in enumerate(header) if "信用代码" in h), None)
@@ -780,7 +789,7 @@ class ResultNoticeExtractor:
                     or not _within_org_bytes(name)
                 ):
                     continue
-                if _is_candidate_name_header(name.text):
+                if _is_candidate_name_header(name.text) or _is_header_noise_org(name.text):
                     continue
                 rank = len(results) + 1
                 if rank_col is not None and row[rank_col] is not None:
@@ -819,7 +828,13 @@ class ResultNoticeExtractor:
                         if val is not None and _clean_kv_label(val.text) in _CANDIDATE_SUB_LABELS:
                             val = _next_row_value(row, val.col, val)
                         val_clean = clean_org_span(val) if val is not None else None
-                        if val_clean is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val_clean):
+                        if (
+                            val_clean is None
+                            or PENDING.search(val.text)
+                            or PLACEHOLDER_ORG.fullmatch(val.text)
+                            or _is_header_noise_org(val_clean.text)
+                            or not _within_org_bytes(val_clean)
+                        ):
                             pending_result = None
                             continue
                         raw_r = cm.group(1) or cm.group(2) or ""
@@ -912,9 +927,15 @@ _HEADER_NOISE_ORG_NAMES = frozenset({
     "响应报价", "评审价", "投标总价", "项目经理", "项目负责人", "工期", "工期（天）", "工期/交货期",
     "交货期", "质量标准", "统一社会信用代码", "信用代码", "中标人", "中标人名称", "中标单位",
     "中标单位名称", "成交人", "成交供应商", "成交供应商名称", "中标供应商", "中标供应商名称",
-    "供应商名称", "投标人名称", "供应商地址", "地址", "名称", "备注", "序号", "排名",
+    "供应商名称", "投标人名称", "供应商地址", "中标供应商地址", "成交供应商地址", "候选人地址", "投标人地址",
+    "地址", "名称", "备注", "序号", "排名",
     "包号", "包名称", "标段名称", "标段（包）名称",
+    "投标报价（元）", "投标报价(元)", "质量目标", "环保目标（如有）", "安全目标（如有）", "工期（日历天）", "详细评",
+    "工程总承包项目经理", "设计项目负责人", "施工项目负责人", "技术负责人", "施工员", "质量员", "材料员", "资料员", "安全员",
 })
+_TRANSPOSED_CANDIDATE_ROW_RE = re.compile(
+    r"投标报价|响应报价|报价|质量目标|工期|安全目标|环保目标|项目经理|项目负责人|资质证书|安全生产许可证|施工员|质量员|材料员|资料员|安全员|详细评"
+)
 
 
 def _is_header_noise_org(raw: str) -> bool:
@@ -922,6 +943,10 @@ def _is_header_noise_org(raw: str) -> bool:
     if not cleaned:
         return True
     if cleaned in _HEADER_NOISE_ORG_NAMES:
+        return True
+    if _TRANSPOSED_CANDIDATE_ROW_RE.match(cleaned) and (
+        len(cleaned) <= 24 or "（" in cleaned or "(" in cleaned or cleaned.endswith(("名", "称", "号", "标", "价", "员", "理", "人"))
+    ):
         return True
     return bool(KV_AWARD_PRICE.fullmatch(cleaned) or KV_AWARD_WINNER.fullmatch(cleaned))
 

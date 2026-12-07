@@ -2558,3 +2558,139 @@ func TestWave9BJunkBrandAndWinnerHeaderFiltering(t *testing.T) {
 		t.Fatalf("expected header noise filtered from winners, got %v", winners)
 	}
 }
+
+func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	raw := `{
+		"id": "` + testPublicNotice + `",
+		"version": 1,
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:beijing-ggzy"],
+		"notice_type": "award",
+		"procurement_category": "works",
+		"published_at": {"value": "2026-12-07T00:00:00Z"},
+		"observed_at": "2026-12-07T00:00:00Z",
+		"title": {"value": "南京市市政道路运维服务及继续教育培训项目"},
+		"subject_categories": [{"category": {"code": "it_software"}}],
+		"buyer": {"name_raw": "&&&招标人盖章位置2&&&南京百子城市建设有限公司"},
+		"lots": [{
+			"lot_key": "1",
+			"items": [{"name": {"value": "复合机"}, "brand_required": {"value": "Fuji Xerox / Epson"}}],
+			"bid_results": [
+				{
+					"stage": "award", "is_winner": true, "rank": 1, "price_kind": "total",
+					"price": {"value": "0", "currency": "CNY", "raw": "925047800 .00元"},
+					"bidder": {"name_raw": "<【联合体】中建三局第二建设工程有限责任公司-中外建华诚工程技术集团有限公司对项目F0SG202600567投标>"}
+				},
+				{
+					"stage": "award", "is_winner": false, "rank": 2, "price_kind": "total",
+					"price": {"value": "930000000", "currency": "CNY", "raw": "930000000元"},
+					"bidder": {"name_raw": "未中标陪跑公司"}
+				},
+				{"stage": "award", "is_winner": true, "rank": 3, "bidder": {"name_raw": "中标供应商地址"}}
+			]
+		}]
+	}`
+	var f publicFactFields
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		t.Fatal(err)
+	}
+	hit := buildNoticeHit(ref, f)
+	if hit.Summary.Buyer != "南京百子城市建设有限公司" {
+		t.Fatalf("expected cleaned buyer, got %q", hit.Summary.Buyer)
+	}
+	if !slices.Equal(hit.Summary.Winners, []string{"中建三局第二建设工程有限责任公司", "中外建华诚工程技术集团有限公司"}) {
+		t.Fatalf("unexpected winners: %v", hit.Summary.Winners)
+	}
+	if hit.Summary.AwardAmountCNY == nil || *hit.Summary.AwardAmountCNY != 925047800.0 {
+		t.Fatalf("expected spaced decimal repaired award amount 925047800.0, got %v", hit.Summary.AwardAmountCNY)
+	}
+	if hit.Summary.ProcurementCategory != "services" {
+		t.Fatalf("expected services, got %q", hit.Summary.ProcurementCategory)
+	}
+	if !slices.Equal(hit.Summary.Brands, []string{"富士施乐", "爱普生"}) {
+		t.Fatalf("expected unified brands [富士施乐 爱普生], got %v", hit.Summary.Brands)
+	}
+	if hit.Summary.Categories == nil || !slices.Equal(hit.Summary.Categories, []string{"it_software"}) {
+		t.Fatalf("expected it_software kept, got %v", hit.Summary.Categories)
+	}
+
+	// Non-medical ultrasonic water meter title drops medical_equipment
+	var meterFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],
+		"notice_type":"tender","title":{"value":"某水务公司智能超声波水表采购公告"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}},{"category":{"code":"municipal_infrastructure"}}]
+	}`), &meterFact); err != nil {
+		t.Fatal(err)
+	}
+	if meterHit := buildNoticeHit(ref, meterFact); meterHit.Summary == nil || !slices.Equal(meterHit.Summary.Categories, []string{"municipal_infrastructure"}) {
+		t.Fatalf("expected medical_equipment excluded on ultrasonic water meter title, got %+v", meterHit.Summary)
+	}
+
+	// pp_* procurement_project lot winners & award_amount projection (including awarded_items)
+	ppRaw := `{
+		"id": "pp_01JXYZ00000000000000000010",
+		"version": 1,
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:beijing-ggzy"],
+		"title": {"value": "某医院彩超设备采购项目"},
+		"lots": [{
+			"lot_key": "1",
+			"award_amount": {"value": "3351403.26", "currency": "CNY", "raw": "3351403.26元"},
+			"winners": [{
+				"stage": "award",
+				"is_winner": true,
+				"bidder": {"name_raw": "上海市建工设计研究总院有限公司"},
+				"awarded_items": [{
+					"name": {"value": "数字化多普勒超声诊断仪"},
+					"brand": {"value": "迈瑞"},
+					"categories": [{"code": "medical_equipment"}]
+				}]
+			}]
+		}]
+	}`
+	var ppf publicFactFields
+	if err := json.Unmarshal([]byte(ppRaw), &ppf); err != nil {
+		t.Fatal(err)
+	}
+	ppRef := searchapi.PublicRef{Kind: searchapi.PublicFact, Domain: "INF-PROC", ID: "pp_01JXYZ00000000000000000010", Version: "1"}
+	ppHit := buildNoticeHit(ppRef, ppf)
+	if !slices.Equal(ppHit.Summary.Winners, []string{"上海市建工设计研究总院有限公司"}) {
+		t.Fatalf("expected pp winners populated, got %v", ppHit.Summary.Winners)
+	}
+	if ppHit.Summary.EffectiveAmountCNY == nil || *ppHit.Summary.EffectiveAmountCNY != 3351403.26 {
+		t.Fatalf("expected pp effective_amount_cny=3351403.26, got %v", ppHit.Summary.EffectiveAmountCNY)
+	}
+	if !slices.Equal(ppHit.Summary.Categories, []string{"medical_equipment"}) || !ppf.hasCategory("medical_equipment") {
+		t.Fatalf("expected pp categories from lot.winners.awarded_items, got %v", ppHit.Summary.Categories)
+	}
+	if !slices.Equal(ppHit.Summary.Brands, []string{"迈瑞"}) {
+		t.Fatalf("expected pp brands=[迈瑞] from lot.winners.awarded_items, got %v", ppHit.Summary.Brands)
+	}
+	if texts := strings.Join(ppf.searchableTexts(ppRef.ID, ppHit.Summary.Winners, nil), " "); !strings.Contains(texts, "数字化多普勒超声诊断仪") {
+		t.Fatalf("expected searchableTexts to include lot.winners.awarded_items, got %s", texts)
+	}
+
+	// Spaced decimal variations: trailing space after dot, fullwidth parenthesized unit, currency symbol without 元
+	for _, tc := range []struct {
+		raw  string
+		want float64
+	}{
+		{"925047800. 00元", 925047800.0},
+		{"1234 .50（万元）", 12345000.0},
+		{"￥925,047,800 .00", 925047800.0},
+	} {
+		mf := &publicMoneyField{Value: "0", Currency: "CNY", Raw: tc.raw}
+		r, ok := parseCNYRat(mf)
+		if !ok {
+			t.Fatalf("expected parseCNYRat(%q) to succeed", tc.raw)
+		}
+		got, _ := r.Float64()
+		if got != tc.want {
+			t.Fatalf("parseCNYRat(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

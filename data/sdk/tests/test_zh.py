@@ -16,6 +16,7 @@ from miaoqia.sdk.zh import parse_datetime, parse_money
     ("284.863（万元）", "2848630"),
     ("100(元)", "100"),
     ("1.5（人民币亿元）", "150000000"),
+    ("925047800 .00元", "925047800"),
 ])
 def test_money(text, want):
     assert parse_money(text) == (want, "CNY")

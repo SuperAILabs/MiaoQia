@@ -25,7 +25,7 @@ BARE_GENERIC_ORG_SUFFIXES = frozenset({
 
 EMPLOYEE_CHECKUP_TITLE_RE = re.compile(r"(?:员工|职工|干部|人员|全员|劳模|离退休).{0,8}体检|健康体检")
 MEDICAL_DEVICE_TITLE_RE = re.compile(
-    r"医疗设备|医疗器械|医用设备|彩超|(?<![\u4e00-\u9fff])彩超|超声(?!波(?:清洗|流量|探伤|焊接|破碎|萃取))"
+    r"医疗设备|医疗器械|医用设备|彩超|(?<![\u4e00-\u9fff])彩超|超声(?!波(?:清洗|流量|探伤|焊接|破碎|萃取|水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达))"
     r"|磁共振|核磁|(?<![A-Za-z0-9])(?:MRI|DSA)(?![A-Za-z0-9])"
     r"|(?<![A-Za-z0-9])DR(?![A-Za-z0-9])(?!.{0,4}(?:容灾|演练|灾备|备份))"
     r"|(?<![A-Za-z0-9])CT(?![A-Za-z0-9])(?!(?:柜|互感器|/[Pp][Tt]))(?!.{0,4}(?:电流互感|互感器))"
@@ -40,7 +40,8 @@ MEDICAL_PHARMA_VET_TITLE_RE = re.compile(
 NON_MEDICAL_EQUIPMENT_TITLE_RE = re.compile(
     r"(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)"
     r"|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗"
-    r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧防疫"
+    r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗"
+    r"|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)"
 )
 _CLINICAL_MEDICAL_CUE_RE = re.compile(r"医疗|医用|临床|病理|放疗|放射科|影像科|体检")
 HOSPITAL_NON_DEVICE_TITLE_RE = re.compile(
@@ -131,10 +132,14 @@ JUNK_ORG_HEADERS = frozenset({
     "投标人", "投标人名称", "报价人", "报价人名称", "候选人", "候选人名称",
     "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
     "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
-    "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
+    "联系地址", "联系方式", "联系人", "地址", "供应商地址", "中标供应商地址", "成交供应商地址", "候选人地址", "投标人地址",
+    "电话", "邮编", "备注", "序号", "排名", "合计", "小计",
     "预计需求金额", "预计需求金额（万元）", "预计需求金额(万元)", "预算金额",
+    "投标报价（元）", "投标报价(元)", "质量目标", "环保目标（如有）", "安全目标（如有）", "工期（日历天）", "详细评",
+    "工程总承包项目经理", "设计项目负责人", "施工项目负责人", "技术负责人", "施工员", "质量员", "材料员", "资料员", "安全员",
     "包件名称", "标包名称", "分包名称",
 })
+_ESEAL_PLACEHOLDER_RE = re.compile(r"&&&[^&\n]{1,40}&&&")
 _GLUED_ORG_CLAUSE_RE = re.compile(
     r"\s+(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:招标|采购)?(?:项目名称|项目编号|项目概况|项目基本情况|联系方式|联系地址|联系方法)[：:].*$"
 )
@@ -245,6 +250,8 @@ _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
     r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
     r"|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
+    r"|运行维护|运维服务|系统运维|信息化运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
+    r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
 )
 _WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
@@ -381,7 +388,10 @@ def is_junk_org_name(name: str) -> bool:
 
 
 def strip_glued_org_tail(text: str) -> str:
-    cleaned = _GLUED_ORG_CLAUSE_RE.sub("", text).rstrip()
+    cleaned = _ESEAL_PLACEHOLDER_RE.sub("", text)
+    cleaned = _GLUED_ORG_CLAUSE_RE.sub("", cleaned).strip()
+    if (cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith("＜") and cleaned.endswith("＞")):
+        cleaned = cleaned[1:-1].strip()
     if _GLUED_PHONE_RE.search(cleaned):
         if m := _ORG_ENTITY_ANCHOR_RE.search(cleaned):
             cleaned = cleaned[: m.end() - 1].rstrip()
@@ -392,16 +402,37 @@ def clean_org_span(span: Span | None) -> Span | None:
     if span is None:
         return None
     raw = span.text
-    lead = len(raw) - len(raw.lstrip())
-    trimmed = strip_glued_org_tail(raw.strip())
+    lead_ws = len(raw) - len(raw.lstrip())
+    work = raw.lstrip()
+    for _ in range(4):
+        changed = False
+        if (m := _ESEAL_PLACEHOLDER_RE.match(work)):
+            lead_ws += m.end()
+            work = work[m.end() :]
+            extra_ws = len(work) - len(work.lstrip())
+            lead_ws += extra_ws
+            work = work.lstrip()
+            changed = True
+        if (work.startswith("<") and work.rstrip().endswith(">")) or (
+            work.startswith("＜") and work.rstrip().endswith("＞")
+        ):
+            lead_ws += 1
+            work = work[1:].rstrip()[:-1]
+            extra_ws = len(work) - len(work.lstrip())
+            lead_ws += extra_ws
+            work = work.lstrip()
+            changed = True
+        if not changed:
+            break
+    trimmed = strip_glued_org_tail(work)
     if not trimmed or is_junk_org_name(trimmed):
         return None
-    if trimmed != raw and span.block_end is None and raw[lead:].startswith(trimmed):
+    if trimmed != raw and span.block_end is None and raw[lead_ws:].startswith(trimmed):
         return Span(
             text=trimmed,
             block=span.block,
-            char_start=span.char_start + lead,
-            char_end=span.char_start + lead + len(trimmed),
+            char_start=span.char_start + lead_ws,
+            char_end=span.char_start + lead_ws + len(trimmed),
             row=span.row,
             col=span.col,
         )

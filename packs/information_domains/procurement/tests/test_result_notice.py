@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.7"
+    assert ex.version == "0.2.8"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.7"
+    assert ex.version == "0.2.8"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -989,3 +989,74 @@ def test_award_banner_header_noise_guard_and_no_price_tables():
         "云南山泉饮品有限公司",
     ]
     assert not any(w.get("code") == "NO_RESULT" for w in gres.warnings)
+
+
+def test_wave10a_transposed_candidate_guard_eseal_and_category_exclusions():
+    """Wave 10A: parse real transposed candidates, reject un-extractable transposed labels, strip &&& seal / <> wrappers, and exclude non-medical meters / training works."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors._common import classify_title_subject_categories, clean_org_span
+    from miaoqia.sdk.document import Span
+
+    # 1. Real transposed candidate table with column-1/column-2 candidate names + row labels below
+    ex = ResultNoticeExtractor()
+    hubei_transposed = """
+    <html><body>
+      <h1>宜城经济开发区精细化工产业园污水处理厂建设项目EPC总承包中标候选人公示</h1>
+      <p>招标人：&amp;&amp;&amp;招标人盖章位置2&amp;&amp;&amp;宜城经济开发区管委会</p>
+      <table>
+        <tr><td>中标候选人名称</td><td>武汉建工集团股份有限公司</td><td>中建三局集团有限公司</td></tr>
+        <tr><td>投标报价（元）</td><td>265000000.00</td><td>268000000.00</td></tr>
+        <tr><td>质量目标</td><td>合格</td><td>合格</td></tr>
+        <tr><td>工期</td><td>730日历天</td><td>730日历天</td></tr>
+        <tr><td>安全员</td><td>王五</td><td>赵六</td></tr>
+      </table>
+    </body></html>
+    """
+    doc = Document(prod_html(hubei_transposed, "snp_" + "h" * 26))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    assert fact["buyer"]["name_raw"] == "宜城经济开发区管委会"
+    assert [(b["rank"], b["bidder"]["name_raw"], b["price"]["value"]) for b in fact["lots"][0]["bid_results"]] == [
+        (1, "武汉建工集团股份有限公司", "265000000"),
+        (2, "中建三局集团有限公司", "268000000"),
+    ]
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+    # 2. Pure transposed label column without right-side values must NOT turn "投标报价（元）" / "质量目标" into candidates
+    hunan_empty_transposed = """
+    <html><body>
+      <h1>湖南省邵阳市高标准农田建设第2标段中标候选人公示</h1>
+      <p>招标人：&lt;新宁县农业农村局&gt;</p>
+      <table>
+        <tr><td>中标候选人名称</td></tr>
+        <tr><td>投标报价（元）</td></tr>
+        <tr><td>质量目标</td></tr>
+        <tr><td>环保目标（如有）</td></tr>
+        <tr><td>安全员</td></tr>
+      </table>
+    </body></html>
+    """
+    doc2 = Document(prod_html(hunan_empty_transposed, "snp_" + "i" * 26))
+    ctx2 = ExtractionContext(doc2, f"{ex.id}@{ex.version}")
+    res2 = ex.extract(doc2, ctx2)
+    assert res2.facts[0]["buyer"]["name_raw"] == "新宁县农业农村局"
+    assert not res2.facts[0]["lots"][0].get("bid_results")
+
+    # 3. Direct span offset preservation for nested <> and &&& stripping
+    s = Span(text="&&&招标人盖章位置2&&&南京百子城市建设有限公司", block=0, char_start=4, char_end=31)
+    cleaned = clean_org_span(s)
+    assert cleaned is not None and cleaned.text == "南京百子城市建设有限公司"
+    assert s.text[cleaned.char_start - 4 : cleaned.char_end - 4] == "南京百子城市建设有限公司"
+
+    nested = Span(text="<&&&招标人盖章位置2&&&南京百子城市建设有限公司>", block=0, char_start=10, char_end=39)
+    cleaned_nested = clean_org_span(nested)
+    assert cleaned_nested is not None and cleaned_nested.text == "南京百子城市建设有限公司"
+    assert nested.text[cleaned_nested.char_start - 10 : cleaned_nested.char_end - 10] == "南京百子城市建设有限公司"
+
+    # 4. Non-medical ultrasonic water meters / animal hospitals excluded from medical_equipment
+    assert "medical_equipment" not in classify_title_subject_categories("某水务集团智能超声波水表及超声波液位计采购")
+    assert "medical_equipment" not in classify_title_subject_categories("某农业大学动物医院超声影像及检验设备采购")
+    assert "medical_equipment" in classify_title_subject_categories("某人民医院1.5T磁共振及彩超采购")

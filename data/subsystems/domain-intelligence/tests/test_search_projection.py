@@ -1716,3 +1716,109 @@ def test_wave9a_junk_brand_tiny_unit_rate_and_sme_reserved():
         "recorded_at": "2026-12-01T00:00:00Z",
     }
     assert extract_search_metadata_fields(header_noise_winner)["winners"] == ["津东电缆有限公司"]
+
+
+def test_wave10a_losing_bidder_hygiene_brands_categories_and_spaced_money():
+    """Wave 10A projection parity: exclude is_winner=False, project pp_* winners/award_amount, clean &&&/<>/consortium/dash names, unify Fuji Xerox, and fix spaced zero money."""
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    fact = {
+        "id": "ntc_" + "X" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "procurement_category": "works",
+        "title": {"value": "南京市建邺区市政道路及信息化系统运维服务及继续教育培训项目"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}, {"category": {"code": "it_software"}}],
+        "buyer": {"name_raw": "&&&招标人盖章位置2&&&南京百子城市建设有限公司"},
+        "lots": [{
+            "lot_key": "1",
+            "items": [{"name": {"value": "复合机"}, "brand_required": {"value": "Fuji Xerox / Epson"}}],
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "rank": 1, "price_kind": "total",
+                 "price": {"value": "0", "currency": "CNY", "raw": "925047800 .00元"},
+                 "bidder": {"name_raw": "<【联合体】中建三局第二建设工程有限责任公司-中外建华诚工程技术集团有限公司对项目F0SG202600567投标>"}},
+                {"stage": "award", "is_winner": False, "rank": 2, "price_kind": "total",
+                 "price": {"value": "930000000", "currency": "CNY", "raw": "930000000元"},
+                 "bidder": {"name_raw": "未中标陪跑公司"}},
+                {"stage": "award", "is_winner": True, "rank": 3,
+                 "bidder": {"name_raw": "中标供应商地址"}},
+            ],
+        }],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    meta = extract_search_metadata_fields(fact)
+    curr = extract_notice_current(fact, source_id="beijing-ggzy")
+    assert meta["buyer"] == "南京百子城市建设有限公司" and curr["buyer_name"] == "南京百子城市建设有限公司"
+    assert meta["winners"] == ["中建三局第二建设工程有限责任公司", "中外建华诚工程技术集团有限公司"]
+    assert curr["winner_names"] == ["中建三局第二建设工程有限责任公司", "中外建华诚工程技术集团有限公司"]
+    assert "未中标陪跑公司" not in meta["winners"]
+    assert "中标供应商地址" not in meta["winners"]
+    assert meta["award_amount_cny"] == 925047800.0 and curr["award_amount_cny"] == 925047800.0
+    assert meta["procurement_category"] == "services" and curr["procurement_category"] == "services"
+    assert meta["brands"] == ["富士施乐", "爱普生"]
+
+    # Non-medical ultrasonic water meter title drops medical_equipment
+    meter_fact = {
+        "id": "ntc_" + "Y" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某水务公司智能超声波水表采购公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}, {"category": {"code": "municipal_infrastructure"}}],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(meter_fact)["categories"] == ["municipal_infrastructure"]
+
+    # pp_* procurement_project lot winners & award_amount projection (including awarded_items)
+    pp_fact = {
+        "id": "pp_" + "P" * 26,
+        "version": 1,
+        "stage": "contracted",
+        "title": {"value": "某医院彩超设备采购项目"},
+        "lots": [{
+            "lot_key": "1",
+            "award_amount": {"value": "3351403.26", "currency": "CNY", "raw": "3351403.26元"},
+            "winners": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "上海市建工设计研究总院有限公司"},
+                "awarded_items": [{
+                    "name": {"value": "数字化多普勒超声诊断仪"},
+                    "brand": {"value": "迈瑞"},
+                    "categories": [{"code": "medical_equipment"}],
+                }],
+            }],
+        }],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    pp_meta = extract_search_metadata_fields(pp_fact)
+    assert pp_meta["winners"] == ["上海市建工设计研究总院有限公司"]
+    assert pp_meta["award_amount_cny"] == 3351403.26
+    assert pp_meta["effective_amount_cny"] == 3351403.26
+    assert pp_meta["categories"] == ["medical_equipment"]
+    assert pp_meta["brands"] == ["迈瑞"]
+
+    # Trailing-space decimal repair ("925047800. 00元")
+    spaced_trail = {
+        "id": "ntc_" + "Z" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某工程中标公告"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "price_kind": "total",
+                "bidder": {"name_raw": "某建设集团有限公司"},
+                "price": {"value": "0", "currency": "CNY", "raw": "925047800. 00元"},
+            }],
+        }],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(spaced_trail)["award_amount_cny"] == 925047800.0
