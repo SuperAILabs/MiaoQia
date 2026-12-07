@@ -269,12 +269,12 @@ portals:
     verticals: [construction_epc, gov_procurement, transport_water, general_goods_services]
     primary_domain: njggzy.nanjing.gov.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://njggzy.nanjing.gov.cn/njweb/", list_url: "https://njggzy.nanjing.gov.cn/njweb/zfcg/goverPurchase.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 /njweb/ (41KB, zero WAF)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_subpage_api_check", recheck_after: null }
-    priority: P2
-    notes: "江苏省级已 Tier S 跑通，南京按需补充细节或以省平台汇总覆盖。"
+    status: active
+    linked_source_id: nanjing-ggzy
+    tech: { engine_family: epoint_webbuilder, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: true }, endpoints: { home_url: "https://njggzy.nanjing.gov.cn/njweb/", list_url: "https://njggzy.nanjing.gov.cn/njweb/zfcg/067001/067001001/moreinfozfcg.html", list_method: GET, detail_url_pattern: "https://njggzy.nanjing.gov.cn/njweb/zfcg/{cat}/{yyyymmdd}/{id}.html", sample_detail_url: "https://njggzy.nanjing.gov.cn/njweb/zfcg/067001/067001001/20261207/3a24163dd57244079fb11a195d97ce3d.html" } }
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "HTTP 200 /njweb/ (41KB, zero WAF)", cn_vps_result: "HTTP 200 across 5 static EpointWebBuilder ZFCG channels (10 items/page + N.html pagination + .article-info detail; CDATA normalized)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "Wave 11B 已接入 nanjing-ggzy（5 条 ZFCG 静态栏目，不含 JS 渲染的 fjsz/jtsw）。"
 
   - portal_id: city-qingdao-ggzy
     name: 青岛市公共资源交易电子服务系统

@@ -13,7 +13,7 @@ from miaoqia.sdk.source_html import HtmlElement, serialize
 
 from . import html_text
 from .ccgp_http import (
-    checked_html, official_url, publication_date, require_official, response_html, visible_text,
+    checked_html, official_url, publication_date, require_official, visible_text,
 )
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -221,14 +221,22 @@ class _PaginatedHtmlBoard:
                     break
         return prefix_parts
 
+    @classmethod
+    def _clean_raw_html(cls, source: str) -> str:
+        return source
+
+    @classmethod
+    def _parse_html_text(cls, source: str) -> HtmlElement:
+        return checked_html(cls._clean_raw_html(source))
+
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)
         if self.detail_address(response.url) is None:
             raise ValueError(f"response outside {self.source_id} detail route")
-        self._extract_body(response_html(response))
+        self._extract_body(self._parse_html_text(html_text(response)))
 
     def to_html(self, raw: bytes) -> str:
-        return self._extract_body(checked_html(raw.decode("utf-8")))
+        return self._extract_body(self._parse_html_text(raw.decode("utf-8")))
 
 
 class ChinaTenderSoe(_PaginatedHtmlBoard):
@@ -429,9 +437,163 @@ class BeijingCcgp(_PaginatedHtmlBoard):
         return parts
 
 
+class FudanCggg(_PaginatedHtmlBoard):
+    """复旦大学采购与招标管理中心（WebPlus 静态 HTML 列表与正文，跳过外链 _redirect）。"""
+
+    source_id = "fudan-cggg"
+    origin = "https://czzx.fudan.edu.cn"
+    page_size = 10
+    channel_bases = {
+        "goods-tenders": "/hwl",
+        "goods-results": "/hwl_39574",
+        "services-tenders": "/fwl",
+        "services-results": "/fwl_39575",
+        "works-tenders": "/gcl",
+        "works-results": "/gcl_39576",
+        "single-source": "/dylyshqgs_39584",
+    }
+    row_xpath = "//li[contains(concat(' ', normalize-space(@class), ' '), ' news ')]"
+    detail_path_pattern = re.compile(
+        r"/(?P<category>[0-9a-f]{2}/[0-9a-f]{2})/(?P<notice_id>c\d+a\d+)/page\.htm"
+    )
+    body_class_tokens = ("wp_articlecontent",)
+    strip_xpaths = (".//style", ".//script")
+
+    def _page_filename(self, page: int) -> str:
+        return "list.htm" if page == 1 else f"list{page}.htm"
+
+    def _page_from_path(self, channel: str, path: str) -> int | None:
+        base = re.escape(self._channel_base(channel))
+        if re.fullmatch(rf"{base}/list\.htm", path):
+            return 1
+        match = re.fullmatch(rf"{base}/list([1-9][0-9]{{0,5}})\.htm", path)
+        return int(match.group(1)) if match is not None else None
+
+    def notice_key(self, address: SplitResult) -> str | None:
+        match = self.detail_path_pattern.fullmatch(address.path)
+        return match.group("notice_id") if match is not None else None
+
+    @classmethod
+    def _body_prefix_parts(cls, doc: HtmlElement, body: HtmlElement) -> list[str]:
+        parts: list[str] = []
+        if not body.xpath(".//h1"):
+            for node in doc.xpath("//h1[contains(concat(' ', normalize-space(@class), ' '), ' arti_title ')]"):
+                title = " ".join(visible_text(node).split())
+                if title:
+                    parts.append(f"<h1>{escape(title)}</h1>")
+                    break
+        if "发布时间" not in visible_text(body):
+            for node in doc.xpath("//span[contains(concat(' ', normalize-space(@class), ' '), ' arti_update ')]"):
+                meta_text = " ".join(visible_text(node).split())
+                if (m := re.search(r"(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", meta_text)):
+                    parts.append(f"<p>发布时间：{escape(m.group(1))}</p>")
+                    break
+        return parts
+
+
+class NanjingGgzy(_PaginatedHtmlBoard):
+    """南京市公共资源交易平台（EpointWebBuilder 政府采购静态 HTML 列表与正文）。"""
+
+    source_id = "nanjing-ggzy"
+    origin = "https://njggzy.nanjing.gov.cn"
+    page_size = 10
+    channel_bases = {
+        "tenders": "/njweb/zfcg/067001/067001001",
+        "amendments": "/njweb/zfcg/067001/067001002",
+        "awards": "/njweb/zfcg/067002/067002001",
+        "terminations": "/njweb/zfcg/067002/067002002",
+        "contracts": "/njweb/zfcg/067007",
+    }
+    channel_page1 = {
+        "tenders": "moreinfozfcg.html",
+        "amendments": "moreinfozfcg.html",
+        "awards": "moreinfozfcg2.html",
+        "terminations": "moreinfozfcg2.html",
+        "contracts": "moreinfozfcg3.html",
+    }
+    row_xpath = "//li[contains(concat(' ', normalize-space(@class), ' '), ' ewb-info-item2 ')]"
+    detail_path_pattern = re.compile(
+        r"/njweb/zfcg/(?P<category>(?:067001/06700100[12]|067002/06700200[12]|067007))/20\d{6}/(?P<notice_id>[0-9a-fA-F]{16,64})\.html"
+    )
+    body_class_tokens = ("article-info",)
+    strip_xpaths = (
+        ".//style",
+        ".//script",
+        ".//span[a[contains(@href,'window.print')]]",
+    )
+    _ONCLICK_URL_RE = re.compile(r"window\.open\(\s*['\"]([^'\"]+)['\"]")
+
+    def _page_filename(self, page: int, channel: str = "tenders") -> str:
+        if page == 1:
+            return self.channel_page1[channel]
+        return f"{page}.html"
+
+    def _page_url(self, channel: str, page: int) -> str:
+        return f"{self.origin}{self._channel_base(channel)}/{self._page_filename(page, channel)}"
+
+    def _page_from_path(self, channel: str, path: str) -> int | None:
+        base = re.escape(self._channel_base(channel))
+        p1 = re.escape(self.channel_page1[channel])
+        if re.fullmatch(rf"{base}/{p1}", path):
+            return 1
+        match = re.fullmatch(rf"{base}/([1-9][0-9]{{0,5}})\.html", path)
+        return int(match.group(1)) if match is not None else None
+
+    def _has_next_page(self, doc: HtmlElement, current: int) -> bool:
+        target = f"/{current + 1}.html"
+        for node in doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-page ')]//a[@onclick or @href]"):
+            for attr in ("onclick", "href"):
+                val = node.get(attr) or ""
+                if target in val:
+                    return True
+        return any(
+            target in " ".join(node.itertext())
+            for node in doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-page ')]//span")
+        )
+
+    def notice_key(self, address: SplitResult) -> str | None:
+        match = self.detail_path_pattern.fullmatch(address.path)
+        if match is None:
+            return None
+        cat = match.group("category").replace("/", "-")
+        return f"{cat}-{match.group('notice_id')}"
+
+    def _pick_row_match(self, row: HtmlElement) -> tuple[SplitResult, str, str] | None:
+        onclick = row.get("onclick") or ""
+        m = self._ONCLICK_URL_RE.search(onclick)
+        if m is None:
+            return None
+        detail = self.detail_address(m.group(1))
+        if detail is None:
+            return None
+        key = self.notice_key(detail)
+        if not key:
+            return None
+        title = ""
+        cols = row.xpath("./div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-info-num2 ')]//p")
+        if len(cols) >= 2:
+            title = (cols[1].get("title") or visible_text(cols[1])).strip()
+        if not title:
+            for p in cols:
+                cand = (p.get("title") or visible_text(p)).strip()
+                if cand and not cand.startswith("JSZC-") and publication_date(cand) is None and not cand.isdigit():
+                    if len(cand) > len(title):
+                        title = cand
+        if not title:
+            return None
+        return (detail, key, title)
+
+    @classmethod
+    def _clean_raw_html(cls, source: str) -> str:
+        # 南京从江苏省采同步的 JSZC 正文带有未闭合 <![CDATA[，若直接交给 lxml HTML 会将整段正文吞为注释。
+        return source.replace("<![CDATA[", "").replace("]]>", "")
+
+
 china_tender_html = ChinaTenderSoe().to_html
 csg_bidding_html = CsgBiddingSoe().to_html
 shijiazhuang_ggzy_html = ShijiazhuangGgzy().to_html
 chnenergy_bidding_html = ChnEnergyBidding().to_html
 beijing_ggzy_html = BeijingGgzy().to_html
 beijing_ccgp_html = BeijingCcgp().to_html
+fudan_cggg_html = FudanCggg().to_html
+nanjing_ggzy_html = NanjingGgzy().to_html

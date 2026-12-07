@@ -82,6 +82,7 @@ _REGIONAL_GGZY_MIRROR_SOURCES = (
     "shanxi-prec",
     "shenzhen-ggzy",
     "zhejiang-ggzy",
+    "nanjing-ggzy",
 )
 _REGIONAL_GGZY_MIRROR_SET = frozenset(_REGIONAL_GGZY_MIRROR_SOURCES)
 _MIRROR_ANCILLARY_RE = re.compile(

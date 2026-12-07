@@ -192,3 +192,11 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.soe_and_north_html:beijing_ccgp_html
+  - source_id: fudan-cggg
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:fudan_cggg_html
+  - source_id: nanjing-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:nanjing_ggzy_html

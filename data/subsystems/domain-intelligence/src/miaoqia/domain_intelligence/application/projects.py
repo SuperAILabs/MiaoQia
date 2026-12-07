@@ -114,6 +114,8 @@ _FALLBACK_PROCUREMENT_SOURCE_IDS = (
     "shenzhen-ggzy",
     "zhejiang-ggzy",
     "beijing-ccgp",
+    "fudan-cggg",
+    "nanjing-ggzy",
 )
 
 

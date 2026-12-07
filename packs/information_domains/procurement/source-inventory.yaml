@@ -157,6 +157,14 @@ sources:
   readiness_gap: public_notice_detail_loading_shell
   owner: 数据负责人
   priority: pending_review
+- source_id: fudan-cggg
+  name: 复旦大学采购与招标管理中心
+  base_url: https://czzx.fudan.edu.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P1
 - source_id: hefei-ggzy-engineer
   name: 合肥公共资源交易中心
   base_url: https://ggzy.hefei.gov.cn/
@@ -282,6 +290,14 @@ sources:
   readiness_gap: attachment_coverage_and_correction_linkage_unverified
   owner: 数据负责人
   priority: pending_review
+- source_id: nanjing-ggzy
+  name: 南京市公共资源交易平台
+  base_url: https://njggzy.nanjing.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P1
 - source_id: national-public-resources
   name: 国家公共资源交易平台-交易公告
   base_url: https://www.ggzy.gov.cn/

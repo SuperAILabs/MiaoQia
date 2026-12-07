@@ -381,8 +381,8 @@ portals:
     verticals: [university_lab, medical_equipment, it_security, construction_epc]
     primary_domain: czzx.fudan.edu.cn
     alt_domains: []
-    status: ready_cn_verified
-    linked_source_id: null
+    status: active
+    linked_source_id: fudan-cggg
     tech:
       engine_family: webplus_sudy
       access_mode: http_html

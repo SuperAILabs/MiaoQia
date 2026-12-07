@@ -57,12 +57,12 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: www.ccgp-tianjin.gov.cn
     alt_domains: []
-    status: partial_needs_1step
+    status: deferred_access_review
     linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-tianjin.gov.cn/", list_url: "http://www.ccgp-tianjin.gov.cn/portal/topicView.do?method=view&view=Infor&id=1665&ver=2&st=1", list_method: GET, detail_url_pattern: "http://www.ccgp-tianjin.gov.cn/viewer.do?id={id}&ver=2", sample_detail_url: "http://www.ccgp-tianjin.gov.cn/viewer.do?id=1094679884&ver=2" } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "LIST 200 (52 links) + viewer.do 200 (4,104 chars medical detail)", cn_vps_result: "LIST HTTP 200 (52,840B); viewer.do redirected to documentView.do with chars=4", detail_verified: false, blocker_reason: "cn_vps_detail_redirect_empty_4chars", recheck_after: null }
+    tech: { engine_family: custom_html, access_mode: auth_or_challenge_gated, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-tianjin.gov.cn/", list_url: "http://www.ccgp-tianjin.gov.cn/portal/topicView.do?method=view&view=Infor&id=1665&ver=2&st=1", list_method: GET, detail_url_pattern: "http://www.ccgp-tianjin.gov.cn/viewer.do?id={id}&ver=2", sample_detail_url: "http://www.ccgp-tianjin.gov.cn/viewer.do?id=1094679884&ver=2" } }
+    probes: { last_probed_at: "2026-12-08", local_mac_result: "LIST 200 (52 links) + viewer.do 200 (4,104 chars medical detail)", cn_vps_result: "LIST HTTP 200; both /viewer.do?id=...&ver=2 and /portal/documentView.do return 出错信息 without valid session", detail_verified: false, blocker_reason: "session_gated_viewer_do", recheck_after: "2027-02-01" }
     priority: P1
-    notes: "本地 viewer.do 返回 4,104 字符三甲耳鼻喉医疗正文，但 CN-VPS 重定向到 documentView.do 仅 4 字符；需核查 CN-VPS 详情参数。"
+    notes: "CN-VPS 上 viewer.do / documentView.do 均返回 出错信息，属于会话/鉴权门控，按合规门控策略暂缓评审。"
 
   # ==================== 3. 河北省 (130000) ====================
   - portal_id: prov-hebei-ggzy

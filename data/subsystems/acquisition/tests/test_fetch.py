@@ -398,7 +398,7 @@ def test_repository_declarations_load():
         "jiangsu-ggzy-construction", "changzhou-ggzy",
         "china-tender-soe", "csg-bidding", "shijiazhuang-ggzy-construction", "chnenergy-bidding",
         "jsjyztb-web-list", "zhejiang-government-procurement", "beijing-ggzy",
-        "shenzhen-ggzy", "beijing-ccgp",
+        "shenzhen-ggzy", "beijing-ccgp", "fudan-cggg", "nanjing-ggzy",
     }
     assert declared["anhui-government-procurement-spa"].access.min_interval_seconds >= 10
 
