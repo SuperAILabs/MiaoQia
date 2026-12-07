@@ -64,6 +64,30 @@ sources:
   readiness_gap: browser_rendered_notice_capture_required
   owner: 数据负责人
   priority: pending_review
+- source_id: changzhou-ggzy
+  name: 常州市公共资源交易平台
+  base_url: https://ggzy.changzhou.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: china-tender-soe
+  name: 通用技术集团电子招投标平台
+  base_url: https://www.china-tender.com.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: chnenergy-bidding
+  name: 国家能源e购-招标公告
+  base_url: https://www.chnenergybidding.com.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: chongqing-government-procurement-spa
   name: 重庆市政府采购网-采购公告栏目（SPA）
   base_url: https://www.ccgp-chongqing.gov.cn/
@@ -100,6 +124,14 @@ sources:
   readiness_gap: intermittent_detail_transport_and_attachment_coverage_unverified
   owner: 数据负责人
   priority: pending_review
+- source_id: csg-bidding
+  name: 中国南方电网供应链统一服务平台
+  base_url: https://www.bidding.csg.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: crecgec-home
   name: 中铁鲁班商务网
   base_url: https://www.crecgec.com/
@@ -172,6 +204,14 @@ sources:
   readiness_gap: attachment_download_and_correction_linkage_unverified
   owner: 数据负责人
   priority: pending_review
+- source_id: jiangsu-ggzy-construction
+  name: 江苏省公共资源交易平台
+  base_url: https://jsggzy.jszwfw.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: jiangxi-ggzy-announcements
   name: 江西省公共资源交易平台-交易公告
   base_url: https://www.jxsggzy.cn/
@@ -302,6 +342,14 @@ sources:
   readiness_gap: rolling_history_depth_attachment_and_correction_linkage_unverified
   owner: 数据负责人
   priority: pending_review
+- source_id: shijiazhuang-ggzy-construction
+  name: 石家庄市公共资源交易平台-工程招标
+  base_url: https://www.sjzsggzyjyzx.org.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: sichuan-ggzy-construction
   name: 四川省公共资源交易信息网-工程建设公告
   base_url: https://ggzyjy.sc.gov.cn/

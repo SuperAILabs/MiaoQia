@@ -148,3 +148,27 @@ documents:
     live_parse: false
     media_type: application/json
     adapter: miaoqia_pack_procurement.sources.trade_api:ymzec_html
+  - source_id: jiangsu-ggzy-construction
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:jiangsu_ggzy_html
+  - source_id: changzhou-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:changzhou_ggzy_html
+  - source_id: china-tender-soe
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:china_tender_html
+  - source_id: csg-bidding
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:csg_bidding_html
+  - source_id: shijiazhuang-ggzy-construction
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:shijiazhuang_ggzy_html
+  - source_id: chnenergy-bidding
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:chnenergy_bidding_html

@@ -1,0 +1,242 @@
+"""Jiangsu provincial and Changzhou municipal Epoint ES public-resources adapters."""
+from __future__ import annotations
+
+from datetime import date
+from html import escape
+import json
+import re
+from urllib.parse import SplitResult
+
+from miaoqia.acquisition.api.handlers import (
+    DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, OffsetPage, Window,
+)
+from miaoqia.sdk.source_html import HtmlElement, serialize
+
+from .ccgp_http import (
+    checked_html, official_url, require_official, response_html, visible_text,
+)
+from .regional_works import _date, _json_object, _json_response, _json_rows
+
+_NOTICE_ID = r"[0-9A-Za-z_-]{8,64}"
+
+
+def _clean_epoint_title(raw: object) -> str:
+    if not isinstance(raw, str):
+        return ""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    if "<" in stripped and ">" in stripped:
+        node = checked_html(f"<span>{stripped}</span>")
+        return re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+    return stripped
+
+
+class _JiangsuEpointBase:
+    """Shared Epoint ES full-text search + static HTML detail adapter."""
+
+    contract_version = 2
+    windowed = True
+    page_size = 10
+    list_path = "/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew"
+    detail_prefix = "/jyxx"
+    time_field = "infodate"
+    sort_field = "infodate"
+    date_fields: tuple[str, ...] = ("infodate", "webdate", "showdate")
+    channel_categories: dict[str, str] = {}
+
+    @property
+    def channels(self) -> tuple[str, ...]:
+        return tuple(self.channel_categories)
+
+    def _category_code(self, channel: str) -> str:
+        code = self.channel_categories.get(channel)
+        if code is None:
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        return code
+
+    def _detail_pattern(self, channel: str) -> re.Pattern[str]:
+        code = re.escape(self._category_code(channel))
+        prefix = re.escape(self.detail_prefix)
+        return re.compile(rf"{prefix}/(?P<category>{code}(?:/[0-9]+)*)/20\d{{6}}/(?P<notice_id>{_NOTICE_ID})\.html")
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        code = self._category_code(channel)
+        if type(page) is not int or page < 1:
+            raise ValueError(f"invalid page {page!r} for {self.source_id}")
+        payload = {
+            "token": "",
+            "pn": (page - 1) * self.page_size,
+            "rn": self.page_size,
+            "sdt": "",
+            "edt": "",
+            "wd": "",
+            "inc_wd": "",
+            "exc_wd": "",
+            "fields": "title",
+            "cnum": "",
+            "sort": json.dumps({self.sort_field: "0"}, ensure_ascii=False, separators=(",", ":")),
+            "ssort": "title",
+            "cl": 500,
+            "terminal": "",
+            "condition": [
+                {"fieldName": "categorynum", "isLike": True, "likeType": 2, "equal": code},
+            ],
+            "time": [
+                {
+                    "fieldName": self.time_field,
+                    "startTime": f"{window.since.isoformat()} 00:00:00",
+                    "endTime": f"{window.until.isoformat()} 23:59:59",
+                },
+            ],
+            "highlights": "",
+            "statistics": None,
+            "unionCondition": None,
+            "accuracy": "",
+            "noParticiple": "0",
+            "searchRange": None,
+            "isBusiness": "1",
+        }
+        return FetchRequest.post_json(
+            self.origin + self.list_path,
+            payload,
+            headers=(("Accept", "application/json"),),
+        )
+
+    def _row_date(self, row: dict) -> date | None:
+        for key in self.date_fields:
+            parsed = _date(row.get(key))
+            if parsed is not None:
+                return parsed
+        return None
+
+    def detail_address(self, href: str, channel: str | None = None) -> SplitResult | None:
+        address = official_url(self.origin, self.origin, href)
+        if address is None or address.query or address.fragment:
+            return None
+        if channel is not None:
+            return address if self._detail_pattern(channel).fullmatch(address.path) else None
+        for ch in self.channel_categories:
+            if self._detail_pattern(ch).fullmatch(address.path):
+                return address
+        return None
+
+    def notice_key(self, address: SplitResult, channel: str | None = None) -> str | None:
+        patterns = (
+            [self._detail_pattern(channel)]
+            if channel is not None
+            else [self._detail_pattern(ch) for ch in self.channel_categories]
+        )
+        for pattern in patterns:
+            match = pattern.fullmatch(address.path)
+            if match is not None:
+                return match.group("notice_id")
+        return None
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        code = self._category_code(channel)
+        address = require_official(self.origin, response)
+        if address.path != self.list_path or address.query or address.fragment:
+            raise ValueError(f"response outside {self.source_id} listing route")
+        body = _json_response(response, accept_html_label=True)
+        result = _json_object(body.get("result"))
+        total = result.get("totalcount")
+        rows = _json_rows(result.get("records"))
+        if type(total) is not int or total < 0:
+            raise ValueError(f"invalid totalcount in {self.source_id} response")
+        offset = OffsetPage(total, self.page_size, len(rows))
+        refs: dict[str, DetailRef] = {}
+        for row in rows:
+            href = row.get("linkurl") or row.get("infourl")
+            title = _clean_epoint_title(row.get("title") or row.get("titlenew"))
+            row_cat = row.get("categorynum")
+            if isinstance(row_cat, str) and row_cat and not row_cat.startswith(code):
+                raise ValueError(f"unexpected categorynum {row_cat!r} for channel {channel!r}")
+            detail = self.detail_address(href, channel) if isinstance(href, str) else None
+            key = self.notice_key(detail, channel) if detail is not None else None
+            published = self._row_date(row)
+            if detail is None or key is None or published is None or not title:
+                raise ValueError(f"invalid {self.source_id} announcement row")
+            refs.setdefault(key, DetailRef(key, detail.geturl(), published, title))
+        return ListPage(tuple(refs.values()), False, offset=offset)
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        self._category_code(channel)
+        address = self.detail_address(ref.source_url, channel)
+        if address is None or self.notice_key(address, channel) != ref.source_key:
+            raise ValueError(f"invalid {self.source_id} detail reference")
+        return (DetailFetch(ref.source_key, FetchRequest("GET", address.geturl())),)
+
+    @classmethod
+    def _extract_body(cls, doc: HtmlElement) -> str:
+        rights = doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-right ')]")
+        body = next((node for node in rights if visible_text(node)), None)
+        if body is None:
+            mains = doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-main ')]")
+            body = next((node for node in mains if visible_text(node)), None)
+        if body is None:
+            raise ValueError(f"missing {cls.source_id} notice content container")
+
+        prefix_parts: list[str] = []
+        if not body.xpath(".//h1|.//h2|.//h3"):
+            headings = doc.xpath(
+                "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-main ')]"
+                "//*[self::h1 or self::h2 or self::h3]|//h1|//h2|//h3"
+            )
+            heading = next((visible_text(h).strip() for h in headings if visible_text(h).strip()), "")
+            if heading:
+                prefix_parts.append(f"<h1>{escape(heading)}</h1>")
+
+        info_nodes = doc.xpath(
+            "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') "
+            "or contains(concat(' ', normalize-space(@class), ' '), ' info-sources ')]"
+        )
+        for info in info_nodes:
+            if not body.xpath(".//*[self::div or self::p][contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') or contains(concat(' ', normalize-space(@class), ' '), ' info-sources ')]"):
+                info_text = visible_text(info).strip()
+                if info_text:
+                    prefix_parts.append(f"<p>{escape(info_text)}</p>")
+                    break
+
+        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+
+    def check_detail(self, response: FetchResponse) -> None:
+        require_official(self.origin, response)
+        if self.detail_address(response.url) is None:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._extract_body(response_html(response))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._extract_body(checked_html(raw.decode("utf-8")))
+
+
+class JiangsuGgzy(_JiangsuEpointBase):
+    source_id = "jiangsu-ggzy-construction"
+    origin = "https://jsggzy.jszwfw.gov.cn"
+    detail_prefix = "/jyxx"
+    time_field = "infodate"
+    sort_field = "infodatepx"
+    date_fields = ("infodatepx", "infodate", "webdate")
+    channel_categories = {
+        "works": "003001",
+        "transport-water": "003002",
+        "gov-procurement": "003004",
+    }
+
+
+class ChangzhouGgzy(_JiangsuEpointBase):
+    source_id = "changzhou-ggzy"
+    origin = "https://ggzy.changzhou.gov.cn"
+    detail_prefix = "/jyzx"
+    time_field = "webdate"
+    sort_field = "webdate"
+    date_fields = ("webdate", "infodate", "showdate")
+    channel_categories = {
+        "works": "001001",
+        "misc-trade": "001002",
+        "gov-procurement": "001003",
+    }
+
+
+jiangsu_ggzy_html = JiangsuGgzy().to_html
+changzhou_ggzy_html = ChangzhouGgzy().to_html

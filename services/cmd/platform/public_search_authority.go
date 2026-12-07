@@ -663,36 +663,39 @@ func isSixDigits(s string) bool {
 }
 
 var sourceFallbackRegion = map[string]string{
-	"anhui-ggzy-construction":             "340000",
-	"anhui-government-procurement-spa":    "340000",
-	"chongqing-ggzy-trade-014":            "500000",
-	"guangxi-government-procurement":      "450000",
-	"guizhou-government-procurement":      "520000",
-	"hefei-ggzy-engineer":                 "340100",
-	"henan-ggzy-homepage-direct":          "410000",
-	"henan-government-procurement-home":   "410000",
-	"hubei-ggzy-construction":             "420000",
+	"anhui-ggzy-construction":               "340000",
+	"anhui-government-procurement-spa":      "340000",
+	"changzhou-ggzy":                        "320400",
+	"chongqing-ggzy-trade-014":              "500000",
+	"guangxi-government-procurement":        "450000",
+	"guizhou-government-procurement":        "520000",
+	"hefei-ggzy-engineer":                   "340100",
+	"henan-ggzy-homepage-direct":            "410000",
+	"henan-government-procurement-home":     "410000",
+	"hubei-ggzy-construction":               "420000",
 	"hubei-government-procurement-homepage": "420000",
-	"hunan-ggzy-construction":             "430000",
-	"hunan-government-procurement":        "430000",
-	"jiangxi-ggzy-announcements":          "360000",
-	"js-218-206-153-6-trade":              "320000",
-	"jsjyztb-web-list":                    "320623",
-	"luzhou-ggzy-tzgg":                    "510500",
-	"scbid-zbxx":                          "510000",
-	"shaanxi-ggzy-construction":           "610000",
-	"shaanxi-government-procurement":      "610000",
-	"shanghai-government-procurement":     "310000",
-	"shanxi-government-procurement":       "140000",
-	"shanxi-prec":                         "140000",
-	"sichuan-ggzy-construction":           "510000",
-	"suzhou-ggzy-trade":                   "320500",
-	"tibet-ggzy-construction":             "540000",
-	"tibet-government-procurement-home":   "540000",
-	"xinjiang-ggzy-construction":          "650000",
-	"xinjiang-government-procurement-home": "650000",
-	"xuzhou-ggzy":                         "320300",
-	"ygcgfwpt-transaction":                "361100",
+	"hunan-ggzy-construction":               "430000",
+	"hunan-government-procurement":          "430000",
+	"jiangsu-ggzy-construction":             "320000",
+	"jiangxi-ggzy-announcements":            "360000",
+	"js-218-206-153-6-trade":                "320000",
+	"jsjyztb-web-list":                      "320623",
+	"luzhou-ggzy-tzgg":                      "510500",
+	"scbid-zbxx":                            "510000",
+	"shaanxi-ggzy-construction":             "610000",
+	"shaanxi-government-procurement":        "610000",
+	"shanghai-government-procurement":       "310000",
+	"shanxi-government-procurement":         "140000",
+	"shanxi-prec":                           "140000",
+	"shijiazhuang-ggzy-construction":        "130100",
+	"sichuan-ggzy-construction":             "510000",
+	"suzhou-ggzy-trade":                     "320500",
+	"tibet-ggzy-construction":               "540000",
+	"tibet-government-procurement-home":     "540000",
+	"xinjiang-ggzy-construction":            "650000",
+	"xinjiang-government-procurement-home":  "650000",
+	"xuzhou-ggzy":                           "320300",
+	"ygcgfwpt-transaction":                  "361100",
 }
 
 func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
@@ -741,41 +744,41 @@ func regionMatches(factCode, queryCode string) bool {
 }
 
 var (
-	maxAuthorityCNYRat      = new(big.Rat).SetInt64(50_000_000_000)
-	minWanyuanTypoCNYRat    = new(big.Rat).SetInt64(10_000_000_000)
-	serviceBudgetOutlierRat = new(big.Rat).SetInt64(500_000_000)
-	smallFacilityOutlierRat = new(big.Rat).SetInt64(2_000_000_000)
-	oneCNYRat               = big.NewRat(1, 1)
-	hundredCNYRat           = big.NewRat(100, 1)
-	thousandCNYRat          = big.NewRat(1000, 1)
-	fiveRat                 = big.NewRat(5, 1)
-	wanyuanTypoPattern      = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
-	unitRatePrefixRe        = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
-	unitRateInlineRe        = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
-	totalInvestRawRe        = regexp.MustCompile(`总投资|概算总投资`)
+	maxAuthorityCNYRat         = new(big.Rat).SetInt64(50_000_000_000)
+	minWanyuanTypoCNYRat       = new(big.Rat).SetInt64(10_000_000_000)
+	serviceBudgetOutlierRat    = new(big.Rat).SetInt64(500_000_000)
+	smallFacilityOutlierRat    = new(big.Rat).SetInt64(2_000_000_000)
+	oneCNYRat                  = big.NewRat(1, 1)
+	hundredCNYRat              = big.NewRat(100, 1)
+	thousandCNYRat             = big.NewRat(1000, 1)
+	fiveRat                    = big.NewRat(5, 1)
+	wanyuanTypoPattern         = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
+	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
+	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
+	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
 	pureGuardEscortTitleRe     = regexp.MustCompile(`(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包`)
 	itWeakCurrentCueRe         = regexp.MustCompile(`视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房`)
 	nonMedicalEquipmentTitleRe = regexp.MustCompile(`(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧防疫`)
 	clinicalMedicalCueRe       = regexp.MustCompile(`医疗|医用|临床|病理|放疗|放射科|影像科|体检`)
-	pureEngServiceTitleRe   = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划`)
-	worksConstructionExempt = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
-	epcTailServiceRe        = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
-	jointWorksSupRe         = regexp.MustCompile(`施工[及、与]监理`)
-	resultAmendTitleRe      = regexp.MustCompile(`(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告`)
-	lot1OrUnitRawRe         = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
-	multiLotLeadStripRe     = regexp.MustCompile(`^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*`)
-	multiLotMarkerRe        = regexp.MustCompile(`(?:第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+)`)
-	multiLotAmountRe        = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
-	multiLotUnitRateAfterRe = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
-	worksInferTitleRe       = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设`)
-	servicesInferTitleRe    = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目`)
-	goodsInferTitleRe       = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜`)
-	goodsExcludeRe          = regexp.MustCompile(`施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
-	smallFacilityTitleRe    = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
-	majorInfraExemptRe      = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
-	oemAuthReqPosRe         = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
-	oemAuthReqNegRe         = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
-	minValidPublishedAt     = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划`)
+	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
+	epcTailServiceRe           = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
+	jointWorksSupRe            = regexp.MustCompile(`施工[及、与]监理`)
+	resultAmendTitleRe         = regexp.MustCompile(`(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告`)
+	lot1OrUnitRawRe            = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
+	multiLotLeadStripRe        = regexp.MustCompile(`^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*`)
+	multiLotMarkerRe           = regexp.MustCompile(`(?:第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+)`)
+	multiLotAmountRe           = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
+	multiLotUnitRateAfterRe    = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
+	worksInferTitleRe          = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设`)
+	servicesInferTitleRe       = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目`)
+	goodsInferTitleRe          = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜`)
+	goodsExcludeRe             = regexp.MustCompile(`施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
+	smallFacilityTitleRe       = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
+	majorInfraExemptRe         = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
+	oemAuthReqPosRe            = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
+	oemAuthReqNegRe            = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
+	minValidPublishedAt        = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
 func parseMultiLotRawCNYRat(rawText string) (*big.Rat, bool) {
