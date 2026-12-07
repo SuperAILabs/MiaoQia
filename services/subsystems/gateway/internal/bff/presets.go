@@ -108,6 +108,7 @@ type PresetQueryTemplate struct {
 	EvaluationMethod      string   `yaml:"evaluation_method"`
 	ConsortiumAllowed     *bool    `yaml:"consortium_allowed"`
 	AuthorizationRequired *bool    `yaml:"authorization_required"`
+	SMEReserved           *bool    `yaml:"sme_reserved"`
 	SMEPolicy             string   `yaml:"sme_policy"`
 	Requirement           string   `yaml:"requirement"`
 	MinBudgetCNY          *float64 `yaml:"min_budget_cny"`
@@ -157,6 +158,7 @@ type SearchPresetQuery struct {
 	EvaluationMethod      string     `json:"evaluation_method,omitempty"`
 	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
+	SMEReserved           *bool      `json:"sme_reserved,omitempty"`
 	MinBudgetCNY          *float64   `json:"min_budget_cny,omitempty"`
 	MaxBudgetCNY          *float64   `json:"max_budget_cny,omitempty"`
 	MinMaxPriceCNY        *float64   `json:"min_max_price_cny,omitempty"`
@@ -556,6 +558,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 			EvaluationMethod:      tpl.Query.EvaluationMethod,
 			ConsortiumAllowed:     tpl.Query.ConsortiumAllowed,
 			AuthorizationRequired: tpl.Query.AuthorizationRequired,
+			SMEReserved:           tpl.Query.SMEReserved,
 			SMEPolicy:             tpl.Query.SMEPolicy,
 			Requirement:           tpl.Query.Requirement,
 			MinBudgetCNY:          tpl.Query.MinBudgetCNY,

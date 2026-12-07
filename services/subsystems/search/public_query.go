@@ -99,6 +99,7 @@ func openSearchSort(sort api.PublicSort) []any {
 
 func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
+	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || q.SMEReserved != nil) && q.Kind == ""
 	if len(allowedSources) > 0 && allowedSources[0] != nil {
 		if len(allowedSources[0]) == 0 {
 			filters = append(filters, map[string]any{"match_none": map[string]any{}})
@@ -106,7 +107,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			filters = append(filters, terms("source_ids", allowedSources[0]))
 			// Multi-source facts (pp_* / non-notice queries) require ALL doc.source_ids to be allowed,
 			// so supplement fast terms matching with a painless subset guard whenever non-notice docs may match.
-			mayIncludeMultiSource := !defaultNoticeKind && q.Kind != api.PublicNotice && len(q.ExcludeProjectStages) == 0 && len(q.ExcludeCategories) == 0
+			mayIncludeMultiSource := q.Kind != api.PublicNotice && !forcesNoticeKind
 			if mayIncludeMultiSource {
 				filters = append(filters, map[string]any{
 					"script": map[string]any{
@@ -120,7 +121,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			}
 		}
 	}
-	if (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0) && q.Kind == "" {
+	if forcesNoticeKind {
 		filters = append(filters, term("ref.kind", string(api.PublicNotice)))
 	}
 	for _, field := range []struct{ name, value string }{
@@ -157,6 +158,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	if q.AuthorizationRequired != nil {
 		filters = append(filters, term("authorization_required", *q.AuthorizationRequired))
+	}
+	if q.SMEReserved != nil && *q.SMEReserved {
+		filters = append(filters, term("sme_reserved", true))
 	}
 	if dates := timeRange(q.From, q.Before); len(dates) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"effective_published_at": dates}})
@@ -266,6 +270,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	if len(q.ExcludeCategories) > 0 {
 		mustNot = append(mustNot, terms("categories", q.ExcludeCategories))
+	}
+	if q.SMEReserved != nil && !*q.SMEReserved {
+		mustNot = append(mustNot, term("sme_reserved", true))
 	}
 	if len(mustNot) > 0 {
 		query["must_not"] = mustNot
@@ -585,8 +592,8 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			"score_mode": "multiply",
 			"boost_mode": "multiply",
 			"functions": []any{
-				map[string]any{"field_value_factor": map[string]any{"field": "effective_amount_cny", "factor": 0.0001, "modifier": "log2p", "missing": 0}},
-				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "3d", "scale": "14d", "decay": 0.5}}},
+				map[string]any{"field_value_factor": map[string]any{"field": "effective_amount_cny", "factor": 0.0001, "modifier": "sqrt", "missing": 100}},
+				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "7d", "scale": "45d", "decay": 0.7}}},
 				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "effective_published_at"}}}}}, "weight": 0.3},
 			},
 		}}

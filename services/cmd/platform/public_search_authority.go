@@ -323,7 +323,7 @@ func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 		q.Winner != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
 		q.Brand != "" || q.Requirement != "" || q.SMEPolicy != "" ||
 		q.Tag != "" || len(q.Tags) != 0 ||
-		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil ||
+		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil || q.SMEReserved != nil ||
 		q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil ||
 		q.MinMaxPriceCNY != nil || q.MaxMaxPriceCNY != nil ||
 		q.MinAwardCNY != nil || q.MaxAwardCNY != nil ||
@@ -2230,6 +2230,7 @@ var (
 	smeSpaceRe           = regexp.MustCompile(`\s+`)
 	smeTitleSuffixRe     = regexp.MustCompile(`(?:项目|公告|公示)[。；，,！!]*$`)
 	smePolicyCueRe       = regexp.MustCompile(`专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函`)
+	smeReservedPosRe     = regexp.MustCompile(`专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)`)
 )
 
 func cleanSMEPolicy(s string) string {
@@ -2293,6 +2294,52 @@ func (f publicFactFields) smePolicies() []string {
 		}
 	}
 	return out
+}
+
+func classifySMEReserved(raw string) (bool, bool) {
+	cleaned := cleanSMEPolicy(raw)
+	if cleaned == "" {
+		return false, false
+	}
+	compact := strings.Join(strings.Fields(cleaned), "")
+	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
+		return false, false
+	}
+	if isNegatedSMEPolicy(cleaned) {
+		return false, true
+	}
+	if smeReservedPosRe.MatchString(compact) {
+		return true, true
+	}
+	return false, false
+}
+
+func (f publicFactFields) smeReserved() (bool, bool) {
+	sawFalse := false
+	check := func(cond *publicConditionsFields) bool {
+		if cond == nil {
+			return false
+		}
+		if res, ok := classifySMEReserved(cond.SMEPolicy.Value); ok {
+			if res {
+				return true
+			}
+			sawFalse = true
+		}
+		return false
+	}
+	for _, lot := range f.Lots {
+		if check(lot.Conditions) {
+			return true, true
+		}
+	}
+	if f.Contract != nil && check(f.Contract.Conditions) {
+		return true, true
+	}
+	if sawFalse {
+		return false, true
+	}
+	return false, false
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
@@ -2493,6 +2540,9 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	if smes := f.smePolicies(); len(smes) > 0 {
 		summary.SMEPolicy = truncateUTF8Bytes(smes[0], 512)
 	}
+	if sr, ok := f.smeReserved(); ok {
+		summary.SMEReserved = &sr
+	}
 	summary.SemanticTags = f.semanticTags()
 	summary.SearchKeywords = f.searchKeywords()
 	summary.DecisionBrief = f.decisionBriefSummary()
@@ -2547,7 +2597,7 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.PublishedAt != nil || s.ObservedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
 		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
-		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
+		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEReserved != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
 		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0 ||
 		s.PrimaryEvidenceID != "" || s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
 }
@@ -2811,7 +2861,7 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		(len(q.Methods) != 0 && !slices.Contains(q.Methods, method)) ||
 		(q.TradingSystem != "" && q.TradingSystem != tradingSys) ||
 		(len(q.TradingSystems) != 0 && !slices.Contains(q.TradingSystems, tradingSys)) ||
-		((q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 || len(q.ExcludeProjectStages) != 0) && ref.Kind != searchapi.PublicNotice) ||
+		((q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 || len(q.ExcludeProjectStages) != 0 || q.SMEReserved != nil) && ref.Kind != searchapi.PublicNotice) ||
 		(q.ProjectID != "" && (f.ProjectLink == nil || f.ProjectLink.ProjectID != q.ProjectID)) ||
 		(q.ProjectStage != "" && stage != q.ProjectStage) ||
 		(len(q.ProjectStages) != 0 && (stage == "" || !slices.Contains(q.ProjectStages, stage))) ||
@@ -2830,6 +2880,18 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		val, ok := f.effectiveAuthorizationRequired()
 		if !ok || val != *q.AuthorizationRequired {
 			return false
+		}
+	}
+	if q.SMEReserved != nil {
+		val, ok := f.smeReserved()
+		if *q.SMEReserved {
+			if !ok || !val {
+				return false
+			}
+		} else {
+			if ok && val {
+				return false
+			}
 		}
 	}
 	if !orgNameMatches(f.Buyer, q.Buyer) || !orgNameMatches(f.Agency, q.Agency) ||

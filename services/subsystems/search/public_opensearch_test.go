@@ -249,6 +249,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	docEnd := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	consortium := false
 	authReq := true
+	smeRes := true
 	m := PublicMutation{
 		Ref:                   api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000001", Version: "2"},
 		Revision:              2,
@@ -280,6 +281,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 		DecisionBrief:         "合肥市蜀山区测试医院采购超声诊断仪，预算125万元。",
 		ConsortiumAllowed:     &consortium,
 		AuthorizationRequired: &authReq,
+		SMEReserved:           &smeRes,
 		BudgetCNY:             &budget,
 		AwardAmountCNY:        &award,
 		EffectiveAmountCNY:    &eff,
@@ -294,6 +296,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 	}
 	if len(doc.Region) != 3 || doc.Buyer != m.Buyer || doc.BudgetCNY == nil || *doc.BudgetCNY != budget ||
 		len(doc.Brands) != 1 || doc.AuthorizationRequired == nil || !*doc.AuthorizationRequired ||
+		doc.SMEReserved == nil || !*doc.SMEReserved ||
 		len(doc.Candidates) != 2 || doc.ObservedAt == nil || !doc.ObservedAt.Equal(obs) ||
 		doc.EffectivePublishedAt == nil || !doc.EffectivePublishedAt.Equal(obs) ||
 		len(doc.SemanticTags) != 2 || len(doc.SearchKeywords) != 3 || len(doc.FlexibleAttributes) != 1 || doc.DecisionBrief == "" ||
@@ -316,7 +319,7 @@ func TestRegionHierarchyAndRichMetadataDocument(t *testing.T) {
 		tomb.ObservedAt != nil || tomb.EffectivePublishedAt != nil ||
 		len(tomb.Winners) != 0 || len(tomb.Candidates) != 0 || len(tomb.Brands) != 0 || len(tomb.Requirements) != 0 ||
 		len(tomb.SemanticTags) != 0 || len(tomb.SearchKeywords) != 0 || len(tomb.FlexibleAttributes) != 0 || tomb.DecisionBrief != "" ||
-		tomb.ConsortiumAllowed != nil || tomb.AuthorizationRequired != nil || tomb.Title != "" {
+		tomb.ConsortiumAllowed != nil || tomb.AuthorizationRequired != nil || tomb.SMEReserved != nil || tomb.Title != "" {
 		t.Fatalf("withdrawn tombstone retained metadata: %+v", tomb)
 	}
 }

@@ -54,6 +54,7 @@ type WatchQuery struct {
 	FactTypes             []string `json:"fact_types"`
 	Regions               []string `json:"regions"`
 	Categories            []string `json:"categories"`
+	ExcludeCategories     []string `json:"exclude_categories,omitempty"`
 	NoticeTypes           []string `json:"notice_types,omitempty"`
 	KeywordsAny           []string `json:"keywords_any,omitempty"`
 	KeywordsAll           []string `json:"keywords_all,omitempty"`

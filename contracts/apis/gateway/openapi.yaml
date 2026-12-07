@@ -738,6 +738,8 @@ components:
           type: boolean
         authorization_required:
           type: boolean
+        sme_reserved:
+          type: boolean
         min_budget_cny: &presetAmount {type: number, minimum: 0, maximum: 1000000000000000}
         max_budget_cny: *presetAmount
         min_max_price_cny: *presetAmount

@@ -425,4 +425,37 @@ func TestPercolatorWave4BProcStageAndConsortiumFilters(t *testing.T) {
 	if m, _ := p.MatchWatches(ctx, nilConsortium); len(m) != 0 {
 		t.Fatalf("expected consortium=nil to miss, got %#v", m)
 	}
+
+	// Wave 9A: exclude_categories rejects SavedSearchWatch hits matching excluded categories or subject_categories.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:                "swt_01JA8ZXXXXXXXXXXXXXXXXXXW2",
+		Tenant:            "tnt_it",
+		Cell:              "cell-01",
+		Categories:        []string{"it_software"},
+		ExcludeCategories: []string{"medical_equipment", "property_service"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exclHit := api.Fact{
+		Cell: "cell-01", FactID: "ntc_w2", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:          "tendering.lot_opportunity",
+			Categories:        []string{"it_software"},
+			SubjectCategories: []string{"medical_equipment"},
+		}},
+	}
+	if m, err := p.MatchWatches(ctx, exclHit); err != nil || len(m) != 0 {
+		t.Fatalf("expected exclude_categories to filter medical_equipment, got %#v err=%v", m, err)
+	}
+	okHit := api.Fact{
+		Cell: "cell-01", FactID: "ntc_w3", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:          "tendering.lot_opportunity",
+			Categories:        []string{"it_software"},
+			SubjectCategories: []string{"security_weak_current"},
+		}},
+	}
+	if m, err := p.MatchWatches(ctx, okHit); err != nil || len(m) != 1 || m[0].TenantID != "tnt_it" {
+		t.Fatalf("expected non-excluded category unit to match, got %#v err=%v", m, err)
+	}
 }

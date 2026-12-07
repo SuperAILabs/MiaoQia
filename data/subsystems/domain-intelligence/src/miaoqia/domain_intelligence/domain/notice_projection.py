@@ -1219,7 +1219,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         out["consortium_allowed"] = True if True in consortium_vals else False
     if auth_vals:
         out["authorization_required"] = True if True in auth_vals else False
-    _ = sme_reserved_vals
+    if sme_reserved_vals:
+        out["sme_reserved"] = True if True in sme_reserved_vals else False
 
     budget_val = _quantize_cny(_derive_budget_cny(fact))
     max_price_val = _quantize_cny(_derive_max_price_cny(fact))

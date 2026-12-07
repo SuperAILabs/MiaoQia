@@ -624,4 +624,56 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	if err != nil || len(mEPCExcluded) != 0 {
 		t.Fatalf("expected excluded stage terminated to yield 0 matches, got %#v err=%v", mEPCExcluded, err)
 	}
+
+	// Wave 9A PG-backed SavedSearchWatch + Objective exclude_categories roundtrip.
+	w9aSaved, err := watchSvc.Create(userCtxA, createWatchInput{
+		Name: "PG排杂订阅",
+		Query: savedWatchQuery{
+			Categories:        []string{"it_software"},
+			ExcludeCategories: []string{"medical_equipment"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w9aObj := api.WatchQuery{
+		ID:                "obj_01JA8ZXXXXXXXXXXXXXXXXXX10",
+		Tenant:            queryA.Tenant,
+		Cell:              "cell-01",
+		Categories:        []string{"it_software"},
+		ExcludeCategories: []string{"medical_equipment"},
+	}
+	if err := recovered.Register(svcDetCtx, w9aObj); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newPercolator(handle)
+	if m, err := reloaded.MatchWatches(svcDetCtx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXE3", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:          "tendering.lot_opportunity",
+			Categories:        []string{"it_software"},
+			SubjectCategories: []string{"medical_equipment"},
+		}},
+	}); err != nil || len(m) != 1 || m[0].WatchID != w9aObj.ID {
+		t.Fatalf("expected subject_category medical_equipment to exclude saved watch only, got %#v err=%v", m, err)
+	}
+	if m, err := reloaded.MatchWatches(svcDetCtx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXE5", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:   "tendering.lot_opportunity",
+			Categories: []string{"it_software", "medical_equipment"},
+		}},
+	}); err != nil || len(m) != 0 {
+		t.Fatalf("expected excluded category in Categories to exclude both saved & obj, got %#v err=%v", m, err)
+	}
+	if m, err := reloaded.MatchWatches(svcDetCtx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXE4", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:          "tendering.lot_opportunity",
+			Categories:        []string{"it_software"},
+			SubjectCategories: []string{"security_weak_current"},
+		}},
+	}); err != nil || len(m) != 2 {
+		t.Fatalf("expected 2 matches (saved + obj, got w=%s) for non-excluded category, got %#v err=%v", w9aSaved.ID, m, err)
+	}
 }

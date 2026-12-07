@@ -90,6 +90,7 @@ type PublicQuery struct {
 	EvaluationMethods     []string   `json:"evaluation_methods,omitempty"`
 	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
+	SMEReserved           *bool      `json:"sme_reserved,omitempty"`
 	MinBudgetCNY          *float64   `json:"min_budget_cny,omitempty"`
 	MaxBudgetCNY          *float64   `json:"max_budget_cny,omitempty"`
 	MinMaxPriceCNY        *float64   `json:"min_max_price_cny,omitempty"`
@@ -141,6 +142,7 @@ type PublicHitSummary struct {
 	EvaluationMethod      string                    `json:"evaluation_method,omitempty"`
 	ConsortiumAllowed     *bool                     `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool                     `json:"authorization_required,omitempty"`
+	SMEReserved           *bool                     `json:"sme_reserved,omitempty"`
 	SMEPolicy             string                    `json:"sme_policy,omitempty"`
 	Brands                []string                  `json:"brands,omitempty"`
 	SemanticTags          []string                  `json:"semantic_tags,omitempty"`

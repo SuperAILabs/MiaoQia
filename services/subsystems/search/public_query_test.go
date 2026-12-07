@@ -912,7 +912,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		},
 		{
 			sort:    api.PublicSortHighValue,
-			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":0,"modifier":"log2p"}`, `"effective_published_at":{"decay":0.5,"offset":"3d"`, `"exists":{"field":"effective_published_at"}`, `"scale":"14d"`},
+			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":100,"modifier":"sqrt"}`, `"effective_published_at":{"decay":0.7,"offset":"7d"`, `"exists":{"field":"effective_published_at"}`, `"scale":"45d"`},
 		},
 		{
 			sort:    api.PublicSortRelevance,
@@ -1444,5 +1444,31 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	// Analytics uses buildPublicBoolQuery underneath and therefore enforces exclude_categories as well.
 	if validPublicQueryFilters(api.PublicQuery{ExcludeCategories: []string{"   "}}) {
 		t.Fatalf("expected empty item in ExcludeCategories to fail validPublicQueryFilters")
+	}
+
+	// Wave 9A: sme_reserved filter semantics (true -> term sme_reserved=true, false -> must_not term sme_reserved=true, both set ref.kind=notice).
+	smeTrue, smeFalse := true, false
+	dslTrue, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{SMEReserved: &smeTrue}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dslTrue), `"term":{"sme_reserved":true}`) ||
+		!strings.Contains(string(dslTrue), `"ref.kind":"notice"`) {
+		t.Fatalf("expected sme_reserved=true term filter + notice kind guard, got %s", dslTrue)
+	}
+	dslFalse, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{SMEReserved: &smeFalse}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dslFalse), `"must_not":[{"term":{"sme_reserved":true}}]`) ||
+		!strings.Contains(string(dslFalse), `"ref.kind":"notice"`) {
+		t.Fatalf("expected sme_reserved=false must_not filter + notice kind guard, got %s", dslFalse)
+	}
+	dslFactSME, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicFact, SMEReserved: &smeFalse}, false, []string{"src-a"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dslFactSME), `"ref.kind":"fact"`) || !strings.Contains(string(dslFactSME), `"lang":"painless"`) {
+		t.Fatalf("expected explicit kind=fact with sme_reserved=false to preserve multi-source painless guard, got %s", dslFactSME)
 	}
 }

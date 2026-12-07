@@ -1414,6 +1414,7 @@ type PublicAnalyticsRequestQuery struct {
 	EvaluationMethods     []string                           `json:"evaluation_methods"`
 	ConsortiumAllowed     OptBool                            `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                            `json:"authorization_required"`
+	SmeReserved           OptBool                            `json:"sme_reserved"`
 	MinBudgetCny          OptFloat64                         `json:"min_budget_cny"`
 	MaxBudgetCny          OptFloat64                         `json:"max_budget_cny"`
 	MinMaxPriceCny        OptFloat64                         `json:"min_max_price_cny"`
@@ -1612,6 +1613,11 @@ func (s *PublicAnalyticsRequestQuery) GetConsortiumAllowed() OptBool {
 // GetAuthorizationRequired returns the value of AuthorizationRequired.
 func (s *PublicAnalyticsRequestQuery) GetAuthorizationRequired() OptBool {
 	return s.AuthorizationRequired
+}
+
+// GetSmeReserved returns the value of SmeReserved.
+func (s *PublicAnalyticsRequestQuery) GetSmeReserved() OptBool {
+	return s.SmeReserved
 }
 
 // GetMinBudgetCny returns the value of MinBudgetCny.
@@ -1882,6 +1888,11 @@ func (s *PublicAnalyticsRequestQuery) SetConsortiumAllowed(val OptBool) {
 // SetAuthorizationRequired sets the value of AuthorizationRequired.
 func (s *PublicAnalyticsRequestQuery) SetAuthorizationRequired(val OptBool) {
 	s.AuthorizationRequired = val
+}
+
+// SetSmeReserved sets the value of SmeReserved.
+func (s *PublicAnalyticsRequestQuery) SetSmeReserved(val OptBool) {
+	s.SmeReserved = val
 }
 
 // SetMinBudgetCny sets the value of MinBudgetCny.
@@ -2550,6 +2561,7 @@ type PublicHitSummary struct {
 	EvaluationMethod      OptString                                `json:"evaluation_method"`
 	ConsortiumAllowed     OptBool                                  `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                                  `json:"authorization_required"`
+	SmeReserved           OptBool                                  `json:"sme_reserved"`
 	SmePolicy             OptString                                `json:"sme_policy"`
 	Brands                []string                                 `json:"brands"`
 	SemanticTags          []string                                 `json:"semantic_tags"`
@@ -2667,6 +2679,11 @@ func (s *PublicHitSummary) GetConsortiumAllowed() OptBool {
 // GetAuthorizationRequired returns the value of AuthorizationRequired.
 func (s *PublicHitSummary) GetAuthorizationRequired() OptBool {
 	return s.AuthorizationRequired
+}
+
+// GetSmeReserved returns the value of SmeReserved.
+func (s *PublicHitSummary) GetSmeReserved() OptBool {
+	return s.SmeReserved
 }
 
 // GetSmePolicy returns the value of SmePolicy.
@@ -2812,6 +2829,11 @@ func (s *PublicHitSummary) SetConsortiumAllowed(val OptBool) {
 // SetAuthorizationRequired sets the value of AuthorizationRequired.
 func (s *PublicHitSummary) SetAuthorizationRequired(val OptBool) {
 	s.AuthorizationRequired = val
+}
+
+// SetSmeReserved sets the value of SmeReserved.
+func (s *PublicHitSummary) SetSmeReserved(val OptBool) {
+	s.SmeReserved = val
 }
 
 // SetSmePolicy sets the value of SmePolicy.
@@ -3452,6 +3474,7 @@ type PublicSearchRequestQuery struct {
 	EvaluationMethods     []string                        `json:"evaluation_methods"`
 	ConsortiumAllowed     OptBool                         `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                         `json:"authorization_required"`
+	SmeReserved           OptBool                         `json:"sme_reserved"`
 	MinBudgetCny          OptFloat64                      `json:"min_budget_cny"`
 	MaxBudgetCny          OptFloat64                      `json:"max_budget_cny"`
 	MinMaxPriceCny        OptFloat64                      `json:"min_max_price_cny"`
@@ -3650,6 +3673,11 @@ func (s *PublicSearchRequestQuery) GetConsortiumAllowed() OptBool {
 // GetAuthorizationRequired returns the value of AuthorizationRequired.
 func (s *PublicSearchRequestQuery) GetAuthorizationRequired() OptBool {
 	return s.AuthorizationRequired
+}
+
+// GetSmeReserved returns the value of SmeReserved.
+func (s *PublicSearchRequestQuery) GetSmeReserved() OptBool {
+	return s.SmeReserved
 }
 
 // GetMinBudgetCny returns the value of MinBudgetCny.
@@ -3920,6 +3948,11 @@ func (s *PublicSearchRequestQuery) SetConsortiumAllowed(val OptBool) {
 // SetAuthorizationRequired sets the value of AuthorizationRequired.
 func (s *PublicSearchRequestQuery) SetAuthorizationRequired(val OptBool) {
 	s.AuthorizationRequired = val
+}
+
+// SetSmeReserved sets the value of SmeReserved.
+func (s *PublicSearchRequestQuery) SetSmeReserved(val OptBool) {
+	s.SmeReserved = val
 }
 
 // SetMinBudgetCny sets the value of MinBudgetCny.
@@ -4448,6 +4481,7 @@ type SavedSearchWatchQuery struct {
 	FactTypes             []string `json:"fact_types"`
 	Regions               []string `json:"regions"`
 	Categories            []string `json:"categories"`
+	ExcludeCategories     []string `json:"exclude_categories"`
 	NoticeTypes           []string `json:"notice_types"`
 	KeywordsAny           []string `json:"keywords_any"`
 	KeywordsAll           []string `json:"keywords_all"`
@@ -4476,6 +4510,11 @@ func (s *SavedSearchWatchQuery) GetRegions() []string {
 // GetCategories returns the value of Categories.
 func (s *SavedSearchWatchQuery) GetCategories() []string {
 	return s.Categories
+}
+
+// GetExcludeCategories returns the value of ExcludeCategories.
+func (s *SavedSearchWatchQuery) GetExcludeCategories() []string {
+	return s.ExcludeCategories
 }
 
 // GetNoticeTypes returns the value of NoticeTypes.
@@ -4556,6 +4595,11 @@ func (s *SavedSearchWatchQuery) SetRegions(val []string) {
 // SetCategories sets the value of Categories.
 func (s *SavedSearchWatchQuery) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetExcludeCategories sets the value of ExcludeCategories.
+func (s *SavedSearchWatchQuery) SetExcludeCategories(val []string) {
+	s.ExcludeCategories = val
 }
 
 // SetNoticeTypes sets the value of NoticeTypes.

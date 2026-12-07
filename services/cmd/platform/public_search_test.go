@@ -858,9 +858,9 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	}
 
 	// Verify decodePublicMutationPage accepts Slice 2 rich fields on notices and rejects them on tombstones/chunks/orgs.
-	s2Payload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"2"},"revision":2,"withdrawn":false,"source_ids":["synthetic"],"identifiers":["` + testPublicNotice + `"],"single_source_supplier":"迈瑞医疗国际有限公司","lot_names":["超声影像核心包"],"item_names":["彩色多普勒超声诊断仪"],"item_specs":["Resona R9"],"brands":["迈瑞"],"requirements":["具备医疗器械经营许可证"],"scopes":["全院超声主机供货安装调试"],"sme_policies":["专门面向中小企业采购"],"evaluation_methods":["comprehensive_scoring"],"consortium_allowed":false,"authorization_required":true,"effective_amount_cny":3000000.01,"doc_obtain_end_at":"2026-12-05T09:00:00Z","title":"标题"}]}`
+	s2Payload := `{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"` + testPublicNotice + `","version":"2"},"revision":2,"withdrawn":false,"source_ids":["synthetic"],"identifiers":["` + testPublicNotice + `"],"single_source_supplier":"迈瑞医疗国际有限公司","lot_names":["超声影像核心包"],"item_names":["彩色多普勒超声诊断仪"],"item_specs":["Resona R9"],"brands":["迈瑞"],"requirements":["具备医疗器械经营许可证"],"scopes":["全院超声主机供货安装调试"],"sme_policies":["专门面向中小企业采购"],"sme_reserved":true,"evaluation_methods":["comprehensive_scoring"],"consortium_allowed":false,"authorization_required":true,"effective_amount_cny":3000000.01,"doc_obtain_end_at":"2026-12-05T09:00:00Z","title":"标题"}]}`
 	s2Page, err := decodePublicMutationPage(strings.NewReader(s2Payload), "")
-	if err != nil || len(s2Page.Mutations) != 1 || len(s2Page.Mutations[0].Brands) != 1 || s2Page.Mutations[0].AuthorizationRequired == nil || !*s2Page.Mutations[0].AuthorizationRequired {
+	if err != nil || len(s2Page.Mutations) != 1 || len(s2Page.Mutations[0].Brands) != 1 || s2Page.Mutations[0].AuthorizationRequired == nil || !*s2Page.Mutations[0].AuthorizationRequired || s2Page.Mutations[0].SMEReserved == nil || !*s2Page.Mutations[0].SMEReserved {
 		t.Fatalf("decode Slice 2 mutation failed: page=%+v err=%v", s2Page, err)
 	}
 	for label, leaked := range map[string]string{
@@ -1666,11 +1666,14 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 		{Kind: searchapi.PublicEntity, Domain: "INF-ORG", ID: testPublicOrg, Version: "1"},
 		{Kind: searchapi.PublicFact, Domain: "INF-PROC", ID: "pp_01JXYZ00000000000000000010", Version: "1"},
 	}
+	smeTrueNonNotice, smeFalseNonNotice := true, false
 	for _, pq := range []searchapi.PublicQuery{
 		{ProjectID: "pp_01JXYZ00000000000000000010"},
 		{ProjectStage: "awarded"},
 		{ProjectStages: []string{"awarded"}},
 		{ExcludeProjectStages: []string{"awarded"}},
+		{SMEReserved: &smeTrueNonNotice},
+		{SMEReserved: &smeFalseNonNotice},
 	} {
 		if nonHits, err := auth.AuthorizePublicSearch(ctx, pq, nonNoticeRefs); err != nil || len(nonHits) != 0 {
 			t.Fatalf("expected non-notice refs omitted under %+v, got hits=%+v err=%v", pq, nonHits, err)
@@ -2463,5 +2466,57 @@ func TestWave8AExcludeCategoriesNormalizeAndAuthorityParity(t *testing.T) {
 	normReq.Query.ExcludeCategories = []string{"property_service"}
 	if !multiFact.matches(normReq.Query, ref, rights) {
 		t.Fatalf("expected exclude_categories=[property_service] to retain notice without property_service")
+	}
+}
+
+func TestWave9ASMEReservedTriStateAndSummary(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	rights := map[string]bool{"public:test": true}
+
+	parseFact := func(smePolicy string) publicFactFields {
+		var condJSON string
+		if smePolicy != "" {
+			b, _ := json.Marshal(smePolicy)
+			condJSON = `,"lots":[{"lot_key":"1","conditions":{"sme_policy":{"value":` + string(b) + `}}}]`
+		}
+		var f publicFactFields
+		if err := json.Unmarshal([]byte(`{"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],"notice_type":"tender","title":{"value":"智慧校园采购公告"}`+condJSON+`}`), &f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	pos := parseFact("本项目专门面向中小企业采购。")
+	neg := parseFact("非专门面向中小企业采购，给予小微企业10%价格扣除。")
+	unstated := parseFact("")
+	titleLeak := parseFact("某市中小企业发展中心大楼物业项目")
+
+	smeTrue, smeFalse := true, false
+	if !pos.matches(searchapi.PublicQuery{SMEReserved: &smeTrue}, ref, rights) {
+		t.Fatal("expected sme_reserved=true to match reserved notice")
+	}
+	if neg.matches(searchapi.PublicQuery{SMEReserved: &smeTrue}, ref, rights) || unstated.matches(searchapi.PublicQuery{SMEReserved: &smeTrue}, ref, rights) {
+		t.Fatal("expected sme_reserved=true to reject non-reserved and unstated notices")
+	}
+	if pos.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) {
+		t.Fatal("expected sme_reserved=false to exclude reserved notice")
+	}
+	if !neg.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) ||
+		!unstated.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) ||
+		!titleLeak.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) {
+		t.Fatal("expected sme_reserved=false to keep explicit non-reserved and unstated open tenders")
+	}
+
+	posHit := buildNoticeHit(ref, pos)
+	negHit := buildNoticeHit(ref, neg)
+	unstatedHit := buildNoticeHit(ref, unstated)
+	if posHit.Summary == nil || posHit.Summary.SMEReserved == nil || !*posHit.Summary.SMEReserved {
+		t.Fatalf("expected summary.sme_reserved=true, got %+v", posHit.Summary)
+	}
+	if negHit.Summary == nil || negHit.Summary.SMEReserved == nil || *negHit.Summary.SMEReserved {
+		t.Fatalf("expected summary.sme_reserved=false, got %+v", negHit.Summary)
+	}
+	if unstatedHit.Summary != nil && unstatedHit.Summary.SMEReserved != nil {
+		t.Fatalf("expected summary.sme_reserved omitted on unstated notice, got %+v", unstatedHit.Summary)
 	}
 }

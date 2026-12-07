@@ -241,6 +241,7 @@ components:
             evaluation_methods: *queryStringList
             consortium_allowed: {type: boolean}
             authorization_required: {type: boolean}
+            sme_reserved: {type: boolean}
             min_budget_cny: &amountCny {type: number, minimum: 0, maximum: 1000000000000000}
             max_budget_cny: *amountCny
             min_max_price_cny: *amountCny
@@ -341,6 +342,7 @@ components:
         evaluation_method: {type: string, minLength: 1, maxLength: 64}
         consortium_allowed: {type: boolean}
         authorization_required: {type: boolean}
+        sme_reserved: {type: boolean}
         sme_policy: {type: string, minLength: 1, maxLength: 512}
         brands:
           type: array
@@ -474,6 +476,7 @@ components:
         fact_types: *queryStringList
         regions: *queryStringList
         categories: *queryStringList
+        exclude_categories: *queryStringList
         notice_types: *queryStringList
         keywords_any: *queryStringList
         keywords_all: *queryStringList

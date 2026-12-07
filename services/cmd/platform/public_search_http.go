@@ -301,6 +301,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			DecisionBrief         string              `json:"decision_brief"`
 			ConsortiumAllowed     *bool               `json:"consortium_allowed"`
 			AuthorizationRequired *bool               `json:"authorization_required"`
+			SMEReserved           *bool               `json:"sme_reserved"`
 			BudgetCNY             *float64            `json:"budget_cny"`
 			MaxPriceCNY           *float64            `json:"max_price_cny"`
 			AwardAmountCNY        *float64            `json:"award_amount_cny"`
@@ -344,7 +345,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			len(row.Brands) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
 			len(row.SMEPolicies) != 0 || len(row.EvaluationMethods) != 0 ||
 			len(row.SemanticTags) != 0 || len(row.SearchKeywords) != 0 || len(row.FlexibleAttributes) != 0 || row.DecisionBrief != "" ||
-			row.ConsortiumAllowed != nil || row.AuthorizationRequired != nil ||
+			row.ConsortiumAllowed != nil || row.AuthorizationRequired != nil || row.SMEReserved != nil ||
 			row.BudgetCNY != nil || row.MaxPriceCNY != nil || row.AwardAmountCNY != nil ||
 			row.EffectiveAmountCNY != nil || row.BidSubmissionAt != nil || row.DocObtainEndAt != nil
 		if (!fact && !isChunk && !org) || (orgPhase && !org) ||
@@ -411,6 +412,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			DecisionBrief:         row.DecisionBrief,
 			ConsortiumAllowed:     row.ConsortiumAllowed,
 			AuthorizationRequired: row.AuthorizationRequired,
+			SMEReserved:           row.SMEReserved,
 			BudgetCNY:             row.BudgetCNY,
 			MaxPriceCNY:           row.MaxPriceCNY,
 			AwardAmountCNY:        row.AwardAmountCNY,

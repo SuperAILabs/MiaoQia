@@ -20,7 +20,7 @@
   - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限；开启 `group_by: "project"` 时返回去重后的项目分组数。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
   - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`project_stages`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
-  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，未归属项目的独立公告亦可直接据此溯源原文，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
+  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_reserved`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，未归属项目的独立公告亦可直接据此溯源原文，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
 
 ---
 
@@ -67,7 +67,8 @@
    `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（同时检索 `award` 中标人与 `candidate` 候选人）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌，建议做全量监控时与 `keywords_any` 配合）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
 5. **准入布尔标记**：
    - `consortium_allowed`（`true` | `false`）：是否允许联合体投标；
-   - `authorization_required`（`true` | `false`）：是否明确要求原厂/品牌授权。
+   - `authorization_required`（`true` | `false`）：是否明确要求原厂/品牌授权；
+   - `sme_reserved`（`true` | `false`）：是否专门面向中小企业预留（传 `true` 仅保留明确专门面向/预留中小微企业项目；传 `false` 排除明确专门面向中小企业的项目，保留非专门面向与未单独声明的公开招标项目）。
 6. **金额区间（单位：人民币元 CNY，含上下界）**：
    - `min_budget_cny` / `max_budget_cny`（预算）；
    - `min_max_price_cny` / `max_max_price_cny`（最高限价）；
@@ -89,7 +90,7 @@
 | `opportunity` | 寻找可参与的最新商机线索 | 基础相关性 × 有效发布时间指数衰减（优先 `published_at`，缺省自动回退 `observed_at`；2 天内满权重，`scale=10d, decay=0.5`）× **仍在截标期内**（`bid_submission_at > anchor` 权重 `1.35`，已过截止期 `0.55`，已过标书获取截止期 `doc_obtain_end_at <= anchor` 再降权 `0.45`）× **信息完整度**（`decision_brief` `1.1`、`effective_amount_cny` `1.1`） |
 | `research` | 历史行情调研、中标复盘与竞品情报 | 基础相关性 × 极缓时间衰减（30 天内无衰减，`scale=180d, decay=0.85`）× **结果阶段强加权**（`award`/`candidate`/`contract` `2.5`、`tender`/`amendment`/`intent` `0.4`；做纯中标统计仍可显式限 `notice_types`）× **结果情报完整度**（`winners` 或 `candidates` `1.2`、`award_amount_cny` `1.15`、`brands` `1.15`、`decision_brief` `1.1`） |
 | `urgent` | 临近截标的紧急商机排查 | 基础相关性 × **距截标越近越靠前**（未截止标按 `bid_submission_at` 指数衰减 `offset=0s, scale=5d, decay=0.5, weight=2.0`；已过期或无截止日降权至 `0.15`） |
-| `high_value` | 高相关性下的大额项目发现 | 基础相关性 × **对数金额加权**（`log2p(effective_amount_cny * 0.0001)`，避免超大单完全压制文本不相关的结果）× 有效发布时间衰减（3 天内满权重，`scale=14d, decay=0.5`） |
+| `high_value` | 高相关性下的大额项目发现 | 基础相关性 × **平方根缩放金额加权**（`sqrt(effective_amount_cny * 0.0001)`，`missing=100`）× 缓和有效发布时间衰减（7 天内满权重，`scale=45d, decay=0.7`） |
 | `relevance` | 默认纯文本相关性排序 | 按加权多字段相关性 `_score` 降序、文档键升序 |
 | `published_desc` | 纯最新公告浏览 | 按有效发布时间 `effective_published_at` 降序（缺失置后） |
 | `budget_desc` | 纯金额规模排查 | 按 `effective_amount_cny` 降序（缺失置后） |
@@ -153,7 +154,7 @@
 
 当需要将高价值搜索条件固化为长期自动监控（无需 Agent 每次全量轮询 `POST /v1/search`）时，可使用 `:8090` 网关上的租户级检索订阅接口：
 
-- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`procurement_categories`、`notice_types`、`exclude_project_stages`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`min_amount_cny`、`max_amount_cny`、`consortium_allowed`、`authorization_required`，除 `fact_types`、`exclude_keywords` 与 `exclude_project_stages` 外至少须指定一个正向过滤维度；单租户上限 100 条）。
+- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`exclude_categories`、`procurement_categories`、`notice_types`、`exclude_project_stages`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`min_amount_cny`、`max_amount_cny`、`consortium_allowed`、`authorization_required`，除 `fact_types`、`exclude_categories`、`exclude_keywords` 与 `exclude_project_stages` 外至少须指定一个正向过滤维度；单租户上限 100 条）。
 - **`GET /v1/search/watches`**：列出当前租户的检索订阅（可选 `?status=active|paused`）。
 - **`GET /v1/search/watches/{watchID}` / `PATCH /v1/search/watches/{watchID}` / `DELETE /v1/search/watches/{watchID}`**：查看详情、暂停/恢复监控（`status: "paused" | "active"`）或更新过滤条件（传入 `query` 时完整替换）、删除订阅（同时级联清理命中流）。
 - **`GET /v1/search/watches/{watchID}/hits`**：按 `matched_at DESC` 倒序分页拉取新入库公告命中结果（`limit` 默认 20/最大 50、支持 `next_cursor` 游标翻页以及 `since` RFC3339 时间戳增量拉取），返回公告标题、类型、区域、采购人、中标人、金额、决策简报与所属项目 `procurement_project_id`。

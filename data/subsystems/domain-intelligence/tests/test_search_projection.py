@@ -128,7 +128,7 @@ def test_exact_dto_for_notice_and_project(plane, export):
         "procurement_category", "categories", "method", "trading_system",
         "project_id", "project_group_key", "project_stage", "project_notice_count",
         "buyer", "agency", "project_owner", "winners", "candidates", "single_source_supplier", "funding_source",
-        "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies",
+        "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies", "sme_reserved",
         "evaluation_methods", "consortium_allowed", "authorization_required",
         "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny",
         "published_at", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
@@ -1665,3 +1665,36 @@ def test_wave9a_junk_brand_tiny_unit_rate_and_sme_reserved():
     assert _classify_sme_reserved("本项目专门面向中小企业采购。") is True
     assert _classify_sme_reserved("非专门面向中小企业采购，对小微企业报价给予10%的价格扣除。") is False
     assert _classify_sme_reserved("某市中小企业发展中心大楼物业项目") is None
+
+    pos_sme = {
+        "id": "ntc_" + "S" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某区智慧校园采购招标公告"},
+        "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "本项目专门面向中小企业采购。"}}}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(pos_sme)["sme_reserved"] is True
+
+    neg_sme = {
+        "id": "ntc_" + "N" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某区智慧校园采购招标公告"},
+        "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "非专门面向中小企业采购，对小微企业报价给予10%的价格扣除。"}}}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(neg_sme)["sme_reserved"] is False
+
+    title_leak_sme = {
+        "id": "ntc_" + "L" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某市中小企业发展中心大楼物业项目"},
+        "lots": [{"lot_key": "1", "conditions": {"sme_policy": {"value": "某市中小企业发展中心大楼物业项目"}}}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert "sme_reserved" not in extract_search_metadata_fields(title_leak_sme)

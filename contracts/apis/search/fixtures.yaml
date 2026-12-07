@@ -386,6 +386,9 @@ fixtures:
     - op: add
       path: /consortium_allowed
       value: true
+    - op: add
+      path: /exclude_categories
+      value: [property_service]
   - name: 订阅过滤金额超限被拒绝
     valid: false
     patch: [{op: replace, path: /max_amount_cny, value: 50000000001}]

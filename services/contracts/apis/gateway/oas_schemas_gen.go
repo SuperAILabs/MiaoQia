@@ -2299,6 +2299,7 @@ type SearchPresetQuery struct {
 	EvaluationMethod      OptString                `json:"evaluation_method"`
 	ConsortiumAllowed     OptBool                  `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                  `json:"authorization_required"`
+	SmeReserved           OptBool                  `json:"sme_reserved"`
 	MinBudgetCny          OptFloat64               `json:"min_budget_cny"`
 	MaxBudgetCny          OptFloat64               `json:"max_budget_cny"`
 	MinMaxPriceCny        OptFloat64               `json:"min_max_price_cny"`
@@ -2393,6 +2394,11 @@ func (s *SearchPresetQuery) GetConsortiumAllowed() OptBool {
 // GetAuthorizationRequired returns the value of AuthorizationRequired.
 func (s *SearchPresetQuery) GetAuthorizationRequired() OptBool {
 	return s.AuthorizationRequired
+}
+
+// GetSmeReserved returns the value of SmeReserved.
+func (s *SearchPresetQuery) GetSmeReserved() OptBool {
+	return s.SmeReserved
 }
 
 // GetMinBudgetCny returns the value of MinBudgetCny.
@@ -2543,6 +2549,11 @@ func (s *SearchPresetQuery) SetConsortiumAllowed(val OptBool) {
 // SetAuthorizationRequired sets the value of AuthorizationRequired.
 func (s *SearchPresetQuery) SetAuthorizationRequired(val OptBool) {
 	s.AuthorizationRequired = val
+}
+
+// SetSmeReserved sets the value of SmeReserved.
+func (s *SearchPresetQuery) SetSmeReserved(val OptBool) {
+	s.SmeReserved = val
 }
 
 // SetMinBudgetCny sets the value of MinBudgetCny.

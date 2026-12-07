@@ -3799,6 +3799,12 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.SmeReserved.Set {
+			e.FieldStart("sme_reserved")
+			s.SmeReserved.Encode(e)
+		}
+	}
+	{
 		if s.MinBudgetCny.Set {
 			e.FieldStart("min_budget_cny")
 			s.MinBudgetCny.Encode(e)
@@ -3884,7 +3890,7 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSearchPresetQuery = [30]string{
+var jsonFieldsNameOfSearchPresetQuery = [31]string{
 	0:  "kind",
 	1:  "domain",
 	2:  "regions",
@@ -3901,20 +3907,21 @@ var jsonFieldsNameOfSearchPresetQuery = [30]string{
 	13: "evaluation_method",
 	14: "consortium_allowed",
 	15: "authorization_required",
-	16: "min_budget_cny",
-	17: "max_budget_cny",
-	18: "min_max_price_cny",
-	19: "max_max_price_cny",
-	20: "min_award_cny",
-	21: "max_award_cny",
-	22: "min_amount_cny",
-	23: "max_amount_cny",
-	24: "from",
-	25: "before",
-	26: "deadline_from",
-	27: "deadline_before",
-	28: "doc_obtain_from",
-	29: "doc_obtain_before",
+	16: "sme_reserved",
+	17: "min_budget_cny",
+	18: "max_budget_cny",
+	19: "min_max_price_cny",
+	20: "max_max_price_cny",
+	21: "min_award_cny",
+	22: "max_award_cny",
+	23: "min_amount_cny",
+	24: "max_amount_cny",
+	25: "from",
+	26: "before",
+	27: "deadline_from",
+	28: "deadline_before",
+	29: "doc_obtain_from",
+	30: "doc_obtain_before",
 }
 
 // Decode decodes SearchPresetQuery from json.
@@ -4156,6 +4163,16 @@ func (s *SearchPresetQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"authorization_required\"")
+			}
+		case "sme_reserved":
+			if err := func() error {
+				s.SmeReserved.Reset()
+				if err := s.SmeReserved.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sme_reserved\"")
 			}
 		case "min_budget_cny":
 			if err := func() error {

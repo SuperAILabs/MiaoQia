@@ -97,6 +97,7 @@ type PublicMutation struct {
 	DecisionBrief         string
 	ConsortiumAllowed     *bool
 	AuthorizationRequired *bool
+	SMEReserved           *bool
 	BudgetCNY             *float64
 	MaxPriceCNY           *float64
 	AwardAmountCNY        *float64
@@ -146,6 +147,7 @@ type publicDocument struct {
 	DecisionBrief         string        `json:"decision_brief,omitempty"`
 	ConsortiumAllowed     *bool         `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool         `json:"authorization_required,omitempty"`
+	SMEReserved           *bool         `json:"sme_reserved,omitempty"`
 	BudgetCNY             *float64      `json:"budget_cny,omitempty"`
 	MaxPriceCNY           *float64      `json:"max_price_cny,omitempty"`
 	AwardAmountCNY        *float64      `json:"award_amount_cny,omitempty"`
@@ -261,6 +263,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.DecisionBrief = m.DecisionBrief
 		doc.ConsortiumAllowed = m.ConsortiumAllowed
 		doc.AuthorizationRequired = m.AuthorizationRequired
+		doc.SMEReserved = m.SMEReserved
 		doc.BudgetCNY = m.BudgetCNY
 		doc.MaxPriceCNY = m.MaxPriceCNY
 		doc.AwardAmountCNY = m.AwardAmountCNY
@@ -333,6 +336,7 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "decision_brief": {"type": "text", "analyzer": "cjk"},
 	      "consortium_allowed": {"type": "boolean"},
 	      "authorization_required": {"type": "boolean"},
+	      "sme_reserved": {"type": "boolean"},
 	      "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},

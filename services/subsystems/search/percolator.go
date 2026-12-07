@@ -58,6 +58,7 @@ func normalizeWatchQuery(query api.WatchQuery) (api.WatchQuery, error) {
 	query.FactTypes = cleanStringSlice(query.FactTypes)
 	query.Regions = cleanStringSlice(query.Regions)
 	query.Categories = cleanStringSlice(query.Categories)
+	query.ExcludeCategories = cleanStringSlice(query.ExcludeCategories)
 	query.NoticeTypes = cleanStringSlice(query.NoticeTypes)
 	query.KeywordsAny = cleanStringSlice(query.KeywordsAny)
 	query.KeywordsAll = cleanStringSlice(query.KeywordsAll)
@@ -160,23 +161,28 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 		if err != nil {
 			return err
 		}
+		rawExcludeCategories, err := marshalStringArrayJSON(normalized.ExcludeCategories)
+		if err != nil {
+			return err
+		}
 		return p.db.Tx(ctx, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO sea_watch_queries (
-	id, tenant_id, cell, fact_types, regions, categories,
+	id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, updated_at
 ) VALUES (
-	$1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb,
-	$7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-	$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
-	$16, $17, $18, $19, now()
+	$1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb,
+	$8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb,
+	$12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
+	$17, $18, $19, $20, now()
 ) ON CONFLICT (id) DO UPDATE SET
 	tenant_id = EXCLUDED.tenant_id,
 	cell = EXCLUDED.cell,
 	fact_types = EXCLUDED.fact_types,
 	regions = EXCLUDED.regions,
 	categories = EXCLUDED.categories,
+	exclude_categories = EXCLUDED.exclude_categories,
 	notice_types = EXCLUDED.notice_types,
 	keywords_any = EXCLUDED.keywords_any,
 	keywords_all = EXCLUDED.keywords_all,
@@ -191,7 +197,7 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	authorization_required = EXCLUDED.authorization_required,
 	consortium_allowed = EXCLUDED.consortium_allowed,
 	updated_at = now()`,
-				normalized.ID, normalized.Tenant, normalized.Cell, rawTypes, rawRegions, rawCategories,
+				normalized.ID, normalized.Tenant, normalized.Cell, rawTypes, rawRegions, rawCategories, rawExcludeCategories,
 				rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
 				rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
 				normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired, normalized.ConsortiumAllowed)
@@ -358,19 +364,19 @@ SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE 
 			}
 
 			whereClause := strings.Join(conds, " AND ")
-			sqlQuery := `SELECT kind, id, tenant_id, cell, fact_types, regions, categories,
+			sqlQuery := `SELECT kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
 FROM (
-	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories,
+	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
 		notice_types, keywords_any, keywords_all, exclude_keywords,
 		brands, buyers, winners, procurement_categories, exclude_project_stages,
 		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
 	FROM sea_watch_queries
 	WHERE ` + whereClause + `
 	UNION ALL
-	SELECT 'saved_search'::text AS kind, id, tenant_id, cell, fact_types, regions, categories,
+	SELECT 'saved_search'::text AS kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
 		notice_types, keywords_any, keywords_all, exclude_keywords,
 		brands, buyers, winners, procurement_categories, exclude_project_stages,
 		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
@@ -601,13 +607,13 @@ func collectAllUnitRegionAncestors(units []api.FactUnit) ([]string, bool) {
 
 func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error) {
 	var query api.WatchQuery
-	var rawTypes, rawRegions, rawCategories []byte
+	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
 	var rawProcCats, rawExcludeStages []byte
 	if err := rows.Scan(
 		kind,
-		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories,
+		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
 		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
 		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages,
 		&query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired, &query.ConsortiumAllowed,
@@ -621,6 +627,7 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 		{rawTypes, &query.FactTypes},
 		{rawRegions, &query.Regions},
 		{rawCategories, &query.Categories},
+		{rawExcludeCategories, &query.ExcludeCategories},
 		{rawNoticeTypes, &query.NoticeTypes},
 		{rawKeywordsAny, &query.KeywordsAny},
 		{rawKeywordsAll, &query.KeywordsAll},
@@ -699,6 +706,12 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 				return false
 			}
 		} else if !anyCategoryMatch(query.Categories, cats) {
+			return false
+		}
+	}
+	if len(query.ExcludeCategories) > 0 {
+		cats := unitCategories(unit, kind == api.WatchKindSavedSearch)
+		if len(cats) > 0 && anyCategoryMatch(query.ExcludeCategories, cats) {
 			return false
 		}
 	}

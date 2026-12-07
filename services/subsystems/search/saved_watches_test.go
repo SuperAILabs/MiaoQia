@@ -326,4 +326,43 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 		len(w4bPatched.Query.ExcludeProjectStages) != 1 || w4bPatched.Query.ExcludeProjectStages[0] != "awarded" {
 		t.Fatalf("unexpected patched Wave4B watch: %+v", w4bPatched)
 	}
+
+	// 10. Wave 9A: exclude_categories validation & HTTP roundtrip.
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "仅排除品类",
+		"query": map[string]any{"exclude_categories": []string{"property_service"}},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative-only exclude_categories, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "品类全冲突",
+		"query": map[string]any{"categories": []string{"medical_equipment"}, "exclude_categories": []string{"medical_equipment"}},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for conflicting categories & exclude_categories, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "医疗软件排杂",
+		"query": map[string]any{"categories": []string{"it_software"}, "exclude_categories": []string{"medical_equipment", "property_service"}},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating watch with exclude_categories, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w9a searchcontract.SavedSearchWatch
+	_ = json.Unmarshal(rec.Body.Bytes(), &w9a)
+	if len(w9a.Query.ExcludeCategories) != 2 || w9a.Query.ExcludeCategories[0] != "medical_equipment" {
+		t.Fatalf("unexpected exclude_categories in created watch: %+v", w9a)
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+w9a.ID, map[string]any{
+		"query": map[string]any{"categories": []string{"it_software"}, "exclude_categories": []string{"property_service"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH exclude_categories watch failed: %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w9aPatched searchcontract.SavedSearchWatch
+	_ = json.Unmarshal(rec.Body.Bytes(), &w9aPatched)
+	if len(w9aPatched.Query.ExcludeCategories) != 1 || w9aPatched.Query.ExcludeCategories[0] != "property_service" {
+		t.Fatalf("unexpected exclude_categories after PATCH: %+v", w9aPatched)
+	}
 }

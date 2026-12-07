@@ -86,10 +86,11 @@ func (*watchServer) AnalyzePublicSearch(context.Context, *searchcontract.PublicA
 
 func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 	out := savedWatchQuery{
-		FactTypes:       q.FactTypes,
-		Regions:         q.Regions,
-		Categories:      q.Categories,
-		NoticeTypes:     q.NoticeTypes,
+		FactTypes:         q.FactTypes,
+		Regions:           q.Regions,
+		Categories:        q.Categories,
+		ExcludeCategories: q.ExcludeCategories,
+		NoticeTypes:       q.NoticeTypes,
 		KeywordsAny:     q.KeywordsAny,
 		KeywordsAll:     q.KeywordsAll,
 		ExcludeKeywords: q.ExcludeKeywords,
@@ -116,10 +117,11 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 
 func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 	out := searchcontract.SavedSearchWatchQuery{
-		FactTypes:       q.FactTypes,
-		Regions:         q.Regions,
-		Categories:      q.Categories,
-		NoticeTypes:     q.NoticeTypes,
+		FactTypes:         q.FactTypes,
+		Regions:           q.Regions,
+		Categories:        q.Categories,
+		ExcludeCategories: q.ExcludeCategories,
+		NoticeTypes:       q.NoticeTypes,
 		KeywordsAny:     q.KeywordsAny,
 		KeywordsAll:     q.KeywordsAll,
 		ExcludeKeywords: q.ExcludeKeywords,

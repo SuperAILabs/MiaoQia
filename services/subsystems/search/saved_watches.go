@@ -51,6 +51,7 @@ type savedWatchQuery struct {
 	FactTypes             []string `json:"fact_types,omitempty"`
 	Regions               []string `json:"regions,omitempty"`
 	Categories            []string `json:"categories,omitempty"`
+	ExcludeCategories     []string `json:"exclude_categories,omitempty"`
 	NoticeTypes           []string `json:"notice_types,omitempty"`
 	KeywordsAny           []string `json:"keywords_any,omitempty"`
 	KeywordsAll           []string `json:"keywords_all,omitempty"`
@@ -229,6 +230,32 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.Categories, err = normalizeFilterList("categories", q.Categories); err != nil {
 		return savedWatchQuery{}, err
 	}
+	if q.ExcludeCategories, err = normalizeFilterList("exclude_categories", q.ExcludeCategories); err != nil {
+		return savedWatchQuery{}, err
+	}
+	if len(q.Categories) > 0 && len(q.ExcludeCategories) > 0 {
+		allExcluded := true
+		for _, cat := range q.Categories {
+			excluded := false
+			for _, ex := range q.ExcludeCategories {
+				if strings.EqualFold(cat, ex) {
+					excluded = true
+					break
+				}
+			}
+			if !excluded {
+				allExcluded = false
+				break
+			}
+		}
+		if allExcluded {
+			return savedWatchQuery{}, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_filter",
+				Detail: "categories 与 exclude_categories 品类全部冲突",
+			}
+		}
+	}
 	if q.NoticeTypes, err = normalizeFilterList("notice_types", q.NoticeTypes); err != nil {
 		return savedWatchQuery{}, err
 	}
@@ -331,13 +358,13 @@ func validateWatchStatus(raw string) (string, error) {
 
 func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, error) {
 	var w savedWatch
-	var rawTypes, rawRegions, rawCategories []byte
+	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
 	var rawProcCats, rawExcludeStages []byte
 	if err := scanner.Scan(
 		&w.ID, &w.Name, &w.Description, &w.Status,
-		&rawTypes, &rawRegions, &rawCategories,
+		&rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
 		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
 		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages,
 		&w.Query.MinAmountCNY, &w.Query.MaxAmountCNY, &w.Query.AuthorizationRequired, &w.Query.ConsortiumAllowed,
@@ -352,6 +379,7 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		{rawTypes, &w.Query.FactTypes},
 		{rawRegions, &w.Query.Regions},
 		{rawCategories, &w.Query.Categories},
+		{rawExcludeCategories, &w.Query.ExcludeCategories},
 		{rawNoticeTypes, &w.Query.NoticeTypes},
 		{rawKeywordsAny, &w.Query.KeywordsAny},
 		{rawKeywordsAll, &w.Query.KeywordsAll},
@@ -375,7 +403,7 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 }
 
 const savedWatchSelectCols = `id, name, description, status,
-	fact_types, regions, categories,
+	fact_types, regions, categories, exclude_categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
@@ -456,6 +484,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	rawTypes, _ := marshalStringArrayJSON(query.FactTypes)
 	rawRegions, _ := marshalStringArrayJSON(query.Regions)
 	rawCategories, _ := marshalStringArrayJSON(query.Categories)
+	rawExcludeCategories, _ := marshalStringArrayJSON(query.ExcludeCategories)
 	rawNoticeTypes, _ := marshalStringArrayJSON(query.NoticeTypes)
 	rawKeywordsAny, _ := marshalStringArrayJSON(query.KeywordsAny)
 	rawKeywordsAll, _ := marshalStringArrayJSON(query.KeywordsAll)
@@ -486,21 +515,21 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 		}
 		row := tx.QueryRow(ctx, `INSERT INTO sea_saved_watches (
 	id, tenant_id, cell, created_by, name, description, status,
-	fact_types, regions, categories,
+	fact_types, regions, categories, exclude_categories,
 	notice_types, keywords_any, keywords_all, exclude_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	created_at, updated_at
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, 'active',
-	$7::jsonb, $8::jsonb, $9::jsonb,
-	$10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb,
-	$14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb,
-	$19, $20, $21, $22,
-	$23, $23
+	$7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
+	$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb,
+	$15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb,
+	$20, $21, $22, $23,
+	$24, $24
 ) RETURNING `+savedWatchSelectCols,
 			id, rc.Tenant, rc.Cell, rc.Principal.ID, name, desc,
-			rawTypes, rawRegions, rawCategories,
+			rawTypes, rawRegions, rawCategories, rawExcludeCategories,
 			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
 			rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
@@ -595,6 +624,7 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		rawTypes, _ := marshalStringArrayJSON(query.FactTypes)
 		rawRegions, _ := marshalStringArrayJSON(query.Regions)
 		rawCategories, _ := marshalStringArrayJSON(query.Categories)
+		rawExcludeCategories, _ := marshalStringArrayJSON(query.ExcludeCategories)
 		rawNoticeTypes, _ := marshalStringArrayJSON(query.NoticeTypes)
 		rawKeywordsAny, _ := marshalStringArrayJSON(query.KeywordsAny)
 		rawKeywordsAll, _ := marshalStringArrayJSON(query.KeywordsAll)
@@ -613,24 +643,25 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 	fact_types = $6::jsonb,
 	regions = $7::jsonb,
 	categories = $8::jsonb,
-	notice_types = $9::jsonb,
-	keywords_any = $10::jsonb,
-	keywords_all = $11::jsonb,
-	exclude_keywords = $12::jsonb,
-	brands = $13::jsonb,
-	buyers = $14::jsonb,
-	winners = $15::jsonb,
-	procurement_categories = $16::jsonb,
-	exclude_project_stages = $17::jsonb,
-	min_amount_cny = $18,
-	max_amount_cny = $19,
-	authorization_required = $20,
-	consortium_allowed = $21,
-	updated_at = $22
+	exclude_categories = $9::jsonb,
+	notice_types = $10::jsonb,
+	keywords_any = $11::jsonb,
+	keywords_all = $12::jsonb,
+	exclude_keywords = $13::jsonb,
+	brands = $14::jsonb,
+	buyers = $15::jsonb,
+	winners = $16::jsonb,
+	procurement_categories = $17::jsonb,
+	exclude_project_stages = $18::jsonb,
+	min_amount_cny = $19,
+	max_amount_cny = $20,
+	authorization_required = $21,
+	consortium_allowed = $22,
+	updated_at = $23
 WHERE tenant_id = $1 AND id = $2
 RETURNING `+savedWatchSelectCols,
 			rc.Tenant, watchID, name, desc, status,
-			rawTypes, rawRegions, rawCategories,
+			rawTypes, rawRegions, rawCategories, rawExcludeCategories,
 			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
 			rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
