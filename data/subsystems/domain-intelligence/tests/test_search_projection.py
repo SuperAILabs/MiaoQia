@@ -1698,3 +1698,21 @@ def test_wave9a_junk_brand_tiny_unit_rate_and_sme_reserved():
         "recorded_at": "2026-12-01T00:00:00Z",
     }
     assert "sme_reserved" not in extract_search_metadata_fields(title_leak_sme)
+
+    header_noise_winner = {
+        "id": "ntc_" + "W" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某设备采购中标结果公告"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "中标价格"}},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "项目经理"}},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "津东电缆有限公司"}},
+            ],
+        }],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(header_noise_winner)["winners"] == ["津东电缆有限公司"]

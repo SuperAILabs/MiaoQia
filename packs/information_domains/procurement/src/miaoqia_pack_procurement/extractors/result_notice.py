@@ -103,7 +103,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.6"
+    version = "0.2.7"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -397,8 +397,8 @@ class ResultNoticeExtractor:
                         fact["award_amount"] = money
 
     def _award_tables(self, doc, ctx, lots) -> None:
-        """结果表：表头含“供应商名称/中标人/中标单位”与“中标/成交金额/中标价/成交价”列，并支持河南带单位列及跨表头续表。"""
-        last_schema: tuple[int, int, int, int | None, int | None, int | None, int, tuple[str, ...]] | None = None
+        """结果表：支持首行或次行（跨列标题横幅后）表头、标准含金额列结果表、及无金额列（包号/标包+中标人/成交人）结果表。"""
+        last_schema: tuple[int, int, int | None, int | None, int | None, int | None, int | None, tuple[str, ...]] | None = None
         for b in doc.blocks:
             if b["kind"] != "table":
                 if _CONTINUATION_RESET_RE.search(b.get("text", "")):
@@ -407,28 +407,46 @@ class ResultNoticeExtractor:
             grid = doc.table_grid(b["index"])
             if not grid:
                 continue
-            header = [s.text if s else "" for s in grid[0]]
+            header_idx, header = _resolve_award_table_header(grid)
             name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
             price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h)), None)
-            is_kv = name_col is not None and price_col is not None and _looks_like_kv_row0(grid[0], name_col, price_col)
+            is_kv = (
+                header_idx == 0
+                and name_col is not None
+                and price_col is not None
+                and _looks_like_kv_row0(grid[0], name_col, price_col)
+            )
             if is_kv:
                 last_schema = None
                 continue
 
+            has_explicit_lot_col = any(
+                _NO_PRICE_AWARD_ANCHOR_RE.fullmatch(re.sub(r"\s+", "", h)) for h in header
+            )
+            is_valid_no_price = (
+                name_col is not None
+                and price_col is None
+                and has_explicit_lot_col
+                and len(grid) >= header_idx + 2
+                and _STRICT_AWARD_WINNER_COL_RE.fullmatch(re.sub(r"\s+", "", header[name_col])) is not None
+            )
+
             continuation = False
-            if name_col is not None and price_col is not None:
+            if name_col is not None and (price_col is not None or is_valid_no_price):
                 lot_col = next((i for i, h in enumerate(header) if h in ("包号", "包件号", "标包号")), None)
                 uscc_col = next((i for i, h in enumerate(header) if "信用代码" in h), None)
                 addr_col = next((i for i, h in enumerate(header) if "地址" in h), None)
                 unit_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _HENAN_UNIT_HEADERS), None)
-                if unit_col is not None:
+                if unit_col is not None and price_col is not None:
                     last_schema = (len(header), name_col, price_col, lot_col, uscc_col, addr_col, unit_col, tuple(header))
                 else:
                     last_schema = None
                 cur_header = tuple(header)
-                data_rows = enumerate(grid[1:], start=1)
+                data_rows = enumerate(grid[header_idx + 1 :], start=header_idx + 1)
             elif (
                 last_schema is not None
+                and last_schema[2] is not None
+                and last_schema[6] is not None
                 and len(grid[0]) == last_schema[0]
                 and (uc := grid[0][last_schema[6]]) is not None
                 and uc.text.strip() in _STRICT_CNY_UNITS
@@ -446,7 +464,7 @@ class ResultNoticeExtractor:
                     m = re.fullmatch(r"\s*中标供应商名称\s+采购内容\s+中标（成交）金额\s+([^\n]+)\s*\n[^\n]+\n\s*([0-9]+(?:\.[0-9]+)?%)\s*", u.text)
                     if m and not lots:
                         cand_span = clean_org_span(u.span(m.start(1), m.end(1)))
-                        if not _within_org_bytes(cand_span):
+                        if not _within_org_bytes(cand_span) or _is_header_noise_org(cand_span.text):
                             continue
                         key = "1"
                         result = self._result(ctx, key, "award", cand_span, 0)
@@ -457,10 +475,20 @@ class ResultNoticeExtractor:
 
             rate_spans: dict[str, list[Span]] = {}
             non_rate_lots: set[str] = set()
-            hdr_unit = "亿元" if "亿元" in cur_header[price_col] else ("万元" if "万元" in cur_header[price_col] else ("元" if "元" in cur_header[price_col] else None))
+            hdr_unit = None
+            if price_col is not None:
+                hdr_unit = "亿元" if "亿元" in cur_header[price_col] else ("万元" if "万元" in cur_header[price_col] else ("元" if "元" in cur_header[price_col] else None))
             for r, row in data_rows:
                 name = clean_org_span(row[name_col])
-                if name is None or name.row != r or name.col != name_col or PENDING.search(name.text) or not _within_org_bytes(name):
+                if (
+                    name is None
+                    or name.row != r
+                    or name.col != name_col
+                    or PENDING.search(name.text)
+                    or PLACEHOLDER_ORG.fullmatch(name.text)
+                    or _is_header_noise_org(name.text)
+                    or not _within_org_bytes(name)
+                ):
                     continue
                 key = _lot_key(row[lot_col].text) if lot_col is not None and row[lot_col] else "1"
                 lot = lots.setdefault(key, {"lot_key": key})
@@ -472,6 +500,10 @@ class ResultNoticeExtractor:
                     result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
                 if addr_col is not None and (a := row[addr_col]):
                     result["bidder"]["address"] = ctx.text(a)
+
+                if price_col is None:
+                    results.append(result)
+                    continue
 
                 uc_txt = row[unit_col].text.strip() if (unit_col is not None and unit_col < len(row) and row[unit_col] is not None) else ""
                 is_pct_unit = bool(uc_txt and ("%" in uc_txt or "％" in uc_txt or uc_txt == "折"))
@@ -545,6 +577,8 @@ class ResultNoticeExtractor:
             if b["kind"] != "table":
                 continue
             grid = doc.table_grid(b["index"])
+            if _looks_like_horizontal_award_table(grid):
+                continue
             pending_result: dict | None = None
             for r, row in enumerate(grid):
                 for c, cell in enumerate(row):
@@ -563,7 +597,12 @@ class ResultNoticeExtractor:
                             pending_result = None
                             continue
                         val_clean = clean_org_span(val)
-                        if val_clean is None or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val_clean):
+                        if (
+                            val_clean is None
+                            or PLACEHOLDER_ORG.fullmatch(val.text)
+                            or _is_header_noise_org(val_clean.text)
+                            or not _within_org_bytes(val_clean)
+                        ):
                             pending_result = None
                             continue
                         lot = lots.setdefault("1", {"lot_key": "1"})
@@ -854,6 +893,7 @@ _CANDIDATE_SUB_LABELS = frozenset({
 _COLUMN_HEADER_WORDS = (
     "采购内容", "项目名称", "标段", "包号", "包件", "地址", "信用代码",
     "数量", "单价", "备注", "品牌", "规格", "型号", "名称", "金额", "价格", "报价",
+    "项目经理", "项目负责人", "工期", "交货期", "质量",
 )
 _HENAN_UNIT_HEADERS = frozenset({"单位", "金额单位", "币种/单位"})
 _STRICT_CNY_UNITS = frozenset({"元", "万元", "亿元"})
@@ -861,6 +901,63 @@ _CONTINUATION_RESET_RE = re.compile(
     r"评审专家|代理服务收费|公告期限|其他补充事宜|凡对本次公告内容提出询问|采购人信息|采购代理机构信息"
 )
 _CONTINUATION_HEADER_WORDS = ("供应商", "中标人", "中标金额", "成交金额", "包号", "采购内容")
+_STRICT_AWARD_WINNER_COL_RE = re.compile(
+    r"^(?:中标人|中标人名称|中标单位|中标单位名称|中标供应商|中标供应商名称|成交人|成交供应商|成交供应商名称|拟中标人)$"
+)
+_NO_PRICE_AWARD_ANCHOR_RE = re.compile(
+    r"^(?:包号|包件号|标包号|包名称|标包|标的|标段|标段名称|标段（包）名称|序号|排名)$"
+)
+_HEADER_NOISE_ORG_NAMES = frozenset({
+    "中标价格", "中标金额", "成交金额", "投标报价", "中标价", "成交价", "大写中标价格", "中标总价",
+    "响应报价", "评审价", "投标总价", "项目经理", "项目负责人", "工期", "工期（天）", "工期/交货期",
+    "交货期", "质量标准", "统一社会信用代码", "信用代码", "中标人", "中标人名称", "中标单位",
+    "中标单位名称", "成交人", "成交供应商", "成交供应商名称", "中标供应商", "中标供应商名称",
+    "供应商名称", "投标人名称", "供应商地址", "地址", "名称", "备注", "序号", "排名",
+    "包号", "包名称", "标段名称", "标段（包）名称",
+})
+
+
+def _is_header_noise_org(raw: str) -> bool:
+    cleaned = _clean_kv_label(raw)
+    if not cleaned:
+        return True
+    if cleaned in _HEADER_NOISE_ORG_NAMES:
+        return True
+    return bool(KV_AWARD_PRICE.fullmatch(cleaned) or KV_AWARD_WINNER.fullmatch(cleaned))
+
+
+def _resolve_award_table_header(grid: list[list[Span | None]]) -> tuple[int, list[str]]:
+    """Detect optional single-cell banner row 0 (e.g. '中标单位') ahead of real column headers in row 1."""
+    row0 = [s.text if s else "" for s in grid[0]]
+    if len(grid) >= 3:
+        unique_row0 = {
+            (s.row, s.col): s.text.strip()
+            for s in grid[0]
+            if s is not None and s.text.strip()
+        }
+        if len(unique_row0) <= 1:
+            row1 = [s.text if s else "" for s in grid[1]]
+            if any(_is_winner_name_header(h) for h in row1):
+                return 1, row1
+    return 0, row0
+
+
+def _looks_like_horizontal_award_table(grid: list[list[Span | None]]) -> bool:
+    """Return True when grid represents a multi-column horizontal award table (with or without banner row 0)."""
+    if len(grid) < 2:
+        return False
+    header_idx, header = _resolve_award_table_header(grid)
+    if len(grid) < header_idx + 2:
+        return False
+    name_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
+    if name_col is None:
+        return False
+    price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h)), None)
+    if header_idx == 0 and price_col is not None and _looks_like_kv_row0(grid[0], name_col, price_col):
+        return False
+    if price_col is not None:
+        return True
+    return any(_NO_PRICE_AWARD_ANCHOR_RE.fullmatch(re.sub(r"\s+", "", h)) for h in header)
 
 
 def _looks_like_kv_row0(row0: list[Span | None], name_col: int, price_col: int) -> bool:
@@ -873,7 +970,7 @@ def _looks_like_kv_row0(row0: list[Span | None], name_col: int, price_col: int) 
     if name_col + 1 < len(row0) and price_col == name_col + 2 and row0[name_col] is not None:
         if KV_AWARD_WINNER.fullmatch(_clean_kv_label(row0[name_col].text)):
             nv = row0[name_col + 1]
-            if nv is not None and not any(w in nv.text for w in _COLUMN_HEADER_WORDS):
+            if nv is not None and not _is_header_noise_org(nv.text) and not any(w in nv.text for w in _COLUMN_HEADER_WORDS):
                 return True
     return False
 

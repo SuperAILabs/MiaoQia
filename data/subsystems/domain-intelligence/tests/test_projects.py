@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.9.0"
+    assert projects.RULE == "procurement-project@0.9.1"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -997,4 +997,19 @@ def test_wave9a_lot_seg_hyphen_range_amend_implicit_rebid_partial_fail_and_total
     body5 = projects._build_project_body([n_inv, n_l2], "pp_" + "6" * 26)
     assert "budget" not in body5
     assert "budget" not in body5["lots"][0]
+
+    # 6. Partial multi-lot award keeps active project stage when remaining lots are candidate_published or open
+    n_pa_t1 = mk("M1", "tender", "含山县市政基础设施改造提升补短板项目01标段招标公告", pub="2026-11-01T09:00:00Z", lots=[{"lot_key": "seg:1"}])
+    n_pa_a1 = mk("M2", "award", "含山县市政基础设施改造提升补短板项目01标段中标结果公告", pub="2026-11-20T09:00:00Z", lots=[
+        {"lot_key": "seg:1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "安徽建工路港建设集团有限公司", "prov": base_prov}}]}
+    ])
+    n_pa_c1 = mk("M3", "candidate", "含山县市政基础设施改造提升补短板项目-一期中标候选人公示", pub="2026-11-25T09:00:00Z", lots=[
+        {"lot_key": "phase:1", "bid_results": [{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "候选企业", "prov": base_prov}}]}
+    ])
+    n_pa_t2 = mk("M4", "tender", "含山县市政基础设施改造提升补短板项目-二期招标公告", pub="2026-11-26T09:00:00Z", lots=[{"lot_key": "phase:2"}])
+    body6 = projects._build_project_body([n_pa_t1, n_pa_a1, n_pa_c1, n_pa_t2], "pp_" + "7" * 26)
+    assert body6["stage"] == "candidate_published"
+    body7 = projects._build_project_body([n_pa_t1, n_pa_a1, n_pa_t2], "pp_" + "8" * 26)
+    assert body7["stage"] == "announced"
+    assert projects.compute_project_stage([n_pa_t1, n_pa_a1]) == "awarded"
 

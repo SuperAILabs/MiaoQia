@@ -89,7 +89,7 @@ CASES = [
      "proc.tender-notice@0.5.5"),
     ("national-public-resources", "national_detail_body.html",
      "https://www.ggzy.gov.cn/information/deal/html/a/420000/0201/20261111/f391aca0239344f9172d9c50c88e35d4.html",
-     "proc.result-notice@0.2.6"),
+     "proc.result-notice@0.2.7"),
 ]
 
 

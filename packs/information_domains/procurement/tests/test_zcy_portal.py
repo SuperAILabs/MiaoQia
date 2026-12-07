@@ -104,3 +104,37 @@ def test_zcy_portal_rejects_html_challenge_and_bad_channel():
             "ZcyAnnouncement2",
             FetchResponse(200, "text/html", challenge, "https://www.zfcg.sh.gov.cn/portal/category"),
         )
+
+
+def test_zcy_detail_injects_publish_date_when_missing_from_body():
+    # 1796634773000 ms == 2026-12-07 17:12:53 +08:00
+    raw_with_ts = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "title": "广西某单位设备采购公告",
+                "publishDate": 1796634773000,
+                "content": "<p>采购人：广西某局</p><p>预算金额：120万元</p>",
+            }
+        },
+    }).encode("utf-8")
+    html = anhui_ccgp_html(raw_with_ts)
+    doc = Document(html_to_document(html, "snp_01JXYZ000000000000000000Z2"))
+    extractor = TenderNoticeExtractor()
+    ctx = ExtractionContext(doc, extractor.version)
+    res = extractor.extract(doc, ctx)
+    assert res.facts and res.facts[0]["published_at"]["value"].startswith("2026-12-07T")
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+
+    # Does not duplicate when content already contains 发布时间
+    raw_has_pub = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "title": "某单位招标公告",
+                "publishDate": 1796634773000,
+                "content": "<p>发布时间：2026年12月06日</p><p>采购人：某单位</p>",
+            }
+        },
+    }).encode("utf-8")
+    assert anhui_ccgp_html(raw_has_pub).count("发布时间") == 1

@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.6"
+    assert ex.version == "0.2.7"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.6"
+    assert ex.version == "0.2.7"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -902,3 +902,90 @@ def test_wave9a_jiangsu_chrome_generic_title_and_3col_kv_candidates():
         ("中建三局集团有限公司", "32505000"),
         ("江苏省建集团有限公司", "32800000"),
     ]
+
+
+def test_award_banner_header_noise_guard_and_no_price_tables():
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+
+    ex = ResultNoticeExtractor()
+
+    # 1. Shijiazhuang banner-row table: row0="中标单位" (colspan), row1 has real headers, must NOT leak "中标价格"
+    sjz_html = """
+    <html><body>
+      <h1>石家庄市灵寿县2026年治超非现场检测点项目 中标结果公告</h1>
+      <p>招标人：灵寿县交通运输局</p>
+      <table>
+        <tr><th colspan="7">中标单位</th></tr>
+        <tr><td>排名</td><td>统一社会信用代码</td><td>中标单位名称</td><td>中标价格</td><td>大写中标价格</td><td>质量标准</td><td>工期/交货期</td></tr>
+        <tr><td>1</td><td>91430100616804250D</td><td>湖南华鑫美好公路环境建设有限公司</td><td>8662700.84（元）</td><td>捌佰陆拾陆万贰仟柒佰元捌角肆分</td><td>合格</td><td>60日历天</td></tr>
+      </table>
+    </body></html>
+    """
+    sdoc = Document(prod_html(sjz_html, "snp_" + "d" * 26))
+    sctx = ExtractionContext(sdoc, f"{ex.id}@{ex.version}")
+    sres = ex.extract(sdoc, sctx)
+    assert not validate_extraction(sdoc, sres.facts, sctx.evidence)
+    sbrs = sres.facts[0]["lots"][0]["bid_results"]
+    assert [(b["bidder"]["name_raw"], b["bidder"].get("uscc"), b["price"]["value"]) for b in sbrs] == [
+        ("湖南华鑫美好公路环境建设有限公司", "91430100616804250D", "8662700.84"),
+    ]
+    assert set(sctx.evidence) == {ref for _, ref in evidence_links(sres.facts)}
+
+    # 2. Horizontal award table with empty 项目经理 cell must NOT leak "项目经理" via _award_kv_tables
+    sc_html = """
+    <html><body>
+      <h1>某铁路物资招标01中标公示</h1>
+      <p>招标人：中国铁路成都局集团有限公司贵阳电务段</p>
+      <table>
+        <tr><td>标段（包）编号</td><td>标段（包）名称</td><td>中标单位</td><td>项目经理</td><td>中标价格</td><td>工期（天）</td></tr>
+        <tr><td>SPP20260917TL0001001001</td><td>01（电力电缆等）</td><td>津东电缆有限公司</td><td></td><td>3295450.01元</td><td>120</td></tr>
+      </table>
+    </body></html>
+    """
+    scdoc = Document(prod_html(sc_html, "snp_" + "e" * 26))
+    scctx = ExtractionContext(scdoc, f"{ex.id}@{ex.version}")
+    scres = ex.extract(scdoc, scctx)
+    assert not validate_extraction(scdoc, scres.facts, scctx.evidence)
+    scbrs = scres.facts[0]["lots"][0]["bid_results"]
+    assert [(b["bidder"]["name_raw"], b["price"]["value"]) for b in scbrs] == [
+        ("津东电缆有限公司", "3295450.01"),
+    ]
+
+    # 3. ChnEnergy & CSG winner tables without price column
+    chn_html = """
+    <html><body>
+      <h1>乌海能源某服务公开招标中标结果公告</h1>
+      <p>国能（乌海）能源有限公司受委托</p>
+      <table>
+        <tr><td>包号</td><td>包名称</td><td>中标人</td></tr>
+        <tr><td>CEZB260409319001</td><td>补充勘探及储量核实报告编制</td><td>陕西省一九四煤田地质有限公司</td></tr>
+      </table>
+    </body></html>
+    """
+    cdoc = Document(prod_html(chn_html, "snp_" + "f" * 26))
+    cctx = ExtractionContext(cdoc, f"{ex.id}@{ex.version}")
+    cres = ex.extract(cdoc, cctx)
+    assert not validate_extraction(cdoc, cres.facts, cctx.evidence)
+    assert [b["bidder"]["name_raw"] for lot in cres.facts[0]["lots"] for b in lot["bid_results"]] == [
+        "陕西省一九四煤田地质有限公司",
+    ]
+    assert not any(w.get("code") == "NO_RESULT" for w in cres.warnings)
+
+    csg_html = """
+    <html><body>
+      <h1>云南电网某框架采购成交结果公告</h1>
+      <table>
+        <tr><td>序号</td><td>标的</td><td>标包</td><td>成交人</td></tr>
+        <tr><td>1</td><td>标1：饮用水配送服务</td><td>包1：饮用水配送服务</td><td>云南山泉饮品有限公司</td></tr>
+      </table>
+    </body></html>
+    """
+    gdoc = Document(prod_html(csg_html, "snp_" + "g" * 26))
+    gctx = ExtractionContext(gdoc, f"{ex.id}@{ex.version}")
+    gres = ex.extract(gdoc, gctx)
+    assert not validate_extraction(gdoc, gres.facts, gctx.evidence)
+    assert [b["bidder"]["name_raw"] for lot in gres.facts[0]["lots"] for b in lot["bid_results"]] == [
+        "云南山泉饮品有限公司",
+    ]
+    assert not any(w.get("code") == "NO_RESULT" for w in gres.warnings)

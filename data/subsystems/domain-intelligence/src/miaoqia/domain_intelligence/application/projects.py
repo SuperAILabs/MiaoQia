@@ -36,7 +36,7 @@ from ..domain.notice_projection import (
 )
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.9.0"
+RULE = "procurement-project@0.9.1"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -951,6 +951,12 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
     if "contract" in types:
         return "contracted"
     if "award" in types:
+        if merged_lots and len(merged_lots) >= 2:
+            lot_statuses = {l.get("status") for l in merged_lots if isinstance(l, dict)}
+            if "candidate_published" in lot_statuses:
+                return "candidate_published"
+            if "open" in lot_statuses:
+                return "amended" if (types & {"amendment", "clarification"}) else "announced"
         return "awarded"
     if types & {"termination", "failure"}:
         term_dts = [

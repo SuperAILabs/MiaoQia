@@ -2520,3 +2520,41 @@ func TestWave9ASMEReservedTriStateAndSummary(t *testing.T) {
 		t.Fatalf("expected summary.sme_reserved omitted on unstated notice, got %+v", unstatedHit.Summary)
 	}
 }
+
+func TestWave9BJunkBrandAndWinnerHeaderFiltering(t *testing.T) {
+	raw := `{
+		"id": "ntc_01JXYZ0000000000000000009B",
+		"version": 1,
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:national-public-resources"],
+		"notice_type": "award",
+		"published_at": {"value": "2026-12-06T00:00:00Z"},
+		"observed_at": "2026-12-06T00:00:00Z",
+		"title": {"value": "执法能力提升项目中标结果公告"},
+		"lots": [{
+			"lot_key": "1",
+			"items": [
+				{"name": {"value": "测温仪"}, "brand_required": {"value": "精密"}},
+				{"name": {"value": "执法终端"}, "brand_required": {"value": "华为"}}
+			],
+			"bid_results": [
+				{"stage": "award", "is_winner": true, "bidder": {"name_raw": "中标价格"}},
+				{"stage": "award", "is_winner": true, "bidder": {"name_raw": "项目经理"}},
+				{"stage": "award", "is_winner": true, "bidder": {"name_raw": "内蒙古钜犀实验室科技有限公司"}}
+			]
+		}]
+	}`
+	var f publicFactFields
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		t.Fatal(err)
+	}
+	brands := f.brands()
+	if slices.Contains(brands, "精密") || !slices.Contains(brands, "华为") {
+		t.Fatalf("expected junk brand 精密 filtered and 华为 kept, got %v", brands)
+	}
+	winners, _ := f.winners()
+	if !slices.Equal(winners, []string{"内蒙古钜犀实验室科技有限公司"}) {
+		t.Fatalf("expected header noise filtered from winners, got %v", winners)
+	}
+}
