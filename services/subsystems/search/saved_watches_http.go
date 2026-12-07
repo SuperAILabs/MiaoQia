@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ogen-go/ogen/ogenerrors"
@@ -29,6 +30,18 @@ type watchServer struct {
 
 var _ searchcontract.Handler = (*watchServer)(nil)
 
+func sanitizeWatchProtocolDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	runes := []rune(msg)
+	if len(runes) > 240 {
+		return string(runes[:237]) + "..."
+	}
+	return msg
+}
+
 func writeWatchProtocolError(_ context.Context, w http.ResponseWriter, _ *http.Request, err error) {
 	status := ogenerrors.ErrorCode(err)
 	code := "invalid_request"
@@ -43,15 +56,21 @@ func writeWatchProtocolError(_ context.Context, w http.ResponseWriter, _ *http.R
 	case status == http.StatusMethodNotAllowed:
 		code = "method_not_allowed"
 	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(&searchcontract.Problem{
+	p := searchcontract.Problem{
 		Type:   searchcontract.NewOptString("https://errors.miaoqia.com/" + code),
 		Title:  code,
 		Status: status,
 		Code:   searchcontract.NewOptString(code),
-	})
+	}
+	if status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusForbidden {
+		if detail := sanitizeWatchProtocolDetail(err); detail != "" {
+			p.Detail = searchcontract.NewOptString(detail)
+		}
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(&p)
 }
 
 func (s *watchServer) NewError(_ context.Context, err error) *searchcontract.ProblemStatusCode {

@@ -754,9 +754,12 @@ var (
 	serviceBudgetOutlierRat    = new(big.Rat).SetInt64(500_000_000)
 	smallFacilityOutlierRat    = new(big.Rat).SetInt64(2_000_000_000)
 	oneCNYRat                  = big.NewRat(1, 1)
+	twoRat                     = big.NewRat(2, 1)
 	hundredCNYRat              = big.NewRat(100, 1)
 	thousandCNYRat             = big.NewRat(1000, 1)
+	tenThousandCNYRat          = big.NewRat(10_000, 1)
 	fiveRat                    = big.NewRat(5, 1)
+	tenRat                     = big.NewRat(10, 1)
 	wanyuanTypoPattern         = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
@@ -1657,6 +1660,24 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	}
 	if isImplausibleServiceBudgetRat(b, f.Title.Value, mpPtr) || isImplausibleSmallFacilityAmountRat(b, f.Title.Value) {
 		return 0, false
+	}
+	if hasMP && mp.Cmp(tenThousandCNYRat) >= 0 {
+		mpRaw := ""
+		if f.MaxPrice != nil {
+			mpRaw = f.MaxPrice.Raw
+		} else if len(f.Lots) == 1 && f.Lots[0].MaxPrice != nil {
+			mpRaw = f.Lots[0].MaxPrice.Raw
+		}
+		if !lot1OrUnitRawRe.MatchString(mpRaw) {
+			epcTailSvc := epcTailServiceRe.MatchString(f.Title.Value) && !jointWorksSupRe.MatchString(f.Title.Value)
+			pureAncillary := pureEngServiceTitleRe.MatchString(f.Title.Value) && (!worksConstructionExempt.MatchString(f.Title.Value) || epcTailSvc)
+			if pureAncillary && b.Cmp(new(big.Rat).Mul(mp, twoRat)) >= 0 {
+				return 0, false
+			}
+			if len(f.Lots) <= 1 && b.Cmp(new(big.Rat).Mul(mp, tenRat)) >= 0 {
+				return 0, false
+			}
+		}
 	}
 	return quantizeCNYRat(b)
 }

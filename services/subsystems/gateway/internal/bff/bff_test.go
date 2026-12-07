@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ogen-go/ogen/ogenerrors"
 	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
@@ -232,5 +235,47 @@ func TestGetEvidenceUnlinkedEntitlementEnforcement(t *testing.T) {
 	if _, err := svcAllowed.GetEvidence(user, "ev_1", ""); err == nil {
 		// meter/db is nil so metering errors after projection; verify entitlement succeeded when checking project/auth path
 		t.Fatalf("unexpected success without DB meter")
+	}
+}
+
+func TestWriteProtocolErrorIncludes4xxDetailAndRedacts5xx(t *testing.T) {
+	rec400 := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/objects/pp_01J/section", nil)
+	WriteProtocolError(context.Background(), rec400, req, &ogenerrors.DecodeParamsError{Err: &ogenerrors.DecodeParamError{Name: "limit", Err: errors.New("must be integer")}})
+	if rec400.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec400.Code)
+	}
+	var p400 map[string]any
+	if err := json.Unmarshal(rec400.Body.Bytes(), &p400); err != nil {
+		t.Fatal(err)
+	}
+	if detail, _ := p400["detail"].(string); !strings.Contains(detail, "limit") {
+		t.Fatalf("expected actionable 400 detail, got %+v", p400)
+	}
+
+	rec401 := httptest.NewRecorder()
+	WriteProtocolError(context.Background(), rec401, req, &ogenerrors.SecurityError{Err: ogenerrors.ErrSecurityRequirementIsNotSatisfied})
+	if rec401.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec401.Code)
+	}
+	var p401 map[string]any
+	if err := json.Unmarshal(rec401.Body.Bytes(), &p401); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasDetail := p401["detail"]; hasDetail {
+		t.Fatalf("expected 401 detail omitted, got %+v", p401)
+	}
+
+	rec500 := httptest.NewRecorder()
+	WriteProtocolError(context.Background(), rec500, req, errors.New("db password=secret"))
+	if rec500.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", rec500.Code)
+	}
+	var p500 map[string]any
+	if err := json.Unmarshal(rec500.Body.Bytes(), &p500); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasDetail := p500["detail"]; hasDetail {
+		t.Fatalf("expected 5xx detail omitted, got %+v", p500)
 	}
 }

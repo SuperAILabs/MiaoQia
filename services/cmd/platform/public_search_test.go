@@ -2693,4 +2693,22 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 			t.Fatalf("parseCNYRat(%q) = %v, want %v", tc.raw, got, tc.want)
 		}
 	}
+
+	// Wave 10A budget guard parity: single-lot >=10x and ancillary >=2x suppress budget_cny
+	for _, rawJSON := range []string{
+		`{"id":"` + testPublicNotice + `","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"tender","procurement_category":"works","title":{"value":"某园区一期工程招标公告"},"budget":{"value":"2000000000","currency":"CNY","raw":"200000万元"},"max_price":{"value":"13250000","currency":"CNY","raw":"1325万元"},"lots":[{"lot_key":"1"}]}`,
+		`{"id":"` + testPublicNotice + `","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"tender","title":{"value":"某医院大楼工程监理招标公告"},"budget":{"value":"12000000","currency":"CNY","raw":"1200万元"},"max_price":{"value":"5000000","currency":"CNY","raw":"500万元"}}`,
+	} {
+		var gf publicFactFields
+		if err := json.Unmarshal([]byte(rawJSON), &gf); err != nil {
+			t.Fatal(err)
+		}
+		gh := buildNoticeHit(ref, gf)
+		if gh.Summary.BudgetCNY != nil {
+			t.Fatalf("expected inflated budget suppressed, got %v for %s", *gh.Summary.BudgetCNY, rawJSON)
+		}
+		if gh.Summary.MaxPriceCNY == nil {
+			t.Fatalf("expected max_price_cny preserved for %s", rawJSON)
+		}
+	}
 }

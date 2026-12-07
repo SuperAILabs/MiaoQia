@@ -143,7 +143,7 @@ var (
 
 // 采购项目概要的字段白名单（契约 procurement-project.schema.json）；版本元数据（权利标签、快照与修订引用、分级）不返回。
 var summaryFields = []string{"title", "stage", "trading_system", "method", "procurement_category", "project_code", "approval_code",
-	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "first_published_at"}
+	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "award_amount", "first_published_at"}
 
 // 公告时间线每条的字段白名单（契约 notice.schema.json）。
 var noticeFields = []string{"notice_type", "title", "notice_code", "published_at",
@@ -508,6 +508,26 @@ var (
 	dpNonOrgLegalSuffixes  = map[string]bool{
 		"有限合伙": true, "普通合伙": true, "特殊普通合伙": true, "独资企业": true,
 	}
+	dpSMENegatedMarkers = []string{
+		"非专门面向", "不属于专门面向", "不专门面向", "不是专门面向", "未专门面向",
+		"非面向中小企业", "不面向中小企业", "是否专门面向中小企业：否", "是否专门面向中小企业:否",
+		"专门面向中小企业：否", "专门面向中小企业:否", "是否专门面向中小企业采购：否",
+		"是否专门面向中小企业采购:否", "专门面向中小企业采购：否", "专门面向中小企业采购:否",
+		"是否专门面向中小企业采购项目：否", "是否专门面向中小企业采购项目:否",
+	}
+	dpSMENonReservedMarkers = []string{
+		"预留采购份额或价格折扣", "或价格折扣", "价格评审优惠", "评审价格扣除", "享受价格扣除",
+	}
+	dpSMEHasCheckedRe      = regexp.MustCompile(`[■☑✓√þ]|(?:^|[\s：:，,])R(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利)`)
+	dpSMEHasUncheckedRe    = regexp.MustCompile(`[□¨£￡]`)
+	dpSMEUncheckedClauseRe = regexp.MustCompile(`[□¨£￡]\s*[^■☑✓√þ□¨£￡。；;，,\n]+`)
+	dpSMEStandaloneRRe     = regexp.MustCompile(`(^|[\s：:，,])R((?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))`)
+	dpSMESpaceRe           = regexp.MustCompile(`\s+`)
+	dpSMETitleSuffixRe     = regexp.MustCompile(`(?:项目|公告|公示)[。；，,！!]*$`)
+	dpSMEPolicyCueRe       = regexp.MustCompile(`专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函`)
+	dpSMEReservedPosRe     = regexp.MustCompile(`专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)`)
+	dpOEMAuthReqPosRe      = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
+	dpOEMAuthReqNegRe      = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
 )
 
 func dpCleanSplitOrgPart(raw string) string {
@@ -620,108 +640,113 @@ func splitConsortiumOrgNames(raw string) []string {
 	return dst
 }
 
-type expandedBidderItem struct {
-	name  string
-	entry map[string]any
-}
-
-func cloneEntryWithBidder(entry map[string]any, bidderMap map[string]any, stripOrgID bool, dropConsortium bool) map[string]any {
-	cloned := make(map[string]any, len(entry))
-	for k, v := range entry {
-		if dropConsortium && k == "consortium_members" {
+func cloneBidderWithCleanedName(src map[string]any, cleanName string, stripOrgID bool) map[string]any {
+	cloned := make(map[string]any, len(src)+1)
+	for k, v := range src {
+		if stripOrgID && k == "org_id" {
 			continue
 		}
 		cloned[k] = v
 	}
-	clonedBidder := make(map[string]any, len(bidderMap))
-	for k, v := range bidderMap {
-		if stripOrgID && k == "org_id" {
-			continue
-		}
-		clonedBidder[k] = v
-	}
-	cloned["bidder"] = clonedBidder
+	cloned["name_raw"] = cleanName
 	return cloned
 }
 
-func extractExpandedBidderItems(entry map[string]any) ([]expandedBidderItem, bool) {
+// normalizeBidRow normalizes a bid_result into a single consortium row so lead price/rank is never duplicated across members.
+func normalizeBidRow(entry map[string]any) (string, map[string]any, bool) {
 	bidder, _ := entry["bidder"].(map[string]any)
 	nameRaw, _ := bidder["name_raw"].(string)
 	trimmed := strings.TrimSpace(nameRaw)
 
 	rawMembers, _ := entry["consortium_members"].([]any)
-	memberMaps := make([]map[string]any, 0, len(rawMembers))
-	memberNames := make([]string, 0, len(rawMembers))
+	var memberItems []map[string]any
+	var firstMemberName string
 	for _, rm := range rawMembers {
 		mm, ok := rm.(map[string]any)
 		if !ok {
 			continue
 		}
 		mn, _ := mm["name_raw"].(string)
-		mn = strings.TrimSpace(mn)
-		if mn == "" {
+		if strings.TrimSpace(mn) == "" {
 			continue
 		}
-		memberMaps = append(memberMaps, mm)
-		memberNames = append(memberNames, mn)
-	}
-
-	if trimmed == "" && len(memberMaps) == 0 {
-		return nil, false
-	}
-
-	var out []expandedBidderItem
-	seenInEntry := map[string]bool{}
-	appendUnique := func(name string, itemEntry map[string]any) {
-		if seenInEntry[name] {
-			return
+		splitNames := splitConsortiumOrgNames(mn)
+		if len(splitNames) == 0 {
+			splitNames = []string{dpCleanSplitOrgPart(mn)}
 		}
-		seenInEntry[name] = true
-		out = append(out, expandedBidderItem{name: name, entry: itemEntry})
+		multi := len(splitNames) > 1
+		for _, sn := range splitNames {
+			if sn == "" {
+				continue
+			}
+			if firstMemberName == "" {
+				firstMemberName = sn
+			}
+			memberItems = append(memberItems, cloneBidderWithCleanedName(mm, sn, multi))
+		}
 	}
+
+	var leadName string
+	var leadBidder map[string]any
+	var extraMembers []map[string]any
 	if trimmed != "" {
 		names := splitConsortiumOrgNames(trimmed)
 		if len(names) == 0 {
-			names = []string{trimmed}
+			names = []string{dpCleanSplitOrgPart(trimmed)}
 		}
-		skipWrapper := false
-		if len(names) == 1 && names[0] == trimmed && len(memberNames) > 0 {
-			if strings.Contains(trimmed, "联合体") {
-				skipWrapper = true
-			} else {
-				for _, mn := range memberNames {
-					if trimmed != mn && strings.Contains(trimmed, mn) {
-						skipWrapper = true
-						break
-					}
-				}
+		useMemberLead := false
+		if len(names) == 1 && len(memberItems) > 0 {
+			cand := names[0]
+			if cand == "" || (cand == trimmed && (strings.Contains(trimmed, "联合体") || (firstMemberName != "" && trimmed != firstMemberName && strings.Contains(trimmed, firstMemberName)))) {
+				useMemberLead = true
 			}
 		}
-		if !skipWrapper {
+		if useMemberLead {
+			leadName = firstMemberName
+			leadBidder = memberItems[0]
+			memberItems = memberItems[1:]
+		} else {
+			leadName = names[0]
 			multi := len(names) > 1
-			for _, name := range names {
-				if !multi && name == trimmed {
-					appendUnique(name, entry)
-					continue
+			leadBidder = cloneBidderWithCleanedName(bidder, leadName, multi)
+			for _, extra := range names[1:] {
+				if extra != "" {
+					extraMembers = append(extraMembers, cloneBidderWithCleanedName(bidder, extra, true))
 				}
-				cloned := cloneEntryWithBidder(entry, bidder, multi, false)
-				if cb, ok := cloned["bidder"].(map[string]any); ok {
-					cb["name_raw"] = name
-				}
-				appendUnique(name, cloned)
 			}
 		}
+	} else if len(memberItems) > 0 {
+		leadName = firstMemberName
+		leadBidder = memberItems[0]
+		memberItems = memberItems[1:]
 	}
 
-	for i, mm := range memberMaps {
-		mn := memberNames[i]
-		cloned := cloneEntryWithBidder(entry, mm, false, true)
-		if cb, ok := cloned["bidder"].(map[string]any); ok {
-			cb["name_raw"] = mn
-		}
-		appendUnique(mn, cloned)
+	if leadName == "" {
+		return "", entry, false
 	}
-	return out, true
+
+	seenMembers := map[string]bool{leadName: true}
+	var cleanMembers []any
+	for _, mm := range append(extraMembers, memberItems...) {
+		mn, _ := mm["name_raw"].(string)
+		if mn == "" || seenMembers[mn] {
+			continue
+		}
+		seenMembers[mn] = true
+		cleanMembers = append(cleanMembers, mm)
+	}
+
+	cloned := make(map[string]any, len(entry)+1)
+	for k, v := range entry {
+		cloned[k] = v
+	}
+	cloned["bidder"] = leadBidder
+	if len(cleanMembers) > 0 {
+		cloned["consortium_members"] = cleanMembers
+	} else {
+		delete(cloned, "consortium_members")
+	}
+	return leadName, cloned, true
 }
 
 func candidateDedupSuffix(entry map[string]any) string {
@@ -767,24 +792,46 @@ func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any, ke
 		if !ok {
 			continue
 		}
-		items, hasNamed := extractExpandedBidderItems(entry)
+		leadName, normalized, hasNamed := normalizeBidRow(entry)
 		if !hasNamed {
 			dst = append(dst, entry)
 			continue
 		}
-		for _, item := range items {
-			key := item.name
-			if keyByRankPrice {
-				key += "\x00" + candidateDedupSuffix(item.entry)
-			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			dst = append(dst, item.entry)
+		key := leadName
+		if keyByRankPrice {
+			key += "\x00" + candidateDedupSuffix(normalized)
 		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		dst = append(dst, normalized)
 	}
 	return dst
+}
+
+func mergeNormalizedConsortiumMembers(leadName string, existingRaw any, incomingRaw any) ([]any, bool) {
+	seen := map[string]bool{leadName: true}
+	var merged []any
+	addSlice := func(raw any) {
+		items, _ := raw.([]any)
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			mn, _ := m["name_raw"].(string)
+			if mn == "" || seen[mn] {
+				continue
+			}
+			seen[mn] = true
+			merged = append(merged, m)
+		}
+	}
+	addSlice(existingRaw)
+	before := len(merged)
+	addSlice(incomingRaw)
+	return merged, len(merged) > before
 }
 
 func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[string]bool, rawEntries []any) []any {
@@ -799,55 +846,144 @@ func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[st
 			}
 			seenIDs[idStr] = true
 		}
-		items, hasNamed := extractExpandedBidderItems(entry)
+		leadName, normalized, hasNamed := normalizeBidRow(entry)
 		if !hasNamed {
 			dst = append(dst, entry)
 			continue
 		}
-		for _, item := range items {
-			if prevIdx, exists := idxByName[item.name]; exists {
-				prev, _ := dst[prevIdx].(map[string]any)
-				if prev == nil {
-					continue
-				}
-				if newPrice, okNew := usableTotalPrice(item.entry); okNew {
-					if oldPrice, okOld := usableTotalPrice(prev); okOld {
-						if summed, okSum := sumSameCurrencyMoney([]map[string]any{oldPrice, newPrice}); okSum {
-							cloned := make(map[string]any, len(prev))
-							for k, v := range prev {
-								cloned[k] = v
-							}
-							cloned["price"] = summed
-							dst[prevIdx] = cloned
-						}
-					} else if _, hasAny := prev["price"]; !hasAny {
-						cloned := make(map[string]any, len(prev))
-						for k, v := range prev {
-							cloned[k] = v
-						}
-						cloned["price"] = newPrice
-						if pk, okPK := item.entry["price_kind"].(string); okPK && pk != "" {
-							cloned["price_kind"] = pk
-						}
-						dst[prevIdx] = cloned
-					}
-				}
+		if prevIdx, exists := idxByName[leadName]; exists {
+			prev, _ := dst[prevIdx].(map[string]any)
+			if prev == nil {
 				continue
 			}
-			idxByName[item.name] = len(dst)
-			dst = append(dst, item.entry)
+			cloned := make(map[string]any, len(prev))
+			for k, v := range prev {
+				cloned[k] = v
+			}
+			changed := false
+			if newPrice, okNew := usableTotalPrice(normalized); okNew {
+				if oldPrice, okOld := usableTotalPrice(prev); okOld {
+					if summed, okSum := sumSameCurrencyMoney([]map[string]any{oldPrice, newPrice}); okSum {
+						cloned["price"] = summed
+						changed = true
+					}
+				} else if _, hasAny := prev["price"]; !hasAny {
+					cloned["price"] = newPrice
+					if pk, okPK := normalized["price_kind"].(string); okPK && pk != "" {
+						cloned["price_kind"] = pk
+					}
+					changed = true
+				}
+			}
+			if mergedMembers, added := mergeNormalizedConsortiumMembers(leadName, prev["consortium_members"], normalized["consortium_members"]); added {
+				cloned["consortium_members"] = mergedMembers
+				changed = true
+			}
+			if changed {
+				dst[prevIdx] = cloned
+			}
+			continue
 		}
+		idxByName[leadName] = len(dst)
+		dst = append(dst, normalized)
 	}
 	return dst
+}
+
+func dpCleanSMEPolicy(s string) string {
+	cleaned := strings.TrimSpace(s)
+	if cleaned == "" {
+		return ""
+	}
+	if dpSMEHasCheckedRe.MatchString(cleaned) && dpSMEHasUncheckedRe.MatchString(cleaned) {
+		cleaned = dpSMEUncheckedClauseRe.ReplaceAllString(cleaned, " ")
+	}
+	cleaned = strings.Map(func(r rune) rune {
+		if strings.ContainsRune("￡£■□☑√✓●◆▪·þ¨▇", r) {
+			return ' '
+		}
+		return r
+	}, cleaned)
+	cleaned = dpSMEStandaloneRRe.ReplaceAllString(cleaned, "${1} ${2}")
+	cleaned = strings.TrimLeft(cleaned, "R ")
+	cleaned = dpSMESpaceRe.ReplaceAllString(cleaned, " ")
+	cleaned = strings.ReplaceAll(cleaned, " ：", "：")
+	cleaned = strings.ReplaceAll(cleaned, "： ", "：")
+	cleaned = strings.ReplaceAll(cleaned, " 。", "。")
+	return strings.TrimSpace(cleaned)
+}
+
+func dpClassifySMEReserved(raw string) (bool, bool) {
+	cleaned := dpCleanSMEPolicy(raw)
+	if cleaned == "" {
+		return false, false
+	}
+	compact := strings.Join(strings.Fields(cleaned), "")
+	if dpSMETitleSuffixRe.MatchString(compact) && !dpSMEPolicyCueRe.MatchString(compact) {
+		return false, false
+	}
+	for _, marker := range dpSMENegatedMarkers {
+		if strings.Contains(compact, marker) {
+			return false, true
+		}
+	}
+	if !strings.Contains(compact, "专门面向") {
+		for _, marker := range dpSMENonReservedMarkers {
+			if strings.Contains(compact, marker) {
+				return false, true
+			}
+		}
+	}
+	if dpSMEReservedPosRe.MatchString(compact) {
+		return true, true
+	}
+	return false, false
+}
+
+func dpLotAuthRequired(lot map[string]any) (bool, bool) {
+	reqs, _ := lot["requirements"].([]any)
+	for _, rr := range reqs {
+		req, ok := rr.(map[string]any)
+		if !ok {
+			continue
+		}
+		if kind, _ := req["kind"].(string); kind == "authorization" {
+			if txt, ok := req["text"].(map[string]any); ok {
+				if val, _ := txt["value"].(string); strings.TrimSpace(val) != "" {
+					if dpOEMAuthReqPosRe.MatchString(val) && !dpOEMAuthReqNegRe.MatchString(val) {
+						return true, true
+					}
+				}
+			}
+		}
+	}
+	return false, false
 }
 
 func normalizeLotBidders(lot map[string]any) map[string]any {
 	rawW, hasW := lot["winners"].([]any)
 	rawC, hasC := lot["candidates"].([]any)
-	if !hasW && !hasC {
+	_, hasSME := lot["sme_reserved"]
+	var smeVal bool
+	var deriveSME bool
+	if !hasSME {
+		if cond, ok := lot["conditions"].(map[string]any); ok {
+			if pol, ok := cond["sme_policy"].(map[string]any); ok {
+				if rawPol, _ := pol["value"].(string); rawPol != "" {
+					smeVal, deriveSME = dpClassifySMEReserved(rawPol)
+				}
+			}
+		}
+	}
+	_, hasAuth := lot["authorization_required"]
+	var authVal, deriveAuth bool
+	if !hasAuth {
+		authVal, deriveAuth = dpLotAuthRequired(lot)
+	}
+	if !hasW && !hasC && !deriveSME && !deriveAuth {
 		return lot
 	}
-	copied := make(map[string]any, len(lot))
+	copied := make(map[string]any, len(lot)+2)
 	for k, v := range lot {
 		copied[k] = v
 	}
@@ -860,6 +996,12 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawC, true); len(expanded) > 0 {
 			copied["candidates"] = expanded
 		}
+	}
+	if deriveSME {
+		copied["sme_reserved"] = smeVal
+	}
+	if deriveAuth {
+		copied["authorization_required"] = authVal
 	}
 	return copied
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/ogen-go/ogen/ogenerrors"
 
@@ -17,13 +18,35 @@ type Server struct{ Service *Service }
 
 var _ gw.Handler = (*Server)(nil)
 
+func sanitizeProtocolErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	runes := []rune(msg)
+	if len(runes) > 240 {
+		return string(runes[:237]) + "..."
+	}
+	return msg
+}
+
 // WriteProtocolError 使生成服务端的解码与校验错误遵循同一 Problem 契约。
 func WriteProtocolError(_ context.Context, w http.ResponseWriter, _ *http.Request, err error) {
 	status := ogenerrors.ErrorCode(err)
+	p := gw.Problem{
+		Type:   "https://errors.miaoqia.com/invalid_request",
+		Title:  "invalid_request",
+		Status: status,
+		Code:   gw.NewOptString("invalid_request"),
+	}
+	if status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusForbidden {
+		if detail := sanitizeProtocolErrorDetail(err); detail != "" {
+			p.Detail = gw.NewOptString(detail)
+		}
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(&gw.Problem{Type: "https://errors.miaoqia.com/invalid_request", Title: "invalid_request", Status: status,
-		Code: gw.NewOptString("invalid_request")})
+	_ = json.NewEncoder(w).Encode(&p)
 }
 
 // NewError 把错误转换为 RFC 9457 Problem Details；未识别的错误不外泄细节。

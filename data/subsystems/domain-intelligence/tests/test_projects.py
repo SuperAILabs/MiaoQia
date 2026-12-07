@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.9.1"
+    assert projects.RULE == "procurement-project@0.9.2"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -766,7 +766,7 @@ def test_wave7b_multilot_title_split_and_budget_aggregation(plane):
     models.ProcurementProject.model_validate({
         "id": "pp_" + "M" * 26,
         "version": 1,
-        "schema_version": "1.3.0",
+        "schema_version": "1.4.0",
         "info_domain": "INF-PROC",
         "classification": "public",
         "rights_tags": ["public:anhui-ggzy-construction"],
@@ -874,7 +874,7 @@ def test_wave8a_project_regression_fixes(plane):
     models.ProcurementProject.model_validate({
         "id": "pp_" + "F" * 26,
         "version": 1,
-        "schema_version": "1.3.0",
+        "schema_version": "1.4.0",
         "info_domain": "INF-PROC",
         "classification": "public",
         "rights_tags": ["public:anhui-ggzy-construction"],
@@ -895,7 +895,7 @@ def test_wave8a_project_regression_fixes(plane):
     models.ProcurementProject.model_validate({
         "id": "pp_" + "G" * 26,
         "version": 1,
-        "schema_version": "1.3.0",
+        "schema_version": "1.4.0",
         "info_domain": "INF-PROC",
         "classification": "public",
         "rights_tags": ["public:anhui-ggzy-construction"],
@@ -1012,4 +1012,149 @@ def test_wave9a_lot_seg_hyphen_range_amend_implicit_rebid_partial_fail_and_total
     body7 = projects._build_project_body([n_pa_t1, n_pa_a1, n_pa_t2], "pp_" + "8" * 26)
     assert body7["stage"] == "announced"
     assert projects.compute_project_stage([n_pa_t1, n_pa_a1]) == "awarded"
+
+
+def test_wave10a_projects_budget_dedupe_subprojects_and_award_rollup(plane):
+    """Wave 10A: amendment budget override, >=10x/ancillary >=2x multi-lot budget guard, seg:* budget suppression, flattened lot_key=1 award dedupe, subproject stem split, and top-level award_amount rollup."""
+    from miaoqia.contracts import models
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def mk(
+        nid: str,
+        nt: str,
+        title: str,
+        *,
+        pub: str,
+        lots: list[dict],
+        budget: dict | None = None,
+        max_price: dict | None = None,
+        award_amount: dict | None = None,
+        proc_cat: str | None = None,
+    ) -> dict:
+        doc: dict = {
+            "id": "ntc_" + (nid * 26)[:26],
+            "version": 1,
+            "notice_type": nt,
+            "title": {"value": title, "prov": prov},
+            "buyer": {"name_raw": "测试采购人", "prov": prov},
+            "project_code": {"value": "W10A-001", "prov": prov},
+            "published_at": {"value": pub, "precision": "second", "prov": prov},
+            "observed_at": pub,
+            "lots": lots,
+        }
+        if budget is not None:
+            doc["budget"] = budget
+        if max_price is not None:
+            doc["max_price"] = max_price
+        if award_amount is not None:
+            doc["award_amount"] = award_amount
+        if proc_cat is not None:
+            doc["procurement_category"] = proc_cat
+        return doc
+
+    # 1. Amendment budget override (single-lot whole project + multi-lot lot update)
+    t_b = mk("A", "tender", "某中心系统采购招标公告", pub="2026-11-01T09:00:00Z", lots=[{"lot_key": "1"}], budget={"value": "5000000", "currency": "CNY", "prov": prov})
+    a_b = mk("B", "amendment", "某中心系统采购变更公告", pub="2026-11-05T09:00:00Z", lots=[{"lot_key": "1"}], budget={"value": "6200000", "currency": "CNY", "prov": prov})
+    body_amd = projects._build_project_body([t_b, a_b], "pp_" + "A" * 26)
+    assert body_amd["budget"]["value"] == "6200000"
+
+    t_ml = mk("C", "tender", "某学院双包采购公告", pub="2026-11-01T09:00:00Z", budget={"value": "5000000", "currency": "CNY", "prov": prov}, lots=[
+        {"lot_key": "1", "name": {"value": "第一包", "prov": prov}, "budget": {"value": "2000000", "currency": "CNY", "prov": prov}},
+        {"lot_key": "2", "name": {"value": "第二包", "prov": prov}, "budget": {"value": "3000000", "currency": "CNY", "prov": prov}},
+    ])
+    a_ml = mk("D", "amendment", "某学院第一包更正公告", pub="2026-11-04T09:00:00Z", lots=[
+        {"lot_key": "1", "name": {"value": "第一包", "prov": prov}, "budget": {"value": "2500000", "currency": "CNY", "prov": prov}},
+    ])
+    body_ml_amd = projects._build_project_body([t_ml, a_ml], "pp_" + "B" * 26)
+    assert body_ml_amd["budget"]["value"] == "5500000"
+    a_ml_down = mk("Z", "amendment", "某学院第一包下调预算更正公告", pub="2026-11-06T09:00:00Z", lots=[
+        {"lot_key": "1", "name": {"value": "第一包", "prov": prov}, "budget": {"value": "1500000", "currency": "CNY", "prov": prov}},
+    ])
+    assert projects._build_project_body([t_ml, a_ml_down], "pp_" + "B" * 26)["budget"]["value"] == "4500000"
+
+    # Negative _extract_subproject_stems: noise stems like 第一次/第二次/更正 must NOT split into sub:* lots
+    noise_1 = mk("0", "tender", "某园区绿化工程-第一次招标公告", pub="2026-11-01T09:00:00Z", lots=[{"lot_key": "1"}])
+    noise_2 = mk("2", "tender", "某园区绿化工程-第二次招标公告", pub="2026-11-10T09:00:00Z", lots=[{"lot_key": "1"}])
+    assert projects._extract_subproject_stems([noise_1, noise_2]) == {}
+
+    # 2. Multi-lot inflated budget guard (ancillary >=2x, general >=10x)
+    sup_ml = mk("E", "tender", "某园区工程监理双标段招标公告", pub="2026-11-01T09:00:00Z", budget={"value": "30000000", "currency": "CNY", "prov": prov}, lots=[
+        {"lot_key": "01", "name": {"value": "一标段监理", "prov": prov}, "max_price": {"value": "5000000", "currency": "CNY", "prov": prov}},
+        {"lot_key": "02", "name": {"value": "二标段监理", "prov": prov}, "max_price": {"value": "5000000", "currency": "CNY", "prov": prov}},
+    ])
+    assert "budget" not in projects._build_project_body([sup_ml], "pp_" + "C" * 26)
+    gen_ml = mk("F", "tender", "某园区物资采购双标段招标公告", pub="2026-11-01T09:00:00Z", budget={"value": "120000000", "currency": "CNY", "prov": prov}, lots=[
+        {"lot_key": "01", "name": {"value": "一标段", "prov": prov}, "max_price": {"value": "5000000", "currency": "CNY", "prov": prov}},
+        {"lot_key": "02", "name": {"value": "二标段", "prov": prov}, "max_price": {"value": "5000000", "currency": "CNY", "prov": prov}},
+    ])
+    assert "budget" not in projects._build_project_body([gen_ml], "pp_" + "D" * 26)
+
+    # 3. seg:* must NOT copy shared whole-project m.budget onto individual segment lot (pp_01M97985V0V12KW8AZBG520WEG shape)
+    s1 = mk("G", "tender", "某数字化集成项目YXG261124HX-3标包一询比公告", pub="2026-11-01T09:00:00Z", budget={"value": "27718000", "currency": "CNY", "prov": prov}, max_price={"value": "21080103", "currency": "CNY", "prov": prov}, lots=[{"lot_key": "1"}])
+    s3 = mk("H", "tender", "某数字化集成项目YXG261124HX-3标包三询比公告", pub="2026-11-01T09:05:00Z", budget={"value": "27718000", "currency": "CNY", "prov": prov}, max_price={"value": "1433628", "currency": "CNY", "prov": prov}, lots=[{"lot_key": "1"}])
+    body_seg = projects._build_project_body([s1, s3], "pp_" + "E" * 26)
+    assert all("budget" not in l for l in body_seg["lots"])
+
+    # 4. Flattened lot_key="1" multi-lot award dedupe + project award_amount rollup (pp_01M97P9RHAP24BV4SE516A53SM shape)
+    def mk_win(name: str, val: str, ch: str) -> dict:
+        return {
+            "id": "bdr_" + (ch * 26)[:26],
+            "stage": "award",
+            "is_winner": True,
+            "price_kind": "total",
+            "price": {"value": val, "currency": "CNY", "prov": prov},
+            "bidder": {"name_raw": name, "prov": prov},
+        }
+
+    aw_flat = mk("I", "award", "某服务体系项目定制化软件开发结果公告", pub="2026-11-10T09:00:00Z", lots=[{
+        "lot_key": "1",
+        "name": {"value": "风险预警与纠纷应对", "prov": prov},
+        "bid_results": [
+            mk_win("智慧芽信息科技（苏州）有限公司", "735000", "1"),
+            mk_win("乙科技股份有限公司", "349140", "2"),
+            mk_win("丙信息技术有限公司", "760000", "3"),
+            mk_win("丁软件有限公司", "950000", "4"),
+        ],
+    }])
+    l2 = mk("J", "award", "某服务体系项目标包2公告", pub="2026-11-10T09:01:00Z", lots=[{"lot_key": "2", "name": {"value": "法律服务", "prov": prov}, "bid_results": [mk_win("乙科技股份有限公司", "349140", "5")]}])
+    l3 = mk("K", "award", "某服务体系项目标包3公告", pub="2026-11-10T09:02:00Z", lots=[{"lot_key": "3", "name": {"value": "侵权评估", "prov": prov}, "bid_results": [mk_win("丙信息技术有限公司", "760000", "6")]}])
+    l4 = mk("L", "award", "某服务体系项目标包4公告", pub="2026-11-10T09:03:00Z", lots=[{"lot_key": "4", "name": {"value": "开发平台", "prov": prov}, "bid_results": [mk_win("丁软件有限公司", "950000", "7")]}])
+    l5 = mk("M", "award", "某服务体系项目标包5公告", pub="2026-11-10T09:04:00Z", lots=[{"lot_key": "5", "name": {"value": "管理平台", "prov": prov}, "bid_results": [mk_win("戊数字有限公司", "413000", "8")]}])
+    body_flat = projects._build_project_body([aw_flat, l2, l3, l4, l5], "pp_" + "H" * 26)
+    assert len(body_flat["lots"][0]["winners"]) == 1
+    assert body_flat["lots"][0]["award_amount"]["value"] == "735000"
+    assert body_flat["award_amount"]["value"] == "3207140"
+
+    # 5. Subproject stem split + stage (pp_01M91BY0XZEW7X4Y8679G0QYTG shape)
+    sub1 = mk("N", "award", "含山县林头镇工矿区生态修复东片区项目--标准化厂房（仁盛西）工程中标结果公示", pub="2026-11-12T09:00:00Z", lots=[{"lot_key": "1", "bid_results": [mk_win("安徽某建设工程有限公司", "44193695.75", "9")]}])
+    sub2 = mk("1", "tender", "含山县林头镇工矿区生态修复东片区项目-东林路道路提升改造工程招标公告", pub="2026-11-05T09:00:00Z", lots=[{"lot_key": "1"}])
+    sub3 = mk("P", "tender", "含山县林头镇工矿区生态修复东片区项目-清洁能源配套产业区厂房建设招标公告", pub="2026-11-15T09:00:00Z", lots=[{"lot_key": "1"}])
+    sub4 = mk("Q", "candidate", "含山县林头镇工矿区生态修复东片区项目-配套产业区部分生产用房工程中标候选人公示", pub="2026-11-18T09:00:00Z", lots=[{"lot_key": "1"}])
+    body_sub = projects._build_project_body([sub1, sub2, sub3, sub4], "pp_" + "X" * 26)
+    assert len(body_sub["lots"]) == 4
+    assert all(l["lot_key"].startswith("sub:") for l in body_sub["lots"])
+    assert body_sub["stage"] == "candidate_published"
+    assert body_sub["award_amount"]["value"] == "44193695.75"
+    models.ProcurementProject.model_validate({
+        "id": "pp_" + "X" * 26,
+        "version": 1,
+        "schema_version": "1.4.0",
+        "info_domain": "INF-PROC",
+        "classification": "public",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "snapshot_ref": "snp_" + "0" * 26,
+        "revision_ref": "exr_" + "0" * 26,
+        "observed_at": "2026-11-18T09:00:00Z",
+        "recorded_at": "2026-11-18T09:00:00Z",
+        **body_sub,
+    })
+
+    # 6. No-lots single-award notice project rolls up award_amount at top level
+    nolot_aw = mk("R", "award", "某医院设备采购中标公告", pub="2026-11-20T09:00:00Z", lots=[{"lot_key": "1", "bid_results": [mk_win("迈瑞公司", "1250000", "A")]}])
+    body_nolot = projects._build_project_body([nolot_aw], "pp_" + "Y" * 26)
+    assert body_nolot["lots"] == []
+    assert body_nolot["award_amount"]["value"] == "1250000"
+
 

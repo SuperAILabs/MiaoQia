@@ -36,7 +36,7 @@ from ..domain.notice_projection import (
 )
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.9.1"
+RULE = "procurement-project@0.9.2"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -258,10 +258,66 @@ def _member_norm_proc_cat(m: dict) -> str | None:
     return _normalize_procurement_category(raw_proc_cat, title_str or "", subj_cats)
 
 
+_SUBPROJECT_SUFFIX_RE = re.compile(
+    r"(?:公开|邀请)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|中标候选人|成交候选人|中标结果|成交结果|"
+    r"招标|采购|询比|磋商|谈判|询价|更正|变更|澄清|补遗|答疑|中标|成交|结果|合同|终止|废标|流标|验收)"
+    r"(?:结果)?(?:公告|公示|通知)?$"
+)
+_SUBPROJECT_SPLIT_RE = re.compile(r"(?<=[\u4e00-\u9fff）)])\s*(?:--+|—+|-|：)\s*(?=[\u4e00-\u9fff（(])")
+_SUBPROJECT_NOISE_STEM_RE = re.compile(
+    r"^(?:第?[一二三四五六七八九十0-9]+(?:次|期|标[包段])|二次|三次|重招|重新招标|更正|变更|澄清|补遗|答疑|延期|暂停|终止|废标|流标|补充|说明|附件)"
+)
+
+
+def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
+    by_prefix: dict[str, list[tuple[str, str]]] = {}
+    for m in round_members:
+        m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+        if len(m_lots) != 1:
+            continue
+        title = ((m.get("title") or {}).get("value") or "").strip() if isinstance(m.get("title"), dict) else ""
+        if not title:
+            continue
+        work = title
+        for _ in range(2):
+            nxt = _SUBPROJECT_SUFFIX_RE.sub("", work).strip()
+            if not nxt or nxt == work:
+                break
+            work = nxt
+        parts = _SUBPROJECT_SPLIT_RE.split(work, maxsplit=1)
+        if len(parts) != 2:
+            continue
+        prefix, stem = parts[0].strip(), parts[1].strip()
+        if len(prefix) < 6 or len(stem) < 4 or _SUBPROJECT_NOISE_STEM_RE.match(stem):
+            continue
+        by_prefix.setdefault(prefix, []).append((m["id"], stem))
+    out: dict[str, str] = {}
+    for items in by_prefix.values():
+        if len({stem for _, stem in items}) >= 2:
+            for mid, stem in items:
+                out[mid] = f"sub:{stem[:24]}"
+    return out
+
+
 def _is_inflated_member_budget(m: dict) -> bool:
     m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+    title = ((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""
     if len(m_lots) > 1:
-        return False
+        b_dec = _cny_decimal(m.get("budget"), allow_multi_lot=True)
+        if b_dec is None:
+            return False
+        raw_mp = m.get("max_price")
+        mp_dec = _cny_decimal(raw_mp, allow_multi_lot=True)
+        if mp_dec is None and all(isinstance(l.get("max_price"), dict) for l in m_lots):
+            lot_mps = [_cny_decimal(l["max_price"], allow_multi_lot=True) for l in m_lots]
+            if all(v is not None for v in lot_mps):
+                mp_dec = sum(v for v in lot_mps if v is not None)
+                raw_mp = None
+        if mp_dec is None or mp_dec < Decimal("10000") or _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
+            return False
+        if _is_pure_ancillary_title(title) and b_dec >= mp_dec * Decimal("2"):
+            return True
+        return b_dec >= mp_dec * Decimal("10")
     raw_b = m.get("budget") or (m_lots[0].get("budget") if len(m_lots) == 1 else None)
     raw_mp = m.get("max_price") or (m_lots[0].get("max_price") if len(m_lots) == 1 else None)
     b_dec = _cny_decimal(raw_b, allow_multi_lot=True)
@@ -472,7 +528,16 @@ def _lot_award_amount(winners: list[dict], active_lot_count: int, notice_award: 
     return None
 
 
-def _merge_lot_member_fields(entry: dict, touching: list[dict], m: dict, l: dict) -> None:
+def _merge_lot_member_fields(
+    entry: dict,
+    touching: list[dict],
+    m: dict,
+    l: dict,
+    *,
+    shared_member_budgets: set[str] | None = None,
+    member_disc: str | None = None,
+    is_flattened_default_award: bool = False,
+) -> None:
     """Merge a member notice lot's descriptive fields, deadlines, and bid results into an aggregated lot entry."""
     touching.append(m)
     m_lots = [x for x in (m.get("lots") or ()) if isinstance(x, dict)]
@@ -498,9 +563,23 @@ def _merge_lot_member_fields(entry: dict, touching: list[dict], m: dict, l: dict
                         cur_mp = _cny_decimal(entry["max_price"], allow_multi_lot=True)
                         if cur_mp is not None and val_dec > cur_mp:
                             val = None
-        if field == "budget" and len(m_lots) == 1 and _is_inflated_member_budget(m):
+        if field == "budget" and val is not None and l.get("budget") is None and len(m_lots) == 1:
+            if _is_inflated_member_budget(m):
+                val = None
+            else:
+                b_dec = _cny_decimal(val, allow_multi_lot=True)
+                if b_dec is not None and shared_member_budgets and _format_decimal_str(b_dec) in shared_member_budgets:
+                    val = None
+                elif member_disc and member_disc.startswith("seg:"):
+                    mp_cand = l.get("max_price") or m.get("max_price")
+                    mp_dec = _cny_decimal(mp_cand, allow_multi_lot=True)
+                    if b_dec is not None and mp_dec is not None and mp_dec > Decimal(0) and b_dec > mp_dec * Decimal("1.05"):
+                        val = None
+        elif field == "budget" and len(m_lots) == 1 and _is_inflated_member_budget(m):
             val = None
         if val is not None and (field not in entry or m.get("notice_type") == "amendment"):
+            if field == "budget" and m.get("notice_type") == "amendment":
+                entry["_amended_budget"] = True
             entry[field] = val
     for list_field in ("items", "requirements"):
         vals = l.get(list_field)
@@ -527,6 +606,8 @@ def _merge_lot_member_fields(entry: dict, touching: list[dict], m: dict, l: dict
         elif br.get("stage") == "award" and br.get("is_winner", True):
             if br_key not in entry["_win_seen"]:
                 entry["_win_seen"].add(br_key)
+                if is_flattened_default_award:
+                    entry["_flat_win_indices"].add(len(entry["_winners"]))
                 entry["_winners"].append(br)
     if isinstance(m.get("award_amount"), dict) and entry["_notice_award"] is None:
         entry["_notice_award"] = m["award_amount"]
@@ -580,8 +661,45 @@ def _sum_distinct_contract_awards(contract_amts: list[tuple[dict, Decimal]]) -> 
     return {"value": _format_decimal_str(total), "currency": cur, "prov": first_prov}
 
 
-def _group_project_lots(round_members: list[dict], project_id: str, round_idx: int) -> tuple[list[dict], set[str]]:
-    """Merge confirmed explicit lots within one active chronological round and return (lots, amend_only_lot_ids)."""
+def _sum_money_dicts(amts: list[dict]) -> dict | None:
+    if not amts:
+        return None
+    first_prov = next((a.get("prov") for a in amts if isinstance(a.get("prov"), dict)), None)
+    if not isinstance(first_prov, dict):
+        return None
+    if len(amts) == 1:
+        return amts[0]
+    currencies = {a.get("currency") for a in amts}
+    if len(currencies) != 1 or None in currencies:
+        return None
+    total = Decimal(0)
+    try:
+        for a in amts:
+            val = Decimal(str(a["value"]))
+            if not val.is_finite() or val < Decimal(0):
+                return None
+            total += val
+    except (InvalidOperation, KeyError, TypeError):
+        return None
+    return {"value": _format_decimal_str(total), "currency": next(iter(currencies)), "prov": first_prov}
+
+
+def _win_dedupe_pair(br: dict) -> tuple[str, str] | None:
+    name = re.sub(r"[\s()（）]+", "", ((br.get("bidder") or {}).get("name_raw") or "").strip())
+    pr = br.get("price")
+    if not name or not isinstance(pr, dict):
+        return None
+    try:
+        dec = Decimal(str(pr.get("value")))
+    except (InvalidOperation, TypeError):
+        return None
+    if not dec.is_finite() or dec < Decimal(0):
+        return None
+    return (name, _format_decimal_str(dec))
+
+
+def _collect_group_project_lots(round_members: list[dict], project_id: str, round_idx: int) -> tuple[list[dict], set[str], bool]:
+    """Merge confirmed explicit lots within one active chronological round and return (lots, amend_only_lot_ids, amended_lot_budget)."""
     # Preserve deterministic insertion order across tender -> amendment -> candidate -> award
     grouped: dict[str, dict] = {}
     touching: dict[str, list[dict]] = {}
@@ -595,6 +713,22 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
             if disc := _extract_explicit_lot_discriminator(m):
                 single_lot_discs[m["id"]] = disc
     split_by_title = len(set(single_lot_discs.values())) >= 2
+    if not split_by_title and not any_multi_lot:
+        sub_stems = _extract_subproject_stems(round_members)
+        if sub_stems:
+            for mid, stem_disc in sub_stems.items():
+                single_lot_discs.setdefault(mid, stem_disc)
+            split_by_title = len(set(single_lot_discs.values())) >= 2
+
+    shared_member_budgets: set[str] = set()
+    if split_by_title:
+        budget_discs: dict[str, set[str]] = {}
+        for m in round_members:
+            disc = single_lot_discs.get(m["id"])
+            b_dec = _cny_decimal(m.get("budget"), allow_multi_lot=True)
+            if disc and b_dec is not None:
+                budget_discs.setdefault(_format_decimal_str(b_dec), set()).add(disc)
+        shared_member_budgets = {bstr for bstr, discs in budget_discs.items() if len(discs) >= 2}
 
     has_confirmed = split_by_title
     if not has_confirmed:
@@ -604,7 +738,7 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
                 has_confirmed = True
                 break
     if not has_confirmed:
-        return [], set()
+        return [], set(), False
 
     def _get_or_create_group(gkey: str, lot_key: str, raw_id: object) -> dict:
         entry = grouped.get(gkey)
@@ -620,11 +754,13 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
                 "_cand_seen": set(),
                 "_winners": [],
                 "_win_seen": set(),
+                "_flat_win_indices": set(),
                 "_shortlist": [],
                 "_short_seen": set(),
                 "_notice_award": None,
                 "_contract_amts": [],
                 "_contract_amt_seen": set(),
+                "_amended_budget": False,
             }
             grouped[gkey] = entry
             touching[gkey] = []
@@ -653,6 +789,7 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
     for m in round_members:
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+        disc = single_lot_discs.get(m["id"])
         if len(m_lots) == 1:
             l = m_lots[0]
             raw_id = l.get("lot_id")
@@ -665,7 +802,6 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
                 and norm_key not in non_amend_keys
             ):
                 continue
-            disc = single_lot_discs.get(m["id"])
             is_default_amend = (
                 disc is None
                 and not has_explicit_id
@@ -684,7 +820,10 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
                     lot_key = norm_key if norm_key not in _UNPARTITIONED_LOT_KEYS else disc
                     gkey = f"title:{disc}"
                 entry = _get_or_create_group(gkey, lot_key, raw_id)
-                _merge_lot_member_fields(entry, touching[gkey], m, l)
+                _merge_lot_member_fields(
+                    entry, touching[gkey], m, l,
+                    shared_member_budgets=shared_member_budgets, member_disc=disc,
+                )
                 continue
             if not _is_confirmed_notice_lot(l, 1):
                 unconfirmed_single_lots.append((m, l))
@@ -695,8 +834,23 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
             raw_id = l.get("lot_id")
             norm_key = str(l.get("lot_key") or "1").strip() or "1"
             gkey = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else f"k:{norm_key}"
+            is_flat_def = (
+                len(m_lots) == 1
+                and norm_key in _UNPARTITIONED_LOT_KEYS
+                and disc is None
+                and sum(
+                    1 for br in (l.get("bid_results") or ())
+                    if isinstance(br, dict) and br.get("stage") == "award"
+                    and br.get("result_kind") != "framework_shortlist" and br.get("is_winner", True)
+                ) >= 2
+            )
             entry = _get_or_create_group(gkey, norm_key, raw_id)
-            _merge_lot_member_fields(entry, touching[gkey], m, l)
+            _merge_lot_member_fields(
+                entry, touching[gkey], m, l,
+                shared_member_budgets=shared_member_budgets,
+                member_disc=disc if len(m_lots) == 1 else None,
+                is_flattened_default_award=is_flat_def,
+            )
 
     # Pass 2: if the active round has exactly one confirmed lot, merge nameless/default-1
     # member updates (e.g., amendment/award/candidate/contract notices omitting lot_name) into that unique lot.
@@ -704,10 +858,33 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
         only_gkey, only_entry = next(iter(grouped.items()))
         if any(tm.get("notice_type") not in ("amendment", "clarification") for tm in touching[only_gkey]):
             for m, l in unconfirmed_single_lots:
-                _merge_lot_member_fields(only_entry, touching[only_gkey], m, l)
+                _merge_lot_member_fields(
+                    only_entry, touching[only_gkey], m, l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=single_lot_discs.get(m["id"]),
+                )
+
+    if len(grouped) >= 2:
+        for fgkey, fentry in grouped.items():
+            flat_idxs = fentry["_flat_win_indices"]
+            if not flat_idxs:
+                continue
+            other_pairs = {
+                pair
+                for ok, oentry in grouped.items()
+                if ok != fgkey
+                for w in oentry["_winners"]
+                if (pair := _win_dedupe_pair(w)) is not None
+            }
+            if other_pairs:
+                fentry["_winners"] = [
+                    w for idx, w in enumerate(fentry["_winners"])
+                    if not (idx in flat_idxs and _win_dedupe_pair(w) in other_pairs)
+                ]
 
     out: list[dict] = []
     amend_only_ids: set[str] = set()
+    amended_lot_budget = False
     total_active = len(grouped)
     for gkey, entry in grouped.items():
         ddls = list(entry.pop("_deadlines").values())
@@ -715,11 +892,14 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
         entry.pop("_cand_seen")
         wins = entry.pop("_winners")
         entry.pop("_win_seen")
+        entry.pop("_flat_win_indices")
         shorts = entry.pop("_shortlist")
         entry.pop("_short_seen")
         notice_award = entry.pop("_notice_award")
         contract_amts = entry.pop("_contract_amts")
         entry.pop("_contract_amt_seen")
+        if entry.pop("_amended_budget"):
+            amended_lot_budget = True
         if ddls:
             entry["deadlines"] = ddls
         if cands:
@@ -738,7 +918,13 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
         if all(m.get("notice_type") in ("amendment", "clarification") for m in touching[gkey]):
             amend_only_ids.add(entry["id"])
         out.append(entry)
-    return out, amend_only_ids
+    return out, amend_only_ids, amended_lot_budget
+
+
+def _group_project_lots(round_members: list[dict], project_id: str, round_idx: int) -> tuple[list[dict], set[str]]:
+    """Merge confirmed explicit lots within one active chronological round and return (lots, amend_only_lot_ids)."""
+    lots, amend_only_ids, _ = _collect_group_project_lots(round_members, project_id, round_idx)
+    return lots, amend_only_ids
 
 
 def _merge_project_lots(round_members: list[dict], project_id: str, round_idx: int) -> list[dict]:
@@ -790,24 +976,40 @@ def _normalize_budget_dict(b: dict) -> dict:
     return b
 
 
+def _is_whole_project_amendment(m: dict, merged_lots: list[dict] | None) -> bool:
+    if m.get("notice_type") not in ("amendment", "clarification"):
+        return False
+    if not merged_lots or len(merged_lots) <= 1:
+        return True
+    if _extract_explicit_lot_discriminator(m) is not None:
+        return False
+    m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+    if len(m_lots) == 1:
+        lk = str(m_lots[0].get("lot_key") or "1").strip() or "1"
+        if lk not in _UNPARTITIONED_LOT_KEYS:
+            return False
+    return True
+
+
 def _pick_project_budget(
     members: list[dict],
     selected_id: str,
     merged_lots: list[dict] | None = None,
     *,
     amend_only_lot_ids: set[str] | None = None,
+    amended_lot_budget: bool = False,
 ) -> dict | None:
-    """Prefer main tender-stage notices ahead of ancillary consulting/supervision notices when picking budget."""
-    ranked = sorted(
-        members,
-        key=lambda n: (
-            1 if _is_inflated_member_budget(n) else 0,
-            0 if not _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 1,
-            0 if n.get("notice_type") in _TENDER_STAGE_TYPES else 1,
-            0 if n["id"] == selected_id else 1,
-            n["id"],
-        ),
-    )
+    """Prefer latest amendment and main tender-stage notices ahead of ancillary notices when picking budget."""
+    def _rank_key(n: dict) -> tuple:
+        is_inf = 1 if _is_inflated_member_budget(n) else 0
+        is_anc = 1 if _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 0
+        is_amd = _is_whole_project_amendment(n, merged_lots)
+        stage_bucket = 0 if is_amd else (1 if n.get("notice_type") in _TENDER_STAGE_TYPES else 2)
+        dt = _member_order_dt(n)
+        neg_ts = -(dt.timestamp()) if (is_amd and dt is not None) else 0.0
+        return (is_inf, is_anc, stage_bucket, neg_ts, 0 if n["id"] == selected_id else 1, n["id"])
+
+    ranked = sorted(members, key=_rank_key)
     non_inflated_candidates = [
         _normalize_budget_dict(m["budget"]) for m in ranked
         if isinstance(m.get("budget"), dict) and not _is_inflated_member_budget(m)
@@ -817,6 +1019,8 @@ def _pick_project_budget(
         amend_only_lot_ids=amend_only_lot_ids,
     )
     if lot_sum_dict is not None and lot_sum_dec is not None and lot_cur is not None:
+        if amended_lot_budget:
+            return lot_sum_dict
         has_covering_notice = False
         for m in members:
             if _is_pure_ancillary_title(((m.get("title") or {}).get("value") or "")) or _is_inflated_member_budget(m):
@@ -842,6 +1046,64 @@ def _pick_project_budget(
     return None
 
 
+def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) -> dict | None:
+    if merged_lots:
+        lot_awards = [l["award_amount"] for l in merged_lots if isinstance(l.get("award_amount"), dict)]
+        return _sum_money_dicts(lot_awards) if lot_awards else None
+    chron_main = sorted(
+        round_main,
+        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+    )
+    win_entries: list[tuple[str, dict]] = []
+    for m in chron_main:
+        notice_bidders: dict[str, list[dict]] = {}
+        anon_idx = 0
+        for l in m.get("lots") or ():
+            if not isinstance(l, dict):
+                continue
+            for br in l.get("bid_results") or ():
+                if (
+                    isinstance(br, dict)
+                    and br.get("stage") == "award"
+                    and br.get("result_kind") != "framework_shortlist"
+                    and br.get("is_winner", True)
+                    and br.get("price_kind") == "total"
+                    and isinstance(br.get("price"), dict)
+                ):
+                    norm_name = re.sub(r"[\s()（）]+", "", ((br.get("bidder") or {}).get("name_raw") or "").strip())
+                    if norm_name:
+                        bkey = f"n:{norm_name}"
+                    else:
+                        bkey = f"a:{br.get('id') or anon_idx}|{br['price'].get('value') or ''}"
+                        anon_idx += 1
+                    notice_bidders.setdefault(bkey, []).append(br["price"])
+        if notice_bidders:
+            updated_keys = set(notice_bidders)
+            win_entries = [(k, p) for k, p in win_entries if k not in updated_keys]
+            for bkey, prices in notice_bidders.items():
+                for pr in prices:
+                    win_entries.append((bkey, pr))
+    if win_entries:
+        if summed := _sum_money_dicts([p for _, p in win_entries]):
+            return summed
+    for m in reversed(chron_main):
+        if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
+            return m["award_amount"]
+    contract_amts: list[tuple[dict, Decimal]] = []
+    contract_seen: set[tuple[object, str]] = set()
+    for m in chron_main:
+        contract = m.get("contract")
+        if m.get("notice_type") == "contract" and isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
+            c_amt = contract.get("amount")
+            c_dec = _cny_decimal(c_amt)
+            if isinstance(c_amt, dict) and c_dec is not None and c_dec > Decimal(0):
+                akey = (c_amt.get("currency"), _format_decimal_str(c_dec))
+                if akey not in contract_seen:
+                    contract_seen.add(akey)
+                    contract_amts.append((c_amt, c_dec))
+    return _sum_distinct_contract_awards(contract_amts)
+
+
 def _build_project_body(members: list[dict], project_id: str, prev: dict | None = None) -> dict:
     ordered = sorted(
         {m["id"]: m for m in members}.values(),
@@ -855,8 +1117,8 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         m for m in ordered if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
     ] or ordered
     selected = _selected_title_member(round_members)
-    merged_lots = _merge_project_lots(round_main, project_id, round_idx)
-    amend_only_lot_ids = _group_project_lots(round_main, project_id, round_idx)[1] if len(merged_lots) >= 2 else set()
+    merged_lots, amend_only_all, amended_lot_budget = _collect_group_project_lots(round_main, project_id, round_idx)
+    amend_only_lot_ids = amend_only_all if len(merged_lots) >= 2 else set()
     stage = (
         compute_project_stage(ordered, merged_lots=merged_lots)
         if len(merged_lots) >= 2
@@ -902,12 +1164,13 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if val is not None:
             body[field] = val
 
-    # Budget: prefer main tender-stage notices in active round (excluding ancillary supervision when main works exist)
+    # Budget: prefer main tender/amendment notices in active round (excluding ancillary supervision when main works exist)
     budget = _pick_project_budget(
         round_main,
         selected["id"],
         merged_lots=merged_lots,
         amend_only_lot_ids=amend_only_lot_ids,
+        amended_lot_budget=amended_lot_budget,
     )
     if budget is None and len(round_main) < len(ord_main):
         budget = _pick_project_budget(ord_main, selected["id"])
@@ -915,6 +1178,10 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         budget = _pick_project_budget(ordered, selected["id"])
     if budget is not None:
         body["budget"] = budget
+
+    award_amount = _pick_project_award_amount(round_main, merged_lots)
+    if award_amount is not None:
+        body["award_amount"] = award_amount
 
     body["lots"] = merged_lots
     return body
@@ -1237,7 +1504,7 @@ def _write_project(conn, revision, notice, project_id, members, prev, source_id,
                                           sort_keys=True).encode()).hexdigest()
     project = write_version(conn, revision, body, fact_id=project_id, version=prev["version"] if prev else 0,
                             prev=prev, object_type=PROJECT_TYPE, model=models.ProcurementProject,
-                            schema_version="1.3.0", source_id=source_id, source_key=source_key,
+                            schema_version="1.4.0", source_id=source_id, source_key=source_key,
                             derivation_key=derivation, rights_tags=rights, compare_evidence=True, defer_closure=True)
     if project:
         for member in members:

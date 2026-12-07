@@ -1127,6 +1127,7 @@ export type ProcurementProject = PublicFactMeta & {
   project_owner?: OrgRef;
   location?: Region;
   budget?: Money;
+  award_amount?: Money;
   /**
    * 有发布时间时按发布时间排序，否则按稳定公告标识排序。
    *

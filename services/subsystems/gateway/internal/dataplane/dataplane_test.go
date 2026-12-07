@@ -753,11 +753,14 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 	}
 	w7, _ := s7.Items[0]["winners"].([]any)
 	aw7, _ := s7.Items[0]["award_amount"].(map[string]any)
-	if len(w7) != 2 || aw7 == nil || aw7["value"] != "28327598.32" {
-		t.Fatalf("expected 2 split consortium winners + deduplicated 28327598.32, got %+v", s7.Items[0])
+	w7Row, _ := w7[0].(map[string]any)
+	w7Lead, _ := w7Row["bidder"].(map[string]any)
+	w7Members, _ := w7Row["consortium_members"].([]any)
+	if len(w7) != 1 || w7Lead["name_raw"] != "甲设计研究院有限公司" || len(w7Members) != 1 || aw7 == nil || aw7["value"] != "28327598.32" {
+		t.Fatalf("expected 1 normalized consortium winner + 1 member + deduplicated 28327598.32, got %+v", s7.Items[0])
 	}
 
-	// Candidates summary + consortium split on both summary and lots when winners are empty
+	// Candidates summary + consortium normalization on both summary and lots when winners are empty
 	f.tamper = func(_ map[string]any, resp map[string]any) {
 		fact, _ := resp["fact"].(map[string]any)
 		if fact == nil || fact["id"] != pp {
@@ -779,19 +782,23 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 		t.Fatalf("wave8a candidate summary failed: %+v err=%v", s8, err)
 	}
 	c8, _ := s8.Items[0]["candidates"].([]any)
-	if len(c8) != 2 {
-		t.Fatalf("expected 2 split consortium candidates on summary, got %+v", s8.Items[0])
+	c8Row, _ := c8[0].(map[string]any)
+	c8Members, _ := c8Row["consortium_members"].([]any)
+	if len(c8) != 1 || c8Row["bidder"].(map[string]any)["name_raw"] != "丙建设集团有限公司" || len(c8Members) != 1 {
+		t.Fatalf("expected 1 normalized consortium candidate on summary, got %+v", s8.Items[0])
 	}
 	l8, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
 	if err != nil || len(l8.Items) != 1 {
 		t.Fatalf("wave8a lots consortium split failed: %+v err=%v", l8, err)
 	}
 	lc8, _ := l8.Items[0]["candidates"].([]any)
-	if len(lc8) != 2 {
-		t.Fatalf("expected 2 split consortium candidates on lots, got %+v", l8.Items[0])
+	lc8Row, _ := lc8[0].(map[string]any)
+	lc8Members, _ := lc8Row["consortium_members"].([]any)
+	if len(lc8) != 1 || lc8Row["bidder"].(map[string]any)["name_raw"] != "丙建设集团有限公司" || len(lc8Members) != 1 {
+		t.Fatalf("expected 1 normalized consortium candidate on lots, got %+v", l8.Items[0])
 	}
 
-	// 8. Wave 9A: accumulate repeat-winner same-currency price across lots (summary), expand structured consortium_members,
+	// 8. Wave 9A/10A: accumulate repeat-winner same-currency price across lots (summary) while keeping consortium 1-row without duplicating price,
 	//    and preserve distinct multi-table/multi-rank candidate quotes for the same bidder.
 	f.tamper = func(_ map[string]any, resp map[string]any) {
 		fact, _ := resp["fact"].(map[string]any)
@@ -812,7 +819,7 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 						"price":      map[string]any{"value": "347600", "currency": "CNY"},
 						"bidder":     map[string]any{"name_raw": "北方实验室股份有限公司"},
 						"consortium_members": []any{
-							map[string]any{"name_raw": "协作设计院有限公司"},
+							map[string]any{"name_raw": "协作设计院有限公司（联合体成员1）"},
 						},
 					},
 				},
@@ -838,13 +845,14 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 		t.Fatalf("wave9a repeat winner summary failed: %+v err=%v", s9, err)
 	}
 	w9, _ := s9.Items[0]["winners"].([]any)
-	if len(w9) != 2 {
-		t.Fatalf("expected 2 summary winners (lead + consortium member), got %+v", w9)
+	if len(w9) != 1 {
+		t.Fatalf("expected 1 merged consortium winner row, got %+v", w9)
 	}
 	lead9, _ := w9[0].(map[string]any)
 	leadPrice9, _ := lead9["price"].(map[string]any)
-	if leadPrice9 == nil || leadPrice9["value"] != "632600" {
-		t.Fatalf("expected repeat winner summed price 632600, got %+v", lead9)
+	leadMem9, _ := lead9["consortium_members"].([]any)
+	if leadPrice9 == nil || leadPrice9["value"] != "632600" || len(leadMem9) != 1 || leadMem9[0].(map[string]any)["name_raw"] != "协作设计院有限公司" {
+		t.Fatalf("expected repeat winner summed price 632600 + 1 cleaned consortium member, got %+v", lead9)
 	}
 
 	candNtc := "ntc_01JAAAAAAAAAAAAAAAAAAAAAA7"
@@ -880,28 +888,46 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 		t.Fatalf("expected 2 distinct rank/price candidate quotes while deduplicating exact duplicate, got %+v", c10)
 	}
 
-	// Overlapping bidder.name_raw and consortium_members within ONE entry must NOT self-double price
+	// Overlapping bidder.name_raw and consortium_members within ONE entry -> 1 row, lead stripped, duplicate member removed, lot sme_reserved & auth populated
 	f.tamper = func(_ map[string]any, resp map[string]any) {
 		fact, _ := resp["fact"].(map[string]any)
 		if fact == nil || fact["id"] != pp {
 			return
 		}
 		fact["stage"] = "awarded"
+		fact["award_amount"] = map[string]any{"value": "844578117", "currency": "CNY"}
 		fact["lots"] = []any{
 			map[string]any{
-				"id":      "lot_01AAAAAAAAAAAAAAAAAAAAAAA1",
-				"lot_key": "01",
+				"id":         "lot_01AAAAAAAAAAAAAAAAAAAAAAA1",
+				"lot_key":    "01",
+				"conditions": map[string]any{"sme_policy": map[string]any{"value": "本项目专门面向中小企业采购"}},
+				"requirements": []any{
+					map[string]any{"kind": "authorization", "text": map[string]any{"value": "须提供原厂授权书"}},
+				},
 				"winners": []any{
 					map[string]any{
 						"id":         "bdr_01JAAAAAAAAAAAAAAAAAAAAA09",
 						"stage":      "award",
 						"is_winner":  true,
 						"price_kind": "total",
-						"price":      map[string]any{"value": "500000", "currency": "CNY"},
+						"price":      map[string]any{"value": "844578117", "currency": "CNY"},
 						"bidder":     map[string]any{"name_raw": "甲设计院有限公司（联合体牵头人）"},
 						"consortium_members": []any{
-							map[string]any{"name_raw": "甲设计院有限公司"},
-							map[string]any{"name_raw": "乙建筑有限公司"},
+							map[string]any{"name_raw": "甲设计院有限公司（联合体牵头人）"},
+							map[string]any{"name_raw": "乙建筑有限公司（联合体成员1）"},
+							map[string]any{"name_raw": "丙勘察院有限公司（联合体成员2）"},
+						},
+					},
+				},
+				"candidates": []any{
+					map[string]any{
+						"stage":      "candidate",
+						"rank":       1,
+						"price_kind": "total",
+						"price":      map[string]any{"value": "50534335.02", "currency": "CNY"},
+						"bidder":     map[string]any{"name_raw": "丁建设有限公司"},
+						"consortium_members": []any{
+							map[string]any{"name_raw": "戊建设发展有限公司"},
 						},
 					},
 				},
@@ -910,15 +936,57 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 	}
 	s11, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
 	if err != nil || len(s11.Items) != 1 {
-		t.Fatalf("overlapping consortium summary failed: %+v err=%v", s11, err)
+		t.Fatalf("wave10a consortium summary failed: %+v err=%v", s11, err)
 	}
 	w11, _ := s11.Items[0]["winners"].([]any)
-	if len(w11) != 2 {
-		t.Fatalf("expected 2 unique winners from overlapping consortium entry, got %+v", w11)
+	if len(w11) != 1 {
+		t.Fatalf("expected 1 normalized consortium winner row, got %+v", w11)
 	}
 	w11Lead, _ := w11[0].(map[string]any)
-	w11Price, _ := w11Lead["price"].(map[string]any)
-	if w11Price == nil || w11Price["value"] != "500000" {
-		t.Fatalf("overlapping consortium entry must NOT self-double price, got %+v", w11Lead)
+	w11Members, _ := w11Lead["consortium_members"].([]any)
+	if w11Lead["bidder"].(map[string]any)["name_raw"] != "甲设计院有限公司" ||
+		w11Lead["price"].(map[string]any)["value"] != "844578117" ||
+		len(w11Members) != 2 ||
+		s11.Items[0]["award_amount"].(map[string]any)["value"] != "844578117" {
+		t.Fatalf("unexpected normalized consortium summary: %+v", s11.Items[0])
+	}
+	l11, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
+	if err != nil || len(l11.Items) != 1 {
+		t.Fatalf("wave10a lots section failed: %+v err=%v", l11, err)
+	}
+	if l11.Items[0]["sme_reserved"] != true || l11.Items[0]["authorization_required"] != true {
+		t.Fatalf("expected lot sme_reserved=true & authorization_required=true, got %+v", l11.Items[0])
+	}
+	lc11, _ := l11.Items[0]["candidates"].([]any)
+	if len(lc11) != 1 || lc11[0].(map[string]any)["price"].(map[string]any)["value"] != "50534335.02" {
+		t.Fatalf("expected 1 consortium candidate row, got %+v", lc11)
+	}
+
+	// Negative lot checks: non-SME -> sme_reserved=false; negated OEM auth -> authorization_required omitted
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["lots"] = []any{
+			map[string]any{
+				"id":         "lot_01AAAAAAAAAAAAAAAAAAAAAAA2",
+				"lot_key":    "02",
+				"conditions": map[string]any{"sme_policy": map[string]any{"value": "本项目非专门面向中小企业采购"}},
+				"requirements": []any{
+					map[string]any{"kind": "authorization", "text": map[string]any{"value": "本项目无需提供原厂授权书"}},
+				},
+			},
+		}
+	}
+	lNeg, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
+	if err != nil || len(lNeg.Items) != 1 {
+		t.Fatalf("negative lot checks failed: %+v err=%v", lNeg, err)
+	}
+	if lNeg.Items[0]["sme_reserved"] != false {
+		t.Fatalf("expected sme_reserved=false on negated SME policy, got %+v", lNeg.Items[0])
+	}
+	if _, hasAuth := lNeg.Items[0]["authorization_required"]; hasAuth {
+		t.Fatalf("expected authorization_required omitted on negated OEM auth, got %+v", lNeg.Items[0])
 	}
 }

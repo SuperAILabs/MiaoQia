@@ -1943,6 +1943,7 @@ class ProcurementProject(PublicFactMeta):
     project_owner: OrgRef | None = None
     location: Region | None = None
     budget: Money | None = None
+    award_amount: Money | None = None
     notice_ids: list[NoticeId] = Field(
         ...,
         description="有发布时间时按发布时间排序，否则按稳定公告标识排序。",

@@ -214,7 +214,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		"amount_percentiles":    map[string]any{"percentiles": map[string]any{"field": amountOSField, "percents": []int{25, 50, 75, 90}}},
 		"top_buyers":            analyticsTermsAgg("buyer.raw", req.TopN, "", "", req.RankBy, subAggs),
 		"top_winners":           analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "winners.raw")),
-		"top_candidates":        analyticsTermsAgg("candidates.raw", req.TopN, "", "", req.RankBy, subAggs),
+		"top_candidates":        analyticsTermsAgg("candidates.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "candidates.raw")),
 		"top_agencies":          analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, subAggs),
 		"top_brands":            analyticsTermsAgg("brands.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "brands.raw")),
 		"top_provinces":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, subAggs),

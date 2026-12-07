@@ -1317,7 +1317,7 @@ def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg
     )
     from miaoqia.kernel import ids
 
-    # 1. Single-lot works budget > 1.5*max_price prefers control price as effective_amount_cny (and keeps works budget_cny),
+    # 1. Single-lot >=10x total-investment budget drops inflated works budget_cny and prefers control price as effective_amount_cny,
     #    while EPC-监理 normalizes to services with >=500M service budget suppressed and valid max_price preserved.
     works_invest = {
         "id": "ntc_" + "A" * 26, "version": 1, "notice_type": "tender",
@@ -1330,7 +1330,7 @@ def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg
     }
     m1 = extract_search_metadata_fields(works_invest)
     assert m1["procurement_category"] == "works"
-    assert m1["budget_cny"] == 2000000000.0
+    assert "budget_cny" not in m1
     assert m1["max_price_cny"] == 13250000.0
     assert m1["effective_amount_cny"] == 13250000.0
     assert m1["brands"] == ["开立", "联想", "联影"]
@@ -1822,3 +1822,119 @@ def test_wave10a_losing_bidder_hygiene_brands_categories_and_spaced_money():
         "recorded_at": "2026-12-07T00:00:00Z",
     }
     assert extract_search_metadata_fields(spaced_trail)["award_amount_cny"] == 925047800.0
+
+    # Ancillary >=2x budget suppression parity
+    anc_sup = {
+        "id": "ntc_" + "M" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某医院大楼工程监理招标公告"},
+        "budget": {"value": "12000000", "currency": "CNY", "raw": "1200万元"},
+        "max_price": {"value": "5000000", "currency": "CNY", "raw": "500万元"},
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    anc_meta = extract_search_metadata_fields(anc_sup)
+    assert "budget_cny" not in anc_meta and anc_meta["max_price_cny"] == 5000000.0
+
+
+def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
+    """Wave 10A: multi-partner national-public-resources <-> regional GGZY mirror folding on uncoded & coded mirrors."""
+    from miaoqia.domain_intelligence.application import backfill
+    dsns, operator = pg_factory(), pg_factory()
+    db.migrate(dsns["owner"], ACQ_MIGRATIONS)
+    reader_name = urlsplit(dsns["app"]).username
+    operator_name = urlsplit(operator["app"]).username
+    provision(dsns["owner"], reader_name, operator_name)
+    with psycopg.connect(dsns["owner"]) as conn:
+        for sid in ("sichuan-ggzy-construction", "national-public-resources", "anhui-ggzy-construction", "hefei-ggzy-engineer"):
+            conn.execute("INSERT INTO acq_sources(source_id,handler,access) VALUES (%s,'test:Handler','{}') ON CONFLICT DO NOTHING", (sid,))
+    reader = Registry(dsns["app"])
+    try:
+        with reqctx.use(CTX):
+            reader.ensure_reader()
+        art_sc = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="sichuan-ggzy-construction", source_key="w10a-sc-mirror",
+            rights_tags=["public:sichuan-ggzy-construction"],
+        )
+        art_nat = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="national-public-resources", source_key="w10a-nat-mirror",
+            rights_tags=["public:national-public-resources"],
+        )
+        art_ah = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="anhui-ggzy-construction", source_key="w10a-ah-mirror",
+            rights_tags=["public:anhui-ggzy-construction"],
+        )
+        art_hf = replace(
+            corpus_artifact(CORPUS / "official-building-tender-20261026"),
+            source_id="hefei-ggzy-engineer", source_key="w10a-hf-mirror",
+            rights_tags=["public:hefei-ggzy-engineer"],
+        )
+        art_nat_ah = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="national-public-resources", source_key="w10a-nat-ah-mirror",
+            rights_tags=["public:national-public-resources"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rsc_id = plane[2].ingest(conn, art_sc).revisions[0]
+            rnat_id = plane[2].ingest(conn, art_nat).revisions[0]
+            rah_id = plane[2].ingest(conn, art_ah).revisions[0]
+            rhf_id = plane[2].ingest(conn, art_hf).revisions[0]
+            rnat_ah_id = plane[2].ingest(conn, art_nat_ah).revisions[0]
+        rev_sc = plane[3].extractions.revision(rsc_id)
+        rev_nat = plane[3].extractions.revision(rnat_id)
+        rev_ah = plane[3].extractions.revision(rah_id)
+        rev_hf = plane[3].extractions.revision(rhf_id)
+        rev_nat_ah = plane[3].extractions.revision(rnat_ah_id)
+        f_sc = dict(rev_sc.facts[0])
+        f_nat = dict(rev_nat.facts[0])
+        f_ah = dict(rev_ah.facts[0])
+        f_hf = dict(rev_hf.facts[0])
+        f_nat_ah = dict(rev_nat_ah.facts[0])
+        f_sc.pop("project_code", None)
+        f_nat.pop("project_code", None)
+        # Use distinct buyer on Triangle B so Sichuan pair and Anhui-Hefei-National triangle stay isolated
+        for tri in (f_ah, f_hf, f_nat_ah):
+            tri["buyer"] = {**tri["buyer"], "name_raw": "安徽省江山测试水务公司"}
+        f_hf.pop("project_code", None)
+        f_nat_ah.pop("project_code", None)
+        _materialize(plane, replace(rev_sc, facts=(f_sc,)))
+        _materialize(plane, replace(rev_nat, facts=(f_nat,)))
+        _materialize(plane, replace(rev_ah, facts=(f_ah,)))
+        _materialize(plane, replace(rev_hf, facts=(f_hf,)))
+        _materialize(plane, replace(rev_nat_ah, facts=(f_nat_ah,)))
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            backfill.refresh_current_notices(plane[1], limit=100)
+
+        events = _facts_events(plane)
+        sc_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:sichuan-ggzy-construction" in e["data"]["rights_tags"])
+        ah_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:anhui-ggzy-construction" in e["data"]["rights_tags"])
+        hf_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
+        nat_evs = [e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:national-public-resources" in e["data"]["rights_tags"]]
+        assert len(nat_evs) == 2
+        nat_ev, nat_ah_ev = nat_evs
+
+        # 1. Fail-closed when national-public-resources is unapproved: sichuan does NOT emit grp:ggzy-national
+        only_sc = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["sichuan-ggzy-construction"])))
+        mut_sc_only = _mutations(only_sc, sc_ev)[0]
+        assert mut_sc_only["project_group_key"].startswith("ntc_")
+
+        # 2. Uncoded Pair A (sichuan <-> national) + Combined 3-way Triangle B (anhui coded + hefei uncoded + national uncoded)
+        all_nat = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["sichuan-ggzy-construction", "national-public-resources", "anhui-ggzy-construction", "hefei-ggzy-engineer"])))
+        mut_sc = _mutations(all_nat, sc_ev)[0]
+        mut_nat = _mutations(all_nat, nat_ev)[0]
+        assert mut_sc["project_group_key"].startswith("grp:ggzy-national:main:t:")
+        assert mut_sc["project_group_key"] == mut_nat["project_group_key"]
+
+        mut_ah = _mutations(all_nat, ah_ev)[0]
+        mut_hf = _mutations(all_nat, hf_ev)[0]
+        mut_nat_ah = _mutations(all_nat, nat_ah_ev)[0]
+        assert mut_ah["project_group_key"].startswith("grp:ggzy-national:main:")
+        assert not mut_ah["project_group_key"].startswith("grp:ggzy-national:main:t:")
+        assert mut_ah["project_group_key"] == mut_hf["project_group_key"] == mut_nat_ah["project_group_key"]
+        assert mut_hf["project_stage"] == "awarded"
+    finally:
+        reader.close()

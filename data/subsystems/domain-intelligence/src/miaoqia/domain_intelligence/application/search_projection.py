@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from miaoqia.acquisition.api import ID as SOURCE_ID
 from miaoqia.evidence.api import ProvenanceIntegrityError, Unbound
@@ -59,6 +59,31 @@ _MIRROR_PARTNERS = {
     "anhui-ggzy-construction": "hefei-ggzy-engineer",
     "hefei-ggzy-engineer": "anhui-ggzy-construction",
 }
+_NATIONAL_MIRROR_SOURCE = "national-public-resources"
+_REGIONAL_GGZY_MIRROR_SOURCES = (
+    "sichuan-ggzy-construction",
+    "anhui-ggzy-construction",
+    "hefei-ggzy-engineer",
+    "beijing-ggzy",
+    "jiangsu-ggzy-construction",
+    "changzhou-ggzy",
+    "suzhou-ggzy-trade",
+    "xuzhou-ggzy",
+    "henan-ggzy-homepage-direct",
+    "hubei-ggzy-construction",
+    "hunan-ggzy-construction",
+    "jiangxi-ggzy-announcements",
+    "shaanxi-ggzy-construction",
+    "shijiazhuang-ggzy-construction",
+    "chongqing-ggzy-trade-014",
+    "luzhou-ggzy-tzgg",
+    "tibet-ggzy-construction",
+    "xinjiang-ggzy-construction",
+    "shanxi-prec",
+    "shenzhen-ggzy",
+    "zhejiang-ggzy",
+)
+_REGIONAL_GGZY_MIRROR_SET = frozenset(_REGIONAL_GGZY_MIRROR_SOURCES)
 _MIRROR_ANCILLARY_RE = re.compile(
     r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
 )
@@ -462,6 +487,10 @@ class Projection:
         for mirror_src, partner_src in _MIRROR_PARTNERS.items():
             if mirror_src in source_ids:
                 source_ids |= {partner_src}
+        if _NATIONAL_MIRROR_SOURCE in source_ids:
+            source_ids |= _REGIONAL_GGZY_MIRROR_SET
+        if source_ids & _REGIONAL_GGZY_MIRROR_SET:
+            source_ids |= {_NATIONAL_MIRROR_SOURCE}
         if trigger is not None:
             source_id, previous = trigger
             source_ids |= {source_id}
@@ -559,10 +588,6 @@ class Projection:
         if len(sources) != 1:
             return None, None
         src = next(iter(sources))
-        group_name = _PROVINCIAL_MIRROR_GROUPS.get(src)
-        partner_src = _MIRROR_PARTNERS.get(src)
-        if not group_name or not partner_src or partner_src not in approved_sources:
-            return None, None
         buyer_key = _mirror_buyer_key(fact.get("buyer"))
         if buyer_key is None:
             return None, None
@@ -571,25 +596,9 @@ class Projection:
         core_title = _mirror_core_title(raw_title)
         code = ((fact.get("project_code") or {}).get("value") or "").strip()
         has_valid_code = bool(code and not is_junk_project_code(code))
-
         has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
         buyer_name = _safe_org_name(fact.get("buyer"))
         fact_obs_dt = _instant_dt(fact.get("observed_at"))
-        partner_rows: list[dict] = []
-        if has_curr and buyer_name and len(buyer_name.encode("utf-8")) <= 1024:
-            partner_rows = conn.execute(
-                text("""
-                    SELECT title, project_code, project_stage, observed_at
-                    FROM dom_proc_notices_current
-                    WHERE buyer_name IS NOT NULL
-                      AND octet_length(buyer_name) <= 1024
-                      AND buyer_name = :bname
-                      AND source_id = :psrc
-                    ORDER BY observed_at DESC
-                    LIMIT 50
-                """),
-                {"psrc": partner_src, "bname": buyer_name},
-            ).mappings().all()
 
         def _within_window(row_obs: object) -> bool:
             if fact_obs_dt is None:
@@ -599,90 +608,153 @@ class Projection:
                 return True
             return abs(row_dt - fact_obs_dt) <= timedelta(days=90)
 
-        def _matching_title_rows() -> list[dict]:
-            if not core_title or not partner_rows:
-                return []
+        def _matching_rows(rows: list[dict]) -> list[dict]:
             matched: list[dict] = []
-            for row in partner_rows:
+            for row in rows:
                 row_title = row.get("title") or ""
-                if (
-                    _within_window(row.get("observed_at"))
-                    and _mirror_title_scope(row_title) == scope
-                    and _mirror_core_title(row_title) == core_title
-                ):
+                if _mirror_title_scope(row_title) != scope or not _within_window(row.get("observed_at")):
+                    continue
+                rc = (row.get("project_code") or "").strip() if isinstance(row.get("project_code"), str) else ""
+                if has_valid_code and rc and rc == code:
+                    matched.append(row)
+                elif core_title and _mirror_core_title(row_title) == core_title:
                     matched.append(row)
             return matched
 
-        partner_stage = None
+        def _query_partner_rows(psrcs: list[str]) -> list[dict]:
+            if not (has_curr and buyer_name and len(buyer_name.encode("utf-8")) <= 1024 and psrcs):
+                return []
+            stmt = text("""
+                SELECT source_id, title, project_code, project_stage, observed_at
+                FROM dom_proc_notices_current
+                WHERE buyer_name IS NOT NULL
+                  AND octet_length(buyer_name) <= 1024
+                  AND buyer_name = :bname
+                  AND source_id IN :psrcs
+                ORDER BY observed_at DESC
+                LIMIT 50
+            """).bindparams(bindparam("psrcs", expanding=True))
+            return conn.execute(stmt, {"psrcs": list(psrcs), "bname": buyer_name}).mappings().all()
 
-        def _maybe_upgrade_stage(ps: object) -> None:
-            nonlocal partner_stage
-            if isinstance(ps, str) and _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(
-                partner_stage or current_stage or "", 0
-            ):
-                partner_stage = ps
+        group_name = _PROVINCIAL_MIRROR_GROUPS.get(src)
+        partner_src = _MIRROR_PARTNERS.get(src)
 
-        if not has_valid_code:
-            matched_rows = _matching_title_rows()
-            if not matched_rows:
-                return None, None
-            adopted_code = next(
-                (
-                    str(r["project_code"]).strip()
-                    for r in matched_rows
-                    if isinstance(r.get("project_code"), str) and not is_junk_project_code(r["project_code"])
-                ),
-                None,
-            )
-            for r in matched_rows:
-                _maybe_upgrade_stage(r.get("project_stage"))
-            if adopted_code:
-                code = adopted_code
+        def _provincial_fact_stage(cand_code: str) -> str | None:
+            if not (partner_src and partner_src in approved_sources and cand_code):
+                return None
+            partner_ns = f"{partner_src}:buyer-project-code"
+            partner_sk = json.dumps([partner_ns, buyer_key, cand_code], ensure_ascii=False)
+            partner_content = conn.execute(
+                text("""SELECT v.content FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.info_domain = 'INF-PROC'
+                          AND f.object_type = 'tendering.procurement_project'
+                          AND f.source_id = :ns
+                          AND f.source_key = :sk
+                          AND f.ordinal = 0
+                        LIMIT 1"""),
+                {"ns": partner_ns, "sk": partner_sk},
+            ).scalar_one_or_none()
+            if isinstance(partner_content, dict):
+                try:
+                    psrc = _sources(conn, partner_content)
+                except ProvenanceIntegrityError:
+                    psrc = frozenset()
+                if psrc and psrc <= approved_sources:
+                    if _mirror_title_scope(_wrapped(partner_content, "title") or "") == scope:
+                        ps = partner_content.get("stage")
+                        return ps if isinstance(ps, str) else None
+            return None
+
+        # Multi-partner national <-> regional GGZY mirror folding takes priority when national & regional both match
+        if src == _NATIONAL_MIRROR_SOURCE:
+            national_partners = [s for s in _REGIONAL_GGZY_MIRROR_SOURCES if s in approved_sources]
+        elif src in _REGIONAL_GGZY_MIRROR_SET and _NATIONAL_MIRROR_SOURCE in approved_sources:
+            national_partners = [_NATIONAL_MIRROR_SOURCE]
+        else:
+            national_partners = []
+        if national_partners:
+            nat_rows = _query_partner_rows(national_partners)
+            nat_matched = _matching_rows(nat_rows)
+            if nat_matched:
+                combined_matched = list(nat_matched)
+                if group_name and partner_src and partner_src in approved_sources:
+                    prov_rows = _query_partner_rows([partner_src])
+                    combined_matched.extend(_matching_rows(prov_rows))
+
+                partner_stage = None
+                valid_codes = {code} if has_valid_code else set()
+                for r in combined_matched:
+                    rc = (r.get("project_code") or "").strip() if isinstance(r.get("project_code"), str) else ""
+                    if rc and not is_junk_project_code(rc):
+                        valid_codes.add(rc)
+                    ps = r.get("project_stage")
+                    if isinstance(ps, str) and _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(
+                        partner_stage or current_stage or "", 0
+                    ):
+                        partner_stage = ps
+
+                if len(valid_codes) == 1:
+                    only_code = next(iter(valid_codes))
+                    if prov_ps := _provincial_fact_stage(only_code):
+                        if _MIRROR_STAGE_RANK.get(prov_ps, 0) > _MIRROR_STAGE_RANK.get(
+                            partner_stage or current_stage or "", 0
+                        ):
+                            partner_stage = prov_ps
+                    digest = hashlib.sha256(f"{buyer_key}|{only_code}".encode("utf-8")).hexdigest()[:16]
+                    return f"grp:ggzy-national:{scope}:{digest}", partner_stage
+                if core_title:
+                    digest = hashlib.sha256(f"{buyer_key}|{core_title}".encode("utf-8")).hexdigest()[:16]
+                    return f"grp:ggzy-national:{scope}:t:{digest}", partner_stage
+
+        if group_name and partner_src and partner_src in approved_sources:
+            partner_rows = _query_partner_rows([partner_src])
+            partner_stage = None
+
+            def _maybe_upgrade_stage(ps: object) -> None:
+                nonlocal partner_stage
+                if isinstance(ps, str) and _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(
+                    partner_stage or current_stage or "", 0
+                ):
+                    partner_stage = ps
+
+            if not has_valid_code:
+                matched_rows = [
+                    r for r in partner_rows
+                    if core_title and _within_window(r.get("observed_at"))
+                    and _mirror_title_scope(r.get("title") or "") == scope
+                    and _mirror_core_title(r.get("title") or "") == core_title
+                ]
+                if not matched_rows:
+                    return None, None
+                adopted_code = next(
+                    (
+                        str(r["project_code"]).strip()
+                        for r in matched_rows
+                        if isinstance(r.get("project_code"), str) and not is_junk_project_code(r["project_code"])
+                    ),
+                    None,
+                )
+                for r in matched_rows:
+                    _maybe_upgrade_stage(r.get("project_stage"))
+                if adopted_code:
+                    code = adopted_code
+                    digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
+                    group_key = f"grp:{group_name}:{scope}:{digest}"
+                else:
+                    digest = hashlib.sha256(f"{buyer_key}|{core_title}".encode("utf-8")).hexdigest()[:16]
+                    return f"grp:{group_name}:{scope}:t:{digest}", partner_stage
+            else:
                 digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
                 group_key = f"grp:{group_name}:{scope}:{digest}"
-            else:
-                digest = hashlib.sha256(f"{buyer_key}|{core_title}".encode("utf-8")).hexdigest()[:16]
-                return f"grp:{group_name}:{scope}:t:{digest}", partner_stage
-        else:
-            digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
-            group_key = f"grp:{group_name}:{scope}:{digest}"
 
-        partner_ns = f"{partner_src}:buyer-project-code"
-        partner_sk = json.dumps([partner_ns, buyer_key, code], ensure_ascii=False)
-        partner_content = conn.execute(
-            text("""SELECT v.content FROM dom_facts f
-                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                    WHERE f.info_domain = 'INF-PROC'
-                      AND f.object_type = 'tendering.procurement_project'
-                      AND f.source_id = :ns
-                      AND f.source_key = :sk
-                      AND f.ordinal = 0
-                    LIMIT 1"""),
-            {"ns": partner_ns, "sk": partner_sk},
-        ).scalar_one_or_none()
-        if isinstance(partner_content, dict):
-            try:
-                psrc = _sources(conn, partner_content)
-            except ProvenanceIntegrityError:
-                psrc = frozenset()
-            if psrc and psrc <= approved_sources:
-                p_scope = _mirror_title_scope(_wrapped(partner_content, "title") or "")
-                ps = partner_content.get("stage")
-                if p_scope == scope:
-                    _maybe_upgrade_stage(ps)
-
-        if has_curr and partner_rows:
-            for r in partner_rows:
-                rc = (r.get("project_code") or "").strip() if isinstance(r.get("project_code"), str) else ""
-                rt = r.get("title") or ""
-                if (rc and rc == code and _mirror_title_scope(rt) == scope) or (
-                    core_title and _within_window(r.get("observed_at"))
-                    and _mirror_title_scope(rt) == scope
-                    and _mirror_core_title(rt) == core_title
-                ):
+            _maybe_upgrade_stage(_provincial_fact_stage(code))
+            if has_curr and partner_rows:
+                for r in _matching_rows(partner_rows):
                     _maybe_upgrade_stage(r.get("project_stage"))
+            return group_key, partner_stage
 
-        return group_key, partner_stage
+        return None, None
 
     def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):
         fact_id = fact["id"]

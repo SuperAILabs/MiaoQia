@@ -860,12 +860,16 @@ def _normalize_procurement_category(
     return None
 
 
+def _is_pure_ancillary_title(title: str) -> bool:
+    t = title or ""
+    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    return bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
+
+
 def _is_implausible_service_budget(val: Decimal | None, title: str, max_price: Decimal | None = None) -> bool:
     if val is None or val < _SERVICE_BUDGET_OUTLIER_CNY:
         return False
-    t = title or ""
-    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
-    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc)):
+    if not _is_pure_ancillary_title(title):
         return False
     if max_price is not None and max_price > Decimal(0) and val <= max_price * Decimal(5):
         return False
@@ -892,6 +896,16 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
     max_price = _derive_lot_sum_cny(fact, "max_price")
     if _is_implausible_service_budget(val, title, max_price) or _is_implausible_small_facility_amount(val, title):
         return None
+    if max_price is not None and max_price >= Decimal("10000"):
+        raw_mp = fact.get("max_price")
+        if raw_mp is None and isinstance(fact.get("lots"), list) and len(fact["lots"]) == 1 and isinstance(fact["lots"][0], dict):
+            raw_mp = fact["lots"][0].get("max_price")
+        if not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
+            if _is_pure_ancillary_title(title) and val >= max_price * Decimal("2"):
+                return None
+            lots = fact.get("lots")
+            if (not isinstance(lots, list) or len(lots) <= 1) and val >= max_price * Decimal("10"):
+                return None
     return val
 
 

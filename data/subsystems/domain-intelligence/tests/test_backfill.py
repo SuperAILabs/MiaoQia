@@ -252,11 +252,11 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@0.9.1"
+    assert projects.RULE == "procurement-project@0.9.2"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
-        mp.setattr(projects, "_merge_project_lots", lambda round_members, project_id, round_idx: [])
+        mp.setattr(projects, "_collect_group_project_lots", lambda round_members, project_id, round_idx: ([], set(), False))
         for rev in reversed(revs):
             an_facts = copy.deepcopy(list(rev.facts))
             for f in an_facts:
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@0.9.1"
+    assert first["rule"] == "procurement-project@0.9.2"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)

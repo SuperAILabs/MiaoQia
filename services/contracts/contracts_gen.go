@@ -1888,6 +1888,9 @@ type ProcurementProject struct {
 	// ApprovalCode corresponds to the JSON schema field "approval_code".
 	ApprovalCode *Text `json:"approval_code,omitempty,omitzero"`
 
+	// AwardAmount corresponds to the JSON schema field "award_amount".
+	AwardAmount *Money `json:"award_amount,omitempty,omitzero"`
+
 	// Budget corresponds to the JSON schema field "budget".
 	Budget *Money `json:"budget,omitempty,omitzero"`
 

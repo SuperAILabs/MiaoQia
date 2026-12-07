@@ -365,4 +365,22 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 	if len(w9aPatched.Query.ExcludeCategories) != 1 || w9aPatched.Query.ExcludeCategories[0] != "property_service" {
 		t.Fatalf("unexpected exclude_categories after PATCH: %+v", w9aPatched)
 	}
+
+	// 11. Wave 10A: malformed JSON decode returns 400 with actionable Problem.Detail
+	reqBad := httptest.NewRequest(http.MethodPost, "/v1/search/watches", strings.NewReader(`{"name": 123}`))
+	reqBad.Header.Set("Content-Type", "application/json")
+	reqBad.Header.Set("Authorization", "Bearer test-token")
+	reqBad = reqBad.WithContext(ctxA)
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed watch payload, got %d body=%s", recBad.Code, recBad.Body.String())
+	}
+	var prob map[string]any
+	if err := json.Unmarshal(recBad.Body.Bytes(), &prob); err != nil {
+		t.Fatal(err)
+	}
+	if detail, _ := prob["detail"].(string); detail == "" {
+		t.Fatalf("expected non-empty problem detail for 400 watch error, got %+v", prob)
+	}
 }
