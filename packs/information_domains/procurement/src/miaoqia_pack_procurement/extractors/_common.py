@@ -277,11 +277,14 @@ _WORKS_INFER_TITLE_RE = re.compile(
 _SERVICES_INFER_TITLE_RE = re.compile(
     r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维"
     r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
+    r"|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心"
 )
 _GOODS_INFER_TITLE_RE = re.compile(
     r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
     r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
     r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
+    r"|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备"
+    r"|服务器|超融合|交换机|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料"
 )
 _GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
 _GOODS_SUBJECT_CATS = frozenset({
@@ -307,11 +310,14 @@ def normalize_procurement_category(
         return "services"
     if _WORKS_INFER_TITLE_RE.search(t):
         return "works"
-    if _GOODS_INFER_TITLE_RE.search(t) and not _GOODS_EXCLUDE_RE.search(t):
+    t_goods = t.replace("无服务器", "")
+    t_exc = t.replace("服务器", "")
+    goods_excluded = bool(_GOODS_EXCLUDE_RE.search(t_exc))
+    if _GOODS_INFER_TITLE_RE.search(t_goods) and not goods_excluded:
         return "goods"
     if _SERVICES_INFER_TITLE_RE.search(t):
         return "services"
-    if any(sc in _GOODS_SUBJECT_CATS for sc in subject_categories) and not _GOODS_EXCLUDE_RE.search(t):
+    if any(sc in _GOODS_SUBJECT_CATS for sc in subject_categories) and not goods_excluded:
         return "goods"
     return None
 

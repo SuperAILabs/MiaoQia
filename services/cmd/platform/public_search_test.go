@@ -2795,4 +2795,29 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if textQueryMatches([]string{"华为 服务器采购项目"}, nil, "华为 交换机 OR 锐捷 交换机") {
 		t.Fatalf("expected multi-token OR query to require all tokens of matched branch")
 	}
+
+	// Wave 11B-Fix: procurement_category parity for instruments, servers, serverless & IT services
+	for _, tc := range []struct {
+		title string
+		want  string
+	}{
+		{"复旦大学大内存计算服务器；CPU计算服务器科研急需采购成交结果公告", "goods"},
+		{"某单位服务器运维服务采购公告", "services"},
+		{"紫金山实验室面向无服务器数据中心的资源控制与系统中标公告采购包1", "services"},
+		{"复旦大学无线表面肌电测试仪（第二次）快速交易采购公告", "goods"},
+		{"南京市数据局信息系统2027年运维项目采购公告", "services"},
+	} {
+		if got := normalizeProcurementCategory("", tc.title, nil); got != tc.want {
+			t.Fatalf("normalizeProcurementCategory(%q) = %q, want %q", tc.title, got, tc.want)
+		}
+	}
+	if got := normalizeProcurementCategory("", "某单位服务器运维项目", []string{"industrial_equipment"}); got != "services" {
+		t.Fatalf("expected 服务器运维项目 -> services, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "某单位服务器采购", []string{"industrial_equipment"}); got != "goods" {
+		t.Fatalf("expected 服务器采购 -> goods, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "无服务器架构计算平台", nil); got != "" {
+		t.Fatalf("expected 无服务器架构计算平台 -> empty, got %q", got)
+	}
 }

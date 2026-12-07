@@ -1985,3 +1985,27 @@ def test_wave11a1_brand_org_and_category_hygiene():
         "subject_categories": [{"category": {"code": "medical_equipment"}}],
     })
     assert med_meta.get("procurement_category") == "goods"
+
+
+def test_wave11bfix_procurement_category_symmetry():
+    """Wave 11B-Fix: Python _common/notice_projection parity for lab instruments, servers, serverless & IT services."""
+    from miaoqia.domain_intelligence.domain.notice_projection import _normalize_procurement_category
+    from miaoqia_pack_procurement.extractors._common import normalize_procurement_category
+
+    cases = [
+        ("复旦大学大内存计算服务器；CPU计算服务器科研急需采购成交结果公告", "goods"),
+        ("某单位服务器运维服务采购公告", "services"),
+        ("紫金山实验室面向无服务器数据中心的资源控制与系统中标公告采购包1", "services"),
+        ("复旦大学无线表面肌电测试仪（第二次）快速交易采购公告", "goods"),
+        ("南京市数据局信息系统2027年运维项目采购公告", "services"),
+    ]
+    for title, expected in cases:
+        assert _normalize_procurement_category(None, title) == expected, title
+        assert normalize_procurement_category(None, title) == expected, title
+
+    assert _normalize_procurement_category(None, "某单位服务器运维项目", ["industrial_equipment"]) == "services"
+    assert normalize_procurement_category(None, "某单位服务器运维项目", ["industrial_equipment"]) == "services"
+    assert _normalize_procurement_category(None, "某单位服务器采购", ["industrial_equipment"]) == "goods"
+    assert normalize_procurement_category(None, "某单位服务器采购", ["industrial_equipment"]) == "goods"
+    assert _normalize_procurement_category(None, "无服务器架构计算平台") is None
+    assert normalize_procurement_category(None, "无服务器架构计算平台") is None
