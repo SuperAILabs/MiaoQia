@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.10"
+    assert ex.version == "0.2.11"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.10"
+    assert ex.version == "0.2.11"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1128,6 +1128,28 @@ def test_wave11a1_candidate_eval_table_guard_and_shenzhen_banner_awards():
     nat_ctx = ExtractionContext(nat_doc, f"{ex.id}@{ex.version}")
     nat_res = ex.extract(nat_doc, nat_ctx)
     assert not nat_res.facts[0]["lots"][0].get("bid_results")
+
+    # 3b. Transposed personnel-attribute header rows ("职务", "职称") must never leak as candidate names
+    duty_html = """
+    <html><body>
+      <h1>某智能化项目施工中标候选人公示</h1>
+      <p>招标人：某建设投资有限公司</p>
+      <table>
+        <tr><td>候选人信息</td><td>第一中标候选人</td><td>第二中标候选人</td><td>第三中标候选人</td></tr>
+        <tr><td>中标候选人名称</td><td>甲建工集团有限公司</td><td>乙市政工程有限公司</td><td>专业医疗科技有限公司</td></tr>
+        <tr><td>项目负责人</td><td>王五</td><td>赵六</td><td>孙七</td></tr>
+        <tr><td>职务</td><td>高级工程师</td><td>一级建造师</td><td>工程师</td></tr>
+        <tr><td>职务（如有）</td><td>总工</td><td>项目经理</td><td>技术负责</td></tr>
+        <tr><td>职称</td><td>正高级</td><td>高级</td><td>中级</td></tr>
+      </table>
+    </body></html>
+    """
+    duty_doc = Document(prod_html(duty_html, "snp_" + "p" * 26))
+    duty_ctx = ExtractionContext(duty_doc, f"{ex.id}@{ex.version}")
+    duty_res = ex.extract(duty_doc, duty_ctx)
+    cands = [r["bidder"]["name_raw"] for r in duty_res.facts[0]["lots"][0].get("bid_results", [])]
+    assert "职务" not in cands and "职务（如有）" not in cands and "职称" not in cands
+    assert cands == ["甲建工集团有限公司", "乙市政工程有限公司", "专业医疗科技有限公司"]
 
     # 4. Shenzhen works notice: 建设单位 buyer + B4 TABLE banner "中标单位信息" + header "单位名称" + "中标价（万元）"
     sz_works_html = """

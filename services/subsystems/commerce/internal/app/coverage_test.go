@@ -103,3 +103,40 @@ func TestCheckCoverageRequiresTenantUserAndConfiguredPlan(t *testing.T) {
 		t.Fatalf("未配置：%v", err)
 	}
 }
+
+func TestRecordViewAcceptsNoticeTargetAndRejectsTenant(t *testing.T) {
+	svc := &Service{}
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
+		Tenant:    "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		Cell:      "cell-01",
+	})
+	code := func(err error) string {
+		var e *api.Error
+		if errors.As(err, &e) {
+			return e.Code
+		}
+		return err.Error()
+	}
+	for _, valid := range []string{
+		"pp_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		"prj_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		"org_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		"ev_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		"ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+	} {
+		if !targetPattern.MatchString(valid) {
+			t.Fatalf("expected target %q to match targetPattern", valid)
+		}
+		// Passes target check and hits idempotency key validation without DB writes
+		if _, err := svc.RecordView(ctx, "object_view", valid, "short"); code(err) != "invalid_idempotency_key" {
+			t.Fatalf("expected %q to pass target validation (got %v)", valid, err)
+		}
+	}
+	if targetPattern.MatchString("tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1") {
+		t.Fatal("tenant ID must not match targetPattern")
+	}
+	if _, err := svc.RecordView(ctx, "object_view", "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1", "short"); code(err) != "invalid_request" {
+		t.Fatalf("expected tnt_ to be rejected with invalid_request, got %v", err)
+	}
+}

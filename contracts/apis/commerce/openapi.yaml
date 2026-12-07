@@ -145,8 +145,8 @@ components:
           $ref: '#/components/schemas/ViewKind'
         target:
           type: string
-          description: 被查看的对象（采购项目、项目、组织，合并后为存续组织）或证据
-          pattern: ^(pp|prj|org|ev)_[0-9A-HJKMNP-TV-Z]{26}$
+          description: 被查看的对象（采购项目、项目、组织、单条公告，合并后为存续组织）或证据
+          pattern: ^(pp|prj|org|ev|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
     ViewMeterReceipt:
       type: object
       additionalProperties: false
@@ -169,7 +169,7 @@ components:
           $ref: '#/components/schemas/ViewKind'
         target:
           type: string
-          pattern: ^(pp|prj|org|ev)_[0-9A-HJKMNP-TV-Z]{26}$
+          pattern: ^(pp|prj|org|ev|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
         metering_day:
           type: string
           format: date

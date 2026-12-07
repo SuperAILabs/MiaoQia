@@ -17,6 +17,8 @@ channels:
     messages:
       viewMeterDeferred:
         $ref: '#/components/messages/viewMeterDeferred'
+      viewMeterDeferredV2:
+        $ref: '#/components/messages/viewMeterDeferredV2'
 operations:
   publishGatewayEvents:
     action: send
@@ -49,6 +51,43 @@ components:
           target:
             type: string
             pattern: ^(pp|prj|org|ev)_[0-9A-HJKMNP-TV-Z]{26}$
+          member:
+            type: string
+            minLength: 1
+            maxLength: 128
+            description: 查看者（用户主体）
+          occurred_at:
+            type: string
+            format: date-time
+            description: 查看发生的时间（决定计量日）
+          request_id:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{16,128}$
+    viewMeterDeferredV2:
+      name: gateway.view_meter.deferred.v2
+      x-fixtures-required: true
+      summary: 查看计量待补记（含单条公告目标）
+      description: >-
+        计量服务不可用时放行的一次对象、单条公告或原文查看。commerce 按（租户、member、kind、target、occurred_at 所在的计量日）补记，
+        与在线计量共用计量操作标识去重，补记只补计数、不检查额度；request_id 为该次页面请求的尝试键（只用于排查）。
+      payload:
+        type: object
+        additionalProperties: false
+        required:
+        - kind
+        - target
+        - member
+        - occurred_at
+        - request_id
+        properties:
+          kind:
+            type: string
+            enum:
+            - object_view
+            - evidence_view
+          target:
+            type: string
+            pattern: ^(pp|prj|org|ev|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
           member:
             type: string
             minLength: 1

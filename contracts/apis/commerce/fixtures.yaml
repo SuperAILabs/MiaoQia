@@ -47,12 +47,18 @@ fixtures:
     - op: add
       path: /tenant_id
       value: tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1
-  - name: 公告不是计量对象
-    valid: false
+  - name: 单条公告查看
+    valid: true
     patch:
     - op: replace
       path: /target
       value: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+  - name: 租户标识不是计量对象
+    valid: false
+    patch:
+    - op: replace
+      path: /target
+      value: tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1
 - schema: ViewMeterReceipt
   base:
     meter_key: mtr:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

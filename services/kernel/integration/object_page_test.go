@@ -293,6 +293,7 @@ func TestObjectPageEvidence(t *testing.T) {
 		"detection.signal.detected.v1":          {{lrnModule, lrnEnv, "learning.signal-feedback"}},
 		"detection.signal.triaged.v1":           {{lrnModule, lrnEnv, "learning.signal-feedback"}},
 		"gateway.view_meter.deferred.v1":        {{comModule, comEnv, "commerce.view-backfill"}},
+		"gateway.view_meter.deferred.v2":        {{comModule, comEnv, "commerce.view-backfill"}},
 	}
 	deliver := func(t *testing.T, envelope outbox.Envelope) {
 		t.Helper()

@@ -89,7 +89,10 @@ func ModuleWith(adapters Adapters) runtime.Module {
 			return []*consumer.Consumer{{
 				Name: "commerce.view-backfill", Subsystem: api.Name, Brokers: env.Brokers, DB: env.DB, Log: env.Log,
 				Topics:   []string{outbox.Topic(reqctx.ZoneTenant, env.Cell, "gateway")},
-				Handlers: map[string]consumer.Handler{app.ViewDeferred: svc.ViewDeferred},
+				Handlers: map[string]consumer.Handler{
+					app.ViewDeferred:   svc.ViewDeferred,
+					app.ViewDeferredV2: svc.ViewDeferred,
+				},
 			}}
 		},
 	}

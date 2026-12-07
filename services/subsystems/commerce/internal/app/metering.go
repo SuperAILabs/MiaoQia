@@ -22,13 +22,16 @@ import (
 )
 
 // ViewDeferred 是 gateway 在计量服务不可用时放行查看后发布的补记事件（contracts/events/gateway）。
-const ViewDeferred = "gateway.view_meter.deferred.v1"
+const (
+	ViewDeferred   = "gateway.view_meter.deferred.v1"
+	ViewDeferredV2 = "gateway.view_meter.deferred.v2"
+)
 
 // DefaultDailyQuota 是每租户、每种查看、每计量日的缺省额度（套餐权益接入前由部署配置覆盖）。
 const DefaultDailyQuota = 2000
 
 var (
-	targetPattern = regexp.MustCompile(`^(pp|prj|org|ev)_[0-9A-HJKMNP-TV-Z]{26}$`)
+	targetPattern = regexp.MustCompile(`^(pp|prj|org|ev|ntc)_[0-9A-HJKMNP-TV-Z]{26}$`)
 	keyPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 )
 

@@ -2745,7 +2745,11 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 				{"stage":"candidate","rank":1,"bidder":{"name_raw":"广西交通设 计集团有限公司（无联合体）"}},
 				{"stage":"candidate","rank":2,"bidder":{"name_raw":"专家1"}},
 				{"stage":"candidate","rank":3,"bidder":{"name_raw":"综合评估得分或备注"}},
-				{"stage":"candidate","rank":4,"bidder":{"name_raw":"经评审的投标价（元）或否决投标理由"}}
+				{"stage":"candidate","rank":4,"bidder":{"name_raw":"经评审的投标价（元）或否决投标理由"}},
+				{"stage":"candidate","rank":5,"bidder":{"name_raw":"职务"}},
+				{"stage":"candidate","rank":6,"bidder":{"name_raw":"职务（如有）"}},
+				{"stage":"candidate","rank":7,"bidder":{"name_raw":"职称"}},
+				{"stage":"candidate","rank":8,"bidder":{"name_raw":"专业医疗科技有限公司"}}
 			]
 		}]
 	}`
@@ -2756,7 +2760,7 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if w11Hit.Summary.Buyer != "深圳市龙岗区中心医院" {
 		t.Fatalf("expected cleaned buyer, got %q", w11Hit.Summary.Buyer)
 	}
-	if !slices.Equal(w11Hit.Summary.Candidates, []string{"广西交通设计集团有限公司"}) {
+	if !slices.Equal(w11Hit.Summary.Candidates, []string{"广西交通设计集团有限公司", "专业医疗科技有限公司"}) {
 		t.Fatalf("expected only clean candidate, got %v", w11Hit.Summary.Candidates)
 	}
 	if w11Hit.Summary.ProcurementCategory != "goods" {

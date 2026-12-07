@@ -600,7 +600,7 @@ func (s *ViewMeterReceiptOutcome) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/ViewMeterRequest
 type ViewMeterRequest struct {
 	Kind ViewKind `json:"kind"`
-	// 被查看的对象（采购项目、项目、组织，合并后为存续组织）或证据.
+	// 被查看的对象（采购项目、项目、组织、单条公告，合并后为存续组织）或证据.
 	Target string `json:"target"`
 }
 

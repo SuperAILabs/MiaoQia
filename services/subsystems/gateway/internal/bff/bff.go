@@ -34,7 +34,10 @@ import (
 )
 
 // ViewDeferred 是计量补记事件（contracts/events/gateway）。
-const ViewDeferred = "gateway.view_meter.deferred.v1"
+const (
+	ViewDeferred   = "gateway.view_meter.deferred.v1"
+	ViewDeferredV2 = "gateway.view_meter.deferred.v2"
+)
 
 const (
 	pageLimit = 20  // 列表每页条数（PRD 第4段第13节第4项）
@@ -387,6 +390,13 @@ func requestKey(key string) string {
 
 // meter 计一次查看。额度用完为 429 quota.exhausted（带已用量与重置时间）；commerce 不可用时放行并在本子系统的发件箱中登记补记事件
 // （同一事务失败则 503，不放行未登记的查看）。
+func deferredViewEventType(target string) string {
+	if strings.HasPrefix(target, "ntc_") {
+		return ViewDeferredV2
+	}
+	return ViewDeferred
+}
+
 func (s *Service) meter(ctx context.Context, rc reqctx.Context, kind, target, key string) (*Meter, error) {
 	if s.Meter != nil {
 		r, err := s.Meter.RecordView(ctx, kind, target, key)
@@ -406,9 +416,10 @@ func (s *Service) meter(ctx context.Context, rc reqctx.Context, kind, target, ke
 	if s.DB == nil {
 		return nil, failure(503, "metering_unavailable")
 	}
+	eventType := deferredViewEventType(target)
 	data := map[string]any{"kind": kind, "target": target, "member": rc.Principal.ID, "occurred_at": s.now().Format(time.RFC3339Nano), "request_id": key}
 	err := s.DB.Tx(ctx, func(tx pgx.Tx) error {
-		_, err := writer.Append(ctx, tx, outbox.Event{Type: ViewDeferred, Subject: target, PartitionKey: rc.Principal.ID, Data: data})
+		_, err := writer.Append(ctx, tx, outbox.Event{Type: eventType, Subject: target, PartitionKey: rc.Principal.ID, Data: data})
 		return err
 	})
 	if err != nil {

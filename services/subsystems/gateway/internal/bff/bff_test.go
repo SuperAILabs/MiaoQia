@@ -358,6 +358,9 @@ func TestGetNoticeDetailAndProtocolHints(t *testing.T) {
 	if gwDetail.NoticeID != "ntc_01JAAAAAAAAAAAAAAAAAAAAAAB" || gwDetail.ProcurementProjectID.Set {
 		t.Fatalf("unexpected unlinked Server.GetNoticeDetail: %+v", gwDetail)
 	}
+	if deferredViewEventType("ntc_01JAAAAAAAAAAAAAAAAAAAAAAB") != ViewDeferredV2 || deferredViewEventType("pp_01JAAAAAAAAAAAAAAAAAAAAAAA") != ViewDeferred {
+		t.Fatalf("unexpected deferred view event routing for ntc_ vs pp_")
+	}
 	if code, _ := status(t, func() error { _, err := srv.Service.GetNotice(user, "ntc_err", "current", ""); return err }()); code != 503 {
 		t.Fatalf("expected 503 on public read error, got %d", code)
 	}

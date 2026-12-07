@@ -1963,12 +1963,16 @@ def test_wave11a1_brand_org_and_category_hygiene():
                 {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "专家1"}},
                 {"stage": "candidate", "rank": 3, "bidder": {"name_raw": "综合评估得分或备注"}},
                 {"stage": "candidate", "rank": 4, "bidder": {"name_raw": "经评审的投标价（元）或否决投标理由"}},
+                {"stage": "candidate", "rank": 5, "bidder": {"name_raw": "职务"}},
+                {"stage": "candidate", "rank": 6, "bidder": {"name_raw": "职务（如有）"}},
+                {"stage": "candidate", "rank": 7, "bidder": {"name_raw": "职称"}},
+                {"stage": "candidate", "rank": 8, "bidder": {"name_raw": "专业医疗科技有限公司"}},
             ],
         }],
     }
     meta = extract_search_metadata_fields(fact)
     assert meta["buyer"] == "深圳市龙岗区中心医院"
-    assert meta["candidates"] == ["广西交通设计集团有限公司"]
+    assert meta["candidates"] == ["广西交通设计集团有限公司", "专业医疗科技有限公司"]
     assert set(meta["brands"]) == {"华为", "奔图", "立思辰", "得实", "光电通", "联想"}
     assert "海康威视" not in meta["brands"]
 
