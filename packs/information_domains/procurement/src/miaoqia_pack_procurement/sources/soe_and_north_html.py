@@ -47,6 +47,7 @@ class _PaginatedHtmlBoard:
     body_class_tokens: tuple[str, ...] = ("Content",)
     body_xpaths: tuple[str, ...] = ()
     strip_xpaths: tuple[str, ...] = ()
+    unwrap_inline_tags: tuple[str, ...] = ()
     channel_bases: dict[str, str] = {}
     detail_path_pattern: re.Pattern[str]
 
@@ -194,6 +195,16 @@ class _PaginatedHtmlBoard:
                     parent.remove(unwanted)
         if not visible_text(body):
             raise ValueError(f"empty {cls.source_id} notice body container")
+        if cls.unwrap_inline_tags:
+            tag_xpath = "|".join(f".//{tag}" for tag in cls.unwrap_inline_tags)
+            for inline_el in list(body.xpath(tag_xpath)):
+                inline_el.drop_tag()
+            for container in body.xpath(".//p|.//li|.//td|.//th"):
+                if container.text and "\n" in container.text:
+                    container.text = re.sub(r"[ \t\r\n]+", " ", container.text)
+                for child in container:
+                    if child.tail and "\n" in child.tail:
+                        child.tail = re.sub(r"[ \t\r\n]+", " ", child.tail)
 
         prefix_parts: list[str] = []
         if not body.xpath(".//h1|.//h2|.//h3"):
@@ -242,6 +253,7 @@ class CsgBiddingSoe(_PaginatedHtmlBoard):
     page_size = 10
     channel_bases = {
         "tenders": "/zbgg",
+        "results": "/zbhxrgs",
     }
     row_xpath = "//div[contains(concat(' ', normalize-space(@class), ' '), ' List2 ')]//ul/li"
     detail_path_pattern = re.compile(
@@ -256,10 +268,12 @@ class ShijiazhuangGgzy(_PaginatedHtmlBoard):
     page_size = 10
     channel_bases = {
         "construction-tenders": "/jyxxgczb",
+        "construction-results": "/jyxxgcgs",
     }
     row_xpath = "//ul[contains(concat(' ', normalize-space(@class), ' '), ' panel-list ')]/li"
     detail_path_pattern = re.compile(r"/(?P<category>jyxx[a-z0-9]+)/(?P<notice_id>[0-9]{1,20})\.jhtml")
     body_class_tokens = ("glo-template__article", "content")
+    unwrap_inline_tags = ("span", "font", "u", "b", "strong", "em", "i")
 
 
 class ChnEnergyBidding(_PaginatedHtmlBoard):
@@ -269,6 +283,8 @@ class ChnEnergyBidding(_PaginatedHtmlBoard):
     channel_bases = {
         "goods-tenders": "/bidweb/001/001002",
         "engineering-tenders": "/bidweb/001/001003",
+        "candidates": "/bidweb/001/001006",
+        "awards": "/bidweb/001/001007",
     }
     row_xpath = "//ul/li"
     detail_path_pattern = re.compile(

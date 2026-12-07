@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.5"
+    assert ex.version == "0.2.6"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.5"
+    assert ex.version == "0.2.6"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -812,3 +812,93 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     <p>三、中标情况</p>
     """
     assert ex.applies(Document(prod_html(h601401_html, "snp_" + "2" * 26)), {}) is False
+
+
+def test_wave9a_jiangsu_chrome_generic_title_and_3col_kv_candidates():
+    """Wave 9A: strip navbar/info chrome & <title>Document</title>, replace bare generic heading with 项目名称, and parse 3-col KV candidate cards."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.sources.jiangsu_epoint import jiangsu_ggzy_html
+
+    award_raw = """
+    <html><body>
+      <div class='header'><h1>江苏省公共资源交易网导航栏</h1></div>
+      <div class='ewb-trade-info'>信息发布时间：2026-12-07 11:12:01 来源：盐城公共资源交易平台 【我要打印】 【关闭】</div>
+      <div class='ewb-trade-main'>
+        <div class='ewb-trade-right'>
+          <title>Document</title>
+          <h2>中标结果公告</h2>
+          <table>
+            <tr><th>项目编号</th><td>E3209220002000415001</td></tr>
+            <tr><th>项目名称</th><td>滨淮镇临淮村富民强村建设项目</td></tr>
+            <tr><th>建设单位名称</th><td>江苏省盐城市滨海县滨淮镇临淮村村民委员会</td></tr>
+            <tr><th>中标人名称</th><td>江苏宏图建设工程有限公司</td></tr>
+            <tr><th>中标价</th><td>4651884.47元</td></tr>
+          </table>
+        </div>
+      </div>
+    </body></html>
+    """.encode("utf-8")
+    rendered = jiangsu_ggzy_html(award_raw)
+    assert "江苏省公共资源交易网导航栏" not in rendered
+    assert "<title>Document</title>" not in rendered
+    assert "我要打印" not in rendered
+    doc = Document(prod_html(rendered, "snp_" + "a" * 26))
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    assert fact["notice_type"] == "award"
+    assert fact["title"]["value"] == "滨淮镇临淮村富民强村建设项目"
+    assert fact["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "江苏宏图建设工程有限公司"
+    assert fact["lots"][0]["bid_results"][0]["price"]["value"] == "4651884.47"
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+    cand_raw = """
+    <html><body>
+      <h1>高新区高级中学配套道路工程</h1>
+      <p>江苏省工程建设项目中标候选人公示</p>
+      <p>1、中标候选人情况</p>
+      <table>
+        <tr><td>第一中标候选人</td><td>单位名称</td><td>山东卓越建设发展有限公司</td><td>投标报价</td><td>4753877.97元</td></tr>
+        <tr><td></td><td>单位资质</td><td>输变电工程专业承包二级</td><td></td><td></td></tr>
+        <tr><td></td><td>项目负责人</td><td>刘红雷</td><td></td><td></td></tr>
+      </table>
+      <table>
+        <tr><td>第二中标候选人</td><td>单位名称</td><td>荣星建设集团有限公司</td><td>投标报价</td><td>4759579.00元</td></tr>
+        <tr><td></td><td>单位资质</td><td>输变电工程专业承包二级</td><td></td><td></td></tr>
+      </table>
+    </body></html>
+    """
+    cdoc = Document(prod_html(cand_raw, "snp_" + "b" * 26))
+    cctx = ExtractionContext(cdoc, f"{ex.id}@{ex.version}")
+    cres = ex.extract(cdoc, cctx)
+    assert not validate_extraction(cdoc, cres.facts, cctx.evidence)
+    brs = cres.facts[0]["lots"][0]["bid_results"]
+    assert [(b["rank"], b["bidder"]["name_raw"], b["price"]["value"]) for b in brs] == [
+        (1, "山东卓越建设发展有限公司", "4753877.97"),
+        (2, "荣星建设集团有限公司", "4759579"),
+    ]
+    assert set(cctx.evidence) == {ref for _, ref in evidence_links(cres.facts)}
+
+    # Guard against transposed vs normal row-0 column-header table containing "候选人名称"
+    row_hdr_html = """
+    <html><body>
+      <h1>某市政道路施工中标候选人公示</h1>
+      <p>招标人：南京市建设发展中心</p>
+      <table>
+        <tr><th>排名</th><th>候选人名称</th><th>投标报价（万元）</th><th>项目负责人</th></tr>
+        <tr><td>1</td><td>中建三局集团有限公司</td><td>3250.5</td><td>张工</td></tr>
+        <tr><td>2</td><td>江苏省建集团有限公司</td><td>3280.0</td><td>李工</td></tr>
+      </table>
+    </body></html>
+    """
+    rdoc = Document(prod_html(row_hdr_html, "snp_" + "c" * 26))
+    rctx = ExtractionContext(rdoc, f"{ex.id}@{ex.version}")
+    rres = ex.extract(rdoc, rctx)
+    assert not validate_extraction(rdoc, rres.facts, rctx.evidence)
+    assert [(b["bidder"]["name_raw"], b["price"]["value"]) for b in rres.facts[0]["lots"][0]["bid_results"]] == [
+        ("中建三局集团有限公司", "32505000"),
+        ("江苏省建集团有限公司", "32800000"),
+    ]

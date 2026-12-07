@@ -19,6 +19,7 @@ from ._common import (
     clean_org_span,
     extract_lot_key_from_title,
     extract_title_span,
+    find_labeled_money,
     valid_code,
 )
 
@@ -74,7 +75,7 @@ ESTIMATED_RE = re.compile(r"暂估价|暂估金额|预估金额|估算金额|暂
 
 class ContractNoticeExtractor:
     id = "proc.contract-notice"
-    version = "0.1.0"
+    version = "0.1.1"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -143,32 +144,7 @@ class ContractNoticeExtractor:
 
     @staticmethod
     def _find_amount(doc: Document) -> tuple[Span | None, str | None]:
-        span = doc.find_labeled(AMOUNT_LABELS)
-        if span is not None and parse_money(span.text) is not None:
-            return span, None
-        for b in doc.blocks:
-            if b["kind"] != "table":
-                continue
-            grid = doc.table_grid(b["index"])
-            for r, row in enumerate(grid):
-                for c, cell in enumerate(row):
-                    if cell is None or cell.row != r or cell.col != c:
-                        continue
-                    label = re.sub(r"\s+", "", cell.text).rstrip("：:")
-                    m = AMOUNT_KV_LABEL.fullmatch(label)
-                    if not m:
-                        continue
-                    c2 = c + 1
-                    while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
-                        c2 += 1
-                    if c2 < len(row) and row[c2] is not None:
-                        val = row[c2]
-                        unit = m.group(1) or (
-                            "亿元" if "亿元" in label else ("万元" if "万元" in label else ("元" if "元" in label else None))
-                        )
-                        if parse_money(val.text, default_unit=unit) is not None:
-                            return val, unit
-        return span, None
+        return find_labeled_money(doc, AMOUNT_LABELS, allow_next_block=True)
 
     @staticmethod
     def _attach_term_bounds(doc: Document, ctx: ExtractionContext, contract: dict) -> None:

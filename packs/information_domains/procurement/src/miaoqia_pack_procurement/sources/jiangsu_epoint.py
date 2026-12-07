@@ -177,15 +177,20 @@ class _JiangsuEpointBase:
         if body is None:
             raise ValueError(f"missing {cls.source_id} notice content container")
 
-        prefix_parts: list[str] = []
+        body_parts_prefix: list[str] = []
+        body_parts_suffix: list[str] = []
+        for unwanted in body.xpath(".//title|.//script|.//style"):
+            parent = unwanted.getparent()
+            if parent is not None:
+                parent.remove(unwanted)
         if not body.xpath(".//h1|.//h2|.//h3"):
             headings = doc.xpath(
                 "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-main ')]"
-                "//*[self::h1 or self::h2 or self::h3]|//h1|//h2|//h3"
+                "//*[self::h1 or self::h2 or self::h3 or contains(concat(' ', normalize-space(@class), ' '), ' ewb-article-tt ') or contains(concat(' ', normalize-space(@class), ' '), ' article-title ')]"
             )
             heading = next((visible_text(h).strip() for h in headings if visible_text(h).strip()), "")
             if heading:
-                prefix_parts.append(f"<h1>{escape(heading)}</h1>")
+                body_parts_prefix.append(f"<h1>{escape(heading)}</h1>")
 
         info_nodes = doc.xpath(
             "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') "
@@ -194,11 +199,12 @@ class _JiangsuEpointBase:
         for info in info_nodes:
             if not body.xpath(".//*[self::div or self::p][contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') or contains(concat(' ', normalize-space(@class), ' '), ' info-sources ')]"):
                 info_text = visible_text(info).strip()
+                info_text = re.sub(r"【\s*(?:我要打印|关闭)\s*】", "", info_text).strip()
                 if info_text:
-                    prefix_parts.append(f"<p>{escape(info_text)}</p>")
+                    body_parts_suffix.append(f"<p>{escape(info_text)}</p>")
                     break
 
-        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+        return f"<html><body>{''.join(body_parts_prefix)}{serialize(body, with_tail=False)}{''.join(body_parts_suffix)}</body></html>"
 
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)

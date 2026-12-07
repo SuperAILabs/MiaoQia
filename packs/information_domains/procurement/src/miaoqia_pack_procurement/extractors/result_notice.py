@@ -19,7 +19,7 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buye
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
-from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span, is_unit_rate_price
+from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span, extract_published_at, is_unit_rate_price
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
@@ -40,7 +40,14 @@ BODY_RESULT_SECTION = re.compile(
     r"^\s*(?:[二三四]、\s*(?:中标|成交)情况|(?:五|六)、\s*(?:中标|成交)公告发布的媒介)[：:]?\s*$"
 )
 BODY_PROJECT_NAME = re.compile(r"^\s*(?:\d+[、.．]\s*)?(?:采购)?项目名称[：:]\s*(.+?)\s*$")
-UI_BANNER_LINE = re.compile(r"^(?:中小微企业融资申请|一、项目基本情况[：:]?|打印|关闭|返回|收藏|分享)$")
+UI_BANNER_LINE = re.compile(
+    r"^(?:中小微企业融资申请|一、项目基本情况[：:]?|打印|关闭|返回|收藏|分享|Document|"
+    r"(?:信息)?发布时间[：:].*|来源[：:].*|阅读次数[：:].*|"
+    r"(?:中标|成交|评标|入围)?(?:候选人)?(?:结果)?(?:公告|公示))$",
+)
+_GENERIC_RESULT_TITLE_RE = re.compile(
+    r"^(?:(?:采购|招标)?(?:中标|成交|评标|入围)?(?:候选(?:人|供应商))?(?:结果)?(?:公告|公示))$"
+)
 CODE = re.compile(r"(?:项目编号|招标编号|采购编号)[：:]\s*([A-Za-z0-9][A-Za-z0-9_\-/]*)")
 PUBLISHED_LABELS = ["公示时间", "发布时间", "发布日期", "公告时间", "公告日期", "公告发布时间", "信息时间"]
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
@@ -96,7 +103,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.5"
+    version = "0.2.6"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -144,6 +151,8 @@ class ResultNoticeExtractor:
             candidate = primary.kind == "candidate"
             framework = primary.kind == "framework"
             title = primary.span if primary.kind in RESULT_KINDS else None
+            if title is not None and (_GENERIC_RESULT_TITLE_RE.fullmatch(title.text.strip()) or UI_BANNER_LINE.match(title.text.strip())):
+                title = self._project_name_title(doc) or title
         else:
             head = _head(doc)
             candidate = bool(CANDIDATE.search(head))
@@ -172,10 +181,7 @@ class ResultNoticeExtractor:
         if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc
-        publication = doc.find_labeled(PUBLISHED_LABELS)
-        published = ctx.instant(publication) if publication else None
-        if published is None and (signature := self._signature_date(doc)):
-            published = ctx.instant(signature)
+        published = extract_published_at(doc, ctx)
         if published is not None:
             fact["published_at"] = published
         warnings: list[dict] = []
@@ -198,10 +204,33 @@ class ResultNoticeExtractor:
         return res
 
     # ---------- 通用 ----------
+    @staticmethod
+    def _project_name_title(doc: Document) -> Span | None:
+        for b in doc.blocks[:10]:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            offset = 0
+            for raw_line in text.splitlines(keepends=True):
+                line = raw_line.rstrip("\r\n")
+                if (m := BODY_PROJECT_NAME.match(line)):
+                    raw_val = m.group(1)
+                    val = raw_val.strip()
+                    if val:
+                        s = m.start(1) + (len(raw_val) - len(raw_val.lstrip()))
+                        e = s + len(val)
+                        return TextUnit(text, b["index"]).span(offset + s, offset + e)
+                offset += len(raw_line)
+        labeled = doc.find_labeled(["采购项目名称", "项目名称", "标段名称"])
+        if labeled is not None and labeled.text.strip() and not UI_BANNER_LINE.match(labeled.text.strip()):
+            return labeled
+        return None
+
     def _title(self, doc: Document) -> Span | None:
-        """明确的采购结果公告标题优先；避开前端按钮横幅时取“采购项目名称”；其他格式取首块首行。"""
+        """明确的采购结果公告标题优先；避开前端按钮横幅与纯类型标题时取“采购项目名称”；其他格式取首块首行。"""
         candidates = sorted(doc.blocks[:3], key=lambda b: not b.get("text", "").endswith("采购的结果公告"))
         first_span: Span | None = None
+        saw_banner = False
         for b in candidates:
             text = b.get("text", "")
             if b["kind"] == "table" or not text.strip():
@@ -212,24 +241,17 @@ class ResultNoticeExtractor:
             end = len(line.rstrip())
             if end <= start:
                 continue
-            first_span = unit.span(start, end)
+            cand = unit.span(start, end)
+            if UI_BANNER_LINE.match(cand.text.strip()):
+                saw_banner = True
+                if first_span is None:
+                    first_span = cand
+                continue
+            first_span = cand
             break
-        if first_span is not None and UI_BANNER_LINE.match(first_span.text.strip()):
-            for b in doc.blocks[:10]:
-                if b["kind"] == "table":
-                    continue
-                text = b.get("text", "")
-                offset = 0
-                for raw_line in text.splitlines(keepends=True):
-                    line = raw_line.rstrip("\r\n")
-                    if (m := BODY_PROJECT_NAME.match(line)):
-                        raw_val = m.group(1)
-                        val = raw_val.strip()
-                        if val:
-                            s = m.start(1) + (len(raw_val) - len(raw_val.lstrip()))
-                            e = s + len(val)
-                            return TextUnit(text, b["index"]).span(offset + s, offset + e)
-                    offset += len(raw_line)
+        if first_span is not None and (saw_banner or UI_BANNER_LINE.match(first_span.text.strip()) or _GENERIC_RESULT_TITLE_RE.fullmatch(first_span.text.strip())):
+            if (proj := self._project_name_title(doc)) is not None:
+                return proj
         return first_span
 
     def _first(self, doc: Document, pattern: re.Pattern, group: int = 1) -> Span | None:
@@ -650,9 +672,19 @@ class ResultNoticeExtractor:
             name_row = next((r for k, r in label.items() if "候选人名称" in k), None)
             if name_row is None:
                 continue
+            if name_row == 0 and any(
+                c is not None and (
+                    any(kw in c.text for kw in ("代码", "报价", "名次", "排名", "工期", "质量", "项目负责人", "得分", "评审", "标段", "信用"))
+                    or _is_rank_header(c.text)
+                    or _is_candidate_price_header(c.text)
+                )
+                for c in grid[0][1:]
+            ):
+                continue
             rank_row = next((r for k, r in label.items() if k in ("名次", "排名", "排序")), None)
             price_row = next((r for k, r in label.items() if "报价" in k), None)
-            unit = "元" if price_row is not None and "元" in label_text(grid[price_row][0]) else None
+            price_hdr = label_text(grid[price_row][0]) if price_row is not None else ""
+            unit = "亿元" if "亿元" in price_hdr else ("万元" if "万元" in price_hdr else ("元" if "元" in price_hdr else None))
             results = []
             for c in range(1, len(grid[name_row])):
                 name = clean_org_span(grid[name_row][c])
@@ -687,6 +719,8 @@ class ResultNoticeExtractor:
             header = [s.text if s else "" for s in grid[0]]
             name_col = next((i for i, h in enumerate(header) if _is_candidate_name_header(h)), None)
             if name_col is None:
+                continue
+            if name_col == 1 and header[0] and KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(header[0])):
                 continue
             rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
             price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
@@ -743,6 +777,8 @@ class ResultNoticeExtractor:
                         continue
                     if (cm := KV_CANDIDATE_LABEL.fullmatch(label)):
                         val = _next_row_value(row, c, cell)
+                        if val is not None and _clean_kv_label(val.text) in _CANDIDATE_SUB_LABELS:
+                            val = _next_row_value(row, val.col, val)
                         val_clean = clean_org_span(val) if val is not None else None
                         if val_clean is None or PENDING.search(val.text) or PLACEHOLDER_ORG.fullmatch(val.text) or not _within_org_bytes(val_clean):
                             pending_result = None
@@ -812,6 +848,9 @@ class ResultNoticeExtractor:
         return [{"lot_key": "1", "bid_results": results}] if results else []
 
 
+_CANDIDATE_SUB_LABELS = frozenset({
+    "单位名称", "企业名称", "名称", "投标人名称", "候选人名称", "供应商名称", "中标人名称",
+})
 _COLUMN_HEADER_WORDS = (
     "采购内容", "项目名称", "标段", "包号", "包件", "地址", "信用代码",
     "数量", "单价", "备注", "品牌", "规格", "型号", "名称", "金额", "价格", "报价",

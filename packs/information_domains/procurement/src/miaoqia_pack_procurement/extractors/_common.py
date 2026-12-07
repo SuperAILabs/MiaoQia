@@ -5,6 +5,7 @@ import re
 
 from miaoqia.sdk import Document, ExtractionContext, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.zh import UNITS as ZH_UNITS, parse_money, parse_multi_lot_money
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
 
@@ -501,7 +502,246 @@ def extract_buyer(doc: Document) -> Span | None:
     found = clean_org_span(doc.find_labeled(BUYER_LABELS))
     if found is not None:
         return found
-    return section_org(doc, r"采购人信息|招标人信息", r"代理机构信息|项目联系方式|联系方法")
+    sec = section_org(doc, r"采购人信息|招标人信息", r"代理机构信息|项目联系方式|联系方法")
+    if sec is not None:
+        return sec
+    return extract_narrative_buyer(doc)
+
+
+_NARRATIVE_BUYER_RE = re.compile(
+    r"(?:本(?:次|招标|采购)?项目(?:的)?)?(?:招标人|采购人|发包人)(?:名称)?为\s*[：:]?\s*([^\n，,。；;]{3,80}?)(?=[，,。；;\n]|$)"
+)
+
+
+def extract_narrative_buyer(doc: Document) -> Span | None:
+    """从叙述性正文（如“招标人为XXX公司”）兜底提取采购/招标主体，经过严格机构清洗。"""
+    for unit in doc.units():
+        for m in _NARRATIVE_BUYER_RE.finditer(unit.text):
+            raw_start, raw_end = m.start(1), m.end(1)
+            while raw_start < raw_end and unit.text[raw_start] in " \t\u3000：:":
+                raw_start += 1
+            while raw_end > raw_start and unit.text[raw_end - 1] in " \t\u3000。；;，,":
+                raw_end -= 1
+            if raw_end <= raw_start:
+                continue
+            cand = clean_org_span(unit.span(raw_start, raw_end))
+            if (
+                cand is not None
+                and not INVALID_ORG.search(cand.text.strip())
+                and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
+            ):
+                return cand
+    return None
+
+
+_MULTI_LOT_MARKER_RE = re.compile(
+    r"(?:"
+    r"第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)"
+    r"|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)"
+    r"|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+"
+    r")"
+)
+_MULTI_LOT_LEAD_STRIP_RE = re.compile(r"^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*")
+_NEXT_LABELED_FIELD_RE = re.compile(
+    r"[\s\u3000，,；;。]\s*(?:阅读次数|浏览次数|[一-龥（）()A-Za-z]{2,12})\s*[：:]"
+)
+_EXPLICIT_MONEY_MATCH_RE = re.compile(
+    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+    r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
+)
+_PLAIN_NUMBER_MATCH_RE = re.compile(
+    r"^(?:共|约|人民币|￥|¥|RMB|包\s*[0-9一二三四五六七八九十A-Za-z]+\s*[-—:：]\s*|第\s*[0-9一二三四五六七八九十]+\s*[包标段]\s*[-—:：]\s*)*"
+    r"([0-9][0-9,]*(?:\.[0-9]+)?)(?=$|[\s(（，,。；;/]|亿元|万元|元|人民币|%)"
+)
+_EXPLICIT_UNIT_RE = re.compile(r"(?:亿元|万元|元)")
+_AFTER_NUM_EXPLICIT_UNIT_RE = re.compile(r"^\s*(?:\(\s*(?:人民币)?\s*(?:亿元|万元|元)\s*\)|亿元|万元|元)")
+
+
+def parse_multi_lot_money_cny_with_unit(text: str, default_unit: str | None = None) -> tuple[str, str] | None:
+    """支持各分包省略单位时沿用表头/标签单位（如“最高限价（元）：包1-1454500.00，包2-500000.00”）的多包金额求和。"""
+    if (res := parse_multi_lot_money(text)) is not None:
+        return res
+    if default_unit is None or default_unit not in ZH_UNITS or not isinstance(text, str):
+        return None
+    from decimal import Decimal, InvalidOperation
+
+    stripped = _MULTI_LOT_LEAD_STRIP_RE.sub("", text.strip(), count=1).strip()
+    matches = list(_MULTI_LOT_MARKER_RE.finditer(stripped))
+    if len(matches) < 2 or matches[0].start() != 0:
+        return None
+    total = Decimal(0)
+    for idx, marker in enumerate(matches):
+        seg_start = marker.end()
+        seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(stripped)
+        seg = stripped[seg_start:seg_end]
+        if idx == len(matches) - 1 and "。" in seg:
+            seg = seg.split("。", 1)[0]
+        seg_norm = seg.replace("，", ",").replace("（", "(").replace("）", ")")
+        if is_unit_rate_price(seg):
+            return None
+        parsed = parse_money(seg_norm.lstrip("-—:： "), default_unit=None)
+        if parsed is not None:
+            val = Decimal(parsed[0])
+        else:
+            m_plain = re.match(r"^\s*[-—:：]?\s*(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?=$|[,;；。\s(])", seg_norm)
+            if not m_plain:
+                return None
+            after = seg_norm[m_plain.end():].lstrip()
+            if after.startswith(("%", "％", "/")):
+                return None
+            try:
+                val = Decimal(m_plain.group(1).replace(",", "")) * ZH_UNITS[default_unit]
+            except (InvalidOperation, KeyError):
+                return None
+        if val <= 0:
+            return None
+        total += val
+    if total <= 0:
+        return None
+    s = format(total.normalize(), "f")
+    return (s.rstrip("0").rstrip(".") if "." in s else s), "CNY"
+
+
+def _narrow_money_span(
+    unit: TextUnit,
+    tail_start: int,
+    tail_end: int,
+    header_unit: str | None,
+    *,
+    allow_multi_lot: bool,
+) -> tuple[Span | None, str | None]:
+    raw_tail = unit.text[tail_start:tail_end]
+    if not raw_tail:
+        return None, None
+    stripped_for_multi = _MULTI_LOT_LEAD_STRIP_RE.sub("", raw_tail.strip(), count=1).strip()
+    lot_markers = list(_MULTI_LOT_MARKER_RE.finditer(stripped_for_multi))
+    if len(lot_markers) >= 2 and lot_markers[0].start() == 0:
+        if not allow_multi_lot or is_unit_rate_price(raw_tail):
+            return None, None
+        if parse_multi_lot_money_cny_with_unit(raw_tail, header_unit) is not None:
+            return unit.span(tail_start, tail_end), header_unit
+        return None, None
+
+    norm_tail = raw_tail.replace("，", ",").replace("（", "(").replace("）", ")")
+    # Priority 1: when header carries a unit (e.g. 预算金额（万元）：200（国库资金：150万元）),
+    # capture the leading plain number BEFORE falling into any nested bracket breakdown!
+    if header_unit is not None:
+        m_num = _PLAIN_NUMBER_MATCH_RE.match(norm_tail)
+        if m_num and not _AFTER_NUM_EXPLICIT_UNIT_RE.match(norm_tail[m_num.end(1):]):
+            num_rel_start = m_num.start(1)
+            num_rel_end = m_num.end(1)
+            after = raw_tail[num_rel_end:num_rel_end + 8].lstrip()
+            if after.startswith(("%", "％", "/")) or is_unit_rate_price(raw_tail, num_rel_end):
+                return None, None
+            sub = unit.span(tail_start + num_rel_start, tail_start + num_rel_end)
+            if parse_money(sub.text, default_unit=header_unit) is not None:
+                return sub, header_unit
+
+    for m in _EXPLICIT_MONEY_MATCH_RE.finditer(norm_tail):
+        s_rel, e_rel = m.start(), m.end()
+        if is_unit_rate_price(raw_tail, e_rel):
+            continue
+        sub = unit.span(tail_start + s_rel, tail_start + e_rel)
+        if parse_money(sub.text) is not None:
+            return sub, None
+
+    if header_unit is not None:
+        m_num = _PLAIN_NUMBER_MATCH_RE.match(norm_tail)
+        if m_num:
+            num_rel_start = m_num.start(1)
+            num_rel_end = m_num.end(1)
+            after = raw_tail[num_rel_end:num_rel_end + 8].lstrip()
+            if not after.startswith(("%", "％", "/")) and not is_unit_rate_price(raw_tail, num_rel_end):
+                sub = unit.span(tail_start + num_rel_start, tail_start + num_rel_end)
+                if parse_money(sub.text, default_unit=header_unit) is not None:
+                    eff_unit = None if _EXPLICIT_UNIT_RE.search(sub.text) else header_unit
+                    return sub, eff_unit
+
+    full_span = unit.span(tail_start, tail_end)
+    if not is_unit_rate_price(raw_tail) and parse_money(full_span.text) is not None:
+        return full_span, None
+    return None, None
+
+
+def find_labeled_money(
+    doc: Document,
+    labels: list[str],
+    *,
+    allow_multi_lot: bool = False,
+    allow_next_block: bool = False,
+) -> tuple[Span | None, str | None]:
+    """查找带可选括号单位（如“预算金额（元）：”）的金额字段；仅当取值无显式单位时返回 default_unit。"""
+    alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+    inline = re.compile(
+        rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473(（【\[])"
+        rf"(?:{alt})\s*(?:[（(]\s*(?:最高限额|暂估价|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*人民币)?\s*[)）])?"
+        rf"(?:\s*[：:]|\s*(?:为|共)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9]))"
+    )
+    for unit in doc.units():
+        for m in inline.finditer(unit.text):
+            raw_unit = m.group(1)
+            header_unit = raw_unit if raw_unit in ZH_UNITS else None
+            start = m.end()
+            end = len(unit.text)
+            if (nxt := _NEXT_LABELED_FIELD_RE.search(unit.text[start:])):
+                end = start + nxt.start()
+            if 0 <= (nl := unit.text.find("\n", start)) < end:
+                end = nl
+            while start < end and unit.text[start] in " \t\u3000":
+                start += 1
+            while end > start and unit.text[end - 1] in " \t\u3000。；;，,":
+                end -= 1
+            if end > start:
+                found, eff_unit = _narrow_money_span(
+                    unit, start, end, header_unit, allow_multi_lot=allow_multi_lot,
+                )
+                if found is not None:
+                    return found, eff_unit
+            elif allow_next_block and unit.row is None and unit.block + 1 < len(doc.blocks):
+                nxt_blk = doc.blocks[unit.block + 1]
+                if nxt_blk.get("kind") != "table":
+                    ntext = nxt_blk.get("text", "")
+                    ns, ne = 0, len(ntext)
+                    while ns < ne and ntext[ns] in " \t\u3000":
+                        ns += 1
+                    while ne > ns and ntext[ne - 1] in " \t\u3000。；;，,":
+                        ne -= 1
+                    if ne > ns:
+                        nunit = TextUnit(ntext, nxt_blk["index"])
+                        found, eff_unit = _narrow_money_span(
+                            nunit, ns, ne, header_unit, allow_multi_lot=False,
+                        )
+                        if found is not None:
+                            return found, eff_unit
+
+    exact_table = re.compile(
+        rf"^\s*(?:\d+\s*[.．、]?\s*)?(?:{alt})\s*(?:[（(]\s*(?:最高限额|暂估价|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*[)）])?\s*[：:]?\s*$"
+    )
+    for b in doc.blocks:
+        if b["kind"] != "table":
+            continue
+        grid = doc.table_grid(b["index"])
+        for r, row in enumerate(grid):
+            for c, cell in enumerate(row):
+                if cell is None or cell.row != r or cell.col != c:
+                    continue
+                compact = re.sub(r"\s+", "", cell.text).rstrip("：:")
+                tm = exact_table.fullmatch(compact)
+                if not tm:
+                    continue
+                raw_unit = tm.group(1)
+                header_unit = raw_unit if raw_unit in ZH_UNITS else (
+                    "亿元" if "亿元" in compact else ("万元" if "万元" in compact else ("元" if "元" in compact else None))
+                )
+                c2 = c + 1
+                while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
+                    c2 += 1
+                if c2 < len(row) and row[c2] is not None:
+                    val = row[c2]
+                    eff_unit = None if _EXPLICIT_UNIT_RE.search(val.text) else header_unit
+                    if not is_unit_rate_price(val.text, header=cell.text) and parse_money(val.text, default_unit=eff_unit) is not None:
+                        return val, eff_unit
+    return None, None
 
 
 def extract_agency(doc: Document) -> Span | None:
@@ -531,6 +771,28 @@ def extract_published_at(
 ) -> dict | None:
     labels = list(extra_labels or []) + PUBLISHED_LABELS
     publication = doc.find_labeled(labels)
+    if publication is None:
+        alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+        pat = re.compile(
+            rf"(?:^|[\s\u3000，,；;。）)】\].、0-9(（【\[])(?:{alt})\s*[：:]\s*([^\n\]】]{{4,60}})"
+        )
+        for u in doc.units():
+            if m := pat.search(u.text):
+                s, e = m.start(1), m.end(1)
+                sub = u.text[s:e]
+                for cutter in ("阅读次数", "浏览次数", "来源", "【", "】"):
+                    pos = sub.find(cutter)
+                    if pos >= 0:
+                        e = s + pos
+                        sub = u.text[s:e]
+                while s < e and u.text[s] in " \t\u3000":
+                    s += 1
+                while e > s and u.text[e - 1] in " \t\u3000。；;，,":
+                    e -= 1
+                if e > s:
+                    cand = u.span(s, e)
+                    if (inst := ctx.instant(cand)) is not None:
+                        return inst
     published = ctx.instant(publication) if publication is not None else None
     if published is None and (sig := signature_date(doc)) is not None:
         published = ctx.instant(sig)
