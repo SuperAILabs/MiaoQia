@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://miaoqia.local/schemas/procurement-source-discovery-1.0.json",
+  "title": "MiaoQia Procurement Source Discovery Registry Partition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "partition", "description", "portals"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "partition": {
+      "type": "string",
+      "enum": [
+        "01-national-ministries",
+        "02-national-soes",
+        "03-provincial",
+        "04-municipal"
+      ]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "portals": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "portal_id",
+          "name",
+          "tier",
+          "track",
+          "region",
+          "verticals",
+          "primary_domain",
+          "alt_domains",
+          "status",
+          "linked_source_id",
+          "tech",
+          "probes",
+          "priority",
+          "notes"
+        ],
+        "properties": {
+          "portal_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{2,63}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "L1_national_ministry",
+              "L1_national_university",
+              "L1_national_soe",
+              "L2_provincial",
+              "L3_municipal"
+            ]
+          },
+          "track": {
+            "type": "string",
+            "enum": [
+              "ggzy",
+              "ccgp",
+              "soe_ecp",
+              "pharma_med",
+              "university",
+              "ministry_sector",
+              "aggregator"
+            ]
+          },
+          "region": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["province_code", "province_name", "city_name", "economic_zone"],
+            "properties": {
+              "province_code": {
+                "type": "string",
+                "pattern": "^(?:000000|[1-6][0-9]0000)$"
+              },
+              "province_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "city_name": {
+                "type": ["string", "null"]
+              },
+              "economic_zone": {
+                "type": "string",
+                "enum": [
+                  "national",
+                  "jing_jin_ji",
+                  "yangtze_delta",
+                  "greater_bay",
+                  "chengdu_chongqing",
+                  "central_china",
+                  "northeast",
+                  "southwest",
+                  "northwest",
+                  "south_coastal"
+                ]
+              }
+            }
+          },
+          "verticals": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "gov_procurement",
+                "construction_epc",
+                "medical_equipment",
+                "pharma_consumables",
+                "it_security",
+                "energy_power",
+                "oil_chem_mining",
+                "telecom",
+                "transport_water",
+                "finance",
+                "university_lab",
+                "general_goods_services"
+              ]
+            }
+          },
+          "primary_domain": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+(?::[0-9]{1,5})?$"
+          },
+          "alt_domains": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9.-]+(?::[0-9]{1,5})?$"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "staged",
+              "retiring",
+              "deferred_access_review",
+              "ready_cn_verified",
+              "ready_local_needs_vps_ipv4",
+              "partial_needs_1step",
+              "spa_js_only",
+              "blocked",
+              "decommissioned",
+              "unprobed"
+            ]
+          },
+          "linked_source_id": {
+            "type": ["string", "null"]
+          },
+          "tech": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["engine_family", "access_mode", "channels", "endpoints"],
+            "properties": {
+              "engine_family": {
+                "type": "string",
+                "enum": [
+                  "zcy_json",
+                  "epoint_es",
+                  "epoint_webbuilder",
+                  "jeecms_jhtml",
+                  "gpcms_vue",
+                  "sfw_cms",
+                  "hanweb_cms",
+                  "webplus_sudy",
+                  "aspnet_webforms",
+                  "drupal_cms",
+                  "custom_json",
+                  "custom_html",
+                  "vue_spa_encrypted",
+                  "unknown"
+                ]
+              },
+              "access_mode": {
+                "type": "string",
+                "enum": [
+                  "http_json",
+                  "http_html",
+                  "homepage_html",
+                  "browser_spa",
+                  "auth_or_challenge_gated",
+                  "blocked",
+                  "unknown"
+                ]
+              },
+              "channels": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["tender", "award", "candidate", "contract", "amendment", "termination"],
+                "properties": {
+                  "tender": { "type": ["boolean", "null"] },
+                  "award": { "type": ["boolean", "null"] },
+                  "candidate": { "type": ["boolean", "null"] },
+                  "contract": { "type": ["boolean", "null"] },
+                  "amendment": { "type": ["boolean", "null"] },
+                  "termination": { "type": ["boolean", "null"] }
+                }
+              },
+              "endpoints": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["home_url", "list_url", "list_method", "detail_url_pattern", "sample_detail_url"],
+                "properties": {
+                  "home_url": { "type": ["string", "null"] },
+                  "list_url": { "type": ["string", "null"] },
+                  "list_method": { "type": ["string", "null"], "enum": ["GET", "POST", "SPA", null] },
+                  "detail_url_pattern": { "type": ["string", "null"] },
+                  "sample_detail_url": { "type": ["string", "null"] }
+                }
+              }
+            }
+          },
+          "probes": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "last_probed_at",
+              "local_mac_result",
+              "cn_vps_result",
+              "detail_verified",
+              "blocker_reason",
+              "recheck_after"
+            ],
+            "properties": {
+              "last_probed_at": {
+                "type": ["string", "null"],
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "local_mac_result": { "type": ["string", "null"] },
+              "cn_vps_result": { "type": ["string", "null"] },
+              "detail_verified": { "type": "boolean" },
+              "blocker_reason": { "type": ["string", "null"] },
+              "recheck_after": {
+                "type": ["string", "null"],
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              }
+            }
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["P0", "P1", "P2", "P3", "none"]
+          },
+          "migrated_to": {
+            "type": ["string", "null"]
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

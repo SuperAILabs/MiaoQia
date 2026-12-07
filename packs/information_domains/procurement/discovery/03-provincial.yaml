@@ -1,0 +1,1084 @@
+schema_version: "1.0"
+partition: 03-provincial
+description: "中国内地全部 31 个省级行政区公共资源交易(ggzy) + 政府采购(ccgp) 双轨热力矩阵与探索台账"
+portals:
+  # ==================== 1. 北京市 (110000) ====================
+  - portal_id: prov-beijing-ggzy
+    name: 北京市公共资源交易服务平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "110000", province_name: 北京市, city_name: 北京市, economic_zone: jing_jin_ji }
+    verticals: [construction_epc, gov_procurement, it_security, general_goods_services]
+    primary_domain: ggzyfw.beijing.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyfw.beijing.gov.cn/jyxx/index.html", list_url: "https://ggzyfw.beijing.gov.cn/jyxxzfcg/index.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 HTML hub (zero WAF; dynamic rows)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_subchannel_or_xhr_check", recheck_after: null }
+    priority: P1
+    notes: "零 WAF 拦阻，待查 /jyxxzfcg/ 与 /jyxxrjxx/ 子列表请求。"
+
+  - portal_id: prov-beijing-ccgp
+    name: 北京市政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "110000", province_name: 北京市, city_name: 北京市, economic_zone: jing_jin_ji }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-beijing.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-beijing.gov.cn/", list_url: "http://www.ccgp-beijing.gov.cn/xxgg/A002004index_1.htm", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 static .htm index (23KB)", cn_vps_result: "HTTP 200 (24,044B) zero WAF; sub-channel leaf links pending", detail_verified: false, blocker_reason: "needs_leaf_channel_htm_url", recheck_after: null }
+    priority: P1
+    notes: "国内 VPS 直连 200 无拦截，需补一次市级/区级末级 .htm 栏目锚点探针。"
+
+  # ==================== 2. 天津市 (120000) ====================
+  - portal_id: prov-tianjin-ggzy
+    name: 天津市公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "120000", province_name: 天津市, city_name: 天津市, economic_zone: jing_jin_ji }
+    verticals: [construction_epc, gov_procurement, general_goods_services]
+    primary_domain: ggzy.zwfwb.tj.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: jeecms_jhtml, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://ggzy.zwfwb.tj.gov.cn/", list_url: "http://ggzy.zwfwb.tj.gov.cn/jyxxgcjs.jhtml", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 JEECMS HTML", cn_vps_result: "HTTP 200 (19,591B); auto link hit /cjwt/33389.jhtml (771 chars)", detail_verified: false, blocker_reason: "needs_notice_row_selector", recheck_after: null }
+    priority: P2
+    notes: "JEECMS 静态站点，无 WAF，待抓公告列表块详情链接选择器。"
+
+  - portal_id: prov-tianjin-ccgp
+    name: 天津市政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "120000", province_name: 天津市, city_name: 天津市, economic_zone: jing_jin_ji }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-tianjin.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-tianjin.gov.cn/", list_url: "http://www.ccgp-tianjin.gov.cn/portal/topicView.do?method=view&view=Infor&id=1665&ver=2&st=1", list_method: GET, detail_url_pattern: "http://www.ccgp-tianjin.gov.cn/viewer.do?id={id}&ver=2", sample_detail_url: "http://www.ccgp-tianjin.gov.cn/viewer.do?id=1094679884&ver=2" } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "LIST 200 (52 links) + viewer.do 200 (4,104 chars medical detail)", cn_vps_result: "LIST HTTP 200 (52,840B); viewer.do redirected to documentView.do with chars=4", detail_verified: false, blocker_reason: "cn_vps_detail_redirect_empty_4chars", recheck_after: null }
+    priority: P1
+    notes: "本地 viewer.do 返回 4,104 字符三甲耳鼻喉医疗正文，但 CN-VPS 重定向到 documentView.do 仅 4 字符；需核查 CN-VPS 详情参数。"
+
+  # ==================== 3. 河北省 (130000) ====================
+  - portal_id: prov-hebei-ggzy
+    name: 河北省公共资源交易服务平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "130000", province_name: 河北省, city_name: null, economic_zone: jing_jin_ji }
+    verticals: [construction_epc, gov_procurement, general_goods_services]
+    primary_domain: szj.hebei.gov.cn
+    alt_domains: [ggzy.hebei.gov.cn]
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://szj.hebei.gov.cn/hbggfwpt/", list_url: "https://szj.hebei.gov.cn/hbggfwpt/search/fullsearch.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 (111KB HTML, zero WAF on szj.hebei.gov.cn; ggzy.hebei.gov.cn disconnected)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_search_api_trace", recheck_after: null }
+    priority: P2
+    notes: "新入口 szj.hebei.gov.cn/hbggfwpt/ 通畅，待追踪 fullsearch.html 请求接口。"
+
+  - portal_id: prov-hebei-ccgp
+    name: 中国河北政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "130000", province_name: 河北省, city_name: null, economic_zone: jing_jin_ji }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-hebei.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-hebei.gov.cn/province/", list_url: "http://www.ccgp-hebei.gov.cn/province/cggg/", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "/province/ 200 (196KB HTML); /province/cggg/ 472B stub", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_cggg_js_route", recheck_after: null }
+    priority: P2
+    notes: "196KB 首页无 WAF，待抽具体 cggg 栏目接口。"
+
+  # ==================== 4. 山西省 (140000) ====================
+  - portal_id: prov-shanxi-ggzy
+    name: 山西省公共资源交易平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "140000", province_name: 山西省, city_name: null, economic_zone: central_china }
+    verticals: [construction_epc, general_goods_services]
+    primary_domain: prec.sxzwfw.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: shanxi-prec
+    tech: { engine_family: jeecms_jhtml, access_mode: http_html, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://prec.sxzwfw.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (24-50 pages)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有高产主力源（26 项医疗/品牌实证核心来源）。"
+
+  - portal_id: prov-shanxi-ccgp
+    name: 中国山西政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "140000", province_name: 山西省, city_name: null, economic_zone: central_china }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-shanxi.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: shanxi-government-procurement
+    tech:
+      engine_family: zcy_json
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }
+      endpoints:
+        home_url: http://www.ccgp-shanxi.gov.cn/
+        list_url: http://www.ccgp-shanxi.gov.cn/front/search/category
+        list_method: POST
+        detail_url_pattern: "http://www.ccgp-shanxi.gov.cn/portal/detail?articleId={id}"
+        sample_detail_url: http://www.ccgp-shanxi.gov.cn/portal/detail?articleId=3525078
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "POST /front/search/category 200 (101,426 hits) -> detail 20,103B"
+      cn_vps_result: "Wave 8B active_on_prod (144 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "ZCY 家族 Tier S：CN-VPS 零 WAF 直通，可一键补齐山西医疗/IT/服务政府采购。"
+
+  # ==================== 5. 内蒙古 (150000) ====================
+  - portal_id: prov-neimenggu-ggzy
+    name: 内蒙古自治区公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "150000", province_name: 内蒙古自治区, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: ggzyjy.nmg.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjy.nmg.gov.cn/jyxx/jyxxss/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "embeds Vue iframe searchapp-iframe-zzq", cn_vps_result: null, detail_verified: false, blocker_reason: "vue_iframe_spa", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "列表内嵌于 Vue SPA iframe。"
+
+  - portal_id: prov-neimenggu-ccgp
+    name: 内蒙古自治区政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "150000", province_name: 内蒙古自治区, city_name: null, economic_zone: northwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-neimenggu.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: gpcms_vue, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-neimenggu.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "4.4KB gpcms-center-web Vue SPA", cn_vps_result: null, detail_verified: false, blocker_reason: "gpcms_vue_spa", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "gpcms-center-web Vue SPA 集群成员。"
+
+  # ==================== 6. 辽宁省 (210000) ====================
+  - portal_id: prov-liaoning-ggzy
+    name: 辽宁省公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "210000", province_name: 辽宁省, city_name: null, economic_zone: northeast }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: ggzy.ln.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.ln.gov.cn/jyxx/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 JS shell (0 static notice links)", cn_vps_result: null, detail_verified: false, blocker_reason: "js_rendered_list", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "列表动态 JS 渲染。"
+
+  - portal_id: prov-liaoning-ccgp
+    name: 辽宁政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "210000", province_name: 辽宁省, city_name: null, economic_zone: northeast }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-liaoning.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-liaoning.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "9.1KB Vue SPA + OnlyOffice doc viewer", cn_vps_result: null, detail_verified: false, blocker_reason: "vue_spa", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "Vue SPA + OnlyOffice 附件预览架构。"
+
+  # ==================== 7. 吉林省 (220000) ====================
+  - portal_id: prov-jilin-ggzy
+    name: 吉林省公共资源交易中心
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "220000", province_name: 吉林省, city_name: null, economic_zone: northeast }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: www.ggzyyth.jl.cn
+    alt_domains: [ggzyzx.jl.gov.cn]
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ggzyyth.jl.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "Vue + CryptoJS AES/PBKDF2 (ggzyzx.jl.gov.cn SSL EOF)", cn_vps_result: null, detail_verified: false, blocker_reason: "aes_encrypted_spa", recheck_after: "2027-02-01" }
+    priority: P3
+    notes: "接口采用 CryptoJS AES/PBKDF2 加密。"
+
+  - portal_id: prov-jilin-ccgp
+    name: 吉林省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "220000", province_name: 吉林省, city_name: null, economic_zone: northeast }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-jilin.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: zcy_json, access_mode: auth_or_challenge_gated, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-jilin.gov.cn/", list_url: "https://www.ccgp-jilin.gov.cn/front/search/category", list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "list JSON 200 (22,701 hits) -> detail blocked by aliyun_waf_aa JS challenge", cn_vps_result: null, detail_verified: false, blocker_reason: "aliyun_waf_aa_on_detail", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "ZCY 列表通但详情页强制 aliyun_waf_aa（var arg1=）JS 挑战，严禁绕过。"
+
+  # ==================== 8. 黑龙江省 (230000) ====================
+  - portal_id: prov-heilongjiang-ggzy
+    name: 黑龙江省公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "230000", province_name: 黑龙江省, city_name: null, economic_zone: northeast }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: ggzyjyw.hlj.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: epoint_webbuilder, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjyw.hlj.gov.cn/", list_url: "https://ggzyjyw.hlj.gov.cn/sjfw/data_search.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "homepage 200 (335KB Epoint HTML, zero WAF)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_data_search_api_trace", recheck_after: null }
+    priority: P2
+    notes: "无 WAF，待抓 data_search.html 后端查询端点。"
+
+  - portal_id: prov-heilongjiang-ccgp
+    name: 黑龙江省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "230000", province_name: 黑龙江省, city_name: null, economic_zone: northeast }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: hljcg.hlj.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: gpcms_vue, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://hljcg.hlj.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "2.6KB gpcms-center-web Vue SPA", cn_vps_result: null, detail_verified: false, blocker_reason: "gpcms_vue_spa", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "gpcms-center-web Vue SPA 集群成员。"
+
+  # ==================== 9. 上海市 (310000) ====================
+  - portal_id: prov-shanghai-ggzy
+    name: 上海市公共资源交易中心
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "310000", province_name: 上海市, city_name: 上海市, economic_zone: yangtze_delta }
+    verticals: [construction_epc, gov_procurement, general_goods_services]
+    primary_domain: www.shggzy.com
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: jeecms_jhtml, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.shggzy.com/", list_url: "https://www.shggzy.com/jyxxgc", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 /jyxx.jhtml (179.7KB)", cn_vps_result: "HTTP 200 /jyxxgc (177.5KB, list_chars=2790)", detail_verified: false, blocker_reason: "needs_detail_url_pattern_check", recheck_after: null }
+    priority: P1
+    notes: "CN-VPS 直通（177KB），含工程/土地/政采/产权/机电频道，待补详情锚点规则。"
+
+  - portal_id: prov-shanghai-ccgp
+    name: 上海政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "310000", province_name: 上海市, city_name: 上海市, economic_zone: yangtze_delta }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.zfcg.sh.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: shanghai-government-procurement
+    tech:
+      engine_family: zcy_json
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }
+      endpoints:
+        home_url: https://www.zfcg.sh.gov.cn/
+        list_url: https://www.zfcg.sh.gov.cn/portal/category
+        list_method: POST
+        detail_url_pattern: "https://www.zfcg.sh.gov.cn/portal/detail?articleId={encoded_id}"
+        sample_detail_url: https://www.zfcg.sh.gov.cn/portal/detail?articleId=KDpglK8%2F0O9Qbmxb5tYomw%3D%3D
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "POST /portal/category 200 (53,758 total) -> detail 21,110B"
+      cn_vps_result: "Wave 8B active_on_prod (340 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "ZCY 家族 Tier S：CN-VPS 零 WAF 直通，补齐长三角医疗/IT 政采标杆。"
+
+  # ==================== 10. 江苏省 (320000) ====================
+  - portal_id: prov-jiangsu-ggzy
+    name: 江苏省公共资源交易平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "320000", province_name: 江苏省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [construction_epc, transport_water, gov_procurement, general_goods_services]
+    primary_domain: jsggzy.jszwfw.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: jiangsu-ggzy-construction
+    tech:
+      engine_family: epoint_es
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
+      endpoints:
+        home_url: https://jsggzy.jszwfw.gov.cn/
+        list_url: https://jsggzy.jszwfw.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew
+        list_method: POST
+        detail_url_pattern: "https://jsggzy.jszwfw.gov.cn{linkurl}"
+        sample_detail_url: https://jsggzy.jszwfw.gov.cn/jyxx/003001/003001007/20261206/80f56b66-8447-4416-a03c-c
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "HTTP 200 /jyxx/tradeInfonew.html + ES API config"
+      cn_vps_result: "Wave 8B active_on_prod (31 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "Epoint ES 家族 Tier S：142 万级省级全领域汇集（含工程/交通/水利/政采）。"
+
+  - portal_id: prov-jiangsu-ggzy-mirror
+    name: 江苏公共资源交易镜像站
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "320000", province_name: 江苏省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [construction_epc]
+    primary_domain: 218.206.153.6:8099
+    alt_domains: []
+    status: active
+    linked_source_id: js-218-206-153-6-trade
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: true, candidate: true, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://218.206.153.6:8099/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "homepage 15 keys verified", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P2
+    notes: "既有在采江苏工程镜像站。"
+
+  - portal_id: prov-jiangsu-ccgp
+    name: 江苏政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "320000", province_name: 江苏省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-jiangsu.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }, endpoints: { home_url: "http://www.ccgp-jiangsu.gov.cn/", list_url: "http://www.ccgp-jiangsu.gov.cn/jiangsu/cggg_search.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 on plain http:// (HTTPS SSL EOF)", cn_vps_result: "HTTP 200 (15,894B) on http://.../cggg_search.html", detail_verified: false, blocker_reason: "needs_dynamic_loading_jsp_check", recheck_after: null }
+    priority: P1
+    notes: "注意须走 http://（https:// 触发 SSL EOF）；CN-VPS 列表页面直通 200，待核查 dynamicLoading.jsp 查询接口。"
+
+  # ==================== 11. 浙江省 (330000) ====================
+  - portal_id: prov-zhejiang-ggzy
+    name: 浙江省公共资源交易服务平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "330000", province_name: 浙江省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [construction_epc, gov_procurement, general_goods_services]
+    primary_domain: ggzy.zj.gov.cn
+    alt_domains: [zjpubservice.zjzwfw.gov.cn]
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: epoint_webbuilder, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.zj.gov.cn/", list_url: "https://ggzy.zj.gov.cn/jyxxgk/002001/002001001/list.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 list.html (24.4KB EpointWebBuilder; zjpubservice SSL EOF)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_webbuilder_rest_route", recheck_after: null }
+    priority: P1
+    notes: "zjpubservice TLS 断连，但 ggzy.zj.gov.cn 通畅，待确认 WebBuilder 列表 REST 接口。"
+
+  - portal_id: prov-zhejiang-ccgp
+    name: 浙江政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "330000", province_name: 浙江省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: zfcg.czt.zj.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: zcy_json, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://zfcg.czt.zj.gov.cn/", list_url: "https://zfcg.czt.zj.gov.cn/portal/category", list_method: POST, detail_url_pattern: "https://zfcg.czt.zj.gov.cn/portal/detail?articleId={id}", sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "POST /portal/category 200 JSON (empty for standard categoryCode)", cn_vps_result: "HTTP 200 home (codes not inline in HTML)", detail_verified: false, blocker_reason: "needs_zj_specific_category_code", recheck_after: null }
+    priority: P0
+    notes: "政采云大本营，POST /portal/category 无 WAF；只需从前端 bundle 提取浙江实际 categoryCode 即可接入 ZCY 适配器。"
+
+  # ==================== 12. 安徽省 (340000) ====================
+  - portal_id: prov-anhui-ggzy
+    name: 安徽省公共资源交易监管平台（工程建设）
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "340000", province_name: 安徽省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [construction_epc, transport_water]
+    primary_domain: ggzy.ah.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: anhui-ggzy-construction
+    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: false, amendment: true, termination: true }, endpoints: { home_url: "https://ggzy.ah.gov.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有核心高产源。"
+
+  - portal_id: prov-anhui-ccgp
+    name: 安徽省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "340000", province_name: 安徽省, city_name: null, economic_zone: yangtze_delta }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-anhui.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: anhui-government-procurement-spa
+    tech: { engine_family: zcy_json, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: true }, endpoints: { home_url: "https://www.ccgp-anhui.gov.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (rate limited: min_interval=10s)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有核心 ZCY 政采源（参考限频：10s 间隔防 429）。"
+
+  # ==================== 13. 福建省 (350000) ====================
+  - portal_id: prov-fujian-ggzy
+    name: 福建省公共资源交易电子公共服务平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "350000", province_name: 福建省, city_name: null, economic_zone: south_coastal }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: ggzyfw.fujian.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyfw.fujian.gov.cn/web/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "SPA shell + portal-sign header + AES response encryption", cn_vps_result: null, detail_verified: false, blocker_reason: "portal_sign_and_aes_encryption", recheck_after: "2027-02-01" }
+    priority: P3
+    notes: "接口要求 portal-sign 签名且响应 AES 加密。"
+
+  - portal_id: prov-fujian-ccgp
+    name: 福建省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "350000", province_name: 福建省, city_name: null, economic_zone: south_coastal }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: zfcg.czt.fujian.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: gpcms_vue, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://zfcg.czt.fujian.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "Bosssoft gpcms-center-web SPA (sm2.min.js)", cn_vps_result: null, detail_verified: false, blocker_reason: "gpcms_vue_spa_sm2", recheck_after: "2027-02-01" }
+    priority: P3
+    notes: "gpcms-center-web Vue SPA 集群成员（含 SM2 国密脚本）。"
+
+  # ==================== 14. 江西省 (360000) ====================
+  - portal_id: prov-jiangxi-ggzy
+    name: 江西省公共资源交易平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "360000", province_name: 江西省, city_name: null, economic_zone: central_china }
+    verticals: [construction_epc, transport_water]
+    primary_domain: www.jxsggzy.cn
+    alt_domains: []
+    status: active
+    linked_source_id: jiangxi-ggzy-announcements
+    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://www.jxsggzy.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (tls_legacy_renegotiation: true)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有在采源（需 tls_legacy_renegotiation）。"
+
+  - portal_id: prov-jiangxi-ccgp
+    name: 江西省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "360000", province_name: 江西省, city_name: null, economic_zone: central_china }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: zfcg.jxf.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://zfcg.jxf.gov.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "anonymous HTTP 412 / 405", cn_vps_result: null, detail_verified: false, blocker_reason: "http_412_anonymous_waf", recheck_after: "2027-02-01" }
+    priority: none
+    notes: "匿名 HTTP 412 且查询需验证码。"
+
+  # ==================== 15. 山东省 (370000) ====================
+  - portal_id: prov-shandong-ggzy
+    name: 山东省公共资源交易中心
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "370000", province_name: 山东省, city_name: null, economic_zone: jing_jin_ji }
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
+    primary_domain: ggzyjyzx.shandong.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: hanweb_cms, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjyzx.shandong.gov.cn/", list_url: "https://ggzyjyzx.shandong.gov.cn/module/web/jpage/dataproxy.jsp", list_method: GET, detail_url_pattern: "https://ggzyjyzx.shandong.gov.cn/art/YYYY/M/D/art_{col}_{id}.html", sample_detail_url: "https://ggzyjyzx.shandong.gov.cn/art/2026/12/3/art_209500_11605987.html" } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 Hanweb /col/ + /art/...html (672 chars verified)", cn_vps_result: "timeout_on_home_root (-1)", detail_verified: false, blocker_reason: "cn_vps_timeout_and_needs_tender_colid", recheck_after: null }
+    priority: P2
+    notes: "本地直通 Hanweb，但 CN-VPS 对首页超时；待复核 dataproxy.jsp 在 VPS 连通性。"
+
+  - portal_id: prov-shandong-ccgp
+    name: 中国山东政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "370000", province_name: 山东省, city_name: null, economic_zone: jing_jin_ji }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-shandong.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-shandong.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "Vite SPA (POST getListByCode -> 405; needs GET params)", cn_vps_result: null, detail_verified: false, blocker_reason: "vite_spa_405_on_post", recheck_after: "2027-01-15" }
+    priority: P2
+    notes: "前端 bundle 含 /website/site/getListByCode 与 getNoticeBody，POST 报 405 需浏览器网络抓参确认是否为 GET。"
+
+  # ==================== 16. 河南省 (410000) ====================
+  - portal_id: prov-henan-ggzy
+    name: 河南省公共资源交易中心
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "410000", province_name: 河南省, city_name: null, economic_zone: central_china }
+    verticals: [construction_epc]
+    primary_domain: hnsggzyjy.henan.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: henan-ggzy-homepage-direct
+    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://hnsggzyjy.henan.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "active_in_prod (front 6 pages; >6 requires captcha)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "既有在采源（>6 页遇验证码已停限）。"
+
+  - portal_id: prov-henan-ccgp
+    name: 河南政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "410000", province_name: 河南省, city_name: null, economic_zone: central_china }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: zfcg.henan.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: henan-government-procurement-home
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: true, candidate: null, contract: true, amendment: null, termination: null }, endpoints: { home_url: "https://zfcg.henan.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (7-col award table root cause verified)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有在采源（Wave 7 正在修复 7 列分单位与续表中标表提取）。"
+
+  # ==================== 17. 湖北省 (420000) ====================
+  - portal_id: prov-hubei-ggzy
+    name: 湖北省公共资源交易电子服务系统
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "420000", province_name: 湖北省, city_name: null, economic_zone: central_china }
+    verticals: [construction_epc, transport_water]
+    primary_domain: www.hbggzyfwpt.cn
+    alt_domains: []
+    status: active
+    linked_source_id: hubei-ggzy-construction
+    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://www.hbggzyfwpt.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有在采源。"
+
+  - portal_id: prov-hubei-ccgp
+    name: 湖北省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "420000", province_name: 湖北省, city_name: null, economic_zone: central_china }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-hubei.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: hubei-government-procurement-homepage
+    tech: { engine_family: custom_html, access_mode: auth_or_challenge_gated, channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: true }, endpoints: { home_url: "https://www.ccgp-hubei.gov.cn/", list_url: "https://www.ccgp-hubei.gov.cn/", list_method: GET, detail_url_pattern: "https://www.ccgp-hubei.gov.cn/notice/YYYYMM/notice_{id}.html", sample_detail_url: "https://www.ccgp-hubei.gov.cn/notice/202612/notice_1e4e22b4a9949c6504d40342196486cc.html" } }
+    probes: { last_probed_at: "2026-12-07", local_mac_result: "HTTP 200 homepage #area-1-4/#area-2-4 awards + detail verified", cn_vps_result: "curl -4 TCP timeout (8s); runtime unavailable network_error", detail_verified: true, blocker_reason: "Tencent Cloud CN VPS IPv4 timeout (8s); local Mac reachable", recheck_after: "2027-01-07" }
+    priority: P0
+    notes: "sources.yaml 已降级为 staged；CN VPS IPv4 连接超时 (8s)，转 deferred_access_review 定期复检，保留既有历史库内有效数据。"
+
+  # ==================== 18. 湖南省 (430000) ====================
+  - portal_id: prov-hunan-ggzy
+    name: 湖南省公共资源交易中心
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "430000", province_name: 湖南省, city_name: null, economic_zone: central_china }
+    verticals: [construction_epc]
+    primary_domain: www.hnsggzy.com
+    alt_domains: []
+    status: active
+    linked_source_id: hunan-ggzy-construction
+    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: null, candidate: null, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://www.hnsggzy.com/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "active_in_prod", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "既有在采源。"
+
+  - portal_id: prov-hunan-ccgp
+    name: 湖南省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "430000", province_name: 湖南省, city_name: null, economic_zone: central_china }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-hunan.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: hunan-government-procurement
+    tech: { engine_family: custom_json, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: true, amendment: true, termination: true }, endpoints: { home_url: "http://www.ccgp-hunan.gov.cn/", list_url: "http://www.ccgp-hunan.gov.cn/portal/category", list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (max_pages=2 healthy; only 12/04+ backfilled)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有主力源（待补刷 11-15~12-04 历史中标/合同）。"
+
+  # ==================== 19. 广东省 (440000) ====================
+  - portal_id: prov-guangdong-ggzy
+    name: 广东省公共资源交易平台（粤公平）
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "440000", province_name: 广东省, city_name: null, economic_zone: greater_bay }
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: ygp.gdzwfw.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: custom_json
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
+      endpoints:
+        home_url: https://ygp.gdzwfw.gov.cn/ggzy-portal/
+        list_url: https://ygp.gdzwfw.gov.cn/ggzy-portal/search/v2/items
+        list_method: POST
+        detail_url_pattern: null
+        sample_detail_url: null
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "POST search/v2/items 200 JSON (total=121,269); /ygp/api/... 404"
+      cn_vps_result: "POST search/v2/items 200 JSON (total=121,269); JS bundle assets/index-f778f73e.js 200"
+      detail_verified: false
+      blocker_reason: "needs_detail_api_path_from_js"
+      recheck_after: null
+    priority: P0
+    notes: "汇总广东各地（含已迁入的佛山/东莞）；CN-VPS 列表接口 12.1 万条极稳，仅差确认详情 JSON 路径。"
+
+  - portal_id: prov-guangdong-ccgp
+    name: 广东政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "440000", province_name: 广东省, city_name: null, economic_zone: greater_bay }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: gdgpo.czt.gd.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: gpcms_vue, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://gdgpo.czt.gd.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "gpcms-center-web SPA (select_verifycode_enable: 0)", cn_vps_result: null, detail_verified: false, blocker_reason: "gpcms_vue_spa", recheck_after: "2027-01-15" }
+    priority: P2
+    notes: "gpcms-center-web Vue SPA，config 显示未启用验证码。"
+
+  # ==================== 20. 广西 (450000) ====================
+  - portal_id: prov-guangxi-ggzy
+    name: 广西壮族自治区公共资源交易平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "450000", province_name: 广西壮族自治区, city_name: null, economic_zone: south_coastal }
+    verticals: [construction_epc, gov_procurement, general_goods_services]
+    primary_domain: ggzy.jgswj.gxzf.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: epoint_webbuilder, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.jgswj.gxzf.gov.cn/gxggzy/", list_url: "https://ggzy.jgswj.gxzf.gov.cn/gxggzy/jyxx/tradeInfo.html", list_method: GET, detail_url_pattern: "https://ggzy.jgswj.gxzf.gov.cn/gxggzy/projectDetails.html?infoid={infoid}&categorynum={cat}", sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 Mustache template (/gxggzy/jyxx/tradeInfo.html)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_service_util_api_check", recheck_after: null }
+    priority: P2
+    notes: "覆盖全区及 14 地市，EpointWebBuilder 架构。"
+
+  - portal_id: prov-guangxi-ccgp
+    name: 广西政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "450000", province_name: 广西壮族自治区, city_name: null, economic_zone: south_coastal }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: zfcg.gxzf.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: guangxi-government-procurement
+    tech:
+      engine_family: zcy_json
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }
+      endpoints:
+        home_url: https://zfcg.gxzf.gov.cn/
+        list_url: https://zfcg.gxzf.gov.cn/portal/category
+        list_method: POST
+        detail_url_pattern: "https://zfcg.gxzf.gov.cn/portal/detail?articleId={encoded_id}"
+        sample_detail_url: https://zfcg.gxzf.gov.cn/portal/detail?articleId=nm3RWK72WMRD1EQ7wY5JKg%3D%3D
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "POST /portal/category 200 (77,350 total) -> detail 20,955B"
+      cn_vps_result: "Wave 8B active_on_prod (197 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "ZCY 家族 Tier S：CN-VPS 零 WAF 直通。"
+
+  # ==================== 21. 海南省 (460000) ====================
+  - portal_id: prov-hainan-ggzy
+    name: 海南省公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "460000", province_name: 海南省, city_name: null, economic_zone: south_coastal }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: zw.hainan.gov.cn
+    alt_domains: []
+    status: blocked
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: blocked, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://zw.hainan.gov.cn/ggzy/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "12s timeout", cn_vps_result: "SSL CERTIFICATE_VERIFY_FAILED", detail_verified: false, blocker_reason: "ssl_cert_chain_verify_failed", recheck_after: "2027-01-15" }
+    priority: none
+    notes: "CN-VPS 校验缺中间证书失败。"
+
+  - portal_id: prov-hainan-ccgp
+    name: 海南省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "460000", province_name: 海南省, city_name: null, economic_zone: south_coastal }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: ccgp-hainan.gov.cn
+    alt_domains: [www.ccgp-hainan.gov.cn]
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: gpcms_vue, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ccgp-hainan.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "gpcms-center-web SPA (sm2.min.js; old freecms 502)", cn_vps_result: null, detail_verified: false, blocker_reason: "gpcms_vue_spa", recheck_after: "2027-02-01" }
+    priority: P3
+    notes: "gpcms-center-web Vue SPA 集群成员。"
+
+  # ==================== 22. 重庆市 (500000) ====================
+  - portal_id: prov-chongqing-ggzy
+    name: 重庆市公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "500000", province_name: 重庆市, city_name: 重庆市, economic_zone: chengdu_chongqing }
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
+    primary_domain: www.cqggzy.com
+    alt_domains: []
+    status: active
+    linked_source_id: chongqing-ggzy-trade-014
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://www.cqggzy.com/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有在采主力源。"
+
+  - portal_id: prov-chongqing-ccgp
+    name: 重庆市政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "500000", province_name: 重庆市, city_name: 重庆市, economic_zone: chengdu_chongqing }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-chongqing.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-chongqing.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "browser-rendered & encrypted payload", cn_vps_result: null, detail_verified: false, blocker_reason: "encrypted_spa", recheck_after: "2027-02-01" }
+    priority: P3
+    notes: "source-inventory.yaml 已记列表和正文返回加密响应，须浏览器方案。"
+
+  # ==================== 23. 四川省 (510000) ====================
+  - portal_id: prov-sichuan-ggzy
+    name: 四川省公共资源交易信息网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "510000", province_name: 四川省, city_name: null, economic_zone: chengdu_chongqing }
+    verticals: [construction_epc, transport_water]
+    primary_domain: ggzyjy.sc.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: sichuan-ggzy-construction
+    tech: { engine_family: epoint_webbuilder, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://ggzyjy.sc.gov.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (107 awards / 112 contracts)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "既有主力源。"
+
+  - portal_id: prov-sichuan-ccgp
+    name: 四川政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "510000", province_name: 四川省, city_name: null, economic_zone: chengdu_chongqing }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-sichuan.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-sichuan.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "list captcha + signed request (code 4009)", cn_vps_result: null, detail_verified: false, blocker_reason: "captcha_and_signed_request", recheck_after: "2027-02-01" }
+    priority: none
+    notes: "source-inventory.yaml 已记列表验证码与签名限制；四川医疗/政采改由成都中心 + 华西医院等合规填补。"
+
+  - portal_id: prov-sichuan-scbid-retiring
+    name: 四川招投标网（详情登录墙，待后续审查）
+    tier: L2_provincial
+    track: aggregator
+    region: { province_code: "510000", province_name: 四川省, city_name: null, economic_zone: chengdu_chongqing }
+    verticals: [construction_epc, medical_equipment]
+    primary_domain: www.scbid.com
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: scbid-zbxx
+    tech: { engine_family: custom_html, access_mode: auth_or_challenge_gated, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.scbid.com/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "detail blocks 23-28 are login-wall stub (请登录会员账号查看)", cn_vps_result: "staged_for_revocation", detail_verified: false, blocker_reason: "login_wall_detail_stub", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "运行态 scbid-zbxx 已调回 staged 并通过官方 acq_rights 撤权清理空壳；详情登录墙保留在 deferred_access_review 供日后机构授权/接口合规审查。"
+
+  # ==================== 24. 贵州省 (520000) ====================
+  - portal_id: prov-guizhou-ggzy
+    name: 贵州省公共资源交易云
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "520000", province_name: 贵州省, city_name: null, economic_zone: southwest }
+    verticals: [construction_epc, gov_procurement, pharma_consumables, medical_equipment]
+    primary_domain: ggzy.guizhou.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.guizhou.gov.cn/xxfw/", list_url: "https://ggzy.guizhou.gov.cn/xxfw/gcjs/", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 /xxfw/gcjs/ (27KB HTML, zero WAF)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_list_row_check", recheck_after: null }
+    priority: P2
+    notes: "含 /xxfw/zfcg/ 与 /xxfw/ypcg/（药品采购），无 WAF。"
+
+  - portal_id: prov-guizhou-ccgp
+    name: 贵州省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "520000", province_name: 贵州省, city_name: null, economic_zone: southwest }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp-guizhou.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: guizhou-government-procurement
+    tech:
+      engine_family: zcy_json
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }
+      endpoints:
+        home_url: http://www.ccgp-guizhou.gov.cn/
+        list_url: http://www.ccgp-guizhou.gov.cn/front/search/category
+        list_method: POST
+        detail_url_pattern: "http://www.ccgp-guizhou.gov.cn/portal/detail?articleId={id}"
+        sample_detail_url: http://www.ccgp-guizhou.gov.cn/portal/detail?articleId=1940716
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "POST /front/search/category 200 (127,444 hits) -> detail 28,281B"
+      cn_vps_result: "Wave 8B active_on_prod (197 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "ZCY 家族 Tier S：CN-VPS 零 WAF 直通，补齐西南重省份政采与医疗/IT 供给。"
+
+  # ==================== 25. 云南省 (530000) ====================
+  - portal_id: prov-yunnan-ggzy
+    name: 云南省公共资源交易信息网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "530000", province_name: 云南省, city_name: null, economic_zone: southwest }
+    verticals: [construction_epc, gov_procurement, general_goods_services]
+    primary_domain: ggzy.yn.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.yn.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "Vue SPA + gtInit.js fingerprint; POST /YN_API/home/getTodayBiddingList -> 405", cn_vps_result: null, detail_verified: false, blocker_reason: "vue_spa_with_gtinit_telemetry", recheck_after: "2027-02-01" }
+    priority: P3
+    notes: "加载外部反爬遥测 gtInit.js，POST 接口返回 405。"
+
+  - portal_id: prov-yunnan-ccgp
+    name: 云南省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "530000", province_name: 云南省, city_name: null, economic_zone: southwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.yngp.com
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.yngp.com/", list_url: "https://www.yngp.com/page/procurement/searchForMain.html", list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "200 HTML shell (javascript:void(0) links); .svc JSON backend", cn_vps_result: null, detail_verified: false, blocker_reason: "js_driven_svc_list", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "列表全依赖前端 JS 调用 .svc 接口。"
+
+  # ==================== 26. 西藏自治区 (540000) ====================
+  - portal_id: prov-tibet-ggzy
+    name: 西藏自治区公共资源交易平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "540000", province_name: 西藏自治区, city_name: null, economic_zone: southwest }
+    verticals: [construction_epc]
+    primary_domain: ggzy.xizang.gov.cn
+    alt_domains: []
+    status: staged
+    linked_source_id: tibet-ggzy-construction
+    tech: { engine_family: custom_json, access_mode: blocked, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.xizang.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "detail API access denied / timeout", cn_vps_result: "HTTP 403 / timeout", detail_verified: false, blocker_reason: "detail_api_access_denied", recheck_after: "2027-02-01" }
+    priority: none
+    notes: "sources.yaml 保留为 staged。"
+
+  - portal_id: prov-tibet-ccgp
+    name: 西藏政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "540000", province_name: 西藏自治区, city_name: null, economic_zone: southwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-xizang.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: tibet-government-procurement-home
+    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-xizang.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-21", local_mac_result: "active_in_prod", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P2
+    notes: "既有在采首页源。"
+
+  # ==================== 27. 陕西省 (610000) ====================
+  - portal_id: prov-shaanxi-ggzy
+    name: 陕西省公共资源交易中心（工程建设）
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "610000", province_name: 陕西省, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc]
+    primary_domain: www.sxggzyjy.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: shaanxi-ggzy-construction
+    tech: { engine_family: epoint_es, access_mode: auth_or_challenge_gated, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.sxggzyjy.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-07", local_mac_result: "active_in_prod", cn_vps_result: "curl -4 TCP timeout (8s); runtime unavailable network_error", detail_verified: true, blocker_reason: "Tencent Cloud CN VPS IPv4 timeout (8s)", recheck_after: "2027-01-07" }
+    priority: P1
+    notes: "sources.yaml 已降级为 staged；CN VPS IPv4 连接超时 (8s)，转 deferred_access_review 定期复检。"
+
+  - portal_id: prov-shaanxi-ccgp
+    name: 陕西省政府采购公告（省交易中心代发布）
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "610000", province_name: 陕西省, city_name: null, economic_zone: northwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.sxggzyjy.cn
+    alt_domains: [www.ccgp-shaanxi.gov.cn]
+    status: deferred_access_review
+    linked_source_id: shaanxi-government-procurement
+    tech: { engine_family: epoint_es, access_mode: auth_or_challenge_gated, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.sxggzyjy.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-07", local_mac_result: "active_in_prod", cn_vps_result: "curl -4 TCP timeout (8s); runtime unavailable network_error", detail_verified: true, blocker_reason: "Tencent Cloud CN VPS IPv4 timeout (8s)", recheck_after: "2027-01-07" }
+    priority: P1
+    notes: "sources.yaml 已降级为 staged；与陕西 GGZY 共用 www.sxggzyjy.cn 域名，CN VPS IPv4 连接超时 (8s)，转 deferred_access_review 定期复检。"
+
+  # ==================== 28. 甘肃省 (620000) ====================
+  - portal_id: prov-gansu-ggzy
+    name: 甘肃省公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "620000", province_name: 甘肃省, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: ggzyjy.gansu.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjy.gansu.gov.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 412 Precondition Failed WAF", cn_vps_result: null, detail_verified: false, blocker_reason: "http_412_waf", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "412 WAF 拦截；甘肃工程/政采中标已可通过 national-public-resources (ggzy.gov.cn) 620000 间接获数。"
+
+  - portal_id: prov-gansu-ccgp
+    name: 甘肃政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "620000", province_name: 甘肃省, city_name: null, economic_zone: northwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-gansu.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: gpcms_vue, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-gansu.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "3.6KB gpcms-center-web Vue SPA", cn_vps_result: null, detail_verified: false, blocker_reason: "gpcms_vue_spa", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "gpcms-center-web Vue SPA 集群成员。"
+
+  # ==================== 29. 青海省 (630000) ====================
+  - portal_id: prov-qinghai-ggzy
+    name: 青海省公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "630000", province_name: 青海省, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc, gov_procurement, pharma_consumables]
+    primary_domain: www.qhggzyjy.gov.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech: { engine_family: epoint_webbuilder, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.qhggzyjy.gov.cn/ggzy/", list_url: "https://www.qhggzyjy.gov.cn/ggzy/jyxx/", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "/ggzy/ 200 Epoint HTML; /ggzy/jyxx/ 403 dir off; TPBidder login links", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_leaf_subpage_url_and_login_check", recheck_after: null }
+    priority: P3
+    notes: "首页直通但 /jyxx/ 目录禁列且交易链接带 TPBidder 登录，接入价值有限。"
+
+  - portal_id: prov-qinghai-ccgp
+    name: 青海省政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "630000", province_name: 青海省, city_name: null, economic_zone: northwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-qinghai.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: zcy_json, access_mode: auth_or_challenge_gated, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-qinghai.gov.cn/", list_url: "https://www.ccgp-qinghai.gov.cn/front/search/category", list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "list JSON 200 (33,088 hits) -> detail blocked by aliyun_waf_aa JS challenge", cn_vps_result: null, detail_verified: false, blocker_reason: "aliyun_waf_aa_on_detail", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "与吉林政采一致，详情强制 aliyun_waf_aa JS 挑战，严禁绕过。"
+
+  # ==================== 30. 宁夏回族自治区 (640000) ====================
+  - portal_id: prov-ningxia-ggzy
+    name: 宁夏回族自治区公共资源交易网
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "640000", province_name: 宁夏回族自治区, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc, gov_procurement]
+    primary_domain: www.nxggzyjy.org
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.nxggzyjy.org/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "JS anti-bot review challenge (CONTENT REVIEW CENTER)", cn_vps_result: null, detail_verified: false, blocker_reason: "anti_bot_review_gate", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "反爬审核挑战页，严禁绕过。"
+
+  - portal_id: prov-ningxia-ccgp
+    name: 宁夏回族自治区政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "640000", province_name: 宁夏回族自治区, city_name: null, economic_zone: northwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-ningxia.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.ccgp-ningxia.gov.cn/", list_url: "https://www.ccgp-ningxia.gov.cn/NXGPPSP_CMS/public/NXGPP_MAIN/dynamic/index.html", list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "JS redirect to NXGPPSP_CMS dynamic SPA", cn_vps_result: null, detail_verified: false, blocker_reason: "dynamic_cms_spa", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "动态 CMS SPA。"
+
+  # ==================== 31. 新疆维吾尔自治区 (650000) ====================
+  - portal_id: prov-xinjiang-ggzy
+    name: 新疆维吾尔自治区公共资源交易平台
+    tier: L2_provincial
+    track: ggzy
+    region: { province_code: "650000", province_name: 新疆维吾尔自治区, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc]
+    primary_domain: ggzy.xinjiang.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: xinjiang-ggzy-construction
+    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.xinjiang.gov.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "active_in_prod", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "既有在采源。"
+
+  - portal_id: prov-xinjiang-ccgp
+    name: 新疆维吾尔自治区政府采购网
+    tier: L2_provincial
+    track: ccgp
+    region: { province_code: "650000", province_name: 新疆维吾尔自治区, city_name: null, economic_zone: northwest }
+    verticals: [gov_procurement, medical_equipment, it_security]
+    primary_domain: www.ccgp-xinjiang.gov.cn
+    alt_domains: []
+    status: staged
+    linked_source_id: xinjiang-government-procurement-home
+    tech: { engine_family: custom_html, access_mode: blocked, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-xinjiang.gov.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-11-20", local_mac_result: "iframe binding / TLS cert issue on target", cn_vps_result: "staged_pending_iframe", detail_verified: false, blocker_reason: "iframe_detail_and_tls", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "sources.yaml 保留为 staged。"

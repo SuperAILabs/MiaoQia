@@ -1,0 +1,584 @@
+schema_version: "1.0"
+partition: 01-national-ministries
+description: "国家级统一平台、部委与监管行业平台、军队、医药集采及头部高校科研采招门户探索台账"
+portals:
+  - portal_id: nat-national-ggzy
+    name: 国家公共资源交易平台
+    tier: L1_national_ministry
+    track: ggzy
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security, transport_water, general_goods_services]
+    primary_domain: www.ggzy.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: national-public-resources
+    tech:
+      engine_family: custom_json
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: true, contract: false, amendment: true, termination: null }
+      endpoints:
+        home_url: https://www.ggzy.gov.cn/deal/dealList.html
+        list_url: https://www.ggzy.gov.cn/information/pubTradingInfo/getTradList
+        list_method: POST
+        detail_url_pattern: "https://www.ggzy.gov.cn/information/deal/html/b/{province}/{stage}/{date}/{id}.html"
+        sample_detail_url: https://www.ggzy.gov.cn/information/deal/html/b/620000/0202/20261206/00627d20bf6a1dd54f94831fe03a4285804f.html
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 code=200; 1:01+0104(272/2d), 1:02+0202(62/2d), 2:02(0); /b/ full HTML"
+      cn_vps_result: "active_on_prod"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "支持 DEAL_STAGE 精确过滤（0104/0202/0201），避开 0105 招标文件/0203 合同纯元数据页；遇 code=829 停采。"
+
+  - portal_id: nat-ccgp-central
+    name: 中国政府采购网（中央与地方静态公告）
+    tier: L1_national_ministry
+    track: ccgp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.ccgp.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: ccgp-central-public-tenders
+    tech:
+      engine_family: custom_html
+      access_mode: auth_or_challenge_gated
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints:
+        home_url: https://www.ccgp.gov.cn/
+        list_url: https://www.ccgp.gov.cn/cggg/zygg/gkzb/
+        list_method: GET
+        detail_url_pattern: "https://www.ccgp.gov.cn/cggg/{zygg|dfgg}/{gkzb|zbgg}/YYYYMM/tYYYYMMDD_{id}.htm"
+        sample_detail_url: null
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 403 Forbidden (1645B) on /cggg/zygg/zbgg/index.htm"
+      cn_vps_result: "HTTP 403 Forbidden (1645B) on /cggg/zygg/zbgg/index.htm; existing run #4 blocked http_403"
+      detail_verified: false
+      blocker_reason: "http_403_waf_cloud_ip"
+      recheck_after: "2027-01-06"
+    priority: none
+    notes: "sources.yaml 遗留声明；国内云 IP 与本地均返回 403 WAF 阻断，严禁绕过，Wave 7 已移出扩容清单。"
+
+  - portal_id: nat-zycg-central-organs
+    name: 中央国家机关政府采购网
+    tier: L1_national_ministry
+    track: ccgp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, it_security, medical_equipment, general_goods_services]
+    primary_domain: www.zycg.gov.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech:
+      engine_family: vue_spa_encrypted
+      access_mode: browser_spa
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints:
+        home_url: https://www.zycg.gov.cn/
+        list_url: https://www.zycg.gov.cn/freecms/site/zygjjgzfcgzx/cggg/index.html
+        list_method: SPA
+        detail_url_pattern: "https://www.zycg.gov.cn/freecms/site/zygjjgzfcgzx/ggxx/info/YYYY/{uuid}.html?id={id}"
+        sample_detail_url: null
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 HTML shell (58,372B, no SSR notice links); earlier selectInfoMore.do returned code=-1"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "js_rendered_list_and_api_code_minus_1"
+      recheck_after: "2027-01-15"
+    priority: P3
+    notes: "静态列表壳依赖 pageMe.js/index.js；2026-11 历史探针证实详情页可读但 selectInfoMore.do 返回业务码 -1。"
+
+  - portal_id: nat-zzcg-party-organs
+    name: 中共中央直属机关采购中心
+    tier: L1_national_ministry
+    track: ccgp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, it_security, general_goods_services]
+    primary_domain: zzcg.ccgp.gov.cn
+    alt_domains: []
+    status: blocked
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: blocked
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://zzcg.ccgp.gov.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTPS SSL EOF / HTTP RemoteDisconnected"
+      cn_vps_result: "Errno -2 Name or service not known (DNS failed)"
+      detail_verified: false
+      blocker_reason: "dns_unresolvable_on_cn_vps"
+      recheck_after: "2027-02-01"
+    priority: none
+    notes: "国内 VPS 上域名无法解析，本地亦断连。"
+
+  - portal_id: nat-plap-military
+    name: 军队采购网
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
+    primary_domain: www.plap.mil.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: auth_or_challenge_gated
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://www.plap.mil.cn/", list_url: "https://www.plap.mil.cn/freecms-glht/site/juncai/cggg/index.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HWWAFSESTIME WAF cookie + 请登录 marker, 0 static links"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "huawei_waf_and_login_wall"
+      recheck_after: "2027-03-01"
+    priority: none
+    notes: "存在华为云 WAF 与登录门槛，严禁绕过。"
+
+  - portal_id: nat-cebpubservice
+    name: 中国招标投标公共服务平台
+    tier: L1_national_ministry
+    track: aggregator
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, general_goods_services, energy_power]
+    primary_domain: bulletin.cebpubservice.com
+    alt_domains: [www.cebpubservice.com]
+    status: deferred_access_review
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: auth_or_challenge_gated
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://www.cebpubservice.com/", list_url: "https://bulletin.cebpubservice.com/xxfbcmses/search/bulletin.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 405 Not Allowed + Alibaba WAF (acw_tc/antidom.js) + captcha markers"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "alibaba_waf_405_and_captcha"
+      recheck_after: "2027-03-01"
+    priority: none
+    notes: "强 WAF（acw_tc + antidom.js + 验证码），严禁绕过。"
+
+  - portal_id: nat-railway-95306
+    name: 国铁采购平台
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [transport_water, construction_epc, general_goods_services]
+    primary_domain: cg.95306.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: auth_or_challenge_gated
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://cg.95306.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "Captcha/验证码 markers + AlteonPcgmh cookie on homepage"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "captcha_challenge"
+      recheck_after: "2027-03-01"
+    priority: none
+    notes: "首页即含验证码校验，严禁绕过。"
+
+  - portal_id: nat-caac-aviation
+    name: 民航专业工程建设项目招标投标管理系统
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [transport_water, construction_epc]
+    primary_domain: zbtb.caac.gov.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: auth_or_challenge_gated
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://zbtb.caac.gov.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "Captcha/验证码 markers on homepage"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "captcha_challenge"
+      recheck_after: "2027-03-01"
+    priority: none
+    notes: "首页即含验证码校验，严禁绕过。"
+
+  - portal_id: nat-customs-gp
+    name: 中国海关政府采购网
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, it_security, medical_equipment]
+    primary_domain: hgcg.customs.gov.cn
+    alt_domains: [www.customs.gov.cn]
+    status: deferred_access_review
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: auth_or_challenge_gated
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "http://hgcg.customs.gov.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "Jiasule (__jsluid_h) JS challenge on hgcg; HTTP 412 on www.customs.gov.cn"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "jiasule_js_challenge_and_412"
+      recheck_after: "2027-03-01"
+    priority: none
+    notes: "加速乐 JS 挑战与 412 WAF 拦截，严禁绕过。"
+
+  - portal_id: nat-chinatax-gp
+    name: 国家税务总局集中采购门户网站
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, it_security, general_goods_services]
+    primary_domain: swcg.chinatax.gov.cn
+    alt_domains: [www.chinatax.gov.cn]
+    status: spa_js_only
+    linked_source_id: null
+    tech:
+      engine_family: vue_spa_encrypted
+      access_mode: browser_spa
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://swcg.chinatax.gov.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 SPA shell (4,025B, 0 links)"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "spa_shell"
+      recheck_after: "2027-01-15"
+    priority: P3
+    notes: "纯前端 SPA 壳，留待浏览器采集专项评估。"
+
+  - portal_id: nat-cma-gp
+    name: 中国气象局政府采购网
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [gov_procurement, it_security, general_goods_services]
+    primary_domain: cmagp.cmaidp.cma.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech:
+      engine_family: vue_spa_encrypted
+      access_mode: browser_spa
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://cmagp.cmaidp.cma.cn/portalweb/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 Vue SPA shell (2,829B)"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "spa_shell"
+      recheck_after: "2027-01-15"
+    priority: P3
+    notes: "纯 Vue SPA 壳。"
+
+  - portal_id: nat-mwr-water
+    name: 全国水利建设市场监管平台
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [transport_water, construction_epc]
+    primary_domain: rcpu.cwun.org
+    alt_domains: [sljs.mwr.gov.cn]
+    status: blocked
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: blocked
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "http://rcpu.cwun.org/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP RemoteDisconnected / SSL EOF"
+      cn_vps_result: "HTTP timeout (10s)"
+      detail_verified: false
+      blocker_reason: "timeout_on_cn_vps"
+      recheck_after: "2027-01-15"
+    priority: none
+    notes: "本地与国内 VPS 均断连/超时。"
+
+  - portal_id: nat-mot-hwdms
+    name: 全国公路建设市场监督管理系统
+    tier: L1_national_ministry
+    track: ministry_sector
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [transport_water, construction_epc]
+    primary_domain: hwdms.mot.gov.cn
+    alt_domains: []
+    status: decommissioned
+    linked_source_id: null
+    tech:
+      engine_family: custom_html
+      access_mode: http_html
+      channels: { tender: false, award: false, candidate: false, contract: false, amendment: false, termination: false }
+      endpoints: { home_url: "https://hwdms.mot.gov.cn/BMWebSite/", list_url: "https://hwdms.mot.gov.cn/BMWebSite/publicity/index.do", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 SSR HTML (qualification/credit registry only; zero tender/award notices)"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "wrong_domain_qualification_registry_only"
+      recheck_after: null
+    priority: none
+    migrated_to: null
+    notes: "仅公示企业/人员资质与历史业绩，非招投标公告源；标注关闭以免日后重复误探。"
+
+  - portal_id: med-smpaa-shanghai
+    name: 上海阳光医药采购网（国家/上海药械集采）
+    tier: L1_national_ministry
+    track: pharma_med
+    region: { province_code: "310000", province_name: 上海市, city_name: 上海市, economic_zone: yangtze_delta }
+    verticals: [pharma_consumables, medical_equipment]
+    primary_domain: www.smpaa.cn
+    alt_domains: []
+    status: ready_cn_verified
+    linked_source_id: null
+    tech:
+      engine_family: custom_html
+      access_mode: homepage_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints:
+        home_url: https://www.smpaa.cn/
+        list_url: https://www.smpaa.cn/
+        list_method: GET
+        detail_url_pattern: "https://www.smpaa.cn/{xxgk/gggs|gjsdcg}/YYYY/MM/DD/{id}.shtml"
+        sample_detail_url: https://www.smpaa.cn/xxgk/gggs/2026/12/04/26656.shtml
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 homepage + .shtml detail (1,822 chars)"
+      cn_vps_result: "HTTP 200 homepage (29,891B) + detail HTTP 200 (772 chars clean notice)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P1
+    notes: "国家级与上海药品/医用耗材联采高价值源；首页直出最新 .shtml 列表，子栏目分页为 JS 加载（可先按首页轮询源接入）。"
+
+  - portal_id: uni-fudan
+    name: 复旦大学采购与招标管理中心
+    tier: L1_national_university
+    track: university
+    region: { province_code: "310000", province_name: 上海市, city_name: 上海市, economic_zone: yangtze_delta }
+    verticals: [university_lab, medical_equipment, it_security, construction_epc]
+    primary_domain: czzx.fudan.edu.cn
+    alt_domains: []
+    status: ready_cn_verified
+    linked_source_id: null
+    tech:
+      engine_family: webplus_sudy
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints:
+        home_url: https://czzx.fudan.edu.cn/
+        list_url: https://czzx.fudan.edu.cn/cggg/list.htm
+        list_method: GET
+        detail_url_pattern: "https://czzx.fudan.edu.cn/{xx}/{yy}/c{col}a{id}/page.htm"
+        sample_detail_url: https://czzx.fudan.edu.cn/46/df/c39571a804575/page.htm
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 static list + detail (3,732 chars)"
+      cn_vps_result: "HTTP 200 list (20,202B) + detail HTTP 200 (2,390 chars)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P1
+    notes: "Sudy/WebPlus 静态 HTML，涵盖招标/竞价/成交/意向/单一来源，富含科研医疗与实验仪器标的。"
+
+  - portal_id: uni-sysu
+    name: 中山大学政府采购与招投标管理中心
+    tier: L1_national_university
+    track: university
+    region: { province_code: "440000", province_name: 广东省, city_name: 广州市, economic_zone: greater_bay }
+    verticals: [university_lab, medical_equipment, it_security, construction_epc]
+    primary_domain: bidding.sysu.edu.cn
+    alt_domains: []
+    status: ready_cn_verified
+    linked_source_id: null
+    tech:
+      engine_family: drupal_cms
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints:
+        home_url: https://bidding.sysu.edu.cn/
+        list_url: https://bidding.sysu.edu.cn/cat/117
+        list_method: GET
+        detail_url_pattern: "https://bidding.sysu.edu.cn/article/{id}"
+        sample_detail_url: https://bidding.sysu.edu.cn/article/19294
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 /cat/117 + /article/19294 (5,155 chars)"
+      cn_vps_result: "HTTP 200 /cat/117 (28,271B) + /article/19294 (3,575 chars)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P1
+    notes: "Drupal 静态 HTML，附带中山医系海量医院器械与科研设备采购；接入前只需枚举首页招投标 cat/{id} 栏目号。"
+
+  - portal_id: uni-tsinghua
+    name: 清华大学设备采购及处置信息发布平台
+    tier: L1_national_university
+    track: university
+    region: { province_code: "110000", province_name: 北京市, city_name: 北京市, economic_zone: jing_jin_ji }
+    verticals: [university_lab, it_security, medical_equipment]
+    primary_domain: sbcgczxxfb.sysc.tsinghua.edu.cn
+    alt_domains: [www.tenders.tsinghua.edu.cn]
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: sfw_cms
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://sbcgczxxfb.sysc.tsinghua.edu.cn/sfw_cms/e?page=cms.index", list_url: "https://sbcgczxxfb.sysc.tsinghua.edu.cn/sfw_cms/e?page=cms.psms.gglist&typeDetail=XQ", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 sfw_cms index (zero captcha/login); item clicks use JS"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "needs_sfw_cms_detail_xhr"
+      recheck_after: null
+    priority: P2
+    notes: "与浙大/上交大共用同一套 sfw_cms 引擎，破解 1 个公共 XHR 即解锁 3 所顶校。"
+
+  - portal_id: uni-zju
+    name: 浙江大学采购网
+    tier: L1_national_university
+    track: university
+    region: { province_code: "330000", province_name: 浙江省, city_name: 杭州市, economic_zone: yangtze_delta }
+    verticals: [university_lab, medical_equipment, it_security]
+    primary_domain: www.zupc.zju.edu.cn
+    alt_domains: [cgzx.zju.edu.cn]
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: sfw_cms
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://www.zupc.zju.edu.cn/cms/e?page=cms.index", list_url: "https://www.zupc.zju.edu.cn/cms/e?page=cms.psms.gglist&typeDetail=A", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 sfw_cms index (zero captcha/login); JS item clicks"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "needs_sfw_cms_detail_xhr"
+      recheck_after: null
+    priority: P2
+    notes: "同 sfw_cms 引擎（typeDetail=A/B/C 分别对应招标/结果/单一来源）。"
+
+  - portal_id: uni-sjtu
+    name: 上海交通大学招投标与政府采购网
+    tier: L1_national_university
+    track: university
+    region: { province_code: "310000", province_name: 上海市, city_name: 上海市, economic_zone: yangtze_delta }
+    verticals: [university_lab, medical_equipment, it_security, construction_epc]
+    primary_domain: pboffice.sjtu.edu.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: sfw_cms
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.index", list_url: "https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.psms.gglist&typeDetail=XQ&cate=103249", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 sfw_cms index (zero captcha/login); JS item clicks"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "needs_sfw_cms_detail_xhr"
+      recheck_after: null
+    priority: P2
+    notes: "同 sfw_cms 引擎（含医学院及多家三甲附属医院协同采招）。"
+
+  - portal_id: uni-scu-huaxi-backlog
+    name: 四川大学 / 华西医院采购平台（待探空位）
+    tier: L1_national_university
+    track: university
+    region: { province_code: "510000", province_name: 四川省, city_name: 成都市, economic_zone: chengdu_chongqing }
+    verticals: [medical_equipment, university_lab, it_security]
+    primary_domain: zbb.scu.edu.cn
+    alt_domains: []
+    status: unprobed
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: unknown
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: null, list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: null
+      local_mac_result: null
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: null
+      recheck_after: null
+    priority: P1
+    notes: "针对四川医疗与高校设备高优待探空位（尚待首轮域名与接口核实）。"
+
+  - portal_id: uni-pku-hust-backlog
+    name: 北京大学 / 华中科技大学采购平台（待探空位）
+    tier: L1_national_university
+    track: university
+    region: { province_code: "110000", province_name: 北京市, city_name: null, economic_zone: national }
+    verticals: [medical_equipment, university_lab, it_security]
+    primary_domain: cgzx.pku.edu.cn
+    alt_domains: [cgzx.hust.edu.cn]
+    status: unprobed
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: unknown
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: null, list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: null
+      local_mac_result: null
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: null
+      recheck_after: null
+    priority: P2
+    notes: "北大医学部/华科同济协和医科高校采购待探空位。"
+
+  - portal_id: nat-cas-research-backlog
+    name: 中国科学院科研仪器与采购信息平台（待探空位）
+    tier: L1_national_ministry
+    track: university
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [university_lab, it_security, medical_equipment]
+    primary_domain: cas.cn
+    alt_domains: []
+    status: unprobed
+    linked_source_id: null
+    tech:
+      engine_family: unknown
+      access_mode: unknown
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: null, list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: null
+      local_mac_result: null
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: null
+      recheck_after: null
+    priority: P3
+    notes: "中科院科研采购待探空位。"

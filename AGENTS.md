@@ -27,3 +27,9 @@
 - Every LLM-proposed fact field must pass strict **Extract-then-Verify** verbatim grounding (`verify_quote_span`) before entering `evd_extraction_revisions` / `evd_evidence_refs`, with zero orphan `ev_` references and never overwriting valid deterministic rule fields.
 - Never run LLM HTTP calls inside open PostgreSQL transactions.
 - Run independent `evaluator` audit and all repository gates (`lint-imports`, `check_python_boundaries.py`, `check_installed_migrations.py`, `mqc check`, real-PG tests) before committing.
+
+## 4. Source Quality & Access-Gated Portal Policy (Mandatory)
+
+- Never bypass login walls, CAPTCHAs, sliders, WAFs, or anti-bot challenges in automated crawlers; never leave login-wall empty stubs active in public search (stage in `sources.yaml` and revoke stub records via `mq-source-rights` if previously ingested).
+- **Do NOT permanently write off (`一棒子打死`) access-gated portals**: classify portals gated by login walls, CAPTCHAs, sliders, or WAF/anti-bot challenges as `deferred_access_review` (`tech.access_mode: auth_or_challenge_gated`) in `packs/information_domains/procurement/discovery/` with explicit `blocker_reason` and `recheck_after`, so they remain tracked in the deferred review queue for future compliant evaluation (official APIs, authorized institutional accounts, licensed data vendors, or portal policy changes).
+- Separate **origin/access defects** (login stub or unavailable body -> pause runtime & defer to `deferred_access_review`) from **parser defects** (complete origin body with low structured field yield -> keep active and fix extractor), and reserve `decommissioned` strictly for genuinely shut-down or permanently merged portals.

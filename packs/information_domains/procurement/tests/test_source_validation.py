@@ -263,7 +263,7 @@ def test_active_homepage_is_limited_even_with_a_valid_body(capsys, transport_fac
     transport.send.side_effect = [listing, detail]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--since", "2026-11-18", "--until", CCGP_DAY,
-        "--max-pages", "2", "--max-details", "1", exit_code=3, outcome="limited", admission="active",
+        "--max-pages", "2", "--max-details", "1", exit_code=3, outcome="limited", admission="staged",
         handler=HOMEPAGE_HANDLER, pagination="first_page_only",
     )
 
@@ -305,7 +305,7 @@ def test_central_ccgp_advances_then_reports_unverified_terminal_page(capsys, tra
     transport.send.side_effect = [first, second, detail]
     report = run_validation(
         capsys, "ccgp-central-public-tenders", "central-open-tenders", "--until", CCGP_DAY,
-        exit_code=3, outcome="limited", admission="active", pagination="advanced",
+        exit_code=3, outcome="limited", admission="staged", pagination="advanced",
         handler="miaoqia_pack_procurement.sources.ccgp_html:CentralPublicTenders",
     )
 
@@ -333,7 +333,7 @@ def test_list_failure_reports_issue_and_stops(capsys, transport_factory, status,
     transport.send.side_effect = [page(markup, HUBEI_HOME, status)]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, exit_code=exit_code, outcome=outcome,
-        admission="active", handler=HOMEPAGE_HANDLER, pagination="not_observed",
+        admission="staged", handler=HOMEPAGE_HANDLER, pagination="not_observed",
     )
 
     transport_factory.assert_called_once()
@@ -349,7 +349,7 @@ def test_validation_records_invalid_detail_without_claiming_a_sample(capsys, tra
     transport_factory.return_value.send.side_effect = [listing, invalid]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, exit_code=1, outcome="failed",
-        admission="active", handler=HOMEPAGE_HANDLER, pagination="first_page_only",
+        admission="staged", handler=HOMEPAGE_HANDLER, pagination="first_page_only",
     )
     assert len(report["pages"]) == 1 and report["details"] == []
     assert report["issues"][-1] == {"stage": "detail", "code": "invalid_content", "page": 1}
@@ -368,7 +368,7 @@ def test_validation_samples_another_record_after_invalid_body(capsys, transport_
     ]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, "--max-details", "2",
-        exit_code=exit_code, outcome=outcome, admission="active", handler=HOMEPAGE_HANDLER,
+        exit_code=exit_code, outcome=outcome, admission="staged", handler=HOMEPAGE_HANDLER,
         pagination="first_page_only",
     )
     assert transport.send.call_count == 3
@@ -394,7 +394,7 @@ def test_validation_continues_after_transient_detail_errors(capsys, transport_fa
     transport.send.side_effect = [listing, first, replace(detail, url=detail.url.replace(HOMEPAGE_KEY, another_key))]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, "--max-details", "2",
-        exit_code=exit_code, outcome=outcome, admission="active", handler=HOMEPAGE_HANDLER,
+        exit_code=exit_code, outcome=outcome, admission="staged", handler=HOMEPAGE_HANDLER,
         pagination="first_page_only",
     )
     assert {"stage": "detail", "code": code, "page": 1} in report["issues"]
@@ -415,7 +415,7 @@ def test_validation_rejects_signed_detail_before_sending(capsys, monkeypatch, tr
     transport.send.side_effect = [listing]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, exit_code=3, outcome="limited",
-        admission="active", handler=HOMEPAGE_HANDLER, pagination="first_page_only",
+        admission="staged", handler=HOMEPAGE_HANDLER, pagination="first_page_only",
     )
 
     transport.send.assert_called_once()
@@ -439,7 +439,7 @@ def test_validation_stops_before_restricted_redirect_hop(capsys, transport_facto
     transport.send.side_effect = [*initial, redirect]
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, exit_code=3, outcome="limited",
-        admission="active", handler=HOMEPAGE_HANDLER,
+        admission="staged", handler=HOMEPAGE_HANDLER,
         pagination="first_page_only" if initial else "not_observed",
     )
 
@@ -474,7 +474,7 @@ def test_validation_checks_json_body_before_sending(
         transport.send.side_effect = homepage_responses
     report = run_validation(
         capsys, HOMEPAGE, HOMEPAGE_CHANNEL, "--until", CCGP_DAY, exit_code=exit_code,
-        outcome="failed" if exit_code == 1 else "limited", admission="active", handler=HOMEPAGE_HANDLER,
+        outcome="failed" if exit_code == 1 else "limited", admission="staged", handler=HOMEPAGE_HANDLER,
         pagination="first_page_only" if issue is None else "not_observed",
     )
     if issue is None:
@@ -530,7 +530,7 @@ def test_list_sources_reports_channels_without_transport(capsys, transport_facto
     assert fetch.main(["--list-sources", "--packs", str(PACKS)]) == 0
     catalog = {entry["source_id"]: entry for entry in json.loads(capsys.readouterr().out)}
     homepage = catalog[HOMEPAGE]
-    assert homepage["admission"] == "active"
+    assert homepage["admission"] == "staged"
     assert homepage["channels"] == [HOMEPAGE_CHANNEL]
     assert homepage["handler"] == HOMEPAGE_HANDLER
     assert homepage["runtime"] is None

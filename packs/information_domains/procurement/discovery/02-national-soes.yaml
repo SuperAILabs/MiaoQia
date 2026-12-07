@@ -1,0 +1,779 @@
+schema_version: "1.0"
+partition: 02-national-soes
+description: "中央企业电子采购与垂直行业交易平台（能源电力、油气矿业、通信邮政金融、基建医药及聚合平台）"
+portals:
+  # --- 既有已接入 / 挂起来源 ---
+  - portal_id: soe-cncecyc
+    name: 中国化学工程集团电子商务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [oil_chem_mining, construction_epc]
+    primary_domain: bid.cncecyc.com
+    alt_domains: []
+    status: active
+    linked_source_id: cncecyc-ywgg1gc
+    tech:
+      engine_family: custom_html
+      access_mode: http_html
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://bid.cncecyc.com/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-11-20"
+      local_mac_result: "validated 2/2"
+      cn_vps_result: "active_on_prod"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "既有在采央企化工工程平台。"
+
+  - portal_id: soe-crccep
+    name: 铁建云链-物资招标公告
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, transport_water, general_goods_services]
+    primary_domain: www.crccep.cn
+    alt_domains: [epur.crccep.cn]
+    status: active
+    linked_source_id: crccep-bidding-mat
+    tech:
+      engine_family: custom_json
+      access_mode: http_json
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://www.crccep.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-11-20"
+      local_mac_result: "validated 1,073 keys in 30d window + PDF"
+      cn_vps_result: "active_on_prod"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "既有在采中国铁建平台。"
+
+  - portal_id: soe-crecgec
+    name: 中铁鲁班商务网
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, transport_water]
+    primary_domain: www.crecgec.com
+    alt_domains: []
+    status: staged
+    linked_source_id: crecgec-home
+    tech:
+      engine_family: custom_html
+      access_mode: blocked
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://www.crecgec.com/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-11-20"
+      local_mac_result: "detail HTTP 403 / loading shell"
+      cn_vps_result: "detail HTTP 403"
+      detail_verified: false
+      blocker_reason: "detail_http_403_loading_shell"
+      recheck_after: "2027-01-15"
+    priority: none
+    notes: "sources.yaml 保留为 staged，详情需 POST 且常返 403。"
+
+  - portal_id: soe-bfjsjt
+    name: 新疆北方建设集团招标采购平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "650000", province_name: 新疆维吾尔自治区, city_name: null, economic_zone: northwest }
+    verticals: [construction_epc, general_goods_services]
+    primary_domain: zb.bfjsjt.com
+    alt_domains: []
+    status: active
+    linked_source_id: bfjsjt-tender
+    tech:
+      engine_family: custom_html
+      access_mode: http_html
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "http://zb.bfjsjt.com/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-11-20"
+      local_mac_result: "1,012 keys verified"
+      cn_vps_result: "active_on_prod"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P1
+    notes: "既有在采兵团国企建设平台。"
+
+  - portal_id: agg-cotenders
+    name: 中易电子交易平台
+    tier: L1_national_soe
+    track: aggregator
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, general_goods_services]
+    primary_domain: www.cotenders.cn
+    alt_domains: []
+    status: active
+    linked_source_id: cotenders-news
+    tech:
+      engine_family: custom_json
+      access_mode: http_json
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://www.cotenders.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-11-20"
+      local_mac_result: "75 historical items verified"
+      cn_vps_result: "active_on_prod"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P2
+    notes: "既有在采三方电子交易平台。"
+
+  - portal_id: agg-m2-bid
+    name: 广材网 M2 招采商机
+    tier: L1_national_soe
+    track: aggregator
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, general_goods_services]
+    primary_domain: gzc.m2.com.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: m2-bid-list
+    tech:
+      engine_family: custom_json
+      access_mode: auth_or_challenge_gated
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://gzc.m2.com.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "329 keys verified"
+      cn_vps_result: "http_403 (runtime acq_source_health unavailable)"
+      detail_verified: true
+      blocker_reason: "http_403"
+      recheck_after: "2027-01-07"
+    priority: P1
+    notes: "sources.yaml 已降级为 staged；CN VPS 运行期返回 HTTP 403 访问门控，保留历史有效样本，转 deferred_access_review 定期复检。"
+
+  - portal_id: agg-ymzec
+    name: 阳光交易平台
+    tier: L1_national_soe
+    track: aggregator
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [general_goods_services]
+    primary_domain: www.ymzec.com
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: ymzec-trade-info
+    tech:
+      engine_family: custom_json
+      access_mode: auth_or_challenge_gated
+      channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://www.ymzec.com/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-11-19"
+      local_mac_result: "authenticated login required"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "login_required"
+      recheck_after: "2027-03-01"
+    priority: none
+    notes: "sources.yaml 保留为 staged；列表要求登录授权，严禁绕过。"
+
+  # --- 新探 Tier S（国内 VPS 实测双通） ---
+  - portal_id: soe-ctg-eps
+    name: 中国长江三峡集团电子采购平台（三峡 e 购）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc, it_security, general_goods_services]
+    primary_domain: eps.ctg.com.cn
+    alt_domains: []
+    status: ready_cn_verified
+    linked_source_id: null
+    tech:
+      engine_family: custom_html
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
+      endpoints:
+        home_url: https://eps.ctg.com.cn/
+        list_url: https://eps.ctg.com.cn/cms/channel/1ywgg1/index.htm
+        list_method: GET
+        detail_url_pattern: "https://eps.ctg.com.cn/cms/channel/1ywgg{1..5}/{id}.htm"
+        sample_detail_url: https://eps.ctg.com.cn/cms/channel/1ywgg1/240643507.htm
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 static HTML (3,510 chars)"
+      cn_vps_result: "LIST HTTP 200 (26,180B) -> DETAIL HTTP 200 (3,514 chars)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "1ywgg1(招标)/2(变更)/3(候选人)/4(中标结果)/5(资审) 全阶段静态页完整无门禁。"
+
+  - portal_id: soe-chnenergy
+    name: 国家能源招标网（国能 e 招）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, oil_chem_mining, construction_epc, general_goods_services]
+    primary_domain: www.chnenergybidding.com.cn
+    alt_domains: []
+    status: active
+    linked_source_id: chnenergy-bidding
+    tech:
+      engine_family: custom_html
+      access_mode: http_html
+      channels: { tender: true, award: null, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints:
+        home_url: https://www.chnenergybidding.com.cn/bidweb/
+        list_url: https://www.chnenergybidding.com.cn/bidweb/001/001002/moreinfo.html
+        list_method: GET
+        detail_url_pattern: "https://www.chnenergybidding.com.cn/bidweb/001/.../{date}/{uuid}.html"
+        sample_detail_url: https://www.chnenergybidding.com.cn/bidweb/001/001001/001001001/20261203/a8d06fa5-1ab0-4715-8f58-504c4519bb52.html
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "HTTP 200 HTML + .jspx day/week feeds (4,502 chars)"
+      cn_vps_result: "Wave 8B active_on_prod (47 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "支持 searchdayList.jspx / searchweekList.jspx；仅导航栏含登录链接，公告正文完全公开。"
+
+  - portal_id: soe-china-tender
+    name: 中国通用招标网（中国通用技术集团）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [medical_equipment, construction_epc, it_security, general_goods_services]
+    primary_domain: www.china-tender.com.cn
+    alt_domains: [cg.gt.cn]
+    status: active
+    linked_source_id: china-tender-soe
+    tech:
+      engine_family: jeecms_jhtml
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints:
+        home_url: https://www.china-tender.com.cn/
+        list_url: https://www.china-tender.com.cn/zbgg/index.jhtml
+        list_method: GET
+        detail_url_pattern: "https://www.china-tender.com.cn/{channel}/{id}.jhtml"
+        sample_detail_url: https://www.china-tender.com.cn/zbfw/152575.jhtml
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "HTTP 200 Jeecms .jhtml (1,771 chars)"
+      cn_vps_result: "Wave 8B active_on_prod (119 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "通用技术旗下全国医疗器械、大型设备与基建核心代理招标平台（zbgg/zgys/bggg/jggg 全阶段），高医疗价值。"
+
+  - portal_id: soe-csg-bidding
+    name: 中国南方电网供应链统一服务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "440000", province_name: 广东省, city_name: null, economic_zone: south_coastal }
+    verticals: [energy_power, it_security, construction_epc, general_goods_services]
+    primary_domain: www.bidding.csg.cn
+    alt_domains: []
+    status: active
+    linked_source_id: csg-bidding
+    tech:
+      engine_family: jeecms_jhtml
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: null, termination: null }
+      endpoints:
+        home_url: https://www.bidding.csg.cn/
+        list_url: https://www.bidding.csg.cn/zbcg/index.jhtml
+        list_method: GET
+        detail_url_pattern: "https://www.bidding.csg.cn/{zbcg|zbhxrgs|lxcggg}/{id}.jhtml"
+        sample_detail_url: https://www.bidding.csg.cn/zbhxrgs/1200453179.jhtml
+    probes:
+      last_probed_at: "2026-12-07"
+      local_mac_result: "LIST /zbcg/index.jhtml HTTP 200 (202 matched links)"
+      cn_vps_result: "Wave 8B active_on_prod (30 OS docs)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P0
+    notes: "Jeecms 静态架构，覆盖粤桂滇黔琼五省电网与信息化/基建采招，可与通用招标网共用 Jeecms 解析骨架。"
+
+  # --- 半开放 1 步补齐 ---
+  - portal_id: soe-china-post
+    name: 中国邮政电子采购与供应平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [telecom, it_security, general_goods_services]
+    primary_domain: cg.11185.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: custom_html
+      access_mode: homepage_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://cg.11185.cn/", list_url: "https://cg.11185.cn/zgyzcms/category/bulletinList.html", list_method: GET, detail_url_pattern: "https://cg.11185.cn/biddingBulletin/YYYY-MM-DD/{id}.html", sample_detail_url: "https://cg.11185.cn/biddingBulletin/2026-12-04/145206.html" }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "homepage 200 (909 links); detail 200 (421 chars shell, body JS-loaded)"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "detail_body_js_loaded"
+      recheck_after: null
+    priority: P2
+    notes: "详情页正文区块通过 JS 拉取，待查详情 XHR 接口。"
+
+  - portal_id: soe-china-tower
+    name: 中国铁塔在线商务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [telecom, it_security, construction_epc, energy_power]
+    primary_domain: ebid.chinatowercom.cn
+    alt_domains: [www.tower.com.cn]
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: epoint_webbuilder
+      access_mode: homepage_html
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://ebid.chinatowercom.cn/", list_url: "https://ebid.chinatowercom.cn/zgtt/gggs/003001/detailpage.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "ebid home 200 (117 links); list page 200 shell (Epoint JS)"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "needs_epoint_list_api"
+      recheck_after: null
+    priority: P2
+    notes: "典型 EpointWebBuilder 架构（003001–003005）。"
+
+  - portal_id: soe-ceec
+    name: 中国能源建设集团电子采购平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: ec.ceec.net.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: aspnet_webforms
+      access_mode: homepage_html
+      channels: { tender: true, award: true, candidate: true, contract: null, amendment: null, termination: null }
+      endpoints: { home_url: "https://ec.ceec.net.cn/", list_url: "https://ec.ceec.net.cn/HomeInfo/ProjectList.aspx", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "homepage 200 (111 links); ProjectList.aspx 200 (JS/WebForms rows)"
+      cn_vps_result: null
+      detail_verified: false
+      blocker_reason: "needs_webforms_row_handler"
+      recheck_after: null
+    priority: P2
+    notes: "首页链接直接可见，分页列表为 ASP.NET 渲染。"
+
+  - portal_id: soe-genertec-center
+    name: 通用技术集团中心采购平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [general_goods_services, medical_equipment]
+    primary_domain: cg.gt.cn
+    alt_domains: []
+    status: partial_needs_1step
+    linked_source_id: null
+    tech:
+      engine_family: custom_html
+      access_mode: http_html
+      channels: { tender: false, award: false, candidate: false, contract: false, amendment: false, termination: false }
+      endpoints: { home_url: "https://cg.gt.cn/", list_url: "https://cg.gt.cn/tzgg/notice.html", list_method: GET, detail_url_pattern: "https://cg.gt.cn/tzgg/YYYYMMDD/{uuid}.html", sample_detail_url: "https://cg.gt.cn/tzgg/20261019/5a53301f-eb01-47fe-abb1-27638810cd0f.html" }
+    probes:
+      last_probed_at: "2026-12-06"
+      local_mac_result: "HTTP 200 tzgg notice only (437 chars); open bidding sits on china-tender.com.cn"
+      cn_vps_result: null
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P3
+    notes: "主招标公告位于 china-tender.com.cn；本域主要为制度公告与系统通知。"
+
+  # --- 纯 SPA ---
+  - portal_id: soe-sgcc
+    name: 国家电网新一代电子商务平台（ECP2.0）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, it_security, construction_epc]
+    primary_domain: ecp.sgcc.com.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: true, award: true, candidate: true, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ecp.sgcc.com.cn/ecp2.0/portal/#/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 8,956B hash-router SPA (a=0)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P2
+    notes: "体量极大，待浏览器采集专项拆解接口。"
+
+  - portal_id: soe-cdt-datang
+    name: 中国大唐集团电子商务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: www.cdt-ec.com
+    alt_domains: [www.cweme.com]
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.cdt-ec.com/home/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 1,276B SPA shell (cweme.com TLS EOF)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "已迁至 www.cdt-ec.com，纯 SPA 壳。"
+
+  - portal_id: soe-cgn
+    name: 中国广核集团电子商务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "440000", province_name: 广东省, city_name: 深圳市, economic_zone: greater_bay }
+    verticals: [energy_power, construction_epc]
+    primary_domain: ecp.cgnpc.com.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ecp.cgnpc.com.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 147KB JS-rendered list (0 static bid links)", cn_vps_result: null, detail_verified: false, blocker_reason: "js_rendered_list", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "页面列表全靠前端 JS 拉取。"
+
+  - portal_id: soe-sinopec-epec
+    name: 中国石化电子招标投标交易平台（易派客）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [oil_chem_mining, construction_epc, general_goods_services]
+    primary_domain: bidding.epec.com
+    alt_domains: [bidding.sinopec.com]
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://bidding.epec.com/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "bidding.epec.com 200 909B SPA shell (bidding.sinopec.com TLS EOF)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "易派客招标子域为 909B Vue SPA 壳。"
+
+  - portal_id: soe-cnpc
+    name: 中国石油招标投标网
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [oil_chem_mining, construction_epc]
+    primary_domain: www.cnpcbidding.com
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.cnpcbidding.com/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 850B SPA shell (a=0)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "纯 SPA 壳。"
+
+  - portal_id: soe-cnnc
+    name: 中国核工业集团电子采购平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: one.cnncecp.com
+    alt_domains: [ecp.cnnc.com.cn]
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://one.cnncecp.com/cnnc-pm-web/#/portal", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 11,494B SPA shell (ecp.cnnc.com.cn TLS EOF)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "hash-router SPA。"
+
+  - portal_id: soe-chinamobile
+    name: 中国移动采购与招标网
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [telecom, it_security, general_goods_services]
+    primary_domain: b2b.10086.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://b2b.10086.cn/", list_url: "https://b2b.10086.cn/b2b/main/listVendorNotice.html?noticeType=2", list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 855B SPA shell even on listVendorNotice", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P2
+    notes: "IT/ICT 高体量央企，但完全 SPA 化，需浏览器专项方案。"
+
+  - portal_id: soe-icbc
+    name: 中国工商银行集采门户
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [finance, it_security, general_goods_services]
+    primary_domain: jc.icbc.com.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://jc.icbc.com.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 47KB SPA shell (a=0)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "金融 IT 集采 SPA。"
+
+  - portal_id: soe-ccb
+    name: 中国建设银行龙集采平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [finance, it_security, general_goods_services]
+    primary_domain: ibuy.ccb.com
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ibuy.ccb.com/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 6KB SPA shell (a=1)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "金融 IT 集采 SPA。"
+
+  - portal_id: soe-cfcpn
+    name: 金采网（中国金融集中采购网）
+    tier: L1_national_soe
+    track: aggregator
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [finance, it_security, general_goods_services]
+    primary_domain: www.cfcpn.com
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.cfcpn.com/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 24KB AJAX template (未找到匹配记录 placeholder)", cn_vps_result: null, detail_verified: false, blocker_reason: "ajax_template_only", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "汇总银保信集采，静态模板无数据行。"
+
+  - portal_id: soe-powerchina
+    name: 中国电建集中采购电子平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: bid.powerchina.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://bid.powerchina.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 1,144B SPA shell (a=0)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "纯 SPA 壳。"
+
+  - portal_id: soe-cmg-dzzb
+    name: 招商局集团电子招标采购交易平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "440000", province_name: 广东省, city_name: 深圳市, economic_zone: greater_bay }
+    verticals: [transport_water, construction_epc, finance, general_goods_services]
+    primary_domain: dzzb.ciesco.com.cn
+    alt_domains: []
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://dzzb.ciesco.com.cn/home", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 SPA shell (a=0)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "纯 SPA 壳。"
+
+  - portal_id: soe-cccc
+    name: 中交集团供应链管理信息系统（中交招采网）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, transport_water]
+    primary_domain: zjzcw.iccec.cn
+    alt_domains: [www.ccpc360.com, ec.ccccltd.cn]
+    status: spa_js_only
+    linked_source_id: null
+    tech: { engine_family: vue_spa_encrypted, access_mode: browser_spa, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://zjzcw.iccec.cn/", list_url: null, list_method: SPA, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "zjzcw.iccec.cn 200 14.6KB SPA (ccpc360 HTTP 403; ec.ccccltd timeout)", cn_vps_result: null, detail_verified: false, blocker_reason: "spa_shell", recheck_after: "2027-01-15" }
+    priority: P3
+    notes: "新门户为纯 SPA，旧门户 ccpc360 403。"
+
+  # --- 合规阻断（严禁绕过） ---
+  - portal_id: soe-chng-huaneng
+    name: 中国华能集团电子商务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: ec.chng.com.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ec.chng.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 412 Precondition Failed WAF", cn_vps_result: null, detail_verified: false, blocker_reason: "http_412_waf", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "412 WAF 拦截。"
+
+  - portal_id: soe-chdtp-huadian
+    name: 中国华电集团电子商务平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: www.chdtp.com
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.chdtp.com/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 412 Precondition Failed WAF", cn_vps_result: null, detail_verified: false, blocker_reason: "http_412_waf", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "412 WAF 拦截。"
+
+  - portal_id: soe-spic-espic
+    name: 国家电投电能 e 招采平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [energy_power, construction_epc]
+    primary_domain: ebid.espic.com.cn
+    alt_domains: [ebid.dlnyzb.com]
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ebid.espic.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "dlnyzb HTTP 429; espic 1,746B JS challenge", cn_vps_result: null, detail_verified: false, blocker_reason: "http_429_and_js_challenge", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "429 限流 + JS 挑战，严禁绕过。"
+
+  - portal_id: soe-cnooc
+    name: 中国海油采办业务管理与交易系统
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [oil_chem_mining, construction_epc]
+    primary_domain: buy.cnooc.com.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://buy.cnooc.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 401 Authorization Required", cn_vps_result: null, detail_verified: false, blocker_reason: "http_401_auth_required", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "直接返回 401 需认证。"
+
+  - portal_id: soe-minmetals
+    name: 中国五矿集团有限公司供应链管理平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [oil_chem_mining, construction_epc]
+    primary_domain: ec.minmetals.com.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ec.minmetals.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "Redirects to /logonAction.do (login gate)", cn_vps_result: null, detail_verified: false, blocker_reason: "login_wall_redirect", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "首页强制跳登录页。"
+
+  - portal_id: soe-chinalco
+    name: 中国铝业集团电子招投标平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [oil_chem_mining, construction_epc]
+    primary_domain: eb.chinalco.com.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://eb.chinalco.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 403 Forbidden", cn_vps_result: null, detail_verified: false, blocker_reason: "http_403_waf", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "403 拒绝。"
+
+  - portal_id: soe-chinatelecom
+    name: 中国电信阳光采购网
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [telecom, it_security]
+    primary_domain: caigou.chinatelecom.com.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://caigou.chinatelecom.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "2,216B obfuscated JS WAF (/confuse/...)", cn_vps_result: null, detail_verified: false, blocker_reason: "obfuscated_js_waf", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "混淆 JS WAF 拦截，严禁绕过。"
+
+  - portal_id: soe-chinaunicom
+    name: 中国联通合作方自服务门户（招投标）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [telecom, it_security]
+    primary_domain: www.chinaunicombidding.cn
+    alt_domains: []
+    status: deferred_access_review
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: auth_or_challenge_gated, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.chinaunicombidding.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 412 Precondition Failed WAF", cn_vps_result: null, detail_verified: false, blocker_reason: "http_412_waf", recheck_after: "2027-03-01" }
+    priority: none
+    notes: "412 WAF 拦截。"
+
+  - portal_id: soe-crc-huarun
+    name: 华润集团守正电子招标采购平台
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "440000", province_name: 广东省, city_name: 深圳市, economic_zone: greater_bay }
+    verticals: [medical_equipment, pharma_consumables, energy_power, construction_epc]
+    primary_domain: szecp.crc.com.cn
+    alt_domains: []
+    status: blocked
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: blocked, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://szecp.crc.com.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 502 Bad Gateway", cn_vps_result: "HTTP 502 Bad Gateway", detail_verified: false, blocker_reason: "http_502_upstream", recheck_after: "2027-01-15" }
+    priority: none
+    notes: "本地与国内 VPS 均返回 502。"
+
+  - portal_id: soe-sinopharm
+    name: 国药集团招采/医药采购平台
+    tier: L1_national_soe
+    track: pharma_med
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [pharma_consumables, medical_equipment]
+    primary_domain: sinopharmzc.com
+    alt_domains: []
+    status: blocked
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: blocked, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://sinopharmzc.com/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-06", local_mac_result: "TLS EOF", cn_vps_result: "HTTP timeout (10s)", detail_verified: false, blocker_reason: "timeout_on_cn_vps", recheck_after: "2027-01-15" }
+    priority: none
+    notes: "本地 TLS 断连、国内 VPS 超时；后续可按域名核查新址。"
+
+  # --- 待探高价值央企空位 ---
+  - portal_id: soe-cscec-yzw-backlog
+    name: 中国建筑云筑网公开招标（待探空位）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [construction_epc, general_goods_services]
+    primary_domain: www.yzw.cn
+    alt_domains: []
+    status: unprobed
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: unknown, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://www.yzw.cn/", list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: null, local_mac_result: null, cn_vps_result: null, detail_verified: false, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "房建市政总包头部央企（中建集团）物资与分包平台，待探。"
+
+  - portal_id: soe-crrc-avic-cofco-backlog
+    name: 中国中车 / 中航工业 / 中粮 / 航天科工采招平台（待探空位）
+    tier: L1_national_soe
+    track: soe_ecp
+    region: { province_code: "000000", province_name: 全国, city_name: null, economic_zone: national }
+    verticals: [transport_water, general_goods_services, it_security]
+    primary_domain: ec.crrcgc.cc
+    alt_domains: []
+    status: unprobed
+    linked_source_id: null
+    tech: { engine_family: unknown, access_mode: unknown, channels: { tender: null, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: null, list_url: null, list_method: null, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: null, local_mac_result: null, cn_vps_result: null, detail_verified: false, blocker_reason: null, recheck_after: null }
+    priority: P3
+    notes: "制造与装备央企待探空位。"

@@ -35,12 +35,12 @@ sources:
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 6}
   - source_id: ccgp-central-public-tenders
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.ccgp_html:CentralPublicTenders
     access: {min_interval_seconds: 5, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 180, lookback_days: 1, max_pages: 25, backfill_max_pages: 25}
   - source_id: hubei-government-procurement-homepage
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.ccgp_html:HubeiGovernmentProcurement
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 60, lookback_days: 1, max_pages: 1, backfill_max_pages: 1}
@@ -76,12 +76,12 @@ sources:
              tls_legacy_renegotiation: true}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 12}
   - source_id: shaanxi-ggzy-construction
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.regional_works:ShaanxiWorks
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 12}
   - source_id: shaanxi-government-procurement
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.regional_works:ShaanxiGovernmentProcurement
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 180, lookback_days: 1, max_pages: 2, backfill_max_pages: 2}
@@ -170,12 +170,12 @@ sources:
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 6}
   - source_id: luzhou-ggzy-tzgg
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.trade_api:LuzhouNotices
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 5, backfill_max_pages: 30}
   - source_id: m2-bid-list
-    admission: active
+    admission: staged
     handler: miaoqia_pack_procurement.sources.trade_api:M2BidList
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30,
              attachment_origins: [https://guangzc-pd-file.obs.cn-north-1.myhuaweicloud.com]}
