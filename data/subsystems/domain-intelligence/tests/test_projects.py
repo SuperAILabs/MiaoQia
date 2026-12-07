@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.9.3"
+    assert projects.RULE == "procurement-project@0.9.4"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -1251,5 +1251,71 @@ def test_wave10a_projects_budget_dedupe_subprojects_and_award_rollup(plane):
     )
     body_unconf_aw = projects._build_project_body([unconf_aw], "pp_" + "Z" * 26)
     assert body_unconf_aw["award_amount"]["value"] == "1250000"
+
+
+def test_wave11a2_intralot_winner_dedup_rebid_non_split_and_amendment_lot():
+    """Wave 11A-2: deduplicate intra-lot repeat winners/contracts, avoid (二次) stem split, and materialize amended single lots."""
+    prov = {"confidence": 0.9, "evidence_ref": "ev_" + "A" * 26}
+
+    def mk(nid: str, ntype: str, title: str, *, pub: str, lots: list | None = None, contract: dict | None = None):
+        out = {
+            "id": "ntc_" + nid * 26,
+            "version": 1,
+            "observed_at": pub,
+            "published_at": {"value": pub, "prov": prov},
+            "notice_type": ntype,
+            "title": {"value": title, "prov": prov},
+            "buyer": {"name_raw": "测试采购单位", "prov": prov},
+            "lots": lots or [],
+        }
+        if contract is not None:
+            out["contract"] = contract
+        return out
+
+    # 1. pp_01M97TN2GRF7PKBR2XX19ZVT6B pattern: 3 contract notices for the same company on 1 lot -> 1 winner row, 1x award_amount
+    c1 = mk("A", "contract", "常州某地块施工总承包合同", pub="2026-11-01T09:00:00Z",
+            lots=[{"lot_key": "1", "name": {"value": "常州某地块施工总承包", "prov": prov}}],
+            contract={"supplier": {"name_raw": "常州二建建设有限公司", "prov": prov}, "amount": {"value": "147691737.47", "currency": "CNY", "prov": prov}})
+    c2 = mk("B", "contract", "常州某地块施工总承包合同补充", pub="2026-11-02T09:00:00Z",
+            lots=[{"lot_key": "1", "name": {"value": "常州某地块施工总承包", "prov": prov},
+                   "bid_results": [{"id": "bdr_" + "B" * 26, "stage": "award", "is_winner": True, "price_kind": "total",
+                                    "bidder": {"name_raw": "常州二建建设有限公司", "prov": prov},
+                                    "price": {"value": "147691737.47", "currency": "CNY", "prov": prov}}]}],
+            contract={"supplier": {"name_raw": "常州二建建设有限公司", "prov": prov}, "amount": {"value": "147691737.47", "currency": "CNY", "prov": prov}})
+    c3 = mk("C", "contract", "常州某地块施工总承包合同补充二", pub="2026-11-03T09:00:00Z",
+            lots=[{"lot_key": "1", "name": {"value": "常州某地块施工总承包", "prov": prov},
+                   "bid_results": [{"id": "bdr_" + "C" * 26, "stage": "award", "is_winner": True, "price_kind": "total",
+                                    "bidder": {"name_raw": "常州二建建设有限公司", "prov": prov},
+                                    "price": {"value": "147691737.47", "currency": "CNY", "prov": prov}}]}],
+            contract={"supplier": {"name_raw": "常州二建建设有限公司", "prov": prov}, "amount": {"value": "147691737.47", "currency": "CNY", "prov": prov}})
+    b_dup = projects._build_project_body([c1, c2, c3], "pp_" + "A" * 26)
+    assert len(b_dup["lots"]) == 1
+    assert len(b_dup["lots"][0]["winners"]) == 1
+    assert b_dup["lots"][0]["winners"][0]["price"]["value"] == "147691737.47"
+    assert b_dup["award_amount"]["value"] == "147691737.47"
+
+    # 2. (二次) rebid notice + contract notice must NOT split into 2 lots
+    rebid_aw = mk("D", "award", "某市新能源项目——基础服务平台建设工程（二次）", pub="2026-11-05T09:00:00Z",
+                  lots=[{"lot_key": "1", "name": {"value": "基础服务平台建设工程（二次）", "prov": prov},
+                         "bid_results": [{"id": "bdr_" + "D" * 26, "stage": "award", "is_winner": True, "price_kind": "total",
+                                          "bidder": {"name_raw": "中电信数智科技有限公司", "prov": prov},
+                                          "price": {"value": "8456000", "currency": "CNY", "prov": prov}}]}])
+    orig_ctr = mk("E", "contract", "某市新能源项目——基础服务平台建设工程合同", pub="2026-11-10T09:00:00Z",
+                  lots=[{"lot_key": "1"}],
+                  contract={"supplier": {"name_raw": "中电信数智科技有限公司", "prov": prov}, "amount": {"value": "8456000", "currency": "CNY", "prov": prov}})
+    b_rebid = projects._build_project_body([rebid_aw, orig_ctr], "pp_" + "D" * 26)
+    assert len(b_rebid["lots"]) == 1
+    assert len(b_rebid["lots"][0]["winners"]) == 1
+    assert b_rebid["lots"][0]["award_amount"]["value"] == "8456000"
+
+    # 3. Tender omitting lot_name + amendment carrying confirmed lot_name -> materialize 1 canonical lot instead of lots=[]
+    t_noname = mk("F", "tender", "城乡居民养老保险信息系统村级平台建设招标公告", pub="2026-11-01T09:00:00Z",
+                  lots=[{"lot_key": "1", "consortium_allowed": False}])
+    a_named = mk("G", "amendment", "城乡居民养老保险信息系统村级平台建设更正公告", pub="2026-11-03T09:00:00Z",
+                 lots=[{"lot_key": "1", "name": {"value": "城乡居民养老保险信息系统村级平台建设", "prov": prov}}])
+    b_amend = projects._build_project_body([t_noname, a_named], "pp_" + "F" * 26)
+    assert len(b_amend["lots"]) == 1
+    assert b_amend["lots"][0]["name"]["value"] == "城乡居民养老保险信息系统村级平台建设"
+    assert b_amend["lots"][0]["consortium_allowed"] is False
 
 

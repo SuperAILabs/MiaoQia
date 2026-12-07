@@ -36,7 +36,7 @@ from ..domain.notice_projection import (
 )
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.9.3"
+RULE = "procurement-project@0.9.4"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -270,6 +270,9 @@ _SUBPROJECT_SPLIT_RE = re.compile(r"(?<=[\u4e00-\u9fff）)])\s*(?:--+|—+|-|：
 _SUBPROJECT_NOISE_STEM_RE = re.compile(
     r"^(?:第?[一二三四五六七八九十0-9]+(?:次|期|标[包段])|二次|三次|重招|重新招标|更正|变更|澄清|补遗|答疑|延期|暂停|终止|废标|流标|补充|说明|附件)"
 )
+_REBID_STEM_TAG_RE = re.compile(
+    r"(?:\s*[（(]\s*(?:第?[一二三四五六七八九十\d]+次|二次|三次|重招|重新招标|重新采购)\s*[）)])+$"
+)
 
 
 def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
@@ -290,7 +293,8 @@ def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
         parts = _SUBPROJECT_SPLIT_RE.split(work, maxsplit=1)
         if len(parts) != 2:
             continue
-        prefix, stem = parts[0].strip(), parts[1].strip()
+        prefix = parts[0].strip()
+        stem = _REBID_STEM_TAG_RE.sub("", parts[1].strip()).strip()
         if len(prefix) < 6 or len(stem) < 4 or _SUBPROJECT_NOISE_STEM_RE.match(stem):
             continue
         by_prefix.setdefault(prefix, []).append((m["id"], stem))
@@ -645,6 +649,7 @@ def _merge_lot_member_fields(
             }
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
         br_key = (br.get("stage"), bidder_name, br.get("rank"))
+        norm_w_key = re.sub(r"[\s()（）]+", "", bidder_name)
         if br.get("stage") == "candidate":
             if br_key not in entry["_cand_seen"]:
                 entry["_cand_seen"].add(br_key)
@@ -654,8 +659,33 @@ def _merge_lot_member_fields(
                 entry["_short_seen"].add(br_key)
                 entry["_shortlist"].append(br)
         elif br.get("stage") == "award" and br.get("is_winner", True):
-            if br_key not in entry["_win_seen"]:
+            existing_idx = entry["_win_by_name"].get(norm_w_key) if norm_w_key else None
+            if existing_idx is not None:
+                prev_w = entry["_winners"][existing_idx]
+                updated = dict(prev_w)
+                changed = False
+                if updated.get("price") is None and br.get("price") is not None:
+                    updated["price"] = br["price"]
+                    for pk in ("price_kind", "price_kind_prov"):
+                        if pk in br:
+                            updated[pk] = br[pk]
+                    changed = True
+                if br.get("consortium_members"):
+                    prev_m = list(updated.get("consortium_members") or ())
+                    prev_m_names = {((cm.get("name_raw") or "").strip()) for cm in prev_m if isinstance(cm, dict)}
+                    added_m = [
+                        cm for cm in br["consortium_members"]
+                        if isinstance(cm, dict) and ((cm.get("name_raw") or "").strip()) not in prev_m_names
+                    ]
+                    if added_m:
+                        updated["consortium_members"] = prev_m + added_m
+                        changed = True
+                if changed:
+                    entry["_winners"][existing_idx] = updated
+            elif br_key not in entry["_win_seen"]:
                 entry["_win_seen"].add(br_key)
+                if norm_w_key:
+                    entry["_win_by_name"][norm_w_key] = len(entry["_winners"])
                 if is_flattened_default_award:
                     entry["_flat_win_indices"].add(len(entry["_winners"]))
                 entry["_winners"].append(br)
@@ -667,11 +697,15 @@ def _merge_lot_member_fields(
         sup_name = (sup.get("name_raw") or "").strip() if isinstance(sup, dict) else ""
         if sup_name and not any(
             ((w.get("bidder") or {}).get("name_raw") or "").strip() == sup_name
+            or ((w.get("bidder") or {}).get("name_raw") or "").strip().startswith((sup_name + "（", sup_name + "("))
             for w in entry["_winners"]
         ):
+            norm_sup_key = re.sub(r"[\s()（）]+", "", sup_name)
             br_key = ("contract_supplier", sup_name, None)
-            if br_key not in entry["_win_seen"]:
+            if br_key not in entry["_win_seen"] and (not norm_sup_key or norm_sup_key not in entry["_win_by_name"]):
                 entry["_win_seen"].add(br_key)
+                if norm_sup_key:
+                    entry["_win_by_name"][norm_sup_key] = len(entry["_winners"])
                 entry["_winners"].append({
                     "id": _deterministic_bdr_id(f"{entry['id']}|{sup_name}"),
                     "stage": "award",
@@ -804,6 +838,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 "_cand_seen": set(),
                 "_winners": [],
                 "_win_seen": set(),
+                "_win_by_name": {},
                 "_flat_win_indices": set(),
                 "_shortlist": [],
                 "_short_seen": set(),
@@ -914,6 +949,18 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     member_disc=single_lot_discs.get(m["id"]),
                 )
 
+    # Pass 3: if all confirmed lot structures live on default-1 single-lot amendments while the
+    # underlying tender omitted lot_name, synthesize one canonical lot "1" instead of returning lots=[].
+    if len(grouped) == 0 and unconfirmed_single_lots:
+        if any(_is_confirmed_notice_lot(l, 1) for _, l in unconfirmed_single_lots):
+            only_entry = _get_or_create_group("k:1", "1", None)
+            for m, l in unconfirmed_single_lots:
+                _merge_lot_member_fields(
+                    only_entry, touching["k:1"], m, l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=single_lot_discs.get(m["id"]),
+                )
+
     if len(grouped) >= 2:
         for fgkey, fentry in grouped.items():
             flat_idxs = fentry["_flat_win_indices"]
@@ -942,6 +989,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         entry.pop("_cand_seen")
         wins = entry.pop("_winners")
         entry.pop("_win_seen")
+        entry.pop("_win_by_name")
         entry.pop("_flat_win_indices")
         shorts = entry.pop("_shortlist")
         entry.pop("_short_seen")

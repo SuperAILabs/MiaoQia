@@ -989,4 +989,37 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 	if _, hasAuth := lNeg.Items[0]["authorization_required"]; hasAuth {
 		t.Fatalf("expected authorization_required omitted on negated OEM auth, got %+v", lNeg.Items[0])
 	}
+
+	// Wave 11A-2: 3 intra-lot repeat entries for the same company with distinct IDs MUST deduplicate to 1x price (never 2x!)
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["stage"] = "contracted"
+		fact["award_amount"] = map[string]any{"value": "147691737.47", "currency": "CNY"}
+		fact["lots"] = []any{
+			map[string]any{
+				"id":      "lot_01AAAAAAAAAAAAAAAAAAAAAAA9",
+				"lot_key": "1",
+				"winners": []any{
+					map[string]any{"id": "bdr_1", "bidder": map[string]any{"name_raw": "常州二建建设有限公司"}},
+					map[string]any{"id": "bdr_2", "stage": "award", "is_winner": true, "price_kind": "total", "price": map[string]any{"value": "147691737.47", "currency": "CNY"}, "bidder": map[string]any{"name_raw": "常州二建建设有限公司"}},
+					map[string]any{"id": "bdr_3", "stage": "award", "is_winner": true, "price_kind": "total", "price": map[string]any{"value": "147691737.47", "currency": "CNY"}, "bidder": map[string]any{"name_raw": "常州二建建设有限公司"}},
+				},
+				"award_amount": map[string]any{"value": "147691737.47", "currency": "CNY"},
+			},
+		}
+	}
+	sDupLot, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(sDupLot.Items) != 1 {
+		t.Fatalf("wave11a2 intra-lot dedup summary failed: %+v err=%v", sDupLot, err)
+	}
+	wDup, _ := sDupLot.Items[0]["winners"].([]any)
+	if len(wDup) != 1 {
+		t.Fatalf("expected 1 deduplicated winner row, got %+v", wDup)
+	}
+	if priceMap, _ := wDup[0].(map[string]any)["price"].(map[string]any); priceMap == nil || priceMap["value"] != "147691737.47" {
+		t.Fatalf("expected non-doubled 1x winner price 147691737.47, got %+v", wDup[0])
+	}
 }

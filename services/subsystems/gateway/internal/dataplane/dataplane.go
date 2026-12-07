@@ -834,6 +834,60 @@ func mergeNormalizedConsortiumMembers(leadName string, existingRaw any, incoming
 	return merged, len(merged) > before
 }
 
+func dedupeSingleLotWinners(rawEntries []any) []any {
+	var out []any
+	idxByName := map[string]int{}
+	seenIDs := map[string]bool{}
+	for _, entryRaw := range rawEntries {
+		entry, ok := entryRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if idStr, _ := entry["id"].(string); idStr != "" {
+			if seenIDs[idStr] {
+				continue
+			}
+			seenIDs[idStr] = true
+		}
+		leadName, normalized, hasNamed := normalizeBidRow(entry)
+		if !hasNamed {
+			out = append(out, entry)
+			continue
+		}
+		if prevIdx, exists := idxByName[leadName]; exists {
+			prev, _ := out[prevIdx].(map[string]any)
+			if prev == nil {
+				continue
+			}
+			cloned := make(map[string]any, len(prev))
+			for k, v := range prev {
+				cloned[k] = v
+			}
+			changed := false
+			if _, hasOldPrice := usableTotalPrice(prev); !hasOldPrice {
+				if newPrice, okNew := usableTotalPrice(normalized); okNew {
+					cloned["price"] = newPrice
+					if pk, okPK := normalized["price_kind"].(string); okPK && pk != "" {
+						cloned["price_kind"] = pk
+					}
+					changed = true
+				}
+			}
+			if mergedMembers, added := mergeNormalizedConsortiumMembers(leadName, prev["consortium_members"], normalized["consortium_members"]); added {
+				cloned["consortium_members"] = mergedMembers
+				changed = true
+			}
+			if changed {
+				out[prevIdx] = cloned
+			}
+			continue
+		}
+		idxByName[leadName] = len(out)
+		out = append(out, normalized)
+	}
+	return out
+}
+
 func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[string]bool, rawEntries []any) []any {
 	for _, entryRaw := range rawEntries {
 		entry, ok := entryRaw.(map[string]any)
@@ -1026,7 +1080,7 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			continue
 		}
 		if lotWinners, ok := lot["winners"].([]any); ok {
-			winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, lotWinners)
+			winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, dedupeSingleLotWinners(lotWinners))
 		}
 		if lotCandidates, ok := lot["candidates"].([]any); ok {
 			candidates = appendExpandedBidders(candidates, seenCandidates, lotCandidates, true)
@@ -1097,6 +1151,21 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 	var awardTopAmounts []map[string]any
 	var contractAmounts []map[string]any
 	seenContractAmts := map[string]bool{}
+	seenWinnerPriceKeys := map[string]bool{}
+	normMoneyKey := func(pr map[string]any) string {
+		cur, _ := pr["currency"].(string)
+		val, _ := pr["value"].(string)
+		trimmedVal := strings.TrimSpace(val)
+		if r, okRat := new(big.Rat).SetString(trimmedVal); okRat {
+			s := r.FloatString(6)
+			s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+			if s == "" {
+				s = "0"
+			}
+			trimmedVal = s
+		}
+		return strings.TrimSpace(cur) + "|" + trimmedVal
+	}
 
 	for i := len(refs) - 1; i >= 0; i-- {
 		r := refs[i]
@@ -1171,14 +1240,30 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 					if hasWin && !isWin {
 						continue
 					}
-					if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
-						if pr, ok := br["price"].(map[string]any); ok {
+					winEntry := br
+					if pr, ok := br["price"].(map[string]any); ok {
+						if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
+							lead, _, hasLead := normalizeBidRow(br)
 							if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
-								awardPrices = append(awardPrices, pr)
+								wKey := lead + "|" + normMoneyKey(pr)
+								if hasLead && seenWinnerPriceKeys[wKey] {
+									cloned := make(map[string]any, len(br))
+									for k, v := range br {
+										if k != "price" {
+											cloned[k] = v
+										}
+									}
+									winEntry = cloned
+								} else {
+									if hasLead {
+										seenWinnerPriceKeys[wKey] = true
+									}
+									awardPrices = append(awardPrices, pr)
+								}
 							}
 						}
 					}
-					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{br})
+					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{winEntry})
 				}
 			}
 			if len(awardPrices) == noticePriceCountBefore {
