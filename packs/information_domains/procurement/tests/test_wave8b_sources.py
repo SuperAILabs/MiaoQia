@@ -19,10 +19,12 @@ from miaoqia_pack_procurement.sources.jiangsu_epoint import (
     jiangsu_ggzy_html,
 )
 from miaoqia_pack_procurement.sources.soe_and_north_html import (
+    BeijingGgzy,
     ChinaTenderSoe,
     ChnEnergyBidding,
     CsgBiddingSoe,
     ShijiazhuangGgzy,
+    beijing_ggzy_html,
     china_tender_html,
     chnenergy_bidding_html,
     csg_bidding_html,
@@ -444,3 +446,61 @@ def test_wave9a_zcy_unit_brackets_shanghai_contracts_and_soe_sjz_channels():
         assert [r.source_key for r in lpage.refs] == [exp_key]
         (dfetch,) = handler_obj.detail_fetches(chan, lpage.refs[0])
         assert dfetch.request.url == exp_url
+
+
+def test_beijing_ggzy_list_pager_and_detail_extraction():
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+
+    entry = sources.catalog(PACKS)[BeijingGgzy.source_id]
+    assert entry.admission == "active"
+    bj = entry.declaration.handler
+    assert isinstance(bj, BeijingGgzy)
+
+    req1 = bj.list_request("gp-awards", Window(DAY, DAY), 1)
+    assert urlsplit(req1.url).path == "/jyxxzbjggg/index.html"
+    req2 = bj.list_request("gp-awards", Window(DAY, DAY), 2)
+    assert urlsplit(req2.url).path == "/jyxxzbjggg/index_2.html"
+
+    list_html = (
+        "<html><body>"
+        "<ul class='article-listjy2'>"
+        "<li><a href='/jyxxzbjggg/20261207/5814846.html'>市级部门对外联系电话云客服系统服务中标公告</a><span>2026-12-07</span></li>"
+        "</ul>"
+        "<a href='###' onclick=\"location.href=encodeURI('index_2.html');\">下一页</a>"
+        "</body></html>"
+    ).encode("utf-8")
+    page = bj.parse_list("gp-awards", FetchResponse(200, "text/html", list_html, req1.url))
+    assert page.has_next is True
+    assert page.reported_page == 1
+    assert [(r.source_key, r.published) for r in page.refs] == [("jyxxzbjggg-5814846", DAY)]
+    (df,) = bj.detail_fetches("gp-awards", page.refs[0])
+    assert df.request.url == "https://ggzyfw.beijing.gov.cn/jyxxzbjggg/20261207/5814846.html"
+
+    detail_raw = (
+        "<html><body>"
+        "<div class='div-title'>\n市级部门对外联系电话云客服系统服务中标公告\n"
+        "<br><p>交易项目编号：S110000C005100399002</p></div>"
+        "<div class='div-title2'>发布时间：2026-12-07 &nbsp;&nbsp;浏览次数：<span>0</span></div>"
+        "<div class='newsCon'>"
+        "<style>.lc-table th { width: 180px; }</style>"
+        "<script>var x = 1;</script>"
+        "<p>一、项目编号：11000026210200177136-XM001</p>"
+        "<p>二、项目名称：市级部门对外联系电话云客服系统服务</p>"
+        "<p>采购人信息 名称：北京市政务服务和数据管理局</p>"
+        "<table><tr><th>供应商名称</th><th>中标金额</th></tr>"
+        "<tr><td>中国联合网络通信有限公司北京市分公司</td><td>61万元</td></tr></table>"
+        "</div></body></html>"
+    ).encode("utf-8")
+    bj.check_detail(FetchResponse(200, "text/html", detail_raw, df.request.url))
+    rendered = beijing_ggzy_html(detail_raw)
+    assert "<h1>市级部门对外联系电话云客服系统服务中标公告</h1>" in rendered
+    assert "发布时间：2026-12-07" in rendered
+    assert ".lc-table th" not in rendered and "var x = 1" not in rendered
+
+    ex = ResultNoticeExtractor()
+    doc = Document(html_to_document(rendered, "snp_01JXYZ000000000000000000B9"))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    assert res.facts[0]["buyer"]["name_raw"] == "北京市政务服务和数据管理局"
+    assert res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "中国联合网络通信有限公司北京市分公司"

@@ -665,6 +665,7 @@ func isSixDigits(s string) bool {
 var sourceFallbackRegion = map[string]string{
 	"anhui-ggzy-construction":               "340000",
 	"anhui-government-procurement-spa":      "340000",
+	"beijing-ggzy":                          "110000",
 	"changzhou-ggzy":                        "320400",
 	"chongqing-ggzy-trade-014":              "500000",
 	"guangxi-government-procurement":        "450000",
@@ -696,6 +697,7 @@ var sourceFallbackRegion = map[string]string{
 	"xinjiang-government-procurement-home":  "650000",
 	"xuzhou-ggzy":                           "320300",
 	"ygcgfwpt-transaction":                  "361100",
+	"zhejiang-government-procurement":       "330000",
 }
 
 func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {

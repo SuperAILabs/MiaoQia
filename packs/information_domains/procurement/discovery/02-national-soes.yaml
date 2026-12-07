@@ -187,11 +187,11 @@ portals:
     verticals: [energy_power, construction_epc, it_security, general_goods_services]
     primary_domain: eps.ctg.com.cn
     alt_domains: []
-    status: ready_cn_verified
+    status: deferred_access_review
     linked_source_id: null
     tech:
       engine_family: custom_html
-      access_mode: http_html
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
       endpoints:
         home_url: https://eps.ctg.com.cn/
@@ -200,14 +200,14 @@ portals:
         detail_url_pattern: "https://eps.ctg.com.cn/cms/channel/1ywgg{1..5}/{id}.htm"
         sample_detail_url: https://eps.ctg.com.cn/cms/channel/1ywgg1/240643507.htm
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-07"
       local_mac_result: "HTTP 200 static HTML (3,510 chars)"
-      cn_vps_result: "LIST HTTP 200 (26,180B) -> DETAIL HTTP 200 (3,514 chars)"
-      detail_verified: true
-      blocker_reason: null
-      recheck_after: null
-    priority: P0
-    notes: "1ywgg1(招标)/2(变更)/3(候选人)/4(中标结果)/5(资审) 全阶段静态页完整无门禁。"
+      cn_vps_result: "UrllibTransport/curl ConnectionResetError(104) on 2026-12-07 (HTTPS/HTTP/TLS1.2)"
+      detail_verified: false
+      blocker_reason: "cn_vps_tcp_connection_reset"
+      recheck_after: "2027-01-15"
+    priority: P1
+    notes: "2026-12-07 CN VPS UrllibTransport 与 curl 均出现 ConnectionResetError(104) 对端重置；按门禁政策转入 deferred_access_review 定期复核。"
 
   - portal_id: soe-chnenergy
     name: 国家能源招标网（国能 e 招）

@@ -168,3 +168,12 @@ class GuizhouGovernmentProcurement(_ZcyPortalBase):
     origin = "http://www.ccgp-guizhou.gov.cn"
     list_variant = "front_es"
     channels = ("ZcyAnnouncement3", "ZcyAnnouncement4", "ZcyAnnouncement5", "ZcyAnnouncement6", "ZcyAnnouncement3012")
+
+
+class ZhejiangGovernmentProcurement(_ZcyPortalBase):
+    """浙江省政府采购网（Gateway Portal 变体，使用浙江专属 categoryCode）。"""
+
+    source_id = "zhejiang-government-procurement"
+    origin = "https://zfcg.czt.zj.gov.cn"
+    list_variant = "portal"
+    channels = ("110-188043", "110-684034", "110-511933", "110-631167", "110-220627")

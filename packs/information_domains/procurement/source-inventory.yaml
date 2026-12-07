@@ -19,6 +19,14 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: beijing-ggzy
+  name: 北京市公共资源交易服务平台
+  base_url: https://ggzyfw.beijing.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
 - source_id: bfjsjt-tender
   name: 新疆北方建设集团招标采购平台
   base_url: http://zb.bfjsjt.com/
@@ -440,3 +448,11 @@ sources:
   readiness_gap: authorized_login_required
   owner: 数据负责人
   priority: pending_review
+- source_id: zhejiang-government-procurement
+  name: 浙江政府采购网
+  base_url: https://zfcg.czt.zj.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0

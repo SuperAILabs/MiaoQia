@@ -206,6 +206,11 @@ class _PaginatedHtmlBoard:
                     if child.tail and "\n" in child.tail:
                         child.tail = re.sub(r"[ \t\r\n]+", " ", child.tail)
 
+        prefix_parts = cls._body_prefix_parts(doc, body)
+        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+
+    @classmethod
+    def _body_prefix_parts(cls, doc: HtmlElement, body: HtmlElement) -> list[str]:
         prefix_parts: list[str] = []
         if not body.xpath(".//h1|.//h2|.//h3"):
             for xp in cls.heading_xpaths:
@@ -214,7 +219,7 @@ class _PaginatedHtmlBoard:
                 if heading:
                     prefix_parts.append(f"<h1>{escape(heading)}</h1>")
                     break
-        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+        return prefix_parts
 
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)
@@ -305,7 +310,67 @@ class ChnEnergyBidding(_PaginatedHtmlBoard):
         return int(match.group(1)) if match is not None else None
 
 
+class BeijingGgzy(_PaginatedHtmlBoard):
+    """北京市公共资源交易服务平台（政府采购+工程建设静态HTML列表与正文）。"""
+
+    source_id = "beijing-ggzy"
+    origin = "https://ggzyfw.beijing.gov.cn"
+    page_size = 10
+    channel_bases = {
+        "gp-awards": "/jyxxzbjggg",
+        "construction-awards": "/jyxxzbgg",
+        "construction-candidates": "/jyxxzbhxrgs",
+        "gp-tenders": "/jyxxcggg",
+        "construction-tenders": "/jyxxggjtbyqs",
+        "gp-amendments": "/jyxxgzsx",
+        "construction-amendments": "/jyxxgcjsgzgg",
+    }
+    row_xpath = "//ul[contains(concat(' ', normalize-space(@class), ' '), ' article-listjy2 ')]/li"
+    detail_path_pattern = re.compile(r"/(?P<category>jyxx[a-z0-9]+)/20\d{6}/(?P<notice_id>[0-9]{1,20})\.html")
+    body_class_tokens = ("newsCon",)
+    strip_xpaths = (".//style", ".//script")
+
+    def _page_filename(self, page: int) -> str:
+        return "index.html" if page == 1 else f"index_{page}.html"
+
+    def _page_from_path(self, channel: str, path: str) -> int | None:
+        base = re.escape(self._channel_base(channel))
+        if re.fullmatch(rf"{base}/index\.html", path):
+            return 1
+        match = re.fullmatch(rf"{base}/index_([1-9][0-9]{{0,5}})\.html", path)
+        return int(match.group(1)) if match is not None else None
+
+    @classmethod
+    def _body_prefix_parts(cls, doc: HtmlElement, body: HtmlElement) -> list[str]:
+        parts: list[str] = []
+        title = ""
+        for node in doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' div-title ')]"):
+            direct = " ".join((node.text or "").split())
+            if direct:
+                title = direct
+                break
+            lines = [ln.strip() for ln in visible_text(node).splitlines() if ln.strip()]
+            for ln in lines:
+                cleaned = re.sub(r"交易项目编号[：:].*$", "", ln).strip()
+                if cleaned:
+                    title = cleaned
+                    break
+            if title:
+                break
+        if title and not body.xpath(".//h1"):
+            parts.append(f"<h1>{escape(title)}</h1>")
+
+        if "发布时间" not in visible_text(body):
+            for node in doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' div-title2 ')]"):
+                meta_text = " ".join(visible_text(node).split())
+                if (m := re.search(r"发布时间[：:]\s*(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", meta_text)):
+                    parts.append(f"<p>发布时间：{escape(m.group(1))}</p>")
+                    break
+        return parts
+
+
 china_tender_html = ChinaTenderSoe().to_html
 csg_bidding_html = CsgBiddingSoe().to_html
 shijiazhuang_ggzy_html = ShijiazhuangGgzy().to_html
 chnenergy_bidding_html = ChnEnergyBidding().to_html
+beijing_ggzy_html = BeijingGgzy().to_html

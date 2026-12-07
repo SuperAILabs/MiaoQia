@@ -40,7 +40,7 @@ def test_operator_report_connection_failure_has_fixed_output(monkeypatch, capsys
 def test_inventory_includes_every_source_without_activating_unverified_protocols():
     catalog = sources.catalog(REPO / "packs")
     current = sources.load(REPO / "packs")
-    assert len(catalog) == 50
+    assert len(catalog) == 52
     assert all(catalog[sid].admission == "active" for sid in current)
     assert catalog["ymzec-trade-info"].admission == "authorization_required"
     assert all(sid not in current for sid in catalog if catalog[sid].readiness != "capability_verified")

@@ -522,6 +522,7 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
 SOURCE_FALLBACK_REGION: dict[str, str] = {
     "anhui-ggzy-construction": "340000",
     "anhui-government-procurement-spa": "340000",
+    "beijing-ggzy": "110000",
     "changzhou-ggzy": "320400",
     "chongqing-ggzy-trade-014": "500000",
     "guangxi-government-procurement": "450000",
@@ -553,6 +554,7 @@ SOURCE_FALLBACK_REGION: dict[str, str] = {
     "xinjiang-government-procurement-home": "650000",
     "xuzhou-ggzy": "320300",
     "ygcgfwpt-transaction": "361100",
+    "zhejiang-government-procurement": "330000",
 }
 
 

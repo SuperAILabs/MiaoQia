@@ -18,6 +18,7 @@ from miaoqia_pack_procurement.sources.zcy_portal import (
     GuizhouGovernmentProcurement,
     ShanghaiGovernmentProcurement,
     ShanxiGovernmentProcurement,
+    ZhejiangGovernmentProcurement,
 )
 from miaoqia_pack_procurement.validation import validate
 
@@ -138,3 +139,66 @@ def test_zcy_detail_injects_publish_date_when_missing_from_body():
         },
     }).encode("utf-8")
     assert anhui_ccgp_html(raw_has_pub).count("发布时间") == 1
+
+
+def test_zhejiang_zcy_portal_adapter_and_award_extract():
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+
+    entry = sources.catalog(PACKS)[ZhejiangGovernmentProcurement.source_id]
+    assert entry.admission == "active"
+    handler = entry.declaration.handler
+    assert isinstance(handler, ZhejiangGovernmentProcurement)
+
+    req = handler.list_request("110-188043", Window(DAY, DAY), 1)
+    assert urlsplit(req.url).path == "/portal/category"
+    assert json.loads(req.json_body) == {"categoryCode": "110-188043", "pageNo": 1, "pageSize": 15}
+
+    aid = "38AA6aC/zKonbSpD3JmYmg=="
+    page = handler.parse_list(
+        "110-188043",
+        FetchResponse(
+            200,
+            "application/json",
+            json.dumps({
+                "success": True,
+                "result": {
+                    "data": {
+                        "data": [{"articleId": aid, "publishDate": PUB_MS, "title": "浙江省某医院医疗设备中标结果公告"}]
+                    }
+                },
+            }).encode("utf-8"),
+            req.url,
+        ),
+    )
+    (ref,) = page.refs
+    assert ref.source_key == aid
+    assert "38AA6aC%2FzKonbSpD3JmYmg%3D%3D" in ref.source_url
+    (df,) = handler.detail_fetches("110-188043", ref)
+    assert df.artifact_key == aid
+
+    detail_raw = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "articleId": aid,
+                "title": "浙江省某医院医疗设备中标结果公告",
+                "publishDate": PUB_MS,
+                "content": (
+                    "<p>一、项目编号：ZJZC-2026-001</p>"
+                    "<p>二、中标（成交）信息</p>"
+                    "<table><tr><th>供应商名称</th><th>中标金额（元）</th></tr>"
+                    "<tr><td>杭州精密医疗科技有限公司</td><td>2450000</td></tr></table>"
+                    "<p>采购人：浙江省某医院</p>"
+                ),
+            }
+        },
+    }).encode("utf-8")
+    handler.check_detail(FetchResponse(200, "application/json", detail_raw, df.request.url))
+    html = anhui_ccgp_html(detail_raw)
+    assert "发布时间：2025-12-05" in html
+    doc = Document(html_to_document(html, "snp_01JXYZ000000000000000000Z3"))
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    assert res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "杭州精密医疗科技有限公司"

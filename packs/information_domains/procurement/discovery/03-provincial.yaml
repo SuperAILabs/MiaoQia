@@ -11,12 +11,12 @@ portals:
     verticals: [construction_epc, gov_procurement, it_security, general_goods_services]
     primary_domain: ggzyfw.beijing.gov.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyfw.beijing.gov.cn/jyxx/index.html", list_url: "https://ggzyfw.beijing.gov.cn/jyxxzfcg/index.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 HTML hub (zero WAF; dynamic rows)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_subchannel_or_xhr_check", recheck_after: null }
-    priority: P1
-    notes: "零 WAF 拦阻，待查 /jyxxzfcg/ 与 /jyxxrjxx/ 子列表请求。"
+    status: active
+    linked_source_id: beijing-ggzy
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://ggzyfw.beijing.gov.cn/jyxx/index.html", list_url: "https://ggzyfw.beijing.gov.cn/jyxxzbjggg/index.html", list_method: GET, detail_url_pattern: "https://ggzyfw.beijing.gov.cn/{channel}/{YYYYMMDD}/{id}.html", sample_detail_url: "https://ggzyfw.beijing.gov.cn/jyxxzbjggg/20261207/5814846.html" } }
+    probes: { last_probed_at: "2026-12-07", local_mac_result: "HTTP 200 HTML hub (zero WAF)", cn_vps_result: "LIST HTTP 200 (article-listjy2, index_2.html pager) -> DETAIL HTTP 200 (div-title/div-title2/newsCon)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "零 WAF 拦阻，覆盖政采采购/更正/成交结果(/jyxxcggg,/jyxxgzsx,/jyxxzbjggg)与工程建设招标/更正/候选人/中标结果(/jyxxggjtbyqs,/jyxxgcjsgzgg,/jyxxzbhxrgs,/jyxxzbgg)。"
 
   - portal_id: prov-beijing-ccgp
     name: 北京市政府采购网
@@ -396,12 +396,12 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: zfcg.czt.zj.gov.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: zcy_json, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://zfcg.czt.zj.gov.cn/", list_url: "https://zfcg.czt.zj.gov.cn/portal/category", list_method: POST, detail_url_pattern: "https://zfcg.czt.zj.gov.cn/portal/detail?articleId={id}", sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "POST /portal/category 200 JSON (empty for standard categoryCode)", cn_vps_result: "HTTP 200 home (codes not inline in HTML)", detail_verified: false, blocker_reason: "needs_zj_specific_category_code", recheck_after: null }
+    status: active
+    linked_source_id: zhejiang-government-procurement
+    tech: { engine_family: zcy_json, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }, endpoints: { home_url: "https://zfcg.czt.zj.gov.cn/", list_url: "https://zfcg.czt.zj.gov.cn/portal/category", list_method: POST, detail_url_pattern: "https://zfcg.czt.zj.gov.cn/portal/detail?articleId={id}", sample_detail_url: "https://zfcg.czt.zj.gov.cn/portal/detail?articleId=38AA6aC%2FzKonbSpD3JmYmg%3D%3D" } }
+    probes: { last_probed_at: "2026-12-07", local_mac_result: "POST /portal/category 200 JSON", cn_vps_result: "POST /portal/category (110-188043 total=735583) + GET /portal/detail HTTP 200 (17.3KB content) via UrllibTransport", detail_verified: true, blocker_reason: null, recheck_after: null }
     priority: P0
-    notes: "政采云大本营，POST /portal/category 无 WAF；只需从前端 bundle 提取浙江实际 categoryCode 即可接入 ZCY 适配器。"
+    notes: "政采云大本营，已验证 110-188043(采购结果 735k)/110-684034(公开招标 430k)/110-511933(非公开)/110-631167(更正废标)/110-220627(合同 693k)，并结合 publishDate 注入。"
 
   # ==================== 12. 安徽省 (340000) ====================
   - portal_id: prov-anhui-ggzy

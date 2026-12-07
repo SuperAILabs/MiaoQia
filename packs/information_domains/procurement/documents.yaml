@@ -172,3 +172,11 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.soe_and_north_html:chnenergy_bidding_html
+  - source_id: zhejiang-government-procurement
+    live_parse: true
+    media_type: application/json
+    adapter: miaoqia_pack_procurement.documents:anhui_ccgp_html
+  - source_id: beijing-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:beijing_ggzy_html
