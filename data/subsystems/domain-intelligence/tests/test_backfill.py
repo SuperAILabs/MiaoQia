@@ -198,7 +198,7 @@ def test_wave4a_refresh_projects_and_current_notices_zero_token(plane, monkeypat
 
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
-        mp.setattr(projects, "compute_project_stage", lambda members: "terminated")
+        mp.setattr(projects, "compute_project_stage", lambda members, **kw: "terminated")
         mp.setattr(projects, "_selected_title_member", lambda members: members[-1])
         for rev in revs:
             # Use anhui-ggzy-construction so fallback region_code=340000 when location omitted.
@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@0.8.0"
+    assert projects.RULE == "procurement-project@0.9.0"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@0.8.0"
+    assert first["rule"] == "procurement-project@0.9.0"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)

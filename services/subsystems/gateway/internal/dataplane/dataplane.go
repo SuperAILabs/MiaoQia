@@ -620,47 +620,222 @@ func splitConsortiumOrgNames(raw string) []string {
 	return dst
 }
 
-func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any) []any {
+type expandedBidderItem struct {
+	name  string
+	entry map[string]any
+}
+
+func cloneEntryWithBidder(entry map[string]any, bidderMap map[string]any, stripOrgID bool, dropConsortium bool) map[string]any {
+	cloned := make(map[string]any, len(entry))
+	for k, v := range entry {
+		if dropConsortium && k == "consortium_members" {
+			continue
+		}
+		cloned[k] = v
+	}
+	clonedBidder := make(map[string]any, len(bidderMap))
+	for k, v := range bidderMap {
+		if stripOrgID && k == "org_id" {
+			continue
+		}
+		clonedBidder[k] = v
+	}
+	cloned["bidder"] = clonedBidder
+	return cloned
+}
+
+func extractExpandedBidderItems(entry map[string]any) ([]expandedBidderItem, bool) {
+	bidder, _ := entry["bidder"].(map[string]any)
+	nameRaw, _ := bidder["name_raw"].(string)
+	trimmed := strings.TrimSpace(nameRaw)
+
+	rawMembers, _ := entry["consortium_members"].([]any)
+	memberMaps := make([]map[string]any, 0, len(rawMembers))
+	memberNames := make([]string, 0, len(rawMembers))
+	for _, rm := range rawMembers {
+		mm, ok := rm.(map[string]any)
+		if !ok {
+			continue
+		}
+		mn, _ := mm["name_raw"].(string)
+		mn = strings.TrimSpace(mn)
+		if mn == "" {
+			continue
+		}
+		memberMaps = append(memberMaps, mm)
+		memberNames = append(memberNames, mn)
+	}
+
+	if trimmed == "" && len(memberMaps) == 0 {
+		return nil, false
+	}
+
+	var out []expandedBidderItem
+	seenInEntry := map[string]bool{}
+	appendUnique := func(name string, itemEntry map[string]any) {
+		if seenInEntry[name] {
+			return
+		}
+		seenInEntry[name] = true
+		out = append(out, expandedBidderItem{name: name, entry: itemEntry})
+	}
+	if trimmed != "" {
+		names := splitConsortiumOrgNames(trimmed)
+		if len(names) == 0 {
+			names = []string{trimmed}
+		}
+		skipWrapper := false
+		if len(names) == 1 && names[0] == trimmed && len(memberNames) > 0 {
+			if strings.Contains(trimmed, "联合体") {
+				skipWrapper = true
+			} else {
+				for _, mn := range memberNames {
+					if trimmed != mn && strings.Contains(trimmed, mn) {
+						skipWrapper = true
+						break
+					}
+				}
+			}
+		}
+		if !skipWrapper {
+			multi := len(names) > 1
+			for _, name := range names {
+				if !multi && name == trimmed {
+					appendUnique(name, entry)
+					continue
+				}
+				cloned := cloneEntryWithBidder(entry, bidder, multi, false)
+				if cb, ok := cloned["bidder"].(map[string]any); ok {
+					cb["name_raw"] = name
+				}
+				appendUnique(name, cloned)
+			}
+		}
+	}
+
+	for i, mm := range memberMaps {
+		mn := memberNames[i]
+		cloned := cloneEntryWithBidder(entry, mm, false, true)
+		if cb, ok := cloned["bidder"].(map[string]any); ok {
+			cb["name_raw"] = mn
+		}
+		appendUnique(mn, cloned)
+	}
+	return out, true
+}
+
+func candidateDedupSuffix(entry map[string]any) string {
+	var rankStr string
+	switch r := entry["rank"].(type) {
+	case float64:
+		rankStr = strconv.FormatInt(int64(r), 10)
+	case int:
+		rankStr = strconv.Itoa(r)
+	case int64:
+		rankStr = strconv.FormatInt(r, 10)
+	case json.Number:
+		rankStr = r.String()
+	}
+	var priceVal string
+	if pr, ok := entry["price"].(map[string]any); ok {
+		if v, ok := pr["value"].(string); ok {
+			priceVal = strings.TrimSpace(v)
+		}
+	}
+	return rankStr + "\x00" + priceVal
+}
+
+func usableTotalPrice(entry map[string]any) (map[string]any, bool) {
+	pk, _ := entry["price_kind"].(string)
+	if pk != "" && pk != "total" {
+		return nil, false
+	}
+	pr, ok := entry["price"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	val, _ := pr["value"].(string)
+	if strings.TrimSpace(val) == "" {
+		return nil, false
+	}
+	return pr, true
+}
+
+func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any, keyByRankPrice bool) []any {
 	for _, entryRaw := range rawEntries {
 		entry, ok := entryRaw.(map[string]any)
 		if !ok {
 			continue
 		}
-		bidder, _ := entry["bidder"].(map[string]any)
-		nameRaw, _ := bidder["name_raw"].(string)
-		trimmed := strings.TrimSpace(nameRaw)
-		if trimmed == "" {
+		items, hasNamed := extractExpandedBidderItems(entry)
+		if !hasNamed {
 			dst = append(dst, entry)
 			continue
 		}
-		names := splitConsortiumOrgNames(trimmed)
-		if len(names) == 0 {
-			names = []string{trimmed}
+		for _, item := range items {
+			key := item.name
+			if keyByRankPrice {
+				key += "\x00" + candidateDedupSuffix(item.entry)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			dst = append(dst, item.entry)
 		}
-		multi := len(names) > 1
-		for _, name := range names {
-			if seen[name] {
+	}
+	return dst
+}
+
+func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[string]bool, rawEntries []any) []any {
+	for _, entryRaw := range rawEntries {
+		entry, ok := entryRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if idStr, _ := entry["id"].(string); idStr != "" {
+			if seenIDs[idStr] {
 				continue
 			}
-			seen[name] = true
-			if !multi && name == trimmed {
-				dst = append(dst, entry)
+			seenIDs[idStr] = true
+		}
+		items, hasNamed := extractExpandedBidderItems(entry)
+		if !hasNamed {
+			dst = append(dst, entry)
+			continue
+		}
+		for _, item := range items {
+			if prevIdx, exists := idxByName[item.name]; exists {
+				prev, _ := dst[prevIdx].(map[string]any)
+				if prev == nil {
+					continue
+				}
+				if newPrice, okNew := usableTotalPrice(item.entry); okNew {
+					if oldPrice, okOld := usableTotalPrice(prev); okOld {
+						if summed, okSum := sumSameCurrencyMoney([]map[string]any{oldPrice, newPrice}); okSum {
+							cloned := make(map[string]any, len(prev))
+							for k, v := range prev {
+								cloned[k] = v
+							}
+							cloned["price"] = summed
+							dst[prevIdx] = cloned
+						}
+					} else if _, hasAny := prev["price"]; !hasAny {
+						cloned := make(map[string]any, len(prev))
+						for k, v := range prev {
+							cloned[k] = v
+						}
+						cloned["price"] = newPrice
+						if pk, okPK := item.entry["price_kind"].(string); okPK && pk != "" {
+							cloned["price_kind"] = pk
+						}
+						dst[prevIdx] = cloned
+					}
+				}
 				continue
 			}
-			cloned := make(map[string]any, len(entry))
-			for k, v := range entry {
-				cloned[k] = v
-			}
-			clonedBidder := make(map[string]any, len(bidder))
-			for k, v := range bidder {
-				clonedBidder[k] = v
-			}
-			clonedBidder["name_raw"] = name
-			if multi {
-				delete(clonedBidder, "org_id")
-			}
-			cloned["bidder"] = clonedBidder
-			dst = append(dst, cloned)
+			idxByName[item.name] = len(dst)
+			dst = append(dst, item.entry)
 		}
 	}
 	return dst
@@ -677,12 +852,12 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 		copied[k] = v
 	}
 	if hasW {
-		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawW); len(expanded) > 0 {
+		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawW, false); len(expanded) > 0 {
 			copied["winners"] = expanded
 		}
 	}
 	if hasC {
-		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawC); len(expanded) > 0 {
+		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawC, true); len(expanded) > 0 {
 			copied["candidates"] = expanded
 		}
 	}
@@ -695,7 +870,8 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 		return
 	}
 	var winners []any
-	seenWinners := map[string]bool{}
+	winnerIdxByName := map[string]int{}
+	seenWinIDs := map[string]bool{}
 	var candidates []any
 	seenCandidates := map[string]bool{}
 	var lotAwards []map[string]any
@@ -708,10 +884,10 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			continue
 		}
 		if lotWinners, ok := lot["winners"].([]any); ok {
-			winners = appendExpandedBidders(winners, seenWinners, lotWinners)
+			winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, lotWinners)
 		}
 		if lotCandidates, ok := lot["candidates"].([]any); ok {
-			candidates = appendExpandedBidders(candidates, seenCandidates, lotCandidates)
+			candidates = appendExpandedBidders(candidates, seenCandidates, lotCandidates, true)
 		}
 		if aw, ok := lot["award_amount"].(map[string]any); ok {
 			if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
@@ -771,7 +947,8 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 		return err
 	}
 	var winners []any
-	seenWinners := map[string]bool{}
+	winnerIdxByName := map[string]int{}
+	seenWinIDs := map[string]bool{}
 	var candidates []any
 	seenCandidates := map[string]bool{}
 	var awardPrices []map[string]any
@@ -818,7 +995,7 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 						continue
 					}
 					if brStage, _ := br["stage"].(string); brStage == "candidate" {
-						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br})
+						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br}, true)
 					}
 				}
 			}
@@ -838,7 +1015,7 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 					}
 					brStage, _ := br["stage"].(string)
 					if brStage == "candidate" {
-						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br})
+						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br}, true)
 						continue
 					}
 					rk, _ := br["result_kind"].(string)
@@ -859,7 +1036,7 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 							}
 						}
 					}
-					winners = appendExpandedBidders(winners, seenWinners, []any{br})
+					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{br})
 				}
 			}
 			if len(awardPrices) == noticePriceCountBefore {
@@ -876,7 +1053,7 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 			}
 			if sup, ok := ctr["supplier"].(map[string]any); ok {
 				if nameRaw, _ := sup["name_raw"].(string); strings.TrimSpace(nameRaw) != "" {
-					winners = appendExpandedBidders(winners, seenWinners, []any{
+					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{
 						map[string]any{"stage": "award", "is_winner": true, "bidder": sup},
 					})
 				}

@@ -36,7 +36,7 @@ from ..domain.notice_projection import (
 )
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.8.0"
+RULE = "procurement-project@0.9.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -194,7 +194,7 @@ _LOT_SEG_PATTERNS = (
     re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)"),
     re.compile(r"(?<![总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
     re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*标段?\s*[）)]"),
-    re.compile(r"(?<![一二三四五六七八九十0-9])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包)"),
+    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包)"),
 )
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
 
@@ -264,7 +264,14 @@ def _is_inflated_member_budget(m: dict) -> bool:
     raw_mp = m.get("max_price") or (m_lots[0].get("max_price") if len(m_lots) == 1 else None)
     b_dec = _cny_decimal(raw_b, allow_multi_lot=True)
     mp_dec = _cny_decimal(raw_mp, allow_multi_lot=True)
-    if b_dec is None or mp_dec is None or mp_dec < Decimal("10000"):
+    if b_dec is None:
+        return False
+    if mp_dec is None or mp_dec < Decimal("10000"):
+        if _extract_explicit_lot_discriminator(m) is not None:
+            if _TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_b)):
+                return True
+            if b_dec >= Decimal("500000000") and _member_norm_proc_cat(m) == "works":
+                return True
         return False
     if _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
         return False
@@ -324,27 +331,65 @@ def _is_confirmed_notice_lot(lot: dict, total_lots: int) -> bool:
     return False
 
 
+_LOT_RANGE_KEY_RE = re.compile(
+    r"(?:\d+\s*[-~—至到]\s*\d+|[一二三四五六七八九十]+\s*[-~—至到]\s*[一二三四五六七八九十]+)"
+)
+
+
 def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
-    """Split chronologically sorted members at reopened termination/failure boundaries."""
+    """Split chronologically sorted members at reopened termination/failure boundaries or implicit re-tender rounds."""
     round_start = 0
     round_idx = 0
     last_term_idx = -1
     last_term_dt: datetime | None = None
+    last_tender_dt: datetime | None = None
+    last_tender_title = ""
+    last_tender_is_rebid = False
+    seen_tender_discs: set[str] = set()
     for idx, m in enumerate(ordered):
         nt = m.get("notice_type")
         mdt = _member_order_dt(m)
+        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        is_rebid = bool(_REBID_TITLE_RE.search(title))
         if nt in ("termination", "failure") and mdt is not None:
             last_term_idx = idx
             last_term_dt = mdt
         elif last_term_idx >= 0 and last_term_dt is not None and nt in _ACTIVE_REOPEN_TYPES and mdt is not None:
-            if mdt > last_term_dt or (
-                mdt.date() == last_term_dt.date()
-                and _REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or ""))
-            ):
+            if mdt > last_term_dt or (mdt.date() == last_term_dt.date() and is_rebid):
                 round_start = last_term_idx + 1
                 round_idx += 1
                 last_term_idx = -1
                 last_term_dt = None
+                last_tender_dt = None
+                last_tender_title = ""
+                last_tender_is_rebid = False
+                seen_tender_discs = set()
+                if nt in ("tender", "prequalification"):
+                    last_tender_dt = mdt
+                    last_tender_title = title
+                    last_tender_is_rebid = is_rebid
+                    if disc := _extract_explicit_lot_discriminator(m):
+                        seen_tender_discs.add(disc)
+                continue
+        if nt in ("tender", "prequalification") and mdt is not None:
+            disc = _extract_explicit_lot_discriminator(m)
+            if (
+                last_tender_dt is not None
+                and is_rebid
+                and mdt > last_tender_dt
+                and (disc is None or disc in seen_tender_discs)
+                and (not last_tender_is_rebid or title != last_tender_title)
+            ):
+                round_start = idx
+                round_idx += 1
+                last_term_idx = -1
+                last_term_dt = None
+                seen_tender_discs = set()
+            last_tender_dt = mdt
+            last_tender_title = title
+            last_tender_is_rebid = is_rebid
+            if disc is not None:
+                seen_tender_discs.add(disc)
     return round_idx, ordered[round_start:] or ordered
 
 
@@ -441,6 +486,16 @@ def _merge_lot_member_fields(entry: dict, touching: list[dict], m: dict, l: dict
         val = l.get(field)
         if val is None and len(m_lots) == 1 and field in ("budget", "max_price", "procurement_category"):
             val = m.get(field)
+            if field == "max_price" and val is not None:
+                val_dec = _cny_decimal(val, allow_multi_lot=True)
+                b_dec = _cny_decimal(m.get("budget"), allow_multi_lot=True)
+                if val_dec is not None and b_dec is not None and val_dec == b_dec:
+                    if _is_inflated_member_budget(m):
+                        val = None
+                    elif "max_price" in entry:
+                        cur_mp = _cny_decimal(entry["max_price"], allow_multi_lot=True)
+                        if cur_mp is not None and val_dec > cur_mp:
+                            val = None
         if field == "budget" and len(m_lots) == 1 and _is_inflated_member_budget(m):
             val = None
         if val is not None and (field not in entry or m.get("notice_type") == "amendment"):
@@ -585,6 +640,14 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
                     if norm_key not in _UNPARTITIONED_LOT_KEYS and disc not in disc_to_gkey:
                         disc_to_gkey[disc] = (f"k:{norm_key}", norm_key)
 
+    non_amend_keys: set[str] = set()
+    for m in round_members:
+        if m.get("notice_type") in ("amendment", "clarification"):
+            continue
+        for l in m.get("lots") or ():
+            if isinstance(l, dict):
+                non_amend_keys.add(str(l.get("lot_key") or "1").strip() or "1")
+
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
     for m in round_members:
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
@@ -593,6 +656,13 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
             raw_id = l.get("lot_id")
             has_explicit_id = isinstance(raw_id, str) and bool(_LOT_ID_RE.fullmatch(raw_id))
             norm_key = str(l.get("lot_key") or "1").strip() or "1"
+            if (
+                m.get("notice_type") in ("amendment", "clarification")
+                and not has_explicit_id
+                and _LOT_RANGE_KEY_RE.search(norm_key)
+                and norm_key not in non_amend_keys
+            ):
+                continue
             disc = single_lot_discs.get(m["id"])
             is_default_amend = (
                 disc is None
@@ -630,8 +700,9 @@ def _group_project_lots(round_members: list[dict], project_id: str, round_idx: i
     # member updates (e.g., amendment/award/candidate/contract notices omitting lot_name) into that unique lot.
     if len(grouped) == 1 and unconfirmed_single_lots:
         only_gkey, only_entry = next(iter(grouped.items()))
-        for m, l in unconfirmed_single_lots:
-            _merge_lot_member_fields(only_entry, touching[only_gkey], m, l)
+        if any(tm.get("notice_type") not in ("amendment", "clarification") for tm in touching[only_gkey]):
+            for m, l in unconfirmed_single_lots:
+                _merge_lot_member_fields(only_entry, touching[only_gkey], m, l)
 
     out: list[dict] = []
     amend_only_ids: set[str] = set()
@@ -782,7 +853,13 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         m for m in ordered if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
     ] or ordered
     selected = _selected_title_member(round_members)
-    stage = compute_project_stage(ordered)
+    merged_lots = _merge_project_lots(round_main, project_id, round_idx)
+    amend_only_lot_ids = _group_project_lots(round_main, project_id, round_idx)[1] if len(merged_lots) >= 2 else set()
+    stage = (
+        compute_project_stage(ordered, merged_lots=merged_lots)
+        if len(merged_lots) >= 2
+        else compute_project_stage(ordered)
+    )
 
     chron = sorted(
         ordered,
@@ -823,9 +900,6 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if val is not None:
             body[field] = val
 
-    merged_lots = _merge_project_lots(round_main, project_id, round_idx)
-    amend_only_lot_ids = _group_project_lots(round_main, project_id, round_idx)[1] if len(merged_lots) >= 2 else set()
-
     # Budget: prefer main tender-stage notices in active round (excluding ancillary supervision when main works exist)
     budget = _pick_project_budget(
         round_main,
@@ -857,7 +931,7 @@ def _selected_title_member(members) -> dict:
     )
 
 
-def compute_project_stage(members) -> str:
+def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> str:
     """Compute order-independent canonical project stage across all linked notices."""
     main = [
         m for m in members if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
@@ -905,6 +979,12 @@ def compute_project_stage(members) -> str:
                 if reopened_types & {"amendment", "clarification"}:
                     return "amended"
                 return "announced"
+        if merged_lots and len(merged_lots) >= 2:
+            lot_statuses = {l.get("status") for l in merged_lots if isinstance(l, dict)}
+            if "candidate_published" in lot_statuses:
+                return "candidate_published"
+            if "open" in lot_statuses:
+                return "amended" if (types & {"amendment", "clarification"}) else "announced"
         if "termination" in types:
             return "terminated"
         return "failed"

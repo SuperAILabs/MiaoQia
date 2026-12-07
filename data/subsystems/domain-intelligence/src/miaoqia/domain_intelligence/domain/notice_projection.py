@@ -84,6 +84,7 @@ _SMALL_FACILITY_TITLE_RE = re.compile(r"学校|中学|小学|幼儿园|运动场
 _MAJOR_INFRA_EXEMPT_RE = re.compile(
     r"城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包"
 )
+_TINY_UNIT_RATE_TITLE_RE = re.compile(r"推土机|挖掘机|装载机|机械|地块平整|土地平整|高标准农田|土方|工程|施工|租[赁用]|清运|养护|维修")
 _OEM_AUTH_REQ_POS_RE = re.compile(
     r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函"
 )
@@ -129,10 +130,11 @@ _SME_STANDALONE_R_RE = re.compile(r"(^|[\s：:，,])R(?=(?:专门)?(?:中小|小
 _SME_GLYPH_TRANS = str.maketrans({ch: " " for ch in "￡£■□☑√✓●◆▪·þ¨▇"})
 _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
+_SME_RESERVED_POS_RE = re.compile(r"专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)")
 _JUNK_BRAND_VALUES = frozenset({
     "详见清单", "详见附件", "见附件", "见清单",
     "国产品牌", "国产", "国产化", "国产设备", "进口品牌", "进口",
-    "同等档次", "同档次", "参考品牌", "指定品牌",
+    "同等档次", "同档次", "参考品牌", "指定品牌", "精密",
     "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
     "无要求", "待定", "FibroScan", "Center",
     "无", "暂无", "不限", "-", "/", "—",
@@ -347,6 +349,21 @@ def _is_negated_sme_policy(value: str | None) -> bool:
     if "专门面向" not in compact and any(marker in compact for marker in _NON_RESERVED_SME_MARKERS):
         return True
     return False
+
+
+def _classify_sme_reserved(raw: str | None) -> bool | None:
+    """Deterministically classify whether an SME policy clause reserves procurement strictly for SMEs."""
+    cleaned = _clean_sme_policy(raw)
+    if not cleaned:
+        return None
+    compact = "".join(cleaned.split())
+    if _SME_TITLE_SUFFIX_RE.search(compact) and not _SME_POLICY_CUE_RE.search(compact):
+        return None
+    if _is_negated_sme_policy(cleaned):
+        return False
+    if _SME_RESERVED_POS_RE.search(compact):
+        return True
+    return None
 
 
 def _is_junk_brand(value: str | None) -> bool:
@@ -827,6 +844,11 @@ def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bo
     return bool(_SMALL_FACILITY_TITLE_RE.search(t) and not _MAJOR_INFRA_EXEMPT_RE.search(t))
 
 
+def _is_implausible_tiny_unit_rate(val: Decimal | None, title: str) -> bool:
+    """Suppress sub-1000 CNY per-hour/unit-rate machinery or earthwork prices misclassified as total award/max_price."""
+    return bool(val is not None and val < Decimal(1000) and _TINY_UNIT_RATE_TITLE_RE.search(title or ""))
+
+
 def _derive_budget_cny(fact: dict) -> Decimal | None:
     val = _derive_lot_sum_cny(fact, "budget")
     if val is None or val < Decimal(1000):
@@ -843,7 +865,7 @@ def _derive_max_price_cny(fact: dict) -> Decimal | None:
     if mp is None:
         return None
     title = _text_value(fact.get("title")) or ""
-    if _is_implausible_small_facility_amount(mp, title):
+    if _is_implausible_small_facility_amount(mp, title) or _is_implausible_tiny_unit_rate(mp, title):
         return None
     return mp
 
@@ -938,6 +960,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     lot_proc_categories: set[str] = set()
     consortium_vals: set[bool] = set()
     auth_vals: set[bool] = set()
+    sme_reserved_vals: set[bool] = set()
 
     for sc in fact.get("subject_categories") or []:
         if isinstance(sc, dict):
@@ -976,7 +999,11 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             scopes, seen_scopes, scopes_bytes, _text_value(cond.get("scope")),
             max_item_bytes=MAX_SEARCH_SCOPE_ITEM_BYTES,
         )
-        sme_val = _clean_sme_policy(_text_value(cond.get("sme_policy")))
+        raw_sme = _text_value(cond.get("sme_policy"))
+        sme_res = _classify_sme_reserved(raw_sme)
+        if sme_res is not None:
+            sme_reserved_vals.add(sme_res)
+        sme_val = _clean_sme_policy(raw_sme)
         if sme_val and not _is_negated_sme_policy(sme_val):
             _add_bounded_unique(sme_policies, seen_sme_policies, sme_policies_bytes, sme_val)
 
@@ -1192,6 +1219,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         out["consortium_allowed"] = True if True in consortium_vals else False
     if auth_vals:
         out["authorization_required"] = True if True in auth_vals else False
+    _ = sme_reserved_vals
 
     budget_val = _quantize_cny(_derive_budget_cny(fact))
     max_price_val = _quantize_cny(_derive_max_price_cny(fact))
@@ -1286,14 +1314,14 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         val = _cny_decimal(fact.get("award_amount"))
         if val is None or val <= Decimal(0):
             return None
-        return None if _is_implausible_small_facility_amount(val, title) else val
+        return None if (_is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title)) else val
     if fact.get("notice_type") == "contract":
         contract = fact.get("contract")
         if isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
             val = _cny_decimal(contract.get("amount"))
             if val is None or val <= Decimal(0):
                 return None
-            return None if _is_implausible_small_facility_amount(val, title) else val
+            return None if (_is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title)) else val
         return None
     if fact.get("notice_type") != "award":
         return None
@@ -1322,7 +1350,7 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         if price is None:
             return None
         total += price
-    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title):
+    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title) or _is_implausible_tiny_unit_rate(total, title):
         return None
     return total
 

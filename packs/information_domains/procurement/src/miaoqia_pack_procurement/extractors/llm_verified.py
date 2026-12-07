@@ -2152,6 +2152,115 @@ def _is_junk_project_code_merge(val: object) -> bool:
     return len(re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]", "", s)) < 4
 
 
+_PLACEHOLDER_INHERIT_FIELDS = (
+    "consortium_allowed",
+    "deadlines",
+    "requirements",
+    "evaluation_method",
+    "authorization_required",
+    "procurement_category",
+)
+
+
+def _is_unconfirmed_placeholder_lot(lot: object) -> bool:
+    """Return True when deterministic rules emitted only a default placeholder lot without lot-specific identity, money, items, or results."""
+    if not isinstance(lot, dict):
+        return False
+    lkey = str(lot.get("lot_key") or "").strip()
+    if lkey not in ("1", "默认", "01", "第一包", "包1", "标段1"):
+        return False
+    return not any(
+        lot.get(k)
+        for k in ("name", "budget", "max_price", "items", "bid_results", "ending")
+    )
+
+
+def _merge_expanded_tender_lots(
+    base_lots: list[dict],
+    llm_lots: list[dict],
+    notice_type: object,
+    llm_notice_type: object,
+) -> list[dict] | None:
+    """Expand a single deterministic placeholder lot into >= 2 verified LLM tender/prequalification lots when valid."""
+    if (
+        notice_type not in ("tender", "prequalification")
+        or (llm_notice_type is not None and llm_notice_type != notice_type)
+        or len(base_lots) != 1
+        or not _is_unconfirmed_placeholder_lot(base_lots[0])
+    ):
+        return None
+    placeholder = base_lots[0]
+    seen_keys: set[str] = set()
+    valid_lots: list[dict] = []
+    for raw_lot in llm_lots:
+        if not isinstance(raw_lot, dict):
+            continue
+        raw_key = raw_lot.get("lot_key")
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            continue
+        lkey = raw_key.strip()
+        if lkey in seen_keys:
+            continue
+        seen_keys.add(lkey)
+        lot_copy = copy.deepcopy(raw_lot)
+        lot_copy["lot_key"] = lkey
+        lot_copy.pop("bid_results", None)
+        lot_copy.pop("ending", None)
+        valid_lots.append(lot_copy)
+    if len(valid_lots) < 2:
+        return None
+    substantive = sum(
+        1
+        for lot in valid_lots
+        if any(
+            lot.get(k)
+            for k in (
+                "name",
+                "budget",
+                "max_price",
+                "items",
+                "bid_bond",
+                "document_fee",
+                "deadlines",
+                "requirements",
+                "conditions",
+            )
+        )
+    )
+    if substantive < 2:
+        return None
+    for lot in valid_lots:
+        ph_ddls = placeholder.get("deadlines")
+        if isinstance(ph_ddls, list) and ph_ddls:
+            if not lot.get("deadlines"):
+                lot["deadlines"] = copy.deepcopy(ph_ddls)
+            elif isinstance(lot["deadlines"], list):
+                existing_types = {
+                    d.get("type") for d in lot["deadlines"] if isinstance(d, dict) and d.get("type")
+                }
+                for d in ph_ddls:
+                    if isinstance(d, dict) and d.get("type") and d["type"] not in existing_types:
+                        lot["deadlines"].append(copy.deepcopy(d))
+                        existing_types.add(d["type"])
+        ph_cond = placeholder.get("conditions")
+        if isinstance(ph_cond, dict) and ph_cond:
+            if not isinstance(lot.get("conditions"), dict):
+                lot["conditions"] = copy.deepcopy(ph_cond)
+            else:
+                for ck, cv in ph_cond.items():
+                    if ck not in lot["conditions"]:
+                        lot["conditions"][ck] = copy.deepcopy(cv)
+        for inherit_field in _PLACEHOLDER_INHERIT_FIELDS:
+            if inherit_field in ("deadlines",):
+                continue
+            if inherit_field in placeholder and (
+                inherit_field not in lot
+                or (isinstance(lot.get(inherit_field), list) and not lot[inherit_field])
+            ):
+                lot[inherit_field] = copy.deepcopy(placeholder[inherit_field])
+    return valid_lots
+
+
 def merge_verified_fact(
     base_fact: dict,
     base_evidence: dict[str, dict],
@@ -2406,109 +2515,126 @@ def merge_verified_fact(
     # onto matching lot_key without overwriting any deterministic lot field or sub-field.
     base_lots = merged.get("lots") or []
     llm_lots = llm_fact.get("lots") or []
+    lot_meta_added: set[str] = set()
+    expanded_lots = _merge_expanded_tender_lots(
+        base_lots,
+        llm_lots,
+        notice_type,
+        llm_fact.get("notice_type"),
+    )
+    if expanded_lots is not None:
+        merged["lots"] = expanded_lots
+        base_lots = expanded_lots
+        fields_added.append("lots")
+    else:
+        block_lot_money_graft = len(llm_lots) > len(base_lots)
+        base_by_key = {
+            lot["lot_key"]: lot for lot in base_lots if isinstance(lot, dict) and "lot_key" in lot
+        }
+        for llm_lot in llm_lots:
+            if not isinstance(llm_lot, dict):
+                continue
+            lkey = llm_lot.get("lot_key")
+            if lkey not in base_by_key:
+                continue
+            target_lot = base_by_key[lkey]
+            for lf in _MERGEABLE_LOT_FIELDS:
+                if lf not in llm_lot:
+                    continue
+                if block_lot_money_graft and lf in ("budget", "max_price", "bid_bond", "document_fee"):
+                    continue
+                if lf == "conditions":
+                    llm_cond = llm_lot["conditions"]
+                    if not isinstance(llm_cond, dict) or not llm_cond:
+                        continue
+                    if "conditions" not in target_lot or not isinstance(target_lot["conditions"], dict):
+                        target_lot["conditions"] = copy.deepcopy(llm_cond)
+                        lot_meta_added.add("lots.conditions")
+                    else:
+                        cond_added = False
+                        for ck, cv in llm_cond.items():
+                            if ck not in target_lot["conditions"]:
+                                target_lot["conditions"][ck] = copy.deepcopy(cv)
+                                cond_added = True
+                        if cond_added:
+                            lot_meta_added.add("lots.conditions")
+                elif lf == "deadlines":
+                    llm_ddls = llm_lot["deadlines"]
+                    if not isinstance(llm_ddls, list) or not llm_ddls:
+                        continue
+                    if not target_lot.get("deadlines"):
+                        target_lot["deadlines"] = copy.deepcopy(llm_ddls)
+                        lot_meta_added.add("lots.deadlines")
+                    elif isinstance(target_lot["deadlines"], list):
+                        existing_types = {
+                            d.get("type") for d in target_lot["deadlines"] if isinstance(d, dict) and d.get("type")
+                        }
+                        ddl_added = False
+                        for d in llm_ddls:
+                            if isinstance(d, dict) and d.get("type") and d["type"] not in existing_types:
+                                target_lot["deadlines"].append(copy.deepcopy(d))
+                                existing_types.add(d["type"])
+                                ddl_added = True
+                        if ddl_added:
+                            lot_meta_added.add("lots.deadlines")
+                elif lf in ("items", "requirements"):
+                    llm_list = llm_lot[lf]
+                    if not isinstance(llm_list, list) or not llm_list:
+                        continue
+                    if not target_lot.get(lf):
+                        target_lot[lf] = copy.deepcopy(llm_list)
+                        lot_meta_added.add(f"lots.{lf}")
+                elif lf not in target_lot:
+                    target_lot[lf] = copy.deepcopy(llm_lot[lf])
+                    lot_meta_added.add(f"lots.{lf}")
+
+            # Enrich missing awarded_items, price, and bidder.uscc on existing deterministic bid_results
+            # matched by (stage, bidder.name_raw).
+            if isinstance(target_lot.get("bid_results"), list) and isinstance(llm_lot.get("bid_results"), list):
+                llm_br_by_bidder: dict[tuple[str, str], dict] = {}
+                for lbr in llm_lot["bid_results"]:
+                    if not isinstance(lbr, dict):
+                        continue
+                    bname = (lbr.get("bidder") or {}).get("name_raw") if isinstance(lbr.get("bidder"), dict) else None
+                    stage = lbr.get("stage")
+                    if isinstance(bname, str) and isinstance(stage, str):
+                        llm_br_by_bidder.setdefault((stage, bname), lbr)
+                if llm_br_by_bidder:
+                    for tbr in target_lot["bid_results"]:
+                        if not isinstance(tbr, dict):
+                            continue
+                        bname = (tbr.get("bidder") or {}).get("name_raw") if isinstance(tbr.get("bidder"), dict) else None
+                        stage = tbr.get("stage")
+                        if not (isinstance(bname, str) and isinstance(stage, str)):
+                            continue
+                        match_lbr = llm_br_by_bidder.get((stage, bname))
+                        if not isinstance(match_lbr, dict):
+                            continue
+                        if not tbr.get("awarded_items") and match_lbr.get("awarded_items"):
+                            tbr["awarded_items"] = copy.deepcopy(match_lbr["awarded_items"])
+                            lot_meta_added.add("lots.bid_results.awarded_items")
+                        if "price" not in tbr and isinstance(match_lbr.get("price"), dict):
+                            tbr["price"] = copy.deepcopy(match_lbr["price"])
+                            if isinstance(match_lbr.get("price_kind"), str):
+                                tbr["price_kind"] = match_lbr["price_kind"]
+                            if isinstance(match_lbr.get("price_kind_prov"), dict):
+                                tbr["price_kind_prov"] = copy.deepcopy(match_lbr["price_kind_prov"])
+                            lot_meta_added.add("lots.bid_results.price")
+                        t_bidder = tbr.get("bidder")
+                        l_bidder = match_lbr.get("bidder")
+                        if (
+                            isinstance(t_bidder, dict)
+                            and isinstance(l_bidder, dict)
+                            and "uscc" not in t_bidder
+                            and "uscc" in l_bidder
+                            and "uscc_prov" in l_bidder
+                        ):
+                            t_bidder["uscc"] = l_bidder["uscc"]
+                            t_bidder["uscc_prov"] = copy.deepcopy(l_bidder["uscc_prov"])
+                            lot_meta_added.add("lots.bid_results.bidder.uscc")
     base_by_key = {
         lot["lot_key"]: lot for lot in base_lots if isinstance(lot, dict) and "lot_key" in lot
     }
-    lot_meta_added: set[str] = set()
-    for llm_lot in llm_lots:
-        if not isinstance(llm_lot, dict):
-            continue
-        lkey = llm_lot.get("lot_key")
-        if lkey not in base_by_key:
-            continue
-        target_lot = base_by_key[lkey]
-        for lf in _MERGEABLE_LOT_FIELDS:
-            if lf not in llm_lot:
-                continue
-            if lf == "conditions":
-                llm_cond = llm_lot["conditions"]
-                if not isinstance(llm_cond, dict) or not llm_cond:
-                    continue
-                if "conditions" not in target_lot or not isinstance(target_lot["conditions"], dict):
-                    target_lot["conditions"] = copy.deepcopy(llm_cond)
-                    lot_meta_added.add("lots.conditions")
-                else:
-                    cond_added = False
-                    for ck, cv in llm_cond.items():
-                        if ck not in target_lot["conditions"]:
-                            target_lot["conditions"][ck] = copy.deepcopy(cv)
-                            cond_added = True
-                    if cond_added:
-                        lot_meta_added.add("lots.conditions")
-            elif lf == "deadlines":
-                llm_ddls = llm_lot["deadlines"]
-                if not isinstance(llm_ddls, list) or not llm_ddls:
-                    continue
-                if not target_lot.get("deadlines"):
-                    target_lot["deadlines"] = copy.deepcopy(llm_ddls)
-                    lot_meta_added.add("lots.deadlines")
-                elif isinstance(target_lot["deadlines"], list):
-                    existing_types = {
-                        d.get("type") for d in target_lot["deadlines"] if isinstance(d, dict) and d.get("type")
-                    }
-                    ddl_added = False
-                    for d in llm_ddls:
-                        if isinstance(d, dict) and d.get("type") and d["type"] not in existing_types:
-                            target_lot["deadlines"].append(copy.deepcopy(d))
-                            existing_types.add(d["type"])
-                            ddl_added = True
-                    if ddl_added:
-                        lot_meta_added.add("lots.deadlines")
-            elif lf in ("items", "requirements"):
-                llm_list = llm_lot[lf]
-                if not isinstance(llm_list, list) or not llm_list:
-                    continue
-                if not target_lot.get(lf):
-                    target_lot[lf] = copy.deepcopy(llm_list)
-                    lot_meta_added.add(f"lots.{lf}")
-            elif lf not in target_lot:
-                target_lot[lf] = copy.deepcopy(llm_lot[lf])
-                lot_meta_added.add(f"lots.{lf}")
-
-        # Enrich missing awarded_items, price, and bidder.uscc on existing deterministic bid_results
-        # matched by (stage, bidder.name_raw).
-        if isinstance(target_lot.get("bid_results"), list) and isinstance(llm_lot.get("bid_results"), list):
-            llm_br_by_bidder: dict[tuple[str, str], dict] = {}
-            for lbr in llm_lot["bid_results"]:
-                if not isinstance(lbr, dict):
-                    continue
-                bname = (lbr.get("bidder") or {}).get("name_raw") if isinstance(lbr.get("bidder"), dict) else None
-                stage = lbr.get("stage")
-                if isinstance(bname, str) and isinstance(stage, str):
-                    llm_br_by_bidder.setdefault((stage, bname), lbr)
-            if llm_br_by_bidder:
-                for tbr in target_lot["bid_results"]:
-                    if not isinstance(tbr, dict):
-                        continue
-                    bname = (tbr.get("bidder") or {}).get("name_raw") if isinstance(tbr.get("bidder"), dict) else None
-                    stage = tbr.get("stage")
-                    if not (isinstance(bname, str) and isinstance(stage, str)):
-                        continue
-                    match_lbr = llm_br_by_bidder.get((stage, bname))
-                    if not isinstance(match_lbr, dict):
-                        continue
-                    if not tbr.get("awarded_items") and match_lbr.get("awarded_items"):
-                        tbr["awarded_items"] = copy.deepcopy(match_lbr["awarded_items"])
-                        lot_meta_added.add("lots.bid_results.awarded_items")
-                    if "price" not in tbr and isinstance(match_lbr.get("price"), dict):
-                        tbr["price"] = copy.deepcopy(match_lbr["price"])
-                        if isinstance(match_lbr.get("price_kind"), str):
-                            tbr["price_kind"] = match_lbr["price_kind"]
-                        if isinstance(match_lbr.get("price_kind_prov"), dict):
-                            tbr["price_kind_prov"] = copy.deepcopy(match_lbr["price_kind_prov"])
-                        lot_meta_added.add("lots.bid_results.price")
-                    t_bidder = tbr.get("bidder")
-                    l_bidder = match_lbr.get("bidder")
-                    if (
-                        isinstance(t_bidder, dict)
-                        and isinstance(l_bidder, dict)
-                        and "uscc" not in t_bidder
-                        and "uscc" in l_bidder
-                        and "uscc_prov" in l_bidder
-                    ):
-                        t_bidder["uscc"] = l_bidder["uscc"]
-                        t_bidder["uscc_prov"] = copy.deepcopy(l_bidder["uscc_prov"])
-                        lot_meta_added.add("lots.bid_results.bidder.uscc")
     for lf in sorted(lot_meta_added):
         fields_added.append(lf)
 

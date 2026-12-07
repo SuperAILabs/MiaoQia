@@ -682,7 +682,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.8.0"
+    assert projects.RULE == "procurement-project@0.9.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -926,4 +926,75 @@ def test_wave8a_project_regression_fixes(plane):
     assert b_aw_ceil["lots"][0]["award_amount"]["value"] == "28327598.32"
 
 
+def test_wave9a_lot_seg_hyphen_range_amend_implicit_rebid_partial_fail_and_total_invest():
+    """Wave 9A: protect against code-hyphen lot regex collision, range amendment swallow, implicit rebid stale lot, partial multi-lot fail, and single-section total-invest budget."""
+    base_prov = {"evidence_ref": "ev_" + "A" * 26, "method": "rule", "extractor": "test@1.0.0", "confidence": 0.9}
+
+    def mk(nid_char: str, nt: str, title: str, *, pub: str, lots: list[dict], budget: dict | None = None, max_price: dict | None = None, proc_cat: str | None = None):
+        doc = {
+            "id": "ntc_" + nid_char * 26,
+            "version": 1,
+            "notice_type": nt,
+            "title": {"value": title, "prov": base_prov},
+            "published_at": {"value": pub, "prov": base_prov},
+            "observed_at": pub,
+            "lots": lots,
+        }
+        if budget is not None:
+            doc["budget"] = budget
+        if max_price is not None:
+            doc["max_price"] = max_price
+        if proc_cat is not None:
+            doc["procurement_category"] = proc_cat
+        return doc
+
+    # 1. Code-suffix hyphenated number before 标包一 must NOT collide with 3标包
+    n_s1 = mk("A", "tender", "某中心运维YXG261124HX-3标包一询比公告", pub="2026-11-24T09:00:00Z", lots=[{"lot_key": "1"}])
+    n_s2 = mk("B", "tender", "某中心运维YXG261124HX-3标包二询比公告", pub="2026-11-24T09:05:00Z", lots=[{"lot_key": "1"}])
+    body1 = projects._build_project_body([n_s1, n_s2], "pp_" + "1" * 26)
+    assert [l["lot_key"] for l in body1["lots"]] == ["seg:1", "seg:2"]
+
+    # 2. Range lot_key amendment ("第1-5包") must NOT swallow distinct confirmed lot ("第6-12包")
+    n_t = mk("C", "tender", "某学院实训室第6-12包招标公告", pub="2026-11-01T09:00:00Z", lots=[{"lot_key": "第6-12包", "name": {"value": "第6-12包实训设备", "prov": base_prov}}])
+    n_a = mk("D", "amendment", "某学院实训室第1-5包更正公告", pub="2026-11-02T09:00:00Z", lots=[{"lot_key": "第1-5包", "name": {"value": "第1-5包更正", "prov": base_prov}}])
+    body2 = projects._build_project_body([n_t, n_a], "pp_" + "2" * 26)
+    assert [l["lot_key"] for l in body2["lots"]] == ["第6-12包"]
+
+    # 3. Implicit re-tender (later 二次公告 without termination notice) starts a new round; two lots in same round do NOT split
+    n_r1 = mk("E", "tender", "某设备采购招标公告", pub="2026-10-01T09:00:00Z", lots=[{"lot_key": "包1", "budget": {"value": "100000", "currency": "CNY", "prov": base_prov}}])
+    n_r2 = mk("F", "tender", "某设备采购二次招标公告", pub="2026-10-15T09:00:00Z", lots=[{"lot_key": "包2", "budget": {"value": "120000", "currency": "CNY", "prov": base_prov}}])
+    body3 = projects._build_project_body([n_r1, n_r2], "pp_" + "3" * 26)
+    assert [l["lot_key"] for l in body3["lots"]] == ["包2"]
+
+    n_ml1 = mk("G", "tender", "某园区一标段招标公告", pub="2026-10-01T09:00:00Z", lots=[{"lot_key": "1"}])
+    n_ml2 = mk("H", "tender", "某园区二标段二次招标公告", pub="2026-10-15T09:00:00Z", lots=[{"lot_key": "1"}])
+    body3b = projects._build_project_body([n_ml1, n_ml2], "pp_" + "4" * 26)
+    assert {l["lot_key"] for l in body3b["lots"]} == {"seg:1", "seg:2"}
+
+    # 4. Partial multi-lot failure keeps active lot project stage announced/candidate_published
+    n_pf1 = mk("I", "tender", "双包采购公告", pub="2026-11-01T09:00:00Z", lots=[
+        {"lot_key": "包1", "name": {"value": "包1设备", "prov": base_prov}},
+        {"lot_key": "包2", "name": {"value": "包2设备", "prov": base_prov}},
+    ])
+    n_pf2 = mk("J", "failure", "包1流标公告", pub="2026-11-10T09:00:00Z", lots=[
+        {"lot_key": "包1", "ending": {"ending_type": "failed_bid", "reason": {"value": "不足三家", "prov": base_prov}}}
+    ])
+    body4 = projects._build_project_body([n_pf1, n_pf2], "pp_" + "5" * 26)
+    assert body4["stage"] == "announced"
+
+    # 5. Single-section works notice with >= 500M total investment budget & max_price=None suppresses inflated budget
+    n_inv = mk(
+        "K", "tender", "某高速一期道路工程一标段施工招标公告", pub="2026-11-01T09:00:00Z",
+        proc_cat="works",
+        budget={"value": "800000000", "currency": "CNY", "raw": "80000万元", "prov": base_prov},
+        lots=[{"lot_key": "1"}],
+    )
+    n_l2 = mk(
+        "L", "tender", "某高速一期道路工程二标段施工招标公告", pub="2026-11-01T09:05:00Z",
+        proc_cat="works",
+        lots=[{"lot_key": "1", "max_price": {"value": "90000000", "currency": "CNY", "prov": base_prov}}],
+    )
+    body5 = projects._build_project_body([n_inv, n_l2], "pp_" + "6" * 26)
+    assert "budget" not in body5
+    assert "budget" not in body5["lots"][0]
 

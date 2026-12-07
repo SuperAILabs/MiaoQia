@@ -1638,3 +1638,30 @@ def test_wave8a_projection_works_control_price_category_and_brand_parity():
     assert mgd["categories"] == ["property_service"] and cgd["categories"] == ["property_service"]
 
 
+def test_wave9a_junk_brand_tiny_unit_rate_and_sme_reserved():
+    """Wave 9A: block 精密 brand junk, suppress sub-1000 earthwork/machinery unit-rate awards, and derive sme_reserved."""
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        _classify_sme_reserved,
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    tiny = {
+        "id": "ntc_" + "T" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某高标准农田建设小型地块平整推土机项目成交结果公告"},
+        "lots": [{"lot_key": "1", "items": [{"name": {"value": "推土机作业"}, "brand_required": {"value": "精密"}}]}],
+        "award_amount": {"value": "133.9", "currency": "CNY", "raw": "133.9元/小时"},
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    mt = extract_search_metadata_fields(tiny)
+    ct = extract_notice_current(tiny, source_id="henan-government-procurement-home")
+    assert "brands" not in mt
+    assert "award_amount_cny" not in mt and "effective_amount_cny" not in mt
+    assert ct["award_amount_cny"] is None
+
+    assert _classify_sme_reserved("本项目专门面向中小企业采购。") is True
+    assert _classify_sme_reserved("非专门面向中小企业采购，对小微企业报价给予10%的价格扣除。") is False
+    assert _classify_sme_reserved("某市中小企业发展中心大楼物业项目") is None

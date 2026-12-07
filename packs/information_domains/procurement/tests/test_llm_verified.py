@@ -2091,3 +2091,89 @@ def test_wave8a_guard_and_non_medical_category_suppression():
     assert [sc["category"]["code"] for sc in gres.facts[0]["subject_categories"]] == ["property_service"]
 
 
+def test_multi_lot_tender_expansion_and_anti_grafting():
+    """Wave 9A: expand unconfirmed single placeholder lot into verified LLM lots, but block money grafting onto confirmed single lot."""
+    doc = Document({
+        "document_version": "1.0",
+        "snapshot_ref": "snp_01JXYZ000000000000000000ML",
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某医院医疗设备及家具双包采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "投标截止时间：2026年12月20日09时30分"},
+            {"index": 2, "kind": "paragraph", "text": "包1：医疗设备采购，预算金额：120万元"},
+            {"index": 3, "kind": "paragraph", "text": "包2：办公家具采购，预算金额：80万元"},
+        ],
+    })
+    bctx = ExtractionContext(doc, "proc.tender@0.5.5")
+    base_fact = {
+        "notice_id": "ntc_01JXYZ000000000000000000ML",
+        "notice_type": "tender",
+        "title": bctx.text(doc.block_span(0)),
+        "lots": [
+            {
+                "lot_key": "1",
+                "consortium_allowed": False,
+                "deadlines": [
+                    {"id": "ddl_1", "type": "bid_deadline", "at": bctx.text(doc.block_span(1))}
+                ],
+            }
+        ],
+    }
+    lctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    lres = verify_model_extraction(doc, lctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某医院医疗设备及家具双包采购招标公告",
+        "lots": [
+            {
+                "lot_key": "包1",
+                "name_quote": "包1：医疗设备采购",
+                "budget_quote": "120万元",
+            },
+            {
+                "lot_key": "包2",
+                "name_quote": "包2：办公家具采购",
+                "budget_quote": "80万元",
+            },
+        ],
+    })
+    merged, pruned_ev, fields_added = merge_verified_fact(
+        base_fact, bctx.evidence, lres.facts[0], lctx.evidence, doc=doc
+    )
+    assert "lots" in fields_added
+    assert [l["lot_key"] for l in merged["lots"]] == ["包1", "包2"]
+    assert merged["lots"][0]["budget"]["value"] == "1200000"
+    assert merged["lots"][1]["budget"]["value"] == "800000"
+    # Placeholder-level deterministic defaults are preserved on both expanded lots
+    assert merged["lots"][0]["consortium_allowed"] is False
+    assert merged["lots"][1]["consortium_allowed"] is False
+    assert merged["lots"][0]["deadlines"][0]["type"] == "bid_deadline"
+    assert merged["lots"][1]["deadlines"][0]["type"] == "bid_deadline"
+    used_refs = {ref for _, ref in evidence_links([merged])}
+    assert used_refs == set(pruned_ev.keys())
+
+    # Anti-grafting: if deterministic base already confirmed lot "1" (e.g. from item table),
+    # block LLM budget/max_price from multi-lot LLM lots grafting onto that unexpanded single lot.
+    confirmed_base = copy.deepcopy(base_fact)
+    confirmed_base["lots"] = [{
+        "lot_key": "1",
+        "name": bctx.text(doc.block_span(0)),
+        "items": [{"id": "itm_1", "name": bctx.text(doc.block_span(0))}],
+    }]
+    lctx_num = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    lres_num = verify_model_extraction(doc, lctx_num, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某医院医疗设备及家具双包采购招标公告",
+        "lots": [
+            {"lot_key": "1", "budget_quote": "120万元", "max_price_quote": "120万元"},
+            {"lot_key": "2", "budget_quote": "80万元", "max_price_quote": "80万元"},
+        ],
+    })
+    graft_blocked, _, _ = merge_verified_fact(
+        confirmed_base, bctx.evidence, lres_num.facts[0], lctx_num.evidence, doc=doc
+    )
+    assert len(graft_blocked["lots"]) == 1
+    assert "budget" not in graft_blocked["lots"][0]
+    assert "max_price" not in graft_blocked["lots"][0]
