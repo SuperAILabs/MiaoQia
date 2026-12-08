@@ -526,7 +526,7 @@ class M2BidList(_JsonNotice):
     content_fields = ("context", "content", "publicityContent")
     headers = ACCEPT_JSON + (("Referer", f"{portal}/bid-list?platformKey=M2"),)
     attachment_host = "guangzc-pd-file.obs.cn-north-1.myhuaweicloud.com"
-    attachment_path = re.compile(r"/upload1/[0-9a-f]{32}/20[0-9]{2}(?:0[1-9]|1[0-2])/[0-9a-f]{32}\.(docx|xls|pdf)", re.I)
+    attachment_path = re.compile(r"/upload1/[0-9a-f]{32}/20[0-9]{2}(?:0[1-9]|1[0-2])/[0-9a-f]{32}\.(docx|xlsx|xls|pdf)", re.I)
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         _require_channel(channel, self.channels)

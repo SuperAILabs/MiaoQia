@@ -489,4 +489,134 @@ def test_drain_pending_batch_drains_enabled_sources_only_and_isolates_failures(l
     assert drain_pending_batch(database, ingest, batch_size=10, deadline=monotonic() - 1) == {}
 
 
+def test_live_ingest_thin_shell_html_merges_pdf_docx_and_gracefully_handles_bad_pdf(live):
+    import io
+    import zipfile
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
+    from miaoqia.evidence import resolver
+    from miaoqia.evidence.application.pipeline import HTML_ATT_PIPELINE
+    from miaoqia.sdk.normalize import DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE
+    from miaoqia.sdk.validation import evidence_links
+
+    database, ingest, store = live
+
+    # Minimal CJK PDF generator using pypdf
+    w = PdfWriter()
+    cmap = (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin begincmap\n/CMapType 2 def\n"
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange <0000> <FFFF> <0000> endbfrange\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    touni = DecodedStreamObject(); touni.set_data(cmap.encode("ascii"))
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/STSong-Light"),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/ToUnicode"): w._add_object(touni),
+        NameObject("/DescendantFonts"): ArrayObject([w._add_object(DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/CIDFontType0"),
+            NameObject("/BaseFont"): NameObject("/STSong-Light"),
+            NameObject("/CIDSystemInfo"): DictionaryObject({}),
+        }))]),
+    })
+    page = w.add_blank_page(width=595, height=842)
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): w._add_object(font)})})
+    ops = ["BT /F1 12 Tf 50 750 Td"]
+    for ln in ("绍兴市医院检验科设备招标公告", "采购人：绍兴市人民医院", "预算金额：340万元"):
+        ops.append(f"0 -20 Td <{ln.encode('utf-16-be').hex()}> Tj")
+    ops.append("ET")
+    st = DecodedStreamObject(); st.set_data("\n".join(ops).encode("ascii"))
+    page[NameObject("/Contents")] = w._add_object(st)
+    pdf_buf = io.BytesIO(); w.write(pdf_buf)
+    pdf_bytes = pdf_buf.getvalue()
+
+    # Corrupt PDF bytes (degrades gracefully to ATTACHMENT_PARSE_FAILED warning)
+    bad_pdf = b"%PDF-1.4\ncorrupt-payload"
+
+    # Build real archived event mirroring an active source with HTML body + PDF attachment
+    env = archived(store, *CASES[0][:3], notice_key="live-att-1", version=1)
+    shell_html = (
+        "<html><body><div class='ewb-article-info'>"
+        "<h1>绍兴市医院检验科设备招标公告</h1>"
+        "<div class='article-content'><p>采购人：详见附件</p><p>预算金额：详见附件</p></div>"
+        "</div></body></html>"
+    ).encode("utf-8")
+    # Put raw shell directly on a test-friendly DocumentAdapter source (raw HTML without wrapper strip failure)
+    source = "test-live-att"
+    ingest.adapters[source] = DocumentAdapter(source, "text/html", lambda b: b.decode("utf-8"))
+    body_ref = f"raw/{hashlib.sha256(shell_html).hexdigest()}"
+    store.put(body_ref, shell_html)
+    pdf_ref = f"raw/{hashlib.sha256(pdf_bytes).hexdigest()}"
+    store.put(pdf_ref, pdf_bytes)
+    bad_ref = f"raw/{hashlib.sha256(bad_pdf).hexdigest()}"
+    store.put(bad_ref, bad_pdf)
+
+    ev_att = {
+        **env,
+        "id": ids.new("evt"),
+        "subject": body_ref,
+        "data": {
+            **env["data"],
+            "source_id": source,
+            "notice_key": "live-att-1",
+            "observation_version": 1,
+            "artifact_ref": body_ref,
+            "content_hash": f"sha256:{body_ref[4:]}",
+            "rights_tags": [f"public:{source}"],
+            "attachments": [
+                {
+                    "part_key": "p1",
+                    "name": "招标详情.pdf",
+                    "required": True,
+                    "status": "available",
+                    "artifact_ref": pdf_ref,
+                    "content_hash": f"sha256:{pdf_ref[4:]}",
+                    "media_type": PDF_MEDIA_TYPE,
+                    "size_bytes": len(pdf_bytes),
+                },
+                {
+                    "part_key": "p2",
+                    "name": "损坏附表.pdf",
+                    "required": False,
+                    "status": "available",
+                    "artifact_ref": bad_ref,
+                    "content_hash": f"sha256:{bad_ref[4:]}",
+                    "media_type": PDF_MEDIA_TYPE,
+                    "size_bytes": len(bad_pdf),
+                },
+            ],
+        },
+    }
+    deliver(database, ingest, ev_att)
+
+    snap_row = rows(database, f"SELECT id, pipeline_version FROM evd_snapshots WHERE source_id = '{source}'")[0]
+    assert snap_row[1] == HTML_ATT_PIPELINE
+    rev_row = rows(
+        database,
+        "SELECT facts, warnings FROM evd_extraction_revisions WHERE snapshot_id = :s LIMIT 1",
+    ) if False else None
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        facts, warns = conn.execute(
+            text("SELECT facts, warnings FROM evd_extraction_revisions WHERE snapshot_id = :s LIMIT 1"),
+            {"s": snap_row[0]},
+        ).one()
+        ev_refs = conn.execute(
+            text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"),
+            {"s": snap_row[0]},
+        ).scalars().all()
+    assert facts[0]["buyer"]["name_raw"] == "绍兴市人民医院"
+    assert facts[0]["budget"]["value"] == "3400000"
+    assert any(w["code"] == "ATTACHMENT_PARSE_FAILED" for w in warns)
+
+    res_reader = resolver(database, store, display=lambda _tags, _p: "full_text")
+    for _path, ref in evidence_links(facts):
+        assert ref in ev_refs
+        with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+            ev_obj = res_reader.resolve(ref)
+        assert ev_obj is not None and ev_obj.snippet
+
+
 

@@ -300,8 +300,11 @@ def test_html_only_unless_reviewed_normalization_is_given(evd):
     with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
         assert pipeline.ingest(conn, art).revisions
     bare = dataclasses.replace(art, normalized=None, source_key=art.source_key + "#bare")
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        assert pipeline.ingest(conn, bare).revisions
+    unsupported = dataclasses.replace(art, normalized=None, media_type="application/msword", source_key=art.source_key + "#doc")
     with pytest.raises(ValueError, match="不支持"), reqctx.use(reqctx.service("evidence")), database.tx() as conn:
-        pipeline.ingest(conn, bare)
+        pipeline.ingest(conn, unsupported)
     assert datetime.now(timezone.utc) > art.observed_at
 
 
@@ -745,3 +748,278 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_API_KEY", "sk-test")
     prop = build_proposer_from_env()
     assert isinstance(prop, OpenAICompatibleProposer) and prop.endpoint == "https://api.example.invalid/v1/responses"
+
+
+def _make_phase5b_pdf(lines: list[str]) -> bytes:
+    import io
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
+
+    w = PdfWriter()
+    cmap = (
+        "/CIDInit /ProcSet findresource begin\n"
+        "12 dict begin begincmap\n/CMapType 2 def\n"
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        "1 beginbfrange <0000> <FFFF> <0000> endbfrange\n"
+        "endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    touni = DecodedStreamObject()
+    touni.set_data(cmap.encode("ascii"))
+    touni_ref = w._add_object(touni)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type0"),
+        NameObject("/BaseFont"): NameObject("/STSong-Light"),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/ToUnicode"): touni_ref,
+        NameObject("/DescendantFonts"): ArrayObject([w._add_object(DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/CIDFontType0"),
+            NameObject("/BaseFont"): NameObject("/STSong-Light"),
+            NameObject("/CIDSystemInfo"): DictionaryObject({}),
+        }))]),
+    })
+    font_ref = w._add_object(font)
+    page = w.add_blank_page(width=595, height=842)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref}),
+    })
+    ops = ["BT /F1 12 Tf 50 750 Td"]
+    for line in lines:
+        if line:
+            ops.append(f"0 -20 Td <{line.encode('utf-16-be').hex()}> Tj")
+    ops.append("ET")
+    st = DecodedStreamObject()
+    st.set_data("\n".join(ops).encode("ascii"))
+    page[NameObject("/Contents")] = w._add_object(st)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+def _make_phase5b_xlsx(sheet_name: str, rows: list[list[object]]) -> bytes:
+    import io
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    buf = io.BytesIO()
+    row_xml = []
+    for r_i, row in enumerate(rows, start=1):
+        cells = []
+        for c_i, val in enumerate(row, start=1):
+            col = chr(64 + c_i)
+            ref = f"{col}{r_i}"
+            if isinstance(val, (int, float)):
+                cells.append(f'<c r="{ref}"><v>{val}</v></c>')
+            else:
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{escape(str(val))}</t></is></c>')
+        row_xml.append(f'<row r="{r_i}">{"".join(cells)}</row>')
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "xl/workbook.xml",
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<sheets><sheet name="{escape(sheet_name)}" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetData>{"".join(row_xml)}</sheetData></worksheet>',
+        )
+    return buf.getvalue()
+
+
+def test_phase5b_standalone_pdf_xlsx_scanned_grounding_and_simhash_isolation(evd):
+    import hashlib
+    from miaoqia.evidence.application.pipeline import Attachment, HTML_ATT_PIPELINE, HTML_PIPELINE, PDF_MEDIA_TYPE, XLSX_MEDIA_TYPE
+    from miaoqia.sdk import Document
+
+    database, pipeline, _dsns = evd
+    now = datetime.now(timezone.utc)
+    res_reader = resolver(database, pipeline.store, display=lambda _tags, _p: "full_text")
+
+    # 1. Standalone PDF + standalone XLSX ingest with verbatim ev_ resolution & zero orphans
+    pdf_raw = _make_phase5b_pdf([
+        "杭州市医疗设备采购中标结果公告",
+        "项目编号：HZ-2026-888",
+        "采购人：杭州市第一人民医院",
+        "中标人：杭州精诚医疗器械有限公司",
+        "中标金额：280万元",
+    ])
+    pdf_art = Artifact("phase5b-pdf", "pdf:1", PDF_MEDIA_TYPE, pdf_raw, ("public:test",), now)
+    xlsx_raw = _make_phase5b_xlsx("浙江省智慧交通二期招标公告", [
+        ["项目名称", "浙江省智慧交通二期"],
+        ["项目编号", "ZJ-2026-999"],
+        ["采购人", "浙江省交通运输厅"],
+        ["预算金额", "620万元"],
+    ])
+    xlsx_art = Artifact("phase5b-xlsx", "xlsx:1", XLSX_MEDIA_TYPE, xlsx_raw, ("public:test",), now)
+
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_pdf = pipeline.ingest(conn, pdf_art)
+        ing_xlsx = pipeline.ingest(conn, xlsx_art)
+        assert ing_pdf.revisions and ing_xlsx.revisions
+        revs = conn.execute(
+            text("SELECT snapshot_id, facts, quality_status FROM evd_extraction_revisions WHERE snapshot_id IN (:s1, :s2)"),
+            {"s1": ing_pdf.snapshot_ref, "s2": ing_xlsx.snapshot_ref},
+        ).all()
+        by_snap = {r[0]: (r[1], r[2]) for r in revs}
+        assert by_snap[ing_pdf.snapshot_ref][0][0]["buyer"]["name_raw"] == "杭州市第一人民医院"
+        assert by_snap[ing_xlsx.snapshot_ref][0][0]["buyer"]["name_raw"] == "浙江省交通运输厅"
+        all_ev_refs = conn.execute(
+            text("SELECT id FROM evd_evidence_refs WHERE snapshot_id IN (:s1, :s2)"),
+            {"s1": ing_pdf.snapshot_ref, "s2": ing_xlsx.snapshot_ref},
+        ).scalars().all()
+
+    # Every fact evidence_ref exists in evd_evidence_refs (zero orphans) and resolves cleanly after commit
+    for snap_facts, _qs in by_snap.values():
+        for _path, ref in evidence_links(snap_facts):
+            assert ref in all_ev_refs
+            with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+                resolved = res_reader.resolve(ref)
+            assert resolved is not None and resolved.snippet
+
+    # 2. Scanned PDF emits SCANNED_PDF_NO_TEXT warning in assess AND when attached to an HTML notice
+    scanned_raw = _make_phase5b_pdf(["   "])
+    scanned_art = Artifact("phase5b-scan", "scan:1", PDF_MEDIA_TYPE, scanned_raw, ("public:test",), now)
+    scanned_assess = pipeline.assess(scanned_art, selected=False)
+    assert any(w["code"] == "SCANNED_PDF_NO_TEXT" for w in scanned_assess["warnings"])
+    scan_ref = "raw/" + hashlib.sha256(scanned_raw).hexdigest()
+    pipeline.store.put(scan_ref, scanned_raw)
+    html_with_scan = (
+        "<html><body><h1>某医院医用设备招标公告</h1>"
+        "<p>采购人：某市人民医院</p><p>预算金额：200万元</p></body></html>"
+    ).encode("utf-8")
+    scan_html_art = Artifact(
+        "shell-src", "notice:scan-att", "text/html", html_with_scan, ("public:test",), now,
+        attachments=(Attachment("p1", True, "available", "扫描招标书.pdf", scan_ref, "sha256:" + scan_ref[4:], PDF_MEDIA_TYPE, len(scanned_raw)),),
+    )
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_scan = pipeline.ingest(conn, scanned_art)
+        assert ing_scan.snapshot_created
+        ing_scan_html = pipeline.ingest(conn, scan_html_art)
+        (qstat, warns) = conn.execute(
+            text("SELECT quality_status, warnings FROM evd_extraction_revisions WHERE snapshot_id = :s LIMIT 1"),
+            {"s": ing_scan_html.snapshot_ref},
+        ).one()
+        assert qstat == "warning" and any(w["code"] == "SCANNED_PDF_NO_TEXT" for w in warns)
+
+    # 3. Thin-shell HTML notices with identical shells but DIFFERENT PDF attachments produce DIFFERENT SimHashes & pipeline_version
+    shell_html = (
+        "<html><body><h1>政府采购中标结果公告</h1>"
+        "<p>采购人：详见附件</p><p>中标人：详见附件</p><p>中标金额：详见附件</p></body></html>"
+    ).encode("utf-8")
+    pdf_a = _make_phase5b_pdf(["某医院CT采购中标结果公告", "采购人：宁波市第一医院", "中标人：东软医疗系统股份有限公司", "中标金额：510万元"])
+    pdf_b = _make_phase5b_pdf(["某道路桥梁工程中标结果公告", "采购人：温州市交通投资集团", "中标人：中交二公局有限公司", "中标金额：9800万元"])
+    ref_a = "raw/" + hashlib.sha256(pdf_a).hexdigest()
+    ref_b = "raw/" + hashlib.sha256(pdf_b).hexdigest()
+    pipeline.store.put(ref_a, pdf_a)
+    pipeline.store.put(ref_b, pdf_b)
+
+    art_a = Artifact(
+        "shell-src", "notice:A", "text/html", shell_html, ("public:test",), now,
+        attachments=(Attachment("p1", True, "available", "中标A.pdf", ref_a, "sha256:" + ref_a[4:], PDF_MEDIA_TYPE, len(pdf_a)),),
+    )
+    art_b = Artifact(
+        "shell-src", "notice:B", "text/html", shell_html, ("public:test",), now,
+        attachments=(Attachment("p1", True, "available", "中标B.pdf", ref_b, "sha256:" + ref_b[4:], PDF_MEDIA_TYPE, len(pdf_b)),),
+    )
+    art_plain = Artifact("shell-src", "notice:plain", "text/html", shell_html, ("public:test",), now)
+
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_a = pipeline.ingest(conn, art_a)
+        ing_b = pipeline.ingest(conn, art_b)
+        ing_plain = pipeline.ingest(conn, art_plain)
+        snaps = conn.execute(
+            text("SELECT id, pipeline_version, body_sha256 FROM evd_snapshots WHERE id IN (:sa, :sb, :sp)"),
+            {"sa": ing_a.snapshot_ref, "sb": ing_b.snapshot_ref, "sp": ing_plain.snapshot_ref},
+        ).all()
+        smap = {r[0]: (r[1], r[2]) for r in snaps}
+        assert smap[ing_a.snapshot_ref][0] == HTML_ATT_PIPELINE
+        assert smap[ing_b.snapshot_ref][0] == HTML_ATT_PIPELINE
+        assert smap[ing_plain.snapshot_ref][0] == HTML_PIPELINE
+        # Crucially: thin-shell HTML notices with distinct PDFs get distinct body_sha256!
+        assert smap[ing_a.snapshot_ref][1] != smap[ing_b.snapshot_ref][1]
+        assert smap[ing_a.snapshot_ref][1] != smap[ing_plain.snapshot_ref][1]
+
+        facts_a = conn.execute(
+            text("SELECT facts FROM evd_extraction_revisions WHERE snapshot_id = :s LIMIT 1"),
+            {"s": ing_a.snapshot_ref},
+        ).scalar_one()
+        assert facts_a[0]["buyer"]["name_raw"] == "宁波市第一医院"
+        assert facts_a[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "东软医疗系统股份有限公司"
+        assert facts_a[0]["lots"][0]["bid_results"][0]["price"]["value"] == "5100000"
+
+    # 4. Huge attachment text is bounded via ATTACHMENT_TEXT_TRUNCATED well below 4 MiB OBJECT_READ_MAX
+    big_rows = [[f"品目{i}", "详细技术规格参数说明_" + ("X" * 300), "参数补充_" + ("Y" * 300)] for i in range(500)]
+    big_xlsx = _make_phase5b_xlsx("大表1", big_rows)
+    ref_big = "raw/" + hashlib.sha256(big_xlsx).hexdigest()
+    pipeline.store.put(ref_big, big_xlsx)
+    # 2 identical attachments so combined JSON easily exceeds 1.5MB MAX_MERGED_ATTACHMENT_JSON_BYTES
+    art_big = Artifact(
+        "shell-src", "notice:big", "text/html", shell_html, ("public:test",), now,
+        attachments=(
+            Attachment("big1", False, "available", "大附件1.xlsx", ref_big, "sha256:" + ref_big[4:], XLSX_MEDIA_TYPE, len(big_xlsx)),
+            Attachment("big2", False, "available", "大附件2.xlsx", ref_big, "sha256:" + ref_big[4:], XLSX_MEDIA_TYPE, len(big_xlsx)),
+            Attachment("big3", False, "available", "大附件3.xlsx", ref_big, "sha256:" + ref_big[4:], XLSX_MEDIA_TYPE, len(big_xlsx)),
+            Attachment("big4", False, "available", "大附件4.xlsx", ref_big, "sha256:" + ref_big[4:], XLSX_MEDIA_TYPE, len(big_xlsx)),
+            Attachment("big5", False, "available", "大附件5.xlsx", ref_big, "sha256:" + ref_big[4:], XLSX_MEDIA_TYPE, len(big_xlsx)),
+        ),
+    )
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_big = pipeline.ingest(conn, art_big)
+        doc_ref = conn.execute(
+            text("SELECT document_ref FROM evd_snapshots WHERE id = :s"),
+            {"s": ing_big.snapshot_ref},
+        ).scalar_one()
+        doc_bytes = pipeline.store.get(doc_ref)
+        assert len(doc_bytes) < 4 * 1024 * 1024
+        big_warns = conn.execute(
+            text("SELECT warnings FROM evd_extraction_revisions WHERE snapshot_id = :s LIMIT 1"),
+            {"s": ing_big.snapshot_ref},
+        ).scalar_one()
+        assert any(w["code"] == "ATTACHMENT_TEXT_TRUNCATED" for w in big_warns)
+
+    # 5. Encrypted PDF, oversized >20MB attachment, and missing objectstore ref degrade cleanly to structured warnings
+    import io
+    from pypdf import PdfWriter
+    from miaoqia.sdk.normalize import MAX_ATTACHMENT_BYTES
+
+    pw_writer = PdfWriter()
+    pw_writer.add_blank_page(width=200, height=200)
+    pw_writer.encrypt("secret")
+    pw_buf = io.BytesIO()
+    pw_writer.write(pw_buf)
+    enc_raw = pw_buf.getvalue()
+    enc_ref = "raw/" + hashlib.sha256(enc_raw).hexdigest()
+    pipeline.store.put(enc_ref, enc_raw)
+    missing_ref = "raw/" + "0" * 64
+    oversize_ref = "raw/" + "1" * 64
+
+    art_degrade = Artifact(
+        "shell-src",
+        "notice:degrade",
+        "text/html",
+        html_with_scan,
+        ("public:test",),
+        now,
+        attachments=(
+            Attachment("p1", True, "available", "加密.pdf", enc_ref, "sha256:" + enc_ref[4:], PDF_MEDIA_TYPE, len(enc_raw)),
+            Attachment("p2", False, "available", "超大.pdf", oversize_ref, "sha256:" + oversize_ref[4:], PDF_MEDIA_TYPE, MAX_ATTACHMENT_BYTES + 1),
+            Attachment("p3", False, "available", "缺失.pdf", missing_ref, "sha256:" + missing_ref[4:], PDF_MEDIA_TYPE, 128),
+        ),
+    )
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        ing_deg = pipeline.ingest(conn, art_degrade)
+        d_status, d_warns = conn.execute(
+            text("SELECT quality_status, warnings FROM evd_extraction_revisions WHERE snapshot_id = :s LIMIT 1"),
+            {"s": ing_deg.snapshot_ref},
+        ).one()
+        assert d_status == "warning"
+        codes = {w["code"] for w in d_warns}
+        assert {"PDF_ENCRYPTED", "ATTACHMENT_TOO_LARGE", "ATTACHMENT_MISSING"} <= codes

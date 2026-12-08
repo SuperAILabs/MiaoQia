@@ -11,6 +11,9 @@ from typing import Iterator
 
 # 标签与取值之间的分隔：全角或半角冒号
 SEP = r"\s*[：:]\s*"
+_ATTACHMENT_DEFER_RE = re.compile(
+    r"^(?:请?详?见(?:本?公告)?(?:附件|附表|招标文件|采购文件|清单|明细|后续文件|下文|如下附件)[：:。\s]*|请?(?:查看|参见|参阅)(?:本?公告)?(?:附件|附表)[：:。\s]*)$"
+)
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,7 @@ class Document:
         取值截止到行尾或下一个“标签：”之前，并去掉首尾空白与句末标点。
         """
         alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+        placeholder_fallback: Span | None = None
         # 标签前可以是行首、空白、标点，或编号（“（1）招标人：”“6.2投标文件递交截止时间：”“②合同金额：”）
         inline = re.compile(rf"(?:^|[\s　，,；;。）)】\].、0-9\u2460-\u2473])(?:{alt}){SEP}")
         for u in self.units():
@@ -122,7 +126,12 @@ class Document:
                     end = nl
                 start, end = _trim(u.text, start, end)
                 if end > start:
-                    return u.span(start, end)
+                    span = u.span(start, end)
+                    if _ATTACHMENT_DEFER_RE.fullmatch(span.text.strip()):
+                        if placeholder_fallback is None:
+                            placeholder_fallback = span
+                        continue
+                    return span
         exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
         for b in self.blocks:
             if b["kind"] != "table":
@@ -136,8 +145,12 @@ class Document:
                     while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
                         c2 += 1
                     if c2 < len(row) and row[c2] is not None:
+                        if _ATTACHMENT_DEFER_RE.fullmatch(row[c2].text.strip()):
+                            if placeholder_fallback is None:
+                                placeholder_fallback = row[c2]
+                            continue
                         return row[c2]
-        return None
+        return placeholder_fallback
 
 
 def _trim(text: str, start: int, end: int) -> tuple[int, int]:

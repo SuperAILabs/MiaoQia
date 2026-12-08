@@ -51,3 +51,45 @@ def test_join_blocks_quote():
     assert s.text == "某集团某项目管材采购公开招标"
     assert s.locator() == {"block": 0, "char_start": 0, "char_end": 8, "block_end": 1}
     assert doc.quote(s.locator()) == s.text
+
+
+def test_find_labeled_skips_attachment_deferral_when_real_value_later():
+    # Inline shell says "详见附件", later merged attachment block holds the real value.
+    doc_with_real = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html_att@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "采购人：详见附件"},
+            {"index": 1, "kind": "table", "rows": [[{"text": "中标金额"}, {"text": "请见附件"}]]},
+            {"index": 2, "kind": "heading", "level": 3, "text": "附件：采购明细.pdf"},
+            {"index": 3, "kind": "paragraph", "text": "采购人：杭州市西湖区教育局"},
+            {"index": 4, "kind": "paragraph", "text": "中标金额：285万元"},
+        ],
+    })
+    assert doc_with_real.find_labeled(["采购人"]).text == "杭州市西湖区教育局"
+    assert doc_with_real.find_labeled(["中标金额"]).text == "285万元"
+
+    # Table-to-table "请见附件" deferral skips placeholder and picks real value from merged attachment table.
+    doc_table_defer = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html_att@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "table", "rows": [[{"text": "中标金额"}, {"text": "请见附件"}]]},
+            {"index": 1, "kind": "heading", "level": 3, "text": "附件：中标明细.xlsx"},
+            {"index": 2, "kind": "table", "rows": [[{"text": "中标金额"}, {"text": "285万元"}]]},
+        ],
+    })
+    assert doc_table_defer.find_labeled(["中标金额"]).text == "285万元"
+
+    # Without attachment values, fallback still returns the placeholder cleanly.
+    doc_only_defer = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "采购人：详见附件"},
+        ],
+    })
+    assert doc_only_defer.find_labeled(["采购人"]).text == "详见附件"

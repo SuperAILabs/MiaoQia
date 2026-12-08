@@ -237,12 +237,14 @@ class LiveIngest:
             )
         raw = verified_bytes(self.store, d["artifact_ref"], d["content_hash"], MAX_ORIGINAL)
         attachments = tuple(Attachment(**part) for part in d.get("attachments", ()))
+        attachment_bytes: dict[str, bytes] = {}
         for part in attachments:
             if part.status == "available":
                 check_ref(part.artifact_ref, part.content_hash)
                 content = verified_bytes(self.store, part.artifact_ref, part.content_hash, min(part.size_bytes, MAX_ORIGINAL))
                 if len(content) != part.size_bytes:
                     raise ValueError("archived attachment does not match size")
+                attachment_bytes[part.part_key] = content
         html, media_type = (adapter.to_html(raw), adapter.media_type) if adapter else (None, "text/html")
         raw_pub = d.get("published_on")
         pub_on: date | None = None
@@ -255,6 +257,7 @@ class LiveIngest:
             source_id=d["source_id"], source_key=source_key, media_type=media_type, raw=raw,
             rights_tags=tuple(d["rights_tags"]), observed_at=observed_at,
             source_url=d["source_url"], published_on=pub_on, html=html, attachments=attachments,
+            attachment_bytes=attachment_bytes or None,
         )
 
     @staticmethod

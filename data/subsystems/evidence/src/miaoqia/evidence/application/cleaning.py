@@ -41,6 +41,8 @@ from ..infrastructure.llm_proposer import ProposalOutcome, _sanitize_exception_l
 from .live import root_traceparent
 from .pipeline import (
     DOCX_MEDIA_TYPE,
+    PDF_MEDIA_TYPE,
+    XLSX_MEDIA_TYPE,
     Artifact,
     Attachment,
     Pipeline,
@@ -250,7 +252,7 @@ def reextract_legacy_snapshots(
                     log.warning("legacy reextract adapter failed snapshot=%s source=%s error=%s", snap_id, src_id, exc)
                     summary.errors += 1
                     continue
-            elif media_type not in ("text/html", DOCX_MEDIA_TYPE, "text/plain"):
+            elif media_type not in ("text/html", DOCX_MEDIA_TYPE, PDF_MEDIA_TYPE, XLSX_MEDIA_TYPE, "text/plain"):
                 summary.skipped += 1
                 continue
 

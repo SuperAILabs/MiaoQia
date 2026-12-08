@@ -797,6 +797,12 @@ def test_m2_does_not_follow_manifest_files_outside_the_approved_origin_and_path(
     with pytest.raises(ValueError, match="no body or accepted attachment"):
         handler.check_detail(_json({"data": payload | {"context": ""}}, part.request.url))
 
+    # .xlsx attachment URL is admitted alongside .docx/.xls/.pdf
+    xlsx_url = f"https://{handler.attachment_host}/upload1/{'1' * 32}/202611/{'3' * 32}.xlsx{query}"
+    xlsx_payload = JSON_CASES[3][4]["data"] | {"files": [{"id": "10", "name": "采购清单.xlsx", "url": xlsx_url}]}
+    xlsx_parts = handler.attachment_fetches("notice", ref, _json({"data": xlsx_payload}, part.request.url))
+    assert len(xlsx_parts) == 1 and xlsx_parts[0].request is not None and xlsx_parts[0].name == "采购清单.xlsx"
+
 
 def test_ymzec_synthetic_response_and_inert_network_contract():
     handler = api.YmzecTradeInfo()

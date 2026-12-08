@@ -10,10 +10,12 @@ Preserves contracts/schemas/evidence/normalized-document.schema.json invariants:
 from __future__ import annotations
 
 import io
+import posixpath
 import re
 import zipfile
 import zlib
 from collections.abc import Iterable
+from typing import Literal
 
 from lxml import etree
 from lxml import html as lxml_html
@@ -311,6 +313,28 @@ _DOCX_W = f"{{{_DOCX_NS}}}"
 _MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
 _DOCX_HEADING_RE = re.compile(r"(?:heading|标题)\s*([1-6])", re.I)
 
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+MAX_PDF_PAGES = 50
+MIN_PDF_VISIBLE_CHARS = 20
+MAX_ZIP_ENTRIES = 500
+MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_ZIP_MEMBER_XML_BYTES = 20 * 1024 * 1024
+MAX_ZIP_COMPRESSION_RATIO = 100.0
+_ZIP_RATIO_CHECK_THRESHOLD = 1024 * 1024
+MAX_XLSX_SHEETS = 10
+MAX_XLSX_ROWS_PER_SHEET = 500
+MAX_XLSX_COLS = 30
+MAX_XLSX_SHARED_STRINGS = 100_000
+
+PDF_MEDIA_TYPE = "application/pdf"
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PDF_PIPELINE = "doc.pdf@1.0.0"
+DOCX_PIPELINE = "doc.docx@1.0.0"
+XLSX_PIPELINE = "doc.xlsx@1.0.0"
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_CELL_REF_RE = re.compile(r"^([A-Za-z]{1,4})(\d{1,7})$")
+
 
 def plain_text_to_document(
     text: str,
@@ -339,9 +363,9 @@ def pdf_text_to_document(
     pages: Iterable[str],
     snapshot_ref: str,
     source_url: str | None = None,
-    pipeline_version: str = "doc.pdf@1.0.0",
+    pipeline_version: str = PDF_PIPELINE,
 ) -> dict:
-    """Convert extracted PDF page texts into line-split blocks (avoiding giant single-page blocks)."""
+    """Convert extracted PDF page texts into line-split blocks with 1-based page metadata."""
     doc: dict = {
         "snapshot_ref": snapshot_ref,
         "pipeline_version": pipeline_version,
@@ -351,31 +375,167 @@ def pdf_text_to_document(
     if source_url:
         doc["source_url"] = source_url
     blocks = doc["blocks"]
-    for page_text in pages:
+    for page_idx, page_text in enumerate(pages, start=1):
         for line in re.split(r"\r?\n+", page_text or ""):
             cleaned = _HSPACE.sub(" ", line).strip()
             if cleaned:
-                blocks.append({"index": len(blocks), "kind": "paragraph", "text": cleaned})
+                blocks.append({"index": len(blocks), "kind": "paragraph", "text": cleaned, "page": page_idx})
     return doc
+
+
+def parse_pdf_to_document(
+    raw: bytes,
+    snapshot_ref: str,
+    *,
+    source_url: str | None = None,
+    pipeline_version: str = PDF_PIPELINE,
+    max_bytes: int = MAX_ATTACHMENT_BYTES,
+    max_pages: int = MAX_PDF_PAGES,
+) -> tuple[dict, list[dict]]:
+    """Parse PDF bytes with strict size/page bounds and zero OCR, returning (doc, warnings)."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError("PDF 输入必须为字节串")
+    if len(raw) > max_bytes:
+        raise ValueError(f"PDF 文件大小超出上限（{max_bytes} 字节）")
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise ValueError("不支持的媒体类型：application/pdf（PDF 需提供经复核的规范化表示或安装 pypdf）") from exc
+
+    warnings: list[dict] = []
+    try:
+        reader = PdfReader(io.BytesIO(bytes(raw)), strict=False)
+        if reader.is_encrypted:
+            try:
+                decrypted = reader.decrypt("")
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError("PDF 已加密，无法免密解析") from exc
+            if not decrypted:
+                raise ValueError("PDF 已加密，无法免密解析")
+        total_pages = len(reader.pages)
+        take_pages = min(total_pages, max_pages)
+        pages = [reader.pages[i].extract_text() or "" for i in range(take_pages)]
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"PDF 解析失败：{type(exc).__name__}") from exc
+
+    if total_pages > max_pages:
+        warnings.append({
+            "code": "PDF_PAGE_LIMIT_TRUNCATED",
+            "message": f"PDF 共 {total_pages} 页，已按上限 {max_pages} 页截断",
+        })
+    visible_chars = sum(len("".join(p.split())) for p in pages)
+    if visible_chars < MIN_PDF_VISIBLE_CHARS:
+        warnings.append({
+            "code": "SCANNED_PDF_NO_TEXT",
+            "message": "PDF 无有效可提取文本（疑似纯扫描件，当前未启用 OCR）",
+        })
+    doc = pdf_text_to_document(pages, snapshot_ref, source_url=source_url, pipeline_version=pipeline_version)
+    return doc, warnings
 
 
 def pdf_to_document(
     raw: bytes,
     snapshot_ref: str,
     source_url: str | None = None,
-    pipeline_version: str = "doc.pdf@1.0.0",
+    pipeline_version: str = PDF_PIPELINE,
 ) -> dict:
-    """Normalize PDF bytes using optional pypdf when installed; raises ValueError otherwise."""
+    """Normalize PDF bytes into a schema-valid NormalizedDocument."""
+    doc, _warnings = parse_pdf_to_document(
+        raw,
+        snapshot_ref,
+        source_url=source_url,
+        pipeline_version=pipeline_version,
+    )
+    return doc
+
+
+def _check_zip_archive(zf: zipfile.ZipFile, *, label: str) -> None:
+    infos = zf.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise ValueError(f"{label} 压缩包条目数超出上限（>{MAX_ZIP_ENTRIES}）")
+    total_declared = 0
+    for info in infos:
+        if info.file_size < 0:
+            raise ValueError(f"{label} 压缩包条目大小无效")
+        total_declared += info.file_size
+        if total_declared > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES:
+            raise ValueError(f"{label} 解压总大小超出上限")
+        if info.file_size > _ZIP_RATIO_CHECK_THRESHOLD:
+            csize = max(info.compress_size, 0)
+            if csize == 0 or (info.file_size / csize) > MAX_ZIP_COMPRESSION_RATIO:
+                raise ValueError(f"{label} 压缩比超出上限（疑似 zip bomb）")
+
+
+def _open_safe_ooxml_zip(
+    raw: bytes,
+    *,
+    label: str,
+    max_bytes: int = MAX_ATTACHMENT_BYTES,
+) -> zipfile.ZipFile:
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError(f"{label} 输入必须为字节串")
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label} 文件大小超出上限（{max_bytes} 字节）")
     try:
-        from pypdf import PdfReader  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise ValueError("不支持的媒体类型：application/pdf（PDF 需提供经复核的规范化表示或安装 pypdf）") from exc
+        zf = zipfile.ZipFile(io.BytesIO(bytes(raw)))
+        _check_zip_archive(zf, label=label)
+        return zf
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, RuntimeError) as exc:
+        raise ValueError(f"无效或损坏的 {label} 压缩包：{type(exc).__name__}") from exc
+
+
+def _read_zip_member_bytes(
+    zf: zipfile.ZipFile,
+    member_name: str,
+    *,
+    label: str,
+    max_member_bytes: int = MAX_ZIP_MEMBER_XML_BYTES,
+    required: bool = True,
+) -> bytes | None:
+    if "\\" in member_name or member_name.startswith("/"):
+        raise ValueError(f"{label} 成员路径非法：{member_name}")
+    parts = [p for p in member_name.split("/") if p]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"{label} 成员路径包含越界段：{member_name}")
     try:
-        reader = PdfReader(io.BytesIO(raw))
-        pages = [page.extract_text() or "" for page in reader.pages]
-    except Exception as exc:  # noqa: BLE001
-        raise ValueError(f"PDF 解析失败：{type(exc).__name__}") from exc
-    return pdf_text_to_document(pages, snapshot_ref, source_url=source_url, pipeline_version=pipeline_version)
+        info = zf.getinfo(member_name)
+    except KeyError as exc:
+        if not required:
+            return None
+        raise ValueError(f"{label} 缺少 {member_name}") from exc
+    if info.file_size > max_member_bytes:
+        raise ValueError(f"{label} 正文 XML 超出大小上限")
+    buf = bytearray()
+    try:
+        with zf.open(info) as fp:
+            while True:
+                chunk = fp.read(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > max_member_bytes:
+                    raise ValueError(f"{label} 正文 XML 超出大小上限")
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, RuntimeError, EOFError) as exc:
+        raise ValueError(f"无效或损坏的 {label} 压缩包：{type(exc).__name__}") from exc
+    if len(buf) > _ZIP_RATIO_CHECK_THRESHOLD:
+        csize = max(info.compress_size, 0)
+        if csize == 0 or (len(buf) / csize) > MAX_ZIP_COMPRESSION_RATIO:
+            raise ValueError(f"{label} 压缩比超出上限（疑似 zip bomb）")
+    return bytes(buf)
+
+
+def _parse_safe_xml(xml_bytes: bytes, *, label: str):
+    try:
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False, load_dtd=False)
+        return etree.fromstring(xml_bytes, parser=parser)
+    except etree.XMLSyntaxError as exc:
+        raise ValueError(f"{label} XML 解析失败：{exc}") from exc
 
 
 def _docx_paragraph_text(p_el) -> str:
@@ -469,32 +629,21 @@ def _docx_table_grid(tbl_el) -> list[list[dict]]:
     return [[grid.get((r, c), {"text": ""}) for c in range(ncols)] for r in range(nrows)]
 
 
-def docx_to_document(
+def parse_docx_to_document(
     raw: bytes,
     snapshot_ref: str,
+    *,
     source_url: str | None = None,
-    pipeline_version: str = "doc.docx@1.0.0",
-) -> dict:
-    """Convert DOCX bytes into a schema-valid NormalizedDocument (XXE- and zip-bomb-safe)."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            try:
-                info = zf.getinfo("word/document.xml")
-            except KeyError as exc:
-                raise ValueError("DOCX 缺少 word/document.xml") from exc
-            if info.file_size > _MAX_DOCX_XML_BYTES:
-                raise ValueError("DOCX 正文 XML 超出大小上限")
-            with zf.open(info) as fp:
-                xml_bytes = fp.read(_MAX_DOCX_XML_BYTES + 1)
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, RuntimeError) as exc:
-        raise ValueError(f"无效或损坏的 DOCX 压缩包：{type(exc).__name__}") from exc
-    if len(xml_bytes) > _MAX_DOCX_XML_BYTES:
-        raise ValueError("DOCX 正文 XML 超出大小上限")
-    try:
-        parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
-        root = etree.fromstring(xml_bytes, parser=parser)
-    except etree.XMLSyntaxError as exc:
-        raise ValueError(f"DOCX XML 解析失败：{exc}") from exc
+    pipeline_version: str = DOCX_PIPELINE,
+    max_bytes: int = MAX_ATTACHMENT_BYTES,
+) -> tuple[dict, list[dict]]:
+    """Convert DOCX bytes into a schema-valid (NormalizedDocument, warnings) with XXE & zip-bomb guards."""
+    with _open_safe_ooxml_zip(raw, label="DOCX", max_bytes=max_bytes) as zf:
+        xml_bytes = _read_zip_member_bytes(
+            zf, "word/document.xml", label="DOCX", max_member_bytes=_MAX_DOCX_XML_BYTES, required=True,
+        )
+    assert xml_bytes is not None
+    root = _parse_safe_xml(xml_bytes, label="DOCX")
 
     doc: dict = {
         "snapshot_ref": snapshot_ref,
@@ -512,7 +661,7 @@ def docx_to_document(
 
     body = root.find(f"{_DOCX_W}body")
     if body is None:
-        return doc
+        return doc, []
     for child in body:
         if child.tag == f"{_DOCX_W}p":
             text = _docx_paragraph_text(child)
@@ -530,4 +679,366 @@ def docx_to_document(
             rows = _docx_table_grid(child)
             if rows:
                 add({"kind": "table", "rows": rows})
+    return doc, []
+
+
+def docx_to_document(
+    raw: bytes,
+    snapshot_ref: str,
+    source_url: str | None = None,
+    pipeline_version: str = DOCX_PIPELINE,
+) -> dict:
+    """Convert DOCX bytes into a schema-valid NormalizedDocument (XXE- and zip-bomb-safe)."""
+    doc, _warnings = parse_docx_to_document(
+        raw, snapshot_ref, source_url=source_url, pipeline_version=pipeline_version,
+    )
     return doc
+
+
+def _local_tag(el) -> str:
+    tag = el.tag
+    if not isinstance(tag, str):
+        return ""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _col_letters_to_idx(letters: str) -> int:
+    col = 0
+    for ch in letters.upper():
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    return col - 1
+
+
+def _parse_cell_ref(ref: str) -> tuple[int, int] | None:
+    m = _CELL_REF_RE.fullmatch(ref.strip())
+    if m is None:
+        return None
+    row_num = int(m.group(2))
+    col_idx = _col_letters_to_idx(m.group(1))
+    if row_num < 1 or col_idx < 0:
+        return None
+    return row_num - 1, col_idx
+
+
+def _normalize_xlsx_target(target: str) -> str:
+    if "\\" in target or target.startswith("file:"):
+        raise ValueError(f"XLSX 工作表路径非法：{target}")
+    stripped = target.lstrip("/")
+    joined = stripped if stripped.startswith("xl/") else f"xl/{stripped}"
+    parts = [p for p in joined.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"XLSX 工作表路径包含越界段：{target}")
+    return posixpath.normpath("/".join(parts))
+
+
+def _xlsx_shared_strings(root) -> list[str]:
+    strings: list[str] = []
+    for si in root:
+        if _local_tag(si) != "si":
+            continue
+        if len(strings) >= MAX_XLSX_SHARED_STRINGS:
+            break
+        text_parts = [node.text for node in si.iter() if _local_tag(node) == "t" and node.text]
+        strings.append(_clean_multiline("".join(text_parts)))
+    return strings
+
+
+def _xlsx_sheet_entries(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+    wb_bytes = _read_zip_member_bytes(zf, "xl/workbook.xml", label="XLSX", required=False)
+    rels_bytes = _read_zip_member_bytes(zf, "xl/_rels/workbook.xml.rels", label="XLSX", required=False)
+    rel_map: dict[str, str] = {}
+    if rels_bytes is not None:
+        rels_root = _parse_safe_xml(rels_bytes, label="XLSX")
+        for rel in rels_root:
+            if _local_tag(rel) != "Relationship":
+                continue
+            rid = rel.get("Id")
+            target = rel.get("Target")
+            if isinstance(rid, str) and isinstance(target, str) and rid and target:
+                rel_map[rid] = _normalize_xlsx_target(target)
+    entries: list[tuple[str, str]] = []
+    if wb_bytes is not None:
+        wb_root = _parse_safe_xml(wb_bytes, label="XLSX")
+        for el in wb_root.iter():
+            if _local_tag(el) != "sheet":
+                continue
+            name = (el.get("name") or "").strip() or f"Sheet{len(entries) + 1}"
+            rid = None
+            for k, v in el.attrib.items():
+                if k == "r:id" or k.endswith("}id"):
+                    rid = v
+                    break
+            target = rel_map.get(rid or "")
+            if target and target in zf.namelist():
+                entries.append((name, target))
+    if entries:
+        return entries
+    fallback_paths = sorted(
+        p for p in zf.namelist()
+        if p.startswith("xl/worksheets/") and p.endswith(".xml")
+    )
+    return [(posixpath.splitext(posixpath.basename(p))[0], p) for p in fallback_paths]
+
+
+def _xlsx_cell_value(cell_el, shared_strings: list[str]) -> str:
+    ctype = (cell_el.get("t") or "").strip()
+    if ctype == "inlineStr":
+        parts = [node.text for node in cell_el.iter() if _local_tag(node) == "t" and node.text]
+        return _clean_multiline("".join(parts))
+    val_el = next((ch for ch in cell_el if _local_tag(ch) == "v"), None)
+    raw_val = val_el.text if val_el is not None and val_el.text is not None else ""
+    if ctype == "s":
+        s_raw = raw_val.strip()
+        if s_raw.isdigit():
+            idx = int(s_raw)
+            if 0 <= idx < len(shared_strings):
+                return shared_strings[idx]
+        return ""
+    if ctype == "b":
+        s_raw = raw_val.strip().lower()
+        if s_raw in ("1", "true"):
+            return "TRUE"
+        if s_raw in ("0", "false"):
+            return "FALSE"
+        return _clean_inline(raw_val)
+    return _clean_multiline(raw_val)
+
+
+def _xlsx_sheet_table(
+    sheet_root,
+    shared_strings: list[str],
+    *,
+    max_rows: int = MAX_XLSX_ROWS_PER_SHEET,
+    max_cols: int = MAX_XLSX_COLS,
+) -> tuple[list[list[dict]], bool]:
+    truncated = False
+    raw_cells: dict[tuple[int, int], str] = {}
+    merges: list[tuple[int, int, int, int]] = []
+    seq_row = 0
+
+    for child in sheet_root:
+        ctag = _local_tag(child)
+        if ctag == "sheetData":
+            for row_el in child:
+                if _local_tag(row_el) != "row":
+                    continue
+                r_attr = (row_el.get("r") or "").strip()
+                row_idx = int(r_attr) - 1 if r_attr.isdigit() and int(r_attr) >= 1 else seq_row
+                seq_row = max(seq_row + 1, row_idx + 1)
+                if row_idx >= max_rows:
+                    truncated = True
+                    continue
+                seq_col = 0
+                for c_el in row_el:
+                    if _local_tag(c_el) != "c":
+                        continue
+                    parsed = _parse_cell_ref(c_el.get("r") or "")
+                    if parsed is not None:
+                        c_row, c_col = parsed
+                    else:
+                        c_row, c_col = row_idx, seq_col
+                    seq_col = max(seq_col + 1, c_col + 1)
+                    if c_row >= max_rows or c_col >= max_cols:
+                        truncated = True
+                        continue
+                    val = _xlsx_cell_value(c_el, shared_strings)
+                    if val:
+                        raw_cells[(c_row, c_col)] = val
+        elif ctag == "mergeCells":
+            for mc_el in child:
+                if _local_tag(mc_el) != "mergeCell":
+                    continue
+                ref = (mc_el.get("ref") or "").strip()
+                if ":" not in ref:
+                    continue
+                start_s, end_s = ref.split(":", 1)
+                p1, p2 = _parse_cell_ref(start_s), _parse_cell_ref(end_s)
+                if p1 is None or p2 is None:
+                    continue
+                r1, c1 = min(p1[0], p2[0]), min(p1[1], p2[1])
+                r2, c2 = max(p1[0], p2[0]), max(p1[1], p2[1])
+                if r1 >= max_rows or c1 >= max_cols:
+                    continue
+                r2_c = min(r2, max_rows - 1)
+                c2_c = min(c2, max_cols - 1)
+                if r2_c < r2 or c2_c < c2:
+                    truncated = True
+                if r2_c > r1 or c2_c > c1:
+                    merges.append((r1, c1, r2_c, c2_c))
+
+    if not raw_cells:
+        return [], truncated
+
+    max_r_seen = max(r for r, _ in raw_cells)
+    max_c_seen = max(c for _, c in raw_cells)
+    for r1, c1, r2, c2 in merges:
+        if (r1, c1) in raw_cells:
+            max_r_seen = max(max_r_seen, r2)
+            max_c_seen = max(max_c_seen, c2)
+    nrows = min(max_rows, max_r_seen + 1)
+    ncols = min(max_cols, max_c_seen + 1)
+
+    grid: dict[tuple[int, int], dict] = {}
+    for (r, c), text in raw_cells.items():
+        if r < nrows and c < ncols:
+            grid[(r, c)] = {"text": text}
+
+    for r1, c1, r2, c2 in merges:
+        r2_eff, c2_eff = min(r2, nrows - 1), min(c2, ncols - 1)
+        if r2_eff <= r1 and c2_eff <= c1:
+            continue
+        if any(
+            (dr, dc) != (0, 0) and "covered_by" in grid.get((dr, dc), {})
+            for dr in range(r1, r2_eff + 1)
+            for dc in range(c1, c2_eff + 1)
+        ):
+            continue
+        if any(
+            (dr, dc) != (r1, c1) and grid.get((dr, dc), {}).get("text")
+            for dr in range(r1, r2_eff + 1)
+            for dc in range(c1, c2_eff + 1)
+        ):
+            continue
+        origin = grid.setdefault((r1, c1), {"text": ""})
+        rs = r2_eff - r1 + 1
+        cs = c2_eff - c1 + 1
+        if rs > 1:
+            origin["row_span"] = rs
+        if cs > 1:
+            origin["col_span"] = cs
+        for dr in range(r1, r2_eff + 1):
+            for dc in range(c1, c2_eff + 1):
+                if (dr, dc) != (r1, c1):
+                    grid[(dr, dc)] = {"text": "", "covered_by": {"row": r1, "col": c1}}
+
+    rows_out: list[list[dict]] = []
+    has_row0_text = any(
+        grid.get((0, c), {}).get("text") and "covered_by" not in grid.get((0, c), {})
+        for c in range(ncols)
+    )
+    for r in range(nrows):
+        line: list[dict] = []
+        for c in range(ncols):
+            cell = grid.get((r, c), {"text": ""})
+            if r == 0 and has_row0_text and "covered_by" not in cell and cell.get("text"):
+                cell = {**cell, "header": True}
+            line.append(cell)
+        rows_out.append(line)
+    return rows_out, truncated
+
+
+def parse_xlsx_to_document(
+    raw: bytes,
+    snapshot_ref: str,
+    *,
+    source_url: str | None = None,
+    pipeline_version: str = XLSX_PIPELINE,
+    max_bytes: int = MAX_ATTACHMENT_BYTES,
+) -> tuple[dict, list[dict]]:
+    """Parse XLSX bytes (stdlib zipfile + lxml) into a schema-valid (NormalizedDocument, warnings)."""
+    warnings: list[dict] = []
+    with _open_safe_ooxml_zip(raw, label="XLSX", max_bytes=max_bytes) as zf:
+        ss_bytes = _read_zip_member_bytes(zf, "xl/sharedStrings.xml", label="XLSX", required=False)
+        shared_strings = _xlsx_shared_strings(_parse_safe_xml(ss_bytes, label="XLSX")) if ss_bytes is not None else []
+        sheets = _xlsx_sheet_entries(zf)
+        if not sheets:
+            raise ValueError("XLSX 缺少工作表")
+        truncated = False
+        if len(sheets) > MAX_XLSX_SHEETS:
+            truncated = True
+            sheets = sheets[:MAX_XLSX_SHEETS]
+        sheet_xmls: list[tuple[str, bytes]] = []
+        for name, target in sheets:
+            xml_bytes = _read_zip_member_bytes(zf, target, label="XLSX", required=True)
+            assert xml_bytes is not None
+            sheet_xmls.append((name, xml_bytes))
+
+    doc: dict = {
+        "snapshot_ref": snapshot_ref,
+        "pipeline_version": pipeline_version,
+        "media_type": "office_document",
+        "blocks": [],
+    }
+    if source_url:
+        doc["source_url"] = source_url
+    blocks = doc["blocks"]
+
+    for name, xml_bytes in sheet_xmls:
+        root = _parse_safe_xml(xml_bytes, label="XLSX")
+        rows, sheet_truncated = _xlsx_sheet_table(root, shared_strings)
+        truncated = truncated or sheet_truncated
+        if not rows:
+            continue
+        blocks.append({"index": len(blocks), "kind": "heading", "level": 2, "text": name})
+        blocks.append({"index": len(blocks), "kind": "table", "rows": rows})
+
+    if truncated:
+        warnings.append({
+            "code": "XLSX_LIMIT_TRUNCATED",
+            "message": f"XLSX 超出工作表/行列上限（{MAX_XLSX_SHEETS} 表 × {MAX_XLSX_ROWS_PER_SHEET} 行 × {MAX_XLSX_COLS} 列），已截断",
+        })
+    return doc, warnings
+
+
+def xlsx_to_document(
+    raw: bytes,
+    snapshot_ref: str,
+    source_url: str | None = None,
+    pipeline_version: str = XLSX_PIPELINE,
+) -> dict:
+    """Convert XLSX bytes into a schema-valid NormalizedDocument (XXE- and zip-bomb-safe)."""
+    doc, _warnings = parse_xlsx_to_document(
+        raw, snapshot_ref, source_url=source_url, pipeline_version=pipeline_version,
+    )
+    return doc
+
+
+def detect_document_format(
+    media_type: str | None,
+    filename: str | None,
+    raw: bytes,
+) -> Literal["pdf", "docx", "xlsx"] | None:
+    """Detect supported rich-document format from MIME type, filename, and magic bytes."""
+    mt = (media_type or "").split(";", 1)[0].strip().lower()
+    fn = (filename or "").strip().lower()
+    if mt == PDF_MEDIA_TYPE:
+        return "pdf"
+    if mt == DOCX_MEDIA_TYPE:
+        return "docx"
+    if mt == XLSX_MEDIA_TYPE:
+        return "xlsx"
+    if mt in ("text/html", "text/plain", "application/msword", "application/vnd.ms-excel"):
+        return None
+    if not isinstance(raw, (bytes, bytearray, memoryview)) or not raw:
+        return None
+    head = bytes(raw[:8])
+    if head.startswith(_OLE2_MAGIC):
+        return None
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    if head.startswith(b"PK"):
+        if fn.endswith(".docx"):
+            return "docx"
+        if fn.endswith(".xlsx"):
+            return "xlsx"
+        try:
+            with zipfile.ZipFile(io.BytesIO(bytes(raw))) as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_ZIP_ENTRIES:
+                    return None
+                names = {info.filename for info in infos}
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, RuntimeError):
+            return None
+        if "word/document.xml" in names:
+            return "docx"
+        if "xl/workbook.xml" in names:
+            return "xlsx"
+        return None
+    if not mt:
+        if fn.endswith(".pdf"):
+            return "pdf"
+        if fn.endswith(".docx"):
+            return "docx"
+        if fn.endswith(".xlsx"):
+            return "xlsx"
+    return None

@@ -20,7 +20,22 @@ from miaoqia.kernel import ids, outbox, reqctx
 from miaoqia.kernel.objectstore import ObjectStore, versioned
 from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.fingerprint import body_fingerprint_from_document
-from miaoqia.sdk.normalize import decode_html_bytes, docx_to_document, html_to_document, plain_text_to_document
+from miaoqia.sdk.normalize import (
+    DOCX_MEDIA_TYPE,
+    DOCX_PIPELINE,
+    MAX_ATTACHMENT_BYTES,
+    PDF_MEDIA_TYPE,
+    PDF_PIPELINE,
+    XLSX_MEDIA_TYPE,
+    XLSX_PIPELINE,
+    decode_html_bytes,
+    detect_document_format,
+    html_to_document,
+    parse_docx_to_document,
+    parse_pdf_to_document,
+    parse_xlsx_to_document,
+    plain_text_to_document,
+)
 from miaoqia.sdk.regions import resolve_region
 from miaoqia.sdk.validation import evidence_links, validate_extraction
 
@@ -33,9 +48,10 @@ from .grouped import GroupedObservation
 log = logging.getLogger("miaoqia.evidence.pipeline")
 
 HTML_PIPELINE = "doc.html@1.0.0"         # 生产 HTML 规范化管线
-DOCX_PIPELINE = "doc.docx@1.0.0"         # 生产 DOCX 规范化管线
+HTML_ATT_PIPELINE = "doc.html_att@1.0.0"  # 含已解析附件的混合 HTML 规范化管线
 TEXT_PIPELINE = "doc.text@1.0.0"         # 纯文本规范化管线
-DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MAX_MERGED_ATTACHMENT_JSON_BYTES = 1_500_000
+_DOCUMENT_READ_SAFE_HEADROOM = 256 * 1024
 _FALLBACK_WARNING_CODES = frozenset({"NO_RESULT", "MISSING_KEY_FIELD"})
 
 writer = outbox.Writer(subsystem=NAME, namespace=NAME, zone=reqctx.PUBLIC)
@@ -76,6 +92,7 @@ class Artifact:
     normalized: dict | None = None
     html: str | None = None
     attachments: tuple[Attachment, ...] = ()
+    attachment_bytes: dict[str, bytes] | None = None
 
 
 def _parse_published_on(raw: object) -> date | None:
@@ -119,19 +136,170 @@ class Pipeline:
         self.extractors = extractors
         self.fallback_extractors = tuple(fallback_extractors)
 
-    def _normalize(self, art: Artifact) -> dict:
+    @staticmethod
+    def _cap_document_blocks(document: dict, warnings: list[dict], *, max_bytes: int) -> None:
+        encoded = json.dumps(document, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        if len(encoded) <= max_bytes:
+            return
+        blocks = document.get("blocks") or []
+        lo, hi = 0, len(blocks)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            cand = {**document, "blocks": blocks[:mid]}
+            if len(json.dumps(cand, ensure_ascii=False, sort_keys=True).encode("utf-8")) <= max_bytes:
+                lo = mid
+            else:
+                hi = mid - 1
+        document["blocks"] = blocks[:lo]
+        warnings.append({
+            "code": "DOCUMENT_TEXT_TRUNCATED",
+            "message": f"文档规范化正文超出 {max_bytes} 字节上限，已安全截断",
+        })
+
+    def _normalize(self, art: Artifact) -> tuple[dict, list[dict]]:
         placeholder = "snp_" + "0" * 26
+        doc_cap = OBJECT_READ_MAX - _DOCUMENT_READ_SAFE_HEADROOM
         if art.normalized is not None:
-            return {**art.normalized, "snapshot_ref": placeholder}
+            return {**art.normalized, "snapshot_ref": placeholder}, []
         if art.html is not None:
-            return html_to_document(art.html, placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
+            return html_to_document(art.html, placeholder, art.source_url, pipeline_version=HTML_PIPELINE), []
         if art.media_type == "text/html":
-            return html_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=HTML_PIPELINE)
+            return html_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=HTML_PIPELINE), []
+        if art.media_type == PDF_MEDIA_TYPE:
+            doc, warns = parse_pdf_to_document(art.raw, placeholder, source_url=art.source_url, pipeline_version=PDF_PIPELINE)
+            self._cap_document_blocks(doc, warns, max_bytes=doc_cap)
+            return doc, warns
         if art.media_type == DOCX_MEDIA_TYPE:
-            return docx_to_document(art.raw, placeholder, art.source_url, pipeline_version=DOCX_PIPELINE)
+            doc, warns = parse_docx_to_document(art.raw, placeholder, source_url=art.source_url, pipeline_version=DOCX_PIPELINE)
+            self._cap_document_blocks(doc, warns, max_bytes=doc_cap)
+            return doc, warns
+        if art.media_type == XLSX_MEDIA_TYPE:
+            doc, warns = parse_xlsx_to_document(art.raw, placeholder, source_url=art.source_url, pipeline_version=XLSX_PIPELINE)
+            self._cap_document_blocks(doc, warns, max_bytes=doc_cap)
+            return doc, warns
         if art.media_type == "text/plain":
-            return plain_text_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=TEXT_PIPELINE)
+            return plain_text_to_document(decode_html_bytes(art.raw), placeholder, art.source_url, pipeline_version=TEXT_PIPELINE), []
         raise ValueError(f"不支持的媒体类型：{art.media_type}（PDF 需提供经复核的规范化表示）")
+
+    def _load_attachment_bytes(
+        self,
+        part: Attachment,
+        art_attachment_bytes: dict[str, bytes] | None,
+    ) -> tuple[bytes | None, dict | None]:
+        label = part.name or part.part_key
+        if part.size_bytes is not None and part.size_bytes > MAX_ATTACHMENT_BYTES:
+            return None, {
+                "code": "ATTACHMENT_TOO_LARGE",
+                "message": f"附件 {label} 大小 {part.size_bytes} 字节超出 {MAX_ATTACHMENT_BYTES} 字节上限，已跳过解析",
+            }
+        raw: bytes | None = None
+        if art_attachment_bytes and part.part_key in art_attachment_bytes:
+            raw = art_attachment_bytes[part.part_key]
+        elif part.artifact_ref:
+            try:
+                raw = self.store.get(part.artifact_ref, max_bytes=MAX_ATTACHMENT_BYTES)
+            except FileNotFoundError:
+                return None, {
+                    "code": "ATTACHMENT_MISSING",
+                    "message": f"附件 {label} 原件不在对象存储中，已跳过解析",
+                }
+            except ValueError:
+                return None, {
+                    "code": "ATTACHMENT_TOO_LARGE",
+                    "message": f"附件 {label} 超出 {MAX_ATTACHMENT_BYTES} 字节上限，已跳过解析",
+                }
+        else:
+            return None, None
+        if len(raw) > MAX_ATTACHMENT_BYTES:
+            return None, {
+                "code": "ATTACHMENT_TOO_LARGE",
+                "message": f"附件 {label} 超出 {MAX_ATTACHMENT_BYTES} 字节上限，已跳过解析",
+            }
+        if part.content_hash and raw_hash(raw) != part.content_hash:
+            return None, {
+                "code": "ATTACHMENT_PARSE_FAILED",
+                "message": f"附件 {label} 哈希校验不符，已跳过解析",
+            }
+        return raw, None
+
+    def _merge_attachments(
+        self,
+        document: dict,
+        attachments: list[Attachment],
+        art_attachment_bytes: dict[str, bytes] | None,
+    ) -> list[dict]:
+        warnings: list[dict] = []
+        available = [p for p in attachments if p.status == "available"]
+        if not available:
+            return warnings
+        blocks = document["blocks"]
+        base_bytes = len(json.dumps(document, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        doc_cap = OBJECT_READ_MAX - _DOCUMENT_READ_SAFE_HEADROOM
+        added_bytes = 0
+        merged_any = False
+        truncated = False
+        placeholder = document["snapshot_ref"]
+
+        for part in available:
+            label = part.name or part.part_key
+            raw, load_warn = self._load_attachment_bytes(part, art_attachment_bytes)
+            if load_warn is not None:
+                warnings.append(load_warn)
+                continue
+            if raw is None:
+                continue
+            fmt = detect_document_format(part.media_type, part.name, raw)
+            if fmt is None:
+                continue
+            try:
+                if fmt == "pdf":
+                    att_doc, att_warns = parse_pdf_to_document(raw, placeholder)
+                elif fmt == "docx":
+                    att_doc, att_warns = parse_docx_to_document(raw, placeholder)
+                else:
+                    att_doc, att_warns = parse_xlsx_to_document(raw, placeholder)
+            except ValueError as exc:
+                code = "PDF_ENCRYPTED" if "已加密" in str(exc) else "ATTACHMENT_PARSE_FAILED"
+                warnings.append({"code": code, "message": f"附件 {label} 解析失败：{exc}"})
+                continue
+
+            for w in att_warns:
+                warnings.append({"code": w["code"], "message": f"[{label}] {w['message']}"})
+
+            att_blocks = att_doc.get("blocks") or []
+            if not att_blocks:
+                continue
+
+            heading = {"index": len(blocks), "kind": "heading", "level": 3, "text": f"附件：{label}"}
+            heading_bytes = len(json.dumps(heading, ensure_ascii=False, sort_keys=True).encode("utf-8")) + 2
+            first_block = {**att_blocks[0], "index": len(blocks) + 1}
+            first_bytes = len(json.dumps(first_block, ensure_ascii=False, sort_keys=True).encode("utf-8")) + 2
+            if added_bytes + heading_bytes + first_bytes > MAX_MERGED_ATTACHMENT_JSON_BYTES or base_bytes + added_bytes + heading_bytes + first_bytes > doc_cap:
+                truncated = True
+                break
+
+            blocks.append(heading)
+            added_bytes += heading_bytes
+            for raw_block in att_blocks:
+                cand = {**raw_block, "index": len(blocks)}
+                cand_bytes = len(json.dumps(cand, ensure_ascii=False, sort_keys=True).encode("utf-8")) + 2
+                if added_bytes + cand_bytes > MAX_MERGED_ATTACHMENT_JSON_BYTES or base_bytes + added_bytes + cand_bytes > doc_cap:
+                    truncated = True
+                    break
+                blocks.append(cand)
+                added_bytes += cand_bytes
+                merged_any = True
+            if truncated:
+                break
+
+        if truncated:
+            warnings.append({
+                "code": "ATTACHMENT_TEXT_TRUNCATED",
+                "message": "附件文本过多，已按规范化文档大小安全上限截断",
+            })
+        if merged_any and document.get("pipeline_version") == HTML_PIPELINE:
+            document["pipeline_version"] = HTML_ATT_PIPELINE
+        return warnings
 
     def ingest(self, conn: Connection, art: Artifact, *, archived_ref: str | None = None,
                grouped: GroupedObservation | None = None) -> Ingested:
@@ -146,14 +314,14 @@ class Pipeline:
 
     def assess(self, art: Artifact, *, selected: bool) -> dict:
         """Evaluate the document and parser revisions without publishing artifacts or facts."""
-        document, _ = self._document(art)
+        document, _, parse_warnings = self._document(art)
         if selected:
             self._document_bytes(document, selected=True)
         digest = normalized_hash(document)
         doc = Document(document)
         revisions = []
         for extractor in self._applicable(doc, art):
-            result, evidence, errors, status = self._evaluate(doc, art, extractor)
+            result, evidence, errors, status = self._evaluate(doc, art, extractor, parse_warnings=parse_warnings)
             fact_evidence_count = 0
             if status != "suspect":
                 fact_evidence_count = len({ref for _, ref in evidence_links(result.facts)})
@@ -170,12 +338,13 @@ class Pipeline:
         else:
             field_evidence = "no_matching_extractor"
         return {"normalized_hash": digest, "pipeline_version": doc.pipeline_version,
-                "field_evidence": field_evidence, "revisions": revisions}
+                "field_evidence": field_evidence, "revisions": revisions,
+                **({"warnings": parse_warnings} if parse_warnings else {})}
 
-    def _document(self, art: Artifact) -> tuple[dict, list[dict]]:
+    def _document(self, art: Artifact) -> tuple[dict, list[dict], list[dict]]:
         if not art.rights_tags or len(set(art.rights_tags)) != len(art.rights_tags):
             raise ValueError("原始制品必须带不重复的权利标签")
-        document = self._normalize(art)
+        document, parse_warnings = self._normalize(art)
         attachments = sorted(art.attachments, key=lambda part: part.part_key)
         if len({part.part_key for part in attachments}) != len(attachments):
             raise ValueError("duplicate attachment keys")
@@ -184,7 +353,8 @@ class Pipeline:
                 {"name": part.name or part.part_key, **({"media_type": part.media_type} if part.media_type else {})}
                 for part in attachments
             ]
-        return document, [asdict(part) for part in attachments]
+            parse_warnings.extend(self._merge_attachments(document, attachments, art.attachment_bytes))
+        return document, [asdict(part) for part in attachments], parse_warnings
 
     @staticmethod
     def _document_bytes(document: dict, *, selected: bool) -> bytes:
@@ -203,7 +373,7 @@ class Pipeline:
                                     or art.source_key != f"notice:{grouped.notice_key}"
                                     or art.media_type != grouped.media_type or len(art.raw) != grouped.size_bytes):
             raise ValueError("invalid grouped pipeline input")
-        document, receipts = self._document(art)
+        document, receipts, parse_warnings = self._document(art)
         digest = normalized_hash(document)
         body_digest, _, _ = body_fingerprint_from_document(document)
         raw_digest = raw_hash(art.raw)
@@ -281,7 +451,7 @@ class Pipeline:
                 if prior_facts and prior[2] != "suspect" and not (prior_warns & _FALLBACK_WARNING_CODES):
                     needs_fallback = False
                 continue
-            rev_id, clean = self._extract(conn, doc, art, pe)
+            rev_id, clean = self._extract(conn, doc, art, pe, parse_warnings=parse_warnings)
             new.append(rev_id)
             if clean:
                 needs_fallback = False
@@ -299,7 +469,7 @@ class Pipeline:
                     continue
                 try:
                     with conn.begin_nested():
-                        rev_id, _ = self._extract(conn, doc, art, pe, persist_empty=False)
+                        rev_id, _ = self._extract(conn, doc, art, pe, persist_empty=False, parse_warnings=parse_warnings)
                     if rev_id is not None:
                         new.append(rev_id)
                 except Exception as exc:  # noqa: BLE001 — fallback extraction must never break primary ingest
@@ -311,9 +481,11 @@ class Pipeline:
         return (pe for pe in self.extractors if pe.extractor.applies(doc, source))
 
     @staticmethod
-    def _evaluate(doc: Document, art: Artifact, pe: PackExtractor):
+    def _evaluate(doc: Document, art: Artifact, pe: PackExtractor, *, parse_warnings: list[dict] | tuple[dict, ...] = ()):
         ectx = ExtractionContext(doc, pe.ref, region_resolver=resolve_region)
         result = pe.extractor.extract(doc, ectx)
+        if parse_warnings:
+            result.warnings.extend(parse_warnings)
         if any(part.required and part.status == "pending" for part in art.attachments):
             result.warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
         errors = validate_extraction(doc, result.facts, ectx.evidence, semantic_validator=pe.semantic_validator)
@@ -321,8 +493,8 @@ class Pipeline:
         return result, ectx.evidence, errors, status
 
     def _extract(self, conn: Connection, doc: Document, art: Artifact, pe: PackExtractor, *,
-                 persist_empty: bool = True) -> tuple[str | None, bool]:
-        result, evidence, errors, status = self._evaluate(doc, art, pe)
+                 persist_empty: bool = True, parse_warnings: list[dict] | tuple[dict, ...] = ()) -> tuple[str | None, bool]:
+        result, evidence, errors, status = self._evaluate(doc, art, pe, parse_warnings=parse_warnings)
         if not persist_empty and not result.facts:
             return None, False
         warnings = list(result.warnings) + [{"code": "VALIDATION_FAILED", "message": e} for e in errors]
