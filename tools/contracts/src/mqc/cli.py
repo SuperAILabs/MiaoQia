@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from .canon import check_canon
 from .compat import compat
 from .events import check_events
 from .fixtures import check_fixtures, export_valid
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         yamls = sorted(list((repo.root / "contracts").rglob("*.yaml")) + list((repo.root / "packs").rglob("*.yaml")))
         stages = [("Schema 方言", lambda: lint_schemas(repo)), ("样例", lambda: check_fixtures(repo)),
                   ("事件契约", lambda: check_events(repo)), ("扩展包", lambda: check_packs(repo)),
+                  ("规范别名词典", lambda: check_canon(repo)),
                   ("工程横切", lambda: check_integration(repo)),
                   ("YAML 键名", lambda: lint_yaml_keys(yamls, repo.root))]
         for name, stage in stages:

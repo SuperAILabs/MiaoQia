@@ -63,5 +63,9 @@ def check_integration(repo):
     for path in sorted((repo.contracts / "events").glob("*/*.asyncapi.yaml")):
         if str(load_yaml(path).get("info", {}).get("version")) != UNVERSIONED:
             r.error(str(path), f"E0 开发期事件文档不设版本号，info.version 须为 {UNVERSIONED}；事件类型主版本由 .v<n> 表达")
+    from .generate import PUBLIC_OPENAPI_TARGET, build_public_openapi_bytes
+    pub_spec = repo.root / PUBLIC_OPENAPI_TARGET
+    if pub_spec.exists() and pub_spec.read_bytes() != build_public_openapi_bytes(repo):
+        r.error(str(PUBLIC_OPENAPI_TARGET), "I5 公共聚合 OpenAPI JSON 与网关/检索契约不一致，请运行 mqc generate")
     r.note(f"工程横切检查：标识、集成配置、SQL副本；API正反例 {total} 个")
     return r

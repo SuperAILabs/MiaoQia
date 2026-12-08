@@ -117,6 +117,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 		workers.Go(func() {
 			byID := make(map[string]dataapi.Fact, len(factSlots))
 			linksByID := make(map[string]dataapi.FactProjectLink)
+			temporalsByID := make(map[string]dataapi.FactNoticeTemporal)
 			const maxBatch = 64
 			for start := 0; start < len(factSlots) && work.Err() == nil; start += maxBatch {
 				end := min(start+maxBatch, len(factSlots))
@@ -128,7 +129,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 							continue
 						}
 						// Conflicting versions for the same FactID cannot be queried in one batch item.
-						if items, links, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}); err != nil {
+						if items, links, temporals, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}); err != nil {
 							cancel(err)
 							return
 						} else if len(items) > 0 && items[0].ID == s.ref.ID && items[0].Version == s.ver {
@@ -141,6 +142,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 								if link, ok := links[s.ref.ID]; ok {
 									fields.ProjectLink = &link
 								}
+								if nt, ok := temporals[s.ref.ID]; ok {
+									fields.NoticeTemporal = &nt
+								}
 								if fields.matches(query, s.ref, a.discovery) {
 									return buildNoticeHit(s.ref, fields)
 								}
@@ -152,7 +156,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 					seenVer[s.ref.ID] = s.ver
 					batchReq = append(batchReq, dataapi.FactBatchItem{FactID: s.ref.ID, Version: s.ver})
 				}
-				items, links, err := fetchBatchFactsSplit(work, batchReader, batchReq)
+				items, links, temporals, err := fetchBatchFactsSplit(work, batchReader, batchReq)
 				if err != nil {
 					cancel(err)
 					return
@@ -162,6 +166,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				}
 				for fid, link := range links {
 					linksByID[fid] = link
+				}
+				for fid, nt := range temporals {
+					temporalsByID[fid] = nt
 				}
 			}
 			for _, s := range factSlots {
@@ -179,6 +186,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				}
 				if link, ok := linksByID[s.ref.ID]; ok {
 					fields.ProjectLink = &link
+				}
+				if nt, ok := temporalsByID[s.ref.ID]; ok {
+					fields.NoticeTemporal = &nt
 				}
 				if fields.matches(query, s.ref, a.discovery) {
 					hits[s.idx] = buildNoticeHit(s.ref, fields)
@@ -216,9 +226,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 	return allowed, nil
 }
 
-func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem) ([]dataapi.Fact, map[string]dataapi.FactProjectLink, error) {
+func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem) ([]dataapi.Fact, map[string]dataapi.FactProjectLink, map[string]dataapi.FactNoticeTemporal, error) {
 	if len(items) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	basis := dataapi.Basis{View: dataapi.BasisViewCurrent}
 	basis.RecordedCutoff.SetToNull()
@@ -228,37 +238,48 @@ func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, 
 	})
 	if err == nil {
 		if resp == nil {
-			return nil, nil, searchapi.ErrPublicUnavailable
+			return nil, nil, nil, searchapi.ErrPublicUnavailable
 		}
 		var links map[string]dataapi.FactProjectLink
 		if rawLinks, ok := resp.ProjectLinks.Get(); ok {
 			links = map[string]dataapi.FactProjectLink(rawLinks)
 		}
-		return resp.Items, links, nil
+		var temporals map[string]dataapi.FactNoticeTemporal
+		if rawTemporals, ok := resp.NoticeTemporals.Get(); ok {
+			temporals = map[string]dataapi.FactNoticeTemporal(rawTemporals)
+		}
+		return resp.Items, links, temporals, nil
 	}
 	var drErr *dataread.Error
 	isTooLarge := (errors.As(err, &drErr) && drErr.Status == http.StatusRequestEntityTooLarge) ||
 		strings.Contains(err.Error(), "exceeds limit")
 	if len(items) > 1 && isTooLarge {
 		mid := len(items) / 2
-		left, leftLinks, err := fetchBatchFactsSplit(ctx, reader, items[:mid])
+		left, leftLinks, leftTemporals, err := fetchBatchFactsSplit(ctx, reader, items[:mid])
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		right, rightLinks, err := fetchBatchFactsSplit(ctx, reader, items[mid:])
+		right, rightLinks, rightTemporals, err := fetchBatchFactsSplit(ctx, reader, items[mid:])
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		merged := make(map[string]dataapi.FactProjectLink, len(leftLinks)+len(rightLinks))
+		mergedLinks := make(map[string]dataapi.FactProjectLink, len(leftLinks)+len(rightLinks))
 		for k, v := range leftLinks {
-			merged[k] = v
+			mergedLinks[k] = v
 		}
 		for k, v := range rightLinks {
-			merged[k] = v
+			mergedLinks[k] = v
 		}
-		return append(left, right...), merged, nil
+		mergedTemporals := make(map[string]dataapi.FactNoticeTemporal, len(leftTemporals)+len(rightTemporals))
+		for k, v := range leftTemporals {
+			mergedTemporals[k] = v
+		}
+		for k, v := range rightTemporals {
+			mergedTemporals[k] = v
+		}
+		return append(left, right...), mergedLinks, mergedTemporals, nil
 	}
-	return nil, nil, publicReaderError(err)
+	return nil, nil, nil, publicReaderError(err)
 }
 
 func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.PublicQuery, ref searchapi.PublicRef) (searchapi.PublicHit, error) {
@@ -479,9 +500,15 @@ func (a publicSearchAuthority) confirmCandidate(ctx context.Context, query searc
 	if err != nil {
 		return zero, false, err
 	}
+	if nt, ok := fixed.NoticeTemporal.Get(); ok {
+		fixedFields.NoticeTemporal = &nt
+	}
 	currentFields, err := publicDiscoveryFields(current.Fact)
 	if err != nil {
 		return zero, false, err
+	}
+	if nt, ok := current.NoticeTemporal.Get(); ok {
+		currentFields.NoticeTemporal = &nt
 	}
 	if !fixedFields.matches(query, ref, a.discovery) || !currentFields.matches(query, ref, a.discovery) {
 		return zero, false, nil
@@ -634,7 +661,8 @@ type publicFactFields struct {
 		Result string         `json:"result"`
 		Scope  contracts.Text `json:"scope"`
 	} `json:"acceptance"`
-	ProjectLink *dataapi.FactProjectLink `json:"-"`
+	ProjectLink    *dataapi.FactProjectLink    `json:"-"`
+	NoticeTemporal *dataapi.FactNoticeTemporal `json:"-"`
 }
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
@@ -3225,12 +3253,45 @@ func sanitizePublishedAt(pub *contracts.Instant, obs *time.Time) (time.Time, boo
 }
 
 func (f publicFactFields) effectivePublishedAtWithProvenance() (time.Time, string, bool, bool) {
+	obsRef := f.ObservedAt
+	var firstObsPtr *time.Time
+	if f.NoticeTemporal != nil {
+		if fo, hasFirst := f.NoticeTemporal.FirstObservedAt.Get(); hasFirst && !fo.IsZero() {
+			t := fo.UTC()
+			firstObsPtr = &t
+		}
+	}
+	if obsRef == nil || obsRef.IsZero() {
+		obsRef = firstObsPtr
+	}
 	var pubPtr *time.Time
 	if f.PublishedAt != nil && !f.PublishedAt.Value.IsZero() {
 		t := f.PublishedAt.Value
 		pubPtr = &t
 	}
-	eff, source, estimated, _, _ := search.ResolveEffectivePublishedAt(pubPtr, f.PublishedAtSource, f.ObservedAt)
+	if sanitized, ok := search.SanitizePublishedAt(pubPtr, obsRef); ok {
+		src := f.PublishedAtSource
+		if src != search.PublishedAtSourcePortalList && f.NoticeTemporal != nil &&
+			f.NoticeTemporal.PublishedAtSource == dataapi.FactNoticeTemporalPublishedAtSourcePortalList {
+			src = search.PublishedAtSourcePortalList
+		}
+		resolved := search.NormalizePublishedAtSource(src)
+		return sanitized, resolved, resolved == search.PublishedAtSourceObservedFallback, true
+	}
+	if f.NoticeTemporal != nil {
+		if ntPub, hasNtPub := f.NoticeTemporal.PublishedAt.Get(); hasNtPub {
+			if sanitized, ok := search.SanitizePublishedAt(&ntPub, obsRef); ok {
+				src := search.NormalizePublishedAtSource(string(f.NoticeTemporal.PublishedAtSource))
+				est := f.NoticeTemporal.PublishedAtEstimated || src == search.PublishedAtSourceObservedFallback
+				return sanitized, src, est, true
+			}
+		}
+	}
+	fallbackObs := obsRef
+	if firstObsPtr != nil && (obsRef == nil || obsRef.IsZero() || !firstObsPtr.After(obsRef.UTC())) {
+		fallbackObs = firstObsPtr
+	}
+	eff, source, estimated, _, _ := search.ResolveEffectivePublishedAt(nil, "", fallbackObs)
 	if eff.IsZero() {
 		return time.Time{}, "", false, false
 	}

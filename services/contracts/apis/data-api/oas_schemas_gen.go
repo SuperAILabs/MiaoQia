@@ -1778,6 +1778,9 @@ type FactBatchRead struct {
 	// 当前已确认归属采购项目的汇总信息（以 notice_id
 	// 为键；未确认归属的公告不出现）。.
 	ProjectLinks OptFactBatchReadProjectLinks `json:"project_links"`
+	// 公告有效发布时间与时间来源元数据（以 notice_id
+	// 为键；非公告或无当前投影时不出现）。.
+	NoticeTemporals OptFactBatchReadNoticeTemporals `json:"notice_temporals"`
 }
 
 // GetBasis returns the value of Basis.
@@ -1795,6 +1798,11 @@ func (s *FactBatchRead) GetProjectLinks() OptFactBatchReadProjectLinks {
 	return s.ProjectLinks
 }
 
+// GetNoticeTemporals returns the value of NoticeTemporals.
+func (s *FactBatchRead) GetNoticeTemporals() OptFactBatchReadNoticeTemporals {
+	return s.NoticeTemporals
+}
+
 // SetBasis sets the value of Basis.
 func (s *FactBatchRead) SetBasis(val Basis) {
 	s.Basis = val
@@ -1808,6 +1816,24 @@ func (s *FactBatchRead) SetItems(val []Fact) {
 // SetProjectLinks sets the value of ProjectLinks.
 func (s *FactBatchRead) SetProjectLinks(val OptFactBatchReadProjectLinks) {
 	s.ProjectLinks = val
+}
+
+// SetNoticeTemporals sets the value of NoticeTemporals.
+func (s *FactBatchRead) SetNoticeTemporals(val OptFactBatchReadNoticeTemporals) {
+	s.NoticeTemporals = val
+}
+
+// 公告有效发布时间与时间来源元数据（以 notice_id
+// 为键；非公告或无当前投影时不出现）。.
+type FactBatchReadNoticeTemporals map[string]FactNoticeTemporal
+
+func (s *FactBatchReadNoticeTemporals) init() FactBatchReadNoticeTemporals {
+	m := *s
+	if m == nil {
+		m = map[string]FactNoticeTemporal{}
+		*s = m
+	}
+	return m
 }
 
 // 当前已确认归属采购项目的汇总信息（以 notice_id
@@ -1959,6 +1985,102 @@ func (s *FactHistoryRequest) SetLimit(val int) {
 	s.Limit = val
 }
 
+// Ref: #/components/schemas/FactNoticeTemporal
+type FactNoticeTemporal struct {
+	PublishedAt          OptDateTime                         `json:"published_at"`
+	PublishedAtSource    FactNoticeTemporalPublishedAtSource `json:"published_at_source"`
+	PublishedAtEstimated bool                                `json:"published_at_estimated"`
+	FirstObservedAt      OptDateTime                         `json:"first_observed_at"`
+}
+
+// GetPublishedAt returns the value of PublishedAt.
+func (s *FactNoticeTemporal) GetPublishedAt() OptDateTime {
+	return s.PublishedAt
+}
+
+// GetPublishedAtSource returns the value of PublishedAtSource.
+func (s *FactNoticeTemporal) GetPublishedAtSource() FactNoticeTemporalPublishedAtSource {
+	return s.PublishedAtSource
+}
+
+// GetPublishedAtEstimated returns the value of PublishedAtEstimated.
+func (s *FactNoticeTemporal) GetPublishedAtEstimated() bool {
+	return s.PublishedAtEstimated
+}
+
+// GetFirstObservedAt returns the value of FirstObservedAt.
+func (s *FactNoticeTemporal) GetFirstObservedAt() OptDateTime {
+	return s.FirstObservedAt
+}
+
+// SetPublishedAt sets the value of PublishedAt.
+func (s *FactNoticeTemporal) SetPublishedAt(val OptDateTime) {
+	s.PublishedAt = val
+}
+
+// SetPublishedAtSource sets the value of PublishedAtSource.
+func (s *FactNoticeTemporal) SetPublishedAtSource(val FactNoticeTemporalPublishedAtSource) {
+	s.PublishedAtSource = val
+}
+
+// SetPublishedAtEstimated sets the value of PublishedAtEstimated.
+func (s *FactNoticeTemporal) SetPublishedAtEstimated(val bool) {
+	s.PublishedAtEstimated = val
+}
+
+// SetFirstObservedAt sets the value of FirstObservedAt.
+func (s *FactNoticeTemporal) SetFirstObservedAt(val OptDateTime) {
+	s.FirstObservedAt = val
+}
+
+type FactNoticeTemporalPublishedAtSource string
+
+const (
+	FactNoticeTemporalPublishedAtSourceNoticeBody       FactNoticeTemporalPublishedAtSource = "notice_body"
+	FactNoticeTemporalPublishedAtSourcePortalList       FactNoticeTemporalPublishedAtSource = "portal_list"
+	FactNoticeTemporalPublishedAtSourceObservedFallback FactNoticeTemporalPublishedAtSource = "observed_fallback"
+)
+
+// AllValues returns all FactNoticeTemporalPublishedAtSource values.
+func (FactNoticeTemporalPublishedAtSource) AllValues() []FactNoticeTemporalPublishedAtSource {
+	return []FactNoticeTemporalPublishedAtSource{
+		FactNoticeTemporalPublishedAtSourceNoticeBody,
+		FactNoticeTemporalPublishedAtSourcePortalList,
+		FactNoticeTemporalPublishedAtSourceObservedFallback,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s FactNoticeTemporalPublishedAtSource) MarshalText() ([]byte, error) {
+	switch s {
+	case FactNoticeTemporalPublishedAtSourceNoticeBody:
+		return []byte(s), nil
+	case FactNoticeTemporalPublishedAtSourcePortalList:
+		return []byte(s), nil
+	case FactNoticeTemporalPublishedAtSourceObservedFallback:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *FactNoticeTemporalPublishedAtSource) UnmarshalText(data []byte) error {
+	switch FactNoticeTemporalPublishedAtSource(data) {
+	case FactNoticeTemporalPublishedAtSourceNoticeBody:
+		*s = FactNoticeTemporalPublishedAtSourceNoticeBody
+		return nil
+	case FactNoticeTemporalPublishedAtSourcePortalList:
+		*s = FactNoticeTemporalPublishedAtSourcePortalList
+		return nil
+	case FactNoticeTemporalPublishedAtSourceObservedFallback:
+		*s = FactNoticeTemporalPublishedAtSourceObservedFallback
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/FactPage
 type FactPage struct {
 	Basis      Basis     `json:"basis"`
@@ -2057,8 +2179,9 @@ func (s *FactProjectLink) SetDocObtainEndAt(val OptDateTime) {
 
 // Ref: #/components/schemas/FactRead
 type FactRead struct {
-	Basis Basis `json:"basis"`
-	Fact  Fact  `json:"fact"`
+	Basis          Basis                 `json:"basis"`
+	Fact           Fact                  `json:"fact"`
+	NoticeTemporal OptFactNoticeTemporal `json:"notice_temporal"`
 }
 
 // GetBasis returns the value of Basis.
@@ -2071,6 +2194,11 @@ func (s *FactRead) GetFact() Fact {
 	return s.Fact
 }
 
+// GetNoticeTemporal returns the value of NoticeTemporal.
+func (s *FactRead) GetNoticeTemporal() OptFactNoticeTemporal {
+	return s.NoticeTemporal
+}
+
 // SetBasis sets the value of Basis.
 func (s *FactRead) SetBasis(val Basis) {
 	s.Basis = val
@@ -2079,6 +2207,11 @@ func (s *FactRead) SetBasis(val Basis) {
 // SetFact sets the value of Fact.
 func (s *FactRead) SetFact(val Fact) {
 	s.Fact = val
+}
+
+// SetNoticeTemporal sets the value of NoticeTemporal.
+func (s *FactRead) SetNoticeTemporal(val OptFactNoticeTemporal) {
+	s.NoticeTemporal = val
 }
 
 // Ref: #/components/schemas/FactRequest
@@ -3949,6 +4082,52 @@ func (o OptDateTime) Or(d time.Time) time.Time {
 	return d
 }
 
+// NewOptFactBatchReadNoticeTemporals returns new OptFactBatchReadNoticeTemporals with value set to v.
+func NewOptFactBatchReadNoticeTemporals(v FactBatchReadNoticeTemporals) OptFactBatchReadNoticeTemporals {
+	return OptFactBatchReadNoticeTemporals{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFactBatchReadNoticeTemporals is optional FactBatchReadNoticeTemporals.
+type OptFactBatchReadNoticeTemporals struct {
+	Value FactBatchReadNoticeTemporals
+	Set   bool
+}
+
+// IsSet returns true if OptFactBatchReadNoticeTemporals was set.
+func (o OptFactBatchReadNoticeTemporals) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFactBatchReadNoticeTemporals) Reset() {
+	var v FactBatchReadNoticeTemporals
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFactBatchReadNoticeTemporals) SetTo(v FactBatchReadNoticeTemporals) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFactBatchReadNoticeTemporals) Get() (v FactBatchReadNoticeTemporals, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFactBatchReadNoticeTemporals) Or(d FactBatchReadNoticeTemporals) FactBatchReadNoticeTemporals {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptFactBatchReadProjectLinks returns new OptFactBatchReadProjectLinks with value set to v.
 func NewOptFactBatchReadProjectLinks(v FactBatchReadProjectLinks) OptFactBatchReadProjectLinks {
 	return OptFactBatchReadProjectLinks{
@@ -3989,6 +4168,52 @@ func (o OptFactBatchReadProjectLinks) Get() (v FactBatchReadProjectLinks, ok boo
 
 // Or returns value if set, or given parameter if does not.
 func (o OptFactBatchReadProjectLinks) Or(d FactBatchReadProjectLinks) FactBatchReadProjectLinks {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptFactNoticeTemporal returns new OptFactNoticeTemporal with value set to v.
+func NewOptFactNoticeTemporal(v FactNoticeTemporal) OptFactNoticeTemporal {
+	return OptFactNoticeTemporal{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFactNoticeTemporal is optional FactNoticeTemporal.
+type OptFactNoticeTemporal struct {
+	Value FactNoticeTemporal
+	Set   bool
+}
+
+// IsSet returns true if OptFactNoticeTemporal was set.
+func (o OptFactNoticeTemporal) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFactNoticeTemporal) Reset() {
+	var v FactNoticeTemporal
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFactNoticeTemporal) SetTo(v FactNoticeTemporal) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFactNoticeTemporal) Get() (v FactNoticeTemporal, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFactNoticeTemporal) Or(d FactNoticeTemporal) FactNoticeTemporal {
 	if v, ok := o.Get(); ok {
 		return v
 	}

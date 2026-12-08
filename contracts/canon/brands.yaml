@@ -1,0 +1,676 @@
+# Canonical Tier A / B / C brand normalization and noise governance registry.
+# Compiled by `mqc generate` into Python `miaoqia.sdk.canon` and Go `services/contracts/canon`.
+schema_version: "1.0"
+
+tier_c_policy:
+  min_runes: 2
+  max_runes: 32
+  max_bytes: 96
+
+strip_trailing_pai_exempt:
+  - 壳牌
+
+# Tier A canonical brands and aliases.
+# Every alias MUST be unique across Tier A and MUST NOT collide with Tier B noise or region names.
+tier_a_brands:
+  - canonical: 华为
+    aliases: [华为, 华为云, 华为海思, Huawei, "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为"]
+    strong_text_aliases: [华为, 华为云, 华为海思, Huawei]
+  - canonical: 迈瑞
+    aliases: [迈瑞, 迈瑞医疗, Mindray]
+    strong_text_aliases: [迈瑞, 迈瑞医疗, Mindray]
+  - canonical: 联影
+    aliases: [联影, 联影医疗, 上海联影, UIH]
+    strong_text_aliases: [联影, 联影医疗, 上海联影]
+  - canonical: 西门子
+    aliases: [西门子, 西门子医疗, Siemens]
+    strong_text_aliases: [西门子, 西门子医疗, Siemens]
+  - canonical: 飞利浦
+    aliases: [飞利浦, 飞利浦医疗, Philips]
+    strong_text_aliases: [飞利浦, 飞利浦医疗, Philips]
+  - canonical: GE
+    aliases: [GE, GE医疗, 通用电气]
+    strong_text_aliases: [GE医疗]
+  - canonical: 奥林巴斯
+    aliases: [奥林巴斯, Olympus]
+    strong_text_aliases: [奥林巴斯, Olympus]
+  - canonical: 富士
+    aliases: [富士, 富士胶片, Fujifilm]
+    strong_text_aliases: [富士胶片, Fujifilm]
+    exclude_patterns: ["富士(?:施乐|胶片商业创新)"]
+  - canonical: 富士施乐
+    aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新]
+    strong_text_aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新]
+  - canonical: 爱普生
+    aliases: [爱普生, Epson]
+    strong_text_aliases: [爱普生, Epson]
+  - canonical: 理光
+    aliases: [理光, Ricoh]
+    strong_text_aliases: [理光, Ricoh]
+  - canonical: 柯尼卡美能达
+    aliases: [柯尼卡美能达, "Konica Minolta"]
+    strong_text_aliases: [柯尼卡美能达, "Konica Minolta"]
+  - canonical: 东软医疗
+    aliases: [东软医疗, 东软医疗系统, "Neusoft Medical"]
+    strong_text_aliases: [东软医疗, 东软医疗系统, "Neusoft Medical"]
+    context_aliases:
+      medical: [东软, Neusoft]
+  - canonical: 海康威视
+    aliases: [海康威视, 海康, 杭州海康, Hikvision]
+    strong_text_aliases: [海康威视, 杭州海康, Hikvision]
+    exclude_patterns: ["海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)"]
+  - canonical: 大华
+    aliases: [大华, 大华股份, 浙江大华, Dahua]
+    strong_text_aliases: [大华股份, 浙江大华, Dahua]
+  - canonical: 新华三
+    aliases: [新华三, H3C, 紫光华智]
+    strong_text_aliases: [新华三, H3C, 紫光华智]
+  - canonical: 锐捷
+    aliases: [锐捷, 锐捷网络, Ruijie]
+    strong_text_aliases: [锐捷网络, Ruijie]
+  - canonical: 浪潮
+    aliases: [浪潮, Inspur]
+    strong_text_aliases: [Inspur]
+  - canonical: 曙光
+    aliases: [曙光, 中科曙光, Sugon]
+    strong_text_aliases: [中科曙光, Sugon]
+  - canonical: 超聚变
+    aliases: [超聚变, xFusion]
+    strong_text_aliases: [超聚变, xFusion]
+  - canonical: 深信服
+    aliases: [深信服, Sangfor]
+    strong_text_aliases: [深信服, Sangfor]
+  - canonical: 奇安信
+    aliases: [奇安信]
+    strong_text_aliases: [奇安信]
+  - canonical: 启明星辰
+    aliases: [启明星辰]
+    strong_text_aliases: [启明星辰]
+  - canonical: 绿盟
+    aliases: [绿盟, 绿盟科技]
+    strong_text_aliases: [绿盟科技]
+  - canonical: 天融信
+    aliases: [天融信]
+    strong_text_aliases: [天融信]
+  - canonical: 山石网科
+    aliases: [山石网科]
+    strong_text_aliases: [山石网科]
+  - canonical: 迪普
+    aliases: [迪普, 迪普科技]
+    strong_text_aliases: [迪普科技]
+  - canonical: 安恒
+    aliases: [安恒, 安恒信息]
+    strong_text_aliases: [安恒信息]
+  - canonical: 联想
+    aliases: [联想, Lenovo, 联想智慧, 联想智慧科技, 联想开天, 联想至像]
+    strong_text_aliases: [Lenovo, 联想智慧, 联想开天, 联想至像]
+  - canonical: 奔图
+    aliases: [奔图, Pantum]
+    strong_text_aliases: [奔图, Pantum]
+  - canonical: 立思辰
+    aliases: [立思辰, LANXUM]
+    strong_text_aliases: [立思辰, LANXUM]
+  - canonical: 得实
+    aliases: [得实, DASCOM]
+    strong_text_aliases: [DASCOM]
+  - canonical: 光电通
+    aliases: [光电通, TOEC]
+    strong_text_aliases: [光电通, TOEC]
+  - canonical: 戴尔
+    aliases: [戴尔, Dell]
+    strong_text_aliases: [戴尔, Dell]
+  - canonical: 惠普
+    aliases: [惠普, HP, HPE]
+    strong_text_aliases: [惠普, HPE]
+  - canonical: 思科
+    aliases: [思科, Cisco]
+    strong_text_aliases: [思科, Cisco]
+  - canonical: 宇视
+    aliases: [宇视, 宇视科技, Uniview]
+    strong_text_aliases: [宇视科技, Uniview]
+  - canonical: 佳能
+    aliases: [佳能, Canon]
+    strong_text_aliases: [佳能, Canon]
+  - canonical: 岛津
+    aliases: [岛津, Shimadzu]
+    strong_text_aliases: [岛津, Shimadzu]
+  - canonical: 罗氏
+    aliases: [罗氏, Roche]
+    strong_text_aliases: [罗氏, Roche]
+  - canonical: 雅培
+    aliases: [雅培, Abbott]
+    strong_text_aliases: [雅培, Abbott]
+  - canonical: 贝克曼
+    aliases: [贝克曼, 贝克曼库尔特, Beckman]
+    strong_text_aliases: [贝克曼库尔特]
+  - canonical: 希森美康
+    aliases: [希森美康, Sysmex]
+    strong_text_aliases: [希森美康, Sysmex]
+  - canonical: 鱼跃
+    aliases: [鱼跃, Yuwell]
+    strong_text_aliases: [Yuwell]
+  - canonical: 开立
+    aliases: [开立, 开立医疗, Sonoscape, 深圳开立, 开立生物]
+    strong_text_aliases: [开立医疗, Sonoscape]
+  - canonical: 理邦
+    aliases: [理邦, 理邦医疗, Edan]
+    strong_text_aliases: [理邦医疗, Edan]
+  - canonical: 威高
+    aliases: [威高, Weigao]
+    strong_text_aliases: [Weigao]
+  - canonical: 万东
+    aliases: [万东, 万东医疗, Wandong]
+    strong_text_aliases: [万东医疗, Wandong]
+  - canonical: 新华医疗
+    aliases: [新华医疗, Shinva]
+    strong_text_aliases: [新华医疗, Shinva]
+  - canonical: 美敦力
+    aliases: [美敦力, Medtronic]
+    strong_text_aliases: [美敦力, Medtronic]
+  - canonical: 史赛克
+    aliases: [史赛克, Stryker]
+    strong_text_aliases: [史赛克, Stryker]
+  - canonical: 卡尔史托斯
+    aliases: [卡尔史托斯, "Karl Storz", KARLSTORZ, Storz]
+    strong_text_aliases: [卡尔史托斯, "Karl Storz", KARLSTORZ]
+  - canonical: 徕卡
+    aliases: [徕卡, Leica]
+    strong_text_aliases: [徕卡, Leica]
+  - canonical: 蔡司
+    aliases: [蔡司, 卡尔蔡司, Zeiss, "Carl Zeiss"]
+    strong_text_aliases: [蔡司, 卡尔蔡司, Zeiss, "Carl Zeiss"]
+  - canonical: 施耐德
+    aliases: [施耐德, Schneider]
+    strong_text_aliases: [施耐德, Schneider]
+  - canonical: 伊顿
+    aliases: [伊顿, Eaton]
+    strong_text_aliases: [Eaton]
+  - canonical: 维谛
+    aliases: [维谛, Vertiv]
+    strong_text_aliases: [维谛, Vertiv]
+  - canonical: 麒麟
+    aliases: [银河麒麟, 麒麟软件, 麒麟系统, 麒麟操作系统, KylinOS]
+    strong_text_aliases: [银河麒麟, 麒麟软件, 麒麟系统, 麒麟操作系统, KylinOS]
+  - canonical: 统信
+    aliases: [统信, 统信软件, UOS]
+    strong_text_aliases: [统信软件, UOS]
+  - canonical: 达梦
+    aliases: [达梦, 达梦数据库]
+    strong_text_aliases: [达梦数据库]
+  - canonical: 人大金仓
+    aliases: [人大金仓]
+    strong_text_aliases: [人大金仓]
+  - canonical: 格力
+    aliases: [格力, "GREE格力", 格力电器, Gree]
+    strong_text_aliases: ["GREE格力", 格力电器]
+  - canonical: 美的
+    aliases: [美的, Midea]
+    strong_text_aliases: [Midea]
+  - canonical: 海尔
+    aliases: [海尔, Haier, 海尔生物, 海尔智家]
+    strong_text_aliases: [Haier, 海尔生物, 海尔智家]
+  - canonical: 兄弟
+    aliases: [兄弟, Brother]
+    strong_text_aliases: [Brother]
+    exclude_patterns: ["兄弟(?:单位|公司|院校|省份|市|县|医院)"]
+  - canonical: ABB
+    aliases: [ABB]
+    strong_text_aliases: []
+  - canonical: 霍尼韦尔
+    aliases: [霍尼韦尔, Honeywell]
+    strong_text_aliases: [霍尼韦尔, Honeywell]
+  - canonical: 博世
+    aliases: [博世, Bosch]
+    strong_text_aliases: [Bosch]
+  - canonical: 大金
+    aliases: [大金, Daikin]
+    strong_text_aliases: [Daikin]
+  - canonical: 特灵
+    aliases: [特灵, Trane]
+    strong_text_aliases: [Trane]
+  - canonical: 约克
+    aliases: [约克, York]
+    strong_text_aliases: []
+  - canonical: 开利
+    aliases: [开利, 开利空调, Carrier]
+    strong_text_aliases: [开利空调]
+  - canonical: 三星
+    aliases: [三星, Samsung]
+    strong_text_aliases: [Samsung]
+  - canonical: 苹果
+    aliases: [苹果, Apple]
+    strong_text_aliases: [Apple]
+  - canonical: 索尼
+    aliases: [索尼, Sony]
+    strong_text_aliases: [索尼, Sony]
+  - canonical: 松下
+    aliases: [松下, Panasonic]
+    strong_text_aliases: [松下, Panasonic]
+  - canonical: 东芝
+    aliases: [东芝, Toshiba]
+    strong_text_aliases: [东芝, Toshiba]
+  - canonical: 日立
+    aliases: [日立, Hitachi]
+    strong_text_aliases: [日立, Hitachi]
+  - canonical: 三菱
+    aliases: [三菱, Mitsubishi, 三菱电机, 三菱重工]
+    strong_text_aliases: [三菱电机, 三菱重工, Mitsubishi]
+  - canonical: 海信
+    aliases: [海信, Hisense, 海信医疗]
+    strong_text_aliases: [海信, Hisense, 海信医疗]
+  - canonical: TCL
+    aliases: [TCL]
+    strong_text_aliases: []
+  - canonical: 京东方
+    aliases: [京东方, BOE]
+    strong_text_aliases: [京东方]
+  - canonical: 中兴
+    aliases: [中兴, 中兴通讯, ZTE]
+    strong_text_aliases: [中兴通讯, ZTE]
+  - canonical: 烽火
+    aliases: [烽火, 烽火通信, FiberHome]
+    strong_text_aliases: [烽火通信, FiberHome]
+  - canonical: 神州数码
+    aliases: [神州数码]
+    strong_text_aliases: [神州数码]
+  - canonical: 宝德
+    aliases: [宝德, 宝德计算, Powerleader]
+    strong_text_aliases: [宝德计算, Powerleader]
+  - canonical: 同方
+    aliases: [同方, 清华同方]
+    strong_text_aliases: [清华同方]
+  - canonical: 中国长城
+    aliases: [中国长城, 长城电脑]
+    strong_text_aliases: [中国长城, 长城电脑]
+  - canonical: 飞腾
+    aliases: [飞腾, Phytium]
+    strong_text_aliases: [Phytium]
+  - canonical: 鲲鹏
+    aliases: [鲲鹏, Kunpeng]
+    strong_text_aliases: [Kunpeng]
+  - canonical: 海光
+    aliases: [海光, Hygon]
+    strong_text_aliases: [Hygon]
+  - canonical: 龙芯
+    aliases: [龙芯, 龙芯中科, Loongson]
+    strong_text_aliases: [龙芯中科, Loongson]
+  - canonical: 兆芯
+    aliases: [兆芯, Zhaoxin]
+    strong_text_aliases: [兆芯, Zhaoxin]
+  - canonical: 金蝶
+    aliases: [金蝶, 金蝶软件, Kingdee]
+    strong_text_aliases: [金蝶软件, Kingdee]
+  - canonical: 用友
+    aliases: [用友, 用友网络, Yonyou]
+    strong_text_aliases: [用友网络, Yonyou]
+  - canonical: 金山办公
+    aliases: [金山办公, WPS]
+    strong_text_aliases: [金山办公]
+  - canonical: 科大讯飞
+    aliases: [科大讯飞, iFLYTEK]
+    strong_text_aliases: [科大讯飞, iFLYTEK]
+  - canonical: 阿里云
+    aliases: [阿里云, "Alibaba Cloud"]
+    strong_text_aliases: [阿里云]
+  - canonical: 腾讯云
+    aliases: [腾讯云, "Tencent Cloud"]
+    strong_text_aliases: [腾讯云]
+  - canonical: 大疆
+    aliases: [大疆, DJI, 大疆创新]
+    strong_text_aliases: [大疆, DJI]
+  - canonical: 正泰
+    aliases: [正泰, 正泰电器, CHINT]
+    strong_text_aliases: [正泰电器, CHINT]
+  - canonical: 德力西
+    aliases: [德力西, DELIXI]
+    strong_text_aliases: [德力西, DELIXI]
+  - canonical: 南瑞
+    aliases: [南瑞, 国电南瑞, NARI]
+    strong_text_aliases: [国电南瑞, NARI]
+  - canonical: 特变电工
+    aliases: [特变电工, TBEA]
+    strong_text_aliases: [特变电工, TBEA]
+  - canonical: 阳光电源
+    aliases: [阳光电源, Sungrow]
+    strong_text_aliases: [阳光电源, Sungrow]
+  - canonical: 宁德时代
+    aliases: [宁德时代, CATL]
+    strong_text_aliases: [宁德时代, CATL]
+  - canonical: 比亚迪
+    aliases: [比亚迪, BYD]
+    strong_text_aliases: [比亚迪, BYD]
+  - canonical: 宇通
+    aliases: [宇通, 宇通客车, Yutong]
+    strong_text_aliases: [宇通客车, Yutong]
+  - canonical: 三一
+    aliases: [三一, 三一重工, SANY]
+    strong_text_aliases: [三一重工, SANY]
+  - canonical: 徐工
+    aliases: [徐工, 徐工机械, XCMG]
+    strong_text_aliases: [徐工机械, XCMG]
+  - canonical: 中联重科
+    aliases: [中联重科, Zoomlion]
+    strong_text_aliases: [中联重科, Zoomlion]
+  - canonical: 奥的斯
+    aliases: [奥的斯, OTIS]
+    strong_text_aliases: [奥的斯, OTIS]
+  - canonical: 通力
+    aliases: [通力, 通力电梯, KONE]
+    strong_text_aliases: [通力电梯, KONE]
+  - canonical: 迅达
+    aliases: [迅达, 迅达电梯, Schindler]
+    strong_text_aliases: [迅达电梯, Schindler]
+  - canonical: 蒂森克虏伯
+    aliases: [蒂森克虏伯, 蒂升, thyssenkrupp]
+    strong_text_aliases: [蒂森克虏伯, thyssenkrupp]
+  - canonical: 安图
+    aliases: [安图, 安图生物, Autobio]
+    strong_text_aliases: [安图生物, Autobio]
+  - canonical: 新产业
+    aliases: [新产业, 新产业生物, Snibe]
+    strong_text_aliases: [新产业生物, Snibe]
+  - canonical: 迈克生物
+    aliases: [迈克生物, Maccura]
+    strong_text_aliases: [迈克生物, Maccura]
+  - canonical: 华大基因
+    aliases: [华大基因, BGI]
+    strong_text_aliases: [华大基因]
+  - canonical: 华大智造
+    aliases: [华大智造, MGI]
+    strong_text_aliases: [华大智造]
+  - canonical: 圣湘生物
+    aliases: [圣湘生物, Sansure]
+    strong_text_aliases: [圣湘生物, Sansure]
+  - canonical: 乐普医疗
+    aliases: [乐普医疗, Lepu]
+    strong_text_aliases: [乐普医疗]
+  - canonical: 微创医疗
+    aliases: [微创医疗, MicroPort]
+    strong_text_aliases: [微创医疗, MicroPort]
+  - canonical: 蓝帆医疗
+    aliases: [蓝帆医疗, Bluesail]
+    strong_text_aliases: [蓝帆医疗]
+  - canonical: 澳华内镜
+    aliases: [澳华内镜, 澳华]
+    strong_text_aliases: [澳华内镜]
+  - canonical: 科曼
+    aliases: [科曼, 科曼医疗, Comen]
+    strong_text_aliases: [科曼医疗, Comen]
+  - canonical: 赛默飞
+    aliases: [赛默飞, 赛默飞世尔, "Thermo Fisher", ThermoFisher]
+    strong_text_aliases: [赛默飞, 赛默飞世尔, "Thermo Fisher", ThermoFisher]
+  - canonical: 安捷伦
+    aliases: [安捷伦, Agilent]
+    strong_text_aliases: [安捷伦, Agilent]
+  - canonical: 沃特世
+    aliases: [沃特世, Waters]
+    strong_text_aliases: [沃特世, Waters]
+  - canonical: 珀金埃尔默
+    aliases: [珀金埃尔默, PerkinElmer]
+    strong_text_aliases: [珀金埃尔默, PerkinElmer]
+  - canonical: 梅特勒托利多
+    aliases: [梅特勒托利多, 梅特勒, "Mettler Toledo"]
+    strong_text_aliases: [梅特勒托利多, "Mettler Toledo"]
+  - canonical: 赛多利斯
+    aliases: [赛多利斯, Sartorius]
+    strong_text_aliases: [赛多利斯, Sartorius]
+  - canonical: 艾本德
+    aliases: [艾本德, Eppendorf]
+    strong_text_aliases: [艾本德, Eppendorf]
+  - canonical: 伯乐
+    aliases: [伯乐, "Bio-Rad"]
+    strong_text_aliases: ["Bio-Rad"]
+  - canonical: 凯杰
+    aliases: [凯杰, QIAGEN]
+    strong_text_aliases: [QIAGEN]
+  - canonical: 因美纳
+    aliases: [因美纳, Illumina]
+    strong_text_aliases: [因美纳, Illumina]
+  - canonical: 碧迪
+    aliases: [碧迪, 碧迪医疗, BD]
+    strong_text_aliases: [碧迪医疗]
+  - canonical: 生物梅里埃
+    aliases: [生物梅里埃, 梅里埃, bioMerieux]
+    strong_text_aliases: [生物梅里埃, bioMerieux]
+  - canonical: 波士顿科学
+    aliases: [波士顿科学, "Boston Scientific"]
+    strong_text_aliases: [波士顿科学, "Boston Scientific"]
+  - canonical: 强生
+    aliases: [强生, "Johnson & Johnson", J&J]
+    strong_text_aliases: ["Johnson & Johnson"]
+  - canonical: 贝朗
+    aliases: [贝朗, 贝朗医疗, "B. Braun"]
+    strong_text_aliases: [贝朗医疗, "B. Braun"]
+  - canonical: 费森尤斯
+    aliases: [费森尤斯, Fresenius]
+    strong_text_aliases: [费森尤斯, Fresenius]
+  - canonical: 百特
+    aliases: [百特, 百特医疗, Baxter]
+    strong_text_aliases: [百特医疗, Baxter]
+  - canonical: 德尔格
+    aliases: [德尔格, Drager]
+    strong_text_aliases: [德尔格, Drager]
+  - canonical: 迈柯唯
+    aliases: [迈柯唯, Maquet]
+    strong_text_aliases: [迈柯唯, Maquet]
+  - canonical: 瓦里安
+    aliases: [瓦里安, Varian]
+    strong_text_aliases: [瓦里安, Varian]
+  - canonical: 医科达
+    aliases: [医科达, Elekta]
+    strong_text_aliases: [医科达, Elekta]
+  - canonical: 尼康
+    aliases: [尼康, Nikon]
+    strong_text_aliases: [尼康, Nikon]
+  - canonical: 宾得
+    aliases: [宾得, 宾得医疗, Pentax]
+    strong_text_aliases: [宾得医疗, Pentax]
+  - canonical: 京瓷
+    aliases: [京瓷, Kyocera]
+    strong_text_aliases: [京瓷, Kyocera]
+  - canonical: 夏普
+    aliases: [夏普, Sharp]
+    strong_text_aliases: [Sharp]
+  - canonical: 震旦
+    aliases: [震旦, 震旦办公, Aurora]
+    strong_text_aliases: [震旦办公]
+  - canonical: 斑马
+    aliases: [斑马, Zebra]
+    strong_text_aliases: [Zebra]
+  - canonical: 晨光
+    aliases: [晨光, M&G]
+    strong_text_aliases: []
+  - canonical: 得力
+    aliases: [得力, Deli]
+    strong_text_aliases: []
+  - canonical: 齐心
+    aliases: [齐心, COMIX]
+    strong_text_aliases: [COMIX]
+  - canonical: 华硕
+    aliases: [华硕, ASUS]
+    strong_text_aliases: [华硕, ASUS]
+  - canonical: 宏碁
+    aliases: [宏碁, Acer]
+    strong_text_aliases: [宏碁, Acer]
+  - canonical: 飞塔
+    aliases: [飞塔, Fortinet]
+    strong_text_aliases: [飞塔, Fortinet]
+  - canonical: 亚信安全
+    aliases: [亚信安全, 亚信]
+    strong_text_aliases: [亚信安全]
+  - canonical: 北信源
+    aliases: [北信源]
+    strong_text_aliases: [北信源]
+  - canonical: 卫士通
+    aliases: [卫士通, 电科网安]
+    strong_text_aliases: [卫士通, 电科网安]
+  - canonical: 三六零
+    aliases: [三六零, "360政企", "360安全"]
+    strong_text_aliases: ["360政企", "360安全"]
+  - canonical: 壳牌
+    aliases: [壳牌, Shell]
+    strong_text_aliases: [壳牌, Shell]
+
+tier_b_noise:
+  auto_include_regions: true
+  exact:
+    - 详见清单
+    - 详见附件
+    - 见附件
+    - 见清单
+    - 详见报价明细表
+    - 详见报价表
+    - 详见响应文件
+    - 详见投标文件
+    - 详见分项报价表
+    - 详见明细
+    - 详见配置清单
+    - 详见货物清单
+    - 详见设备清单
+    - 详见技术规范
+    - 详见采购需求
+    - 详见参数
+    - 详见技术参数
+    - 详见规格
+    - 按附件要求
+    - 详见招标文件
+    - 详见采购文件
+    - 国产品牌
+    - 国产
+    - 国产化
+    - 国产设备
+    - 进口品牌
+    - 进口
+    - 合资
+    - 原装进口
+    - 欧美
+    - 中国
+    - 德国
+    - 美国
+    - 日本
+    - 瑞士
+    - 英国
+    - 法国
+    - 韩国
+    - 意大利
+    - 瑞典
+    - 荷兰
+    - 同等档次
+    - 同档次
+    - 参考品牌
+    - 指定品牌
+    - 精密
+    - 品牌不限
+    - 无品牌
+    - 无特定品牌
+    - 一线品牌
+    - 知名品牌
+    - 国标
+    - 优质
+    - 定制
+    - 定制产品
+    - 自产
+    - 自研
+    - 自主品牌
+    - 无要求
+    - 待定
+    - 待确认
+    - 待提供
+    - 不涉及
+    - 不适用
+    - 略
+    - 见下表
+    - 如下
+    - FibroScan
+    - Center
+    - 无
+    - 暂无
+    - 不限
+    - "-"
+    - "--"
+    - "/"
+    - "—"
+    - "N/A"
+    - NA
+    - "NULL"
+    - None
+    - 图书
+    - 教材
+    - 报刊
+    - 期刊
+    - 文献
+    - 电子书
+    - 蔬菜
+    - 水果
+    - 粮食
+    - 大米
+    - 面粉
+    - 食用油
+    - 猪肉
+    - 牛肉
+    - 羊肉
+    - 鸡肉
+    - 鸡蛋
+    - 牛奶
+    - 鲜奶
+    - 苗木
+    - 种子
+    - 树苗
+    - 化肥
+    - 农药
+    - 饲料
+    - 宝萝1号
+    - 办公用品
+    - 劳保用品
+    - 耗材
+    - 配件
+    - 辅材
+    - 设备
+    - 仪器
+    - 家具
+    - 服装
+    - 工作服
+    - 校服
+    - 制服
+    - 其他
+    - 其它
+    - 通用
+    - 标准
+    - 常规
+    - 常规品牌
+    - 山西黑
+    - 中国黑
+    - 芝麻黑
+    - 芝麻灰
+    - 芝麻白
+    - 黄锈石
+    - 黄金麻
+    - 五莲红
+    - 五莲花
+    - 福鼎黑
+    - 蒙古黑
+    - 鲁灰
+    - 青石
+    - 花岗岩
+    - 大理石
+  substrings:
+    - 按附件
+    - 提供授权
+    - 注明品牌
+    - 品牌要求
+    - 详见招标
+    - 详见采购
+    - 详见报价
+    - 详见明细
+    - 详见附件
+    - 详见清单
+    - 详见投标
+    - 详见响应
+    - 同等或优于
+    - 相当档次
+    - 不低于
+  patterns:
+    - "(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$"
+    - "[。；！？]"
+    - "需与.*相同"
+    - "^[0-9.\\-_/\\\\]+$"

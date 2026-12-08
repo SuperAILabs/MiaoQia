@@ -80,5 +80,79 @@ func TestCommit1BNoticeTemporalFallbackAndObservedAt(t *testing.T) {
 	if sec.Items[1]["published_at_source"] != "notice_body" || sec.Items[1]["published_at_estimated"] != false || sec.Items[1]["observed_at"] != obsStr {
 		t.Fatalf("unexpected item[1] temporal notice_body: %+v", sec.Items[1])
 	}
+
+	// Case 4: Tier 2 portal_list from data-api notice_temporal preserves portal_list + estimated=false across ReadNotice and timeline.
+	ntcPortal := "ntc_01JAAAAAAAAAAAAAAAAAAAAA14"
+	docPortal := notice(ntcPortal, t1)
+	delete(docPortal, "published_at")
+	docPortal["observed_at"] = "2026-12-05T08:00:00Z"
+	f.versions[ntcPortal] = []map[string]any{docPortal}
+	f.tamper = func(reqBody, resp map[string]any) {
+		if reqBody["fact_id"] == ntcPortal {
+			resp["notice_temporal"] = map[string]any{
+				"published_at":           "2026-12-03T16:00:00Z",
+				"published_at_source":    "portal_list",
+				"published_at_estimated": false,
+				"first_observed_at":      "2026-12-05T08:00:00Z",
+			}
+		}
+	}
+	gotPortal, err := p.ReadNotice(ctx, ntcPortal, current)
+	if err != nil {
+		t.Fatalf("ReadNotice portal_list err: %v", err)
+	}
+	if gotPortal.Notice["published_at_source"] != "portal_list" || gotPortal.Notice["published_at_estimated"] != false {
+		t.Fatalf("expected Tier 2 portal_list parity in ReadNotice, got %+v", gotPortal.Notice)
+	}
+	pubPortal, ok := gotPortal.Notice["published_at"].(map[string]any)
+	if !ok || pubPortal["value"] != "2026-12-03T16:00:00Z" {
+		t.Fatalf("expected portal_list published_at=2026-12-03T16:00:00Z, got %+v", gotPortal.Notice["published_at"])
+	}
+	f.versions[pp] = []map[string]any{project(1, t1, ntcPortal)}
+	secPortal, err := p.Section(ctx, api.SectionRequest{
+		Object:  api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"},
+		Section: "notice_timeline",
+		Limit:   10,
+		Basis:   current,
+	})
+	if err != nil || len(secPortal.Items) != 1 {
+		t.Fatalf("timeline portal_list Section err=%v items=%d", err, len(secPortal.Items))
+	}
+	if secPortal.Items[0]["published_at_source"] != "portal_list" || secPortal.Items[0]["published_at_estimated"] != false {
+		t.Fatalf("expected Tier 2 portal_list parity in timeline, got %+v", secPortal.Items[0])
+	}
+
+	// Case 5: v2 notice with earlier first_observed_at (v1) validates body published_at against observed_at, not first_observed_at.
+	ntcV2 := "ntc_01JAAAAAAAAAAAAAAAAAAAAA15"
+	docV2 := notice(ntcV2, t1)
+	docV2["published_at"] = map[string]any{"value": "2026-12-05T00:00:00Z"}
+	docV2["observed_at"] = "2026-12-05T08:00:00Z"
+	f.versions[ntcV2] = []map[string]any{docV2}
+	prevTamper := f.tamper
+	f.tamper = func(reqBody, resp map[string]any) {
+		if reqBody["fact_id"] == ntcV2 {
+			resp["notice_temporal"] = map[string]any{
+				"published_at":           "2026-12-05T00:00:00Z",
+				"published_at_source":    "notice_body",
+				"published_at_estimated": false,
+				"first_observed_at":      "2026-12-01T08:00:00Z",
+			}
+			return
+		}
+		if prevTamper != nil {
+			prevTamper(reqBody, resp)
+		}
+	}
+	gotV2, err := p.ReadNotice(ctx, ntcV2, current)
+	if err != nil {
+		t.Fatalf("ReadNotice v2 err: %v", err)
+	}
+	if gotV2.Notice["published_at_source"] != "notice_body" || gotV2.Notice["published_at_estimated"] != false {
+		t.Fatalf("expected v2 body published_at validated against observed_at, got %+v", gotV2.Notice)
+	}
+	pubV2, ok := gotV2.Notice["published_at"].(map[string]any)
+	if !ok || pubV2["value"] != "2026-12-05T00:00:00Z" {
+		t.Fatalf("expected v2 published_at=2026-12-05T00:00:00Z, got %+v", gotV2.Notice["published_at"])
+	}
 	_ = time.UTC
 }

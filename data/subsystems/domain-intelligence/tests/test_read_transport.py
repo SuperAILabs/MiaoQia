@@ -298,3 +298,49 @@ def test_resolve_evidence_attaches_context_metadata():
     assert ev["region_code"] == "420100"
     assert ev["source_title"] == "武汉市政工程招标公告"
     assert ev["source_url"] == "https://example.invalid/n1"
+
+
+def test_get_fact_and_batch_attach_notice_temporals():
+    class TemporalFacts(Facts):
+        def notice_temporal_for_fact(self, fact, *, deadline=None):
+            return {
+                "published_at": "2026-11-17T16:00:00Z",
+                "published_at_source": "portal_list",
+                "published_at_estimated": False,
+                "first_observed_at": "2026-11-18T08:00:00Z",
+            }
+
+        def prepare_read_batch(self, items, *, deadline=None):
+            return [({"id": fid, "version": ver}, INPUTS) for fid, ver in items]
+
+        def notice_temporals_batch(self, items, *, deadline=None):
+            return {
+                f["id"]: {
+                    "published_at": "2026-11-17T16:00:00Z",
+                    "published_at_source": "portal_list",
+                    "published_at_estimated": False,
+                    "first_observed_at": "2026-11-18T08:00:00Z",
+                }
+                for f in items
+                if f["id"].startswith("ntc_")
+            }
+
+    facts, evidence = TemporalFacts(), Evidence()
+    admit = lambda op, inputs, deadline: (lambda remaining: None)
+    handlers = routes(facts, evidence, admit=admit, evidence_groups=lambda ref, deadline: INPUTS)
+    basis = {"view": "current", "recorded_cutoff": None}
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        single_res = handlers["/internal/v1/data/get-fact"][1](
+            {"fact_id": "ntc_00000000000000000000000001", "basis": basis, "version": None}, 10.0,
+        )
+        batch_res = handlers["/internal/v1/data/get-facts-batch"][1](
+            {"basis": basis, "items": [{"fact_id": "ntc_00000000000000000000000001", "version": 2}]}, 10.0,
+        )
+    expected = {
+        "published_at": "2026-11-17T16:00:00Z",
+        "published_at_source": "portal_list",
+        "published_at_estimated": False,
+        "first_observed_at": "2026-11-18T08:00:00Z",
+    }
+    assert single_res.payload["notice_temporal"] == expected
+    assert batch_res.payload["notice_temporals"] == {"ntc_00000000000000000000000001": expected}

@@ -175,12 +175,31 @@ func parseGatewayInstant(v any) (time.Time, bool) {
 	}
 }
 
-func normalizeNoticeTemporalFields(raw, target map[string]any) {
+func normalizeNoticeTemporalFields(raw, target map[string]any, temporal *wireNoticeTemporal) {
 	obs, hasObs := parseGatewayInstant(raw["observed_at"])
+	var firstObs time.Time
+	hasFirstObs := false
+	if temporal != nil && temporal.FirstObservedAt != "" {
+		if fo, ok := parseGatewayInstant(temporal.FirstObservedAt); ok {
+			firstObs = fo
+			hasFirstObs = true
+		}
+	}
+	// Tier 1 (notice_body) and Tier 2 (portal_list) validate upper-skew (+24h) against
+	// the notice version's observed_at (falling back to first_observed_at only when missing).
+	obsClamp := obs
+	hasClamp := hasObs
+	if !hasClamp && hasFirstObs {
+		obsClamp = firstObs
+		hasClamp = true
+	}
 	pub, hasPub := parseGatewayInstant(raw["published_at"])
-	pubValid := hasPub && !pub.Before(gatewayMinValidPublishedAt) && (!hasObs || !pub.After(obs.Add(24*time.Hour)))
+	pubValid := hasPub && !pub.Before(gatewayMinValidPublishedAt) && (!hasClamp || !pub.After(obsClamp.Add(24*time.Hour)))
 	if pubValid {
 		src, _ := raw["published_at_source"].(string)
+		if src != "portal_list" && temporal != nil && temporal.PublishedAtSource == "portal_list" {
+			src = "portal_list"
+		}
 		if src != "portal_list" {
 			src = "notice_body"
 		}
@@ -188,8 +207,29 @@ func normalizeNoticeTemporalFields(raw, target map[string]any) {
 		target["published_at_estimated"] = false
 		return
 	}
-	if hasObs {
-		target["published_at"] = map[string]any{"value": obs.UTC().Format(time.RFC3339Nano)}
+	if temporal != nil && temporal.PublishedAt != "" {
+		if ntPub, ok := parseGatewayInstant(temporal.PublishedAt); ok &&
+			!ntPub.Before(gatewayMinValidPublishedAt) &&
+			(!hasClamp || !ntPub.After(obsClamp.Add(24*time.Hour))) {
+			src := temporal.PublishedAtSource
+			if src != "notice_body" && src != "portal_list" && src != "observed_fallback" {
+				src = "observed_fallback"
+			}
+			target["published_at"] = map[string]any{"value": ntPub.UTC().Format(time.RFC3339Nano)}
+			target["published_at_source"] = src
+			target["published_at_estimated"] = temporal.PublishedAtEstimated || src == "observed_fallback"
+			return
+		}
+	}
+	// Tier 3 fallback uses earliest first_observed_at (bounded by observed_at), else observed_at.
+	fallbackAt := obs
+	hasFallback := hasObs
+	if hasFirstObs && (!hasObs || !firstObs.After(obs)) {
+		fallbackAt = firstObs
+		hasFallback = true
+	}
+	if hasFallback {
+		target["published_at"] = map[string]any{"value": fallbackAt.UTC().Format(time.RFC3339Nano)}
 		target["published_at_source"] = "observed_fallback"
 		target["published_at_estimated"] = true
 		return
@@ -207,9 +247,17 @@ type wireBasis struct {
 	RecordedCutoff *string `json:"recorded_cutoff"`
 }
 
+type wireNoticeTemporal struct {
+	PublishedAt          string `json:"published_at,omitempty"`
+	PublishedAtSource    string `json:"published_at_source"`
+	PublishedAtEstimated bool   `json:"published_at_estimated"`
+	FirstObservedAt      string `json:"first_observed_at,omitempty"`
+}
+
 type factRead struct {
-	Basis wireBasis       `json:"basis"`
-	Fact  json.RawMessage `json:"fact"`
+	Basis          wireBasis           `json:"basis"`
+	Fact           json.RawMessage     `json:"fact"`
+	NoticeTemporal *wireNoticeTemporal `json:"notice_temporal,omitempty"`
 }
 
 type factMeta struct {
@@ -226,9 +274,10 @@ type noticeRef struct {
 
 // fact 是一次读取得到的、已核对过对象与口径的事实。
 type fact struct {
-	meta factMeta
-	raw  map[string]any
-	at   time.Time
+	meta     factMeta
+	raw      map[string]any
+	at       time.Time
+	temporal *wireNoticeTemporal
 }
 
 // 读取失败（不是“不存在”）：调用方对象页 503、分区 unavailable。
@@ -321,7 +370,7 @@ func (p PublicData) read(ctx context.Context, id string, basis dataread.Basis, v
 	if basis.RecordedCutoff != nil && at.After(*basis.RecordedCutoff) {
 		return nil, fmt.Errorf("%w：记录时间晚于记录截止时点", errInvalid)
 	}
-	return &fact{meta: meta, raw: raw, at: at}, nil
+	return &fact{meta: meta, raw: raw, at: at, temporal: res.NoticeTemporal}, nil
 }
 
 func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact, error) {
@@ -390,7 +439,7 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		return nil, fmt.Errorf("%w：信息领域", errInvalid)
 	}
 	notice := pick(f.raw, publicNoticeDetailFields)
-	normalizeNoticeTemporalFields(f.raw, notice)
+	normalizeNoticeTemporalFields(f.raw, notice, f.temporal)
 	if rawLots, ok := notice["lots"].([]any); ok {
 		normLots := make([]any, 0, len(rawLots))
 		for _, l := range rawLots {
@@ -1483,7 +1532,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 		for k, v := range pick(n.raw, noticeFields) {
 			item[k] = v
 		}
-		normalizeNoticeTemporalFields(n.raw, item)
+		normalizeNoticeTemporalFields(n.raw, item, n.temporal)
 	}
 	out.Status, out.Items, out.NextCursor = "ok", items, next
 	if req.Basis.View == api.ViewSignalTime {

@@ -238,6 +238,15 @@ components:
       required: [evidence_ref]
       properties:
         evidence_ref: &evidenceID {type: string, pattern: '^ev_[A-Za-z0-9_-]{1,128}$'}
+    FactNoticeTemporal:
+      type: object
+      additionalProperties: false
+      required: [published_at_source, published_at_estimated]
+      properties:
+        published_at: {type: string, format: date-time}
+        published_at_source: {type: string, enum: [notice_body, portal_list, observed_fallback]}
+        published_at_estimated: {type: boolean}
+        first_observed_at: {type: string, format: date-time}
     FactRead:
       type: [object, 'null']
       additionalProperties: false
@@ -245,6 +254,7 @@ components:
       properties:
         basis: *basis
         fact: &fact {$ref: '#/components/schemas/Fact'}
+        notice_temporal: {$ref: '#/components/schemas/FactNoticeTemporal'}
     FactBatchRead:
       type: object
       additionalProperties: false
@@ -260,6 +270,11 @@ components:
           description: 当前已确认归属采购项目的汇总信息（以 notice_id 为键；未确认归属的公告不出现）。
           additionalProperties:
             $ref: '#/components/schemas/FactProjectLink'
+        notice_temporals:
+          type: object
+          description: 公告有效发布时间与时间来源元数据（以 notice_id 为键；非公告或无当前投影时不出现）。
+          additionalProperties:
+            $ref: '#/components/schemas/FactNoticeTemporal'
     FactProjectLink:
       type: object
       additionalProperties: false

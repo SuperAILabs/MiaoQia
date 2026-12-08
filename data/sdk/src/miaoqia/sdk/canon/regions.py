@@ -1,0 +1,294 @@
+"""GB/T 2260 administrative region resolver, spatial normalizer, and portal fallback."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+from .bundle import load_bundle
+
+
+@dataclass(frozen=True)
+class _CompiledRegions:
+    special_codes: dict[str, str]
+    macro_regions: dict[str, tuple[str, ...]]
+    provinces: dict[str, str]
+    cities: dict[str, str]
+    counties: dict[str, str]
+    extract_codes: dict[str, str]
+    name_to_code: dict[str, str]
+    code_to_name: dict[str, str]
+    source_fallback: dict[str, str]
+    admin_unit_suffixes: tuple[str, ...]
+    admin_prefix_boundary: frozenset[str]
+    county_re: re.Pattern[str]
+    city_re: re.Pattern[str]
+    province_re: re.Pattern[str]
+    cobrand_host_re: re.Pattern[str]
+    road_landmark_suffix_re: re.Pattern[str]
+    central_soe_hq_re: re.Pattern[str]
+    central_ministry_or_hq_re: re.Pattern[str]
+
+
+_CACHE: _CompiledRegions | None = None
+
+
+def _compiled() -> _CompiledRegions:
+    global _CACHE
+    if _CACHE is not None:
+        return _CACHE
+    reg = load_bundle()["regions"]
+    provinces = dict(reg["provinces"])
+    cities = dict(reg["cities"])
+    counties = dict(reg["counties"])
+    extract_codes = {**provinces, **cities, **counties}
+
+    def _alt_pattern(keys: dict[str, str]) -> str:
+        return "|".join(re.escape(k) for k in sorted(keys, key=len, reverse=True))
+
+    region_any = _alt_pattern(extract_codes)
+    cobrand_re = re.compile(
+        f"{reg['cobrand_prefix_pattern']}({region_any}){reg['cobrand_suffix_pattern']}"
+    )
+    _CACHE = _CompiledRegions(
+        special_codes=dict(reg["special_codes"]),
+        macro_regions={k: tuple(v) for k, v in reg["macro_regions"].items()},
+        provinces=provinces,
+        cities=cities,
+        counties=counties,
+        extract_codes=extract_codes,
+        name_to_code=dict(reg["name_to_code"]),
+        code_to_name=dict(reg["code_to_name"]),
+        source_fallback=dict(reg["source_fallback_regions"]),
+        admin_unit_suffixes=tuple(reg["admin_unit_suffixes"]),
+        admin_prefix_boundary=frozenset(reg["admin_prefix_boundary"]),
+        county_re=re.compile(_alt_pattern(counties)),
+        city_re=re.compile(_alt_pattern(cities)),
+        province_re=re.compile(_alt_pattern(provinces)),
+        cobrand_host_re=cobrand_re,
+        road_landmark_suffix_re=re.compile(reg["road_landmark_suffix_pattern"]),
+        central_soe_hq_re=re.compile(reg["central_soe_hq_pattern"]),
+        central_ministry_or_hq_re=re.compile(reg["central_ministry_or_hq_pattern"]),
+    )
+    return _CACHE
+
+
+def is_six_digits(value: str) -> bool:
+    return isinstance(value, str) and len(value) == 6 and value.isascii() and value.isdigit()
+
+
+def _first_non_road_match(c: _CompiledRegions, pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    for m in pattern.finditer(text):
+        key = m.group(0)
+        if not key.endswith(c.admin_unit_suffixes) and c.road_landmark_suffix_re.match(text[m.end():]):
+            continue
+        if len(key) == 2 and key[-1] in ("县", "区", "市") and m.start() > 0:
+            prev = text[m.start() - 1]
+            if "\u4e00" <= prev <= "\u9fff" and prev not in c.admin_prefix_boundary:
+                continue
+        if not key.endswith(c.admin_unit_suffixes) and m.start() > 0 and key[0] in ("镇", "乡", "村", "县", "区", "市"):
+            prev = text[m.start() - 1]
+            if "\u4e00" <= prev <= "\u9fff" and prev not in c.admin_prefix_boundary:
+                continue
+        return m
+    return None
+
+
+def find_region_match_span(text: str) -> tuple[str, int, int] | None:
+    """Resolve the best sub-span (code, start, end) inside raw text, or None."""
+    if not isinstance(text, str) or not text:
+        return None
+    c = _compiled()
+    pos = 0
+    last_host: tuple[str, int, int] | None = None
+    while m := c.cobrand_host_re.search(text, pos):
+        key = m.group(1)
+        last_host = (c.extract_codes[key], m.start(1), m.end(1))
+        pos = m.start() + 1
+    if last_host is not None:
+        return last_host
+    if m := _first_non_road_match(c, c.county_re, text):
+        return c.counties[m.group(0)], m.start(), m.end()
+    if m := _first_non_road_match(c, c.city_re, text):
+        return c.cities[m.group(0)], m.start(), m.end()
+    if m := _first_non_road_match(c, c.province_re, text):
+        return c.provinces[m.group(0)], m.start(), m.end()
+    if m := c.central_ministry_or_hq_re.search(text):
+        return "100000", m.start(), m.end()
+    return None
+
+
+def is_central_soe_hq(text: str) -> bool:
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return bool(_compiled().central_soe_hq_re.fullmatch("".join(text.split())))
+
+
+def resolve_region(name: str) -> str | None:
+    """Resolve a Chinese region name or address string to a 6-digit GB/T 2260 code, or None."""
+    if not isinstance(name, str):
+        return None
+    cleaned = name.strip()
+    if not cleaned:
+        return None
+    c = _compiled()
+    if cleaned in c.extract_codes:
+        return c.extract_codes[cleaned]
+    matched = find_region_match_span(cleaned)
+    return matched[0] if matched is not None else None
+
+
+def region_matches(fact_code: str, query_code: str) -> bool:
+    """Compare fact GB/T 2260 code against query code (000000 wildcard, 100000 exact central)."""
+    if not query_code or query_code == "000000":
+        return True
+    if not fact_code:
+        return False
+    if fact_code == query_code:
+        return True
+    if query_code == "100000":
+        return False
+    if is_six_digits(fact_code) and is_six_digits(query_code):
+        if query_code.endswith("0000"):
+            return fact_code[:2] == query_code[:2]
+        if query_code.endswith("00"):
+            return fact_code[:4] == query_code[:4]
+    return False
+
+
+def region_matches_any(fact_code: str, query_codes: list[str] | tuple[str, ...]) -> bool:
+    if not query_codes:
+        return True
+    return any(region_matches(fact_code, qc) for qc in query_codes)
+
+
+def region_code_to_name(code: str) -> str:
+    trimmed = code.strip() if isinstance(code, str) else ""
+    if not trimmed:
+        return ""
+    c = _compiled()
+    if trimmed in c.code_to_name:
+        return c.code_to_name[trimmed]
+    if is_six_digits(trimmed):
+        pref = c.code_to_name.get(trimmed[:4] + "00")
+        if pref:
+            return pref
+        prov = c.code_to_name.get(trimmed[:2] + "0000")
+        if prov:
+            return prov
+    return ""
+
+
+def normalize_regions_slice(single: str, values: list[str] | tuple[str, ...] | None) -> tuple[str, list[str], str]:
+    """Normalize search region filter inputs into (single_code, list_codes, conflict_message)."""
+    c = _compiled()
+    norm_single = single.strip() if isinstance(single, str) else ""
+    macro_expanded = c.macro_regions.get(norm_single)
+    single_is_macro = macro_expanded is not None
+    if not single_is_macro and norm_single:
+        norm_single = c.name_to_code.get(norm_single, norm_single)
+    if norm_single == "000000":
+        norm_single = ""
+
+    raw_list = list(values or ())
+    seen: set[str] = set()
+    norm_list: list[str] = []
+    has_empty_item = False
+    has_wildcard = False
+
+    def _append_unique(code: str) -> None:
+        if code and code not in seen:
+            seen.add(code)
+            norm_list.append(code)
+
+    for item in raw_list:
+        trimmed = item.strip() if isinstance(item, str) else ""
+        if not trimmed:
+            has_empty_item = True
+            norm_list.append("")
+            continue
+        if trimmed in c.macro_regions:
+            for code in c.macro_regions[trimmed]:
+                _append_unique(code)
+            continue
+        mapped = c.name_to_code.get(trimmed, trimmed)
+        if mapped == "000000":
+            has_wildcard = True
+            continue
+        _append_unique(mapped)
+
+    if has_wildcard and not has_empty_item:
+        norm_list = []
+
+    if single_is_macro:
+        if has_empty_item:
+            return "", norm_list, ""
+        assert macro_expanded is not None
+        if not norm_list:
+            return "", list(macro_expanded), ""
+        intersected = [code for code in norm_list if region_matches_any(code, macro_expanded)]
+        if not intersected:
+            return "", [], f"query.region ({norm_single!r}) 与 query.regions 行政区划无交集"
+        return "", intersected, ""
+
+    if not norm_list:
+        return norm_single, [], ""
+    if not has_empty_item and norm_single:
+        if not any(region_matches(norm_single, code) or region_matches(code, norm_single) for code in norm_list):
+            return "", [], f"query.region ({norm_single!r}) 与 query.regions 行政区划无交集"
+    return norm_single, norm_list, ""
+
+
+def normalize_watch_region_list(values: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Normalize watch region entries (expands macros, preserves 000000 and empty sentinels)."""
+    if not values:
+        return []
+    c = _compiled()
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def _append_unique(code: str) -> None:
+        if code and code not in seen:
+            seen.add(code)
+            out.append(code)
+
+    for raw in values:
+        trimmed = raw.strip() if isinstance(raw, str) else ""
+        if not trimmed:
+            out.append("")
+            continue
+        if trimmed in c.macro_regions:
+            for code in c.macro_regions[trimmed]:
+                _append_unique(code)
+            continue
+        _append_unique(c.name_to_code.get(trimmed, trimmed))
+    return out
+
+
+def source_fallback_region(source_id: str | None) -> str | None:
+    if not isinstance(source_id, str) or not source_id.strip():
+        return None
+    return _compiled().source_fallback.get(source_id.strip())
+
+
+def effective_region_code(
+    raw_code: str | None,
+    *,
+    source_id: str | None = None,
+    rights_tags: tuple[str, ...] | list[str] = (),
+) -> str | None:
+    """Resolve authoritative GB/T 2260 region code with single-province/city portal cross-check."""
+    fallback = source_fallback_region(source_id)
+    if fallback is None and rights_tags:
+        pub_sources = [
+            tag[len("public:"):]
+            for tag in rights_tags
+            if isinstance(tag, str) and tag.startswith("public:") and len(tag) > len("public:")
+        ]
+        if len(pub_sources) == 1:
+            fallback = source_fallback_region(pub_sources[0])
+    code = raw_code.strip() if isinstance(raw_code, str) else ""
+    if code:
+        if fallback and is_six_digits(code) and is_six_digits(fallback) and code[:2] != fallback[:2]:
+            return fallback
+        return code
+    return fallback

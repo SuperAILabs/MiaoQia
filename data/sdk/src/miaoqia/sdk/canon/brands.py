@@ -1,0 +1,217 @@
+"""Canonical Tier A / B / C brand classification, normalization, and text extraction."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Literal
+
+from .bundle import load_bundle
+from .orgs import to_halfwidth_ascii
+
+
+@dataclass(frozen=True)
+class BrandClassification:
+    tier: Literal["A", "B", "C"]
+    canonical: str | None
+    raw: str
+
+
+@dataclass(frozen=True)
+class _BrandPatternSpec:
+    canonical: str
+    aliases: tuple[str, ...]
+    strong_aliases: tuple[str, ...]
+    exclude_res: tuple[re.Pattern[str], ...]
+    medical_context_aliases: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _CompiledBrands:
+    tier_a_exact: dict[str, str]
+    tier_a_medical_exact: dict[str, str]
+    tier_a_aliases_by_canonical: dict[str, tuple[str, ...]]
+    specs: tuple[_BrandPatternSpec, ...]
+    noise_exact_folded: frozenset[str]
+    noise_substrings: tuple[str, ...]
+    noise_patterns: tuple[re.Pattern[str], ...]
+    pai_exempt: frozenset[str]
+    min_runes: int
+    max_runes: int
+    max_bytes: int
+
+
+_CACHE: _CompiledBrands | None = None
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9")
+
+
+def _clean_brand_surface(raw: str, *, pai_exempt: frozenset[str]) -> str:
+    cleaned = " ".join(to_halfwidth_ascii(raw).split()).strip()
+    if len(cleaned) >= 3 and cleaned.endswith("牌") and not cleaned.endswith("品牌") and cleaned not in pai_exempt:
+        cleaned = " ".join(cleaned[:-1].split()).strip()
+    return cleaned
+
+
+def _compiled() -> _CompiledBrands:
+    global _CACHE
+    if _CACHE is not None:
+        return _CACHE
+    cfg = load_bundle()["brands"]
+    pai_exempt = frozenset(cfg.get("strip_trailing_pai_exempt") or ())
+    tier_a_exact: dict[str, str] = {}
+    tier_a_medical_exact: dict[str, str] = {}
+    aliases_by_can: dict[str, tuple[str, ...]] = {}
+    specs: list[_BrandPatternSpec] = []
+
+    for item in cfg["tier_a_brands"]:
+        canonical = item["canonical"]
+        aliases = tuple(item["aliases"])
+        strong = tuple(item["strong_text_aliases"])
+        med_ctx = tuple((item.get("context_aliases") or {}).get("medical") or ())
+        excludes = tuple(re.compile(p, re.IGNORECASE) for p in (item.get("exclude_patterns") or ()))
+        ordered_unique: list[str] = []
+        seen_out: set[str] = set()
+        for a in (canonical, *aliases):
+            if a not in seen_out:
+                seen_out.add(a)
+                ordered_unique.append(a)
+        aliases_by_can[canonical] = tuple(ordered_unique)
+        for a in aliases:
+            folded = " ".join(to_halfwidth_ascii(a).split()).lower()
+            tier_a_exact[folded] = canonical
+        for ma in med_ctx:
+            folded = " ".join(to_halfwidth_ascii(ma).split()).lower()
+            tier_a_medical_exact[folded] = canonical
+        specs.append(
+            _BrandPatternSpec(
+                canonical=canonical,
+                aliases=tuple(sorted(aliases, key=len, reverse=True)),
+                strong_aliases=tuple(sorted(strong, key=len, reverse=True)),
+                exclude_res=excludes,
+                medical_context_aliases=tuple(sorted(med_ctx, key=len, reverse=True)),
+            )
+        )
+
+    noise_folded = frozenset(
+        " ".join(to_halfwidth_ascii(x).split()).lower() for x in cfg["tier_b_noise_exact"]
+    )
+    policy = cfg["tier_c_policy"]
+    _CACHE = _CompiledBrands(
+        tier_a_exact=tier_a_exact,
+        tier_a_medical_exact=tier_a_medical_exact,
+        tier_a_aliases_by_canonical=aliases_by_can,
+        specs=tuple(specs),
+        noise_exact_folded=noise_folded,
+        noise_substrings=tuple(x.lower() for x in cfg["tier_b_noise_substrings"]),
+        noise_patterns=tuple(re.compile(p, re.IGNORECASE) for p in cfg["tier_b_noise_patterns"]),
+        pai_exempt=pai_exempt,
+        min_runes=int(policy["min_runes"]),
+        max_runes=int(policy["max_runes"]),
+        max_bytes=int(policy["max_bytes"]),
+    )
+    return _CACHE
+
+
+def normalize_brand(raw: str, *, is_medical: bool = False) -> str:
+    """Normalize a brand string to Tier A canonical name when known, else return cleaned surface."""
+    if not isinstance(raw, str):
+        return ""
+    c = _compiled()
+    cleaned = _clean_brand_surface(raw, pai_exempt=c.pai_exempt)
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low in c.tier_a_exact:
+        return c.tier_a_exact[low]
+    if is_medical and low in c.tier_a_medical_exact:
+        return c.tier_a_medical_exact[low]
+    return cleaned
+
+
+def classify_brand(raw: str | None, *, is_medical: bool = False) -> BrandClassification:
+    """Classify a raw brand string strictly into Tier A (canonical), B (noise), or C (unverified)."""
+    if not isinstance(raw, str):
+        return BrandClassification("B", None, "")
+    c = _compiled()
+    cleaned = _clean_brand_surface(raw, pai_exempt=c.pai_exempt)
+    if not cleaned:
+        return BrandClassification("B", None, raw)
+    low = cleaned.lower()
+    if low in c.tier_a_exact:
+        return BrandClassification("A", c.tier_a_exact[low], raw)
+    if is_medical and low in c.tier_a_medical_exact:
+        return BrandClassification("A", c.tier_a_medical_exact[low], raw)
+    if (
+        len(cleaned) < c.min_runes
+        or len(cleaned) > c.max_runes
+        or len(cleaned.encode("utf-8")) > c.max_bytes
+        or low in c.noise_exact_folded
+        or any(sub in low for sub in c.noise_substrings)
+        or any(pat.search(cleaned) for pat in c.noise_patterns)
+    ):
+        return BrandClassification("B", None, raw)
+    return BrandClassification("C", None, raw)
+
+
+def is_junk_brand(raw: str | None, *, is_medical: bool = False) -> bool:
+    return classify_brand(raw, is_medical=is_medical).tier == "B"
+
+
+def _alias_matches_with_boundaries(hay: str, hay_low: str, alias: str) -> bool:
+    if not alias:
+        return False
+    alias_low = alias.lower()
+    need_left = _is_ascii_alnum(alias_low[0])
+    need_right = _is_ascii_alnum(alias_low[-1])
+    pos = 0
+    alen = len(alias_low)
+    hlen = len(hay_low)
+    while True:
+        idx = hay_low.find(alias_low, pos)
+        if idx < 0:
+            return False
+        ok_left = (not need_left) or idx == 0 or (not _is_ascii_alnum(hay_low[idx - 1]))
+        ok_right = (not need_right) or (idx + alen == hlen) or (not _is_ascii_alnum(hay_low[idx + alen]))
+        if ok_left and ok_right:
+            return True
+        pos = idx + 1
+
+
+def extract_brands_from_text(text: str, *, strong_only: bool = False, is_medical: bool = False) -> list[str]:
+    """Extract deduplicated Tier A canonical brand names from free text (zero double emission)."""
+    if not isinstance(text, str) or not text:
+        return []
+    c = _compiled()
+    norm_text = to_halfwidth_ascii(text)
+    out: list[str] = []
+    seen: set[str] = set()
+    for spec in c.specs:
+        hay = norm_text
+        for ex_re in spec.exclude_res:
+            if ex_re.search(hay):
+                hay = ex_re.sub(lambda m: " " * len(m.group(0)), hay)
+        hay_low = hay.lower()
+        candidates = spec.strong_aliases if strong_only else spec.aliases
+        matched = any(_alias_matches_with_boundaries(hay, hay_low, alias) for alias in candidates)
+        if not matched and is_medical and spec.medical_context_aliases:
+            matched = any(_alias_matches_with_boundaries(hay, hay_low, alias) for alias in spec.medical_context_aliases)
+        if matched and spec.canonical not in seen:
+            seen.add(spec.canonical)
+            out.append(spec.canonical)
+    return out
+
+
+def expand_brand_aliases(raw: str, *, is_medical: bool = False) -> list[str]:
+    """Expand a brand query term into canonical + all known Tier A aliases for bidirectional search."""
+    if not isinstance(raw, str):
+        return []
+    c = _compiled()
+    cleaned = _clean_brand_surface(raw, pai_exempt=c.pai_exempt)
+    if not cleaned:
+        return []
+    canonical = normalize_brand(cleaned, is_medical=is_medical)
+    if canonical in c.tier_a_aliases_by_canonical:
+        return list(c.tier_a_aliases_by_canonical[canonical])
+    return [cleaned]

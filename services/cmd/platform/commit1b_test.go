@@ -8,9 +8,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/superailabs/miaoqia/services/contracts"
+	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/contracts/publicspec"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
+	"github.com/superailabs/miaoqia/services/kernel/dataread"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
 
@@ -172,5 +177,80 @@ func TestCommit1BDecodePythonProjectionPayload(t *testing.T) {
 	badWithdrawn := `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01JXYZ00000000000000000001","version":"1"},"revision":2,"withdrawn":true,"published_at_estimated":false}]}`
 	if _, err := decodePublicMutationPage(strings.NewReader(badWithdrawn), ""); err == nil {
 		t.Fatal("expected withdrawn tombstone with published_at_estimated to fail")
+	}
+}
+
+func TestCommit1BAuthorityTier2PortalListTemporalParity(t *testing.T) {
+	portalAt := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
+	obsAt := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	fromAt := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	beforeAt := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+
+	var fact dataapi.Fact
+	if err := json.Unmarshal([]byte(`{"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:ccgp"],"notice_type":"tender","title":{"value":"列表时间测试项目"},"observed_at":"2026-12-05T08:00:00Z"}`), &fact); err != nil {
+		t.Fatal(err)
+	}
+	type stubAuthorityBatchReader struct {
+		dataread.Reader
+		stubBatchFactReader
+	}
+	reader := stubAuthorityBatchReader{
+		stubBatchFactReader: stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+			var temporals dataapi.FactBatchReadNoticeTemporals = map[string]dataapi.FactNoticeTemporal{
+				testPublicNotice: {
+					PublishedAt:          dataapi.NewOptDateTime(portalAt),
+					PublishedAtSource:    dataapi.FactNoticeTemporalPublishedAtSourcePortalList,
+					PublishedAtEstimated: false,
+					FirstObservedAt:      dataapi.NewOptDateTime(obsAt),
+				},
+			}
+			return &dataapi.FactBatchRead{
+				Basis:           req.Basis,
+				Items:           []dataapi.Fact{fact},
+				NoticeTemporals: dataapi.NewOptFactBatchReadNoticeTemporals(temporals),
+			}, nil
+		}),
+	}
+	auth := publicSearchAuthority{
+		reader:    reader,
+		discovery: map[string]bool{"public:ccgp": true},
+	}
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u1", Kind: "user"},
+		Tenant:    testPublicTenant,
+		Cell:      "c1",
+		Purpose:   "interactive",
+	})
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	hits, err := auth.AuthorizePublicSearch(ctx, searchapi.PublicQuery{From: &fromAt, Before: &beforeAt}, []searchapi.PublicRef{ref})
+	if err != nil {
+		t.Fatalf("AuthorizePublicSearch returned error: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Summary == nil {
+		t.Fatalf("expected 1 confirmed hit with portal_list temporal in date window, got %+v", hits)
+	}
+	s := hits[0].Summary
+	if s.PublishedAt == nil || !s.PublishedAt.Equal(portalAt) || s.PublishedAtSource != "portal_list" ||
+		s.PublishedAtEstimated == nil || *s.PublishedAtEstimated != false {
+		t.Fatalf("expected Tier 2 portal_list summary provenance, got %+v", s)
+	}
+
+	// Verify v2 notice where first_observed_at (Dec 1) < published_at (Dec 5) <= observed_at (Dec 5).
+	v2Pub := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	v2FirstObs := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	v2Obs := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	v2Fields := publicFactFields{
+		PublishedAt: &contracts.Instant{Value: v2Pub},
+		ObservedAt:  &v2Obs,
+		NoticeTemporal: &dataapi.FactNoticeTemporal{
+			PublishedAt:          dataapi.NewOptDateTime(v2Pub),
+			PublishedAtSource:    dataapi.FactNoticeTemporalPublishedAtSourceNoticeBody,
+			PublishedAtEstimated: false,
+			FirstObservedAt:      dataapi.NewOptDateTime(v2FirstObs),
+		},
+	}
+	eff, src, est, ok := v2Fields.effectivePublishedAtWithProvenance()
+	if !ok || !eff.Equal(v2Pub) || src != "notice_body" || est {
+		t.Fatalf("expected v2 notice_body against observed_at even when first_observed_at is earlier, got eff=%v src=%s est=%v ok=%v", eff, src, est, ok)
 	}
 }

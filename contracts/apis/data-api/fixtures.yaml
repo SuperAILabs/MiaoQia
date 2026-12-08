@@ -77,12 +77,50 @@ fixtures:
   - name: 所有者事实拒绝未知字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]
+- schema: FactNoticeTemporal
+  base:
+    published_at: '2026-11-18T00:00:00Z'
+    published_at_source: portal_list
+    published_at_estimated: false
+    first_observed_at: '2026-11-18T08:00:00Z'
+  cases:
+  - name: 公告正文发布时间合法
+    valid: true
+    patch:
+    - op: replace
+      path: /published_at_source
+      value: notice_body
+  - name: 首次观测兜底合法
+    valid: true
+    patch:
+    - op: replace
+      path: /published_at_source
+      value: observed_fallback
+    - op: replace
+      path: /published_at_estimated
+      value: true
+  - name: 非法时间来源被拒绝
+    valid: false
+    patch: [{op: replace, path: /published_at_source, value: inferred}]
+  - name: 拒绝额外字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
 - schema: FactRead
   base: {basis: *current, fact: *fact}
   cases:
   - name: 无可返回事实
     valid: true
     instance: null
+  - name: 附带列表页发布时间元数据
+    valid: true
+    patch:
+    - op: add
+      path: /notice_temporal
+      value:
+        published_at: '2026-11-17T00:00:00Z'
+        published_at_source: portal_list
+        published_at_estimated: false
+        first_observed_at: '2026-11-18T00:00:00Z'
   - name: 事实必须是对象
     valid: false
     patch: [{op: replace, path: /fact, value: []}]
@@ -300,6 +338,14 @@ fixtures:
           project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
           stage: announced
           notice_count: 2
+    - op: add
+      path: /notice_temporals
+      value:
+        ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1:
+          published_at: '2026-11-17T00:00:00Z'
+          published_at_source: portal_list
+          published_at_estimated: false
+          first_observed_at: '2026-11-18T00:00:00Z'
   - name: 批量返回拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: true}]

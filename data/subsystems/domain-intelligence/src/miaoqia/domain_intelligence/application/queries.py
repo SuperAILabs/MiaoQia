@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import text
 
@@ -469,6 +469,78 @@ class Queries:
         if isinstance(project.get("stage"), str) and project["stage"].strip():
             out["stage"] = project["stage"].strip()
         return out
+
+    def notice_temporals_batch(self, items: list[dict], *, deadline=None) -> dict[str, dict]:
+        """Load effective Tier 1/2/3 temporal metadata from dom_proc_notices_current for immutable notice facts."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int) and f["version"] > 0
+        ]
+        if not notices:
+            return {}
+        notice_ids = [f["id"] for f in notices]
+        notice_versions = [f["version"] for f in notices]
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is None:
+                return {}
+            cols = {
+                row[0]
+                for row in conn.execute(
+                    text("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'dom_proc_notices_current'
+                    """)
+                ).all()
+            }
+            if "published_at_source" not in cols or "published_at_estimated" not in cols:
+                return {}
+            first_obs_expr = (
+                "c.first_observed_at"
+                if "first_observed_at" in cols
+                else "CAST(NULL AS timestamptz) AS first_observed_at"
+            )
+            rows = conn.execute(
+                text(f"""
+                    WITH targets AS (
+                        SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
+                            AS t(notice_id, notice_version)
+                    )
+                    SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, {first_obs_expr}
+                    FROM targets t
+                    JOIN dom_proc_notices_current c
+                      ON c.fact_id = t.notice_id AND c.current_version = t.notice_version
+                    WHERE c.published_at_source IN ('notice_body', 'portal_list', 'observed_fallback')
+                """),
+                {"ids": notice_ids, "vers": notice_versions},
+            ).all()
+
+        out: dict[str, dict] = {}
+        for fact_id, pub_at, pub_src, pub_est, first_obs in rows:
+            if not isinstance(pub_src, str):
+                continue
+            entry: dict = {
+                "published_at_source": pub_src,
+                "published_at_estimated": bool(pub_est),
+            }
+            if isinstance(pub_at, datetime):
+                entry["published_at"] = pub_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if isinstance(first_obs, datetime):
+                entry["first_observed_at"] = first_obs.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            out[fact_id] = entry
+        return out
+
+    def notice_temporal_for_fact(self, fact: dict, *, deadline=None) -> dict | None:
+        if not isinstance(fact, dict) or not isinstance(fact.get("id"), str):
+            return None
+        return self.notice_temporals_batch([fact], deadline=deadline).get(fact["id"])
 
     def evidence_context(self, source_id: str, source_key: str, *, deadline=None) -> dict | None:
         """Read-only lookup of linked notice/project metadata for an already-admitted evidence ref."""

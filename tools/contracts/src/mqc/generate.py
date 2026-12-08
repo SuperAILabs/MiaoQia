@@ -21,8 +21,59 @@ import tempfile
 from pathlib import Path
 
 from .bundle import build_bundle
-from .repo import Repo
+from .canon import CANON_BUNDLE_TARGETS, render_canon_bundle
+from .repo import Repo, load_yaml
 from .report import Report
+
+PUBLIC_OPENAPI_TARGET = Path("services/contracts/publicspec/openapi.json")
+
+
+def build_public_openapi_bytes(repo: Repo) -> bytes:
+    """Build merged public OpenAPI 3.1.0 JSON matching tools/dev/build_public_openapi.py."""
+    import copy
+
+    gw = load_yaml(repo.contracts / "apis/gateway/openapi.yaml")
+    sr = load_yaml(repo.contracts / "apis/search/openapi.yaml")
+
+    paths: dict = {}
+    paths.update(copy.deepcopy(gw.get("paths", {})))
+    for path, ops in (sr.get("paths") or {}).items():
+        if path in paths:
+            raise ValueError(f"duplicate public path in OpenAPI specs: {path}")
+        paths[path] = copy.deepcopy(ops)
+
+    schemas: dict = {}
+    gw_schemas = gw.get("components", {}).get("schemas", {})
+    sr_schemas = sr.get("components", {}).get("schemas", {})
+    for name, schema in gw_schemas.items():
+        schemas[name] = copy.deepcopy(schema)
+    for name, schema in sr_schemas.items():
+        if name == "Problem":
+            continue
+        if name in schemas:
+            raise ValueError(f"duplicate component schema: {name}")
+        schemas[name] = copy.deepcopy(schema)
+
+    security_schemes: dict = {}
+    for src in (gw, sr):
+        for name, scheme in (src.get("components", {}).get("securitySchemes") or {}).items():
+            security_schemes[name] = copy.deepcopy(scheme)
+
+    spec = {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "妙洽 (MiaoQia) 公共招投标与采购情报 API",
+            "version": gw.get("info", {}).get("version", "0.0.0"),
+            "description": "统一的公共检索、分析统计、检索订阅、采购项目对象页、公告详情与溯源证据访问接口。",
+        },
+        "servers": copy.deepcopy(gw.get("servers", [{"url": "/"}])),
+        "paths": paths,
+        "components": {
+            "securitySchemes": security_schemes,
+            "schemas": schemas,
+        },
+    }
+    return (json.dumps(spec, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 HEADER = "由 tools/contracts（mqc generate）从 contracts/schemas 生成，请勿手改。"
 ROOT_TYPE = "MiaoQiaContracts"
@@ -135,6 +186,16 @@ def generate(repo: Repo, check: bool, langs: list[str]) -> Report:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(runtime_bytes)
+    canon_bytes = render_canon_bundle(repo)
+    for rel in CANON_BUNDLE_TARGETS:
+        cpath = repo.root / rel
+        if check:
+            if not cpath.exists() or cpath.read_bytes() != canon_bytes:
+                r.error(str(rel), "编译产物 canon_bundle.json 与规范词典不一致，请运行 mqc generate 并提交")
+        else:
+            cpath.parent.mkdir(parents=True, exist_ok=True)
+            cpath.write_bytes(canon_bytes)
+            r.note(f"已生成 {rel}")
     bundle = build_bundle(repo)
     with tempfile.TemporaryDirectory() as tmp:
         tmpd = Path(tmp)
@@ -153,5 +214,15 @@ def generate(repo: Repo, check: bool, langs: list[str]) -> Report:
                 target.write_bytes(new)
                 r.note(f"已生成 {TARGETS[lang]}")
         n_api = _gen_apis(repo, tmpd, check, r) if "go" in langs else 0
+    if "go" in langs:
+        pub_path = repo.root / PUBLIC_OPENAPI_TARGET
+        pub_bytes = build_public_openapi_bytes(repo)
+        if check:
+            if not pub_path.exists() or pub_path.read_bytes() != pub_bytes:
+                r.error(str(PUBLIC_OPENAPI_TARGET), "公共聚合 OpenAPI JSON 与网关/检索契约不一致，请运行 mqc generate")
+        else:
+            pub_path.parent.mkdir(parents=True, exist_ok=True)
+            pub_path.write_bytes(pub_bytes)
+            r.note(f"已生成 {PUBLIC_OPENAPI_TARGET}")
     r.note(f"代码生成{'一致性检查' if check else ''}：{len(bundle['$defs'])} 个类型 × {len(langs)} 种语言；{n_api} 个子系统接口")
     return r

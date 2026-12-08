@@ -1,0 +1,320 @@
+# Canonical procurement taxonomy, filter aliases, display labels, and RE2-safe title classification rules.
+# All regex patterns MUST remain 100% Go RE2 compatible (no lookbehind/lookahead).
+schema_version: "1.0"
+
+notice_types:
+  - code: intent
+    label: 采购意向
+    aliases: [采购意向, 采购意向公开, 意向, 意向公开]
+  - code: plan
+    label: 招标计划
+    aliases: [招标计划, 采购计划, 计划]
+  - code: prequalification
+    label: 资格预审
+    aliases: [资格预审, 资审, 资格预审公告]
+  - code: tender
+    label: 招标公告
+    aliases: [招标, 招标公告, 公开招标公告, 采购公告]
+  - code: negotiation
+    label: 竞争性谈判
+    aliases: [竞争性谈判, 谈判公告, 谈判]
+  - code: consultation
+    label: 竞争性磋商
+    aliases: [竞争性磋商, 磋商公告, 磋商]
+  - code: inquiry
+    label: 询价公告
+    aliases: [询价, 询价公告]
+  - code: single_source
+    label: 单一来源
+    aliases: [单一来源, 单一来源公示, 单一来源采购]
+  - code: framework
+    label: 框架协议
+    aliases: [框架协议, 框架协议征集, 框架征集]
+  - code: amendment
+    label: 更正公告
+    aliases: [更正, 更正公告, 变更, 变更公告, 延期, 延期公告]
+  - code: clarification
+    label: 澄清公告
+    aliases: [澄清, 澄清公告, 答疑, 补遗]
+  - code: termination
+    label: 终止公告
+    aliases: [终止, 终止公告, 中止, 取消]
+  - code: candidate
+    label: 中标候选人公示
+    aliases: [候选人, 中标候选人, 中标候选人公示, 候选人公示]
+  - code: award
+    label: 中标公告
+    aliases: [中标, 中标公告, 中标结果, 中标结果公告, 成交, 成交公告, 成交结果, 结果公告]
+  - code: failure
+    label: 流标/废标
+    aliases: [流标, 废标, 流标公告, 废标公告, 采购失败]
+  - code: contract
+    label: 合同公告
+    aliases: [合同, 合同公告, 合同公示]
+  - code: acceptance
+    label: 验收公告
+    aliases: [验收, 验收公告, 履约验收]
+  - code: price_limit
+    label: 最高限价
+    aliases: [最高限价, 控制价, 最高限价公告]
+  - code: supplier_enrollment
+    label: 供应商征集
+    aliases: [供应商征集, 名录征集]
+
+procurement_categories:
+  - code: goods
+    label: 货物
+    aliases: [货物, 货物类, 设备, 物资]
+  - code: works
+    label: 工程
+    aliases: [工程, 工程类, 施工]
+  - code: services
+    label: 服务
+    aliases: [服务, 服务类]
+
+methods:
+  - code: open_tender
+    label: 公开招标
+    aliases: [public_tender, public_bidding, open_bidding, 公开招标]
+  - code: invited_tender
+    label: 邀请招标
+    aliases: [邀请招标]
+  - code: negotiation
+    label: 竞争性谈判
+    aliases: [竞争性谈判, competitive_negotiation]
+  - code: consultation
+    label: 竞争性磋商
+    aliases: [竞争性磋商, competitive_consultation]
+  - code: inquiry
+    label: 询价
+    aliases: [询价]
+  - code: single_source
+    label: 单一来源
+    aliases: [单一来源]
+  - code: framework
+    label: 框架协议
+    aliases: [框架协议]
+  - code: comparison
+    label: 比选
+    aliases: [比选, 公开比选]
+  - code: direct
+    label: 直接采购
+    aliases: [直接采购]
+  - code: e_mall
+    label: 电子卖场
+    aliases: [电商采购, 电子卖场, 网上超市]
+  - code: selection
+    label: 公开遴选
+    aliases: [公开遴选, 遴选]
+  - code: other
+    label: 其他
+    aliases: [其他]
+
+multi_method_aliases:
+  询比: [inquiry, comparison]
+  询比采购: [inquiry, comparison]
+  公开询比: [inquiry, comparison]
+  邀请询比: [inquiry, comparison]
+
+trading_systems:
+  - code: government_procurement
+    label: 政府采购
+    aliases: [政府采购, 政采]
+  - code: construction_bidding
+    label: 工程招标
+    aliases: [工程招标, 工程建设, 建设工程, 工程建设项目]
+  - code: soe_procurement
+    label: 国企采购
+    aliases: [国企采购, 国企自主采购, 国企招采, 企业采购]
+
+evaluation_methods:
+  - code: comprehensive_scoring
+    label: 综合评分法
+    aliases: [综合评分法, 综合评分, 综合评估法]
+  - code: lowest_price
+    label: 最低评标价法
+    aliases: [最低评标价法, 最低价法, 最低评标价]
+  - code: other
+    label: 其他评标法
+    aliases: [其他评标法, 其他]
+
+project_stages:
+  - code: intent
+    label: 采购意向
+    aliases: [意向, 意向公开, 采购意向]
+  - code: announced
+    label: 已公告/招标中
+    aliases: [招标中, 公告中, 已发布, 已公告, 已公告/招标中]
+  - code: amended
+    label: 已更正/澄清
+    aliases: [已更正, 更正, 已变更, 已更正/澄清]
+  - code: evaluating
+    label: 评标中
+    aliases: [评标中, 评审中]
+  - code: candidate_published
+    label: 候选人公示中
+    aliases: [候选人, 候选人公示, 中标候选人, 候选人公示中]
+  - code: awarded
+    label: 已中标/成交
+    aliases: [已中标, 中标, 已成交, 成交, 已中标/成交]
+  - code: failed
+    label: 流标/废标
+    aliases: [流标, 废标, 已流标, 流标/废标]
+  - code: terminated
+    label: 已终止
+    aliases: [已终止, 终止]
+  - code: contracted
+    label: 已签合同
+    aliases: [已签合同, 已签约, 合同已签]
+  - code: accepted
+    label: 已验收
+    aliases: [已验收, 验收通过]
+  - code: shortlisted
+    label: 框架入围
+    aliases: [入围, 已入围, 框架入围]
+  - code: acceptance_failed
+    label: 验收未通过
+    aliases: [验收未通过, 验收不合格]
+  - code: partially_accepted
+    label: 部分验收
+    aliases: [部分验收]
+  - code: acceptance_pending
+    label: 待验收
+    aliases: [待验收]
+
+subject_categories:
+  - code: medical_equipment
+    label: 医疗器械设备
+    query_aliases: [医疗, 医疗设备, 医疗器械, 医用耗材, 医疗卫生, 医疗设备器械]
+    positive_patterns:
+      - "医疗设备|医疗器械|医用设备|彩超|超声|磁共振|核磁|X射线|监护仪|呼吸机|麻醉机|内镜|内窥镜|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT|(?:血液|生化|免疫|临床|医用|血气|尿液|凝血|细菌|基因|微生物|流式|核酸).{0,4}分析仪|(?:医疗|医学|临床|检验科|医院).{0,4}检验设备|医用|病床|除颤|透析|灭菌器|手术室|影像设备|口腔综合"
+    ascii_boundary_tokens: [MRI, DSA, DR, CT]
+    positive_mask_patterns:
+      - "超声波?(?:清洗|流量|探伤|焊接|破碎|萃取|水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达)"
+      - "CT(?:柜|互感器|/[Pp][Tt])"
+      - "CT.{0,4}(?:电流互感|互感器)"
+      - "DR.{0,4}(?:容灾|演练|灾备|备份)"
+      - "手术室.{0,8}(?:装修|改造|净化工程|施工|扩建)"
+    unconditional_negative_guards:
+      - "机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?"
+    negative_guards:
+      - "(?:工业|显微|纳米)\\s*CT|无损检测|(?:工业|超导)\\s*X\\s*射线|X\\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)"
+    negative_override_cues: "医疗|医用|临床|病理|放疗|放射科|影像科|体检"
+    secondary_negative_guards:
+      - "(?:员工|职工|干部|人员|全员|劳模|离退休).{0,8}体检|健康体检"
+      - "(?:药品|西药|中成药|中药饮片|疫苗|动物防疫|动物疫病|兽药|兽医|畜牧防疫|血清|中药材)(?:采购|配送|集中采购)?"
+      - "(?:医院|卫生院|门诊部?|住院部?|病房|发热门诊|院区).{0,20}(?:建设工程|新建工程|改扩建|改造工程|修缮|装修|防水|消防|空调|保洁|物业|保安|安保|食堂|膳食|被服洗涤|医疗废物|信息化|信息系统|软件|运维|等保|网络安全|数据中心|机房|服务器|云平台|医保接口|弱电|视频监控|办公电脑|小程序|公众号|HIS|PACS|LIS|EMR|电子病历|智慧医院|互联网医院)"
+
+  - code: it_software
+    label: 信息化软件
+    query_aliases: [信息化, 软件, 软件开发, 信息系统, 云计算, 大数据, it, 网络, IT运维, 信息系统运维, 系统运维]
+    positive_patterns:
+      - "信息化|软件开发|软件采购|软件系统|应用系统|管理平台|数据平台|大数据|云计算|云平台|云服务|信创|等保|网络安全|信息安全|数据库|服务器|存储设备|机房建设|智慧校园|智慧医院|智慧政务|数字化转型"
+    ascii_boundary_tokens: [ERP, OA系统, HIS, PACS, LIS]
+    negative_guards:
+      - "(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包"
+    negative_override_cues: "视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
+
+  - code: security_weak_current
+    label: 安防弱电集成
+    query_aliases: [安防, 弱电, 智能化, 智慧安防, 系统集成, 安防运维, 安防弱电]
+    positive_patterns:
+      - "视频监控|安防监控|智能化工程|弱电工程|弱电系统|门禁系统|一卡通|巡更|道闸|周界报警|安防设备|指挥中心|监控摄像|LED显示屏|拼接屏|电子警察|交通信号"
+    negative_guards:
+      - "(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包"
+    negative_override_cues: "视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
+
+  - code: electrical_power
+    label: 电力电气
+    query_aliases: [电力, 电力工程, 电气, 电网, 光伏]
+    positive_patterns:
+      - "变电站|输变电|配电|供电|电网|光伏|风电|储能|新能源发电|电力线路|高低压柜|变压器|充电桩|电力工程"
+
+  - code: municipal_infrastructure
+    label: 市政基础设施
+    query_aliases: [市政工程, 市政基础设施, 市政, 道路桥梁, 管网]
+    positive_patterns:
+      - "市政工程|道路工程|公路工程|桥梁工程|隧道工程|供水管网|排水管网|燃气管网|供热|热力管网|路灯|照明工程|园林绿化|绿化养护|地铁|轨道交通|机场|港口|码头"
+
+  - code: water_conservancy_agriculture
+    label: 水利农林
+    query_aliases: [水利工程, 水利, 农林牧渔, 农业水利]
+    positive_patterns:
+      - "水利工程|水库|堤防|灌区|河道治理|防洪|高标准农田|农田水利|林业|森林|草原|生态修复|水土保持|畜牧|渔业|种业"
+
+  - code: environmental_protection
+    label: 环保环卫水务
+    query_aliases: [环保, 环卫, 生态治理, 污水处理, 环保水务]
+    positive_patterns:
+      - "污水处理|垃圾处理|垃圾焚烧|固废|危废|土壤修复|环境监测|大气监测|水质监测|环保设备|生态环保|除臭|渗滤液"
+
+  - code: construction_engineering
+    label: 房屋建筑工程
+    query_aliases: [房屋建筑, 房建, 建筑工程, 房建工程, 装修装饰]
+    positive_patterns:
+      - "建筑工程|施工总承包|房建工程|土建工程|装修装饰|装饰装修|幕墙工程|钢结构工程|新建工程|改扩建工程|维修改造工程|修缮工程|加固工程|施工工程"
+
+  - code: consulting_design
+    label: 勘察设计监理
+    query_aliases: [勘察设计, 咨询设计, 工程监理, 招标代理, 造价审计]
+    positive_patterns:
+      - "工程勘察|工程设计|方案设计|施工图设计|工程监理|工程造价|造价咨询|招标代理|工程咨询|测绘服务|工程检测|消防设施(?:年度)?检测|可行性研究|初步设计"
+
+  - code: property_service
+    label: 物业管理服务
+    query_aliases: [物业管理, 物业服务, 保洁绿化, 物业]
+    positive_patterns:
+      - "物业管理|物业服务|保安服务|安保服务|保安看护|保洁服务|环卫保洁|垃圾清运|后勤服务|后勤保障|宿管|绿化保洁|园区物业"
+
+  - code: transport_logistics
+    label: 交通运输物流
+    query_aliases: [交通运输, 物流, 轨道交通, 快递运输]
+    positive_patterns:
+      - "物流服务|货物运输|货运|客运|公交|班车|仓储|冷链|快递|邮政|配送服务|港口物流|航运"
+
+  - code: financial_legal_admin
+    label: 金融法律审计
+    query_aliases: [金融, 保险, 法律, 审计, 财务]
+    positive_patterns:
+      - "金融机构|银行开户|专户存放|保险服务|财产保险|责任保险|员工体检|职工体检|健康体检|法律顾问|律师事务所|法律服务|财务审计|会计师事务所|人力资源外包|劳务派遣|劳务外包"
+
+  - code: industrial_equipment
+    label: 工业机电设备
+    query_aliases: [工业设备, 机械设备, 通用设备, 机电设备, 特种设备]
+    positive_patterns:
+      - "工业设备|生产设备|制造设备|机床|数控|锅炉|空压机|电梯采购|电梯安装|电梯维保|叉车|起重机|行车|泵站设备|水泵|风机|压缩机|化工设备|矿山机械|工程机械|挖掘机|装载机"
+
+  - code: education_research
+    label: 教育科研仪器
+    query_aliases: [教育, 科研, 教学设备, 实验室, 科研仪器]
+    positive_patterns:
+      - "教学设备|实训室|实验室设备|教学仪器|科研仪器|电教设备|图书采购|教材|课桌椅|录播教室|电子阅览室|实验台"
+
+  - code: building_materials
+    label: 建筑材料
+    query_aliases: [建材, 建筑材料, 材料采购]
+    positive_patterns:
+      - "水泥|钢材|钢筋|商品混凝土|混凝土|沥青|砂石|管材|电缆电线|电线电缆|防水材料|保温材料|型材|门窗|石材|瓷砖"
+
+  - code: office_supplies
+    label: 办公设备家具
+    query_aliases: [办公设备, 办公用品, 家具]
+    positive_patterns:
+      - "办公用品|办公耗材|打印纸|复印纸|硒鼓|墨盒|办公家具|文件柜|办公电脑|打印机|复印机|多功能一体机|扫描仪"
+
+  - code: food_catering
+    label: 食堂食材餐饮
+    query_aliases: [食堂, 食材, 餐饮, 食品]
+    positive_patterns:
+      - "食材配送|食堂食材|大米|食用油|粮油|肉类|生鲜|校园配餐|营养餐|膳食配送|净菜"
+
+  - code: vehicles_fuel
+    label: 车辆燃油
+    query_aliases: [车辆, 汽车, 公务用车, 燃油, 加油]
+    positive_patterns:
+      - "车辆采购|公务用车|新能源汽车|特种车辆|消防车|救护车|洒水车|垃圾车|环卫车|客车|货车|校车|成品油|汽油|柴油|加油卡|汽车租赁|车辆维修"
+
+  - code: other
+    label: 其他
+    query_aliases: []
+    positive_patterns: []

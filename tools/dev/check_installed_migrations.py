@@ -40,6 +40,16 @@ def check_installed(prefix: Path, modules: list[str]) -> list[str]:
             continue
         heads = ScriptDirectory(str(path)).get_heads()
         print(f"{name}: {path}（heads={heads or '无'}）")
+    canon_mod = importlib.import_module("miaoqia.sdk.canon")
+    canon_file = Path(canon_mod.__file__).resolve()
+    if not canon_file.is_relative_to(prefix):
+        errors.append(f"miaoqia.sdk.canon: 不在安装环境内：{canon_file}")
+    else:
+        bundle = canon_mod.load_bundle()
+        if bundle.get("schema_version") != "1.0" or len((bundle.get("brands") or {}).get("tier_a_brands") or ()) < 100:
+            errors.append("miaoqia.sdk.canon: 安装环境内的 canon_bundle.json 内容不完整")
+        else:
+            print(f"miaoqia.sdk.canon: {canon_file.parent} (tier_a_brands={len(bundle['brands']['tier_a_brands'])})")
     return errors
 
 

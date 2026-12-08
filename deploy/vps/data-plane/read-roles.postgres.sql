@@ -143,7 +143,9 @@ COMMIT;
 \connect ent
 BEGIN;
 GRANT USAGE ON SCHEMA public TO mq_data_api_ent_ro, mq_search_export_ent;
-GRANT SELECT ON public.ent_organizations, public.ent_organization_versions
+GRANT SELECT ON public.ent_organizations, public.ent_organization_versions,
+    public.ent_public_org_mentions, public.ent_public_org_profiles,
+    public.ent_canonical_aliases, public.ent_brand_candidates
     TO mq_data_api_ent_ro, mq_search_export_ent;
 GRANT SELECT (org_id, recorded_at) ON public.ent_organization_conflicts TO mq_data_api_ent_ro;
 GRANT SELECT (org_id) ON public.ent_organization_conflicts TO mq_search_export_ent;

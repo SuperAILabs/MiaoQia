@@ -1,0 +1,449 @@
+package canon
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	contractcanon "github.com/superailabs/miaoqia/services/contracts/canon"
+)
+
+var (
+	regExtractCodes     map[string]string
+	regNameToCode       map[string]string
+	regCodeToName       map[string]string
+	regMacro            map[string][]string
+	regProvinces        map[string]string
+	regCities           map[string]string
+	regCounties         map[string]string
+	regSourceFallback   map[string]string
+	regAdminSuffixes    []string
+	regPrefixBoundary   map[rune]bool
+	regCountyRe         *regexp.Regexp
+	regCityRe           *regexp.Regexp
+	regProvinceRe       *regexp.Regexp
+	regCobrandHostRe    *regexp.Regexp
+	regRoadSuffixRe     *regexp.Regexp
+	regCentralSOERe     *regexp.Regexp
+	regCentralMinOrHQRe *regexp.Regexp
+)
+
+func buildAltRegex(keys map[string]string) *regexp.Regexp {
+	list := make([]string, 0, len(keys))
+	for k := range keys {
+		list = append(list, k)
+	}
+	slices.SortFunc(list, func(a, b string) int {
+		ra, rb := utf8.RuneCountInString(a), utf8.RuneCountInString(b)
+		if ra != rb {
+			return rb - ra
+		}
+		return strings.Compare(a, b)
+	})
+	quoted := make([]string, len(list))
+	for i, k := range list {
+		quoted[i] = regexp.QuoteMeta(k)
+	}
+	return regexp.MustCompile(strings.Join(quoted, "|"))
+}
+
+func initRegions(b *contractcanon.Bundle) {
+	r := b.Regions
+	regProvinces = r.Provinces
+	regCities = r.Cities
+	regCounties = r.Counties
+	regNameToCode = r.NameToCode
+	regCodeToName = r.CodeToName
+	regMacro = r.MacroRegions
+	regSourceFallback = r.SourceFallbackRegions
+	regAdminSuffixes = r.AdminUnitSuffixes
+
+	regExtractCodes = make(map[string]string, len(r.Provinces)+len(r.Cities)+len(r.Counties))
+	for k, v := range r.Provinces {
+		regExtractCodes[k] = v
+	}
+	for k, v := range r.Cities {
+		regExtractCodes[k] = v
+	}
+	for k, v := range r.Counties {
+		regExtractCodes[k] = v
+	}
+
+	regPrefixBoundary = make(map[rune]bool, len(r.AdminPrefixBoundary))
+	for _, s := range r.AdminPrefixBoundary {
+		for _, rn := range s {
+			regPrefixBoundary[rn] = true
+		}
+	}
+
+	regCountyRe = buildAltRegex(r.Counties)
+	regCityRe = buildAltRegex(r.Cities)
+	regProvinceRe = buildAltRegex(r.Provinces)
+
+	anyKeys := make([]string, 0, len(regExtractCodes))
+	for k := range regExtractCodes {
+		anyKeys = append(anyKeys, k)
+	}
+	slices.SortFunc(anyKeys, func(a, b string) int {
+		ra, rb := utf8.RuneCountInString(a), utf8.RuneCountInString(b)
+		if ra != rb {
+			return rb - ra
+		}
+		return strings.Compare(a, b)
+	})
+	quoted := make([]string, len(anyKeys))
+	for i, k := range anyKeys {
+		quoted[i] = regexp.QuoteMeta(k)
+	}
+	regionAny := strings.Join(quoted, "|")
+
+	regCobrandHostRe = regexp.MustCompile(r.CobrandPrefixPat + "(" + regionAny + ")" + r.CobrandSuffixPat)
+	regRoadSuffixRe = regexp.MustCompile(r.RoadLandmarkSuffixPat)
+	regCentralSOERe = regexp.MustCompile("^" + strings.TrimPrefix(strings.TrimSuffix(r.CentralSOEHQPat, "$"), "^") + "$")
+	regCentralMinOrHQRe = regexp.MustCompile(r.CentralMinistryOrHQPat)
+}
+
+// IsSixDigits returns true iff v is exactly 6 ASCII digits.
+func IsSixDigits(v string) bool {
+	if len(v) != 6 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func endsWithAdminSuffix(key string) bool {
+	for _, suf := range regAdminSuffixes {
+		if strings.HasSuffix(key, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonRoadMatch(re *regexp.Regexp, text string) (int, int, bool) {
+	locs := re.FindAllStringIndex(text, -1)
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		key := text[start:end]
+		if !endsWithAdminSuffix(key) && regRoadSuffixRe.MatchString(text[end:]) {
+			continue
+		}
+		runes := []rune(key)
+		if len(runes) == 2 && (runes[1] == '县' || runes[1] == '区' || runes[1] == '市') && start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			if isCJK(prev) && !regPrefixBoundary[prev] {
+				continue
+			}
+		}
+		if !endsWithAdminSuffix(key) && start > 0 && (runes[0] == '镇' || runes[0] == '乡' || runes[0] == '村' || runes[0] == '县' || runes[0] == '区' || runes[0] == '市') {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			if isCJK(prev) && !regPrefixBoundary[prev] {
+				continue
+			}
+		}
+		return start, end, true
+	}
+	return 0, 0, false
+}
+
+// FindRegionMatchSpan resolves the best sub-span (code, startByte, endByte, ok) inside text.
+func FindRegionMatchSpan(text string) (string, int, int, bool) {
+	ensureInit()
+	if text == "" {
+		return "", 0, 0, false
+	}
+	pos := 0
+	var lastCode string
+	var lastStart, lastEnd int
+	hasLast := false
+	for pos < len(text) {
+		loc := regCobrandHostRe.FindStringSubmatchIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		key := text[pos+loc[2] : pos+loc[3]]
+		lastCode = regExtractCodes[key]
+		lastStart = pos + loc[2]
+		lastEnd = pos + loc[3]
+		hasLast = true
+		_, w := utf8.DecodeRuneInString(text[pos+loc[0]:])
+		if w <= 0 {
+			w = 1
+		}
+		pos += loc[0] + w
+	}
+	if hasLast {
+		return lastCode, lastStart, lastEnd, true
+	}
+	if s, e, ok := firstNonRoadMatch(regCountyRe, text); ok {
+		return regCounties[text[s:e]], s, e, true
+	}
+	if s, e, ok := firstNonRoadMatch(regCityRe, text); ok {
+		return regCities[text[s:e]], s, e, true
+	}
+	if s, e, ok := firstNonRoadMatch(regProvinceRe, text); ok {
+		return regProvinces[text[s:e]], s, e, true
+	}
+	if loc := regCentralMinOrHQRe.FindStringIndex(text); loc != nil {
+		return "100000", loc[0], loc[1], true
+	}
+	return "", 0, 0, false
+}
+
+// ResolveRegion resolves a Chinese region name or address string to a 6-digit GB/T 2260 code.
+func ResolveRegion(name string) string {
+	ensureInit()
+	cleaned := strings.TrimSpace(name)
+	if cleaned == "" {
+		return ""
+	}
+	if code, ok := regExtractCodes[cleaned]; ok {
+		return code
+	}
+	code, _, _, ok := FindRegionMatchSpan(cleaned)
+	if !ok {
+		return ""
+	}
+	return code
+}
+
+// IsCentralSOEHQ checks whether text matches a bare central SOE headquarters name.
+func IsCentralSOEHQ(text string) bool {
+	ensureInit()
+	compact := strings.Join(strings.Fields(text), "")
+	if compact == "" {
+		return false
+	}
+	return regCentralSOERe.MatchString(compact)
+}
+
+// RegionMatches compares a fact GB/T 2260 code against a query code.
+func RegionMatches(factCode, queryCode string) bool {
+	if queryCode == "" || queryCode == "000000" {
+		return true
+	}
+	if factCode == "" {
+		return false
+	}
+	if factCode == queryCode {
+		return true
+	}
+	if queryCode == "100000" {
+		return false
+	}
+	if IsSixDigits(factCode) && IsSixDigits(queryCode) {
+		if strings.HasSuffix(queryCode, "0000") {
+			return factCode[:2] == queryCode[:2]
+		}
+		if strings.HasSuffix(queryCode, "00") {
+			return factCode[:4] == queryCode[:4]
+		}
+	}
+	return false
+}
+
+// RegionMatchesAny returns true when queryCodes is empty or any entry matches factCode.
+func RegionMatchesAny(factCode string, queryCodes []string) bool {
+	if len(queryCodes) == 0 {
+		return true
+	}
+	for _, qc := range queryCodes {
+		if RegionMatches(factCode, qc) {
+			return true
+		}
+	}
+	return false
+}
+
+// RegionCodeToName resolves a canonical 6-digit region code (with prefecture/province fallback) to display label.
+func RegionCodeToName(code string) string {
+	ensureInit()
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return ""
+	}
+	if name, ok := regCodeToName[trimmed]; ok {
+		return name
+	}
+	if IsSixDigits(trimmed) {
+		if name, ok := regCodeToName[trimmed[:4]+"00"]; ok {
+			return name
+		}
+		if name, ok := regCodeToName[trimmed[:2]+"0000"]; ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// NormalizeRegionsSlice normalizes search region filter inputs (macros, 100000, 000000 wildcard).
+func NormalizeRegionsSlice(single string, list []string) (string, []string, string) {
+	ensureInit()
+	normSingle := strings.TrimSpace(single)
+	macroExpanded, singleIsMacro := regMacro[normSingle]
+	if !singleIsMacro && normSingle != "" {
+		if code, ok := regNameToCode[normSingle]; ok {
+			normSingle = code
+		}
+	}
+	if normSingle == "000000" {
+		normSingle = ""
+	}
+
+	seen := make(map[string]bool, len(list)+7)
+	normList := make([]string, 0, len(list))
+	hasEmptyItem := false
+	hasWildcardInList := false
+	appendUnique := func(code string) {
+		if code == "" {
+			return
+		}
+		if !seen[code] {
+			seen[code] = true
+			normList = append(normList, code)
+		}
+	}
+	for _, item := range list {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			hasEmptyItem = true
+			normList = append(normList, "")
+			continue
+		}
+		if expanded, ok := regMacro[trimmed]; ok {
+			for _, c := range expanded {
+				appendUnique(c)
+			}
+			continue
+		}
+		if code, ok := regNameToCode[trimmed]; ok {
+			if code == "000000" {
+				hasWildcardInList = true
+				continue
+			}
+			appendUnique(code)
+			continue
+		}
+		if trimmed == "000000" {
+			hasWildcardInList = true
+			continue
+		}
+		appendUnique(trimmed)
+	}
+
+	if hasWildcardInList && !hasEmptyItem {
+		normList = nil
+	}
+
+	if singleIsMacro {
+		if hasEmptyItem {
+			return "", normList, ""
+		}
+		if len(normList) == 0 {
+			return "", append([]string(nil), macroExpanded...), ""
+		}
+		intersected := make([]string, 0, len(normList))
+		for _, code := range normList {
+			if RegionMatchesAny(code, macroExpanded) {
+				intersected = append(intersected, code)
+			}
+		}
+		if len(intersected) == 0 {
+			return "", nil, fmt.Sprintf("query.region (%q) 与 query.regions 行政区划无交集", normSingle)
+		}
+		return "", intersected, ""
+	}
+	if len(normList) == 0 {
+		return normSingle, nil, ""
+	}
+	if !hasEmptyItem && normSingle != "" {
+		overlap := false
+		for _, code := range normList {
+			if RegionMatches(normSingle, code) || RegionMatches(code, normSingle) {
+				overlap = true
+				break
+			}
+		}
+		if !overlap {
+			return "", nil, fmt.Sprintf("query.region (%q) 与 query.regions 行政区划无交集", normSingle)
+		}
+	}
+	return normSingle, normList, ""
+}
+
+// NormalizeWatchRegionList normalizes watch region entries (expands macros, preserves 000000 and empty sentinels).
+func NormalizeWatchRegionList(values []string) []string {
+	ensureInit()
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(values)+7)
+	out := make([]string, 0, len(values))
+	appendUnique := func(code string) {
+		if code == "" {
+			return
+		}
+		if !seen[code] {
+			seen[code] = true
+			out = append(out, code)
+		}
+	}
+	for _, raw := range values {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			out = append(out, "")
+			continue
+		}
+		if expanded, ok := regMacro[trimmed]; ok {
+			for _, c := range expanded {
+				appendUnique(c)
+			}
+			continue
+		}
+		if code, ok := regNameToCode[trimmed]; ok {
+			appendUnique(code)
+			continue
+		}
+		appendUnique(trimmed)
+	}
+	return out
+}
+
+// SourceFallbackRegion returns the authoritative single-province/city portal region code if configured.
+func SourceFallbackRegion(sourceID string) string {
+	ensureInit()
+	return regSourceFallback[strings.TrimSpace(sourceID)]
+}
+
+// EffectiveRegionCode resolves the authoritative GB/T 2260 region code with single-portal cross-check.
+func EffectiveRegionCode(rawCode, sourceID string, rightsTags []string) string {
+	ensureInit()
+	fallback := ""
+	if strings.TrimSpace(sourceID) != "" {
+		fallback = SourceFallbackRegion(sourceID)
+	} else {
+		var pubSources []string
+		for _, tag := range rightsTags {
+			if sid, ok := strings.CutPrefix(tag, "public:"); ok && sid != "" {
+				pubSources = append(pubSources, sid)
+			}
+		}
+		if len(pubSources) == 1 {
+			fallback = SourceFallbackRegion(pubSources[0])
+		}
+	}
+	if code := strings.TrimSpace(rawCode); code != "" {
+		if fallback != "" && IsSixDigits(code) && IsSixDigits(fallback) && code[:2] != fallback[:2] {
+			return fallback
+		}
+		return code
+	}
+	return fallback
+}

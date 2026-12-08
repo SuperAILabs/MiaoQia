@@ -937,7 +937,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 			Items: []dataapi.Fact{{ID: req.Items[0].FactID, Version: req.Items[0].Version}},
 		}, nil
 	})
-	got, _, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}})
+	got, _, _, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}})
 	if err != nil || len(got) != 2 || calls != 3 {
 		t.Fatalf("splitOn413: got=%+v err=%v calls=%d", got, err, calls)
 	}
@@ -947,7 +947,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 		calls++
 		return nil, &dataread.Error{Status: http.StatusServiceUnavailable, Code: "unavailable"}
 	})
-	if _, _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
+	if _, _, _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicUnavailable on 503, got err=%v calls=%d", err, calls)
 	}
 
@@ -956,7 +956,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 		calls++
 		return nil, &dataread.Error{Status: http.StatusForbidden, Code: "forbidden"}
 	})
-	if _, _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
+	if _, _, _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicDenied on 403, got err=%v calls=%d", err, calls)
 	}
 }

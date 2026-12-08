@@ -585,3 +585,48 @@ def test_wave1_cny_cap_wanyuan_typo_published_at_and_fallback_stage(tmp_path):
         {"lot_key": "1", "budget": {"value": "2330000", "currency": "CNY", "raw": "233万元"}},
     ]
     assert extract_notice_current(sup_fact, source_id="src-test")["budget_cny"] == Decimal("2330000")
+
+
+def test_queries_notice_temporals_roundtrip_real_pg(pg_factory):
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.sdk.derivation import fingerprint
+
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dsns["owner"])
+    try:
+        fact = _sample_award_fact()
+        fact.pop("published_at", None)
+        fact["id"] = ids.new("ntc")
+        fact["version"] = 1
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, current_version, source_id, source_key, ordinal)
+                    VALUES (:id, 'INF-PROC', 'tendering.notice', 1, 'src-test', 'k-temporal-1', 1)
+                """),
+                {"id": fact["id"]},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags, observed_at, recorded_at)
+                    VALUES (:id, 1, CAST(:c AS jsonb), :vh, :s, :r, '1.0.0', '["/id"]'::jsonb, '["public:src-test"]'::jsonb, now(), now())
+                """),
+                {"id": fact["id"], "c": json.dumps(fact), "vh": fingerprint(fact), "s": fact["snapshot_ref"], "r": fact["revision_ref"]},
+            )
+            upsert_proc_notice_current(conn, fact, source_id="src-test", portal_published_on="2026-11-21")
+            # Immutable fact fingerprint must remain unchanged while notice_temporals_batch serves portal_list metadata.
+            assert fingerprint(fact) == fingerprint(
+                conn.execute(text("SELECT content FROM dom_fact_versions WHERE fact_id = :id"), {"id": fact["id"]}).scalar_one()
+            )
+        q = Queries(dom_db, allowed=lambda *_: True)
+        with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+            batch = q.notice_temporals_batch([fact])
+            single = q.notice_temporal_for_fact(fact)
+        assert single == batch[fact["id"]]
+        assert single["published_at_source"] == "portal_list"
+        assert single["published_at_estimated"] is False
+        assert single["published_at"] == "2026-11-20T16:00:00Z"
+        assert "first_observed_at" in single
+    finally:
+        dom_db.close()

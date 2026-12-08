@@ -1,0 +1,236 @@
+# Cross-language golden test suite (>=200 cases) enforced identically against both
+# Python `miaoqia.sdk.canon` and Go `services/kernel/canon`.
+# No YAML 1.1 boolean keys (`on/off/yes/no/y/n/true/false`) may appear as keys.
+schema_version: "1.0"
+
+region_resolve:
+  - {id: reg_001, raw: "安徽省", expected: "340000"}
+  - {id: reg_002, raw: "安徽", expected: "340000"}
+  - {id: reg_003, raw: "新疆维吾尔自治区", expected: "650000"}
+  - {id: reg_004, raw: "西藏", expected: "540000"}
+  - {id: reg_005, raw: "内蒙古", expected: "150000"}
+  - {id: reg_006, raw: "宁夏回族自治区", expected: "640000"}
+  - {id: reg_007, raw: "广西", expected: "450000"}
+  - {id: reg_008, raw: "北京市", expected: "110000"}
+  - {id: reg_009, raw: "重庆市", expected: "500000"}
+  - {id: reg_010, raw: "合肥市", expected: "340100"}
+  - {id: reg_011, raw: "宣城", expected: "341800"}
+  - {id: reg_012, raw: "上饶市", expected: "361100"}
+  - {id: reg_013, raw: "泸州市", expected: "510500"}
+  - {id: reg_014, raw: "安徽省合肥市高新区创新大道100号", expected: "340100"}
+  - {id: reg_015, raw: "江苏省苏州市工业园区", expected: "320500"}
+  - {id: reg_016, raw: "上海市南京东路100号", expected: "310000"}
+  - {id: reg_017, raw: "北京市西安门大街1号", expected: "110000"}
+  - {id: reg_018, raw: "天津市南京路88号", expected: "120000"}
+  - {id: reg_019, raw: "重庆市渝中区西安路12号", expected: "500000"}
+  - {id: reg_020, raw: "合肥市庐阳区亳州路街道社区卫生服务中心", expected: "340100"}
+  - {id: reg_021, raw: "庐阳区亳州路街道社区卫生服务中心", expected: null}
+  - {id: reg_022, raw: "亳州路街道", expected: null}
+  - {id: reg_023, raw: "中山路社区卫生服务中心采购项目", expected: null}
+  - {id: reg_024, raw: "中国电信股份有限公司万州分公司", expected: "500101"}
+  - {id: reg_025, raw: "北京天坛医院安徽医院", expected: "340000"}
+  - {id: reg_026, raw: "首都医科大学附属北京天坛医院安徽医院医疗设备采购项目", expected: "340000"}
+  - {id: reg_027, raw: "上海市第六人民医院安徽医院项目", expected: "340000"}
+  - {id: reg_028, raw: "首都医科大学附属北京儿童医院新疆医院", expected: "650000"}
+  - {id: reg_029, raw: "首都医科大学附属北京中医医院内蒙古医院", expected: "150000"}
+  - {id: reg_030, raw: "内江市第一人民医院医疗设备采购", expected: "511000"}
+  - {id: reg_031, raw: "永顺县中医院医学影像设备采购", expected: "433127"}
+  - {id: reg_032, raw: "城步苗族自治县卫健局信息化项目", expected: "430529"}
+  - {id: reg_033, raw: "中国电信江门分公司监控项目", expected: "440700"}
+  - {id: reg_034, raw: "江苏省太仓市港区浮桥镇", expected: "320585"}
+  - {id: reg_035, raw: "新疆维吾尔自治区·吐鲁番市·托克逊县", expected: "650422"}
+  - {id: reg_036, raw: "北川羌族自治县卫生健康局设备采购", expected: "510726"}
+  - {id: reg_037, raw: "胡杨河市基础设施建设项目", expected: "659010"}
+  - {id: reg_038, raw: "某省海丰县市政工程项目", expected: null}
+  - {id: reg_039, raw: "江苏省徐州市丰县市政工程", expected: "320321"}
+  - {id: reg_040, raw: "[丰县]某项目招标公告", expected: "320321"}
+  - {id: reg_041, raw: "射洪市2026年高标准农田建设项目（金华片区）（二次）", expected: "510981"}
+  - {id: reg_042, raw: "财政部政府采购项目", expected: "100000"}
+  - {id: reg_043, raw: "国家电网有限公司", expected: "100000"}
+  - {id: reg_044, raw: "国家电网安徽省电力公司", expected: "340000"}
+  - {id: reg_045, raw: "未知地点", expected: null}
+  - {id: reg_046, raw: "", expected: null}
+
+region_filter:
+  - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}
+  - {id: rf_002, op: normalize_regions_slice, single: "000000", values: ["000000"], exp_single: "", exp_list: [], exp_conflict: false}
+  - {id: rf_003, op: normalize_regions_slice, single: "中央本级", values: [], exp_single: "100000", exp_list: [], exp_conflict: false}
+  - {id: rf_004, op: normalize_regions_slice, single: "央企", values: [], exp_single: "100000", exp_list: [], exp_conflict: false}
+  - {id: rf_005, op: normalize_regions_slice, single: "安徽", values: [], exp_single: "340000", exp_list: [], exp_conflict: false}
+  - {id: rf_006, op: normalize_regions_slice, single: "合肥", values: [], exp_single: "340100", exp_list: [], exp_conflict: false}
+  - {id: rf_007, op: normalize_regions_slice, single: "庐阳区", values: [], exp_single: "340103", exp_list: [], exp_conflict: false}
+  - {id: rf_008, op: normalize_regions_slice, single: "华东", values: [], exp_single: "", exp_list: ["310000", "320000", "330000", "340000", "350000", "360000", "370000"], exp_conflict: false}
+  - {id: rf_009, op: normalize_regions_slice, single: "长三角", values: ["合肥", "杭州"], exp_single: "", exp_list: ["340100", "330100"], exp_conflict: false}
+  - {id: rf_010, op: normalize_regions_slice, single: "大湾区", values: ["北京"], exp_single: "", exp_list: [], exp_conflict: true}
+  - {id: rf_011, op: normalize_regions_slice, single: "340100", values: ["320100"], exp_single: "", exp_list: [], exp_conflict: true}
+  - {id: rf_012, op: normalize_regions_slice, single: "", values: ["全国", "安徽"], exp_single: "", exp_list: [], exp_conflict: false}
+  - {id: rf_013, op: normalize_watch_regions, values: ["京津冀", "全国", "央企"], exp_list: ["110000", "120000", "130000", "000000", "100000"]}
+  - {id: rf_014, op: region_matches, fact_code: "340111", query_code: "340100", expected: true}
+  - {id: rf_015, op: region_matches, fact_code: "340111", query_code: "340000", expected: true}
+  - {id: rf_016, op: region_matches, fact_code: "340111", query_code: "000000", expected: true}
+  - {id: rf_017, op: region_matches, fact_code: "", query_code: "000000", expected: true}
+  - {id: rf_018, op: region_matches, fact_code: "340100", query_code: "100000", expected: false}
+  - {id: rf_019, op: region_matches, fact_code: "100000", query_code: "100000", expected: true}
+  - {id: rf_020, op: region_matches, fact_code: "110000", query_code: "100000", expected: false}
+  - {id: rf_021, op: code_to_name, code: "000000", expected: "全国"}
+  - {id: rf_022, op: code_to_name, code: "100000", expected: "中央本级/全国集采"}
+  - {id: rf_023, op: code_to_name, code: "340100", expected: "合肥市"}
+  - {id: rf_024, op: code_to_name, code: "340199", expected: "合肥市"}
+  - {id: rf_025, op: effective_region, raw_code: "110000", source_id: "anhui-ggzy-construction", expected: "340000"}
+  - {id: rf_026, op: effective_region, raw_code: "", source_id: "jsjyztb-web-list", expected: "320623"}
+  - {id: rf_027, op: effective_region, raw_code: "530100", source_id: "csg-bidding", expected: "530100"}
+
+brand_classify:
+  - {id: bc_001, raw: "华为", exp_tier: "A", exp_canonical: "华为"}
+  - {id: bc_002, raw: "华为 HUAWEI", exp_tier: "A", exp_canonical: "华为"}
+  - {id: bc_003, raw: "Huawei/华为", exp_tier: "A", exp_canonical: "华为"}
+  - {id: bc_004, raw: "迈瑞医疗", exp_tier: "A", exp_canonical: "迈瑞"}
+  - {id: bc_005, raw: "迈瑞牌", exp_tier: "A", exp_canonical: "迈瑞"}
+  - {id: bc_006, raw: "Mindray", exp_tier: "A", exp_canonical: "迈瑞"}
+  - {id: bc_007, raw: "联影医疗", exp_tier: "A", exp_canonical: "联影"}
+  - {id: bc_008, raw: "UIH", exp_tier: "A", exp_canonical: "联影"}
+  - {id: bc_009, raw: "Siemens", exp_tier: "A", exp_canonical: "西门子"}
+  - {id: bc_010, raw: "通用电气", exp_tier: "A", exp_canonical: "GE"}
+  - {id: bc_011, raw: "GE医疗", exp_tier: "A", exp_canonical: "GE"}
+  - {id: bc_012, raw: "卡尔蔡司", exp_tier: "A", exp_canonical: "蔡司"}
+  - {id: bc_013, raw: "Carl Zeiss", exp_tier: "A", exp_canonical: "蔡司"}
+  - {id: bc_014, raw: "zeiss", exp_tier: "A", exp_canonical: "蔡司"}
+  - {id: bc_015, raw: "浙江大华", exp_tier: "A", exp_canonical: "大华"}
+  - {id: bc_016, raw: "Dahua", exp_tier: "A", exp_canonical: "大华"}
+  - {id: bc_017, raw: "海康", exp_tier: "A", exp_canonical: "海康威视"}
+  - {id: bc_018, raw: "Hikvision", exp_tier: "A", exp_canonical: "海康威视"}
+  - {id: bc_019, raw: "Haier", exp_tier: "A", exp_canonical: "海尔"}
+  - {id: bc_020, raw: "海尔生物", exp_tier: "A", exp_canonical: "海尔"}
+  - {id: bc_021, raw: "BROTHER", exp_tier: "A", exp_canonical: "兄弟"}
+  - {id: bc_022, raw: "壳牌", exp_tier: "A", exp_canonical: "壳牌"}
+  - {id: bc_023, raw: "Fuji Xerox", exp_tier: "A", exp_canonical: "富士施乐"}
+  - {id: bc_024, raw: "银河麒麟", exp_tier: "A", exp_canonical: "麒麟"}
+  - {id: bc_025, raw: "UOS", exp_tier: "A", exp_canonical: "统信"}
+  - {id: bc_026, raw: "HPE", exp_tier: "A", exp_canonical: "惠普"}
+  - {id: bc_027, raw: "xFusion", exp_tier: "A", exp_canonical: "超聚变"}
+  - {id: bc_028, raw: "联想智慧科技", exp_tier: "A", exp_canonical: "联想"}
+  - {id: bc_029, raw: "深圳开立", exp_tier: "A", exp_canonical: "开立"}
+  - {id: bc_030, raw: "Thermo Fisher", exp_tier: "A", exp_canonical: "赛默飞"}
+  - {id: bc_031, raw: "东软", medical: true, exp_tier: "A", exp_canonical: "东软医疗"}
+  - {id: bc_032, raw: "东软", medical: false, exp_tier: "C", exp_canonical: null}
+  - {id: bc_033, raw: "详见报价明细表", exp_tier: "B", exp_canonical: null}
+  - {id: bc_034, raw: "详见附件", exp_tier: "B", exp_canonical: null}
+  - {id: bc_035, raw: "国产", exp_tier: "B", exp_canonical: null}
+  - {id: bc_036, raw: "德国", exp_tier: "B", exp_canonical: null}
+  - {id: bc_037, raw: "中国", exp_tier: "B", exp_canonical: null}
+  - {id: bc_038, raw: "北京市", exp_tier: "B", exp_canonical: null}
+  - {id: bc_039, raw: "合肥", exp_tier: "B", exp_canonical: null}
+  - {id: bc_040, raw: "江夏区", exp_tier: "B", exp_canonical: null}
+  - {id: bc_041, raw: "大米", exp_tier: "B", exp_canonical: null}
+  - {id: bc_042, raw: "芝麻黑", exp_tier: "B", exp_canonical: null}
+  - {id: bc_043, raw: "某某医疗器械有限公司", exp_tier: "B", exp_canonical: null}
+  - {id: bc_044, raw: "按附件提供原厂授权", exp_tier: "B", exp_canonical: null}
+  - {id: bc_045, raw: "需与主机品牌相同", exp_tier: "B", exp_canonical: null}
+  - {id: bc_046, raw: "12345", exp_tier: "B", exp_canonical: null}
+  - {id: bc_047, raw: "无", exp_tier: "B", exp_canonical: null}
+  - {id: bc_048, raw: "A", exp_tier: "B", exp_canonical: null}
+  - {id: bc_049, raw: "迈思特医疗", exp_tier: "C", exp_canonical: null}
+  - {id: bc_050, raw: "科达精密仪器", exp_tier: "C", exp_canonical: null}
+  - {id: bc_051, raw: "普瑞斯", exp_tier: "C", exp_canonical: null}
+
+brand_extract_text:
+  - {id: be_001, text: "某医院采购卡尔蔡司手术显微镜一台", strong_only: false, medical: true, expected: ["蔡司"]}
+  - {id: be_002, text: "浙江大华高清网络摄像机采购", strong_only: true, medical: false, expected: ["大华"]}
+  - {id: be_003, text: "海康路12号地下管网改造工程", strong_only: false, medical: false, expected: []}
+  - {id: be_004, text: "海康路12号海康威视监控设备采购", strong_only: true, medical: false, expected: ["海康威视"]}
+  - {id: be_005, text: "富士施乐ApeosPrint复印机采购", strong_only: false, medical: false, expected: ["富士施乐"]}
+  - {id: be_006, text: "富士胶片内窥镜系统采购", strong_only: true, medical: true, expected: ["富士"]}
+  - {id: be_007, text: "Brother HL-L5210DN黑白激光打印机", strong_only: true, medical: false, expected: ["兄弟"]}
+  - {id: be_008, text: "向兄弟单位调拨物资采购公告", strong_only: false, medical: false, expected: []}
+  - {id: be_009, text: "兄弟院校实验室建设合作公告", strong_only: false, medical: false, expected: []}
+  - {id: be_010, text: "某医院东软CT维保服务采购", strong_only: true, medical: true, expected: ["东软医疗"]}
+  - {id: be_011, text: "某局东软财务办公软件采购", strong_only: true, medical: false, expected: []}
+  - {id: be_012, text: "迈瑞医疗监护仪及GE医疗DR采购", strong_only: true, medical: true, expected: ["迈瑞", "GE"]}
+  - {id: be_013, text: "华为云与新华三H3C交换机扩容", strong_only: true, medical: false, expected: ["华为", "新华三"]}
+  - {id: be_014, text: "银河麒麟操作系统与统信UOS适配", strong_only: true, medical: false, expected: ["麒麟", "统信"]}
+  - {id: be_015, text: "KylinOS服务器与超聚变xFusion采购", strong_only: true, medical: false, expected: ["超聚变", "麒麟"]}
+  - {id: be_016, text: "GE与HP办公设备批量采购", strong_only: false, medical: false, expected: ["GE", "惠普"]}
+  - {id: be_017, text: "IMAGE PROCESSING SYSTEM", strong_only: false, medical: false, expected: []}
+  - {id: be_018, text: "海尔生物医用低温保存箱", strong_only: true, medical: true, expected: ["海尔"]}
+  - {id: be_019, text: "希森美康全自动血球分析仪", strong_only: true, medical: true, expected: ["希森美康"]}
+  - {id: be_020, text: "贝克曼库尔特全自动生化分析仪", strong_only: true, medical: true, expected: ["贝克曼"]}
+  - {id: be_021, text: "开立医疗彩超探头采购", strong_only: true, medical: true, expected: ["开立"]}
+  - {id: be_022, text: "万东医疗数字化医用X射线摄影系统", strong_only: true, medical: true, expected: ["万东"]}
+  - {id: be_023, text: "GREE格力精密空调采购", strong_only: true, medical: false, expected: ["格力"]}
+  - {id: be_024, text: "Inspur浪潮信息存储设备采购", strong_only: true, medical: false, expected: ["浪潮"]}
+  - {id: be_025, text: "瑞金医院达芬奇及奥林巴斯内镜采购", strong_only: true, medical: true, expected: ["奥林巴斯"]}
+
+org_clean:
+  - {id: oc_001, raw: "中国建筑第三工程局有限公司", exp_clean: "中国建筑第三工程局有限公司", exp_key: "中国建筑第三工程局有限公司", exp_junk: false}
+  - {id: oc_002, raw: "中建 三 局　（ 华东 ）", exp_clean: "中建三局(华东)", exp_key: "中建三局(华东)", exp_junk: false}
+  - {id: oc_003, raw: "某科技（安徽）股份有限公司", exp_clean: "某科技(安徽)股份有限公司", exp_key: "某科技(安徽)股份有限公司", exp_junk: false}
+  - {id: oc_004, raw: "某科技(安徽)股份有限公司", exp_clean: "某科技(安徽)股份有限公司", exp_key: "某科技(安徽)股份有限公司", exp_junk: false}
+  - {id: oc_005, raw: "&&&电子签章123&&&合肥市水务有限公司", exp_clean: "合肥市水务有限公司", exp_key: "合肥市水务有限公司", exp_junk: false}
+  - {id: oc_006, raw: "＜上海医疗设备公司＞", exp_clean: "上海医疗设备公司", exp_key: "上海医疗设备公司", exp_junk: false}
+  - {id: oc_007, raw: "某医疗公司（无联合体）", exp_clean: "某医疗公司", exp_key: "某医疗公司", exp_junk: false}
+  - {id: oc_008, raw: "安徽某建设有限公司（联合体牵头人）", exp_clean: "安徽某建设有限公司", exp_key: "安徽某建设有限公司", exp_junk: false}
+  - {id: oc_009, raw: "某公司（统一社会信用代码：91340100123456789A）", exp_clean: "某公司", exp_key: "某公司", exp_junk: false}
+  - {id: oc_010, raw: "某建工集团 项目编号：AH-2026-001", exp_clean: "某建工集团", exp_key: "某建工集团", exp_junk: false}
+  - {id: oc_011, raw: "某科技股份有限公司、联系人张三 13800138000", exp_clean: "某科技股份有限公司", exp_key: "某科技股份有限公司", exp_junk: false}
+  - {id: oc_012, raw: "（安徽某建筑公司", exp_clean: "安徽某建筑公司", exp_key: "安徽某建筑公司", exp_junk: false}
+  - {id: oc_013, raw: "安徽某建筑公司）", exp_clean: "安徽某建筑公司", exp_key: "安徽某建筑公司", exp_junk: false}
+  - {id: oc_014, raw: "中建三局 对项目PROJ-001投标", exp_clean: "中建三局", exp_key: "中建三局", exp_junk: false}
+  - {id: oc_015, raw: "采购人名称", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_016, raw: "详见PDF附件", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_017, raw: "评标专家1", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_018, raw: "第一中标候选人", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_019, raw: "联合体牵头人", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_020, raw: "供应商地址", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_021, raw: "预计需求金额（万元）", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_022, raw: "一、项目概况", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_023, raw: "本项目不接受联合体投标。", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_024, raw: "---", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_025, raw: "有限合伙", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_026, raw: "某创业投资中心(有限合伙)", exp_clean: "某创业投资中心(有限合伙)", exp_key: "某创业投资中心(有限合伙)", exp_junk: false}
+  - {id: oc_027, raw: "A", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_028, op: split_consortium, raw: "牵头人：甲公司；成员1：乙公司", expected: ["甲公司", "乙公司"]}
+  - {id: oc_029, op: split_consortium, raw: "甲设计研究院有限公司（牵头人）、乙施工有限公司（成员）", expected: ["甲设计研究院有限公司", "乙施工有限公司"]}
+  - {id: oc_030, op: split_consortium, raw: "甲公司（联合体牵头人：甲公司；成员：乙公司）", expected: ["甲公司", "乙公司"]}
+  - {id: oc_031, op: split_consortium, raw: "甲建设集团有限责任公司（普通合伙）", expected: ["甲建设集团有限责任公司(普通合伙)"]}
+  - {id: oc_032, op: expand_aliases, raw: "中建三局", exp_contains: ["中国建筑第三工程局有限公司", "中建三局"]}
+  - {id: oc_033, op: expand_aliases, raw: "中科大附一院", exp_contains: ["中国科学技术大学附属第一医院", "安徽省立医院", "中科大附一院"]}
+  - {id: oc_034, op: expand_aliases, raw: "国家电网", exp_contains: ["国家电网有限公司", "国家电网", "国网"]}
+  - {id: oc_035, op: expand_aliases, raw: "协和医院", exp_contains: ["中国医学科学院北京协和医院", "北京协和医院", "协和医院"]}
+
+taxonomy:
+  - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
+  - {id: tx_002, op: notice_type, raw: "公开招标公告", expected: "tender"}
+  - {id: tx_003, op: notice_type, raw: "采购意向公开", expected: "intent"}
+  - {id: tx_004, op: notice_type, raw: "废标公告", expected: "failure"}
+  - {id: tx_005, op: procurement_category, raw: "货物类", expected: "goods"}
+  - {id: tx_006, op: procurement_category, raw: "施工", expected: "works"}
+  - {id: tx_007, op: procurement_category, raw: "服务类", expected: "services"}
+  - {id: tx_008, op: method_slice, single: "公开招标", values: [], exp_single: "open_tender", exp_list: [], exp_conflict: false}
+  - {id: tx_009, op: method_slice, single: "public_bidding", values: [], exp_single: "open_tender", exp_list: [], exp_conflict: false}
+  - {id: tx_010, op: method_slice, single: "询比", values: [], exp_single: "", exp_list: ["inquiry", "comparison"], exp_conflict: false}
+  - {id: tx_011, op: method_slice, single: "公开询比", values: ["comparison"], exp_single: "", exp_list: ["comparison"], exp_conflict: false}
+  - {id: tx_012, op: method_slice, single: "询比", values: ["open_tender"], exp_single: "", exp_list: [], exp_conflict: true}
+  - {id: tx_013, op: trading_system, raw: "政采", expected: "government_procurement"}
+  - {id: tx_014, op: trading_system, raw: "建设工程", expected: "construction_bidding"}
+  - {id: tx_015, op: trading_system, raw: "国企招采", expected: "soe_procurement"}
+  - {id: tx_016, op: evaluation_method, raw: "综合评估法", expected: "comprehensive_scoring"}
+  - {id: tx_017, op: evaluation_method, raw: "最低价法", expected: "lowest_price"}
+  - {id: tx_018, op: project_stage, raw: "中标候选人", expected: "candidate_published"}
+  - {id: tx_019, op: project_stage, raw: "已成交", expected: "awarded"}
+  - {id: tx_020, op: project_stage, raw: "合同已签", expected: "contracted"}
+  - {id: tx_021, op: subject_category, raw: "医疗器械", expected: "medical_equipment"}
+  - {id: tx_022, op: subject_category, raw: "药品", expected: "药品"}
+  - {id: tx_023, op: subject_category, raw: "弱电", expected: "security_weak_current"}
+  - {id: tx_024, op: subject_category, raw: "IT运维", expected: "it_software"}
+  - {id: tx_025, op: classify_title, title: "合肥市某医院彩超及CT医疗设备采购招标公告", expected: ["medical_equipment"]}
+  - {id: tx_026, op: classify_title, title: "安徽省变电站CT互感器及高低压柜采购", expected: ["electrical_power"]}
+  - {id: tx_027, op: classify_title, title: "工业CT无损检测设备采购招标公告", expected: []}
+  - {id: tx_028, op: classify_title, title: "某市超声波水表及供水管网采购项目", expected: ["municipal_infrastructure"]}
+  - {id: tx_029, op: classify_title, title: "某医院DR放射科机房屏蔽工程施工总承包招标", expected: ["construction_engineering"]}
+  - {id: tx_030, op: classify_title, title: "某中心DR容灾演练与云平台运维项目", expected: ["it_software"]}
+  - {id: tx_031, op: classify_title, title: "县人民医院西药及中成药集中采购公告", expected: []}
+  - {id: tx_032, op: classify_title, title: "某单位职工健康体检服务采购公告", expected: ["financial_legal_admin"]}
+  - {id: tx_033, op: classify_title, title: "某学校校园保安外包及物业服务采购", expected: ["property_service"]}
+  - {id: tx_034, op: classify_title, title: "智慧安防视频监控及校园保安门禁系统采购", expected: ["security_weak_current"]}
+  - {id: tx_035, op: classify_title, title: "医院住院部装修改造及建筑工程施工", expected: ["construction_engineering"]}
+  - {id: tx_036, op: classify_title, title: "医院手术室净化工程施工总承包项目", expected: ["construction_engineering"]}

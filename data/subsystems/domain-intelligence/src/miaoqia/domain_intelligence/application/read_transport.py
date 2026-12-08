@@ -215,9 +215,29 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
     def get_fact(body, deadline):
         fact_id, basis, version = _fact_request(body)
+
+        def _dto(value):
+            if value is None:
+                return None
+            payload = {"basis": _basis_dto(value.basis), "fact": value.fact}
+            if (
+                basis.view == "current"
+                and isinstance(value.fact, dict)
+                and isinstance(value.fact.get("id"), str)
+                and value.fact["id"].startswith("ntc_")
+                and hasattr(facts, "notice_temporal_for_fact")
+            ):
+                try:
+                    nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                if nt is not None:
+                    payload["notice_temporal"] = nt
+            return payload
+
         return prepare_fact("data.get_fact",
                             lambda query: query.get_fact(fact_id, basis, version=version, deadline=deadline),
-                            lambda value: None if value is None else {"basis": _basis_dto(value.basis), "fact": value.fact},
+                            _dto,
                             deadline)
 
     def get_facts_batch(body, deadline):
@@ -285,6 +305,13 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             except (ValueError, TypeError):
                 raise Problem(503) from None
 
+        notice_temporals: dict[str, dict] = {}
+        if loaded and hasattr(facts, "notice_temporals_batch"):
+            try:
+                notice_temporals = facts.notice_temporals_batch([fact for fact, _ in loaded], deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+
         def confirm_all(remaining_deadline):
             for confirm_fn in confirmations:
                 confirm_fn(remaining_deadline)
@@ -292,6 +319,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         payload: dict = {"basis": _basis_dto(basis), "items": [fact for fact, _ in loaded]}
         if project_links:
             payload["project_links"] = project_links
+        if notice_temporals:
+            payload["notice_temporals"] = notice_temporals
         return PreparedResponse(payload, confirm_all)
 
     def history(body, deadline):
