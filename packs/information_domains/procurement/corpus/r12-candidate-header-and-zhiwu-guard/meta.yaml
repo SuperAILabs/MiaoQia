@@ -1,0 +1,12 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r12-candidate-header-and-zhiwu-guard
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: 00b842c26d8b562afe2be09d669539c2be9dfde5e56039e984def82c8e7472f6
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.result_notice:ResultNoticeExtractor
+notes: 'R12 regression: 拦截专家1..5、综合评估得分与职务表头污染候选人榜'

@@ -12,6 +12,9 @@ mq-provenance = "miaoqia.runtime_data.provenance:main"
 mq-project-backfill = "miaoqia.runtime_data.backfill:main"
 mq-cluster-backfill = "miaoqia.runtime_data.cluster_backfill:main"
 mq-org-profile-backfill = "miaoqia.runtime_data.org_backfill:main"
+mq-invariant-gate = "miaoqia.runtime_data.invariant_gate:main"
+mq-source-admit = "miaoqia.runtime_data.source_admit:main"
+mq-golden-bench = "miaoqia.runtime_data.golden_bench:main"
 mq-search-build = "miaoqia.runtime_data.search_build:main"
 
 [tool.uv.sources]

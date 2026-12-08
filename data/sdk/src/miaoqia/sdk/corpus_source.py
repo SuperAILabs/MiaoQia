@@ -118,8 +118,37 @@ def corpus_source(sample: Path, meta: dict, raw: bytes, *, for_replay: bool = Fa
             raise ValueError("公开语料缺少 fetched_at")
         return CorpusSource(kind, meta.get("source_id"), url, url, meta.get("rights_tag"), observed)
     required = {"artifact_origin", "source_id", "source_key", "fixture_only", "fixture_manifest", "fixture_manifest_sha256", "raw_sha256", "observed_at", "rights_tag", "schema"}
-    if not required <= set(meta) or set(meta) - required - {"notes"}:
+    optional = {"notes", "extractor", "attachments"}
+    if not required <= set(meta) or set(meta) - required - optional:
         raise ValueError("合成夹具元数据字段不闭合或缺失；禁止 URL/fetched_at")
+    if "extractor" in meta:
+        ex_ref = meta["extractor"]
+        if not isinstance(ex_ref, str) or not re.fullmatch(r"[a-zA-Z0-9_.]+:[A-Za-z0-9_]+", ex_ref):
+            raise ValueError("合成夹具 extractor 引用格式无效")
+    if "attachments" in meta:
+        atts = meta["attachments"]
+        if not isinstance(atts, list) or not atts:
+            raise ValueError("合成夹具 attachments 必须为非空列表")
+        seen_names = set()
+        for att in atts:
+            if not isinstance(att, dict) or set(att) != {"name", "sha256", "media_type"}:
+                raise ValueError("合成夹具 attachment 条目字段不闭合")
+            att_name = att["name"]
+            if (not isinstance(att_name, str) or not re.fullmatch(r"[a-zA-Z0-9._-]+", att_name)
+                    or att_name in (".", "..") or ".." in att_name):
+                raise ValueError("合成夹具 attachment 文件名无效")
+            if att_name in seen_names:
+                raise ValueError("合成夹具 attachment 文件名重复")
+            seen_names.add(att_name)
+            if not isinstance(att["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", att["sha256"]):
+                raise ValueError("合成夹具 attachment 哈希格式无效")
+            if not isinstance(att["media_type"], str) or not att["media_type"]:
+                raise ValueError("合成夹具 attachment media_type 无效")
+            att_path = sample / "attachments" / att_name
+            if not att_path.is_file():
+                raise ValueError(f"合成夹具缺少附件文件：{att_name}")
+            if hashlib.sha256(att_path.read_bytes()).hexdigest() != att["sha256"]:
+                raise ValueError(f"{sample.name}/attachments/{att_name}: 附件哈希不符")
     if meta["fixture_only"] is not True or (not isinstance(meta["fixture_manifest"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.json", meta["fixture_manifest"])):
         raise ValueError("合成夹具必须显式绑定固定 manifest")
     manifest_path = sample.parent / meta["fixture_manifest"]

@@ -1,0 +1,23 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: award
+    /buyer/name_raw: 某医科大学附属第一医院
+    /lots/0/bid_results/0/bidder/name_raw: 杭州科瑞医疗器械有限公司
+    /lots/0/bid_results/0/price/value: '2150000'
+    /lots/0/bid_results/1/bidder/name_raw: 浙江政采办公设备有限公司
+    /lots/0/bid_results/1/price/value: '125000'
+  canon_checks:
+    procurement_category: goods
+    brands_exact:
+    - 蔡司
+    - 兄弟
+    brands_forbidden:
+    - 海康威视
+    noise_must_be_tier_b:
+    - 美国
+    - 中国
+    - EMS等
+    - 01ink
+    - 详见报价明细表
+    clean_orgs_all_valid: true

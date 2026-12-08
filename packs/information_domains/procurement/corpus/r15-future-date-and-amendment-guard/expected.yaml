@@ -1,0 +1,13 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: amendment
+    /project_code/value: HF-BH-2026-220
+    /amendment/original_reference/value: HF-BH-2026-220
+    /buyer/name_raw: 合肥市滨湖医院
+    /budget/value: '2600000'
+    /lots/0/deadlines/0/type: bid_submission
+    /lots/0/deadlines/0/at/value: '2026-12-29T01:30:00Z'
+  canon_checks:
+    procurement_category: goods
+    clean_orgs_all_valid: true

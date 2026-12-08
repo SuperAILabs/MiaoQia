@@ -1,0 +1,12 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r08-zcy-unit-budget
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: 5f8be854f4a104e733657601b8244f1e6738dd60a3e80d27cc109c0059587bb4
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.tender_notice:TenderNoticeExtractor
+notes: 'R8 regression: 政采云万元预算换算、采购人、项目编号、发布日期'

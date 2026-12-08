@@ -182,3 +182,45 @@ def test_non_html_or_non_utf8_source_metadata_keeps_legacy_path(raw):
     meta = {'source_id': 'ordinary', 'source_url': 'https://example.org/ordinary',
             'rights_tag': 'review-only', 'fetched_at': '2026-10-26T01:00:00Z'}
     assert corpus_source(Path('ordinary'), meta, raw, for_replay=True).artifact_origin == 'public_http'
+
+
+def test_synthetic_fixture_attachments_and_extractor_validation(tmp_path):
+    from miaoqia.sdk.corpus_source import SYNTHETIC_MARKER
+
+    sample = tmp_path / 'att-sample'
+    sample.mkdir()
+    att_dir = sample / 'attachments'
+    att_dir.mkdir()
+    att_bytes = b'%PDF-1.4 demo'
+    att_file = att_dir / 'spec.pdf'
+    att_file.write_bytes(att_bytes)
+    raw = f'<h1>测试</h1><p>{SYNTHETIC_MARKER}</p>'.encode('utf-8')
+    (sample / 'raw.html').write_bytes(raw)
+    binding = {
+        'source_id': 'toy-source',
+        'source_key': 'fixture:toy:att-sample',
+        'rights_tag': 'toy-tag',
+        'raw_sha256': hashlib.sha256(raw).hexdigest(),
+    }
+    mpath = tmp_path / 'toy-att-manifest.json'
+    mpath.write_text(json.dumps({'version': '1.0.0', 'namespace': 'fixture:toy', 'fixture_only': True,
+                                 'samples': {sample.name: binding}, 'data': {'ok': True}}))
+    meta = {
+        'artifact_origin': 'synthetic_fixture',
+        **binding,
+        'fixture_only': True,
+        'fixture_manifest': mpath.name,
+        'fixture_manifest_sha256': hashlib.sha256(mpath.read_bytes()).hexdigest(),
+        'observed_at': '2026-12-08T09:00:00+08:00',
+        'schema': 'domains/procurement/notice.schema.json',
+        'extractor': 'mod.sub:Cls',
+        'attachments': [{'name': 'spec.pdf', 'media_type': 'application/pdf', 'sha256': hashlib.sha256(att_bytes).hexdigest()}],
+    }
+    assert corpus_source(sample, meta, raw).artifact_origin == 'synthetic_fixture'
+
+    with pytest.raises(ValueError, match='extractor'):
+        corpus_source(sample, {**meta, 'extractor': 'invalid'}, raw)
+    with pytest.raises(ValueError, match='文件名无效'):
+        corpus_source(sample, {**meta, 'attachments': [{'name': '../evil.pdf', 'media_type': 'application/pdf', 'sha256': '0' * 64}]}, raw)
+    with pytest.raises(ValueError, match='附件哈希不符'):
+        corpus_source(sample, {**meta, 'attachments': [{'name': 'spec.pdf', 'media_type': 'application/pdf', 'sha256': '0' * 64}]}, raw)

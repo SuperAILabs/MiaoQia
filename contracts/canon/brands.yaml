@@ -665,6 +665,9 @@ tier_b_noise:
     - 青石
     - 花岗岩
     - 大理石
+    - "EMS等"
+    - "01ink"
+    - "Mcs+"
   substrings:
     - 按附件
     - 提供授权

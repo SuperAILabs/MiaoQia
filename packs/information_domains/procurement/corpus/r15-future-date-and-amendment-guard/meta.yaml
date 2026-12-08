@@ -1,0 +1,12 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r15-future-date-and-amendment-guard
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: 2e55be012cd1bcc8cceda6ebbd8ff607954e3f6212273b123c4e0d535bc8ed80
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.amendment_notice:AmendmentNoticeExtractor
+notes: 'R15 regression: 更正公告原项目编号、预算更正与截标延期精确抽取，保留溯源证据'

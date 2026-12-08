@@ -1,0 +1,12 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r15-brand-alias-and-junk-guard
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: 2294311981c3b56a6d3f1a47d9ea57f84f044e23f6128a0fc1d50ccbf44f65c8
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.result_notice:ResultNoticeExtractor
+notes: 'R15 regression: 品牌别名归并（卡尔蔡司->蔡司、BROTHER->兄弟）+ 路名/国家/详见报价表噪音拦截'

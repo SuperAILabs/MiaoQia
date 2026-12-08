@@ -1,0 +1,11 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: contract
+    /project_code/value: SH-ZFCG-2026-088
+    /buyer/name_raw: 上海市浦东新区大数据中心
+    /contract/code/value: HT-PD-2026-088
+    /contract/supplier/name_raw: 上海云盾信息技术有限公司
+    /contract/amount/value: '2486000'
+  canon_checks:
+    clean_orgs_all_valid: true

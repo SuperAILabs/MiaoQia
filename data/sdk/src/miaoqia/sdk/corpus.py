@@ -35,10 +35,25 @@ import yaml
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
+from .canon import (
+    classify_brand,
+    extract_brands_from_text,
+    is_bare_generic_org_suffix,
+    is_junk_org,
+    normalize_procurement_category,
+)
 from .document import Document
 from .corpus_source import corpus_source
 from .entrypoints import resolve_semantic_validator, validate_loaded_semantic_validator
 from .extraction import ExtractionContext
+from .normalize import (
+    decode_html_bytes,
+    detect_document_format,
+    html_to_document as prod_html_to_document,
+    parse_docx_to_document,
+    parse_pdf_to_document,
+    parse_xlsx_to_document,
+)
 from .testing import html_to_document
 from .validation import validate_extraction
 
@@ -98,6 +113,30 @@ def _semantic_validator(schema_rel: str):
     return callback
 
 
+def _pack_extractors(schema_rel: str) -> dict[str, object]:
+    """按 manifest 动态加载声明该 Schema 所属领域包的解析器（不静态依赖领域包）。"""
+    owners = []
+    for manifest in sorted((_repo_root() / "packs/information_domains").glob("*/pack.yaml")):
+        provides = yaml.safe_load(manifest.read_text())["pack"].get("provides", {})
+        if f"contracts/schemas/{schema_rel}" in provides.get("schemas", []):
+            owners.append((manifest.parent, provides))
+    if len(owners) != 1:
+        raise ValueError(f"无法唯一确定 Schema 所属领域包：{schema_rel}")
+    pack_dir, provides = owners[0]
+    refs = provides.get("extractors") or []
+    source = str(pack_dir / "src")
+    extractors: dict[str, object] = {}
+    sys.path.insert(0, source)
+    try:
+        for ref in refs:
+            mod, _, cls_name = str(ref).partition(":")
+            loaded = importlib.import_module(mod)
+            extractors[str(ref)] = getattr(loaded, cls_name)()
+    finally:
+        sys.path.remove(source)
+    return extractors
+
+
 def load_reviewed_sample(sample: Path):
     """共用原件/人工映射加载，保留来源种类及原件、规范化制品哈希验证。"""
     meta = yaml.safe_load((sample / "meta.yaml").read_text())
@@ -146,8 +185,37 @@ def _load_document(sample: Path, meta: dict) -> Document:
         raise ValueError(f"{sample.name}: PDF未提供经复核的规范化表示")
     # 样本快照稳定且按原件区分；不是生产标识分配或采集时间证明。
     from .extraction import _ulid_like
-    snapshot = _ulid_like("snp", hashlib.sha256(raw.read_bytes()).hexdigest())
-    return Document(html_to_document(raw.read_text(), snapshot, source.source_url))
+    raw_bytes = raw.read_bytes()
+    snapshot = _ulid_like("snp", hashlib.sha256(raw_bytes).hexdigest())
+    if source.artifact_origin == "synthetic_fixture":
+        data = prod_html_to_document(decode_html_bytes(raw_bytes), snapshot, source.source_url)
+    else:
+        data = html_to_document(raw.read_text(), snapshot, source.source_url)
+    if meta.get("attachments"):
+        blocks = data.setdefault("blocks", [])
+        merged_any = False
+        for item in meta["attachments"]:
+            att_name = item["name"]
+            att_bytes = (sample / "attachments" / att_name).read_bytes()
+            fmt = detect_document_format(item.get("media_type"), att_name, att_bytes)
+            if fmt == "pdf":
+                att_doc, _ = parse_pdf_to_document(att_bytes, snapshot)
+            elif fmt == "docx":
+                att_doc, _ = parse_docx_to_document(att_bytes, snapshot)
+            elif fmt == "xlsx":
+                att_doc, _ = parse_xlsx_to_document(att_bytes, snapshot)
+            else:
+                raise ValueError(f"{sample.name}/attachments/{att_name}: 不支持的附件格式")
+            att_blocks = att_doc.get("blocks") or []
+            if not att_blocks:
+                continue
+            blocks.append({"index": len(blocks), "kind": "heading", "level": 3, "text": f"附件：{att_name}"})
+            for raw_block in att_blocks:
+                blocks.append({**raw_block, "index": len(blocks)})
+                merged_any = True
+        if merged_any and data.get("pipeline_version") == "doc.html@1.0.0":
+            data["pipeline_version"] = "doc.html_att@1.0.0"
+    return Document(data)
 
 
 def _gold_pointers(fact, patterns: tuple[str, ...]) -> dict[str, object]:
@@ -183,17 +251,101 @@ def _same(got, want) -> bool:
     return False
 
 
+def _check_canon_and_guards(sample_name: str, idx: int, got: dict, doc: Document, exp_fact: dict) -> list[str]:
+    failures: list[str] = []
+    for ptr in exp_fact.get("absent", ()) or ():
+        try:
+            val = _get(got, ptr)
+        except (KeyError, IndexError, ValueError, TypeError):
+            continue
+        failures.append(f"  {sample_name}#{idx} {ptr}：禁止出现但实际存在 {val!r}")
+    for pat, bad_tokens in (exp_fact.get("forbid_values") or {}).items():
+        found_map = _gold_pointers(got, (pat,))
+        for ptr, val in found_map.items():
+            sval = str(val)
+            for tok in bad_tokens:
+                if tok in sval:
+                    failures.append(f"  {sample_name}#{idx} {ptr}：出现禁用词 {tok!r} 于 {val!r}")
+    checks = exp_fact.get("canon_checks") or {}
+    if checks:
+        if "pipeline_version" in checks and doc.pipeline_version != checks["pipeline_version"]:
+            failures.append(
+                f"  {sample_name}#{idx} canon/pipeline_version：期望 {checks['pipeline_version']!r}，实际 {doc.pipeline_version!r}"
+            )
+        title_val = (got.get("title") or {}).get("value") or ""
+        subj_codes = [
+            c["category"]["code"]
+            for c in (got.get("subject_categories") or [])
+            if isinstance(c, dict) and isinstance(c.get("category"), dict) and c["category"].get("code")
+        ]
+        if "procurement_category" in checks:
+            got_pcat = normalize_procurement_category(got.get("procurement_category"), title_val, subj_codes)
+            if got_pcat != checks["procurement_category"]:
+                failures.append(
+                    f"  {sample_name}#{idx} canon/procurement_category：期望 {checks['procurement_category']!r}，实际 {got_pcat!r}"
+                )
+        is_med = "medical_equipment" in subj_codes
+        if "brands_exact" in checks or "brands_forbidden" in checks:
+            full_text = "\n".join(u.text for u in doc.units())
+            got_brands = extract_brands_from_text(full_text, strong_only=False, is_medical=is_med)
+            if "brands_exact" in checks and sorted(got_brands) != sorted(checks["brands_exact"]):
+                failures.append(
+                    f"  {sample_name}#{idx} canon/brands_exact：期望 {checks['brands_exact']!r}，实际 {got_brands!r}"
+                )
+            for fb in checks.get("brands_forbidden", ()) or ():
+                if fb in got_brands:
+                    failures.append(f"  {sample_name}#{idx} canon/brands_forbidden：禁用品牌 {fb!r} 泄露")
+        for noise_raw in checks.get("noise_must_be_tier_b", ()) or ():
+            tier = classify_brand(noise_raw, is_medical=is_med).tier
+            if tier != "B":
+                failures.append(
+                    f"  {sample_name}#{idx} canon/noise_must_be_tier_b：{noise_raw!r} 期望 Tier B，实际 {tier}"
+                )
+        if checks.get("clean_orgs_all_valid"):
+            org_names: list[tuple[str, str]] = []
+            for role in ("buyer", "agency", "project_owner"):
+                obj = got.get(role)
+                if isinstance(obj, dict) and obj.get("name_raw"):
+                    org_names.append((role, obj["name_raw"]))
+            for li, lot in enumerate(got.get("lots") or []):
+                for bi, br in enumerate(lot.get("bid_results") or []):
+                    b = br.get("bidder") or {}
+                    if b.get("name_raw"):
+                        org_names.append((f"lots/{li}/bid_results/{bi}", b["name_raw"]))
+                    for mi, cm in enumerate(br.get("consortium_members") or []):
+                        if cm.get("name_raw"):
+                            org_names.append((f"lots/{li}/bid_results/{bi}/consortium_members/{mi}", cm["name_raw"]))
+            if isinstance(got.get("contract"), dict) and isinstance(got["contract"].get("supplier"), dict):
+                sname = got["contract"]["supplier"].get("name_raw")
+                if sname:
+                    org_names.append(("contract/supplier", sname))
+            for where, org_name in org_names:
+                if is_junk_org(org_name) or is_bare_generic_org_suffix(org_name):
+                    failures.append(f"  {sample_name}#{idx} {where}：抽取到脏机构名 {org_name!r}")
+    return failures
+
+
 def check(corpus: Path, extractor_ref: str | None, schema_rel: str,
           min_accuracy: float | None, reviewed: bool = False, export: Path | None = None,
           gold_reviewed: bool = False) -> int:
     extractor = None
+    extractors_map: dict[str, object] = {}
     if gold_reviewed and (reviewed or not extractor_ref):
         raise ValueError("--gold reviewed 评测解析器，必须指定extractor且不能与--reviewed混用")
     if not reviewed:
         if not extractor_ref:
             raise ValueError("自动解析评测必须指定extractor")
-        mod, _, cls = extractor_ref.partition(":")
-        extractor = getattr(importlib.import_module(mod), cls)()
+        if extractor_ref == "auto":
+            if gold_reviewed:
+                raise ValueError("--gold reviewed 不能与 --extractor auto 混用")
+            try:
+                extractors_map = _pack_extractors(schema_rel)
+            except (ValueError, ImportError, AttributeError, SyntaxError) as exc:
+                print(f"✗ {exc}")
+                return 1
+        else:
+            mod, _, cls = extractor_ref.partition(":")
+            extractor = getattr(importlib.import_module(mod), cls)()
     validator, schema = _validator(schema_rel)
     try:
         semantic_validator = _semantic_validator(schema_rel)
@@ -215,6 +367,10 @@ def check(corpus: Path, extractor_ref: str | None, schema_rel: str,
                 if types & set(getattr(extractor, "gold_notice_types", ())):
                     samples.append((sample, meta))
         elif (meta.get("review_mode") == "manual") == reviewed:
+            if not reviewed and extractor_ref != "auto":
+                declared_ex = meta.get("extractor")
+                if declared_ex is not None and declared_ex != extractor_ref:
+                    continue
             samples.append((sample, meta))
     if not samples:
         print("✗ 没有匹配模式的样本，不能空跑通过")
@@ -227,6 +383,21 @@ def check(corpus: Path, extractor_ref: str | None, schema_rel: str,
             docerrs = list(document_validator.iter_errors(doc.data))
             if docerrs:
                 raise ValueError(docerrs[0].message)
+            sample_extractor = extractor
+            if not reviewed and extractor_ref == "auto":
+                declared_ex = meta.get("extractor")
+                if declared_ex:
+                    sample_extractor = extractors_map.get(declared_ex)
+                    if sample_extractor is None:
+                        mod, _, cls = declared_ex.partition(":")
+                        sample_extractor = getattr(importlib.import_module(mod), cls)()
+                    if not sample_extractor.applies(doc, meta):
+                        raise ValueError(f"指定解析器 {declared_ex} 不接受该样本")
+                else:
+                    matching = [ex for ex in extractors_map.values() if ex.applies(doc, meta)]
+                    if len(matching) != 1:
+                        raise ValueError(f"自动解析器匹配数异常（期望 1，实际 {len(matching)}）")
+                    sample_extractor = matching[0]
             if reviewed:
                 annotation = json.loads((sample / "reviewed.json").read_text())
                 facts, evidence = annotation["facts"], annotation["evidence"]
@@ -236,15 +407,15 @@ def check(corpus: Path, extractor_ref: str | None, schema_rel: str,
             else:
                 if gold_reviewed:
                     gold = json.loads((sample / "reviewed.json").read_text())["facts"]
-                    expected = {"facts": [{"fields": _gold_pointers(f, tuple(extractor.gold_fields))} for f in gold]}
-                    if not extractor.applies(doc, meta):
+                    expected = {"facts": [{"fields": _gold_pointers(f, tuple(sample_extractor.gold_fields))} for f in gold]}
+                    if not sample_extractor.applies(doc, meta):
                         raise ValueError("解析器不接受该样本")
                 else:
                     expected = yaml.safe_load((sample / "expected.yaml").read_text())
                 if not expected.get("facts") or not any(f.get("fields") for f in expected["facts"]):
                     raise ValueError("黄金标注为空，不能证明准确率")
-                ctx = ExtractionContext(doc, f"{extractor.id}@{extractor.version}")
-                result = extractor.extract(doc, ctx)
+                ctx = ExtractionContext(doc, f"{sample_extractor.id}@{sample_extractor.version}")
+                result = sample_extractor.extract(doc, ctx)
                 facts, evidence = result.facts, ctx.evidence
                 if len(facts) != len(expected["facts"]):
                     raise ValueError("解析事实数与标注数不符")
@@ -270,7 +441,13 @@ def check(corpus: Path, extractor_ref: str | None, schema_rel: str,
                 fact_count += 1
                 if expected is None:
                     continue
-                for pointer, want in expected["facts"][i]["fields"].items():
+                exp_fact = expected["facts"][i]
+                guard_failures = _check_canon_and_guards(sample.name, i, got, doc, exp_fact)
+                if guard_failures:
+                    invalid += len(guard_failures)
+                    for msg in guard_failures:
+                        print(msg)
+                for pointer, want in exp_fact["fields"].items():
                     key = re.sub(r"/\d+(?=/|$)", "/*", pointer) if gold_reviewed else pointer
                     try:
                         val = _get(got, pointer)

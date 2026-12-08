@@ -273,3 +273,95 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
         if len(codes) >= 3:
             break
     return codes
+
+
+_PURE_ENG_SERVICE_TITLE_RE = re.compile(
+    r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
+    r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
+    r"|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
+    r"|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
+    r"|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁"
+    r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
+)
+_WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
+)
+_EPC_TAIL_SERVICE_RE = re.compile(
+    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
+)
+_JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
+_WORKS_INFER_TITLE_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程"
+    r"|桥梁工程|水利工程|改扩建工程|新建工程"
+    r"|建设工程(?!咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)"
+    r"|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
+    r"|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设"
+)
+_PACKAGED_SOFTWARE_GOODS_RE = re.compile(
+    r"(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化)",
+    re.IGNORECASE,
+)
+_CUSTOM_SOFTWARE_DEV_RE = re.compile(
+    r"开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务"
+)
+_SERVICES_INFER_TITLE_RE = re.compile(
+    r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|无人机运维"
+    r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|车辆租赁|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
+    r"|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心"
+)
+_GOODS_INFER_TITLE_RE = re.compile(
+    r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
+    r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
+    r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
+    r"|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备"
+    r"|服务器|超融合|交换机|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料"
+)
+_GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
+_GOODS_SUBJECT_CATS = frozenset({
+    "medical_equipment", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
+})
+
+
+def is_pure_ancillary_title(title: str) -> bool:
+    """Return True if a procurement title represents pure ancillary/consulting/O&M/support services rather than construction works."""
+    t = title or ""
+    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    return bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
+
+
+def normalize_procurement_category(
+    raw_cat: str | None,
+    title: str,
+    subject_categories: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    """Normalize explicit procurement_category and infer unambiguous missing categories symmetrically."""
+    cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
+    t = title or ""
+    is_pure_eng_svc = is_pure_ancillary_title(t)
+    is_packaged_sw = bool(
+        _PACKAGED_SOFTWARE_GOODS_RE.search(t)
+        and not _CUSTOM_SOFTWARE_DEV_RE.search(t)
+        and not _WORKS_INFER_TITLE_RE.search(t)
+    )
+    if cat == "works" and is_pure_eng_svc:
+        return "services"
+    if cat == "services" and is_packaged_sw:
+        return "goods"
+    if cat in ("goods", "works", "services"):
+        return cat
+    if is_pure_eng_svc:
+        return "services"
+    if _WORKS_INFER_TITLE_RE.search(t):
+        return "works"
+    if is_packaged_sw:
+        return "goods"
+    t_goods = t.replace("无服务器", "")
+    t_exc = re.sub(r"设计(?:研究)?院", "", t.replace("服务器", ""))
+    goods_excluded = bool(_GOODS_EXCLUDE_RE.search(t_exc))
+    if _GOODS_INFER_TITLE_RE.search(t_goods) and not goods_excluded:
+        return "goods"
+    if _SERVICES_INFER_TITLE_RE.search(t):
+        return "services"
+    if any(sc in _GOODS_SUBJECT_CATS for sc in subject_categories) and not goods_excluded:
+        return "goods"
+    return None

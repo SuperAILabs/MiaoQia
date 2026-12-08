@@ -332,3 +332,17 @@ def test_gold_reviewed_scores_declared_fields_and_cannot_mix_with_review(monkeyp
     assert module._gold_pointers({"lots": [{"bid_results": [{"id": "bdr_x", "rank": 2}]}]},
                                  ("/lots/*/bid_results/*/rank", "/lots/*/bid_results/*/missing")) == {"/lots/0/bid_results/0/rank": 2}
     assert module._same("3480000", "3480000.00") and not module._same("3480000", "348000")
+
+
+def test_procurement_regression_corpus_r8_to_r15_all_pass(monkeypatch, capsys):
+    """Unfrozen procurement/corpus R8-R15 sanitized fixtures + attachments all pass at 100% accuracy."""
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.chdir(root)
+    corpus = root / "packs/information_domains/procurement/corpus"
+    regression_dirs = sorted(p.name for p in corpus.iterdir() if p.is_dir() and p.name.startswith("r"))
+    assert len(regression_dirs) == 12
+    rc = check(corpus, "auto", "domains/procurement/notice.schema.json", 1.0)
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "Schema/语义不符 0 个" in out
+    assert "字段准确率 100.0%" in out

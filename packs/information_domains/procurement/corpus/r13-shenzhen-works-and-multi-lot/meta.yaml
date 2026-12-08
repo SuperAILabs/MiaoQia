@@ -1,0 +1,12 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r13-shenzhen-works-and-multi-lot
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: 40a716352f68986eb2b0ac0e0b3cd248bebfe98e0b6c742c3e63a6ec267674ea
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.result_notice:ResultNoticeExtractor
+notes: 'R13 regression: 深圳建设工程多标包独立中标人与金额不翻倍'

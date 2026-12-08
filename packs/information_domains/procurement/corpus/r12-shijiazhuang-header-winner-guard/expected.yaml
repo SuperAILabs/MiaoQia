@@ -1,0 +1,14 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: award
+    /buyer/name_raw: 石家庄市市政水务投资有限公司
+    /lots/0/bid_results/0/bidder/name_raw: 河北建投市政工程有限公司
+    /lots/0/bid_results/0/price/value: '8452000'
+  forbid_values:
+    /lots/*/bid_results/*/bidder/name_raw:
+    - 中标人名称
+    - 建设大街
+  canon_checks:
+    procurement_category: works
+    clean_orgs_all_valid: true

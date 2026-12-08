@@ -1,0 +1,11 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: tender
+    /buyer/name_raw: 某市财政局
+    /budget/value: '980000'
+  canon_checks:
+    procurement_category: goods
+    brands_exact:
+    - 金山办公
+    clean_orgs_all_valid: true

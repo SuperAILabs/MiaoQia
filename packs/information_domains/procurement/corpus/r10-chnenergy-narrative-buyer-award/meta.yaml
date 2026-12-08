@@ -1,0 +1,12 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r10-chnenergy-narrative-buyer-award
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: 688389115c5ba76b79a7e9d136d60ddecf6035f19348ae2a05ec289af8c5ba8c
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.result_notice:ResultNoticeExtractor
+notes: 'R10 regression: 国能/央企叙述体买方与无金额中标表不伪造金额'

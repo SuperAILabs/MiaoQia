@@ -1,0 +1,550 @@
+"""Real-PostgreSQL and mock-HTTP tests for mq-invariant-gate (INV-01..INV-07)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import random
+import threading
+import time
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+import pytest
+
+from miaoqia import acquisition, domain_intelligence, entity_graph, evidence
+from miaoqia.entity_graph.api.procurement_mentions import public_org_id_for
+from miaoqia.kernel import db, ids, reqctx
+from miaoqia.runtime_data.invariant_gate import (
+    check_inv01_evidence_integrity,
+    check_inv02_clustering_hygiene,
+    check_inv03_temporal_and_regions,
+    check_inv04_canon_and_org_dossiers,
+    check_inv05_yield_and_classification,
+    check_inv06_rights_access_and_watches,
+    check_inv07_parity_replay_and_smoke,
+    main as cli_main,
+    run_invariant_gate,
+)
+from miaoqia.runtime_data.quality_common import load_source_catalog_sets
+
+REPO = Path(__file__).resolve().parents[4]
+PACKS_DIR = REPO / "packs"
+
+
+def _admin_dsn(admin: str, user: str, dbname: str) -> str:
+    u = urlsplit(admin)
+    return urlunsplit((u.scheme, f"{user}:pw@{u.hostname}:{u.port or 5432}", f"/{dbname}", u.query, ""))
+
+
+@pytest.fixture
+def gate_dbs():
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    created: list[str] = []
+
+    def make():
+        name = f"invg{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+            c.execute(f"CREATE ROLE {name}_app LOGIN PASSWORD 'pw' NOBYPASSRLS")
+            c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+        with psycopg.connect(_admin_dsn(admin, f"{name}_owner", name), autocommit=True) as c:
+            c.execute(f"GRANT USAGE ON SCHEMA public TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {name}_app")
+        created.append(name)
+        return {"name": name, "owner": _admin_dsn(admin, f"{name}_owner", name), "app": _admin_dsn(admin, f"{name}_app", name)}
+
+    try:
+        dom, evd, ent, acq, search = make(), make(), make(), make(), make()
+        db.migrate(dom["owner"], domain_intelligence.MIGRATIONS)
+        db.migrate(evd["owner"], evidence.MIGRATIONS)
+        db.migrate(ent["owner"], entity_graph.MIGRATIONS)
+        db.migrate(acq["owner"], acquisition.MIGRATIONS)
+        with psycopg.connect(search["owner"], autocommit=True) as sc:
+            for sql_path in sorted((REPO / "services/subsystems/search/migrations").glob("*.sql")):
+                up_sql = sql_path.read_text(encoding="utf-8").split("-- +goose Down")[0]
+                up_sql = up_sql.replace("${MIAOQIA_DB_APP_ROLE}", f"{search['name']}_app")
+                sc.execute(up_sql)
+        yield {
+            "dom": dom["owner"],
+            "evd": evd["owner"],
+            "ent": ent["owner"],
+            "acq": acq["owner"],
+            "search_owner": search["owner"],
+            "search_app": search["app"],
+        }
+    finally:
+        for name in created:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+                c.execute(f"DROP ROLE IF EXISTS {name}_app")
+
+
+class _MockServer:
+    def __init__(self, state: dict):
+        self.state = state
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):  # noqa: ARG002
+                return
+
+            def _send(self, code: int, body: dict | None):
+                self.send_response(code)
+                if body is None:
+                    self.end_headers()
+                    return
+                raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _read_json(self) -> dict:
+                n = int(self.headers.get("Content-Length") or "0")
+                return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+
+            def do_GET(self):  # noqa: N802
+                s = outer.state
+                if self.path == "/openapi.json":
+                    self._send(200, {"openapi": "3.1.0", "paths": {"/v1/search": {}, "/v1/organizations/lookup": {}}})
+                elif self.path.startswith("/v1/organizations/lookup"):
+                    self._send(200, {"items": [{"org_id": s["org_id"], "name": s["winner"], "identity_basis": "name_only",
+                                                "registry_confirmed": False, "mention_count": 1, "award_count": 1, "buyer_count": 0}]})
+                elif self.path == f"/v1/objects/{s['org_id']}":
+                    self._send(s.get("org_status", 200), {"object_id": s["org_id"], "name": s["winner"]})
+                elif self.path == f"/v1/objects/{s['org_id']}/sections/summary":
+                    self._send(404, {"code": "section_not_found"})
+                elif self.path in {
+                    f"/v1/objects/{s['org_id']}/sections/registration",
+                    f"/v1/objects/{s['org_id']}/sections/won_history",
+                }:
+                    self._send(s.get("org_section_status", s.get("org_status", 200)), {"status": "ok"})
+                elif self.path.startswith("/v1/objects/org_0000"):
+                    self._send(404, {"code": "object_not_found"})
+                elif self.path.startswith("/v1/objects/") and "/sections/summary" in self.path:
+                    self._send(200, {"status": "ok"})
+                elif self.path.startswith("/v1/objects/") and "/sections/lots" in self.path:
+                    self._send(200, {"status": "ok"})
+                elif self.path.startswith("/v1/notices/"):
+                    nid = self.path.split("/")[-1]
+                    self._send(200, {"notice_id": nid, "version": 1})
+                elif self.path.startswith("/v1/evidence/"):
+                    evid = self.path.split("/")[-1]
+                    self._send(200, {"evidence_id": evid, "source": {"url": "https://example.gov.cn/n/1"}})
+                else:
+                    self._send(404, {"code": "not_found"})
+
+            def do_POST(self):  # noqa: N802
+                s = outer.state
+                body = self._read_json()
+                if self.path.endswith("/_count"):
+                    self._send(200, {"count": s["active_count"]})
+                elif self.path.endswith("/_search"):
+                    qstr = json.dumps(body, ensure_ascii=False)
+                    if "source_ids" in qstr:
+                        buckets = [{"key": k, "doc_count": v} for k, v in (s.get("leaked_sources") or {}).items()]
+                        self._send(200, {"aggregations": {"by_source": {"buckets": buckets}}})
+                    else:
+                        if s.get("os_brand_status", 200) != 200:
+                            self._send(s["os_brand_status"], {"error": "os_agg_failed"})
+                        else:
+                            buckets = [{"key": b, "doc_count": 3} for b in s["brands"]]
+                            self._send(200, {"aggregations": {"top_brands": {"buckets": buckets}}})
+                elif self.path == "/v1/search/analytics":
+                    self._send(200, {
+                        "total_notices": s["active_count"],
+                        "top_buyers": [{"value": s["buyer"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 0}],
+                        "top_winners": [{"value": s["winner"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 100000}],
+                        "top_candidates": [],
+                        "top_brands": [{"value": b, "notice_count": 1, "project_count": 1, "amount_sum_cny": 0} for b in s["brands"]],
+                    })
+                elif self.path == "/v1/search":
+                    q = body.get("query") or {}
+                    if body.get("sort") == "published_desc":
+                        self._send(200, {"total_hits": 2, "hits": s["sort_hits"]})
+                    elif q.get("sme_reserved") is False:
+                        self._send(200, {"total_hits": 1, "hits": s["sme_false_hits"]})
+                    elif q.get("region") == "100000":
+                        self._send(200, {"total_hits": s.get("region_100000_hits", 2), "hits": []})
+                    else:
+                        self._send(200, {
+                            "total_hits": s.get("search_total_hits", 1),
+                            "hits": s["search_hits"],
+                        })
+                elif self.path == "/v1/search/watches":
+                    wid = ids.new("swt")
+                    s["watches"][wid] = {"id": wid, "name": body["name"], "status": "active", "query": body["query"]}
+                    self._send(201, s["watches"][wid])
+                else:
+                    self._send(404, {"code": "not_found"})
+
+            def do_PATCH(self):  # noqa: N802
+                s = outer.state
+                wid = self.path.split("/")[-1]
+                body = self._read_json()
+                w = s["watches"][wid]
+                if not s.get("clobber_patch"):
+                    w["query"] = {**w["query"], **(body.get("query") or {})}
+                else:
+                    w["query"] = body.get("query") or {}
+                self._send(200, w)
+
+            def do_DELETE(self):  # noqa: N802
+                wid = self.path.split("/")[-1]
+                outer.state["watches"].pop(wid, None)
+                self._send(204, None)
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        host, port = self.srv.server_address
+        return f"http://{host}:{port}"
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def _seed_clean_corpus(dbs: dict[str, str]):
+    now = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    src = "shenzhen-ggzy"
+    buyer = "深圳市南山区财政局"
+    winner = "迈瑞医疗股份有限公司"
+    f_id = ids.new("ntc")
+    pp_id = ids.new("pp")
+    pcl_id = ids.new("pcl")
+    snp_id = ids.new("snp")
+    rev_id = ids.new("exr")
+    ev_title = ids.new("ev")
+    ev_buyer = ids.new("ev")
+    ev_win = ids.new("ev")
+    profile_key = f"name:{winner}"
+    org_id = public_org_id_for(profile_key)
+
+    content = {
+        "id": f_id,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "notice_type": "award",
+        "procurement_category": "goods",
+        "title": {"value": "深圳市医疗器械采购中标公告", "prov": {"evidence_ref": ev_title}},
+        "buyer": {"name_raw": buyer, "prov": {"evidence_ref": ev_buyer}},
+        "location": {"region_code": "440305", "raw": "深圳市南山区", "prov": {"evidence_ref": ev_title}},
+        "lots": [{
+            "lot_key": "1",
+            "items": [{"brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_title}}}],
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": winner, "prov": {"evidence_ref": ev_win}},
+                "price": {"value": "2400000", "currency": "CNY", "raw": "240万元", "prov": {"evidence_ref": ev_win}},
+            }],
+        }],
+        "published_at": {"value": "2026-12-08T01:00:00Z", "prov": {"evidence_ref": ev_title}},
+        "observed_at": "2026-12-08T02:00:00Z",
+        "recorded_at": "2026-12-08T02:01:00Z",
+    }
+
+    with psycopg.connect(dbs["evd"]) as c:
+        c.execute(
+            "INSERT INTO evd_snapshots(id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at) "
+            "VALUES (%s, %s, %s, 1, %s, %s, %s, %s, 'text/html', 'doc.html@1.0.0', %s::jsonb, %s)",
+            (snp_id, src, "k1", "sha256:" + "a" * 64, "sha256:" + "b" * 64, "raw/" + "b" * 64, "normalized/1", json.dumps([f"public:{src}"]), now),
+        )
+        c.execute(
+            "INSERT INTO evd_extraction_revisions(id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) "
+            "VALUES (%s, %s, 'proc.result-notice@0.2.13', 'INF-PROC', '1.12.6', %s::jsonb, 'ok', '[]'::jsonb)",
+            (rev_id, snp_id, json.dumps([content])),
+        )
+        for ev in (ev_title, ev_buyer, ev_win):
+            c.execute(
+                "INSERT INTO evd_evidence_refs(id, snapshot_id, pipeline_version, locator, quote_hash) "
+                "VALUES (%s, %s, 'doc.html@1.0.0', '{\"block\":0,\"char_start\":0,\"char_end\":4}'::jsonb, %s)",
+                (ev, snp_id, "sha256:" + "c" * 64),
+            )
+        c.execute(
+            "INSERT INTO evd_live_observations(source_id, notice_key, stream_key, version, source_url) "
+            "VALUES (%s, 'k1', 'k1', 1, 'https://example.gov.cn/n/1')",
+            (src,),
+        )
+        c.commit()
+
+    with psycopg.connect(dbs["dom"]) as c:
+        c.execute(
+            "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+            "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, 'k1', 0, 1)",
+            (f_id, src),
+        )
+        c.execute(
+            "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+            "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+            (f_id, json.dumps(content), "sha256:" + "d" * 64, snp_id, rev_id, json.dumps([f"public:{src}"]), now, now),
+        )
+        c.execute(
+            "INSERT INTO dom_proc_notices_current("
+            "fact_id, current_version, source_id, notice_type, procurement_category, title, project_code, project_id, "
+            "buyer_name, winner_names, region_code, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+            ") VALUES (%s, 1, %s, 'award', 'goods', '深圳市医疗器械采购中标公告', 'SZ-2026-001', %s, %s, %s, '440305', 2400000, %s, %s, %s, %s, 'notice_body', false)",
+            (f_id, src, pp_id, buyer, [winner], now - timedelta(hours=1), now, now, now),
+        )
+        c.execute(
+            "INSERT INTO dom_notice_canonical_keys("
+            "fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope, province_prefix, code_norm, code_high_entropy, buyer_equiv_key, "
+            "body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3, effective_pub_at, project_id"
+            ") VALUES (%s, 1, %s, 1, 'award', 'award', 'goods', '44', 'SZ2026001', true, 'b1', 's', 1, 1, 1, 1, 1, %s, %s)",
+            (f_id, src, now, pp_id),
+        )
+        c.execute(
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, '44|goods|b1|SZ2026001', 'goods', '44', true, 1, %s)",
+            (pcl_id, f_id),
+        )
+        c.execute(
+            "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+            "VALUES (%s, %s, %s, 1, 'exact_code', 1.0)",
+            (pcl_id, f_id, src),
+        )
+        c.commit()
+
+    with psycopg.connect(dbs["ent"]) as c:
+        c.execute(
+            "INSERT INTO ent_public_org_mentions(fact_id, fact_version, source_id, role, name_raw, name_norm, evidence_ref, field_path, observed_at, recorded_at) "
+            "VALUES (%s, 1, %s, 'winner', %s, %s, %s, '/lots/0/bid_results/0/bidder', %s, %s)",
+            (f_id, src, winner, winner, ev_win, now, now),
+        )
+        c.execute(
+            "INSERT INTO ent_public_org_profiles(profile_key, identity_basis, display_name, name_norm, mention_count, award_count, buyer_count, first_seen_at, last_seen_at, public_org_id) "
+            "VALUES (%s, 'name_only', %s, %s, 1, 1, 0, %s, %s, %s)",
+            (profile_key, winner, winner, now, now, org_id),
+        )
+        c.commit()
+
+    state = {
+        "active_count": 1,
+        "buyer": buyer,
+        "winner": winner,
+        "org_id": org_id,
+        "brands": ["迈瑞"],
+        "watches": {},
+        "sort_hits": [
+            {"ref": {"id": f_id}, "summary": {"published_at": "2026-12-08T10:00:00Z", "published_at_estimated": False}},
+            {"ref": {"id": f_id}, "summary": {"published_at": "2026-12-08T09:00:00Z", "published_at_estimated": True}},
+        ],
+        "sme_false_hits": [{"ref": {"id": f_id}, "summary": {"sme_reserved": False}}],
+        "search_hits": [{"ref": {"id": f_id}, "summary": {"project_id": pp_id, "primary_evidence_id": ev_title}}],
+    }
+    return {"f_id": f_id, "pp_id": pp_id, "pcl_id": pcl_id, "snp_id": snp_id, "ev_win": ev_win, "state": state}
+
+
+def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
+    seeded = _seed_clean_corpus(gate_dbs)
+    replay_file = tmp_path / "replay-status.json"
+    replay_file.write_text(json.dumps({"gaps": []}), encoding="utf-8")
+    json_out = tmp_path / "out/gate.json"
+    md_out = tmp_path / "out/gate.md"
+
+    with _MockServer(seeded["state"]) as srv:
+        rc = cli_main([
+            "--dom-dsn", gate_dbs["dom"],
+            "--evd-dsn", gate_dbs["evd"],
+            "--ent-dsn", gate_dbs["ent"],
+            "--acq-dsn", gate_dbs["acq"],
+            "--search-dsn", gate_dbs["search_app"],
+            "--opensearch-url", srv.url,
+            "--gateway-url", srv.url,
+            "--bearer-token", "tok",
+            "--replay-status-json", str(replay_file),
+            "--packs", str(PACKS_DIR),
+            "--require-clusters",
+            "--strict-all",
+            "--json-out", str(json_out),
+            "--markdown-out", str(md_out),
+        ])
+    assert rc == 0
+    rep = json.loads(json_out.read_text(encoding="utf-8"))
+    assert rep["verdict"] == "PASS"
+    assert rep["peak_rss_mb"] > 0
+    assert rep["failed_invariants"] == []
+    assert rep["skipped_invariants"] == []
+    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 7
+    assert "PASS" in md_out.read_text(encoding="utf-8")
+
+
+def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    evd_db = db.Database(gate_dbs["evd"], pool_size=1)
+    ent_db = db.Database(gate_dbs["ent"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv-gate")):
+            # INV-03: live same-day estimated inversion fails
+            seeded["state"]["sort_hits"] = [
+                {"ref": {"id": seeded["f_id"]}, "summary": {"published_at": "2026-12-08T10:00:00Z", "published_at_estimated": True}},
+                {"ref": {"id": seeded["f_id"]}, "summary": {"published_at": "2026-12-08T09:00:00Z", "published_at_estimated": False}},
+            ]
+            with _MockServer(seeded["state"]) as srv:
+                r3 = check_inv03_temporal_and_regions(dom_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok")
+                assert r3["status"] == "FAIL"
+
+                # INV-04: brand alias split ("卡尔蔡司" + "蔡司") & Tier-B junk ("美国") + 503 fails
+                seeded["state"]["brands"] = ["蔡司", "卡尔蔡司", "美国"]
+                seeded["state"]["org_status"] = 503
+                r4 = check_inv04_canon_and_org_dossiers(dom_db, ent_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok", opensearch_url=srv.url)
+                assert r4["status"] == "FAIL"
+                assert "美国" in r4["samples"]["brand_hygiene"]["junk_brands"]
+                assert "蔡司" in r4["samples"]["brand_hygiene"]["alias_splits"]
+
+                # INV-04: OpenSearch top_brands HTTP 500 fails explicitly (no silent ignore)
+                seeded["state"]["brands"] = ["迈瑞"]
+                seeded["state"]["org_status"] = 200
+                seeded["state"]["os_brand_status"] = 500
+                r4_os = check_inv04_canon_and_org_dossiers(dom_db, ent_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok", opensearch_url=srv.url)
+                assert r4_os["status"] == "FAIL"
+                assert any("OpenSearch top_brands agg HTTP 500" in e for e in r4_os["samples"]["gateway_errors"])
+                seeded["state"]["os_brand_status"] = 200
+
+                # INV-04: org_* /sections/won_history returning 404 fails (never masked)
+                seeded["state"]["org_section_status"] = 404
+                r4_sec = check_inv04_canon_and_org_dossiers(dom_db, ent_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok", opensearch_url=srv.url)
+                assert r4_sec["status"] == "FAIL"
+                assert any("won_history HTTP 404" in e for e in r4_sec["samples"]["gateway_errors"])
+                seeded["state"]["org_section_status"] = 200
+
+                # INV-06: leaked staged source in OpenSearch fails
+                seeded["state"]["leaked_sources"] = {"zhejiang-ggzy": 12}
+                r6 = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, opensearch_url=srv.url)
+                assert r6["status"] == "FAIL"
+
+                # INV-06: stale SavedSearchWatch is visible & caught under NOBYPASSRLS via svc:detection
+                stale_wid = ids.new("swt")
+                stale_tid = ids.new("tnt")
+                with psycopg.connect(gate_dbs["search_owner"], autocommit=True) as sc:
+                    sc.execute(
+                        "INSERT INTO sea_saved_watches(id, tenant_id, cell, created_by, name) "
+                        "VALUES (%s, %s, 'c1', 'usr_test', '[R15-stale-probe]')",
+                        (stale_wid, stale_tid),
+                    )
+                search_app_db = db.Database(gate_dbs["search_app"], pool_size=1)
+                try:
+                    r6_watch = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, search_db=search_app_db)
+                    assert r6_watch["status"] == "FAIL"
+                    assert any(w["name"] == "[R15-stale-probe]" for w in r6_watch["samples"]["stale_watches"])
+                    with psycopg.connect(gate_dbs["search_owner"], autocommit=True) as sc:
+                        sc.execute("DELETE FROM sea_saved_watches WHERE id = %s", (stale_wid,))
+                    r6_clean = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, search_db=search_app_db)
+                    assert r6_clean["status"] == "PASS"
+                finally:
+                    search_app_db.close()
+
+                # INV-07: conflict gap + total_hits=None + sme_reserved=None + PATCH clobber fail
+                bad_replay = tmp_path / "bad_replay.json"
+                bad_replay.write_text(json.dumps({"gaps": [{"topic": "public.domain", "outcome": "conflict"}]}))
+                seeded["state"]["search_total_hits"] = None
+                seeded["state"]["sme_false_hits"] = [{"ref": {"id": seeded["f_id"]}, "summary": {}}]
+                seeded["state"]["clobber_patch"] = True
+                r7 = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), replay_status_json=bad_replay, opensearch_url=srv.url, gateway_url=srv.url, bearer="tok"
+                )
+                assert r7["status"] == "FAIL"
+                assert any("conflict" in f or "gap" in f for f in r7["failures"])
+                assert any("PATCH" in f for f in r7["failures"])
+
+            # INV-05: inject works leakage into dom_proc_notices_current
+            f_leak = ids.new("ntc")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kleak', 0, 1)",
+                    (f_leak,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, now(), now())",
+                    (f_leak, "sha256:" + "e" * 64, seeded["snp_id"], ids.new("exr")),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'works', '华诚建设工程咨询有限公司无人机运维服务采购', '某单位', '440305', now(), now(), now(), now(), 'notice_body', false)",
+                    (f_leak,),
+                )
+                c.commit()
+            r5 = check_inv05_yield_and_classification(dom_db, excluded_sources=set())
+            assert r5["status"] == "FAIL"
+            assert r5["metrics"]["works_leakage_count"] >= 1
+
+            # INV-02: cross-scope cluster merge
+            f_sup = ids.new("ntc")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'ksup', 0, 1)",
+                    (f_sup,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, now(), now())",
+                    (f_sup, "sha256:" + "f" * 64, seeded["snp_id"], ids.new("exr")),
+                )
+                c.execute(
+                    "INSERT INTO dom_notice_canonical_keys("
+                    "fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope, province_prefix, "
+                    "body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3, effective_pub_at"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 1, 'tender', 'tender', 'works_supervision', '44', 'x', 1, 1, 1, 1, 1, now())",
+                    (f_sup,),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                    "VALUES (%s, %s, 'shenzhen-ggzy', 2, 'bad_merge', 0.9)",
+                    (seeded["pcl_id"], f_sup),
+                )
+                c.commit()
+            r2 = check_inv02_clustering_hygiene(dom_db, excluded_sources=set(), require_clusters=True)
+            assert r2["status"] == "FAIL"
+            assert r2["metrics"]["cross_scope_merges"] >= 1
+
+            # INV-01: orphan ev_* inside injected dom_fact_versions
+            f_orph = ids.new("ntc")
+            missing_ev = ids.new("ev")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'korph', 0, 1)",
+                    (f_orph,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, now(), now())",
+                    (f_orph, json.dumps({"title": {"value": "x", "prov": {"evidence_ref": missing_ev}}}), "sha256:" + "1" * 64, seeded["snp_id"], ids.new("exr")),
+                )
+                c.commit()
+            r1 = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert r1["status"] == "FAIL"
+            assert missing_ev in r1["samples"]["orphan_ev_refs"]
+    finally:
+        dom_db.close()
+        evd_db.close()
+        ent_db.close()
+
+
+def test_load_source_catalog_sets_defaults_active():
+    active, staged = load_source_catalog_sets(PACKS_DIR)
+    for sid in ("anhui-ggzy-construction", "anhui-government-procurement-spa", "national-public-resources"):
+        assert sid in active, f"{sid} must default to active per acquisition rules"
+        assert sid not in staged, f"{sid} must not be classified as staged"

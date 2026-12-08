@@ -10,8 +10,10 @@ from miaoqia.sdk.canon import (
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_junk_org,
+    is_pure_ancillary_title,
     is_pure_guard_notice as is_blocked_security_or_it_title,
     load_bundle,
+    normalize_procurement_category,
 )
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import UNITS as ZH_UNITS, parse_money, parse_multi_lot_money
@@ -117,80 +119,13 @@ def is_junk_org_name(name: str) -> bool:
 
 
 UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])")
-_PURE_ENG_SERVICE_TITLE_RE = re.compile(
-    r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
-    r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
-    r"|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
-    r"|运行维护|运维服务|系统运维|信息化运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
-    r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
-)
-_WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
-    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
-)
-_EPC_TAIL_SERVICE_RE = re.compile(
-    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
-)
-_JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
-_WORKS_INFER_TITLE_RE = re.compile(
-    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程"
-    r"|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
-    r"|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设"
-)
-_SERVICES_INFER_TITLE_RE = re.compile(
-    r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维"
-    r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
-    r"|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心"
-)
-_GOODS_INFER_TITLE_RE = re.compile(
-    r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
-    r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
-    r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
-    r"|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备"
-    r"|服务器|超融合|交换机|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料"
-)
-_GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
-_GOODS_SUBJECT_CATS = frozenset({
-    "medical_equipment", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
-})
-
-
-def normalize_procurement_category(
-    raw_cat: str | None,
-    title: str,
-    subject_categories: list[str] | tuple[str, ...] = (),
-) -> str | None:
-    """Normalize explicit procurement_category and infer unambiguous missing categories symmetrically."""
-    cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
-    t = title or ""
-    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
-    is_pure_eng_svc = bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
-    if cat == "works" and is_pure_eng_svc:
-        return "services"
-    if cat in ("goods", "works", "services"):
-        return cat
-    if is_pure_eng_svc:
-        return "services"
-    if _WORKS_INFER_TITLE_RE.search(t):
-        return "works"
-    t_goods = t.replace("无服务器", "")
-    t_exc = t.replace("服务器", "")
-    goods_excluded = bool(_GOODS_EXCLUDE_RE.search(t_exc))
-    if _GOODS_INFER_TITLE_RE.search(t_goods) and not goods_excluded:
-        return "goods"
-    if _SERVICES_INFER_TITLE_RE.search(t):
-        return "services"
-    if any(sc in _GOODS_SUBJECT_CATS for sc in subject_categories) and not goods_excluded:
-        return "goods"
-    return None
 
 
 def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_obj: dict | None = None) -> bool:
     """Reject >= 500M CNY parent project total investments attached to pure supervision/consulting/design budgets."""
     if not isinstance(money_obj, dict) or money_obj.get("currency") != "CNY":
         return False
-    t = title or ""
-    epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
-    if not (_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc)):
+    if not is_pure_ancillary_title(title or ""):
         return False
     try:
         from decimal import Decimal
@@ -402,25 +337,29 @@ def extract_buyer(doc: Document) -> Span | None:
 _NARRATIVE_BUYER_RE = re.compile(
     r"(?:本(?:次|招标|采购)?项目(?:的)?)?(?:招标人|采购人|发包人)(?:名称)?为\s*[：:]?\s*([^\n，,。；;]{3,80}?)(?=[，,。；;\n]|$)"
 )
+_ENTRUSTED_BUYER_RE = re.compile(
+    r"(?:^|[，,；;。\s])受([^\n，,。；;（）()]{4,60}?(?:有限公司|有限责任公司|集团|公司|局|院|大学|医院|中心|政府|厅|委|部|署|站|所))(?:的)?委托"
+)
 
 
 def extract_narrative_buyer(doc: Document) -> Span | None:
-    """从叙述性正文（如“招标人为XXX公司”）兜底提取采购/招标主体，经过严格机构清洗。"""
-    for unit in doc.units():
-        for m in _NARRATIVE_BUYER_RE.finditer(unit.text):
-            raw_start, raw_end = m.start(1), m.end(1)
-            while raw_start < raw_end and unit.text[raw_start] in " \t\u3000：:":
-                raw_start += 1
-            while raw_end > raw_start and unit.text[raw_end - 1] in " \t\u3000。；;，,":
-                raw_end -= 1
-            if raw_end <= raw_start:
-                continue
-            cand = clean_org_span(unit.span(raw_start, raw_end))
-            if (
-                cand is not None
-                and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
-            ):
-                return cand
+    """从叙述性正文（如“招标人为XXX公司”或“受XXX公司委托”）兜底提取采购/招标主体，经过严格机构清洗。"""
+    for pat in (_NARRATIVE_BUYER_RE, _ENTRUSTED_BUYER_RE):
+        for unit in doc.units():
+            for m in pat.finditer(unit.text):
+                raw_start, raw_end = m.start(1), m.end(1)
+                while raw_start < raw_end and unit.text[raw_start] in " \t\u3000：:":
+                    raw_start += 1
+                while raw_end > raw_start and unit.text[raw_end - 1] in " \t\u3000。；;，,":
+                    raw_end -= 1
+                if raw_end <= raw_start:
+                    continue
+                cand = clean_org_span(unit.span(raw_start, raw_end))
+                if (
+                    cand is not None
+                    and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
+                ):
+                    return cand
     return None
 
 

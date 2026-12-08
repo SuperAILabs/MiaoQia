@@ -1,0 +1,22 @@
+artifact_origin: synthetic_fixture
+source_id: fixture-r8-r15-regression
+source_key: fixture:r8-r15:r15-attachment-pdf-docx-xlsx-tender
+fixture_only: true
+fixture_manifest: regression-r8-r15-manifest.json
+fixture_manifest_sha256: 54918835059b858b69798d3e00ad0b5114f4682578555e8609d7c27b21b8d268
+raw_sha256: faf0e2fee33824f5e5c7c6f5c79e2bd835e85f6faa622266216f74b8cdbb319d
+observed_at: '2026-12-08T09:00:00+08:00'
+rights_tag: fixture:regression-r8-r15
+schema: domains/procurement/notice.schema.json
+extractor: miaoqia_pack_procurement.extractors.tender_notice:TenderNoticeExtractor
+notes: 'R15 + Phase 5B regression: 跳过正文 请见附件/详见附件，从 PDF+DOCX+XLSX 附件精准抽取并逐字溯源'
+attachments:
+- name: spec.pdf
+  media_type: application/pdf
+  sha256: 417ca1535f9db081c66abd95bbe15393eaed2279e6b73c91f4e850f6a732c648
+- name: buyer.docx
+  media_type: application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  sha256: 21c5c89aa93ca7488af7e7d11efa2f10aa043c750ad3bed5cf97a56c46d2c150
+- name: items.xlsx
+  media_type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  sha256: f16dc40180157023e492a9153c2d18a67d10bee2a37eada813c04ed4c6e6c0a5

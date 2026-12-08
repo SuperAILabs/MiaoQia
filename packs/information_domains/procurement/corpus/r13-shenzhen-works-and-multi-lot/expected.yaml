@@ -1,0 +1,14 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: award
+    /buyer/name_raw: 深圳市南山区建筑工务署
+    /lots/0/lot_key: '1'
+    /lots/0/bid_results/0/bidder/name_raw: 深圳特区建工集团有限公司
+    /lots/0/bid_results/0/price/value: '31200000'
+    /lots/1/lot_key: '2'
+    /lots/1/bid_results/0/bidder/name_raw: 中建五局华南建设有限公司
+    /lots/1/bid_results/0/price/value: '28800000'
+  canon_checks:
+    procurement_category: works
+    clean_orgs_all_valid: true

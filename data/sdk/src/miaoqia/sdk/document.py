@@ -133,6 +133,7 @@ class Document:
                         continue
                     return span
         exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
+        exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
         for b in self.blocks:
             if b["kind"] != "table":
                 continue
@@ -150,6 +151,23 @@ class Document:
                                 placeholder_fallback = row[c2]
                             continue
                         return row[c2]
+        for idx in range(len(self.blocks) - 1):
+            cur = self.blocks[idx]
+            nxt_b = self.blocks[idx + 1]
+            if cur["kind"] == "table" or nxt_b["kind"] == "table":
+                continue
+            if not exact_colon.match(cur.get("text", "")):
+                continue
+            cand = self.block_span(nxt_b["index"])
+            if not cand.text or "\n" in cand.text:
+                continue
+            if re.match(r"^\s*[一-龥（）()A-Za-z]{2,12}\s*[：:]\s*$", cand.text):
+                continue
+            if _ATTACHMENT_DEFER_RE.fullmatch(cand.text.strip()):
+                if placeholder_fallback is None:
+                    placeholder_fallback = cand
+                continue
+            return cand
         return placeholder_fallback
 
 

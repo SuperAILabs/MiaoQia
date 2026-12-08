@@ -1,0 +1,19 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: candidate
+    /buyer/name_raw: 省高速公路建设开发有限公司
+    /lots/0/bid_results/0/bidder/name_raw: 中交一公局电气化工程有限公司
+    /lots/0/bid_results/0/rank: 1
+    /lots/0/bid_results/0/price/value: '52805000'
+    /lots/0/bid_results/1/bidder/name_raw: 江苏交通工程集团有限公司
+    /lots/0/bid_results/2/bidder/name_raw: 安徽交控信息产业有限公司
+  forbid_values:
+    /lots/*/bid_results/*/bidder/name_raw:
+    - 职务
+    - 专家
+    - 综合评估得分
+    - 李某
+  canon_checks:
+    procurement_category: works
+    clean_orgs_all_valid: true

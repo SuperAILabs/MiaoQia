@@ -1,0 +1,82 @@
+{
+  "version": "1.0.0",
+  "namespace": "fixture:r8-r15",
+  "fixture_only": true,
+  "samples": {
+    "r08-zcy-unit-budget": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r08-zcy-unit-budget",
+      "raw_sha256": "5f8be854f4a104e733657601b8244f1e6738dd60a3e80d27cc109c0059587bb4",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r09-shanghai-crossblock-contract": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r09-shanghai-crossblock-contract",
+      "raw_sha256": "3d74e88b001c77709c6f83e976310642825c3871e350c4657bb9f7f231855293",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r10-chnenergy-narrative-buyer-award": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r10-chnenergy-narrative-buyer-award",
+      "raw_sha256": "688389115c5ba76b79a7e9d136d60ddecf6035f19348ae2a05ec289af8c5ba8c",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r11-jiangsu-nav-and-transposed-table": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r11-jiangsu-nav-and-transposed-table",
+      "raw_sha256": "7e9873f8cf99f496496cd92187d6b0116a43ef368fa612e85a9a29fa173c0f27",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r12-candidate-header-and-zhiwu-guard": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r12-candidate-header-and-zhiwu-guard",
+      "raw_sha256": "00b842c26d8b562afe2be09d669539c2be9dfde5e56039e984def82c8e7472f6",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r12-shijiazhuang-header-winner-guard": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r12-shijiazhuang-header-winner-guard",
+      "raw_sha256": "53a2dcb2da6293a8caedc116fc7f564823dcdae74507c4d90f79565246c39026",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r13-shenzhen-works-and-multi-lot": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r13-shenzhen-works-and-multi-lot",
+      "raw_sha256": "40a716352f68986eb2b0ac0e0b3cd248bebfe98e0b6c742c3e63a6ec267674ea",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r14-agency-works-leakage-guard": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r14-agency-works-leakage-guard",
+      "raw_sha256": "d5f63196311304d708e1927eec84758dcdbb3da315a251a59b86fcf7c99b5d7d",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r14-wps-ofd-packaged-software-goods": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r14-wps-ofd-packaged-software-goods",
+      "raw_sha256": "2cd4cf0a2042356357fb13b303affd78891c346ea3395f62df2fe3b38933ef5a",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r15-brand-alias-and-junk-guard": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r15-brand-alias-and-junk-guard",
+      "raw_sha256": "2294311981c3b56a6d3f1a47d9ea57f84f044e23f6128a0fc1d50ccbf44f65c8",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r15-attachment-pdf-docx-xlsx-tender": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r15-attachment-pdf-docx-xlsx-tender",
+      "raw_sha256": "faf0e2fee33824f5e5c7c6f5c79e2bd835e85f6faa622266216f74b8cdbb319d",
+      "rights_tag": "fixture:regression-r8-r15"
+    },
+    "r15-future-date-and-amendment-guard": {
+      "source_id": "fixture-r8-r15-regression",
+      "source_key": "fixture:r8-r15:r15-future-date-and-amendment-guard",
+      "raw_sha256": "2e55be012cd1bcc8cceda6ebbd8ff607954e3f6212273b123c4e0d535bc8ed80",
+      "rights_tag": "fixture:regression-r8-r15"
+    }
+  },
+  "data": {
+    "scope": "Sanitized R8-R15 regression fixtures for MiaoQia procurement extractors"
+  }
+}

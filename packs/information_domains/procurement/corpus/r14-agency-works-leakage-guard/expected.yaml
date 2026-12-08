@@ -1,0 +1,10 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: tender
+    /buyer/name_raw: 某省应急管理厅
+    /agency/name_raw: 华诚建设工程咨询有限公司
+    /budget/value: '20700000'
+  canon_checks:
+    procurement_category: services
+    clean_orgs_all_valid: true

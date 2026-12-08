@@ -21,6 +21,7 @@ from miaoqia.sdk.canon import (
     map_subject_category,
     map_trading_system,
     normalize_methods_slice,
+    normalize_procurement_category,
     normalize_regions_slice,
     normalize_watch_region_list,
     org_match_key,
@@ -165,3 +166,17 @@ def test_commit2b_anti_drift_no_hardcoded_canon_tables():
             assert not re.search(pattern, text), (
                 f"Found populated hardcoded canon map {pattern!r} in {path}"
             )
+
+
+def test_normalize_procurement_category_blocks_agency_works_leakage_and_classifies_packaged_software():
+    # R15: 建设工程 agency/company names in title must NEVER classify UAV/gala/bus as works
+    assert normalize_procurement_category("works", "XX建设工程咨询有限公司关于应急无人机运维服务采购公告") == "services"
+    assert normalize_procurement_category(None, "XX建设工程项目管理有限公司受委托关于建军节文艺汇演演出服务项目") == "services"
+    assert normalize_procurement_category("works", "XX建设工程咨询有限公司关于某小学2026年学生校车租赁接送服务") == "services"
+    # Genuine construction works with 建设工程 / 施工总承包 remain works
+    assert normalize_procurement_category(None, "XX中学教学楼建设工程施工招标公告") == "works"
+    assert normalize_procurement_category(None, "XX建设工程有限公司关于市民中心消防改造工程施工总承包") == "works"
+    # R15: Packaged commercial software (WPS/OFD) -> goods, custom dev/ops -> services
+    assert normalize_procurement_category("services", "某市财政局WPS办公软件及OFD版式软件采购项目") == "goods"
+    assert normalize_procurement_category(None, "某省政务局正版操作系统与WPS软件许可采购") == "goods"
+    assert normalize_procurement_category(None, "某医院OA办公软件定制开发与运维服务项目") == "services"

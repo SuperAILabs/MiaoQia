@@ -1,0 +1,1301 @@
+"""Automated Corpus-Wide Business Invariant Gate CLI (`mq-invariant-gate`).
+
+Evaluates INV-01 through INV-07 in low-RAM streaming mode (< 100 MiB RSS) against
+PostgreSQL (dom + evd + ent + optional acq/search) and optional live OpenSearch/Gateway
+endpoints, emitting deterministic JSON and Markdown scorecards.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+import yaml
+from sqlalchemy import text
+
+from miaoqia.kernel import reqctx
+from miaoqia.sdk.canon import normalize_procurement_category
+
+from .quality_common import (
+    check_brand_list_hygiene,
+    check_org_list_hygiene,
+    collect_ev_refs,
+    http_json,
+    load_source_catalog_sets,
+    open_pg_database,
+    peak_rss_mb,
+    resolve_bearer,
+)
+
+BATCH_SIZE = 500
+_CHINA_TZ_OFFSET_HOURS = 8
+_WATCH_SMOKE_NAME = "[INV-GATE-SMOKE]"
+
+
+def _safe_table_exists(conn, table_name: str) -> bool:
+    return bool(conn.execute(text("SELECT to_regclass(:tbl) IS NOT NULL"), {"tbl": table_name}).scalar_one())
+
+
+def _active_source_filter(excluded_sources: set[str], alias: str = "c") -> tuple[str, dict[str, Any]]:
+    if not excluded_sources:
+        return "TRUE", {}
+    return f"NOT ({alias}.source_id = ANY(:excluded_sources))", {"excluded_sources": sorted(excluded_sources)}
+
+
+def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SIZE) -> dict[str, Any]:
+    """INV-01 (P0): Streaming 0-orphan ev_*, snp_*, exr_* integrity across dom and evd."""
+    notices_scanned = 0
+    ev_refs_checked = 0
+    orphan_ev_refs: list[str] = []
+    orphan_snapshots: list[str] = []
+    orphan_revisions: list[str] = []
+    cursor = ""
+
+    while True:
+        with dom_db.tx() as dom_conn:
+            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = dom_conn.execute(
+                text("""
+                    SELECT f.id, dv.snapshot_ref, dv.revision_ref, dv.content
+                    FROM dom_facts f
+                    JOIN dom_fact_versions dv
+                      ON dv.fact_id = f.id AND dv.version = f.current_version
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.notice'
+                      AND f.id > :after
+                    ORDER BY f.id ASC
+                    LIMIT :limit
+                """),
+                {"after": cursor, "limit": batch_size},
+            ).all()
+        if not rows:
+            break
+
+        batch_evs: set[str] = set()
+        batch_snps: set[str] = set()
+        batch_revs: set[str] = set()
+        for fid, snp_ref, rev_ref, content in rows:
+            cursor = fid
+            notices_scanned += 1
+            if isinstance(snp_ref, str) and snp_ref:
+                batch_snps.add(snp_ref)
+            if isinstance(rev_ref, str) and rev_ref:
+                batch_revs.add(rev_ref)
+            if isinstance(content, (dict, list)):
+                batch_evs.update(collect_ev_refs(content))
+
+        ev_refs_checked += len(batch_evs)
+        with evd_db.tx() as evd_conn:
+            evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+            if batch_evs:
+                ev_list = sorted(batch_evs)
+                found_evs = {
+                    r[0]
+                    for r in evd_conn.execute(
+                        text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                        {"ids": ev_list},
+                    ).all()
+                }
+                for missing in sorted(batch_evs - found_evs):
+                    if len(orphan_ev_refs) < 20:
+                        orphan_ev_refs.append(missing)
+            if batch_snps:
+                snp_list = sorted(batch_snps)
+                found_snps = {
+                    r[0]
+                    for r in evd_conn.execute(
+                        text("SELECT id FROM evd_snapshots WHERE id = ANY(:ids)"),
+                        {"ids": snp_list},
+                    ).all()
+                }
+                for missing in sorted(batch_snps - found_snps):
+                    if len(orphan_snapshots) < 20:
+                        orphan_snapshots.append(missing)
+            if batch_revs:
+                rev_list = sorted(batch_revs)
+                found_revs = {
+                    r[0]
+                    for r in evd_conn.execute(
+                        text("SELECT id FROM evd_extraction_revisions WHERE id = ANY(:ids)"),
+                        {"ids": rev_list},
+                    ).all()
+                }
+                for missing in sorted(batch_revs - found_revs):
+                    if len(orphan_revisions) < 20:
+                        orphan_revisions.append(missing)
+
+    # Check evd_extraction_revisions internal consistency in batches of 500
+    rev_scanned = 0
+    orphan_rev_evs: list[str] = []
+    rev_cursor = ""
+    while True:
+        with evd_db.tx() as evd_conn:
+            evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+            rev_rows = evd_conn.execute(
+                text("""
+                    SELECT id, facts
+                    FROM evd_extraction_revisions
+                    WHERE id > :after
+                      AND jsonb_array_length(facts) > 0
+                    ORDER BY id ASC
+                    LIMIT :limit
+                """),
+                {"after": rev_cursor, "limit": batch_size},
+            ).all()
+            if not rev_rows:
+                break
+            rev_evs: set[str] = set()
+            for rid, facts_json in rev_rows:
+                rev_cursor = rid
+                rev_scanned += 1
+                rev_evs.update(collect_ev_refs(facts_json))
+            if rev_evs:
+                found_rev_evs = {
+                    r[0]
+                    for r in evd_conn.execute(
+                        text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                        {"ids": sorted(rev_evs)},
+                    ).all()
+                }
+                for missing in sorted(rev_evs - found_rev_evs):
+                    if len(orphan_rev_evs) < 20:
+                        orphan_rev_evs.append(missing)
+
+    with evd_db.tx() as evd_conn:
+        evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+        total_live, with_url = evd_conn.execute(
+            text("SELECT count(*), count(NULLIF(source_url, '')) FROM evd_live_observations")
+        ).one()
+    source_url_ratio = round((with_url / total_live), 4) if total_live else 1.0
+
+    passed = (
+        not orphan_ev_refs
+        and not orphan_snapshots
+        and not orphan_revisions
+        and not orphan_rev_evs
+    )
+    return {
+        "id": "INV-01",
+        "severity": "P0",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "dom_notices_scanned": notices_scanned,
+            "evd_revisions_scanned": rev_scanned,
+            "ev_refs_checked": ev_refs_checked,
+            "orphan_dom_ev_count": len(orphan_ev_refs),
+            "orphan_snapshot_count": len(orphan_snapshots),
+            "orphan_revision_count": len(orphan_revisions),
+            "orphan_evd_revision_ev_count": len(orphan_rev_evs),
+            "live_observations": int(total_live),
+            "live_source_url_ratio": source_url_ratio,
+        },
+        "samples": {
+            "orphan_ev_refs": orphan_ev_refs,
+            "orphan_snapshots": orphan_snapshots,
+            "orphan_revisions": orphan_revisions,
+            "orphan_evd_rev_evs": orphan_rev_evs,
+        },
+    }
+
+
+def check_inv02_clustering_hygiene(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    require_clusters: bool = False,
+) -> dict[str, Any]:
+    """INV-02 (P1): Project cluster completeness, 0 cross-scope merges, 0 high-entropy splits."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        has_clusters_tbl = _safe_table_exists(conn, "public.dom_project_clusters")
+        active_notices = int(
+            conn.execute(
+                text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
+                filt_params,
+            ).scalar_one()
+        )
+        if not has_clusters_tbl:
+            status = "FAIL" if require_clusters and active_notices > 0 else "SKIP"
+            return {
+                "id": "INV-02",
+                "severity": "P1",
+                "status": status,
+                "reason": "dom_project_clusters table not migrated",
+                "metrics": {"active_notices": active_notices},
+            }
+
+        total_clusters = int(conn.execute(text("SELECT count(*) FROM dom_project_clusters")).scalar_one())
+        total_members = int(conn.execute(text("SELECT count(*) FROM dom_project_cluster_members")).scalar_one())
+        if total_members == 0 and active_notices > 0 and not require_clusters:
+            return {
+                "id": "INV-02",
+                "severity": "P1",
+                "status": "SKIP",
+                "reason": "cluster_tables_empty_before_backfill",
+                "metrics": {"active_notices": active_notices, "total_clusters": 0, "total_members": 0},
+            }
+
+        unclustered = int(
+            conn.execute(
+                text(f"""
+                    SELECT count(*)
+                    FROM dom_proc_notices_current c
+                    LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
+                    WHERE {filt_sql} AND m.fact_id IS NULL
+                """),
+                filt_params,
+            ).scalar_one()
+        )
+        cross_scope_merges = [
+            {"cluster_id": r[0], "scopes": list(r[1])}
+            for r in conn.execute(
+                text("""
+                    SELECT m.cluster_id, array_agg(DISTINCT ck.scope ORDER BY ck.scope) AS scopes
+                    FROM dom_project_cluster_members m
+                    JOIN dom_notice_canonical_keys ck ON ck.fact_id = m.fact_id
+                    GROUP BY m.cluster_id
+                    HAVING count(DISTINCT ck.scope) > 1
+                    LIMIT 20
+                """)
+            ).all()
+        ]
+        high_entropy_splits = [
+            {"code_norm": r[0], "scope": r[1], "cluster_ids": list(r[2])}
+            for r in conn.execute(
+                text("""
+                    SELECT ck.code_norm, ck.scope, array_agg(DISTINCT m.cluster_id ORDER BY m.cluster_id)
+                    FROM dom_notice_canonical_keys ck
+                    JOIN dom_project_cluster_members m ON m.fact_id = ck.fact_id
+                    WHERE ck.code_high_entropy = true
+                      AND ck.code_norm IS NOT NULL
+                      AND ck.buyer_equiv_key IS NOT NULL
+                      AND ck.is_content_dup = false
+                    GROUP BY ck.code_norm, ck.scope, ck.buyer_equiv_key, COALESCE(ck.subproject_token, '')
+                    HAVING count(DISTINCT m.cluster_id) > 1
+                    LIMIT 20
+                """)
+            ).all()
+        ]
+        content_dups = int(
+            conn.execute(text("SELECT count(*) FROM dom_project_cluster_members WHERE is_content_dup = true")).scalar_one()
+        )
+        multi_stage_clusters = int(
+            conn.execute(text("SELECT count(*) FROM dom_project_clusters WHERE member_count >= 2")).scalar_one()
+        )
+
+    passed = unclustered == 0 and not cross_scope_merges and not high_entropy_splits
+    return {
+        "id": "INV-02",
+        "severity": "P1",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "active_notices": active_notices,
+            "total_clusters": total_clusters,
+            "total_members": total_members,
+            "unclustered_active_notices": unclustered,
+            "cross_scope_merges": len(cross_scope_merges),
+            "high_entropy_code_splits": len(high_entropy_splits),
+            "content_dup_count": content_dups,
+            "multi_member_clusters": multi_stage_clusters,
+        },
+        "samples": {
+            "cross_scope_merges": cross_scope_merges,
+            "high_entropy_code_splits": high_entropy_splits,
+        },
+    }
+
+
+def check_inv03_temporal_and_regions(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    max_null_region_ratio: float = 0.01,
+    gateway_url: str | None = None,
+    bearer: str | None = None,
+) -> dict[str, Any]:
+    """INV-03 (P0/P1): 0 null published_at, 0 future dates, <1% null region, published_desc sort & 100000 coverage."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        row = conn.execute(
+            text(f"""
+                SELECT
+                    count(*) AS total,
+                    count(*) FILTER (WHERE c.published_at IS NULL) AS null_pub,
+                    count(*) FILTER (
+                        WHERE c.published_at > COALESCE(c.first_observed_at, c.observed_at) + interval '24 hours'
+                           OR c.published_at < '2010-01-01T00:00:00Z'::timestamptz
+                    ) AS bad_pub,
+                    count(*) FILTER (WHERE c.region_code IS NULL OR c.region_code = '') AS null_region
+                FROM dom_proc_notices_current c
+                WHERE {filt_sql}
+            """),
+            filt_params,
+        ).one()
+        total, null_pub, bad_pub, null_region = (int(row[0]), int(row[1]), int(row[2]), int(row[3]))
+
+    null_region_ratio = round(null_region / total, 4) if total else 0.0
+    gw_metrics: dict[str, Any] = {}
+    gw_failures: list[str] = []
+
+    if gateway_url and bearer:
+        headers = {"Authorization": f"Bearer {bearer}"}
+        st_sort, sort_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"query": {"kind": "notice"}, "sort": "published_desc", "page_size": 50},
+            headers=headers,
+        )
+        if st_sort != 200 or not isinstance(sort_body, dict):
+            gw_failures.append(f"published_desc HTTP {st_sort}")
+        else:
+            hits = sort_body.get("hits") or []
+            gw_null_pub = 0
+            saw_body_by_day: set[str] = set()
+            sort_inversions = 0
+            # Under valid same-day tie-break (non-estimated notice_body beats estimated fallback),
+            # once an estimated hit appears on day D, NO non-estimated notice_body hit may appear later on the same day D.
+            est_seen_by_day: set[str] = set()
+            for hit in hits:
+                s = hit.get("summary") or {}
+                pub = s.get("published_at")
+                if not isinstance(pub, str) or not pub:
+                    gw_null_pub += 1
+                    continue
+                try:
+                    dt = datetime.fromisoformat(pub.replace("Z", "+00:00"))
+                    day_cst = (dt + timedelta(hours=_CHINA_TZ_OFFSET_HOURS)).date().isoformat()
+                except ValueError:
+                    gw_null_pub += 1
+                    continue
+                est = bool(s.get("published_at_estimated"))
+                if est:
+                    est_seen_by_day.add(day_cst)
+                else:
+                    saw_body_by_day.add(day_cst)
+                    if day_cst in est_seen_by_day:
+                        sort_inversions += 1
+            gw_metrics["published_desc_checked"] = len(hits)
+            gw_metrics["published_desc_null_pub"] = gw_null_pub
+            gw_metrics["published_desc_same_day_inversions"] = sort_inversions
+            if gw_null_pub > 0:
+                gw_failures.append(f"published_desc returned {gw_null_pub} null published_at")
+            if sort_inversions > 0:
+                gw_failures.append(f"published_desc had {sort_inversions} same-day estimated inversions")
+
+        st_reg, reg_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"query": {"region": "100000"}, "page_size": 1},
+            headers=headers,
+        )
+        if st_reg != 200 or not isinstance(reg_body, dict):
+            gw_failures.append(f"region=100000 HTTP {st_reg}")
+        else:
+            reg_hits = reg_body.get("total_hits")
+            gw_metrics["region_100000_total_hits"] = reg_hits
+            if not isinstance(reg_hits, int) or reg_hits <= 0:
+                gw_failures.append(f"region=100000 total_hits={reg_hits}")
+
+    passed = (
+        null_pub == 0
+        and bad_pub == 0
+        and null_region_ratio < max_null_region_ratio
+        and not gw_failures
+    )
+    return {
+        "id": "INV-03",
+        "severity": "P0" if (null_pub or bad_pub) else "P1",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "active_notices": total,
+            "null_published_at_count": null_pub,
+            "invalid_or_future_published_at_count": bad_pub,
+            "null_region_code_count": null_region,
+            "null_region_code_ratio": null_region_ratio,
+            **gw_metrics,
+        },
+        "failures": gw_failures,
+    }
+
+
+def check_inv04_canon_and_org_dossiers(
+    dom_db,
+    ent_db=None,
+    *,
+    excluded_sources: set[str],
+    top_n: int = 500,
+    gateway_url: str | None = None,
+    bearer: str | None = None,
+    opensearch_url: str | None = None,
+    opensearch_index: str = "mq-public-procurement",
+) -> dict[str, Any]:
+    """INV-04 (P0/P1): Top-500 buyer/winner/candidate/brand hygiene + org_* lookup & dossier health."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    params = {**filt_params, "top_n": top_n}
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        top_buyers = [
+            r[0]
+            for r in conn.execute(
+                text(f"""
+                    SELECT c.buyer_name, count(*) AS cnt
+                    FROM dom_proc_notices_current c
+                    WHERE {filt_sql} AND c.buyer_name IS NOT NULL AND c.buyer_name <> ''
+                    GROUP BY c.buyer_name
+                    ORDER BY cnt DESC, c.buyer_name ASC
+                    LIMIT :top_n
+                """),
+                params,
+            ).all()
+        ]
+        top_winners = [
+            r[0]
+            for r in conn.execute(
+                text(f"""
+                    SELECT w, count(*) AS cnt
+                    FROM dom_proc_notices_current c
+                    CROSS JOIN LATERAL unnest(c.winner_names) AS w
+                    WHERE {filt_sql} AND w IS NOT NULL AND w <> ''
+                    GROUP BY w
+                    ORDER BY cnt DESC, w ASC
+                    LIMIT :top_n
+                """),
+                params,
+            ).all()
+        ]
+
+    top_candidates: list[str] = []
+    null_public_org_id = 0
+    bad_org_profiles: list[str] = []
+    if ent_db is not None:
+        ent_filt_sql, ent_filt_params = _active_source_filter(excluded_sources, alias="m")
+        with ent_db.tx() as ent_conn:
+            ent_conn.execute(text("SET TRANSACTION READ ONLY"))
+            top_candidates = [
+                r[0]
+                for r in ent_conn.execute(
+                    text(f"""
+                        WITH latest_versions AS (
+                            SELECT fact_id, max(fact_version) AS fv
+                            FROM ent_public_org_mentions
+                            GROUP BY fact_id
+                        )
+                        SELECT m.name_raw, count(*) AS cnt
+                        FROM ent_public_org_mentions m
+                        JOIN latest_versions lv
+                          ON lv.fact_id = m.fact_id AND lv.fv = m.fact_version
+                        WHERE {ent_filt_sql} AND m.role = 'candidate' AND m.name_raw <> ''
+                        GROUP BY m.name_raw
+                        ORDER BY cnt DESC, m.name_raw ASC
+                        LIMIT :top_n
+                    """),
+                    {**ent_filt_params, "top_n": top_n},
+                ).all()
+            ]
+            if _safe_table_exists(ent_conn, "public.ent_public_org_profiles"):
+                null_public_org_id = int(
+                    ent_conn.execute(
+                        text("SELECT count(*) FROM ent_public_org_profiles WHERE public_org_id IS NULL")
+                    ).scalar_one()
+                )
+                top_profiles = [
+                    r[0]
+                    for r in ent_conn.execute(
+                        text("""
+                            SELECT display_name
+                            FROM ent_public_org_profiles
+                            ORDER BY mention_count DESC, profile_key ASC
+                            LIMIT :top_n
+                        """),
+                        {"top_n": top_n},
+                    ).all()
+                ]
+                bad_org_profiles = check_org_list_hygiene(top_profiles)
+
+    gw_errors: list[str] = []
+    brand_counter: Counter[str] = Counter()
+    # Stream explicit item brands from active notices if no OpenSearch agg; merge OpenSearch brands.raw when available
+    if opensearch_url:
+        st_agg, agg_body = http_json(
+            "POST",
+            f"{opensearch_url.rstrip('/')}/{opensearch_index}/_search",
+            payload={
+                "size": 0,
+                "query": {"bool": {"filter": [{"term": {"ref.kind": "notice"}}, {"term": {"withdrawn": False}}]}},
+                "aggs": {"top_brands": {"terms": {"field": "brands.raw", "size": top_n}}},
+            },
+        )
+        if st_agg != 200 or not isinstance(agg_body, dict):
+            gw_errors.append(f"OpenSearch top_brands agg HTTP {st_agg}")
+        else:
+            for bucket in ((agg_body.get("aggregations") or {}).get("top_brands") or {}).get("buckets") or ():
+                if bucket.get("key"):
+                    brand_counter[str(bucket["key"])] += int(bucket.get("doc_count") or 1)
+    if not brand_counter:
+        bcursor = ""
+        while True:
+            with dom_db.tx() as dom_conn:
+                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                brows = dom_conn.execute(
+                    text(f"""
+                        SELECT c.fact_id, dv.content
+                        FROM dom_proc_notices_current c
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = c.fact_id AND dv.version = c.current_version
+                        WHERE {filt_sql} AND c.fact_id > :after
+                        ORDER BY c.fact_id ASC
+                        LIMIT :limit
+                    """),
+                    {**filt_params, "after": bcursor, "limit": BATCH_SIZE},
+                ).all()
+            if not brows:
+                break
+            for fid, content in brows:
+                bcursor = fid
+                if not isinstance(content, dict):
+                    continue
+                for lot in content.get("lots") or ():
+                    for item in lot.get("items") or ():
+                        b = item.get("brand") if isinstance(item, dict) else None
+                        if isinstance(b, dict) and isinstance(b.get("value"), str) and b["value"].strip():
+                            brand_counter[b["value"].strip()] += 1
+        brand_list = [b for b, _ in brand_counter.most_common(top_n)]
+    else:
+        brand_list = [b for b, _ in brand_counter.most_common(top_n)]
+
+    bad_buyers = check_org_list_hygiene(top_buyers)
+    bad_winners = check_org_list_hygiene(top_winners)
+    bad_candidates = check_org_list_hygiene(top_candidates)
+    brand_hygiene = check_brand_list_hygiene(brand_list)
+
+    gw_org_checks = 0
+    if gateway_url and bearer:
+        headers = {"Authorization": f"Bearer {bearer}"}
+        st_an, an_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search/analytics",
+            payload={"query": {"kind": "notice"}, "top_n": 30},
+            headers=headers,
+        )
+        if st_an != 200 or not isinstance(an_body, dict):
+            gw_errors.append(f"/v1/search/analytics HTTP {st_an}")
+        else:
+            for key_name, checker in (
+                ("top_buyers", check_org_list_hygiene),
+                ("top_winners", check_org_list_hygiene),
+                ("top_candidates", check_org_list_hygiene),
+            ):
+                vals = [b.get("value", "") for b in (an_body.get(key_name) or ()) if isinstance(b, dict)]
+                bad = checker(vals)
+                if bad:
+                    gw_errors.append(f"analytics.{key_name} junk: {bad[:5]}")
+            brand_vals = [b.get("value", "") for b in (an_body.get("top_brands") or ()) if isinstance(b, dict)]
+            bh = check_brand_list_hygiene(brand_vals)
+            if bh["junk_brands"] or bh["alias_splits"] or bh["unnormalized_aliases"]:
+                gw_errors.append(f"analytics.top_brands hygiene violation: {bh}")
+
+        # Verify org_* lookup & dossier endpoints (0 x 503, 200/404 only)
+        from urllib.parse import quote
+        probe_terms = ["华为"]
+        if top_winners:
+            probe_terms.append(top_winners[0][:12])
+        org_ids: list[str] = []
+        for term in probe_terms:
+            st_lk, lk_body = http_json(
+                "GET",
+                f"{gateway_url.rstrip('/')}/v1/organizations/lookup?q={quote(term)}&limit=5",
+                headers=headers,
+            )
+            gw_org_checks += 1
+            if st_lk != 200 or not isinstance(lk_body, dict):
+                gw_errors.append(f"organizations/lookup?q={term} HTTP {st_lk}")
+                continue
+            for item in lk_body.get("items") or ():
+                oid = item.get("org_id")
+                if isinstance(oid, str) and oid.startswith("org_") and oid not in org_ids:
+                    org_ids.append(oid)
+        for oid in org_ids[:5]:
+            st_obj, obj_body = http_json("GET", f"{gateway_url.rstrip('/')}/v1/objects/{oid}", headers=headers)
+            gw_org_checks += 1
+            if st_obj != 200 or not isinstance(obj_body, dict):
+                gw_errors.append(f"GET /v1/objects/{oid} HTTP {st_obj}")
+            for sec_name in ("registration", "won_history"):
+                st_sec, _ = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/objects/{oid}/sections/{sec_name}",
+                    headers=headers,
+                )
+                gw_org_checks += 1
+                if st_sec != 200:
+                    gw_errors.append(f"GET /v1/objects/{oid}/sections/{sec_name} HTTP {st_sec}")
+        st_404, _ = http_json(
+            "GET",
+            f"{gateway_url.rstrip('/')}/v1/objects/org_00000000000000000000000000",
+            headers=headers,
+        )
+        gw_org_checks += 1
+        if st_404 != 404:
+            gw_errors.append(f"GET unknown org_* expected 404, got {st_404}")
+
+    passed = (
+        not bad_buyers
+        and not bad_winners
+        and not bad_candidates
+        and not bad_org_profiles
+        and null_public_org_id == 0
+        and not brand_hygiene["junk_brands"]
+        and not brand_hygiene["alias_splits"]
+        and not brand_hygiene["unnormalized_aliases"]
+        and not gw_errors
+    )
+    return {
+        "id": "INV-04",
+        "severity": "P0" if gw_errors else "P1",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "top_buyers_checked": len(top_buyers),
+            "top_winners_checked": len(top_winners),
+            "top_candidates_checked": len(top_candidates),
+            "top_brands_checked": brand_hygiene["checked"],
+            "bad_buyers_count": len(bad_buyers),
+            "bad_winners_count": len(bad_winners),
+            "bad_candidates_count": len(bad_candidates),
+            "bad_org_profiles_count": len(bad_org_profiles),
+            "null_public_org_id_count": null_public_org_id,
+            "junk_brands_count": len(brand_hygiene["junk_brands"]),
+            "brand_alias_splits_count": len(brand_hygiene["alias_splits"]),
+            "unnormalized_brand_aliases_count": len(brand_hygiene["unnormalized_aliases"]),
+            "gateway_org_checks": gw_org_checks,
+        },
+        "samples": {
+            "bad_buyers": bad_buyers[:10],
+            "bad_winners": bad_winners[:10],
+            "bad_candidates": bad_candidates[:10],
+            "bad_org_profiles": bad_org_profiles[:10],
+            "brand_hygiene": brand_hygiene,
+            "gateway_errors": gw_errors,
+        },
+    }
+
+
+def check_inv05_yield_and_classification(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    min_buyer_yield: float = 0.75,
+    min_pcat_yield: float = 0.70,
+    min_award_priced_yield: float = 0.60,
+) -> dict[str, Any]:
+    """INV-05 (P1): Structured yields, works/goods classification precision, and amount sanity."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        agg = conn.execute(
+            text(f"""
+                SELECT
+                    count(*) AS total,
+                    count(*) FILTER (WHERE c.buyer_name IS NOT NULL AND c.buyer_name <> '') AS with_buyer,
+                    count(*) FILTER (WHERE c.procurement_category IS NOT NULL AND c.procurement_category <> '') AS with_pcat,
+                    count(*) FILTER (WHERE c.notice_type = 'award') AS awards,
+                    count(*) FILTER (
+                        WHERE c.notice_type = 'award'
+                          AND c.award_amount_cny IS NOT NULL
+                          AND c.award_amount_cny > 0
+                    ) AS priced_awards,
+                    count(*) FILTER (
+                        WHERE c.budget_cny < 0 OR c.award_amount_cny < 0
+                           OR c.budget_cny > 1000000000000 OR c.award_amount_cny > 1000000000000
+                    ) AS amount_outliers
+                FROM dom_proc_notices_current c
+                WHERE {filt_sql}
+            """),
+            filt_params,
+        ).one()
+        total, with_buyer, with_pcat, awards, priced_awards, amount_outliers = [int(x) for x in agg]
+
+    works_leak_samples: list[dict[str, str]] = []
+    sw_services_leak_samples: list[dict[str, str]] = []
+    cursor = ""
+    while True:
+        with dom_db.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text(f"""
+                    SELECT c.fact_id, c.procurement_category, c.title, c.categories
+                    FROM dom_proc_notices_current c
+                    WHERE {filt_sql}
+                      AND c.procurement_category IN ('works', 'services')
+                      AND c.fact_id > :after
+                    ORDER BY c.fact_id ASC
+                    LIMIT :limit
+                """),
+                {**filt_params, "after": cursor, "limit": BATCH_SIZE},
+            ).all()
+        if not rows:
+            break
+        for fid, pcat, title, cats in rows:
+            cursor = fid
+            recomputed = normalize_procurement_category(pcat, title or "", list(cats or ()))
+            if pcat == "works" and recomputed != "works":
+                if len(works_leak_samples) < 20:
+                    works_leak_samples.append({"fact_id": fid, "title": title, "expected": str(recomputed)})
+            elif pcat == "services" and recomputed == "goods":
+                if len(sw_services_leak_samples) < 20:
+                    sw_services_leak_samples.append({"fact_id": fid, "title": title, "expected": str(recomputed)})
+
+    buyer_yield = round(with_buyer / total, 4) if total else 1.0
+    pcat_yield = round(with_pcat / total, 4) if total else 1.0
+    award_priced_yield = round(priced_awards / awards, 4) if awards else 1.0
+
+    passed = (
+        amount_outliers == 0
+        and not works_leak_samples
+        and not sw_services_leak_samples
+        and buyer_yield >= min_buyer_yield
+        and pcat_yield >= min_pcat_yield
+        and award_priced_yield >= min_award_priced_yield
+    )
+    return {
+        "id": "INV-05",
+        "severity": "P1",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "active_notices": total,
+            "buyer_yield": buyer_yield,
+            "procurement_category_yield": pcat_yield,
+            "award_count": awards,
+            "award_priced_yield": award_priced_yield,
+            "amount_outliers": amount_outliers,
+            "works_leakage_count": len(works_leak_samples),
+            "packaged_software_services_leak_count": len(sw_services_leak_samples),
+        },
+        "samples": {
+            "works_leakage": works_leak_samples,
+            "packaged_software_services_leak": sw_services_leak_samples,
+        },
+    }
+
+
+def check_inv06_rights_access_and_watches(
+    *,
+    packs_dir: str | Path,
+    acq_db=None,
+    search_db=None,
+    opensearch_url: str | None = None,
+    opensearch_index: str = "mq-public-procurement",
+) -> dict[str, Any]:
+    """INV-06 (P0): Zero revoked/staged source leaks, clean deferred_access_review discovery, zero stale watches."""
+    _active_sources, staged_sources = load_source_catalog_sets(packs_dir)
+    revoked_sources: set[str] = set()
+    if acq_db is not None:
+        with acq_db.tx() as acq_conn:
+            acq_conn.execute(text("SET TRANSACTION READ ONLY"))
+            if _safe_table_exists(acq_conn, "acq_rights.public_source_state"):
+                revoked_sources = {
+                    r[0]
+                    for r in acq_conn.execute(
+                        text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                    ).all()
+                }
+    forbidden_sources = sorted(staged_sources | revoked_sources)
+
+    leaked_os_sources: dict[str, int] = {}
+    if opensearch_url and forbidden_sources:
+        st_os, os_body = http_json(
+            "POST",
+            f"{opensearch_url.rstrip('/')}/{opensearch_index}/_search",
+            payload={
+                "size": 0,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"withdrawn": False}},
+                            {"terms": {"source_ids": forbidden_sources}},
+                        ]
+                    }
+                },
+                "aggs": {"by_source": {"terms": {"field": "source_ids", "size": len(forbidden_sources)}}},
+            },
+        )
+        if st_os != 200 or not isinstance(os_body, dict):
+            leaked_os_sources["__opensearch_error__"] = st_os
+        else:
+            for b in ((os_body.get("aggregations") or {}).get("by_source") or {}).get("buckets") or ():
+                if int(b.get("doc_count") or 0) > 0 and b.get("key") in forbidden_sources:
+                    leaked_os_sources[str(b["key"])] = int(b["doc_count"])
+
+    stale_watches: list[dict[str, str]] = []
+    if search_db is not None:
+        with reqctx.use(reqctx.service("detection")), search_db.tx() as sconn:
+            sconn.execute(text("SET TRANSACTION READ ONLY"))
+            if _safe_table_exists(sconn, "public.sea_saved_watches"):
+                for wid, wname in sconn.execute(
+                    text("""
+                        SELECT id, name FROM sea_saved_watches
+                        WHERE name LIKE '[R%' OR name LIKE '[INV-GATE%'
+                        LIMIT 20
+                    """)
+                ).all():
+                    stale_watches.append({"id": wid, "name": wname})
+
+    discovery_violations: list[dict[str, str]] = []
+    discovery_dir = Path(packs_dir) / "information_domains/procurement/discovery"
+    deferred_count = 0
+    if discovery_dir.is_dir():
+        for yml in sorted(discovery_dir.glob("*.yaml")):
+            loaded = yaml.safe_load(yml.read_text(encoding="utf-8")) or {}
+            portals = loaded.get("portals") or loaded.get("entries") or ()
+            for p in portals:
+                if not isinstance(p, dict) or p.get("status") != "deferred_access_review":
+                    continue
+                deferred_count += 1
+                pid = str(p.get("portal_id") or yml.name)
+                tech = p.get("tech") or {}
+                probes = p.get("probes") or {}
+                if tech.get("access_mode") != "auth_or_challenge_gated":
+                    discovery_violations.append({"portal_id": pid, "issue": "access_mode != auth_or_challenge_gated"})
+                if not probes.get("blocker_reason"):
+                    discovery_violations.append({"portal_id": pid, "issue": "missing blocker_reason"})
+                if not probes.get("recheck_after"):
+                    discovery_violations.append({"portal_id": pid, "issue": "missing recheck_after"})
+
+    passed = not leaked_os_sources and not stale_watches and not discovery_violations
+    return {
+        "id": "INV-06",
+        "severity": "P0",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "revoked_sources": len(revoked_sources),
+            "staged_sources": len(staged_sources),
+            "opensearch_leaked_sources": len(leaked_os_sources),
+            "stale_test_watches": len(stale_watches),
+            "deferred_access_review_portals": deferred_count,
+            "discovery_violations": len(discovery_violations),
+        },
+        "samples": {
+            "leaked_os_sources": leaked_os_sources,
+            "stale_watches": stale_watches,
+            "discovery_violations": discovery_violations[:20],
+        },
+    }
+
+
+def check_inv07_parity_replay_and_smoke(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    max_parity_drift: int = 0,
+    cross_surface_samples: int = 100,
+    replay_status_json: str | Path | None = None,
+    search_db=None,
+    opensearch_url: str | None = None,
+    opensearch_index: str = "mq-public-procurement",
+    gateway_url: str | None = None,
+    bearer: str | None = None,
+) -> dict[str, Any]:
+    """INV-07 (P0/P1): PG <-> OS <-> Gateway parity, replay conflict=0/gaps=[], 100 cross-surface checks & cold-start smoke."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        pg_active_count = int(
+            conn.execute(
+                text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
+                filt_params,
+            ).scalar_one()
+        )
+
+    failures: list[str] = []
+    os_active_count: int | None = None
+    gw_active_count: int | None = None
+    replay_conflicts: int | None = None
+    replay_gaps: int | None = None
+
+    if replay_status_json:
+        rstat = json.loads(Path(replay_status_json).read_text(encoding="utf-8"))
+        gaps = rstat.get("gaps") or []
+        replay_gaps = len(gaps)
+        replay_conflicts = sum(1 for g in gaps if isinstance(g, dict) and g.get("outcome") == "conflict")
+        if gaps:
+            failures.append(f"replay-status reported {len(gaps)} gap(s): {gaps[:3]}")
+
+    if search_db is not None:
+        with search_db.tx() as sconn:
+            sconn.execute(text("SET TRANSACTION READ ONLY"))
+            if _safe_table_exists(sconn, "public.sea_public_delivery"):
+                c_count = int(
+                    sconn.execute(
+                        text("SELECT count(*) FROM sea_public_delivery WHERE outcome = 'conflict'")
+                    ).scalar_one()
+                )
+                replay_conflicts = max(replay_conflicts or 0, c_count)
+                if c_count > 0:
+                    failures.append(f"sea_public_delivery has {c_count} conflict rows")
+
+    if opensearch_url:
+        st_os, os_body = http_json(
+            "POST",
+            f"{opensearch_url.rstrip('/')}/{opensearch_index}/_count",
+            payload={"query": {"bool": {"filter": [{"term": {"ref.kind": "notice"}}, {"term": {"withdrawn": False}}]}}},
+        )
+        if st_os != 200 or not isinstance(os_body, dict) or "count" not in os_body:
+            failures.append(f"OpenSearch _count HTTP {st_os}")
+        else:
+            os_active_count = int(os_body["count"])
+            if abs(os_active_count - pg_active_count) > max_parity_drift:
+                failures.append(f"PG ({pg_active_count}) != OpenSearch ({os_active_count})")
+
+    cross_checked = 0
+    null_total_hits = 0
+    if gateway_url and bearer:
+        headers = {"Authorization": f"Bearer {bearer}"}
+        st_an, an_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search/analytics",
+            payload={"query": {"kind": "notice"}, "top_n": 10},
+            headers=headers,
+        )
+        if st_an != 200 or not isinstance(an_body, dict):
+            failures.append(f"/v1/search/analytics HTTP {st_an}")
+        else:
+            gw_active_count = int(an_body.get("total_notices") or 0)
+            if abs(gw_active_count - pg_active_count) > max_parity_drift:
+                failures.append(f"PG ({pg_active_count}) != Gateway analytics ({gw_active_count})")
+
+        # 1) Cross-surface consistency on up to cross_surface_samples hits (0 total_hits: null)
+        cursor_tok: str | None = None
+        sampled_hits: list[dict[str, Any]] = []
+        while len(sampled_hits) < cross_surface_samples:
+            req_body: dict[str, Any] = {"query": {"kind": "notice"}, "page_size": 50}
+            if cursor_tok:
+                req_body["cursor"] = cursor_tok
+            st_s, s_body = http_json("POST", f"{gateway_url.rstrip('/')}/v1/search", payload=req_body, headers=headers)
+            if st_s != 200 or not isinstance(s_body, dict):
+                failures.append(f"POST /v1/search HTTP {st_s}")
+                break
+            if s_body.get("total_hits") is None:
+                null_total_hits += 1
+            batch_hits = s_body.get("hits") or []
+            if not batch_hits:
+                break
+            sampled_hits.extend(batch_hits)
+            cursor_tok = s_body.get("next_cursor")
+            if not cursor_tok:
+                break
+
+        for hit in sampled_hits[:cross_surface_samples]:
+            ref = hit.get("ref") or {}
+            ntc_id = ref.get("id")
+            summary = hit.get("summary") or {}
+            pp_id = summary.get("project_id")
+            ev_id = summary.get("primary_evidence_id") or hit.get("evidence_ref")
+            cross_checked += 1
+            if isinstance(pp_id, str) and pp_id.startswith("pp_"):
+                st_sum, sum_body = http_json(
+                    "GET", f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/summary", headers=headers
+                )
+                if st_sum != 200 or not isinstance(sum_body, dict):
+                    failures.append(f"GET /v1/objects/{pp_id}/sections/summary HTTP {st_sum}")
+                    break
+                st_lots, _ = http_json(
+                    "GET", f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/lots", headers=headers
+                )
+                if st_lots != 200:
+                    failures.append(f"GET /v1/objects/{pp_id}/sections/lots HTTP {st_lots}")
+                    break
+            if isinstance(ntc_id, str) and ntc_id.startswith("ntc_"):
+                st_n, n_body = http_json("GET", f"{gateway_url.rstrip('/')}/v1/notices/{ntc_id}", headers=headers)
+                if st_n != 200 or not isinstance(n_body, dict) or n_body.get("notice_id") != ntc_id:
+                    failures.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
+                    break
+            if isinstance(ev_id, str) and ev_id.startswith("ev_"):
+                st_e, e_body = http_json("GET", f"{gateway_url.rstrip('/')}/v1/evidence/{ev_id}", headers=headers)
+                src = (e_body.get("source") or {}) if isinstance(e_body, dict) else {}
+                if st_e != 200 or not isinstance(src.get("url"), str) or not src["url"].strip():
+                    failures.append(f"GET /v1/evidence/{ev_id} HTTP {st_e} source.url={src.get('url')!r}")
+                    break
+        if null_total_hits > 0:
+            failures.append(f"observed {null_total_hits} responses with total_hits: null")
+
+        # 2) Cold-start contract smoke suite
+        st_oa, oa_body = http_json("GET", f"{gateway_url.rstrip('/')}/openapi.json", headers=headers)
+        if st_oa != 200 or not isinstance(oa_body, dict) or "/v1/search" not in (oa_body.get("paths") or {}):
+            failures.append(f"GET /openapi.json failed ({st_oa})")
+
+        st_bool, bool_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"query": {"text": "(公安部 OR 财政部) AND 服务器"}, "page_size": 5},
+            headers=headers,
+        )
+        if st_bool != 200 or not isinstance(bool_body, dict) or bool_body.get("total_hits") is None:
+            failures.append(f"boolean AST search failed ({st_bool})")
+
+        st_kw1, kw1_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"query": {"keywords_any": ["CT OR 核磁"]}, "page_size": 5},
+            headers=headers,
+        )
+        st_kw2, kw2_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"query": {"keywords_any": ["CT", "核磁"]}, "page_size": 5},
+            headers=headers,
+        )
+        if st_kw1 != 200 or st_kw2 != 200 or (kw1_body or {}).get("total_hits") != (kw2_body or {}).get("total_hits"):
+            failures.append("keywords_any ['CT OR 核磁'] diverged from ['CT', '核磁']")
+
+        st_sme, sme_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"query": {"sme_reserved": False}, "page_size": 20},
+            headers=headers,
+        )
+        if st_sme != 200 or not isinstance(sme_body, dict):
+            failures.append(f"sme_reserved:false HTTP {st_sme}")
+        else:
+            null_sme = sum(1 for h in (sme_body.get("hits") or ()) if (h.get("summary") or {}).get("sme_reserved") is not False)
+            if null_sme > 0:
+                failures.append(f"sme_reserved:false leaked {null_sme} null/true hits")
+
+        # 3) SavedSearchWatch create -> PATCH merge -> DELETE cleanup
+        watch_id: str | None = None
+        try:
+            st_wc, wc_body = http_json(
+                "POST",
+                f"{gateway_url.rstrip('/')}/v1/search/watches",
+                payload={"name": _WATCH_SMOKE_NAME, "query": {"regions": ["330000"], "keywords_any": ["CT"]}},
+                headers=headers,
+            )
+            if st_wc != 201 or not isinstance(wc_body, dict) or not wc_body.get("id"):
+                failures.append(f"POST /v1/search/watches failed ({st_wc})")
+            else:
+                watch_id = str(wc_body["id"])
+                st_wp, wp_body = http_json(
+                    "PATCH",
+                    f"{gateway_url.rstrip('/')}/v1/search/watches/{watch_id}",
+                    payload={"query": {"min_amount_cny": 100000}},
+                    headers=headers,
+                )
+                pq = (wp_body or {}).get("query") or {} if isinstance(wp_body, dict) else {}
+                if st_wp != 200 or pq.get("regions") != ["330000"] or pq.get("keywords_any") != ["CT"] or pq.get("min_amount_cny") != 100000:
+                    failures.append(f"PATCH /v1/search/watches did not preserve omitted fields: status={st_wp} query={pq}")
+        finally:
+            if watch_id:
+                http_json("DELETE", f"{gateway_url.rstrip('/')}/v1/search/watches/{watch_id}", headers=headers)
+
+    return {
+        "id": "INV-07",
+        "severity": "P0" if failures else "P1",
+        "status": "PASS" if not failures else "FAIL",
+        "metrics": {
+            "pg_active_notices": pg_active_count,
+            "opensearch_active_notices": os_active_count,
+            "gateway_active_notices": gw_active_count,
+            "replay_conflicts": replay_conflicts,
+            "replay_gaps": replay_gaps,
+            "cross_surface_checked": cross_checked,
+            "null_total_hits": null_total_hits,
+        },
+        "failures": failures,
+    }
+
+
+def run_invariant_gate(
+    *,
+    dom_dsn: str,
+    evd_dsn: str,
+    ent_dsn: str | None = None,
+    acq_dsn: str | None = None,
+    search_dsn: str | None = None,
+    opensearch_url: str | None = None,
+    opensearch_index: str = "mq-public-procurement",
+    gateway_url: str | None = None,
+    bearer_token: str | None = None,
+    replay_status_json: str | Path | None = None,
+    packs_dir: str | Path = "packs",
+    cross_surface_samples: int = 100,
+    top_n_hygiene: int = 500,
+    max_null_region_ratio: float = 0.01,
+    max_parity_drift: int = 0,
+    require_clusters: bool = False,
+    strict_all: bool = False,
+) -> dict[str, Any]:
+    """Run INV-01..INV-07 and return a structured scorecard dict."""
+    dom_db = open_pg_database(dom_dsn)
+    evd_db = open_pg_database(evd_dsn)
+    ent_db = open_pg_database(ent_dsn) if ent_dsn else None
+    acq_db = open_pg_database(acq_dsn) if acq_dsn else None
+    search_db = open_pg_database(search_dsn) if search_dsn else None
+
+    try:
+        with reqctx.use(reqctx.service("mq-invariant-gate")):
+            _active, staged_sources = load_source_catalog_sets(packs_dir)
+            revoked_sources: set[str] = set()
+            if acq_db is not None:
+                with acq_db.tx() as acq_conn:
+                    acq_conn.execute(text("SET TRANSACTION READ ONLY"))
+                    if _safe_table_exists(acq_conn, "acq_rights.public_source_state"):
+                        revoked_sources = {
+                            r[0]
+                            for r in acq_conn.execute(
+                                text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                            ).all()
+                        }
+            excluded = staged_sources | revoked_sources
+
+            results = [
+                check_inv01_evidence_integrity(dom_db, evd_db),
+                check_inv02_clustering_hygiene(dom_db, excluded_sources=excluded, require_clusters=require_clusters),
+                check_inv03_temporal_and_regions(
+                    dom_db,
+                    excluded_sources=excluded,
+                    max_null_region_ratio=max_null_region_ratio,
+                    gateway_url=gateway_url,
+                    bearer=bearer_token,
+                ),
+                check_inv04_canon_and_org_dossiers(
+                    dom_db,
+                    ent_db,
+                    excluded_sources=excluded,
+                    top_n=top_n_hygiene,
+                    gateway_url=gateway_url,
+                    bearer=bearer_token,
+                    opensearch_url=opensearch_url,
+                    opensearch_index=opensearch_index,
+                ),
+                check_inv05_yield_and_classification(dom_db, excluded_sources=excluded),
+                check_inv06_rights_access_and_watches(
+                    packs_dir=packs_dir,
+                    acq_db=acq_db,
+                    search_db=search_db,
+                    opensearch_url=opensearch_url,
+                    opensearch_index=opensearch_index,
+                ),
+                check_inv07_parity_replay_and_smoke(
+                    dom_db,
+                    excluded_sources=excluded,
+                    max_parity_drift=max_parity_drift,
+                    cross_surface_samples=cross_surface_samples,
+                    replay_status_json=replay_status_json,
+                    search_db=search_db,
+                    opensearch_url=opensearch_url,
+                    opensearch_index=opensearch_index,
+                    gateway_url=gateway_url,
+                    bearer=bearer_token,
+                ),
+            ]
+    finally:
+        for d in (dom_db, evd_db, ent_db, acq_db, search_db):
+            if d is not None:
+                d.close()
+
+    failed = [r["id"] for r in results if r["status"] == "FAIL"]
+    skipped = [r["id"] for r in results if r["status"] == "SKIP"]
+    if strict_all and (not opensearch_url or not gateway_url or not bearer_token or skipped):
+        verdict = "FAIL"
+    elif failed:
+        verdict = "FAIL"
+    else:
+        verdict = "PASS"
+
+    return {
+        "verdict": verdict,
+        "peak_rss_mb": peak_rss_mb(),
+        "failed_invariants": failed,
+        "skipped_invariants": skipped,
+        "invariants": results,
+    }
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        f"# MiaoQia Corpus Invariant Gate Report — `{report['verdict']}`",
+        "",
+        f"- **Peak RSS**: `{report['peak_rss_mb']} MiB`",
+        f"- **Failed Invariants**: `{report['failed_invariants'] or 'none'}`",
+        f"- **Skipped Invariants**: `{report['skipped_invariants'] or 'none'}`",
+        "",
+        "| ID | Severity | Status | Key Metrics |",
+        "| :--- | :--- | :--- | :--- |",
+    ]
+    for inv in report["invariants"]:
+        metrics_str = ", ".join(f"{k}={v}" for k, v in list((inv.get("metrics") or {}).items())[:6])
+        lines.append(f"| `{inv['id']}` | {inv['severity']} | **{inv['status']}** | {metrics_str} |")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    import os
+
+    ap = argparse.ArgumentParser(prog="mq-invariant-gate", description=__doc__)
+    ap.add_argument("--dom-dsn", default=os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN"))
+    ap.add_argument("--evd-dsn", default=os.environ.get("MIAOQIA_EVIDENCE_DB_DSN"))
+    ap.add_argument("--ent-dsn", default=os.environ.get("MIAOQIA_ENTITY_GRAPH_DB_DSN"))
+    ap.add_argument("--acq-dsn", default=os.environ.get("MIAOQIA_ACQUISITION_DB_DSN"))
+    ap.add_argument("--search-dsn", default=os.environ.get("MIAOQIA_SEARCH_DB_DSN"))
+    ap.add_argument("--opensearch-url", default=os.environ.get("MIAOQIA_OPENSEARCH_URL"))
+    ap.add_argument("--opensearch-index", default="mq-public-procurement")
+    ap.add_argument("--gateway-url", default=os.environ.get("MIAOQIA_GATEWAY_URL"))
+    ap.add_argument("--bearer-token")
+    ap.add_argument("--bearer-file")
+    ap.add_argument("--replay-status-json", type=Path)
+    ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
+    ap.add_argument("--cross-surface-samples", type=int, default=100)
+    ap.add_argument("--top-n-hygiene", type=int, default=500)
+    ap.add_argument("--max-null-region-ratio", type=float, default=0.01)
+    ap.add_argument("--max-parity-drift", type=int, default=0)
+    ap.add_argument("--require-clusters", action="store_true")
+    ap.add_argument("--strict-all", action="store_true")
+    ap.add_argument("--json-out", type=Path)
+    ap.add_argument("--markdown-out", type=Path)
+    args = ap.parse_args(argv)
+
+    if not args.dom_dsn or not args.evd_dsn:
+        print("--dom-dsn and --evd-dsn (or env vars) are required", file=sys.stderr)
+        return 2
+
+    bearer = resolve_bearer(args.bearer_token, args.bearer_file)
+    try:
+        report = run_invariant_gate(
+            dom_dsn=args.dom_dsn,
+            evd_dsn=args.evd_dsn,
+            ent_dsn=args.ent_dsn,
+            acq_dsn=args.acq_dsn,
+            search_dsn=args.search_dsn,
+            opensearch_url=args.opensearch_url,
+            opensearch_index=args.opensearch_index,
+            gateway_url=args.gateway_url,
+            bearer_token=bearer,
+            replay_status_json=args.replay_status_json,
+            packs_dir=args.packs,
+            cross_surface_samples=args.cross_surface_samples,
+            top_n_hygiene=args.top_n_hygiene,
+            max_null_region_ratio=args.max_null_region_ratio,
+            max_parity_drift=args.max_parity_drift,
+            require_clusters=args.require_clusters,
+            strict_all=args.strict_all,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"mq-invariant-gate failed: {exc}", file=sys.stderr)
+        return 2
+
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(rendered + "\n", encoding="utf-8")
+    if args.markdown_out:
+        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_out.write_text(render_markdown(report), encoding="utf-8")
+    print(rendered)
+    return 0 if report["verdict"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

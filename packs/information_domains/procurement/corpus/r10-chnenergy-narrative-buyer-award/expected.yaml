@@ -1,0 +1,13 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: award
+    /project_code/value: CEZB-2026-9901
+    /buyer/name_raw: 国家能源集团宁夏煤业有限责任公司
+    /lots/0/bid_results/0/bidder/name_raw: 宁夏智控装备制造有限公司
+    /lots/0/bid_results/0/is_winner: true
+  absent:
+  - /award_amount
+  - /lots/0/bid_results/0/price
+  canon_checks:
+    clean_orgs_all_valid: true

@@ -93,3 +93,19 @@ def test_find_labeled_skips_attachment_deferral_when_real_value_later():
         ],
     })
     assert doc_only_defer.find_labeled(["采购人"]).text == "详见附件"
+
+
+def test_find_labeled_cross_block_sibling():
+    doc = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "供应商（乙方）："},
+            {"index": 1, "kind": "paragraph", "text": "上海云盾信息技术有限公司"},
+            {"index": 2, "kind": "paragraph", "text": "合同金额："},
+            {"index": 3, "kind": "paragraph", "text": "248.6万元"},
+        ],
+    })
+    assert doc.find_labeled(["供应商（乙方）"]).text == "上海云盾信息技术有限公司"
+    assert doc.find_labeled(["合同金额"]).text == "248.6万元"

@@ -39,6 +39,7 @@ from .taxonomy import (
     filter_blocked_categories,
     is_blocked_medical_title,
     is_non_medical_equipment_notice,
+    is_pure_ancillary_title,
     is_pure_guard_notice,
     map_evaluation_method,
     map_method,
@@ -48,6 +49,7 @@ from .taxonomy import (
     map_subject_category,
     map_trading_system,
     normalize_methods_slice,
+    normalize_procurement_category,
 )
 
 __all__ = [
@@ -68,6 +70,7 @@ __all__ = [
     "is_junk_brand",
     "is_junk_org",
     "is_non_medical_equipment_notice",
+    "is_pure_ancillary_title",
     "is_pure_guard_notice",
     "is_six_digits",
     "load_bundle",
@@ -80,6 +83,7 @@ __all__ = [
     "map_trading_system",
     "normalize_brand",
     "normalize_methods_slice",
+    "normalize_procurement_category",
     "normalize_regions_slice",
     "normalize_watch_region_list",
     "org_match_key",

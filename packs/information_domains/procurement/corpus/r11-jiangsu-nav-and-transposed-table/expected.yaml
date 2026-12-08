@@ -1,0 +1,18 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: award
+    /title/value: 南京市江宁区智慧校园服务器采购中标公告
+    /buyer/name_raw: 南京市江宁区教育局
+    /lots/0/bid_results/0/bidder/name_raw: 江苏启航系统集成有限公司
+    /lots/0/bid_results/0/price/value: '1864000'
+  forbid_values:
+    /title/value:
+    - 首页
+    - 交易信息
+    /lots/*/bid_results/*/bidder/name_raw:
+    - 中标供应商
+    - 首页
+  canon_checks:
+    procurement_category: goods
+    clean_orgs_all_valid: true

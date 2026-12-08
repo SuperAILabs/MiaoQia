@@ -1,0 +1,20 @@
+facts:
+- fact_type: tendering.notice
+  fields:
+    /notice_type: tender
+    /project_code/value: ZJ-ATT-2026-018
+    /buyer/name_raw: 浙江省交通规划设计研究院
+    /agency/name_raw: 浙江省成套招标代理有限公司
+    /budget/value: '4200000'
+    /max_price/value: '4000000'
+  forbid_values:
+    /buyer/name_raw:
+    - 详见附件
+    - 请见附件
+    /project_code/value:
+    - 详见附件
+    - 请见附件
+  canon_checks:
+    pipeline_version: doc.html_att@1.0.0
+    procurement_category: goods
+    clean_orgs_all_valid: true
