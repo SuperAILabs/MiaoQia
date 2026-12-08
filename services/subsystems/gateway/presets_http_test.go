@@ -15,6 +15,7 @@ import (
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
 	customercontext "github.com/superailabs/miaoqia/services/subsystems/customercontext/api"
+	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/internal/bff"
 )
 
@@ -124,5 +125,75 @@ func TestLoadPresetsFailClosedWhenExplicitlySetAndHTTPNoStore(t *testing.T) {
 	mux.ServeHTTP(rec401, req401)
 	if rec401.Code != http.StatusUnauthorized || rec401.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("401 check failed: status=%d cache-control=%q", rec401.Code, rec401.Header().Get("Cache-Control"))
+	}
+}
+
+type stubHTTPRoutesPublic struct {
+	api.NotWired
+	lookupFn func(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, error)
+}
+
+func (s stubHTTPRoutesPublic) LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, error) {
+	return s.lookupFn(ctx, query, name, uscc, limit)
+}
+
+type stubHTTPRoutesEntitlements struct {
+	covered bool
+}
+
+func (s stubHTTPRoutesEntitlements) Covered(context.Context, api.Object) (bool, error) {
+	return s.covered, nil
+}
+
+func TestPublicRoutesMountsLookupOrganizations(t *testing.T) {
+	asOf := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	svc := &bff.Service{
+		Authz:        stubPresetAuthorizer(func(authz.Request) (bool, error) { return true, nil }),
+		Entitlements: stubHTTPRoutesEntitlements{covered: true},
+		Public: stubHTTPRoutesPublic{
+			lookupFn: func(_ context.Context, query, _, _ string, _ int) ([]api.OrganizationLookupItem, error) {
+				return []api.OrganizationLookupItem{{
+					OrgID:             "org_01JAAAAAAAAAAAAAAAAAAAAAAA",
+					Name:              "华为技术有限公司",
+					USCC:              "914403001922038216",
+					IdentityBasis:     "uscc",
+					RegistryConfirmed: true,
+					MentionCount:      4,
+					AwardCount:        2,
+					BuyerCount:        0,
+					LastSeenAt:        &asOf,
+				}}, nil
+			},
+		},
+	}
+	pub, err := gw.NewServer(&bff.Server{Service: svc}, gw.WithErrorHandler(bff.WriteProtocolError))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mountPublicRoutes(mux, pub)
+
+	userCtx := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/organizations/lookup?q=%E5%8D%8E%E4%B8%BA&limit=5", nil).WithContext(userCtx)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/organizations/lookup expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var out gw.OrganizationLookupResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Items) != 1 || out.Items[0].Name != "华为技术有限公司" {
+		t.Fatalf("unexpected lookup response: err=%v out=%+v", err, out)
+	}
+
+	req400 := httptest.NewRequest(http.MethodGet, "/v1/organizations/lookup", nil).WithContext(userCtx)
+	rec400 := httptest.NewRecorder()
+	mux.ServeHTTP(rec400, req400)
+	if rec400.Code != http.StatusBadRequest {
+		t.Fatalf("GET /v1/organizations/lookup without criteria expected 400, got %d", rec400.Code)
 	}
 }

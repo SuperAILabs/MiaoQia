@@ -63,6 +63,17 @@ func (UnimplementedHandler) ListSearchPresets(ctx context.Context, params ListSe
 	return r, ht.ErrNotImplemented
 }
 
+// LookupOrganizations implements lookupOrganizations operation.
+//
+// 按名称、常见简称别名或统一社会信用代码从已接入的公开组织档案中检索匹配的
+// org_* 对象标识及基础提及计数， 便于随后跳转至 GET /v1/objects/{orgID}
+// 与各组织分区；仅返回调用方有权查看的公共来源记录，不返回内部来源标签。.
+//
+// GET /v1/organizations/lookup
+func (UnimplementedHandler) LookupOrganizations(ctx context.Context, params LookupOrganizationsParams) (r *OrganizationLookupResponse, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // ResolveEvidence implements resolveEvidence operation.
 //
 // 经 evidence

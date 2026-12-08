@@ -795,3 +795,116 @@ def test_wave7b_views_prefer_max_price_display_and_suppress_tiny_budget():
     assert u_wk["display"]["amount_cny"] == 728087300
 
 
+def test_queries_org_mention_facts_batch_real_pg(plane):
+    """Real-PG verification of Queries.org_mention_facts_batch filtering, classification, cutoff, and cluster linking."""
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.kernel import ids
+
+    _, dom_db, _, _, _ = plane
+    q = Queries(dom_db)
+    t_early = datetime(2026, 11, 10, 1, 0, tzinfo=timezone.utc)
+    t_late = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
+
+    f_pub = ids.new("ntc")
+    f_nonpub = ids.new("ntc")
+    f_wrongsrc = ids.new("ntc")
+    pp_id = ids.new("pp")
+    snp_id = ids.new("snp")
+    exr_id = ids.new("exr")
+
+    pub_doc = {
+        "id": f_pub,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "notice_type": "award",
+        "title": {"value": "螺旋CT采购中标公告"},
+        "published_at": {"value": "2026-11-09T08:00:00Z"},
+        "location": {"code": "330106"},
+        "award_amount": {"value": "3200000", "currency": "CNY"},
+        "lots": [{"lot_key": "1", "items": [{"categories": [{"code": "medical_equipment"}], "brand_required": {"value": "UIH"}}]}],
+    }
+    nonpub_doc = {**pub_doc, "id": f_nonpub, "classification": "restricted"}
+    wrongsrc_doc = {**pub_doc, "id": f_wrongsrc}
+
+    with reqctx.use(reqctx.service("org-mention-test")), dom_db.tx() as conn:
+        for fid, src, doc, tags, rec_at in (
+            (f_pub, "zhejiang-zfcg", pub_doc, ["public:zhejiang-zfcg"], t_early),
+            (f_nonpub, "zhejiang-zfcg", nonpub_doc, ["public:zhejiang-zfcg"], t_early),
+            (f_wrongsrc, "other-source", wrongsrc_doc, ["public:other-source"], t_late),
+        ):
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                    VALUES (:fid, 'INF-PROC', 'tendering.notice', :src, :sk, 0, 1)
+                """),
+                {"fid": fid, "src": src, "sk": f"notice:{fid}"},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions(
+                        fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref,
+                        changed_fields, rights_tags, observed_at, recorded_at
+                    ) VALUES (
+                        :fid, 1, CAST(:content AS jsonb), :vh, '1.3.0', :snp, :exr,
+                        '["/title"]'::jsonb, CAST(:tags AS jsonb), :obs, :rec
+                    )
+                """),
+                {
+                    "fid": fid,
+                    "content": json.dumps(doc, ensure_ascii=False),
+                    "vh": "sha256:" + "a" * 64,
+                    "snp": snp_id,
+                    "exr": exr_id,
+                    "tags": json.dumps(tags),
+                    "obs": rec_at,
+                    "rec": rec_at,
+                },
+            )
+        conn.execute(
+            text("""
+                INSERT INTO dom_proc_notices_current(
+                    fact_id, current_version, source_id, notice_type, project_id, title,
+                    published_at, published_at_source, published_at_estimated, first_observed_at, observed_at, recorded_at
+                ) VALUES (
+                    :fid, 1, 'zhejiang-zfcg', 'award', :pp_id, '螺旋CT采购中标公告',
+                    :ts, 'notice_body', false, :ts, :ts, :ts
+                )
+            """),
+            {"fid": f_pub, "pp_id": pp_id, "ts": t_early},
+        )
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+        # Empty allowed_sources fails closed.
+        assert q.org_mention_facts_batch([(f_pub, 1)], allowed_sources=frozenset()) == {}
+
+        # Current read: filters out non-public and wrong-source notices and hydrates procurement_project_id.
+        out = q.org_mention_facts_batch(
+            [(f_pub, 1), (f_nonpub, 1), (f_wrongsrc, 1)],
+            allowed_sources=frozenset({"zhejiang-zfcg"}),
+            recorded_cutoff=None,
+        )
+        assert list(out.keys()) == [f_pub]
+        meta = out[f_pub]
+        assert meta["title"] == "螺旋CT采购中标公告"
+        assert meta["procurement_project_id"] == pp_id
+        assert meta["award_amount_cny"] == 3200000.0
+        assert meta["categories"] == ["medical_equipment"]
+        assert meta["brands"] == ["联影"]
+
+        # Known-at cutoff read omits mutable current project_id and excludes records after cutoff.
+        out_cut = q.org_mention_facts_batch(
+            [(f_pub, 1), (f_nonpub, 1), (f_wrongsrc, 1)],
+            allowed_sources=frozenset({"zhejiang-zfcg"}),
+            recorded_cutoff=t_late,
+        )
+        assert list(out_cut.keys()) == [f_pub]
+        assert "procurement_project_id" not in out_cut[f_pub]
+
+        # Earlier cutoff hides f_pub recorded at t_early > t_before.
+        t_before = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+        assert q.org_mention_facts_batch([(f_pub, 1)], allowed_sources=frozenset({"zhejiang-zfcg"}), recorded_cutoff=t_before) == {}
+
+

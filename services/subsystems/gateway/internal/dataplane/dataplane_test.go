@@ -65,12 +65,15 @@ func notice(id string, at time.Time) map[string]any {
 // fakeDataAPI 模拟 data-api 的 get-fact：按 current / known_at 与固定版本选版本；只接受租户内的交互式用户主体；
 // deny 中的事实对该租户按来源权利拒绝（403）。tamper 篡改响应用于反例。
 type fakeDataAPI struct {
-	mu       sync.Mutex
-	versions map[string][]map[string]any
-	deny     map[string]string // 事实 → 被拒绝的租户
-	tamper   func(body map[string]any, resp map[string]any)
-	calls    []map[string]any
-	contexts []reqctx.Context
+	mu          sync.Mutex
+	versions    map[string][]map[string]any
+	deny        map[string]string // 事实 → 被拒绝的租户
+	tamper      func(body map[string]any, resp map[string]any)
+	calls       []map[string]any
+	contexts    []reqctx.Context
+	orgEnabled  bool
+	orgDossiers map[string]func(body map[string]any) (int, any)
+	orgLookup   func(body map[string]any) (int, any)
 }
 
 func (f *fakeDataAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +125,69 @@ func (f *fakeDataAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			evMap["context"] = strings.Repeat("文", 20500)
 		}
 		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+	if r.URL.Path == "/internal/v1/data/get-organization-dossier" || r.URL.Path == "/internal/v1/data/lookup-organizations" {
+		rc, err := reqctx.Decode(r.Header.Get(reqctx.Header))
+		if err != nil || rc.Principal.Kind != "user" || rc.Tenant == "" || rc.Purpose != "interactive" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"title":"request rejected","status":403}`))
+			return
+		}
+		if !f.orgEnabled {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte(`{"title":"not found","status":404}`))
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.calls = append(f.calls, body)
+		f.contexts = append(f.contexts, rc)
+		if r.URL.Path == "/internal/v1/data/lookup-organizations" {
+			if f.orgLookup == nil {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"items":[]}`))
+				return
+			}
+			statusCode, payload := f.orgLookup(body)
+			if statusCode >= 400 {
+				w.Header().Set("Content-Type", "application/problem+json")
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.WriteHeader(statusCode)
+			_ = json.NewEncoder(w).Encode(payload)
+			return
+		}
+		orgID, _ := body["org_id"].(string)
+		if f.deny[orgID] == rc.Tenant {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"title":"request rejected","status":403}`))
+			return
+		}
+		fn := f.orgDossiers[orgID]
+		if fn == nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("null"))
+			return
+		}
+		statusCode, payload := fn(body)
+		if statusCode >= 400 {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(statusCode)
+			_ = json.NewEncoder(w).Encode(payload)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statusCode)
+		if payload == nil {
+			_, _ = w.Write([]byte("null"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(payload)
 		return
 	}
 	if r.URL.Path != "/internal/v1/data/get-fact" {
@@ -1125,5 +1191,230 @@ func TestCommit3BDedupAwardTopAmounts(t *testing.T) {
 	got, _ := s.Items[0]["award_amount"].(map[string]any)
 	if got == nil || got["value"] != "500000" || got["currency"] != "CNY" {
 		t.Fatalf("expected deduplicated award_amount 500000 CNY across ntc1/ntc2, got %+v (summary=%+v)", got, s.Items[0])
+	}
+}
+
+func TestOrganizationDossierResolveSectionsAndLookup(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	orgConfirmed := "org_01JAAAAAAAAAAAAAAAAAAAAA11"
+	orgUnconfirmed := "org_01JAAAAAAAAAAAAAAAAAAAAA12"
+
+	// When LookupOrganizations encounters 404 problem from data-api, it maps to api.ErrNotWired.
+	if _, err := p.LookupOrganizations(ctx, "华为", "", "", 10); !errors.Is(err, api.ErrNotWired) {
+		t.Fatalf("expected ErrNotWired when org lookup disabled, got %v", err)
+	}
+	if _, err := p.LookupOrganizations(context.Background(), "华为", "", "", 10); err == nil {
+		t.Fatal("expected missing user context error")
+	}
+
+	f.orgEnabled = true
+	f.orgLookup = func(body map[string]any) (int, any) {
+		if body["query"] == "empty" {
+			return 200, map[string]any{"items": []any{}}
+		}
+		return 200, map[string]any{
+			"items": []any{
+				map[string]any{
+					"org_id":             orgConfirmed,
+					"name":               "聚光科技(杭州)股份有限公司",
+					"uscc":               "91000000000000000K",
+					"identity_basis":     "uscc",
+					"registry_confirmed": true,
+					"mention_count":      12,
+					"award_count":        7,
+					"buyer_count":        0,
+					"last_seen_at":       t2.Format(time.RFC3339),
+					"rights_tags":        []string{"public:zhejiang-zfcg"},
+				},
+			},
+		}
+	}
+	f.orgDossiers = map[string]func(map[string]any) (int, any){
+		orgConfirmed: func(body map[string]any) (int, any) {
+			basis := body["basis"].(map[string]any)
+			sec, _ := body["section"].(string)
+			resp := map[string]any{
+				"basis":              basis,
+				"org_id":             orgConfirmed,
+				"requested_org_id":   orgConfirmed,
+				"name":               "聚光科技(杭州)股份有限公司",
+				"uscc":               "91000000000000000K",
+				"identity_basis":     "uscc",
+				"registry_confirmed": true,
+				"source_coverage":    "public_procurement_notice",
+				"as_of":              t2.Format(time.RFC3339),
+				"aliases":            []string{"聚光科技"},
+				"rights_tags":        []string{"public:zhejiang-zfcg"},
+			}
+			switch sec {
+			case "registration":
+				resp["registration"] = map[string]any{
+					"org_id":                  orgConfirmed,
+					"version":                 2,
+					"name":                    "聚光科技(杭州)股份有限公司",
+					"uscc":                    "91000000000000000K",
+					"name_evidence_ref":       "ev_01JAAAAAAAAAAAAAAAAAAAAAAA",
+					"identifier_evidence_ref": "ev_01JAAAAAAAAAAAAAAAAAAAAAAB",
+					"source_id":               "registry-samr",
+				}
+			case "won_history":
+				if basis["view"] == "known_at" {
+					resp["later_count"] = 2
+				}
+				resp["history_items"] = []any{
+					map[string]any{
+						"notice_id":      ntc1,
+						"notice_version": 1,
+						"role":           "winner",
+						"title":          "水质监测设备中标公告",
+						"notice_type":    "award",
+						"source_id":      "zhejiang-zfcg",
+						"evidence_ref":   "ev_01JAAAAAAAAAAAAAAAAAAAAAAA",
+						"observed_at":    t1.Format(time.RFC3339),
+						"published_at":   t2.Format(time.RFC3339),
+						"categories":     []string{"CAT-VALVE"},
+					},
+					map[string]any{
+						"notice_id":      ntc2,
+						"notice_version": 1,
+						"role":           "winner",
+						"title":          "管材中标公告",
+						"notice_type":    "award",
+						"source_id":      "zhejiang-zfcg",
+						"evidence_ref":   "ev_01JAAAAAAAAAAAAAAAAAAAAAAB",
+						"observed_at":    t1.Format(time.RFC3339),
+						"categories":     []string{"CAT-PIPE-PE"},
+					},
+				}
+			case "procured_history":
+				resp["history_items"] = []any{}
+			case "supplied_brands":
+				resp["supplied_brands"] = []any{
+					map[string]any{
+						"brand":               "FocusedPhotonics",
+						"notice_count":        3,
+						"latest_at":           t2.Format(time.RFC3339),
+						"sample_notice_id":    ntc1,
+						"sample_evidence_ref": "ev_01JAAAAAAAAAAAAAAAAAAAAAAA",
+						"categories":          []string{"CAT-VALVE"},
+					},
+				}
+			case "statistics":
+				resp["statistics"] = map[string]any{
+					"mention_count":         12,
+					"distinct_notice_count": 9,
+					"award_count":           7,
+					"buyer_count":           0,
+					"agency_count":          0,
+					"candidate_count":       2,
+					"supplier_count":        3,
+					"total_award_cny":       5200000.0,
+					"total_budget_cny":      0.0,
+					"roles_breakdown":       map[string]any{"winner": 7, "supplier": 3},
+					"top_regions":           []string{"330100"},
+					"top_categories":        []string{"CAT-VALVE"},
+					"first_seen_at":         t1.Format(time.RFC3339),
+					"last_seen_at":          t2.Format(time.RFC3339),
+				}
+			}
+			return 200, resp
+		},
+		orgUnconfirmed: func(body map[string]any) (int, any) {
+			return 200, map[string]any{
+				"basis":              body["basis"],
+				"org_id":             orgUnconfirmed,
+				"requested_org_id":   orgUnconfirmed,
+				"name":               "某市水务局",
+				"identity_basis":     "name_only",
+				"registry_confirmed": false,
+				"source_coverage":    "public_procurement_notice",
+				"rights_tags":        []string{"public:zhejiang-zfcg"},
+			}
+		},
+	}
+
+	// 1. Resolve confirmed org -> INF-ORG
+	obj, err := p.Resolve(ctx, orgConfirmed, current)
+	if err != nil {
+		t.Fatalf("Resolve org failed: %v", err)
+	}
+	if obj.ID != orgConfirmed || obj.Type != "organization" || obj.InfoDomain != "INF-ORG" || obj.Name != "聚光科技(杭州)股份有限公司" {
+		t.Fatalf("unexpected org object: %+v", obj)
+	}
+	if _, err := p.Resolve(ctx, "org_01JAAAAAAAAAAAAAAAAAAAAA99", current); !errors.Is(err, api.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing org, got %v", err)
+	}
+	if _, err := p.Resolve(ctx, "org_bad", current); !errors.Is(err, api.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for malformed org id, got %v", err)
+	}
+	f.deny[orgConfirmed] = "tnt_denied"
+	if _, err := p.Resolve(user("tnt_denied"), orgConfirmed, current); err == nil || errors.Is(err, api.ErrNotFound) {
+		t.Fatalf("expected 403 read error for denied tenant, got %v", err)
+	}
+
+	// 2. All 7 organization sections
+	regSec, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "registration", Basis: current, Limit: 20})
+	if err != nil || regSec.Status != "ok" || len(regSec.Items) != 1 || regSec.Items[0]["source_id"] != "registry-samr" {
+		t.Fatalf("registration ok failed: %+v err=%v", regSec, err)
+	}
+	unconfirmedObj := api.Object{ID: orgUnconfirmed, Type: "organization", InfoDomain: "INF-ORG"}
+	regNotConn, err := p.Section(ctx, api.SectionRequest{Object: unconfirmedObj, Section: "registration", Basis: current, Limit: 20})
+	if err != nil || regNotConn.Status != "not_connected" || regNotConn.ReasonCode != "registry_source_not_connected" {
+		t.Fatalf("expected unconfirmed registration -> not_connected, got %+v err=%v", regNotConn, err)
+	}
+
+	for _, sName := range []string{"people", "credit"} {
+		nc, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: sName, Basis: current, Limit: 20})
+		if err != nil || nc.Status != "not_connected" {
+			t.Fatalf("expected %s -> not_connected, got %+v err=%v", sName, nc, err)
+		}
+	}
+
+	// won_history pagination + ?mine category filtering + signal_time later_count
+	wonPage1, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: current, Limit: 1})
+	if err != nil || wonPage1.Status != "ok" || len(wonPage1.Items) != 1 || wonPage1.NextCursor != "1" {
+		t.Fatalf("won_history page 1 failed: %+v err=%v", wonPage1, err)
+	}
+	wonFiltered, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: current, Limit: 20, Categories: []string{"CAT-VALVE"}})
+	if err != nil || wonFiltered.Status != "ok" || len(wonFiltered.Items) != 1 || wonFiltered.Items[0]["notice_id"] != ntc1 {
+		t.Fatalf("won_history category filter failed: %+v err=%v", wonFiltered, err)
+	}
+	wonNoMatch, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: current, Limit: 20, Categories: []string{"CAT-NONE"}})
+	if err != nil || wonNoMatch.Status != "empty" || wonNoMatch.ReasonCode != "no_matching_categories" {
+		t.Fatalf("won_history no_matching_categories failed: %+v err=%v", wonNoMatch, err)
+	}
+	wonHistTime, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: atT1, Limit: 20})
+	if err != nil || wonHistTime.LaterCount == nil || *wonHistTime.LaterCount != 2 {
+		t.Fatalf("won_history signal_time later_count failed: %+v err=%v", wonHistTime, err)
+	}
+
+	procEmpty, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "procured_history", Basis: current, Limit: 20})
+	if err != nil || procEmpty.Status != "empty" || procEmpty.ReasonCode != "no_procured_history" {
+		t.Fatalf("procured_history empty failed: %+v err=%v", procEmpty, err)
+	}
+
+	brandsOk, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "supplied_brands", Basis: current, Limit: 20, Categories: []string{"CAT-VALVE"}})
+	if err != nil || brandsOk.Status != "ok" || len(brandsOk.Items) != 1 || brandsOk.Items[0]["brand"] != "FocusedPhotonics" {
+		t.Fatalf("supplied_brands failed: %+v err=%v", brandsOk, err)
+	}
+
+	statsOk, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "statistics", Basis: current, Limit: 20})
+	if err != nil || statsOk.Status != "ok" || statsOk.StatsVersion != orgStatsVersion || len(statsOk.Items) != 1 || statsOk.Items[0]["award_count"] != int64(7) {
+		t.Fatalf("statistics ok failed: %+v err=%v", statsOk, err)
+	}
+	statsHist, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "statistics", Basis: atT1, Limit: 20})
+	if err != nil || statsHist.Status != "history_unavailable" || statsHist.ReasonCode != "history_not_supported" {
+		t.Fatalf("statistics signal_time failed: %+v err=%v", statsHist, err)
+	}
+
+	// 3. LookupOrganizations happy path + empty
+	items, err := p.LookupOrganizations(ctx, "聚光科技", "", "", 10)
+	if err != nil || len(items) != 1 || items[0].OrgID != orgConfirmed || !items[0].RegistryConfirmed {
+		t.Fatalf("lookup failed: %+v err=%v", items, err)
+	}
+	emptyItems, err := p.LookupOrganizations(ctx, "empty", "", "", 10)
+	if err != nil || len(emptyItems) != 0 {
+		t.Fatalf("empty lookup failed: %+v err=%v", emptyItems, err)
 	}
 }

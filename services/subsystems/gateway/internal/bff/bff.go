@@ -531,6 +531,59 @@ func (s *Service) GetNotice(ctx context.Context, noticeID, viewName, key string)
 	return out, nil
 }
 
+// OrganizationLookupResult 是经鉴权与权益覆盖校验后的公开组织检索响应。
+type OrganizationLookupResult struct {
+	Items []api.OrganizationLookupItem `json:"items"`
+}
+
+// LookupOrganizations 按名称、别名或统一社会信用代码检索公共组织主体，便于跳转 /v1/objects/{orgID}。
+func (s *Service) LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) (*OrganizationLookupResult, error) {
+	if _, err := s.member(ctx); err != nil {
+		return nil, err
+	}
+	qTrim := strings.TrimSpace(query)
+	nTrim := strings.TrimSpace(name)
+	uTrim := strings.TrimSpace(uscc)
+	if qTrim == "" && nTrim == "" && uTrim == "" {
+		return nil, &Error{Status: 400, Code: "invalid_request", Detail: "q、name、uscc 至少提供一个组织检索条件"}
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	if s.Entitlements == nil {
+		return nil, failure(503, "entitlement_unavailable")
+	}
+	covered, err := s.Entitlements.Covered(ctx, api.Object{
+		ID:         "org_00000000000000000000000000",
+		Type:       "organization",
+		InfoDomain: "INF-ORG",
+	})
+	if err != nil {
+		return nil, failure(503, "entitlement_unavailable")
+	}
+	if !covered {
+		return nil, failure(403, "entitlement.coverage_insufficient")
+	}
+	if s.Public == nil {
+		return nil, failure(503, "public_data_unavailable")
+	}
+	lookup, ok := s.Public.(api.OrganizationLookup)
+	if !ok {
+		return nil, failure(503, "public_data_unavailable")
+	}
+	items, err := lookup.LookupOrganizations(ctx, qTrim, nTrim, uTrim, limit)
+	if err != nil {
+		if !errors.Is(err, api.ErrNotWired) {
+			s.logger().WarnContext(ctx, "组织检索失败", "error", err)
+		}
+		return nil, failure(503, "public_data_unavailable")
+	}
+	if items == nil {
+		items = []api.OrganizationLookupItem{}
+	}
+	return &OrganizationLookupResult{Items: items}, nil
+}
+
 // sectionCursor 是分区的分页位置：偏移（执行翻页深度上限）与数据平面的游标，绑定租户、查看者、对象、分区、口径与筛选。
 // 对外的游标是整个载荷连同其 HMAC-SHA256 签名（sealCursor）：绑定、偏移与内层游标任何一项被改动都在读取与计量之前拒绝，
 // 调用方不能通过重置偏移或替换内层游标绕过翻页深度上限。

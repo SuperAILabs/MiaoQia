@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import pytest
@@ -370,3 +371,316 @@ def test_get_facts_batch_approved_sources_validation():
         ):
             with pytest.raises(ValueError):
                 fn(bad, 10.0)
+
+
+@dataclass(frozen=True)
+class _FakeOrgProfile:
+    profile_key: str
+    identity_basis: str
+    display_name: str
+    name_norm: str
+    uscc: str | None
+    source_coverage: str
+    mention_count: int
+    award_count: int
+    buyer_count: int
+    first_seen_at: datetime
+    last_seen_at: datetime
+    linked_org_id: str | None
+    public_org_id: str
+
+    @property
+    def canonical_org_id(self) -> str:
+        return self.linked_org_id or self.public_org_id
+
+
+@dataclass(frozen=True)
+class _FakeOrgMention:
+    fact_id: str
+    fact_version: int
+    source_id: str
+    role: str
+    name_raw: str
+    name_norm: str
+    uscc: str | None
+    evidence_ref: str
+    field_path: str
+    observed_at: datetime
+    recorded_at: datetime
+    source_coverage: str = "public_procurement_notice"
+
+
+class _FakeOrgProfiles:
+    def __init__(self, profiles, sources_by_key, mentions_by_key, aliases_by_key=None):
+        self._profiles = list(profiles)
+        self._sources = dict(sources_by_key)
+        self._mentions = dict(mentions_by_key)
+        self._aliases = dict(aliases_by_key or {})
+
+    def get_profile_by_id(self, org_id, *, deadline=None):
+        for p in self._profiles:
+            if p.linked_org_id == org_id or p.public_org_id == org_id:
+                return p
+        return None
+
+    def profile_sources(self, profile, *, deadline=None):
+        return set(self._sources.get(profile.profile_key, set()))
+
+    def profile_mentions(self, profile, *, allowed_sources, roles=None, recorded_cutoff=None, limit=200, deadline=None):
+        ms = [m for m in self._mentions.get(profile.profile_key, []) if m.source_id in allowed_sources]
+        if roles:
+            ms = [m for m in ms if m.role in roles]
+        later = 0
+        if recorded_cutoff is not None:
+            later = len({m.fact_id for m in ms if m.recorded_at > recorded_cutoff})
+            ms = [m for m in ms if m.recorded_at <= recorded_cutoff]
+        return ms[:limit], later
+
+    def org_aliases(self, profile, *, deadline=None):
+        return list(self._aliases.get(profile.profile_key, []))
+
+    def lookup_profiles(self, *, query=None, name=None, uscc=None, limit=20, deadline=None):
+        out = []
+        for p in self._profiles:
+            if uscc and p.uscc != uscc:
+                continue
+            q = (name or query or "").strip()
+            if q and not uscc and q not in p.display_name and q not in self._aliases.get(p.profile_key, []):
+                continue
+            out.append((p, set(self._sources.get(p.profile_key, set()))))
+        return out[:limit]
+
+
+class _OrgFacts(Facts):
+    def __init__(self, fact_meta):
+        super().__init__()
+        self._fact_meta = dict(fact_meta)
+
+    def org_mention_facts_batch(self, items, *, allowed_sources, recorded_cutoff=None, deadline=None):
+        out = {}
+        for fid, _ver in items:
+            meta = self._fact_meta.get(fid)
+            if meta is None or meta["source_id"] not in allowed_sources:
+                continue
+            if recorded_cutoff is not None and meta["recorded_at"] > recorded_cutoff:
+                continue
+            out[fid] = dict(meta["dto"])
+        return out
+
+
+def test_org_dossier_and_lookup_routes_fail_closed_and_polish_fixes():
+    org_pub_id = "org_01JAAAAAAAAAAAAAAAAAAAAA01"
+    linked_id = "org_01JAAAAAAAAAAAAAAAAAAAAA02"
+    revoked_only_id = "org_01JAAAAAAAAAAAAAAAAAAAAA03"
+    t_early = datetime(2026, 10, 1, 2, 0, tzinfo=timezone.utc)
+    t_mid = datetime(2026, 10, 10, 2, 0, tzinfo=timezone.utc)
+    t_late = datetime(2026, 10, 20, 2, 0, tzinfo=timezone.utc)
+
+    p1 = _FakeOrgProfile(
+        profile_key="uscc:91330881MA28F1234X",
+        identity_basis="uscc",
+        display_name="高容量医疗器械有限公司",
+        name_norm="高容量医疗器械有限公司",
+        uscc="91330881MA28F1234X",
+        source_coverage="public_procurement_notice",
+        mention_count=250,
+        award_count=210,
+        buyer_count=0,
+        first_seen_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        last_seen_at=t_late,
+        linked_org_id=linked_id,
+        public_org_id=org_pub_id,
+    )
+    p2 = _FakeOrgProfile(
+        profile_key="name:已下线来源机构",
+        identity_basis="name_only",
+        display_name="已下线来源机构",
+        name_norm="已下线来源机构",
+        uscc=None,
+        source_coverage="public_procurement_notice",
+        mention_count=1,
+        award_count=0,
+        buyer_count=1,
+        first_seen_at=t_early,
+        last_seen_at=t_early,
+        linked_org_id=None,
+        public_org_id=revoked_only_id,
+    )
+
+    # Notice n1 has earlier observed_at but LATER published_at than n2, verifying sort-before-slice (Fix B)!
+    n1 = "ntc_01JAAAAAAAAAAAAAAAAAAAA101"
+    n2 = "ntc_01JAAAAAAAAAAAAAAAAAAAA102"
+    n3_revoked = "ntc_01JAAAAAAAAAAAAAAAAAAAA103"
+    ev1 = "ev_01JAAAAAAAAAAAAAAAAAAAA101"
+    ev2 = "ev_01JAAAAAAAAAAAAAAAAAAAA102"
+
+    mentions_p1 = [
+        _FakeOrgMention(n2, 1, "src-ok", "winner", p1.display_name, p1.name_norm, p1.uscc, ev2, "/lots/0/bid_results/0/bidder", t_late, t_late),
+        _FakeOrgMention(n1, 1, "src-ok", "winner", p1.display_name, p1.name_norm, p1.uscc, ev1, "/lots/0/bid_results/0/bidder", t_early, t_early),
+        _FakeOrgMention(n3_revoked, 1, "src-revoked", "winner", p1.display_name, p1.name_norm, p1.uscc, ev1, "/lots/0/bid_results/0/bidder", t_mid, t_mid),
+    ]
+    mentions_p2 = [
+        _FakeOrgMention(n3_revoked, 1, "src-revoked", "buyer", p2.display_name, p2.name_norm, None, ev1, "/buyer", t_early, t_early),
+    ]
+    fact_meta = {
+        n1: {
+            "source_id": "src-ok",
+            "recorded_at": t_early,
+            "dto": {
+                "title": "较早抓取但晚发布的公告",
+                "notice_type": "award",
+                "published_at": "2026-10-25T08:00:00Z",
+                "region": "330100",
+                "award_amount_cny": 100.0,
+                "categories": ["CAT-B"],
+                "brands": ["Mindray"],
+            },
+        },
+        n2: {
+            "source_id": "src-ok",
+            "recorded_at": t_late,
+            "dto": {
+                "title": "较晚抓取但早发布的公告",
+                "notice_type": "award",
+                "published_at": "2026-10-05T08:00:00Z",
+                "region": "330100",
+                "award_amount_cny": 200.0,
+                "categories": ["CAT-A"],
+                "brands": ["Mindray"],
+            },
+        },
+        n3_revoked: {
+            "source_id": "src-revoked",
+            "recorded_at": t_mid,
+            "dto": {
+                "title": "撤销来源公告",
+                "notice_type": "award",
+                "published_at": "2026-10-15T08:00:00Z",
+                "categories": ["CAT-REVOKED"],
+                "brands": ["RevokedBrand"],
+            },
+        },
+    }
+
+    org_profiles = _FakeOrgProfiles(
+        [p1, p2],
+        {"uscc:91330881MA28F1234X": {"src-ok", "src-revoked"}, "name:已下线来源机构": {"src-revoked"}},
+        {"uscc:91330881MA28F1234X": mentions_p1, "name:已下线来源机构": mentions_p2},
+        {"uscc:91330881MA28F1234X": ["高容量医械"]},
+    )
+
+    denied_sources = {"src-revoked"}
+    confirm_should_fail = False
+    confirmed_ops = []
+
+    def admit(op, inputs, deadline):
+        for inp in inputs:
+            if inp["source_id"] in denied_sources:
+                raise PermissionError(f"denied {inp['source_id']}")
+
+        def confirm(rem):
+            if confirm_should_fail:
+                raise PermissionError("revoked before send")
+            confirmed_ops.append(op)
+
+        return confirm
+
+    class _RegistryOrg:
+        org_id = linked_id
+        version = 3
+        name = "高容量医疗器械有限公司"
+        recorded_at = t_late
+        identifier = type("Id", (), {"namespace": "cn-uscc", "value": "91330881MA28F1234X"})()
+        fields = [
+            type("F", (), {"evidence_ref": "ev_reg_name"})(),
+            type("F", (), {"evidence_ref": "ev_reg_uscc"})(),
+        ]
+        source = type("S", (), {"source_id": "registry-samr"})()
+
+    class _RegBinder:
+        def __call__(self, authorize, deadline):
+            class Reader:
+                def get_entity(self, oid, *, recorded_cutoff=None, require_current=True):
+                    if oid != linked_id:
+                        raise LookupError(oid)
+                    confirm = authorize(reqctx.current(), "get_entity", (SourceInput("registry-samr", ("public:registry-samr",)),))
+                    assert confirm() is True
+                    return type("ReadRes", (), {"organization": _RegistryOrg()})()
+
+            return Reader()
+
+    facts_obj = _OrgFacts(fact_meta)
+    handlers = routes(
+        facts_obj,
+        Evidence(),
+        admit=admit,
+        evidence_groups=lambda ref, deadline: INPUTS,
+        bind_public_organizations=_RegBinder(),
+        org_profiles=org_profiles,
+    )
+    get_dossier = handlers["/internal/v1/data/get-organization-dossier"][1]
+    lookup_orgs = handlers["/internal/v1/data/lookup-organizations"][1]
+    basis = {"view": "current", "recorded_cutoff": None}
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        # 1. Fix A: requesting public_org_id still resolves linked_org_id's confirmed registration!
+        reg_resp = get_dossier({"org_id": org_pub_id, "basis": basis, "section": "registration"}, 10.0)
+        reg_resp.before_send(9.0)
+        assert reg_resp.payload["org_id"] == linked_id
+        assert reg_resp.payload["requested_org_id"] == org_pub_id
+        assert reg_resp.payload["registry_confirmed"] is True
+        assert reg_resp.payload["registration"]["source_id"] == "registry-samr"
+
+        # 2. Fix B: won_history sorts by published_at DESC BEFORE applying limit=1!
+        hist_resp = get_dossier({"org_id": linked_id, "basis": basis, "section": "won_history", "limit": 1}, 10.0)
+        hist_resp.before_send(9.0)
+        assert len(hist_resp.payload["history_items"]) == 1
+        assert hist_resp.payload["history_items"][0]["notice_id"] == n1  # published 10-25 > 10-05
+        assert all(it["source_id"] == "src-ok" for it in hist_resp.payload["history_items"])
+
+        # 3. Fix C: supplied_brands unions categories from all merged notices for the same brand!
+        brands_resp = get_dossier({"org_id": linked_id, "basis": basis, "section": "supplied_brands"}, 10.0)
+        brands_resp.before_send(9.0)
+        assert len(brands_resp.payload["supplied_brands"]) == 1  # RevokedBrand excluded
+        b_item = brands_p = brands_resp.payload["supplied_brands"][0]
+        assert b_item["brand"] == "Mindray" and b_item["notice_count"] == 2
+        assert b_item["categories"] == ["CAT-A", "CAT-B"]
+
+        # 4. Revoked-only org fails closed to None (404), not stale profile metadata.
+        revoked_resp = get_dossier({"org_id": revoked_only_id, "basis": basis, "section": "summary"}, 10.0)
+        assert revoked_resp.payload is None
+
+        # 5. known_at cutoff returns later_count for approved sources only.
+        cutoff_resp = get_dossier({
+            "org_id": linked_id,
+            "basis": {"view": "known_at", "recorded_cutoff": "2026-10-12T00:00:00Z"},
+            "section": "won_history",
+        }, 10.0)
+        assert [it["notice_id"] for it in cutoff_resp.payload["history_items"]] == [n1]
+        assert cutoff_resp.payload["later_count"] == 1
+
+        # 6. Fix D: when all sources are admitted on a >=200 mention profile, use profile aggregates!
+        denied_sources.clear()
+        facts_obj._fact_meta[n3_revoked]["dto"]["brands"] = ["Brand2"]
+        stats_resp = get_dossier({"org_id": linked_id, "basis": basis, "section": "statistics"}, 10.0)
+        assert stats_resp.payload["statistics"]["mention_count"] == 250
+        assert stats_resp.payload["statistics"]["award_count"] == 210
+        assert stats_resp.payload["aliases"] == ["高容量医械"]
+
+        # 7. lookup_organizations excludes revoked-only profiles & strips denied source tags.
+        denied_sources.add("src-revoked")
+        look_resp = lookup_orgs({"query": "高容量", "limit": 10}, 10.0)
+        look_resp.before_send(9.0)
+        assert len(look_resp.payload["items"]) == 1
+        assert look_resp.payload["items"][0]["org_id"] == linked_id
+        assert look_resp.payload["items"][0]["rights_tags"] == ["public:src-ok"]
+        assert lookup_orgs({"query": "已下线"}, 10.0).payload == {"items": []}
+
+        with pytest.raises(ValueError):
+            lookup_orgs({"limit": 10}, 10.0)
+
+        # 8. Mid-request revocation raises PermissionError inside before_send.
+        confirm_should_fail = True
+        pending = get_dossier({"org_id": linked_id, "basis": basis, "section": "summary"}, 10.0)
+        with pytest.raises(PermissionError):
+            pending.before_send(9.0)

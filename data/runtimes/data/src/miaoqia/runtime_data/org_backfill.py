@@ -1,0 +1,133 @@
+"""Streaming CLI to populate ent_public_org_mentions & ent_public_org_profiles (`mq-org-profile-backfill`)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from sqlalchemy import text
+
+from miaoqia.domain_intelligence.api import NAME as DOM_NAME
+from miaoqia.entity_graph.api import NAME as ENT_NAME
+from miaoqia.entity_graph.api.procurement_mentions import harvest_procurement_notice
+from miaoqia.kernel import db, reqctx
+from miaoqia.kernel.runtime import env_key
+
+
+def backfill_org_profiles(
+    dom_database: db.Database,
+    ent_database: db.Database,
+    *,
+    batch_size: int = 200,
+    limit: int = 0,
+    after: str = "",
+    dry_run: bool = False,
+) -> dict[str, object]:
+    if not 1 <= batch_size <= 500:
+        raise ValueError("batch_size must be in 1..500")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+
+    cursor = after
+    scanned = 0
+    mentions_written = 0
+    errors = 0
+
+    while True:
+        take = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        if take <= 0:
+            break
+        with dom_database.tx() as dom_conn:
+            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = dom_conn.execute(
+                text("""
+                    SELECT f.id, f.source_id, dv.content
+                    FROM dom_facts f
+                    JOIN dom_fact_versions dv
+                      ON dv.fact_id = f.id AND dv.version = f.current_version
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.notice'
+                      AND f.id > :after
+                      AND dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                    ORDER BY f.id ASC
+                    LIMIT :limit
+                """),
+                {"after": cursor, "limit": take},
+            ).all()
+
+        if not rows:
+            break
+
+        batch_items: list[tuple[str, str, dict]] = []
+        for fid, source_id, content in rows:
+            cursor = fid
+            scanned += 1
+            if isinstance(content, dict) and isinstance(source_id, str) and source_id:
+                batch_items.append((fid, source_id, content))
+
+        if not batch_items:
+            continue
+
+        try:
+            with ent_database.tx() as ent_conn:
+                for _fid, source_id, content in batch_items:
+                    harvested = harvest_procurement_notice(ent_conn, content, source_id=source_id)
+                    mentions_written += len(harvested)
+                if dry_run:
+                    ent_conn.rollback()
+        except Exception:
+            errors += len(batch_items)
+
+    with ent_database.tx() as ent_conn:
+        ent_conn.execute(text("SET TRANSACTION READ ONLY"))
+        total_profiles = int(ent_conn.execute(text("SELECT count(*) FROM ent_public_org_profiles")).scalar_one() or 0)
+        total_mentions = int(ent_conn.execute(text("SELECT count(*) FROM ent_public_org_mentions")).scalar_one() or 0)
+
+    return {
+        "scanned": scanned,
+        "mentions_written": mentions_written,
+        "errors": errors,
+        "last_id": cursor,
+        "total_profiles": total_profiles,
+        "total_mentions": total_mentions,
+        "dry_run": dry_run,
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="mq-org-profile-backfill")
+    parser.add_argument("--batch-size", type=int, default=200, help="Keyset batch size (1..500)")
+    parser.add_argument("--limit", type=int, default=0, help="Max notices to scan (0 = all)")
+    parser.add_argument("--after", default="", help="Resume keyset after ntc_ id")
+    parser.add_argument("--dry-run", action="store_true", help="Roll back ent writes and emit summary")
+    args = parser.parse_args(argv)
+
+    dom_dsn = os.environ.get(env_key(DOM_NAME, "DB_DSN"))
+    ent_dsn = os.environ.get(env_key(ENT_NAME, "DB_DSN"))
+    if not dom_dsn or not ent_dsn:
+        print("未配置 MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN 或 MIAOQIA_ENTITY_GRAPH_DB_DSN", file=sys.stderr)
+        return 2
+
+    dom_db = db.Database(dom_dsn)
+    ent_db = db.Database(ent_dsn)
+    try:
+        with reqctx.use(reqctx.service("org-profile-backfill")):
+            summary = backfill_org_profiles(
+                dom_db,
+                ent_db,
+                batch_size=args.batch_size,
+                limit=args.limit,
+                after=args.after,
+                dry_run=args.dry_run,
+            )
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0
+    finally:
+        dom_db.close()
+        ent_db.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

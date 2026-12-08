@@ -66,6 +66,14 @@ type Invoker interface {
 	//
 	// GET /v1/search/presets
 	ListSearchPresets(ctx context.Context, params ListSearchPresetsParams) (*SearchPresetList, error)
+	// LookupOrganizations invokes lookupOrganizations operation.
+	//
+	// 按名称、常见简称别名或统一社会信用代码从已接入的公开组织档案中检索匹配的
+	// org_* 对象标识及基础提及计数， 便于随后跳转至 GET /v1/objects/{orgID}
+	// 与各组织分区；仅返回调用方有权查看的公共来源记录，不返回内部来源标签。.
+	//
+	// GET /v1/organizations/lookup
+	LookupOrganizations(ctx context.Context, params LookupOrganizationsParams) (*OrganizationLookupResponse, error)
 	// ResolveEvidence invokes resolveEvidence operation.
 	//
 	// 经 evidence
@@ -789,6 +797,160 @@ func (c *Client) sendListSearchPresets(ctx context.Context, params ListSearchPre
 
 	stage = "DecodeResponse"
 	result, err := decodeListSearchPresetsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// LookupOrganizations invokes lookupOrganizations operation.
+//
+// 按名称、常见简称别名或统一社会信用代码从已接入的公开组织档案中检索匹配的
+// org_* 对象标识及基础提及计数， 便于随后跳转至 GET /v1/objects/{orgID}
+// 与各组织分区；仅返回调用方有权查看的公共来源记录，不返回内部来源标签。.
+//
+// GET /v1/organizations/lookup
+func (c *Client) LookupOrganizations(ctx context.Context, params LookupOrganizationsParams) (*OrganizationLookupResponse, error) {
+	res, err := c.sendLookupOrganizations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendLookupOrganizations(ctx context.Context, params LookupOrganizationsParams) (res *OrganizationLookupResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("lookupOrganizations"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/v1/organizations/lookup"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, LookupOrganizationsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/organizations/lookup"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "name" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "name",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Name.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "uscc" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "uscc",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Uscc.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeLookupOrganizationsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

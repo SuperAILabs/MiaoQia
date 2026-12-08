@@ -6,13 +6,15 @@ package dataapiapi
 type OperationName = string
 
 const (
-	BidResultUnitsOperation        OperationName = "BidResultUnits"
-	FactHistoryOperation           OperationName = "FactHistory"
-	FactUnitsOperation             OperationName = "FactUnits"
-	GetFactOperation               OperationName = "GetFact"
-	GetFactsBatchOperation         OperationName = "GetFactsBatch"
-	GetNoticeChunkOperation        OperationName = "GetNoticeChunk"
-	GetPublicOrganizationOperation OperationName = "GetPublicOrganization"
-	QueryFactsOperation            OperationName = "QueryFacts"
-	ResolveEvidenceOperation       OperationName = "ResolveEvidence"
+	BidResultUnitsOperation         OperationName = "BidResultUnits"
+	FactHistoryOperation            OperationName = "FactHistory"
+	FactUnitsOperation              OperationName = "FactUnits"
+	GetFactOperation                OperationName = "GetFact"
+	GetFactsBatchOperation          OperationName = "GetFactsBatch"
+	GetNoticeChunkOperation         OperationName = "GetNoticeChunk"
+	GetOrganizationDossierOperation OperationName = "GetOrganizationDossier"
+	GetPublicOrganizationOperation  OperationName = "GetPublicOrganization"
+	LookupOrganizationsOperation    OperationName = "LookupOrganizations"
+	QueryFactsOperation             OperationName = "QueryFacts"
+	ResolveEvidenceOperation        OperationName = "ResolveEvidence"
 )

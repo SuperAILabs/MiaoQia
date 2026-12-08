@@ -32,6 +32,8 @@ func sanitizeProtocolErrorDetail(r *http.Request, err error) string {
 		msg = "invalid objectID: /v1/objects/{objectID} 仅支持 pp_/prj_/org_ 对象（请使用检索结果中的 procurement_project_id）；如需查看单条或未归属项目的公告，请调用 GET /v1/notices/{noticeID} 或 GET /v1/evidence/{primary_evidence_id}"
 	case strings.Contains(msg, "objectID"):
 		msg += "；支持的对象前缀：pp_ / prj_ / org_（公告请调用 GET /v1/notices/{noticeID}）"
+	case strings.Contains(msg, "section") && strings.Contains(path, "/v1/objects/org_"):
+		msg += "；organization 可用分区：registration, people, won_history, supplied_brands, procured_history, statistics, credit"
 	case strings.Contains(msg, "section"):
 		msg += "；procurement_project 可用分区：summary, lots, parent_projects, notice_timeline"
 	}
@@ -129,6 +131,14 @@ func (s *Server) GetNoticeDetail(ctx context.Context, p gw.GetNoticeDetailParams
 		return nil, err
 	}
 	return convert[gw.NoticeDetail](n)
+}
+
+func (s *Server) LookupOrganizations(ctx context.Context, p gw.LookupOrganizationsParams) (*gw.OrganizationLookupResponse, error) {
+	out, err := s.Service.LookupOrganizations(ctx, p.Q.Or(""), p.Name.Or(""), p.Uscc.Or(""), p.Limit.Or(10))
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.OrganizationLookupResponse](out)
 }
 
 func (s *Server) ListSearchPresets(ctx context.Context, p gw.ListSearchPresetsParams) (*gw.SearchPresetList, error) {

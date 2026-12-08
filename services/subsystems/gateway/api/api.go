@@ -120,6 +120,24 @@ type NoticeReader interface {
 	ReadNotice(ctx context.Context, id string, basis Basis) (*NoticeData, error)
 }
 
+// OrganizationLookupItem 是按名称、别名或统一社会信用代码检索到的公开组织摘要。
+type OrganizationLookupItem struct {
+	OrgID             string     `json:"org_id"`
+	Name              string     `json:"name"`
+	USCC              string     `json:"uscc,omitempty"`
+	IdentityBasis     string     `json:"identity_basis"`
+	RegistryConfirmed bool       `json:"registry_confirmed"`
+	MentionCount      int64      `json:"mention_count"`
+	AwardCount        int64      `json:"award_count"`
+	BuyerCount        int64      `json:"buyer_count"`
+	LastSeenAt        *time.Time `json:"last_seen_at,omitempty"`
+}
+
+// OrganizationLookup 为可选扩展接口：按名称、别名或 USCC 检索经来源权利过滤的 org_* 主体。
+type OrganizationLookup interface {
+	LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) ([]OrganizationLookupItem, error)
+}
+
 // 展示级别（契约 DisplayLevel），从宽到严。
 const (
 	FullText     = "full_text"

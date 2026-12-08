@@ -61,7 +61,7 @@ def _tls():
     return TLS(*(os.environ.get("MIAOQIA_INTERNAL_TLS_" + k, "") for k in ("CERT", "KEY", "CA")))
 
 
-def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=None):
+def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=None, org_profiles=None):
     from miaoqia import evidence
     from miaoqia.domain_intelligence import queries
     from miaoqia.domain_intelligence.application.read_transport import ReadAuthorization, admitted_display, routes
@@ -76,14 +76,14 @@ def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=
 
     return routes(facts, resolver, admit=ReadAuthorization(rights, identity).prepare,
                   evidence_groups=evidence_groups, notice_chunks=evidence.notice_chunks(evd, store),
-                  bind_public_organizations=bind_public_organizations)
+                  bind_public_organizations=bind_public_organizations, org_profiles=org_profiles)
 
 
 def serve():
     """Run the data-api listener; missing remote dependencies fail closed."""
     from miaoqia.acquisition.api.remote import RightsClient
     from miaoqia.kernel.objectstore import open_object_store
-    from .organization_read import configured_public_organizations
+    from .organization_read import configured_entity_graph
 
     dom_dsn = os.environ.get(runtime.env_key("domain-intelligence", "DB_DSN"))
     evd_dsn = os.environ.get(runtime.env_key("evidence", "DB_DSN"))
@@ -109,9 +109,10 @@ def serve():
         delegations = _delegations(os.environ.get("MIAOQIA_DATA_DELEGATIONS", ""))
         host, port = listen.rsplit(":", 1)
         store = open_object_store(root)
-        with configured_public_organizations(os.environ, dom, evd, store, evd_dsn, pool_timeout=POOL_TIMEOUT) as bind:
+        with configured_entity_graph(os.environ, dom, evd, store, evd_dsn, pool_timeout=POOL_TIMEOUT) as (bind, org_profiles):
             server = Server((host, int(port)), _tls(), delegations, identity,
-                            read_routes(dom, evd, store, rights, identity, bind_public_organizations=bind),
+                            read_routes(dom, evd, store, rights, identity,
+                                        bind_public_organizations=bind, org_profiles=org_profiles),
                             max_response_body=8 << 20)
             stop = threading.Event()
             signal.signal(signal.SIGTERM, lambda *_: stop.set())

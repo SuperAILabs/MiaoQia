@@ -3429,6 +3429,51 @@ func (o NilNoticeChunkRead) Or(d NoticeChunkRead) NoticeChunkRead {
 	return d
 }
 
+// NewNilOrganizationDossierRead returns new NilOrganizationDossierRead with value set to v.
+func NewNilOrganizationDossierRead(v OrganizationDossierRead) NilOrganizationDossierRead {
+	return NilOrganizationDossierRead{
+		Value: v,
+	}
+}
+
+// NilOrganizationDossierRead is nullable OrganizationDossierRead.
+type NilOrganizationDossierRead struct {
+	Value OrganizationDossierRead
+	Null  bool
+}
+
+// SetTo sets value to v.
+func (o *NilOrganizationDossierRead) SetTo(v OrganizationDossierRead) {
+	o.Null = false
+	o.Value = v
+}
+
+// IsNull returns true if value is Null.
+func (o NilOrganizationDossierRead) IsNull() bool { return o.Null }
+
+// SetToNull sets value to null.
+func (o *NilOrganizationDossierRead) SetToNull() {
+	o.Null = true
+	var v OrganizationDossierRead
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o NilOrganizationDossierRead) Get() (v OrganizationDossierRead, ok bool) {
+	if o.Null {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o NilOrganizationDossierRead) Or(d OrganizationDossierRead) OrganizationDossierRead {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewNilPublicOrganizationRead returns new NilPublicOrganizationRead with value set to v.
 func NewNilPublicOrganizationRead(v PublicOrganizationRead) NilPublicOrganizationRead {
 	return NilPublicOrganizationRead{
@@ -4408,6 +4453,52 @@ func (o OptFactUnitsPageItemsItemDisplayProcurementCategory) Or(d FactUnitsPageI
 	return d
 }
 
+// NewOptFloat64 returns new OptFloat64 with value set to v.
+func NewOptFloat64(v float64) OptFloat64 {
+	return OptFloat64{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFloat64 is optional float64.
+type OptFloat64 struct {
+	Value float64
+	Set   bool
+}
+
+// IsSet returns true if OptFloat64 was set.
+func (o OptFloat64) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFloat64) Reset() {
+	var v float64
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFloat64) SetTo(v float64) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFloat64) Get() (v float64, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFloat64) Or(d float64) float64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptInt returns new OptInt with value set to v.
 func NewOptInt(v int) OptInt {
 	return OptInt{
@@ -4568,6 +4659,144 @@ func (o OptNilString) Or(d string) string {
 	return d
 }
 
+// NewOptOrganizationDossierSection returns new OptOrganizationDossierSection with value set to v.
+func NewOptOrganizationDossierSection(v OrganizationDossierSection) OptOrganizationDossierSection {
+	return OptOrganizationDossierSection{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationDossierSection is optional OrganizationDossierSection.
+type OptOrganizationDossierSection struct {
+	Value OrganizationDossierSection
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationDossierSection was set.
+func (o OptOrganizationDossierSection) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationDossierSection) Reset() {
+	var v OrganizationDossierSection
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationDossierSection) SetTo(v OrganizationDossierSection) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationDossierSection) Get() (v OrganizationDossierSection, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationDossierSection) Or(d OrganizationDossierSection) OrganizationDossierSection {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptOrganizationRegistrationInfo returns new OptOrganizationRegistrationInfo with value set to v.
+func NewOptOrganizationRegistrationInfo(v OrganizationRegistrationInfo) OptOrganizationRegistrationInfo {
+	return OptOrganizationRegistrationInfo{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationRegistrationInfo is optional OrganizationRegistrationInfo.
+type OptOrganizationRegistrationInfo struct {
+	Value OrganizationRegistrationInfo
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationRegistrationInfo was set.
+func (o OptOrganizationRegistrationInfo) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationRegistrationInfo) Reset() {
+	var v OrganizationRegistrationInfo
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationRegistrationInfo) SetTo(v OrganizationRegistrationInfo) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationRegistrationInfo) Get() (v OrganizationRegistrationInfo, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationRegistrationInfo) Or(d OrganizationRegistrationInfo) OrganizationRegistrationInfo {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptOrganizationStatistics returns new OptOrganizationStatistics with value set to v.
+func NewOptOrganizationStatistics(v OrganizationStatistics) OptOrganizationStatistics {
+	return OptOrganizationStatistics{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationStatistics is optional OrganizationStatistics.
+type OptOrganizationStatistics struct {
+	Value OrganizationStatistics
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationStatistics was set.
+func (o OptOrganizationStatistics) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationStatistics) Reset() {
+	var v OrganizationStatistics
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationStatistics) SetTo(v OrganizationStatistics) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationStatistics) Get() (v OrganizationStatistics, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationStatistics) Or(d OrganizationStatistics) OrganizationStatistics {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -4612,6 +4841,1152 @@ func (o OptString) Or(d string) string {
 		return v
 	}
 	return d
+}
+
+// 经来源权利过滤后的组织画像与分区详情；全部提及来源不可读时返回 JSON
+// null。.
+// Ref: #/components/schemas/OrganizationDossierRead
+type OrganizationDossierRead struct {
+	Basis             Basis                                `json:"basis"`
+	OrgID             string                               `json:"org_id"`
+	RequestedOrgID    string                               `json:"requested_org_id"`
+	Name              string                               `json:"name"`
+	Uscc              OptString                            `json:"uscc"`
+	IdentityBasis     OrganizationDossierReadIdentityBasis `json:"identity_basis"`
+	RegistryConfirmed bool                                 `json:"registry_confirmed"`
+	SourceCoverage    string                               `json:"source_coverage"`
+	AsOf              OptDateTime                          `json:"as_of"`
+	Aliases           []string                             `json:"aliases"`
+	RightsTags        []string                             `json:"rights_tags"`
+	Registration      OptOrganizationRegistrationInfo      `json:"registration"`
+	HistoryItems      []OrganizationHistoryItem            `json:"history_items"`
+	SuppliedBrands    []OrganizationSuppliedBrand          `json:"supplied_brands"`
+	Statistics        OptOrganizationStatistics            `json:"statistics"`
+	LaterCount        OptInt64                             `json:"later_count"`
+}
+
+// GetBasis returns the value of Basis.
+func (s *OrganizationDossierRead) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *OrganizationDossierRead) GetOrgID() string {
+	return s.OrgID
+}
+
+// GetRequestedOrgID returns the value of RequestedOrgID.
+func (s *OrganizationDossierRead) GetRequestedOrgID() string {
+	return s.RequestedOrgID
+}
+
+// GetName returns the value of Name.
+func (s *OrganizationDossierRead) GetName() string {
+	return s.Name
+}
+
+// GetUscc returns the value of Uscc.
+func (s *OrganizationDossierRead) GetUscc() OptString {
+	return s.Uscc
+}
+
+// GetIdentityBasis returns the value of IdentityBasis.
+func (s *OrganizationDossierRead) GetIdentityBasis() OrganizationDossierReadIdentityBasis {
+	return s.IdentityBasis
+}
+
+// GetRegistryConfirmed returns the value of RegistryConfirmed.
+func (s *OrganizationDossierRead) GetRegistryConfirmed() bool {
+	return s.RegistryConfirmed
+}
+
+// GetSourceCoverage returns the value of SourceCoverage.
+func (s *OrganizationDossierRead) GetSourceCoverage() string {
+	return s.SourceCoverage
+}
+
+// GetAsOf returns the value of AsOf.
+func (s *OrganizationDossierRead) GetAsOf() OptDateTime {
+	return s.AsOf
+}
+
+// GetAliases returns the value of Aliases.
+func (s *OrganizationDossierRead) GetAliases() []string {
+	return s.Aliases
+}
+
+// GetRightsTags returns the value of RightsTags.
+func (s *OrganizationDossierRead) GetRightsTags() []string {
+	return s.RightsTags
+}
+
+// GetRegistration returns the value of Registration.
+func (s *OrganizationDossierRead) GetRegistration() OptOrganizationRegistrationInfo {
+	return s.Registration
+}
+
+// GetHistoryItems returns the value of HistoryItems.
+func (s *OrganizationDossierRead) GetHistoryItems() []OrganizationHistoryItem {
+	return s.HistoryItems
+}
+
+// GetSuppliedBrands returns the value of SuppliedBrands.
+func (s *OrganizationDossierRead) GetSuppliedBrands() []OrganizationSuppliedBrand {
+	return s.SuppliedBrands
+}
+
+// GetStatistics returns the value of Statistics.
+func (s *OrganizationDossierRead) GetStatistics() OptOrganizationStatistics {
+	return s.Statistics
+}
+
+// GetLaterCount returns the value of LaterCount.
+func (s *OrganizationDossierRead) GetLaterCount() OptInt64 {
+	return s.LaterCount
+}
+
+// SetBasis sets the value of Basis.
+func (s *OrganizationDossierRead) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *OrganizationDossierRead) SetOrgID(val string) {
+	s.OrgID = val
+}
+
+// SetRequestedOrgID sets the value of RequestedOrgID.
+func (s *OrganizationDossierRead) SetRequestedOrgID(val string) {
+	s.RequestedOrgID = val
+}
+
+// SetName sets the value of Name.
+func (s *OrganizationDossierRead) SetName(val string) {
+	s.Name = val
+}
+
+// SetUscc sets the value of Uscc.
+func (s *OrganizationDossierRead) SetUscc(val OptString) {
+	s.Uscc = val
+}
+
+// SetIdentityBasis sets the value of IdentityBasis.
+func (s *OrganizationDossierRead) SetIdentityBasis(val OrganizationDossierReadIdentityBasis) {
+	s.IdentityBasis = val
+}
+
+// SetRegistryConfirmed sets the value of RegistryConfirmed.
+func (s *OrganizationDossierRead) SetRegistryConfirmed(val bool) {
+	s.RegistryConfirmed = val
+}
+
+// SetSourceCoverage sets the value of SourceCoverage.
+func (s *OrganizationDossierRead) SetSourceCoverage(val string) {
+	s.SourceCoverage = val
+}
+
+// SetAsOf sets the value of AsOf.
+func (s *OrganizationDossierRead) SetAsOf(val OptDateTime) {
+	s.AsOf = val
+}
+
+// SetAliases sets the value of Aliases.
+func (s *OrganizationDossierRead) SetAliases(val []string) {
+	s.Aliases = val
+}
+
+// SetRightsTags sets the value of RightsTags.
+func (s *OrganizationDossierRead) SetRightsTags(val []string) {
+	s.RightsTags = val
+}
+
+// SetRegistration sets the value of Registration.
+func (s *OrganizationDossierRead) SetRegistration(val OptOrganizationRegistrationInfo) {
+	s.Registration = val
+}
+
+// SetHistoryItems sets the value of HistoryItems.
+func (s *OrganizationDossierRead) SetHistoryItems(val []OrganizationHistoryItem) {
+	s.HistoryItems = val
+}
+
+// SetSuppliedBrands sets the value of SuppliedBrands.
+func (s *OrganizationDossierRead) SetSuppliedBrands(val []OrganizationSuppliedBrand) {
+	s.SuppliedBrands = val
+}
+
+// SetStatistics sets the value of Statistics.
+func (s *OrganizationDossierRead) SetStatistics(val OptOrganizationStatistics) {
+	s.Statistics = val
+}
+
+// SetLaterCount sets the value of LaterCount.
+func (s *OrganizationDossierRead) SetLaterCount(val OptInt64) {
+	s.LaterCount = val
+}
+
+type OrganizationDossierReadIdentityBasis string
+
+const (
+	OrganizationDossierReadIdentityBasisUscc     OrganizationDossierReadIdentityBasis = "uscc"
+	OrganizationDossierReadIdentityBasisNameOnly OrganizationDossierReadIdentityBasis = "name_only"
+)
+
+// AllValues returns all OrganizationDossierReadIdentityBasis values.
+func (OrganizationDossierReadIdentityBasis) AllValues() []OrganizationDossierReadIdentityBasis {
+	return []OrganizationDossierReadIdentityBasis{
+		OrganizationDossierReadIdentityBasisUscc,
+		OrganizationDossierReadIdentityBasisNameOnly,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationDossierReadIdentityBasis) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationDossierReadIdentityBasisUscc:
+		return []byte(s), nil
+	case OrganizationDossierReadIdentityBasisNameOnly:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationDossierReadIdentityBasis) UnmarshalText(data []byte) error {
+	switch OrganizationDossierReadIdentityBasis(data) {
+	case OrganizationDossierReadIdentityBasisUscc:
+		*s = OrganizationDossierReadIdentityBasisUscc
+		return nil
+	case OrganizationDossierReadIdentityBasisNameOnly:
+		*s = OrganizationDossierReadIdentityBasisNameOnly
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/OrganizationDossierRequest
+type OrganizationDossierRequest struct {
+	OrgID           string                        `json:"org_id"`
+	Basis           Basis                         `json:"basis"`
+	Section         OptOrganizationDossierSection `json:"section"`
+	Limit           OptInt                        `json:"limit"`
+	ApprovedSources []string                      `json:"approved_sources"`
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *OrganizationDossierRequest) GetOrgID() string {
+	return s.OrgID
+}
+
+// GetBasis returns the value of Basis.
+func (s *OrganizationDossierRequest) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetSection returns the value of Section.
+func (s *OrganizationDossierRequest) GetSection() OptOrganizationDossierSection {
+	return s.Section
+}
+
+// GetLimit returns the value of Limit.
+func (s *OrganizationDossierRequest) GetLimit() OptInt {
+	return s.Limit
+}
+
+// GetApprovedSources returns the value of ApprovedSources.
+func (s *OrganizationDossierRequest) GetApprovedSources() []string {
+	return s.ApprovedSources
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *OrganizationDossierRequest) SetOrgID(val string) {
+	s.OrgID = val
+}
+
+// SetBasis sets the value of Basis.
+func (s *OrganizationDossierRequest) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetSection sets the value of Section.
+func (s *OrganizationDossierRequest) SetSection(val OptOrganizationDossierSection) {
+	s.Section = val
+}
+
+// SetLimit sets the value of Limit.
+func (s *OrganizationDossierRequest) SetLimit(val OptInt) {
+	s.Limit = val
+}
+
+// SetApprovedSources sets the value of ApprovedSources.
+func (s *OrganizationDossierRequest) SetApprovedSources(val []string) {
+	s.ApprovedSources = val
+}
+
+// Ref: #/components/schemas/OrganizationDossierSection
+type OrganizationDossierSection string
+
+const (
+	OrganizationDossierSectionSummary         OrganizationDossierSection = "summary"
+	OrganizationDossierSectionRegistration    OrganizationDossierSection = "registration"
+	OrganizationDossierSectionWonHistory      OrganizationDossierSection = "won_history"
+	OrganizationDossierSectionProcuredHistory OrganizationDossierSection = "procured_history"
+	OrganizationDossierSectionSuppliedBrands  OrganizationDossierSection = "supplied_brands"
+	OrganizationDossierSectionStatistics      OrganizationDossierSection = "statistics"
+)
+
+// AllValues returns all OrganizationDossierSection values.
+func (OrganizationDossierSection) AllValues() []OrganizationDossierSection {
+	return []OrganizationDossierSection{
+		OrganizationDossierSectionSummary,
+		OrganizationDossierSectionRegistration,
+		OrganizationDossierSectionWonHistory,
+		OrganizationDossierSectionProcuredHistory,
+		OrganizationDossierSectionSuppliedBrands,
+		OrganizationDossierSectionStatistics,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationDossierSection) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationDossierSectionSummary:
+		return []byte(s), nil
+	case OrganizationDossierSectionRegistration:
+		return []byte(s), nil
+	case OrganizationDossierSectionWonHistory:
+		return []byte(s), nil
+	case OrganizationDossierSectionProcuredHistory:
+		return []byte(s), nil
+	case OrganizationDossierSectionSuppliedBrands:
+		return []byte(s), nil
+	case OrganizationDossierSectionStatistics:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationDossierSection) UnmarshalText(data []byte) error {
+	switch OrganizationDossierSection(data) {
+	case OrganizationDossierSectionSummary:
+		*s = OrganizationDossierSectionSummary
+		return nil
+	case OrganizationDossierSectionRegistration:
+		*s = OrganizationDossierSectionRegistration
+		return nil
+	case OrganizationDossierSectionWonHistory:
+		*s = OrganizationDossierSectionWonHistory
+		return nil
+	case OrganizationDossierSectionProcuredHistory:
+		*s = OrganizationDossierSectionProcuredHistory
+		return nil
+	case OrganizationDossierSectionSuppliedBrands:
+		*s = OrganizationDossierSectionSuppliedBrands
+		return nil
+	case OrganizationDossierSectionStatistics:
+		*s = OrganizationDossierSectionStatistics
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/OrganizationHistoryItem
+type OrganizationHistoryItem struct {
+	NoticeID             string                      `json:"notice_id"`
+	NoticeVersion        int64                       `json:"notice_version"`
+	ProcurementProjectID OptString                   `json:"procurement_project_id"`
+	Role                 OrganizationHistoryItemRole `json:"role"`
+	Title                string                      `json:"title"`
+	NoticeType           string                      `json:"notice_type"`
+	SourceID             string                      `json:"source_id"`
+	EvidenceRef          string                      `json:"evidence_ref"`
+	ObservedAt           time.Time                   `json:"observed_at"`
+	PublishedAt          OptDateTime                 `json:"published_at"`
+	Region               OptString                   `json:"region"`
+	BudgetCny            OptFloat64                  `json:"budget_cny"`
+	AwardAmountCny       OptFloat64                  `json:"award_amount_cny"`
+	EffectiveAmountCny   OptFloat64                  `json:"effective_amount_cny"`
+	Categories           []string                    `json:"categories"`
+}
+
+// GetNoticeID returns the value of NoticeID.
+func (s *OrganizationHistoryItem) GetNoticeID() string {
+	return s.NoticeID
+}
+
+// GetNoticeVersion returns the value of NoticeVersion.
+func (s *OrganizationHistoryItem) GetNoticeVersion() int64 {
+	return s.NoticeVersion
+}
+
+// GetProcurementProjectID returns the value of ProcurementProjectID.
+func (s *OrganizationHistoryItem) GetProcurementProjectID() OptString {
+	return s.ProcurementProjectID
+}
+
+// GetRole returns the value of Role.
+func (s *OrganizationHistoryItem) GetRole() OrganizationHistoryItemRole {
+	return s.Role
+}
+
+// GetTitle returns the value of Title.
+func (s *OrganizationHistoryItem) GetTitle() string {
+	return s.Title
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *OrganizationHistoryItem) GetNoticeType() string {
+	return s.NoticeType
+}
+
+// GetSourceID returns the value of SourceID.
+func (s *OrganizationHistoryItem) GetSourceID() string {
+	return s.SourceID
+}
+
+// GetEvidenceRef returns the value of EvidenceRef.
+func (s *OrganizationHistoryItem) GetEvidenceRef() string {
+	return s.EvidenceRef
+}
+
+// GetObservedAt returns the value of ObservedAt.
+func (s *OrganizationHistoryItem) GetObservedAt() time.Time {
+	return s.ObservedAt
+}
+
+// GetPublishedAt returns the value of PublishedAt.
+func (s *OrganizationHistoryItem) GetPublishedAt() OptDateTime {
+	return s.PublishedAt
+}
+
+// GetRegion returns the value of Region.
+func (s *OrganizationHistoryItem) GetRegion() OptString {
+	return s.Region
+}
+
+// GetBudgetCny returns the value of BudgetCny.
+func (s *OrganizationHistoryItem) GetBudgetCny() OptFloat64 {
+	return s.BudgetCny
+}
+
+// GetAwardAmountCny returns the value of AwardAmountCny.
+func (s *OrganizationHistoryItem) GetAwardAmountCny() OptFloat64 {
+	return s.AwardAmountCny
+}
+
+// GetEffectiveAmountCny returns the value of EffectiveAmountCny.
+func (s *OrganizationHistoryItem) GetEffectiveAmountCny() OptFloat64 {
+	return s.EffectiveAmountCny
+}
+
+// GetCategories returns the value of Categories.
+func (s *OrganizationHistoryItem) GetCategories() []string {
+	return s.Categories
+}
+
+// SetNoticeID sets the value of NoticeID.
+func (s *OrganizationHistoryItem) SetNoticeID(val string) {
+	s.NoticeID = val
+}
+
+// SetNoticeVersion sets the value of NoticeVersion.
+func (s *OrganizationHistoryItem) SetNoticeVersion(val int64) {
+	s.NoticeVersion = val
+}
+
+// SetProcurementProjectID sets the value of ProcurementProjectID.
+func (s *OrganizationHistoryItem) SetProcurementProjectID(val OptString) {
+	s.ProcurementProjectID = val
+}
+
+// SetRole sets the value of Role.
+func (s *OrganizationHistoryItem) SetRole(val OrganizationHistoryItemRole) {
+	s.Role = val
+}
+
+// SetTitle sets the value of Title.
+func (s *OrganizationHistoryItem) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *OrganizationHistoryItem) SetNoticeType(val string) {
+	s.NoticeType = val
+}
+
+// SetSourceID sets the value of SourceID.
+func (s *OrganizationHistoryItem) SetSourceID(val string) {
+	s.SourceID = val
+}
+
+// SetEvidenceRef sets the value of EvidenceRef.
+func (s *OrganizationHistoryItem) SetEvidenceRef(val string) {
+	s.EvidenceRef = val
+}
+
+// SetObservedAt sets the value of ObservedAt.
+func (s *OrganizationHistoryItem) SetObservedAt(val time.Time) {
+	s.ObservedAt = val
+}
+
+// SetPublishedAt sets the value of PublishedAt.
+func (s *OrganizationHistoryItem) SetPublishedAt(val OptDateTime) {
+	s.PublishedAt = val
+}
+
+// SetRegion sets the value of Region.
+func (s *OrganizationHistoryItem) SetRegion(val OptString) {
+	s.Region = val
+}
+
+// SetBudgetCny sets the value of BudgetCny.
+func (s *OrganizationHistoryItem) SetBudgetCny(val OptFloat64) {
+	s.BudgetCny = val
+}
+
+// SetAwardAmountCny sets the value of AwardAmountCny.
+func (s *OrganizationHistoryItem) SetAwardAmountCny(val OptFloat64) {
+	s.AwardAmountCny = val
+}
+
+// SetEffectiveAmountCny sets the value of EffectiveAmountCny.
+func (s *OrganizationHistoryItem) SetEffectiveAmountCny(val OptFloat64) {
+	s.EffectiveAmountCny = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *OrganizationHistoryItem) SetCategories(val []string) {
+	s.Categories = val
+}
+
+type OrganizationHistoryItemRole string
+
+const (
+	OrganizationHistoryItemRoleBuyer            OrganizationHistoryItemRole = "buyer"
+	OrganizationHistoryItemRoleAgency           OrganizationHistoryItemRole = "agency"
+	OrganizationHistoryItemRoleProjectOwner     OrganizationHistoryItemRole = "project_owner"
+	OrganizationHistoryItemRoleWinner           OrganizationHistoryItemRole = "winner"
+	OrganizationHistoryItemRoleCandidate        OrganizationHistoryItemRole = "candidate"
+	OrganizationHistoryItemRoleConsortiumMember OrganizationHistoryItemRole = "consortium_member"
+	OrganizationHistoryItemRoleSupplier         OrganizationHistoryItemRole = "supplier"
+)
+
+// AllValues returns all OrganizationHistoryItemRole values.
+func (OrganizationHistoryItemRole) AllValues() []OrganizationHistoryItemRole {
+	return []OrganizationHistoryItemRole{
+		OrganizationHistoryItemRoleBuyer,
+		OrganizationHistoryItemRoleAgency,
+		OrganizationHistoryItemRoleProjectOwner,
+		OrganizationHistoryItemRoleWinner,
+		OrganizationHistoryItemRoleCandidate,
+		OrganizationHistoryItemRoleConsortiumMember,
+		OrganizationHistoryItemRoleSupplier,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationHistoryItemRole) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationHistoryItemRoleBuyer:
+		return []byte(s), nil
+	case OrganizationHistoryItemRoleAgency:
+		return []byte(s), nil
+	case OrganizationHistoryItemRoleProjectOwner:
+		return []byte(s), nil
+	case OrganizationHistoryItemRoleWinner:
+		return []byte(s), nil
+	case OrganizationHistoryItemRoleCandidate:
+		return []byte(s), nil
+	case OrganizationHistoryItemRoleConsortiumMember:
+		return []byte(s), nil
+	case OrganizationHistoryItemRoleSupplier:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationHistoryItemRole) UnmarshalText(data []byte) error {
+	switch OrganizationHistoryItemRole(data) {
+	case OrganizationHistoryItemRoleBuyer:
+		*s = OrganizationHistoryItemRoleBuyer
+		return nil
+	case OrganizationHistoryItemRoleAgency:
+		*s = OrganizationHistoryItemRoleAgency
+		return nil
+	case OrganizationHistoryItemRoleProjectOwner:
+		*s = OrganizationHistoryItemRoleProjectOwner
+		return nil
+	case OrganizationHistoryItemRoleWinner:
+		*s = OrganizationHistoryItemRoleWinner
+		return nil
+	case OrganizationHistoryItemRoleCandidate:
+		*s = OrganizationHistoryItemRoleCandidate
+		return nil
+	case OrganizationHistoryItemRoleConsortiumMember:
+		*s = OrganizationHistoryItemRoleConsortiumMember
+		return nil
+	case OrganizationHistoryItemRoleSupplier:
+		*s = OrganizationHistoryItemRoleSupplier
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/OrganizationLookupItem
+type OrganizationLookupItem struct {
+	OrgID             string                              `json:"org_id"`
+	Name              string                              `json:"name"`
+	Uscc              OptString                           `json:"uscc"`
+	IdentityBasis     OrganizationLookupItemIdentityBasis `json:"identity_basis"`
+	RegistryConfirmed bool                                `json:"registry_confirmed"`
+	MentionCount      int64                               `json:"mention_count"`
+	AwardCount        int64                               `json:"award_count"`
+	BuyerCount        int64                               `json:"buyer_count"`
+	LastSeenAt        OptDateTime                         `json:"last_seen_at"`
+	RightsTags        []string                            `json:"rights_tags"`
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *OrganizationLookupItem) GetOrgID() string {
+	return s.OrgID
+}
+
+// GetName returns the value of Name.
+func (s *OrganizationLookupItem) GetName() string {
+	return s.Name
+}
+
+// GetUscc returns the value of Uscc.
+func (s *OrganizationLookupItem) GetUscc() OptString {
+	return s.Uscc
+}
+
+// GetIdentityBasis returns the value of IdentityBasis.
+func (s *OrganizationLookupItem) GetIdentityBasis() OrganizationLookupItemIdentityBasis {
+	return s.IdentityBasis
+}
+
+// GetRegistryConfirmed returns the value of RegistryConfirmed.
+func (s *OrganizationLookupItem) GetRegistryConfirmed() bool {
+	return s.RegistryConfirmed
+}
+
+// GetMentionCount returns the value of MentionCount.
+func (s *OrganizationLookupItem) GetMentionCount() int64 {
+	return s.MentionCount
+}
+
+// GetAwardCount returns the value of AwardCount.
+func (s *OrganizationLookupItem) GetAwardCount() int64 {
+	return s.AwardCount
+}
+
+// GetBuyerCount returns the value of BuyerCount.
+func (s *OrganizationLookupItem) GetBuyerCount() int64 {
+	return s.BuyerCount
+}
+
+// GetLastSeenAt returns the value of LastSeenAt.
+func (s *OrganizationLookupItem) GetLastSeenAt() OptDateTime {
+	return s.LastSeenAt
+}
+
+// GetRightsTags returns the value of RightsTags.
+func (s *OrganizationLookupItem) GetRightsTags() []string {
+	return s.RightsTags
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *OrganizationLookupItem) SetOrgID(val string) {
+	s.OrgID = val
+}
+
+// SetName sets the value of Name.
+func (s *OrganizationLookupItem) SetName(val string) {
+	s.Name = val
+}
+
+// SetUscc sets the value of Uscc.
+func (s *OrganizationLookupItem) SetUscc(val OptString) {
+	s.Uscc = val
+}
+
+// SetIdentityBasis sets the value of IdentityBasis.
+func (s *OrganizationLookupItem) SetIdentityBasis(val OrganizationLookupItemIdentityBasis) {
+	s.IdentityBasis = val
+}
+
+// SetRegistryConfirmed sets the value of RegistryConfirmed.
+func (s *OrganizationLookupItem) SetRegistryConfirmed(val bool) {
+	s.RegistryConfirmed = val
+}
+
+// SetMentionCount sets the value of MentionCount.
+func (s *OrganizationLookupItem) SetMentionCount(val int64) {
+	s.MentionCount = val
+}
+
+// SetAwardCount sets the value of AwardCount.
+func (s *OrganizationLookupItem) SetAwardCount(val int64) {
+	s.AwardCount = val
+}
+
+// SetBuyerCount sets the value of BuyerCount.
+func (s *OrganizationLookupItem) SetBuyerCount(val int64) {
+	s.BuyerCount = val
+}
+
+// SetLastSeenAt sets the value of LastSeenAt.
+func (s *OrganizationLookupItem) SetLastSeenAt(val OptDateTime) {
+	s.LastSeenAt = val
+}
+
+// SetRightsTags sets the value of RightsTags.
+func (s *OrganizationLookupItem) SetRightsTags(val []string) {
+	s.RightsTags = val
+}
+
+type OrganizationLookupItemIdentityBasis string
+
+const (
+	OrganizationLookupItemIdentityBasisUscc     OrganizationLookupItemIdentityBasis = "uscc"
+	OrganizationLookupItemIdentityBasisNameOnly OrganizationLookupItemIdentityBasis = "name_only"
+)
+
+// AllValues returns all OrganizationLookupItemIdentityBasis values.
+func (OrganizationLookupItemIdentityBasis) AllValues() []OrganizationLookupItemIdentityBasis {
+	return []OrganizationLookupItemIdentityBasis{
+		OrganizationLookupItemIdentityBasisUscc,
+		OrganizationLookupItemIdentityBasisNameOnly,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationLookupItemIdentityBasis) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationLookupItemIdentityBasisUscc:
+		return []byte(s), nil
+	case OrganizationLookupItemIdentityBasisNameOnly:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationLookupItemIdentityBasis) UnmarshalText(data []byte) error {
+	switch OrganizationLookupItemIdentityBasis(data) {
+	case OrganizationLookupItemIdentityBasisUscc:
+		*s = OrganizationLookupItemIdentityBasisUscc
+		return nil
+	case OrganizationLookupItemIdentityBasisNameOnly:
+		*s = OrganizationLookupItemIdentityBasisNameOnly
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/OrganizationLookupRead
+type OrganizationLookupRead struct {
+	Items []OrganizationLookupItem `json:"items"`
+}
+
+// GetItems returns the value of Items.
+func (s *OrganizationLookupRead) GetItems() []OrganizationLookupItem {
+	return s.Items
+}
+
+// SetItems sets the value of Items.
+func (s *OrganizationLookupRead) SetItems(val []OrganizationLookupItem) {
+	s.Items = val
+}
+
+// Ref: #/components/schemas/OrganizationLookupRequest
+type OrganizationLookupRequest struct {
+	Query           OptString `json:"query"`
+	Name            OptString `json:"name"`
+	Uscc            OptString `json:"uscc"`
+	Limit           OptInt    `json:"limit"`
+	ApprovedSources []string  `json:"approved_sources"`
+}
+
+// GetQuery returns the value of Query.
+func (s *OrganizationLookupRequest) GetQuery() OptString {
+	return s.Query
+}
+
+// GetName returns the value of Name.
+func (s *OrganizationLookupRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetUscc returns the value of Uscc.
+func (s *OrganizationLookupRequest) GetUscc() OptString {
+	return s.Uscc
+}
+
+// GetLimit returns the value of Limit.
+func (s *OrganizationLookupRequest) GetLimit() OptInt {
+	return s.Limit
+}
+
+// GetApprovedSources returns the value of ApprovedSources.
+func (s *OrganizationLookupRequest) GetApprovedSources() []string {
+	return s.ApprovedSources
+}
+
+// SetQuery sets the value of Query.
+func (s *OrganizationLookupRequest) SetQuery(val OptString) {
+	s.Query = val
+}
+
+// SetName sets the value of Name.
+func (s *OrganizationLookupRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetUscc sets the value of Uscc.
+func (s *OrganizationLookupRequest) SetUscc(val OptString) {
+	s.Uscc = val
+}
+
+// SetLimit sets the value of Limit.
+func (s *OrganizationLookupRequest) SetLimit(val OptInt) {
+	s.Limit = val
+}
+
+// SetApprovedSources sets the value of ApprovedSources.
+func (s *OrganizationLookupRequest) SetApprovedSources(val []string) {
+	s.ApprovedSources = val
+}
+
+// Ref: #/components/schemas/OrganizationRegistrationInfo
+type OrganizationRegistrationInfo struct {
+	OrgID                 string `json:"org_id"`
+	Version               int64  `json:"version"`
+	Name                  string `json:"name"`
+	Uscc                  string `json:"uscc"`
+	NameEvidenceRef       string `json:"name_evidence_ref"`
+	IdentifierEvidenceRef string `json:"identifier_evidence_ref"`
+	SourceID              string `json:"source_id"`
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *OrganizationRegistrationInfo) GetOrgID() string {
+	return s.OrgID
+}
+
+// GetVersion returns the value of Version.
+func (s *OrganizationRegistrationInfo) GetVersion() int64 {
+	return s.Version
+}
+
+// GetName returns the value of Name.
+func (s *OrganizationRegistrationInfo) GetName() string {
+	return s.Name
+}
+
+// GetUscc returns the value of Uscc.
+func (s *OrganizationRegistrationInfo) GetUscc() string {
+	return s.Uscc
+}
+
+// GetNameEvidenceRef returns the value of NameEvidenceRef.
+func (s *OrganizationRegistrationInfo) GetNameEvidenceRef() string {
+	return s.NameEvidenceRef
+}
+
+// GetIdentifierEvidenceRef returns the value of IdentifierEvidenceRef.
+func (s *OrganizationRegistrationInfo) GetIdentifierEvidenceRef() string {
+	return s.IdentifierEvidenceRef
+}
+
+// GetSourceID returns the value of SourceID.
+func (s *OrganizationRegistrationInfo) GetSourceID() string {
+	return s.SourceID
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *OrganizationRegistrationInfo) SetOrgID(val string) {
+	s.OrgID = val
+}
+
+// SetVersion sets the value of Version.
+func (s *OrganizationRegistrationInfo) SetVersion(val int64) {
+	s.Version = val
+}
+
+// SetName sets the value of Name.
+func (s *OrganizationRegistrationInfo) SetName(val string) {
+	s.Name = val
+}
+
+// SetUscc sets the value of Uscc.
+func (s *OrganizationRegistrationInfo) SetUscc(val string) {
+	s.Uscc = val
+}
+
+// SetNameEvidenceRef sets the value of NameEvidenceRef.
+func (s *OrganizationRegistrationInfo) SetNameEvidenceRef(val string) {
+	s.NameEvidenceRef = val
+}
+
+// SetIdentifierEvidenceRef sets the value of IdentifierEvidenceRef.
+func (s *OrganizationRegistrationInfo) SetIdentifierEvidenceRef(val string) {
+	s.IdentifierEvidenceRef = val
+}
+
+// SetSourceID sets the value of SourceID.
+func (s *OrganizationRegistrationInfo) SetSourceID(val string) {
+	s.SourceID = val
+}
+
+// Ref: #/components/schemas/OrganizationStatistics
+type OrganizationStatistics struct {
+	MentionCount        int64                                `json:"mention_count"`
+	DistinctNoticeCount int64                                `json:"distinct_notice_count"`
+	AwardCount          int64                                `json:"award_count"`
+	BuyerCount          int64                                `json:"buyer_count"`
+	AgencyCount         int64                                `json:"agency_count"`
+	CandidateCount      int64                                `json:"candidate_count"`
+	SupplierCount       int64                                `json:"supplier_count"`
+	TotalAwardCny       float64                              `json:"total_award_cny"`
+	TotalBudgetCny      float64                              `json:"total_budget_cny"`
+	FirstSeenAt         OptDateTime                          `json:"first_seen_at"`
+	LastSeenAt          OptDateTime                          `json:"last_seen_at"`
+	RolesBreakdown      OrganizationStatisticsRolesBreakdown `json:"roles_breakdown"`
+	TopRegions          []string                             `json:"top_regions"`
+	TopCategories       []string                             `json:"top_categories"`
+}
+
+// GetMentionCount returns the value of MentionCount.
+func (s *OrganizationStatistics) GetMentionCount() int64 {
+	return s.MentionCount
+}
+
+// GetDistinctNoticeCount returns the value of DistinctNoticeCount.
+func (s *OrganizationStatistics) GetDistinctNoticeCount() int64 {
+	return s.DistinctNoticeCount
+}
+
+// GetAwardCount returns the value of AwardCount.
+func (s *OrganizationStatistics) GetAwardCount() int64 {
+	return s.AwardCount
+}
+
+// GetBuyerCount returns the value of BuyerCount.
+func (s *OrganizationStatistics) GetBuyerCount() int64 {
+	return s.BuyerCount
+}
+
+// GetAgencyCount returns the value of AgencyCount.
+func (s *OrganizationStatistics) GetAgencyCount() int64 {
+	return s.AgencyCount
+}
+
+// GetCandidateCount returns the value of CandidateCount.
+func (s *OrganizationStatistics) GetCandidateCount() int64 {
+	return s.CandidateCount
+}
+
+// GetSupplierCount returns the value of SupplierCount.
+func (s *OrganizationStatistics) GetSupplierCount() int64 {
+	return s.SupplierCount
+}
+
+// GetTotalAwardCny returns the value of TotalAwardCny.
+func (s *OrganizationStatistics) GetTotalAwardCny() float64 {
+	return s.TotalAwardCny
+}
+
+// GetTotalBudgetCny returns the value of TotalBudgetCny.
+func (s *OrganizationStatistics) GetTotalBudgetCny() float64 {
+	return s.TotalBudgetCny
+}
+
+// GetFirstSeenAt returns the value of FirstSeenAt.
+func (s *OrganizationStatistics) GetFirstSeenAt() OptDateTime {
+	return s.FirstSeenAt
+}
+
+// GetLastSeenAt returns the value of LastSeenAt.
+func (s *OrganizationStatistics) GetLastSeenAt() OptDateTime {
+	return s.LastSeenAt
+}
+
+// GetRolesBreakdown returns the value of RolesBreakdown.
+func (s *OrganizationStatistics) GetRolesBreakdown() OrganizationStatisticsRolesBreakdown {
+	return s.RolesBreakdown
+}
+
+// GetTopRegions returns the value of TopRegions.
+func (s *OrganizationStatistics) GetTopRegions() []string {
+	return s.TopRegions
+}
+
+// GetTopCategories returns the value of TopCategories.
+func (s *OrganizationStatistics) GetTopCategories() []string {
+	return s.TopCategories
+}
+
+// SetMentionCount sets the value of MentionCount.
+func (s *OrganizationStatistics) SetMentionCount(val int64) {
+	s.MentionCount = val
+}
+
+// SetDistinctNoticeCount sets the value of DistinctNoticeCount.
+func (s *OrganizationStatistics) SetDistinctNoticeCount(val int64) {
+	s.DistinctNoticeCount = val
+}
+
+// SetAwardCount sets the value of AwardCount.
+func (s *OrganizationStatistics) SetAwardCount(val int64) {
+	s.AwardCount = val
+}
+
+// SetBuyerCount sets the value of BuyerCount.
+func (s *OrganizationStatistics) SetBuyerCount(val int64) {
+	s.BuyerCount = val
+}
+
+// SetAgencyCount sets the value of AgencyCount.
+func (s *OrganizationStatistics) SetAgencyCount(val int64) {
+	s.AgencyCount = val
+}
+
+// SetCandidateCount sets the value of CandidateCount.
+func (s *OrganizationStatistics) SetCandidateCount(val int64) {
+	s.CandidateCount = val
+}
+
+// SetSupplierCount sets the value of SupplierCount.
+func (s *OrganizationStatistics) SetSupplierCount(val int64) {
+	s.SupplierCount = val
+}
+
+// SetTotalAwardCny sets the value of TotalAwardCny.
+func (s *OrganizationStatistics) SetTotalAwardCny(val float64) {
+	s.TotalAwardCny = val
+}
+
+// SetTotalBudgetCny sets the value of TotalBudgetCny.
+func (s *OrganizationStatistics) SetTotalBudgetCny(val float64) {
+	s.TotalBudgetCny = val
+}
+
+// SetFirstSeenAt sets the value of FirstSeenAt.
+func (s *OrganizationStatistics) SetFirstSeenAt(val OptDateTime) {
+	s.FirstSeenAt = val
+}
+
+// SetLastSeenAt sets the value of LastSeenAt.
+func (s *OrganizationStatistics) SetLastSeenAt(val OptDateTime) {
+	s.LastSeenAt = val
+}
+
+// SetRolesBreakdown sets the value of RolesBreakdown.
+func (s *OrganizationStatistics) SetRolesBreakdown(val OrganizationStatisticsRolesBreakdown) {
+	s.RolesBreakdown = val
+}
+
+// SetTopRegions sets the value of TopRegions.
+func (s *OrganizationStatistics) SetTopRegions(val []string) {
+	s.TopRegions = val
+}
+
+// SetTopCategories sets the value of TopCategories.
+func (s *OrganizationStatistics) SetTopCategories(val []string) {
+	s.TopCategories = val
+}
+
+type OrganizationStatisticsRolesBreakdown map[string]int64
+
+func (s *OrganizationStatisticsRolesBreakdown) init() OrganizationStatisticsRolesBreakdown {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/OrganizationSuppliedBrand
+type OrganizationSuppliedBrand struct {
+	Brand             string    `json:"brand"`
+	NoticeCount       int64     `json:"notice_count"`
+	LatestAt          time.Time `json:"latest_at"`
+	SampleNoticeID    string    `json:"sample_notice_id"`
+	SampleEvidenceRef string    `json:"sample_evidence_ref"`
+	Categories        []string  `json:"categories"`
+}
+
+// GetBrand returns the value of Brand.
+func (s *OrganizationSuppliedBrand) GetBrand() string {
+	return s.Brand
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *OrganizationSuppliedBrand) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetLatestAt returns the value of LatestAt.
+func (s *OrganizationSuppliedBrand) GetLatestAt() time.Time {
+	return s.LatestAt
+}
+
+// GetSampleNoticeID returns the value of SampleNoticeID.
+func (s *OrganizationSuppliedBrand) GetSampleNoticeID() string {
+	return s.SampleNoticeID
+}
+
+// GetSampleEvidenceRef returns the value of SampleEvidenceRef.
+func (s *OrganizationSuppliedBrand) GetSampleEvidenceRef() string {
+	return s.SampleEvidenceRef
+}
+
+// GetCategories returns the value of Categories.
+func (s *OrganizationSuppliedBrand) GetCategories() []string {
+	return s.Categories
+}
+
+// SetBrand sets the value of Brand.
+func (s *OrganizationSuppliedBrand) SetBrand(val string) {
+	s.Brand = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *OrganizationSuppliedBrand) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetLatestAt sets the value of LatestAt.
+func (s *OrganizationSuppliedBrand) SetLatestAt(val time.Time) {
+	s.LatestAt = val
+}
+
+// SetSampleNoticeID sets the value of SampleNoticeID.
+func (s *OrganizationSuppliedBrand) SetSampleNoticeID(val string) {
+	s.SampleNoticeID = val
+}
+
+// SetSampleEvidenceRef sets the value of SampleEvidenceRef.
+func (s *OrganizationSuppliedBrand) SetSampleEvidenceRef(val string) {
+	s.SampleEvidenceRef = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *OrganizationSuppliedBrand) SetCategories(val []string) {
+	s.Categories = val
 }
 
 // Ref: #/components/schemas/Problem

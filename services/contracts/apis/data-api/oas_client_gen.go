@@ -64,12 +64,24 @@ type Invoker interface {
 	//
 	// POST /internal/v1/data/get-notice-chunk
 	GetNoticeChunk(ctx context.Context, request *NoticeChunkRequest) (NilNoticeChunkRead, error)
+	// GetOrganizationDossier invokes getOrganizationDossier operation.
+	//
+	// 读取已通过来源权利过滤的公开组织画像与历史分区.
+	//
+	// POST /internal/v1/data/get-organization-dossier
+	GetOrganizationDossier(ctx context.Context, request *OrganizationDossierRequest) (NilOrganizationDossierRead, error)
 	// GetPublicOrganization invokes getPublicOrganization operation.
 	//
 	// 按固定版本读取当前已确认的公开登记主体.
 	//
 	// POST /internal/v1/data/get-public-organization
 	GetPublicOrganization(ctx context.Context, request *PublicOrganizationRequest) (NilPublicOrganizationRead, error)
+	// LookupOrganizations invokes lookupOrganizations operation.
+	//
+	// 按名称、别名或统一社会信用代码检索公开组织档案.
+	//
+	// POST /internal/v1/data/lookup-organizations
+	LookupOrganizations(ctx context.Context, request *OrganizationLookupRequest) (*OrganizationLookupRead, error)
 	// QueryFacts invokes queryFacts operation.
 	//
 	// 按领域、对象类型及读取口径查询.
@@ -622,6 +634,89 @@ func (c *Client) sendGetNoticeChunk(ctx context.Context, request *NoticeChunkReq
 	return result, nil
 }
 
+// GetOrganizationDossier invokes getOrganizationDossier operation.
+//
+// 读取已通过来源权利过滤的公开组织画像与历史分区.
+//
+// POST /internal/v1/data/get-organization-dossier
+func (c *Client) GetOrganizationDossier(ctx context.Context, request *OrganizationDossierRequest) (NilOrganizationDossierRead, error) {
+	res, err := c.sendGetOrganizationDossier(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendGetOrganizationDossier(ctx context.Context, request *OrganizationDossierRequest) (res NilOrganizationDossierRead, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getOrganizationDossier"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/internal/v1/data/get-organization-dossier"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetOrganizationDossierOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/internal/v1/data/get-organization-dossier"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeGetOrganizationDossierRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetOrganizationDossierResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetPublicOrganization invokes getPublicOrganization operation.
 //
 // 按固定版本读取当前已确认的公开登记主体.
@@ -698,6 +793,89 @@ func (c *Client) sendGetPublicOrganization(ctx context.Context, request *PublicO
 
 	stage = "DecodeResponse"
 	result, err := decodeGetPublicOrganizationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// LookupOrganizations invokes lookupOrganizations operation.
+//
+// 按名称、别名或统一社会信用代码检索公开组织档案.
+//
+// POST /internal/v1/data/lookup-organizations
+func (c *Client) LookupOrganizations(ctx context.Context, request *OrganizationLookupRequest) (*OrganizationLookupRead, error) {
+	res, err := c.sendLookupOrganizations(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendLookupOrganizations(ctx context.Context, request *OrganizationLookupRequest) (res *OrganizationLookupRead, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("lookupOrganizations"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/internal/v1/data/lookup-organizations"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, LookupOrganizationsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/internal/v1/data/lookup-organizations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeLookupOrganizationsRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeLookupOrganizationsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

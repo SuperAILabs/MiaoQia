@@ -94,8 +94,36 @@ func encodeGetNoticeChunkRequest(
 	return nil
 }
 
+func encodeGetOrganizationDossierRequest(
+	req *OrganizationDossierRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeGetPublicOrganizationRequest(
 	req *PublicOrganizationRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeLookupOrganizationsRequest(
+	req *OrganizationLookupRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	rn10AllowedHeaders = map[string]string{
+	rn12AllowedHeaders = map[string]string{
 		"GET": "Idempotency-Key",
 	}
 	rn2AllowedHeaders = map[string]string{
@@ -103,7 +103,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					default:
 						s.notAllowed(w, r, notAllowedParams{
 							allowedMethods: "GET",
-							allowedHeaders: rn10AllowedHeaders,
+							allowedHeaders: rn12AllowedHeaders,
 							acceptPost:     "",
 							acceptPatch:    "",
 						})
@@ -148,70 +148,109 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 
-			case 'o': // Prefix: "objects/"
+			case 'o': // Prefix: "o"
 
-				if l := len("objects/"); len(elem) >= l && elem[0:l] == "objects/" {
+				if l := len("o"); len(elem) >= l && elem[0:l] == "o" {
 					elem = elem[l:]
 				} else {
 					break
 				}
 
-				// Param: "objectID"
-				// Match until "/"
-				idx := strings.IndexByte(elem, '/')
-				if idx < 0 {
-					idx = len(elem)
-				}
-				args[0] = elem[:idx]
-				elem = elem[idx:]
-
 				if len(elem) == 0 {
-					switch r.Method {
-					case "GET":
-						s.handleGetObjectPageRequest([1]string{
-							args[0],
-						}, elemIsEscaped, w, r)
-					default:
-						s.notAllowed(w, r, notAllowedParams{
-							allowedMethods: "GET",
-							allowedHeaders: rn5AllowedHeaders,
-							acceptPost:     "",
-							acceptPatch:    "",
-						})
-					}
-
-					return
+					break
 				}
 				switch elem[0] {
-				case '/': // Prefix: "/sections/"
+				case 'b': // Prefix: "bjects/"
 
-					if l := len("/sections/"); len(elem) >= l && elem[0:l] == "/sections/" {
+					if l := len("bjects/"); len(elem) >= l && elem[0:l] == "bjects/" {
 						elem = elem[l:]
 					} else {
 						break
 					}
 
-					// Param: "section"
-					// Leaf parameter, slashes are prohibited
+					// Param: "objectID"
+					// Match until "/"
 					idx := strings.IndexByte(elem, '/')
-					if idx >= 0 {
+					if idx < 0 {
+						idx = len(elem)
+					}
+					args[0] = elem[:idx]
+					elem = elem[idx:]
+
+					if len(elem) == 0 {
+						switch r.Method {
+						case "GET":
+							s.handleGetObjectPageRequest([1]string{
+								args[0],
+							}, elemIsEscaped, w, r)
+						default:
+							s.notAllowed(w, r, notAllowedParams{
+								allowedMethods: "GET",
+								allowedHeaders: rn5AllowedHeaders,
+								acceptPost:     "",
+								acceptPatch:    "",
+							})
+						}
+
+						return
+					}
+					switch elem[0] {
+					case '/': // Prefix: "/sections/"
+
+						if l := len("/sections/"); len(elem) >= l && elem[0:l] == "/sections/" {
+							elem = elem[l:]
+						} else {
+							break
+						}
+
+						// Param: "section"
+						// Leaf parameter, slashes are prohibited
+						idx := strings.IndexByte(elem, '/')
+						if idx >= 0 {
+							break
+						}
+						args[1] = elem
+						elem = ""
+
+						if len(elem) == 0 {
+							// Leaf node.
+							switch r.Method {
+							case "GET":
+								s.handleGetObjectSectionRequest([2]string{
+									args[0],
+									args[1],
+								}, elemIsEscaped, w, r)
+							default:
+								s.notAllowed(w, r, notAllowedParams{
+									allowedMethods: "GET",
+									allowedHeaders: rn7AllowedHeaders,
+									acceptPost:     "",
+									acceptPatch:    "",
+								})
+							}
+
+							return
+						}
+
+					}
+
+				case 'r': // Prefix: "rganizations/lookup"
+
+					if l := len("rganizations/lookup"); len(elem) >= l && elem[0:l] == "rganizations/lookup" {
+						elem = elem[l:]
+					} else {
 						break
 					}
-					args[1] = elem
-					elem = ""
 
 					if len(elem) == 0 {
 						// Leaf node.
 						switch r.Method {
 						case "GET":
-							s.handleGetObjectSectionRequest([2]string{
-								args[0],
-								args[1],
-							}, elemIsEscaped, w, r)
+							s.handleLookupOrganizationsRequest([0]string{}, elemIsEscaped, w, r)
 						default:
 							s.notAllowed(w, r, notAllowedParams{
 								allowedMethods: "GET",
-								allowedHeaders: rn7AllowedHeaders,
+								allowedHeaders: nil,
 								acceptPost:     "",
 								acceptPatch:    "",
 							})
@@ -415,67 +454,106 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 					}
 				}
 
-			case 'o': // Prefix: "objects/"
+			case 'o': // Prefix: "o"
 
-				if l := len("objects/"); len(elem) >= l && elem[0:l] == "objects/" {
+				if l := len("o"); len(elem) >= l && elem[0:l] == "o" {
 					elem = elem[l:]
 				} else {
 					break
 				}
 
-				// Param: "objectID"
-				// Match until "/"
-				idx := strings.IndexByte(elem, '/')
-				if idx < 0 {
-					idx = len(elem)
-				}
-				args[0] = elem[:idx]
-				elem = elem[idx:]
-
 				if len(elem) == 0 {
-					switch method {
-					case "GET":
-						r.name = GetObjectPageOperation
-						r.summary = "对象页页头（对象解析、视角、信号上下文、分区清单、计量）"
-						r.operationID = "getObjectPage"
-						r.operationGroup = ""
-						r.pathPattern = "/v1/objects/{objectID}"
-						r.args = args
-						r.count = 1
-						return r, true
-					default:
-						return
-					}
+					break
 				}
 				switch elem[0] {
-				case '/': // Prefix: "/sections/"
+				case 'b': // Prefix: "bjects/"
 
-					if l := len("/sections/"); len(elem) >= l && elem[0:l] == "/sections/" {
+					if l := len("bjects/"); len(elem) >= l && elem[0:l] == "bjects/" {
 						elem = elem[l:]
 					} else {
 						break
 					}
 
-					// Param: "section"
-					// Leaf parameter, slashes are prohibited
+					// Param: "objectID"
+					// Match until "/"
 					idx := strings.IndexByte(elem, '/')
-					if idx >= 0 {
+					if idx < 0 {
+						idx = len(elem)
+					}
+					args[0] = elem[:idx]
+					elem = elem[idx:]
+
+					if len(elem) == 0 {
+						switch method {
+						case "GET":
+							r.name = GetObjectPageOperation
+							r.summary = "对象页页头（对象解析、视角、信号上下文、分区清单、计量）"
+							r.operationID = "getObjectPage"
+							r.operationGroup = ""
+							r.pathPattern = "/v1/objects/{objectID}"
+							r.args = args
+							r.count = 1
+							return r, true
+						default:
+							return
+						}
+					}
+					switch elem[0] {
+					case '/': // Prefix: "/sections/"
+
+						if l := len("/sections/"); len(elem) >= l && elem[0:l] == "/sections/" {
+							elem = elem[l:]
+						} else {
+							break
+						}
+
+						// Param: "section"
+						// Leaf parameter, slashes are prohibited
+						idx := strings.IndexByte(elem, '/')
+						if idx >= 0 {
+							break
+						}
+						args[1] = elem
+						elem = ""
+
+						if len(elem) == 0 {
+							// Leaf node.
+							switch method {
+							case "GET":
+								r.name = GetObjectSectionOperation
+								r.summary = "对象页的一个分区（独立加载、独立状态）"
+								r.operationID = "getObjectSection"
+								r.operationGroup = ""
+								r.pathPattern = "/v1/objects/{objectID}/sections/{section}"
+								r.args = args
+								r.count = 2
+								return r, true
+							default:
+								return
+							}
+						}
+
+					}
+
+				case 'r': // Prefix: "rganizations/lookup"
+
+					if l := len("rganizations/lookup"); len(elem) >= l && elem[0:l] == "rganizations/lookup" {
+						elem = elem[l:]
+					} else {
 						break
 					}
-					args[1] = elem
-					elem = ""
 
 					if len(elem) == 0 {
 						// Leaf node.
 						switch method {
 						case "GET":
-							r.name = GetObjectSectionOperation
-							r.summary = "对象页的一个分区（独立加载、独立状态）"
-							r.operationID = "getObjectSection"
+							r.name = LookupOrganizationsOperation
+							r.summary = "按名称、别名或统一社会信用代码检索组织主体标识"
+							r.operationID = "lookupOrganizations"
 							r.operationGroup = ""
-							r.pathPattern = "/v1/objects/{objectID}/sections/{section}"
+							r.pathPattern = "/v1/organizations/lookup"
 							r.args = args
-							r.count = 2
+							r.count = 0
 							return r, true
 						default:
 							return

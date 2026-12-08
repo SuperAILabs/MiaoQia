@@ -17,7 +17,11 @@ from ..api import Basis, FactRead, Page
 from ..domain.notice_projection import (
     TERMINAL_PROJECT_STAGES,
     derive_project_effective_deadlines,
+    effective_region_code,
+    extract_search_metadata_fields,
     is_junk_project_code,
+    resolve_effective_published_at,
+    sanitize_published_at,
 )
 from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
@@ -676,6 +680,135 @@ class Queries:
         if not isinstance(fact, dict) or not isinstance(fact.get("id"), str):
             return None
         return self.notice_temporals_batch([fact], deadline=deadline).get(fact["id"])
+
+    def org_mention_facts_batch(
+        self,
+        pairs: list[tuple[str, int]],
+        *,
+        allowed_sources: frozenset[str],
+        recorded_cutoff: datetime | None = None,
+        deadline=None,
+    ) -> dict[str, dict]:
+        """Batch-read rights-verified notice summaries for organization mention enrichment."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        if not pairs or not allowed_sources:
+            return {}
+        dedup_pairs: dict[str, int] = {}
+        for fid, ver in pairs:
+            if isinstance(fid, str) and fid.startswith("ntc_") and type(ver) is int and ver >= 1:
+                if fid not in dedup_pairs or ver > dedup_pairs[fid]:
+                    dedup_pairs[fid] = ver
+        if not dedup_pairs:
+            return {}
+        ids = list(dedup_pairs.keys())
+        vers = [dedup_pairs[fid] for fid in ids]
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+            cur_cols = (
+                "c.project_id, c.published_at AS cur_published_at, "
+                "c.published_at_source AS cur_pub_src, c.published_at_estimated AS cur_pub_est, "
+                "c.first_observed_at AS cur_first_obs"
+                if has_cur
+                else "CAST(NULL AS text) AS project_id, CAST(NULL AS timestamptz) AS cur_published_at, "
+                "CAST(NULL AS text) AS cur_pub_src, CAST(NULL AS boolean) AS cur_pub_est, "
+                "CAST(NULL AS timestamptz) AS cur_first_obs"
+            )
+            cur_join = (
+                "LEFT JOIN dom_proc_notices_current c ON c.fact_id = df.id AND c.current_version = dv.version"
+                if has_cur
+                else ""
+            )
+            rows = conn.execute(
+                text(f"""
+                    WITH targets AS (
+                        SELECT id AS fact_id, ver AS fact_version
+                        FROM UNNEST(CAST(:ids AS text[]), CAST(:vers AS bigint[])) AS t(id, ver)
+                    )
+                    SELECT df.id AS fact_id, df.source_id, dv.version AS fact_version, dv.recorded_at, dv.content,
+                           {cur_cols}
+                    FROM targets t
+                    JOIN dom_facts df ON df.id = t.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = t.fact_version
+                    {cur_join}
+                    WHERE df.info_domain = 'INF-PROC'
+                      AND df.object_type = 'tendering.notice'
+                      AND df.source_id = ANY(:sources)
+                      AND dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                      AND (CAST(:cutoff AS timestamptz) IS NULL OR dv.recorded_at <= :cutoff)
+                      AND (CAST(:cutoff AS timestamptz) IS NOT NULL OR df.current_version = dv.version)
+                """),
+                {"ids": ids, "vers": vers, "sources": sorted(allowed_sources), "cutoff": recorded_cutoff},
+            ).mappings().all()
+
+        out: dict[str, dict] = {}
+        for row in rows:
+            fact = row["content"]
+            if not isinstance(fact, dict):
+                continue
+            fid = row["fact_id"]
+            extracted = extract_search_metadata_fields(fact)
+            title_obj = fact.get("title")
+            title = title_obj.get("value", "").strip() if isinstance(title_obj, dict) and isinstance(title_obj.get("value"), str) else ""
+            if not title:
+                title = fid
+
+            obs_raw = fact.get("observed_at")
+            obs_dt = None
+            if isinstance(obs_raw, str) and obs_raw.strip():
+                try:
+                    obs_dt = datetime.fromisoformat(obs_raw.strip().replace("Z", "+00:00"))
+                except ValueError:
+                    obs_dt = None
+            body_pub_raw = (fact.get("published_at") or {}).get("value") if isinstance(fact.get("published_at"), dict) else None
+            body_pub_dt = None
+            if isinstance(body_pub_raw, str) and body_pub_raw.strip():
+                try:
+                    body_pub_dt = datetime.fromisoformat(body_pub_raw.strip().replace("Z", "+00:00"))
+                except ValueError:
+                    body_pub_dt = None
+            if body_pub_dt is not None and body_pub_dt.tzinfo is None:
+                body_pub_dt = body_pub_dt.replace(tzinfo=timezone.utc)
+            if obs_dt is not None and obs_dt.tzinfo is None:
+                obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+
+            cn_pub = row["cur_published_at"]
+            cn_src = row["cur_pub_src"]
+            if recorded_cutoff is None and isinstance(cn_pub, datetime) and isinstance(cn_src, str) and cn_src:
+                eff_pub_dt = cn_pub
+            else:
+                eff_pub_dt, _, _ = resolve_effective_published_at(
+                    sanitize_published_at(body_pub_dt, obs_dt), None, row["cur_first_obs"], obs_dt,
+                )
+
+            item: dict = {
+                "notice_id": fid,
+                "notice_version": int(row["fact_version"]),
+                "source_id": row["source_id"],
+                "title": title,
+                "notice_type": str(fact.get("notice_type") or "tender"),
+                "recorded_at": row["recorded_at"].astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+            if eff_pub_dt is not None:
+                item["published_at"] = eff_pub_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            proj_id = row["project_id"]
+            if recorded_cutoff is None and isinstance(proj_id, str) and proj_id.startswith("pp_"):
+                item["procurement_project_id"] = proj_id
+            if reg := effective_region_code(fact):
+                item["region"] = reg
+            for money_key in ("budget_cny", "award_amount_cny", "effective_amount_cny"):
+                if money_key in extracted and extracted[money_key] is not None:
+                    item[money_key] = float(extracted[money_key])
+            if cats := extracted.get("categories"):
+                item["categories"] = list(cats)
+            if brands := extracted.get("brands"):
+                item["brands"] = list(brands)
+            out[fid] = item
+        return out
 
     def evidence_context(self, source_id: str, source_key: str, *, deadline=None) -> dict | None:
         """Read-only lookup of linked notice/project metadata for an already-admitted evidence ref."""

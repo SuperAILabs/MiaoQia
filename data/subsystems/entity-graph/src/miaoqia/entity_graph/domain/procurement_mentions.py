@@ -4,6 +4,7 @@ Zero framework, database, Kafka, or kernel imports (import-linter R5).
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,7 +44,17 @@ IdentityBasis = Literal["uscc", "name_only"]
 
 NTC_ID_RE = re.compile(r"^ntc_[0-9A-HJKMNP-TV-Z]{26}$")
 EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
+ORG_ID_RE = re.compile(r"^org_[0-9A-HJKMNP-TV-Z]{26}$")
 USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+_CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def public_org_id_for(profile_key: str) -> str:
+    """Deterministically derive an org_ ULID-shaped ID from a profile_key (bit-for-bit parity with ent 0004)."""
+    if not isinstance(profile_key, str) or not profile_key:
+        raise ValueError("profile_key must be non-empty")
+    digest = hashlib.sha256(f"miaoqia:org_profile:v1:{profile_key}".encode("utf-8")).digest()
+    return "org_" + "".join(_CROCKFORD32[b & 31] for b in digest[:26])
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,15 @@ class PublicOrgProfile:
     first_seen_at: datetime
     last_seen_at: datetime
     linked_org_id: str | None
+    public_org_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.public_org_id and self.profile_key:
+            object.__setattr__(self, "public_org_id", public_org_id_for(self.profile_key))
+
+    @property
+    def canonical_org_id(self) -> str:
+        return self.linked_org_id or self.public_org_id
 
 
 def normalize_org_name(name: str) -> str:

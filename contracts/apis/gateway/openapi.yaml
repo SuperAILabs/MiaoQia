@@ -212,6 +212,52 @@ paths:
               schema:
                 $ref: '#/components/schemas/NoticeDetail'
         default: *problem
+  /v1/organizations/lookup:
+    get:
+      operationId: lookupOrganizations
+      summary: 按名称、别名或统一社会信用代码检索组织主体标识
+      description: >-
+        按名称、常见简称别名或统一社会信用代码从已接入的公开组织档案中检索匹配的 org_* 对象标识及基础提及计数，
+        便于随后跳转至 GET /v1/objects/{orgID} 与各组织分区；仅返回调用方有权查看的公共来源记录，不返回内部来源标签。
+      x-timeout-ms: 3000
+      x-idempotent: true
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: name
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: uscc
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+      responses:
+        '200':
+          description: 匹配的组织对象列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationLookupResponse'
+        default: *problem
 components:
   schemas:
     Problem:
@@ -889,3 +935,48 @@ components:
           $ref: '#/components/schemas/MeterReceipt'
         watermark:
           $ref: '#/components/schemas/Watermark'
+    OrganizationLookupItem:
+      type: object
+      additionalProperties: false
+      required: [org_id, name, identity_basis, registry_confirmed, mention_count, award_count, buyer_count]
+      properties:
+        org_id:
+          type: string
+          pattern: ^org_[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        uscc:
+          type: string
+          pattern: ^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$
+        identity_basis:
+          type: string
+          enum: [uscc, name_only]
+        registry_confirmed:
+          type: boolean
+        mention_count:
+          type: integer
+          format: int64
+          minimum: 0
+        award_count:
+          type: integer
+          format: int64
+          minimum: 0
+        buyer_count:
+          type: integer
+          format: int64
+          minimum: 0
+        last_seen_at:
+          type: string
+          format: date-time
+    OrganizationLookupResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/OrganizationLookupItem'

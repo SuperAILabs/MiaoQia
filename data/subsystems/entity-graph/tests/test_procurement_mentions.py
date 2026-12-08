@@ -10,12 +10,15 @@ from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.entity_graph import MIGRATIONS, module as entity_graph_module
 from miaoqia.entity_graph.api.procurement_mentions import (
     MAX_ORG_NAME_BYTES,
+    ORG_ID_RE,
+    OrganizationProfileReader,
     SOURCE_COVERAGE,
     get_public_org_profile,
     harvest_procurement_notice,
     list_public_org_mentions,
     normalize_org_name,
     profile_key_for,
+    public_org_id_for,
 )
 from miaoqia.entity_graph.application.procurement_mentions import ProcurementMentionHarvester
 from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
@@ -627,3 +630,217 @@ def test_oversized_org_names_are_skipped_without_hitting_pg_btree_limit(ent_db):
         only_oversized = _notice_base(notice_type="tender", version=1)
         only_oversized["buyer"] = _org(oversized_buyer)
         assert harvest_procurement_notice(conn, only_oversized, source_id="national-public-resources") == []
+
+
+def test_migration_0004_backfills_public_org_id_bit_for_bit_with_python(pg_factory):
+    """PostgreSQL 0004 sha256->Crockford32 backfill must match Python public_org_id_for() bit-for-bit."""
+    from alembic import command
+    from alembic.config import Config
+
+    dsns = pg_factory()
+    cfg = Config()
+    cfg.set_main_option("script_location", MIGRATIONS)
+    cfg.set_main_option("sqlalchemy.url", dsns["owner"].replace("postgresql://", "postgresql+psycopg://", 1))
+    command.upgrade(cfg, "0003")
+
+    db_owner = db.Database(dsns["owner"])
+    try:
+        with reqctx.use(WRITER), db_owner.tx() as conn:
+            now = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
+            conn.execute(
+                text("""
+                    INSERT INTO ent_public_org_profiles(
+                        profile_key, identity_basis, display_name, name_norm, uscc,
+                        source_coverage, mention_count, award_count, buyer_count,
+                        first_seen_at, last_seen_at, linked_org_id
+                    ) VALUES
+                        (:pk1, 'uscc', '华为技术有限公司', '华为技术有限公司', :uscc1, 'public_procurement_notice', 3, 2, 0, :ts, :ts, NULL),
+                        (:pk2, 'name_only', '杭州市财政局', '杭州市财政局', NULL, 'public_procurement_notice', 5, 0, 5, :ts, :ts, NULL)
+                """),
+                {"pk1": f"uscc:{USCC_A}", "uscc1": USCC_A, "pk2": "name:杭州市财政局", "ts": now},
+            )
+    finally:
+        db_owner.close()
+
+    # Now upgrade 0003 -> 0004 via db.migrate.
+    db.migrate(dsns["owner"], MIGRATIONS)
+    database = db.Database(dsns["app"])
+    try:
+        with reqctx.use(WRITER), database.tx() as conn:
+            rows = conn.execute(
+                text("SELECT profile_key, public_org_id FROM ent_public_org_profiles ORDER BY profile_key ASC")
+            ).all()
+            assert len(rows) == 2
+            for pkey, db_org_id in rows:
+                assert ORG_ID_RE.fullmatch(db_org_id)
+                assert db_org_id == public_org_id_for(pkey)
+    finally:
+        database.close()
+
+
+def test_organization_profile_reader_lookup_sources_mentions_and_aliases(ent_db):
+    database, _ = ent_db
+    reader = OrganizationProfileReader(database)
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        # Insert an active canonical org alias row to test DB alias expansion as well.
+        conn.execute(
+            text("""
+                INSERT INTO ent_canonical_aliases(entity_kind, canonical_key, canonical_name, alias_raw, alias_norm, origin, status)
+                VALUES ('org', '杭州市第一人民医院', '杭州市第一人民医院', '市一医院', '市一医院', 'curated_yaml', 'active')
+            """)
+        )
+
+        linked_id = ids.new("org")
+        conn.execute(text("""
+            INSERT INTO ent_organizations (org_id, identifier_namespace, identifier_value, fact_id, source_id, source_key)
+            VALUES (:org_id, 'cn-uscc', :uscc, :fact_id, 'official-reg', 'reg-reader-1')
+        """), {"org_id": linked_id, "uscc": USCC_A, "fact_id": ids.new("ogr")})
+
+        f1_id = ids.new("ntc")
+        f1 = _notice_base(notice_type="award", fact_id=f1_id, version=1, observed_at="2026-11-10T01:00:00Z", recorded_at="2026-11-10T01:05:00Z")
+        f1["buyer"] = _org("杭州市第一人民医院")
+        f1["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": _org("华为技术有限公司", uscc=USCC_A),
+            }],
+        }]
+        harvest_procurement_notice(conn, f1, source_id="zhejiang-zfcg")
+
+        f2_id = ids.new("ntc")
+        f2 = _notice_base(notice_type="award", fact_id=f2_id, version=1, observed_at="2026-11-20T01:00:00Z", recorded_at="2026-11-20T01:05:00Z")
+        f2["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": _org("华为技术有限公司", uscc=USCC_A),
+            }],
+        }]
+        harvest_procurement_notice(conn, f2, source_id="ccgp-national")
+
+        # Confirmed registry table must remain untouched by procurement mentions (only the 1 seeded row).
+        assert conn.execute(text("SELECT count(*) FROM ent_organizations")).scalar_one() == 1
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+        # Lookup by public_org_id and linked_org_id
+        by_pub = reader.get_profile_by_id(public_org_id_for(f"uscc:{USCC_A}"))
+        by_linked = reader.get_profile_by_id(linked_id)
+        assert by_pub is not None and by_linked is not None
+        assert by_pub.profile_key == by_linked.profile_key == f"uscc:{USCC_A}"
+        assert by_pub.canonical_org_id == linked_id
+
+        # profile_sources + filtering + cutoff + later_count
+        srcs = reader.profile_sources(by_pub)
+        assert srcs == {"zhejiang-zfcg", "ccgp-national"}
+
+        filtered, later = reader.profile_mentions(
+            by_pub,
+            allowed_sources=frozenset({"zhejiang-zfcg", "ccgp-national"}),
+            roles=("winner",),
+            recorded_cutoff=datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc),
+        )
+        assert [m.fact_id for m in filtered] == [f1_id]
+        assert later == 1
+
+        src_restricted, _ = reader.profile_mentions(
+            by_pub,
+            allowed_sources=frozenset({"zhejiang-zfcg"}),
+        )
+        assert [m.source_id for m in src_restricted] == ["zhejiang-zfcg"]
+
+        # Alias-expanded lookup: query "市一医院" finds "杭州市第一人民医院" via ent_canonical_aliases,
+        # and query "华为" finds "华为技术有限公司" via substring + canon aliases.
+        alias_hits = reader.lookup_profiles(query="市一医院", limit=10)
+        assert any(p.display_name == "杭州市第一人民医院" and s == {"zhejiang-zfcg"} for p, s in alias_hits)
+
+        uscc_hits = reader.lookup_profiles(uscc=USCC_A, limit=10)
+        assert len(uscc_hits) == 1
+        assert uscc_hits[0][0].canonical_org_id == linked_id
+        assert uscc_hits[0][1] == {"zhejiang-zfcg", "ccgp-national"}
+
+        buyer_prof = reader.get_profile_by_id(public_org_id_for("name:杭州市第一人民医院"))
+        assert buyer_prof is not None
+        aliases = reader.org_aliases(buyer_prof)
+        assert "市一医院" in aliases
+
+
+def test_superseded_notice_version_later_count_and_like_escaping(ent_db):
+    """P1+P2-1+P2-5: Superseded mentions never leak; later_count scopes to org+role; LIKE wildcards escape literally."""
+    database, _ = ent_db
+    reader = OrganizationProfileReader(database)
+
+    f_sup_id = ids.new("ntc")
+    f_add_id = ids.new("ntc")
+    with reqctx.use(WRITER), database.tx() as conn:
+        # F1@v1 mentions Org A as winner in src-a, plus Org B in src-b.
+        f_v1 = _notice_base(
+            notice_type="award", fact_id=f_sup_id, version=1,
+            observed_at="2026-11-01T01:00:00Z", recorded_at="2026-11-01T01:05:00Z",
+        )
+        f_v1["buyer"] = _org("100%_真实机构\\名称")
+        f_v1["lots"] = [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("纠偏前中标公司", uscc=USCC_A)},
+            {"stage": "award", "is_winner": True, "bidder": _org("保留中标公司", uscc=USCC_B)},
+        ]}]
+        harvest_procurement_notice(conn, f_v1, source_id="src-sup")
+
+        # F1@v2 supersedes F1@v1 and removes USCC_A (while keeping USCC_B).
+        f_v2 = _notice_base(
+            notice_type="award", fact_id=f_sup_id, version=2,
+            observed_at="2026-11-02T01:00:00Z", recorded_at="2026-11-02T01:05:00Z",
+        )
+        f_v2["buyer"] = _org("100%_真实机构\\名称")
+        f_v2["lots"] = [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("保留中标公司", uscc=USCC_B)},
+        ]}]
+        harvest_procurement_notice(conn, f_v2, source_id="src-sup")
+
+        # Give USCC_A another active notice in src-keep so its profile stays alive,
+        # and make f_add@v1 (<= cutoff) mention USCC_B while f_add@v2 (> cutoff) adds USCC_A.
+        f_add_v1 = _notice_base(
+            notice_type="award", fact_id=f_add_id, version=1,
+            observed_at="2026-11-05T01:00:00Z", recorded_at="2026-11-05T01:05:00Z",
+        )
+        f_add_v1["lots"] = [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("保留中标公司", uscc=USCC_B)},
+        ]}]
+        harvest_procurement_notice(conn, f_add_v1, source_id="src-keep")
+
+        f_add_v2 = _notice_base(
+            notice_type="award", fact_id=f_add_id, version=2,
+            observed_at="2026-11-20T01:00:00Z", recorded_at="2026-11-20T01:05:00Z",
+        )
+        f_add_v2["lots"] = [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("纠偏前中标公司", uscc=USCC_A)},
+            {"stage": "award", "is_winner": True, "bidder": _org("保留中标公司", uscc=USCC_B)},
+        ]}]
+        harvest_procurement_notice(conn, f_add_v2, source_id="src-keep")
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+        prof_a = reader.get_profile_by_id(public_org_id_for(f"uscc:{USCC_A}"))
+        assert prof_a is not None
+        # P1: superseded src-sup must NOT appear in profile_sources or profile_mentions for USCC_A!
+        assert reader.profile_sources(prof_a) == {"src-keep"}
+        all_mentions_a, _ = reader.profile_mentions(prof_a, allowed_sources=frozenset({"src-sup", "src-keep"}))
+        assert [(m.fact_id, m.fact_version) for m in all_mentions_a] == [(f_add_id, 2)]
+
+        lookup_a = reader.lookup_profiles(uscc=USCC_A, limit=10)
+        assert lookup_a[0][1] == {"src-keep"}
+
+        # P2-1: at cutoff=2026-11-10, f_add_v1 belonged ONLY to USCC_B, so USCC_A had 0 mentions <= cutoff and later_count == 1!
+        cut_mentions_a, later_a = reader.profile_mentions(
+            prof_a,
+            allowed_sources=frozenset({"src-keep"}),
+            roles=("winner",),
+            recorded_cutoff=datetime(2026, 11, 10, 0, 0, tzinfo=timezone.utc),
+        )
+        assert cut_mentions_a == []
+        assert later_a == 1
+
+        # P2-5: wildcard characters %, _, \ in query must NOT match "保留中标公司" or "纠偏前中标公司".
+        assert [p.display_name for p, _ in reader.lookup_profiles(query="100%_", limit=10)] == ["100%_真实机构\\名称"]
+        assert reader.lookup_profiles(query="____", limit=10) == []

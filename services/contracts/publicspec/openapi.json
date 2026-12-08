@@ -495,6 +495,79 @@
         ],
         "type": "string"
       },
+      "OrganizationLookupItem": {
+        "additionalProperties": false,
+        "properties": {
+          "award_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "buyer_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "identity_basis": {
+            "enum": [
+              "uscc",
+              "name_only"
+            ],
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mention_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "org_id": {
+            "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "registry_confirmed": {
+            "type": "boolean"
+          },
+          "uscc": {
+            "pattern": "^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "org_id",
+          "name",
+          "identity_basis",
+          "registry_confirmed",
+          "mention_count",
+          "award_count",
+          "buyer_count"
+        ],
+        "type": "object"
+      },
+      "OrganizationLookupResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrganizationLookupItem"
+            },
+            "maxItems": 50,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "PinnedItem": {
         "additionalProperties": false,
         "properties": {
@@ -3131,6 +3204,79 @@
         "summary": "对象页的一个分区（独立加载、独立状态）",
         "x-idempotent": true,
         "x-timeout-ms": 5000
+      }
+    },
+    "/v1/organizations/lookup": {
+      "get": {
+        "description": "按名称、常见简称别名或统一社会信用代码从已接入的公开组织档案中检索匹配的 org_* 对象标识及基础提及计数， 便于随后跳转至 GET /v1/objects/{orgID} 与各组织分区；仅返回调用方有权查看的公共来源记录，不返回内部来源标签。",
+        "operationId": "lookupOrganizations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "uscc",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationLookupResponse"
+                }
+              }
+            },
+            "description": "匹配的组织对象列表"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "按名称、别名或统一社会信用代码检索组织主体标识",
+        "x-idempotent": true,
+        "x-timeout-ms": 3000
       }
     },
     "/v1/search": {

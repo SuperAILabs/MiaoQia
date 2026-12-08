@@ -1,13 +1,19 @@
 """SQL persistence for public procurement organization mentions and profiles in ent."""
 from __future__ import annotations
 
+from datetime import datetime
+import re
+
 from sqlalchemy import Connection, text
 
 from ..domain.procurement_mentions import (
+    ORG_ID_RE,
     PublicOrgMention,
     PublicOrgProfile,
     SOURCE_COVERAGE,
+    USCC_RE,
     profile_key_for,
+    public_org_id_for,
 )
 
 _INSERT_MENTION_SQL = text("""
@@ -64,12 +70,12 @@ linked AS (
 INSERT INTO ent_public_org_profiles (
     profile_key, identity_basis, display_name, name_norm, uscc,
     source_coverage, mention_count, award_count, buyer_count,
-    first_seen_at, last_seen_at, linked_org_id
+    first_seen_at, last_seen_at, linked_org_id, public_org_id
 )
 SELECT
     :profile_key, 'uscc', latest.name_raw, latest.name_norm, :uscc,
     :source_coverage, agg.mention_count, agg.award_count, agg.buyer_count,
-    agg.first_seen_at, agg.last_seen_at, (SELECT org_id FROM linked)
+    agg.first_seen_at, agg.last_seen_at, (SELECT org_id FROM linked), :public_org_id
 FROM agg CROSS JOIN latest
 ON CONFLICT (profile_key) DO UPDATE SET
     display_name = EXCLUDED.display_name,
@@ -79,7 +85,8 @@ ON CONFLICT (profile_key) DO UPDATE SET
     buyer_count = EXCLUDED.buyer_count,
     first_seen_at = EXCLUDED.first_seen_at,
     last_seen_at = EXCLUDED.last_seen_at,
-    linked_org_id = EXCLUDED.linked_org_id
+    linked_org_id = EXCLUDED.linked_org_id,
+    public_org_id = COALESCE(ent_public_org_profiles.public_org_id, EXCLUDED.public_org_id)
 RETURNING 1
 """)
 
@@ -114,12 +121,12 @@ latest AS (
 INSERT INTO ent_public_org_profiles (
     profile_key, identity_basis, display_name, name_norm, uscc,
     source_coverage, mention_count, award_count, buyer_count,
-    first_seen_at, last_seen_at, linked_org_id
+    first_seen_at, last_seen_at, linked_org_id, public_org_id
 )
 SELECT
     :profile_key, 'name_only', latest.name_raw, latest.name_norm, NULL,
     :source_coverage, agg.mention_count, agg.award_count, agg.buyer_count,
-    agg.first_seen_at, agg.last_seen_at, NULL
+    agg.first_seen_at, agg.last_seen_at, NULL, :public_org_id
 FROM agg CROSS JOIN latest
 ON CONFLICT (profile_key) DO UPDATE SET
     display_name = EXCLUDED.display_name,
@@ -129,7 +136,8 @@ ON CONFLICT (profile_key) DO UPDATE SET
     buyer_count = EXCLUDED.buyer_count,
     first_seen_at = EXCLUDED.first_seen_at,
     last_seen_at = EXCLUDED.last_seen_at,
-    linked_org_id = NULL
+    linked_org_id = NULL,
+    public_org_id = COALESCE(ent_public_org_profiles.public_org_id, EXCLUDED.public_org_id)
 RETURNING 1
 """)
 
@@ -188,12 +196,22 @@ def upsert_procurement_mentions(conn: Connection, mentions: list[PublicOrgMentio
         if basis == "uscc":
             updated = conn.execute(
                 _RECOMPUTE_USCC_PROFILE_SQL,
-                {"profile_key": pkey, "uscc": uscc, "source_coverage": SOURCE_COVERAGE},
+                {
+                    "profile_key": pkey,
+                    "uscc": uscc,
+                    "source_coverage": SOURCE_COVERAGE,
+                    "public_org_id": public_org_id_for(pkey),
+                },
             ).one_or_none()
         else:
             updated = conn.execute(
                 _RECOMPUTE_NAME_PROFILE_SQL,
-                {"profile_key": pkey, "name_norm": name_norm, "source_coverage": SOURCE_COVERAGE},
+                {
+                    "profile_key": pkey,
+                    "name_norm": name_norm,
+                    "source_coverage": SOURCE_COVERAGE,
+                    "public_org_id": public_org_id_for(pkey),
+                },
             ).one_or_none()
         if updated is None:
             conn.execute(_DELETE_STALE_PROFILE_SQL, {"profile_key": pkey})
@@ -213,6 +231,7 @@ def _row_to_profile(row) -> PublicOrgProfile:
         first_seen_at=row.first_seen_at,
         last_seen_at=row.last_seen_at,
         linked_org_id=row.linked_org_id,
+        public_org_id=row.public_org_id,
     )
 
 
@@ -249,13 +268,287 @@ def get_profile(
         text("""
             SELECT profile_key, identity_basis, display_name, name_norm, uscc,
                    source_coverage, mention_count, award_count, buyer_count,
-                   first_seen_at, last_seen_at, linked_org_id
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id
             FROM ent_public_org_profiles
             WHERE profile_key = :profile_key
         """),
         {"profile_key": profile_key},
     ).one_or_none()
     return _row_to_profile(row) if row is not None else None
+
+
+def get_profile_by_org_id(conn: Connection, org_id: str) -> PublicOrgProfile | None:
+    if not isinstance(org_id, str) or not ORG_ID_RE.fullmatch(org_id):
+        return None
+    row = conn.execute(
+        text("""
+            SELECT profile_key, identity_basis, display_name, name_norm, uscc,
+                   source_coverage, mention_count, award_count, buyer_count,
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+            FROM ent_public_org_profiles
+            WHERE linked_org_id = :org_id OR public_org_id = :org_id
+            ORDER BY COALESCE(linked_org_id = :org_id, false) DESC, mention_count DESC, profile_key ASC
+            LIMIT 1
+        """),
+        {"org_id": org_id},
+    ).one_or_none()
+    return _row_to_profile(row) if row is not None else None
+
+
+_LIKE_ESCAPE_RE = re.compile(r"([%_\\])")
+
+
+def _escape_like(value: str) -> str:
+    return _LIKE_ESCAPE_RE.sub(r"\\\1", value)
+
+
+def lookup_profiles(
+    conn: Connection,
+    *,
+    uscc: str | None = None,
+    exact_names: tuple[str, ...] = (),
+    contains_query: str | None = None,
+    limit: int = 20,
+) -> list[PublicOrgProfile]:
+    """Search public org profiles by USCC, normalized exact/alias names, and/or substring."""
+    if uscc is not None and not USCC_RE.fullmatch(uscc):
+        return []
+    clean_exact = tuple(dict.fromkeys(n for n in exact_names if n))
+    like_pattern = f"%{_escape_like(contains_query)}%" if contains_query else None
+    if uscc is None and not clean_exact and like_pattern is None:
+        return []
+
+    clauses: list[str] = []
+    params: dict[str, object] = {"limit": limit, "exact_names": list(clean_exact)}
+    if uscc is not None:
+        clauses.append("uscc = :uscc")
+        params["uscc"] = uscc
+    if clean_exact:
+        clauses.append("name_norm = ANY(:exact_names)")
+    if like_pattern is not None:
+        clauses.append("name_norm LIKE :like_pattern ESCAPE '\\'")
+        params["like_pattern"] = like_pattern
+
+    where_sql = " OR ".join(clauses)
+    rank_expr = "CASE "
+    if uscc is not None:
+        rank_expr += "WHEN uscc = :uscc THEN 0 "
+    rank_expr += (
+        "WHEN cardinality(CAST(:exact_names AS text[])) > 0 AND name_norm = ANY(:exact_names) "
+        "THEN (CASE WHEN identity_basis = 'uscc' THEN 1 ELSE 2 END) "
+        "ELSE (CASE WHEN identity_basis = 'uscc' THEN 3 ELSE 4 END) END"
+    )
+    rows = conn.execute(
+        text(f"""
+            SELECT profile_key, identity_basis, display_name, name_norm, uscc,
+                   source_coverage, mention_count, award_count, buyer_count,
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+            FROM ent_public_org_profiles
+            WHERE ({where_sql})
+            ORDER BY {rank_expr}, (award_count + buyer_count) DESC, mention_count DESC, last_seen_at DESC, profile_key ASC
+            LIMIT :limit
+        """),
+        params,
+    ).all()
+    return [_row_to_profile(r) for r in rows]
+
+
+def _profile_scope_clause(uscc: str | None, alias: str = "m") -> str:
+    return f"{alias}.uscc = :uscc" if uscc is not None else f"{alias}.uscc IS NULL AND {alias}.name_norm = :name_norm"
+
+
+def list_profile_sources(conn: Connection, *, uscc: str | None, name_norm: str | None) -> set[str]:
+    if uscc is None and not name_norm:
+        return set()
+    scope_sql = _profile_scope_clause(uscc, "m")
+    rows = conn.execute(
+        text(f"""
+            WITH candidate_facts AS MATERIALIZED (
+                SELECT DISTINCT m.fact_id
+                FROM ent_public_org_mentions m
+                WHERE {scope_sql}
+            ),
+            latest_versions AS (
+                SELECT m.fact_id, max(m.fact_version) AS fact_version
+                FROM ent_public_org_mentions m
+                JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                GROUP BY m.fact_id
+            )
+            SELECT DISTINCT m.source_id
+            FROM ent_public_org_mentions m
+            JOIN latest_versions lv
+              ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+            WHERE {scope_sql}
+        """),
+        {"uscc": uscc, "name_norm": name_norm},
+    ).scalars().all()
+    return {s for s in rows if isinstance(s, str) and s}
+
+
+def list_profile_sources_batch(conn: Connection, profiles: list[PublicOrgProfile]) -> dict[str, set[str]]:
+    if not profiles:
+        return {}
+    usccs = sorted({p.uscc for p in profiles if p.uscc is not None})
+    name_norms = sorted({p.name_norm for p in profiles if p.uscc is None})
+    out: dict[str, set[str]] = {p.profile_key: set() for p in profiles}
+    if not usccs and not name_norms:
+        return out
+    rows = conn.execute(
+        text("""
+            WITH candidate_facts AS MATERIALIZED (
+                SELECT DISTINCT m.fact_id
+                FROM ent_public_org_mentions m
+                WHERE (cardinality(CAST(:usccs AS text[])) > 0 AND m.uscc = ANY(:usccs))
+                   OR (cardinality(CAST(:name_norms AS text[])) > 0 AND m.uscc IS NULL AND m.name_norm = ANY(:name_norms))
+            ),
+            latest_versions AS (
+                SELECT m.fact_id, max(m.fact_version) AS fact_version
+                FROM ent_public_org_mentions m
+                JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                GROUP BY m.fact_id
+            )
+            SELECT DISTINCT
+                CASE WHEN m.uscc IS NOT NULL THEN 'uscc:' || m.uscc ELSE 'name:' || m.name_norm END AS pkey,
+                m.source_id
+            FROM ent_public_org_mentions m
+            JOIN latest_versions lv
+              ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+            WHERE (cardinality(CAST(:usccs AS text[])) > 0 AND m.uscc = ANY(:usccs))
+               OR (cardinality(CAST(:name_norms AS text[])) > 0 AND m.uscc IS NULL AND m.name_norm = ANY(:name_norms))
+        """),
+        {"usccs": usccs, "name_norms": name_norms},
+    ).all()
+    for pkey, src in rows:
+        if pkey in out and isinstance(src, str) and src:
+            out[pkey].add(src)
+    return out
+
+
+def list_profile_mentions(
+    conn: Connection,
+    *,
+    uscc: str | None,
+    name_norm: str | None,
+    allowed_sources: frozenset[str],
+    roles: tuple[str, ...] | None = None,
+    recorded_cutoff: datetime | None = None,
+    limit: int = 200,
+) -> tuple[list[PublicOrgMention], int]:
+    """List rights-filtered latest-version mentions for a profile, plus later_count when cutoff is set."""
+    if not allowed_sources or (uscc is None and not name_norm):
+        return [], 0
+    scope_sql = _profile_scope_clause(uscc, "m")
+    earlier_scope_sql = _profile_scope_clause(uscc, "earlier")
+    role_list = list(roles) if roles else []
+    params = {
+        "uscc": uscc,
+        "name_norm": name_norm,
+        "sources": sorted(allowed_sources),
+        "roles": role_list,
+        "cutoff": recorded_cutoff,
+        "limit": limit,
+    }
+    rows = conn.execute(
+        text(f"""
+            WITH candidate_facts AS MATERIALIZED (
+                SELECT DISTINCT m.fact_id
+                FROM ent_public_org_mentions m
+                WHERE {scope_sql}
+                  AND m.source_id = ANY(:sources)
+                  AND (CAST(:cutoff AS timestamptz) IS NULL OR m.recorded_at <= :cutoff)
+            ),
+            latest_versions AS (
+                SELECT m.fact_id, max(m.fact_version) AS fact_version
+                FROM ent_public_org_mentions m
+                JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                WHERE m.source_id = ANY(:sources)
+                  AND (CAST(:cutoff AS timestamptz) IS NULL OR m.recorded_at <= :cutoff)
+                GROUP BY m.fact_id
+            )
+            SELECT m.fact_id, m.fact_version, m.source_id, m.role,
+                   m.name_raw, m.name_norm, m.uscc,
+                   m.evidence_ref, m.field_path, m.observed_at, m.recorded_at, m.source_coverage
+            FROM ent_public_org_mentions m
+            JOIN latest_versions lv
+              ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+            WHERE {scope_sql}
+              AND m.source_id = ANY(:sources)
+              AND (cardinality(CAST(:roles AS text[])) = 0 OR m.role = ANY(:roles))
+            ORDER BY m.observed_at DESC, m.recorded_at DESC, m.fact_id DESC, m.fact_version DESC, m.field_path ASC
+            LIMIT :limit
+        """),
+        params,
+    ).all()
+    later_count = 0
+    if recorded_cutoff is not None:
+        later_count = int(
+            conn.execute(
+                text(f"""
+                    WITH candidate_facts AS MATERIALIZED (
+                        SELECT DISTINCT m.fact_id
+                        FROM ent_public_org_mentions m
+                        WHERE {scope_sql}
+                          AND m.source_id = ANY(:sources)
+                    ),
+                    latest_versions AS (
+                        SELECT m.fact_id, max(m.fact_version) AS fact_version
+                        FROM ent_public_org_mentions m
+                        JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                        WHERE m.source_id = ANY(:sources)
+                        GROUP BY m.fact_id
+                    )
+                    SELECT count(DISTINCT m.fact_id)
+                    FROM ent_public_org_mentions m
+                    JOIN latest_versions lv
+                      ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+                    WHERE {scope_sql}
+                      AND m.source_id = ANY(:sources)
+                      AND (cardinality(CAST(:roles AS text[])) = 0 OR m.role = ANY(:roles))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ent_public_org_mentions earlier
+                          WHERE earlier.fact_id = m.fact_id
+                            AND {earlier_scope_sql}
+                            AND (cardinality(CAST(:roles AS text[])) = 0 OR earlier.role = ANY(:roles))
+                            AND earlier.recorded_at <= :cutoff
+                            AND earlier.source_id = ANY(:sources)
+                      )
+                """),
+                params,
+            ).scalar_one()
+            or 0
+        )
+    return [_row_to_mention(r) for r in rows], later_count
+
+
+def list_org_aliases(conn: Connection, *, name_norm: str) -> list[str]:
+    if not name_norm or conn.execute(text("SELECT to_regclass('public.ent_canonical_aliases')")).scalar_one() is None:
+        return []
+    rows = conn.execute(
+        text("""
+            WITH matched AS (
+                SELECT DISTINCT canonical_key
+                FROM ent_canonical_aliases
+                WHERE entity_kind = 'org' AND status = 'active'
+                  AND (alias_norm = :name_norm OR canonical_key = :name_norm)
+            )
+            SELECT a.canonical_name, a.alias_raw
+            FROM ent_canonical_aliases a
+            JOIN matched m ON m.canonical_key = a.canonical_key
+            WHERE a.entity_kind = 'org' AND a.status = 'active'
+            LIMIT 32
+        """),
+        {"name_norm": name_norm},
+    ).all()
+    seen: set[str] = set()
+    out: list[str] = []
+    for canonical_name, alias_raw in rows:
+        for val in (canonical_name, alias_raw):
+            if isinstance(val, str):
+                cleaned = val.strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    out.append(cleaned)
+    return out
 
 
 def list_mentions(

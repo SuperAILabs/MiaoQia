@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 
 from miaoqia.acquisition.api import DISPLAYS, ID as SOURCE_ID, inputs as source_inputs
@@ -16,14 +16,25 @@ from ..api import Basis
 _FACT_ID = re.compile(r"(?:ntc|pp)_[A-Za-z0-9_-]{1,128}")
 _NOTICE_ID = re.compile(r"ntc_[0-9A-HJKMNP-TV-Z]{26}")
 _ORG_ID = re.compile(r"org_[0-9A-HJKMNP-TV-Z]{26}")
+_USCC_ID = re.compile(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}")
 _EVIDENCE_ID = re.compile(r"ev_[A-Za-z0-9_-]{1,128}")
 _INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", re.ASCII | re.IGNORECASE)
 _MAX_INT64 = (1 << 63) - 1
 _GET_PUBLIC_ORGANIZATION = "data.get_public_organization"
+_GET_ORGANIZATION_DOSSIER = "data.get_organization_dossier"
+_LOOKUP_ORGANIZATIONS = "data.lookup_organizations"
+_ORG_DOSSIER_SECTIONS = frozenset({
+    "summary", "registration", "won_history", "procured_history", "supplied_brands", "statistics",
+})
+_WON_HISTORY_ROLES = ("winner", "supplier", "consortium_member")
+_PROCURED_HISTORY_ROLES = ("buyer", "project_owner", "agency")
+_BRAND_ROLES = ("winner", "supplier")
 RIGHTS_OPERATIONS = {
     "data.get_fact": "fact_read", "data.get_facts_batch": "fact_read",
     "data.fact_history": "fact_read", "data.query_facts": "fact_read",
     "data.bid_result_units": "fact_read", "data.fact_units": "fact_read",
+    _GET_ORGANIZATION_DOSSIER: "fact_read",
+    _LOOKUP_ORGANIZATIONS: "fact_read",
     "data.resolve_evidence": "evidence_resolve",
     "data.get_notice_chunk": "evidence_resolve",
     _GET_PUBLIC_ORGANIZATION: "evidence_resolve",
@@ -139,6 +150,28 @@ class _NonPublicOrganization(Exception):
     pass
 
 
+def _parse_approved_sources(body: dict) -> frozenset[str] | None:
+    if "approved_sources" not in body or body["approved_sources"] is None:
+        return None
+    raw_approved = body["approved_sources"]
+    if not isinstance(raw_approved, list) or len(raw_approved) > 256:
+        raise ValueError("approved_sources must be a list of <= 256 strings")
+    validated_approved: list[str] = []
+    for src in raw_approved:
+        if not isinstance(src, str) or not SOURCE_ID.fullmatch(src):
+            raise ValueError("invalid approved source_id")
+        validated_approved.append(src)
+    return frozenset(validated_approved)
+
+
+def _isoformat_utc(dt: object) -> str | None:
+    if not isinstance(dt, datetime):
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def _public_organization(bind, admit):
     operation = _GET_PUBLIC_ORGANIZATION
 
@@ -201,7 +234,7 @@ def _public_organization(bind, admit):
     return read
 
 
-def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_public_organizations=None):
+def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_public_organizations=None, org_profiles=None):
     """Authorize a frozen fact DTO or a fixed evidence handle, then confirm before sending."""
 
     def prepare_fact(operation, select, dto, deadline):
@@ -249,17 +282,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         raw_items = body["items"]
         if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 64:
             raise ValueError("batch items must have length 1..64")
-        requested_approved: frozenset[str] | None = None
-        if "approved_sources" in body and body["approved_sources"] is not None:
-            raw_approved = body["approved_sources"]
-            if not isinstance(raw_approved, list) or len(raw_approved) > 256:
-                raise ValueError("approved_sources must be a list of <= 256 strings")
-            validated_approved: list[str] = []
-            for src in raw_approved:
-                if not isinstance(src, str) or not SOURCE_ID.fullmatch(src):
-                    raise ValueError("invalid approved source_id")
-                validated_approved.append(src)
-            requested_approved = frozenset(validated_approved)
+        requested_approved = _parse_approved_sources(body)
         seen_versions: dict[str, int] = {}
         pairs_req: list[tuple[str, int]] = []
         for entry in raw_items:
@@ -509,6 +532,426 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         finally:
             _admitted.reset(token)
 
+    def _confirmed_registry_org(org_id: str, cutoff: datetime | None, deadline):
+        if bind_public_organizations is None:
+            return None, None
+        admitted_groups = ()
+        source_confirmation = None
+
+        def authorize(caller, owner_operation, groups):
+            nonlocal admitted_groups, source_confirmation
+            if caller != reqctx.current() or owner_operation != "get_entity":
+                raise PermissionError("public organization read scope required")
+            if not groups:
+                return lambda: True
+            if any(group.tags != (f"public:{group.source_id}",) for group in groups):
+                raise _NonPublicOrganization
+            if source_confirmation is None:
+                admitted_groups = groups
+                source_confirmation = admit(_GET_PUBLIC_ORGANIZATION, [group.dto() for group in groups], deadline)
+            elif admitted_groups != groups:
+                raise Problem(503)
+
+            def confirm():
+                source_confirmation(deadline)
+                return True
+
+            return confirm
+
+        try:
+            read_res = bind_public_organizations(authorize, deadline).get_entity(
+                org_id,
+                recorded_cutoff=cutoff,
+                require_current=(cutoff is None),
+            )
+        except (_NonPublicOrganization, LookupError, ValueError):
+            return None, None
+        except PermissionError:
+            return None, None
+        except Problem:
+            raise
+        except Exception:
+            raise Problem(503) from None
+        if read_res is None or read_res.organization.identifier.namespace != "cn-uscc":
+            return None, None
+        if source_confirmation is None or read_res.organization.org_id != org_id:
+            raise Problem(503)
+        return (read_res, admitted_groups), source_confirmation
+
+    def get_organization_dossier(body, deadline):
+        if not isinstance(body, dict) or not {"org_id", "basis"} <= set(body) <= {
+            "org_id", "basis", "section", "limit", "approved_sources",
+        }:
+            raise ValueError("invalid object")
+        org_id = _identifier(body["org_id"], _ORG_ID)
+        basis = _basis(body["basis"])
+        section = body.get("section", "summary")
+        if not isinstance(section, str) or section not in _ORG_DOSSIER_SECTIONS:
+            raise ValueError("invalid organization dossier section")
+        limit = _bounded(body.get("limit", 200), 1, 200)
+        requested_approved = _parse_approved_sources(body)
+        cutoff = basis.recorded_cutoff if basis.view == "known_at" else None
+
+        confirmations = [admit(_GET_ORGANIZATION_DOSSIER, [], deadline)]
+        try:
+            reg_info, reg_confirm = _confirmed_registry_org(org_id, cutoff, deadline)
+        except Problem:
+            raise
+        if reg_confirm is not None:
+            confirmations.append(reg_confirm)
+
+        profile = org_profiles.get_profile_by_id(org_id, deadline=deadline) if org_profiles is not None else None
+        if reg_info is None and profile is not None and profile.linked_org_id and profile.linked_org_id != org_id:
+            try:
+                reg_info, reg_confirm = _confirmed_registry_org(profile.linked_org_id, cutoff, deadline)
+            except Problem:
+                raise
+            if reg_confirm is not None:
+                confirmations.append(reg_confirm)
+        if profile is None and reg_info is None:
+            def _confirm_missing(rem):
+                for fn in confirmations:
+                    fn(rem)
+
+            return PreparedResponse(None, _confirm_missing)
+
+        admitted_sources: set[str] = set()
+        raw_sources: set[str] = set()
+        if profile is not None:
+            raw_sources = org_profiles.profile_sources(profile, deadline=deadline)
+            candidate_sources = (raw_sources & requested_approved) if requested_approved is not None else raw_sources
+            for sid in sorted(candidate_sources):
+                try:
+                    c_fn = admit(
+                        _GET_ORGANIZATION_DOSSIER,
+                        [{"source_id": sid, "tags": [f"public:{sid}"]}],
+                        deadline,
+                    )
+                except PermissionError:
+                    continue
+                confirmations.append(c_fn)
+                admitted_sources.add(sid)
+
+        def confirm_all(remaining_deadline):
+            for fn in confirmations:
+                fn(remaining_deadline)
+
+        if not admitted_sources and reg_info is None:
+            return PreparedResponse(None, confirm_all)
+
+        roles_filter: tuple[str, ...] | None = None
+        fetch_limit = 200
+        if section == "won_history":
+            roles_filter = _WON_HISTORY_ROLES
+            fetch_limit = max(limit * 3, 200)
+        elif section == "procured_history":
+            roles_filter = _PROCURED_HISTORY_ROLES
+            fetch_limit = max(limit * 3, 200)
+        elif section == "supplied_brands":
+            roles_filter = _BRAND_ROLES
+            fetch_limit = 200
+        elif section in ("summary", "registration"):
+            fetch_limit = 20
+        elif section == "statistics":
+            fetch_limit = 1000
+
+        mentions = []
+        later_count = 0
+        fact_map: dict[str, dict] = {}
+        if profile is not None and admitted_sources:
+            try:
+                mentions, later_count = org_profiles.profile_mentions(
+                    profile,
+                    allowed_sources=frozenset(admitted_sources),
+                    roles=roles_filter,
+                    recorded_cutoff=cutoff,
+                    limit=fetch_limit,
+                    deadline=deadline,
+                )
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+            if mentions:
+                pairs = [(m.fact_id, m.fact_version) for m in mentions]
+                try:
+                    fact_map = facts.org_mention_facts_batch(
+                        pairs,
+                        allowed_sources=frozenset(admitted_sources),
+                        recorded_cutoff=cutoff,
+                        deadline=deadline,
+                    )
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+
+        verified_mentions = [m for m in mentions if m.fact_id in fact_map]
+        if section in ("summary", "registration") and reg_info is None and not verified_mentions:
+            return PreparedResponse(None, confirm_all)
+
+        reg_read, reg_groups = reg_info if reg_info is not None else (None, ())
+        rights_tags = sorted(
+            {*(f"public:{s}" for s in admitted_sources), *(g.tags[0] for g in reg_groups if g.tags)}
+        )
+        as_of_dt = None
+        for m in verified_mentions:
+            if as_of_dt is None or m.recorded_at > as_of_dt:
+                as_of_dt = m.recorded_at
+        if reg_read is not None:
+            reg_rec = reg_read.organization.recorded_at
+            if as_of_dt is None or reg_rec > as_of_dt:
+                as_of_dt = reg_rec
+        if as_of_dt is None and profile is not None and cutoff is None:
+            as_of_dt = profile.last_seen_at
+
+        canonical_id = reg_read.organization.org_id if reg_read is not None else profile.canonical_org_id
+        display_name = reg_read.organization.name if reg_read is not None else profile.display_name
+        uscc_val = reg_read.organization.identifier.value if reg_read is not None else profile.uscc
+        identity_basis = profile.identity_basis if profile is not None else "uscc"
+        source_coverage = profile.source_coverage if profile is not None else "public_procurement_notice"
+
+        payload: dict = {
+            "basis": _basis_dto(basis),
+            "org_id": canonical_id,
+            "requested_org_id": org_id,
+            "name": display_name,
+            "identity_basis": identity_basis,
+            "registry_confirmed": reg_read is not None,
+            "source_coverage": source_coverage,
+            "rights_tags": rights_tags,
+        }
+        if uscc_val is not None:
+            payload["uscc"] = uscc_val
+        if as_of_iso := _isoformat_utc(as_of_dt):
+            payload["as_of"] = as_of_iso
+
+        if section in ("summary", "statistics") and profile is not None:
+            aliases = org_profiles.org_aliases(profile, deadline=deadline)
+            if aliases:
+                payload["aliases"] = aliases
+
+        if section == "registration" and reg_read is not None:
+            org_v = reg_read.organization
+            payload["registration"] = {
+                "org_id": org_v.org_id,
+                "version": int(org_v.version),
+                "name": org_v.name,
+                "uscc": org_v.identifier.value,
+                "name_evidence_ref": org_v.fields[0].evidence_ref,
+                "identifier_evidence_ref": org_v.fields[1].evidence_ref,
+                "source_id": org_v.source.source_id,
+            }
+
+        if section in ("won_history", "procured_history"):
+            history_items: list[dict] = []
+            seen_facts: set[str] = set()
+            for m in verified_mentions:
+                if m.fact_id in seen_facts:
+                    continue
+                seen_facts.add(m.fact_id)
+                fmeta = fact_map[m.fact_id]
+                entry: dict = {
+                    "notice_id": m.fact_id,
+                    "notice_version": m.fact_version,
+                    "role": m.role,
+                    "title": fmeta["title"],
+                    "notice_type": fmeta["notice_type"],
+                    "source_id": m.source_id,
+                    "evidence_ref": m.evidence_ref,
+                    "observed_at": _isoformat_utc(m.observed_at),
+                }
+                for opt_k in ("procurement_project_id", "published_at", "region", "budget_cny", "award_amount_cny", "effective_amount_cny", "categories"):
+                    if opt_k in fmeta and fmeta[opt_k] is not None:
+                        entry[opt_k] = fmeta[opt_k]
+                history_items.append(entry)
+            history_items.sort(
+                key=lambda it: (it.get("published_at") or it["observed_at"], it["observed_at"], it["notice_id"]),
+                reverse=True,
+            )
+            payload["history_items"] = history_items[:limit]
+            payload["later_count"] = later_count
+
+        if section == "supplied_brands":
+            brand_acc: dict[str, dict] = {}
+            seen_notice_brand: set[tuple[str, str]] = set()
+            for m in verified_mentions:
+                fmeta = fact_map[m.fact_id]
+                latest_ts = fmeta.get("published_at") or _isoformat_utc(m.observed_at)
+                for brand in fmeta.get("brands") or ():
+                    if (m.fact_id, brand) in seen_notice_brand:
+                        continue
+                    seen_notice_brand.add((m.fact_id, brand))
+                    rec = brand_acc.get(brand)
+                    if rec is None:
+                        brand_acc[brand] = {
+                            "brand": brand,
+                            "notice_count": 1,
+                            "latest_at": latest_ts,
+                            "sample_notice_id": m.fact_id,
+                            "sample_evidence_ref": m.evidence_ref,
+                            "categories": list(fmeta.get("categories") or ()),
+                        }
+                    else:
+                        rec["notice_count"] += 1
+                        for c_code in fmeta.get("categories") or ():
+                            if c_code not in rec["categories"]:
+                                rec["categories"].append(c_code)
+                        if latest_ts > rec["latest_at"]:
+                            rec["latest_at"] = latest_ts
+                            rec["sample_notice_id"] = m.fact_id
+                            rec["sample_evidence_ref"] = m.evidence_ref
+            brands_out = sorted(
+                brand_acc.values(),
+                key=lambda b: (-b["notice_count"], b["brand"]),
+            )[:limit]
+            payload["supplied_brands"] = brands_out
+            payload["later_count"] = later_count
+
+        if section == "statistics":
+            distinct_facts: set[str] = set()
+            role_facts: dict[str, set[str]] = {}
+            reg_counts: dict[str, int] = {}
+            cat_counts: dict[str, int] = {}
+            seen_fact_meta: set[str] = set()
+            total_award = 0.0
+            total_budget = 0.0
+            min_obs = None
+            max_obs = None
+            for m in verified_mentions:
+                distinct_facts.add(m.fact_id)
+                role_facts.setdefault(m.role, set()).add(m.fact_id)
+                if min_obs is None or m.observed_at < min_obs:
+                    min_obs = m.observed_at
+                if max_obs is None or m.observed_at > max_obs:
+                    max_obs = m.observed_at
+                if m.fact_id not in seen_fact_meta:
+                    seen_fact_meta.add(m.fact_id)
+                    fmeta = fact_map[m.fact_id]
+                    if r_code := fmeta.get("region"):
+                        reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
+                    for c_code in fmeta.get("categories") or ():
+                        cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
+                    if m.role in _WON_HISTORY_ROLES and isinstance(fmeta.get("award_amount_cny"), (int, float)):
+                        total_award += float(fmeta["award_amount_cny"])
+                    elif m.role in _PROCURED_HISTORY_ROLES and isinstance(fmeta.get("budget_cny"), (int, float)):
+                        total_budget += float(fmeta["budget_cny"])
+
+            all_sources_admitted = bool(
+                profile is not None
+                and raw_sources
+                and admitted_sources == raw_sources
+                and cutoff is None
+                and len(verified_mentions) == len(mentions)
+            )
+            mention_count = profile.mention_count if all_sources_admitted else len(verified_mentions)
+            award_count = profile.award_count if all_sources_admitted else len(role_facts.get("winner", set()))
+            buyer_count = profile.buyer_count if all_sources_admitted else len(role_facts.get("buyer", set()))
+            if profile is not None and all_sources_admitted:
+                min_obs = profile.first_seen_at
+                max_obs = profile.last_seen_at
+
+            stats_obj: dict = {
+                "mention_count": int(mention_count),
+                "distinct_notice_count": len(distinct_facts),
+                "award_count": int(award_count),
+                "buyer_count": int(buyer_count),
+                "agency_count": len(role_facts.get("agency", set())),
+                "candidate_count": len(role_facts.get("candidate", set())),
+                "supplier_count": len(role_facts.get("supplier", set())),
+                "total_award_cny": round(total_award, 2),
+                "total_budget_cny": round(total_budget, 2),
+                "roles_breakdown": {r: len(fids) for r, fids in sorted(role_facts.items())},
+                "top_regions": [k for k, _ in sorted(reg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+                "top_categories": [k for k, _ in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+            }
+            if f_iso := _isoformat_utc(min_obs):
+                stats_obj["first_seen_at"] = f_iso
+            if l_iso := _isoformat_utc(max_obs):
+                stats_obj["last_seen_at"] = l_iso
+            payload["statistics"] = stats_obj
+
+        return PreparedResponse(payload, confirm_all)
+
+    def lookup_organizations(body, deadline):
+        if not isinstance(body, dict) or not set(body) <= {"query", "name", "uscc", "limit", "approved_sources"}:
+            raise ValueError("invalid object")
+        query_val = body.get("query")
+        name_val = body.get("name")
+        uscc_val = body.get("uscc")
+        if query_val is not None and (not isinstance(query_val, str) or len(query_val.strip()) > 256):
+            raise ValueError("invalid query")
+        if name_val is not None and (not isinstance(name_val, str) or len(name_val.strip()) > 256):
+            raise ValueError("invalid name")
+        if uscc_val is not None and (not isinstance(uscc_val, str) or not _USCC_ID.fullmatch(uscc_val.strip().upper())):
+            raise ValueError("invalid uscc")
+        if not any(isinstance(v, str) and v.strip() for v in (query_val, name_val, uscc_val)):
+            raise ValueError("at least one of query, name, or uscc is required")
+        limit = _bounded(body.get("limit", 10), 1, 50)
+        requested_approved = _parse_approved_sources(body)
+
+        confirmations = [admit(_LOOKUP_ORGANIZATIONS, [], deadline)]
+        candidates = org_profiles.lookup_profiles(
+            query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
+        )
+        admit_cache: dict[str, bool] = {}
+        all_sources: set[str] = set()
+        for _, srcs in candidates:
+            all_sources |= srcs
+        if requested_approved is not None:
+            all_sources &= requested_approved
+        for sid in sorted(all_sources):
+            try:
+                c_fn = admit(_LOOKUP_ORGANIZATIONS, [{"source_id": sid, "tags": [f"public:{sid}"]}], deadline)
+            except PermissionError:
+                admit_cache[sid] = False
+                continue
+            confirmations.append(c_fn)
+            admit_cache[sid] = True
+
+        items: list[dict] = []
+        seen_org_ids: set[str] = set()
+        for profile, srcs in candidates:
+            eff_sources = {s for s in srcs if admit_cache.get(s) is True}
+            if not eff_sources:
+                continue
+            cid = profile.canonical_org_id
+            if cid in seen_org_ids:
+                continue
+            seen_org_ids.add(cid)
+            if eff_sources == srcs:
+                m_cnt, a_cnt, b_cnt = int(profile.mention_count), int(profile.award_count), int(profile.buyer_count)
+                last_dt = profile.last_seen_at
+            else:
+                filtered_mentions, _ = org_profiles.profile_mentions(
+                    profile, allowed_sources=frozenset(eff_sources), limit=200, deadline=deadline,
+                )
+                if not filtered_mentions:
+                    continue
+                m_cnt = len(filtered_mentions)
+                a_cnt = sum(1 for m in filtered_mentions if m.role == "winner")
+                b_cnt = sum(1 for m in filtered_mentions if m.role == "buyer")
+                last_dt = max(m.observed_at for m in filtered_mentions)
+            item: dict = {
+                "org_id": cid,
+                "name": profile.display_name,
+                "identity_basis": profile.identity_basis,
+                "registry_confirmed": profile.linked_org_id is not None,
+                "mention_count": m_cnt,
+                "award_count": a_cnt,
+                "buyer_count": b_cnt,
+                "rights_tags": sorted(f"public:{s}" for s in sorted(eff_sources)),
+            }
+            if profile.uscc is not None:
+                item["uscc"] = profile.uscc
+            if ls := _isoformat_utc(last_dt):
+                item["last_seen_at"] = ls
+            items.append(item)
+            if len(items) >= limit:
+                break
+
+        def confirm_all(remaining_deadline):
+            for fn in confirmations:
+                fn(remaining_deadline)
+
+        return PreparedResponse({"items": items}, confirm_all)
+
     result = {
         "/internal/v1/data/get-fact": ("data.get_fact", get_fact),
         "/internal/v1/data/get-facts-batch": ("data.get_facts_batch", get_facts_batch),
@@ -523,5 +966,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
     if bind_public_organizations is not None:
         result["/internal/v1/data/get-public-organization"] = (
             _GET_PUBLIC_ORGANIZATION, _public_organization(bind_public_organizations, admit),
+        )
+    if org_profiles is not None:
+        result["/internal/v1/data/get-organization-dossier"] = (
+            _GET_ORGANIZATION_DOSSIER, get_organization_dossier,
+        )
+        result["/internal/v1/data/lookup-organizations"] = (
+            _LOOKUP_ORGANIZATIONS, lookup_organizations,
         )
     return result

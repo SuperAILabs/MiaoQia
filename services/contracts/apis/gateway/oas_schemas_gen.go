@@ -1947,6 +1947,165 @@ func (o OptView) Or(d View) View {
 	return d
 }
 
+// Ref: #/components/schemas/OrganizationLookupItem
+type OrganizationLookupItem struct {
+	OrgID             string                              `json:"org_id"`
+	Name              string                              `json:"name"`
+	Uscc              OptString                           `json:"uscc"`
+	IdentityBasis     OrganizationLookupItemIdentityBasis `json:"identity_basis"`
+	RegistryConfirmed bool                                `json:"registry_confirmed"`
+	MentionCount      int64                               `json:"mention_count"`
+	AwardCount        int64                               `json:"award_count"`
+	BuyerCount        int64                               `json:"buyer_count"`
+	LastSeenAt        OptDateTime                         `json:"last_seen_at"`
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *OrganizationLookupItem) GetOrgID() string {
+	return s.OrgID
+}
+
+// GetName returns the value of Name.
+func (s *OrganizationLookupItem) GetName() string {
+	return s.Name
+}
+
+// GetUscc returns the value of Uscc.
+func (s *OrganizationLookupItem) GetUscc() OptString {
+	return s.Uscc
+}
+
+// GetIdentityBasis returns the value of IdentityBasis.
+func (s *OrganizationLookupItem) GetIdentityBasis() OrganizationLookupItemIdentityBasis {
+	return s.IdentityBasis
+}
+
+// GetRegistryConfirmed returns the value of RegistryConfirmed.
+func (s *OrganizationLookupItem) GetRegistryConfirmed() bool {
+	return s.RegistryConfirmed
+}
+
+// GetMentionCount returns the value of MentionCount.
+func (s *OrganizationLookupItem) GetMentionCount() int64 {
+	return s.MentionCount
+}
+
+// GetAwardCount returns the value of AwardCount.
+func (s *OrganizationLookupItem) GetAwardCount() int64 {
+	return s.AwardCount
+}
+
+// GetBuyerCount returns the value of BuyerCount.
+func (s *OrganizationLookupItem) GetBuyerCount() int64 {
+	return s.BuyerCount
+}
+
+// GetLastSeenAt returns the value of LastSeenAt.
+func (s *OrganizationLookupItem) GetLastSeenAt() OptDateTime {
+	return s.LastSeenAt
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *OrganizationLookupItem) SetOrgID(val string) {
+	s.OrgID = val
+}
+
+// SetName sets the value of Name.
+func (s *OrganizationLookupItem) SetName(val string) {
+	s.Name = val
+}
+
+// SetUscc sets the value of Uscc.
+func (s *OrganizationLookupItem) SetUscc(val OptString) {
+	s.Uscc = val
+}
+
+// SetIdentityBasis sets the value of IdentityBasis.
+func (s *OrganizationLookupItem) SetIdentityBasis(val OrganizationLookupItemIdentityBasis) {
+	s.IdentityBasis = val
+}
+
+// SetRegistryConfirmed sets the value of RegistryConfirmed.
+func (s *OrganizationLookupItem) SetRegistryConfirmed(val bool) {
+	s.RegistryConfirmed = val
+}
+
+// SetMentionCount sets the value of MentionCount.
+func (s *OrganizationLookupItem) SetMentionCount(val int64) {
+	s.MentionCount = val
+}
+
+// SetAwardCount sets the value of AwardCount.
+func (s *OrganizationLookupItem) SetAwardCount(val int64) {
+	s.AwardCount = val
+}
+
+// SetBuyerCount sets the value of BuyerCount.
+func (s *OrganizationLookupItem) SetBuyerCount(val int64) {
+	s.BuyerCount = val
+}
+
+// SetLastSeenAt sets the value of LastSeenAt.
+func (s *OrganizationLookupItem) SetLastSeenAt(val OptDateTime) {
+	s.LastSeenAt = val
+}
+
+type OrganizationLookupItemIdentityBasis string
+
+const (
+	OrganizationLookupItemIdentityBasisUscc     OrganizationLookupItemIdentityBasis = "uscc"
+	OrganizationLookupItemIdentityBasisNameOnly OrganizationLookupItemIdentityBasis = "name_only"
+)
+
+// AllValues returns all OrganizationLookupItemIdentityBasis values.
+func (OrganizationLookupItemIdentityBasis) AllValues() []OrganizationLookupItemIdentityBasis {
+	return []OrganizationLookupItemIdentityBasis{
+		OrganizationLookupItemIdentityBasisUscc,
+		OrganizationLookupItemIdentityBasisNameOnly,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationLookupItemIdentityBasis) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationLookupItemIdentityBasisUscc:
+		return []byte(s), nil
+	case OrganizationLookupItemIdentityBasisNameOnly:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationLookupItemIdentityBasis) UnmarshalText(data []byte) error {
+	switch OrganizationLookupItemIdentityBasis(data) {
+	case OrganizationLookupItemIdentityBasisUscc:
+		*s = OrganizationLookupItemIdentityBasisUscc
+		return nil
+	case OrganizationLookupItemIdentityBasisNameOnly:
+		*s = OrganizationLookupItemIdentityBasisNameOnly
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/OrganizationLookupResponse
+type OrganizationLookupResponse struct {
+	Items []OrganizationLookupItem `json:"items"`
+}
+
+// GetItems returns the value of Items.
+func (s *OrganizationLookupResponse) GetItems() []OrganizationLookupItem {
+	return s.Items
+}
+
+// SetItems sets the value of Items.
+func (s *OrganizationLookupResponse) SetItems(val []OrganizationLookupItem) {
+	s.Items = val
+}
+
 // Ref: #/components/schemas/PinnedItem
 type PinnedItem struct {
 	Name    string `json:"name"`

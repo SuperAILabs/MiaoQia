@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -423,4 +424,135 @@ func TestGetNoticeDetailAndProtocolHints(t *testing.T) {
 
 func gwNoticeParams(id string) gw.GetNoticeDetailParams {
 	return gw.GetNoticeDetailParams{NoticeID: id}
+}
+
+type stubOrgPublic struct {
+	api.NotWired
+	resolveFn func(ctx context.Context, id string, b api.Basis) (*api.Object, error)
+	sectionFn func(ctx context.Context, req api.SectionRequest) (*api.SectionData, error)
+	lookupFn  func(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, error)
+}
+
+func (s stubOrgPublic) Resolve(ctx context.Context, id string, b api.Basis) (*api.Object, error) {
+	return s.resolveFn(ctx, id, b)
+}
+
+func (s stubOrgPublic) Section(ctx context.Context, req api.SectionRequest) (*api.SectionData, error) {
+	return s.sectionFn(ctx, req)
+}
+
+func (s stubOrgPublic) LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, error) {
+	return s.lookupFn(ctx, query, name, uscc, limit)
+}
+
+func TestOrganizationDossierSectionsLookupAndHints(t *testing.T) {
+	user := reqctx.With(context.Background(), reqctx.Context{Tenant: "tnt_1", Cell: "cell-01", Principal: reqctx.Principal{ID: "usr_1", Kind: "user"}})
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	asOf := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	orgID := "org_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	meter := stubMeter{receipt: &commerce.Receipt{
+		Kind: commerce.ObjectView, Target: orgID,
+		MeteringDay: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), TimeZone: "Asia/Shanghai",
+		Outcome: "recorded", Used: 1, Limit: 100, ResetsAt: asOf.Add(24 * time.Hour),
+	}}
+
+	ent := &stubEntitlements{covered: true}
+	pub := stubOrgPublic{
+		resolveFn: func(_ context.Context, id string, _ api.Basis) (*api.Object, error) {
+			if id == "org_missing" {
+				return nil, api.ErrNotFound
+			}
+			return &api.Object{ID: id, RequestedID: id, Type: "organization", Name: "华为技术有限公司", InfoDomain: "INF-ORG"}, nil
+		},
+		sectionFn: func(_ context.Context, req api.SectionRequest) (*api.SectionData, error) {
+			return &api.SectionData{
+				Status:     "ok",
+				Basis:      req.Basis,
+				TimeAxis:   "observed",
+				AsOf:       asOf,
+				Items:      []map[string]any{{"notice_id": "ntc_01JAAAAAAAAAAAAAAAAAAAAAAA", "role": "winner"}},
+			}, nil
+		},
+		lookupFn: func(_ context.Context, query, _, _ string, limit int) ([]api.OrganizationLookupItem, error) {
+			if query == "not_wired" {
+				return nil, api.ErrNotWired
+			}
+			return []api.OrganizationLookupItem{{
+				OrgID:             orgID,
+				Name:              "华为技术有限公司",
+				USCC:              "914403001922038216",
+				IdentityBasis:     "uscc",
+				RegistryConfirmed: true,
+				MentionCount:      10,
+				AwardCount:        6,
+				BuyerCount:        0,
+				LastSeenAt:        &asOf,
+			}}, nil
+		},
+	}
+
+	srv := &Server{Service: &Service{
+		Authz:        decider(func(authz.Request) (bool, error) { return true, nil }),
+		Public:       pub,
+		Evidence:     api.NotWiredEvidence{},
+		Entitlements: ent,
+		Meter:        meter,
+		CursorKey:    []byte(strings.Repeat("k", MinCursorKey)),
+		Now:          func() time.Time { return asOf },
+	}}
+	// Page for org_* resolves INF-ORG + organization
+	page, err := srv.GetObjectPage(user, gw.GetObjectPageParams{ObjectID: orgID})
+	if err != nil || page.Object.ID != orgID || page.Object.Type != gw.ObjectTypeOrganization {
+		t.Fatalf("GetObjectPage(org) failed: %+v err=%v", page, err)
+	}
+	if !slices.Contains(page.Sections, gw.SectionNameWonHistory) {
+		t.Fatalf("expected organization sections on ObjectPage, got %+v", page.Sections)
+	}
+
+	// Section for org_* works and returns items + meter
+	sec, err := srv.GetObjectSection(user, gw.GetObjectSectionParams{
+		ObjectID: orgID,
+		Section:  gw.SectionNameWonHistory,
+	})
+	if err != nil || sec.Status != "ok" || len(sec.Items) != 1 {
+		t.Fatalf("GetObjectSection(won_history) failed: %+v err=%v", sec, err)
+	}
+	if _, err := srv.Service.GetSection(user, orgID, "lots", "current", "", "", false, 20, ""); err == nil {
+		t.Fatal("expected 404 section_not_found for procurement-only section on org_")
+	} else if code, c := status(t, err); code != 404 || c != "section_not_found" {
+		t.Fatalf("expected 404 section_not_found, got %d %s", code, c)
+	}
+
+	// LookupOrganizations happy path + 400 + 403 + 503
+	lookRes, err := srv.LookupOrganizations(user, gw.LookupOrganizationsParams{Q: gw.NewOptString("华为")})
+	if err != nil || len(lookRes.Items) != 1 || lookRes.Items[0].OrgID != orgID {
+		t.Fatalf("LookupOrganizations failed: %+v err=%v", lookRes, err)
+	}
+	if code, c := status(t, func() error { _, err := srv.LookupOrganizations(user, gw.LookupOrganizationsParams{}); return err }()); code != 400 || c != "invalid_request" {
+		t.Fatalf("expected 400 invalid_request for empty lookup, got %d %s", code, c)
+	}
+	if code, c := status(t, func() error {
+		_, err := srv.LookupOrganizations(user, gw.LookupOrganizationsParams{Q: gw.NewOptString("not_wired")})
+		return err
+	}()); code != 503 || c != "public_data_unavailable" {
+		t.Fatalf("expected 503 for unwired org lookup, got %d %s", code, c)
+	}
+	svcDenied := &Service{Authz: allow, Public: pub, Evidence: api.NotWiredEvidence{}, Entitlements: &stubEntitlements{covered: false}, Meter: meter}
+	if code, c := status(t, func() error { _, err := svcDenied.LookupOrganizations(user, "华为", "", "", 10); return err }()); code != 403 || c != "entitlement.coverage_insufficient" {
+		t.Fatalf("expected 403 coverage_insufficient, got %d %s", code, c)
+	}
+
+	// WriteProtocolError actionable hint for invalid section on /v1/objects/org_.../sections/bad
+	recOrgSec := httptest.NewRecorder()
+	reqOrgSec := httptest.NewRequest(http.MethodGet, "/v1/objects/"+orgID+"/sections/lots", nil)
+	WriteProtocolError(context.Background(), recOrgSec, reqOrgSec, &ogenerrors.DecodeParamsError{
+		Err: &ogenerrors.DecodeParamError{Name: "section", Err: errors.New("not in enum")},
+	})
+	var pOrgSec map[string]any
+	if err := json.Unmarshal(recOrgSec.Body.Bytes(), &pOrgSec); err != nil {
+		t.Fatal(err)
+	}
+	if detail, _ := pOrgSec["detail"].(string); !strings.Contains(detail, "won_history") || !strings.Contains(detail, "supplied_brands") {
+		t.Fatalf("expected actionable org section hint, got %q", detail)
+	}
 }

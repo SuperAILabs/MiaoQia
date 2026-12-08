@@ -1,14 +1,19 @@
 """Application entrypoints for harvesting and reading public procurement organization mentions."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import Connection
 
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
+from miaoqia.sdk.canon import expand_org_aliases
 
 from .canonical_aliases import record_unverified_brand_candidates
+from ..domain.canonical_aliases import normalize_alias_key
 from ..domain.procurement_mentions import (
     MAX_ORG_NAME_BYTES,
+    ORG_ID_RE,
     PublicOrgMention,
     PublicOrgProfile,
     USCC_RE,
@@ -107,3 +112,112 @@ def list_public_org_mentions(
     if name is not None and (not norm or len(norm.encode("utf-8")) > MAX_ORG_NAME_BYTES):
         return []
     return store.list_mentions(conn, uscc=uscc, name_norm=norm, role=role, limit=limit)
+
+
+class OrganizationProfileReader:
+    """Read-only portal into ent_public_org_profiles / ent_public_org_mentions."""
+
+    def __init__(self, database):
+        self.database = database
+
+    def get_profile_by_id(self, org_id: str, *, deadline=None) -> PublicOrgProfile | None:
+        if not isinstance(org_id, str) or not ORG_ID_RE.fullmatch(org_id):
+            return None
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            return store.get_profile_by_org_id(conn, org_id)
+
+    def profile_sources(self, profile: PublicOrgProfile, *, deadline=None) -> set[str]:
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            return store.list_profile_sources(conn, uscc=profile.uscc, name_norm=profile.name_norm)
+
+    def profile_mentions(
+        self,
+        profile: PublicOrgProfile,
+        *,
+        allowed_sources: frozenset[str],
+        roles: tuple[str, ...] | None = None,
+        recorded_cutoff: datetime | None = None,
+        limit: int = 200,
+        deadline=None,
+    ) -> tuple[list[PublicOrgMention], int]:
+        if not allowed_sources:
+            return [], 0
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            return store.list_profile_mentions(
+                conn,
+                uscc=profile.uscc,
+                name_norm=profile.name_norm,
+                allowed_sources=allowed_sources,
+                roles=roles,
+                recorded_cutoff=recorded_cutoff,
+                limit=limit,
+            )
+
+    def org_aliases(self, profile: PublicOrgProfile, *, deadline=None) -> list[str]:
+        seen: set[str] = {profile.display_name}
+        out: list[str] = []
+        for alias in expand_org_aliases(profile.display_name):
+            cleaned = alias.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                out.append(cleaned)
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            db_aliases = store.list_org_aliases(conn, name_norm=normalize_alias_key("org", profile.display_name))
+        for alias in db_aliases:
+            if alias not in seen:
+                seen.add(alias)
+                out.append(alias)
+        return out[:24]
+
+    def lookup_profiles(
+        self,
+        *,
+        query: str | None = None,
+        name: str | None = None,
+        uscc: str | None = None,
+        limit: int = 20,
+        deadline=None,
+    ) -> list[tuple[PublicOrgProfile, set[str]]]:
+        clean_uscc = uscc.strip().upper() if isinstance(uscc, str) and uscc.strip() else None
+        if clean_uscc is None and isinstance(query, str) and USCC_RE.fullmatch(query.strip().upper()):
+            clean_uscc = query.strip().upper()
+        surface = (name or query or "").strip()
+        if clean_uscc is None and not surface:
+            return []
+
+        exact_set: dict[str, None] = {}
+        contains_norm: str | None = None
+        if surface and (clean_uscc is None or surface.upper() != clean_uscc):
+            norm_surface = normalize_org_name(surface)
+            if norm_surface and len(norm_surface.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+                contains_norm = norm_surface
+                exact_set[norm_surface] = None
+            for expanded in expand_org_aliases(surface):
+                ne = normalize_org_name(expanded)
+                if ne and len(ne.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+                    exact_set[ne] = None
+
+        fetch_limit = max(limit * 3, 30)
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            if contains_norm is not None:
+                alias_key = normalize_alias_key("org", surface)
+                for db_alias in store.list_org_aliases(conn, name_norm=alias_key):
+                    na = normalize_org_name(db_alias)
+                    if na and len(na.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+                        exact_set[na] = None
+            profiles = store.lookup_profiles(
+                conn,
+                uscc=clean_uscc,
+                exact_names=tuple(exact_set.keys()),
+                contains_query=contains_norm,
+                limit=fetch_limit,
+            )
+            if not profiles:
+                return []
+            sources_map = store.list_profile_sources_batch(conn, profiles)
+        return [(p, sources_map.get(p.profile_key, set())) for p in profiles]

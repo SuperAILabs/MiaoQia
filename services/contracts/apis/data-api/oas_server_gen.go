@@ -45,12 +45,24 @@ type Handler interface {
 	//
 	// POST /internal/v1/data/get-notice-chunk
 	GetNoticeChunk(ctx context.Context, req *NoticeChunkRequest) (NilNoticeChunkRead, error)
+	// GetOrganizationDossier implements getOrganizationDossier operation.
+	//
+	// 读取已通过来源权利过滤的公开组织画像与历史分区.
+	//
+	// POST /internal/v1/data/get-organization-dossier
+	GetOrganizationDossier(ctx context.Context, req *OrganizationDossierRequest) (NilOrganizationDossierRead, error)
 	// GetPublicOrganization implements getPublicOrganization operation.
 	//
 	// 按固定版本读取当前已确认的公开登记主体.
 	//
 	// POST /internal/v1/data/get-public-organization
 	GetPublicOrganization(ctx context.Context, req *PublicOrganizationRequest) (NilPublicOrganizationRead, error)
+	// LookupOrganizations implements lookupOrganizations operation.
+	//
+	// 按名称、别名或统一社会信用代码检索公开组织档案.
+	//
+	// POST /internal/v1/data/lookup-organizations
+	LookupOrganizations(ctx context.Context, req *OrganizationLookupRequest) (*OrganizationLookupRead, error)
 	// QueryFacts implements queryFacts operation.
 	//
 	// 按领域、对象类型及读取口径查询.

@@ -137,6 +137,7 @@ type PublicData struct {
 
 var (
 	ppID     = regexp.MustCompile(`^pp_[0-9A-HJKMNP-TV-Z]{26}$`)
+	orgID    = regexp.MustCompile(`^org_[0-9A-HJKMNP-TV-Z]{26}$`)
 	noticeID = regexp.MustCompile(`^ntc_[0-9A-HJKMNP-TV-Z]{26}$`)
 	region   = regexp.MustCompile(`^[0-9]{6}$`)
 )
@@ -375,8 +376,8 @@ func (p PublicData) read(ctx context.Context, id string, basis dataread.Basis, v
 
 func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact, error) {
 	if !ppID.MatchString(id) {
-		if strings.HasPrefix(id, "prj_") || strings.HasPrefix(id, "org_") {
-			return nil, api.ErrNotWired // entity-graph 的读取尚未接入
+		if strings.HasPrefix(id, "prj_") {
+			return nil, api.ErrNotWired // prj_ 投资项目实体图谱尚未接入
 		}
 		return nil, api.ErrNotFound
 	}
@@ -400,6 +401,12 @@ func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact,
 
 // Resolve 实现 api.PublicData。
 func (p PublicData) Resolve(ctx context.Context, id string, b api.Basis) (*api.Object, error) {
+	if strings.HasPrefix(id, "org_") {
+		if !orgID.MatchString(id) {
+			return nil, api.ErrNotFound
+		}
+		return p.resolveOrganization(ctx, id, b)
+	}
 	f, err := p.project(ctx, id, b)
 	if err != nil {
 		return nil, err
@@ -546,6 +553,9 @@ func categoryMatchesAny(code string, wanted []string) bool {
 
 // Section 实现 api.PublicData。
 func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.SectionData, error) {
+	if req.Object.Type == "organization" {
+		return p.organizationSection(ctx, req)
+	}
 	if req.Object.Type != "procurement_project" {
 		return nil, api.ErrNotWired
 	}
@@ -1441,5 +1451,357 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 			}
 		}
 	}
+	return out, nil
+}
+
+const (
+	orgDomain       = "INF-ORG"
+	orgStatsVersion = "ent_public_org_v1"
+)
+
+func toDataAPIBasis(b api.Basis) (dataapi.Basis, error) {
+	wire, err := toWire(b)
+	if err != nil {
+		return dataapi.Basis{}, err
+	}
+	out := dataapi.Basis{View: dataapi.BasisView(wire.View)}
+	if wire.RecordedCutoff != nil {
+		out.RecordedCutoff.SetTo(*wire.RecordedCutoff)
+	} else {
+		out.RecordedCutoff.SetToNull()
+	}
+	return out, nil
+}
+
+func isRouteNotWired(err error) bool {
+	var de *dataread.Error
+	return errors.As(err, &de) && de.Status == 404
+}
+
+func (p PublicData) resolveOrganization(ctx context.Context, id string, b api.Basis) (*api.Object, error) {
+	if p.Data == nil {
+		return nil, api.ErrNotWired
+	}
+	if err := requireUser(ctx); err != nil {
+		return nil, err
+	}
+	reader, ok := p.Data.(dataread.OrganizationDossierReader)
+	if !ok {
+		return nil, api.ErrNotWired
+	}
+	wireBasis, err := toDataAPIBasis(b)
+	if err != nil {
+		return nil, err
+	}
+	req := dataapi.OrganizationDossierRequest{
+		OrgID: id,
+		Basis: wireBasis,
+	}
+	req.Section.SetTo(dataapi.OrganizationDossierSectionSummary)
+	res, err := reader.ReadOrganizationDossier(ctx, req)
+	if err != nil {
+		if isRouteNotWired(err) {
+			return nil, api.ErrNotWired
+		}
+		return nil, err
+	}
+	if res == nil {
+		return nil, api.ErrNotFound
+	}
+	return &api.Object{
+		ID:          res.OrgID,
+		RequestedID: id,
+		Type:        "organization",
+		Name:        res.Name,
+		InfoDomain:  orgDomain,
+	}, nil
+}
+
+func (p PublicData) LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, error) {
+	if p.Data == nil {
+		return nil, api.ErrNotWired
+	}
+	if err := requireUser(ctx); err != nil {
+		return nil, err
+	}
+	reader, ok := p.Data.(dataread.OrganizationDossierReader)
+	if !ok {
+		return nil, api.ErrNotWired
+	}
+	req := dataapi.OrganizationLookupRequest{}
+	if q := strings.TrimSpace(query); q != "" {
+		req.Query.SetTo(q)
+	}
+	if n := strings.TrimSpace(name); n != "" {
+		req.Name.SetTo(n)
+	}
+	if u := strings.TrimSpace(strings.ToUpper(uscc)); u != "" {
+		req.Uscc.SetTo(u)
+	}
+	if limit > 0 {
+		req.Limit.SetTo(limit)
+	}
+	res, err := reader.LookupOrganizations(ctx, req)
+	if err != nil {
+		if isRouteNotWired(err) {
+			return nil, api.ErrNotWired
+		}
+		return nil, err
+	}
+	out := make([]api.OrganizationLookupItem, 0, len(res.Items))
+	for _, it := range res.Items {
+		entry := api.OrganizationLookupItem{
+			OrgID:             it.OrgID,
+			Name:              it.Name,
+			USCC:              it.Uscc.Or(""),
+			IdentityBasis:     string(it.IdentityBasis),
+			RegistryConfirmed: it.RegistryConfirmed,
+			MentionCount:      it.MentionCount,
+			AwardCount:        it.AwardCount,
+			BuyerCount:        it.BuyerCount,
+		}
+		if t, ok := it.LastSeenAt.Get(); ok {
+			utc := t.UTC()
+			entry.LastSeenAt = &utc
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func orgHistoryItemToMap(it dataapi.OrganizationHistoryItem) map[string]any {
+	m := map[string]any{
+		"notice_id":      it.NoticeID,
+		"notice_version": it.NoticeVersion,
+		"role":           string(it.Role),
+		"title":          it.Title,
+		"notice_type":    it.NoticeType,
+		"source_id":      it.SourceID,
+		"evidence_ref":   it.EvidenceRef,
+		"observed_at":    it.ObservedAt.UTC().Format(time.RFC3339),
+	}
+	if pp, ok := it.ProcurementProjectID.Get(); ok {
+		m["procurement_project_id"] = pp
+	}
+	if pub, ok := it.PublishedAt.Get(); ok {
+		m["published_at"] = pub.UTC().Format(time.RFC3339)
+	}
+	if reg, ok := it.Region.Get(); ok {
+		m["region"] = reg
+	}
+	if v, ok := it.BudgetCny.Get(); ok {
+		m["budget_cny"] = v
+	}
+	if v, ok := it.AwardAmountCny.Get(); ok {
+		m["award_amount_cny"] = v
+	}
+	if v, ok := it.EffectiveAmountCny.Get(); ok {
+		m["effective_amount_cny"] = v
+	}
+	if len(it.Categories) > 0 {
+		m["categories"] = append([]string{}, it.Categories...)
+	}
+	return m
+}
+
+func orgSuppliedBrandToMap(it dataapi.OrganizationSuppliedBrand) map[string]any {
+	m := map[string]any{
+		"brand":               it.Brand,
+		"notice_count":        it.NoticeCount,
+		"latest_at":           it.LatestAt.UTC().Format(time.RFC3339),
+		"sample_notice_id":    it.SampleNoticeID,
+		"sample_evidence_ref": it.SampleEvidenceRef,
+	}
+	if len(it.Categories) > 0 {
+		m["categories"] = append([]string{}, it.Categories...)
+	}
+	return m
+}
+
+func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequest) (*api.SectionData, error) {
+	if p.Data == nil {
+		return nil, api.ErrNotWired
+	}
+	if err := requireUser(ctx); err != nil {
+		return nil, err
+	}
+	if !orgID.MatchString(req.Object.ID) {
+		return nil, api.ErrNotFound
+	}
+	reader, ok := p.Data.(dataread.OrganizationDossierReader)
+	if !ok {
+		return nil, api.ErrNotWired
+	}
+	out := &api.SectionData{Basis: req.Basis, Items: []map[string]any{}}
+	if req.Basis.View == api.ViewSignalTime && req.Section == "statistics" {
+		out.Status, out.ReasonCode = "history_unavailable", "history_not_supported"
+		return out, nil
+	}
+	switch req.Section {
+	case "people":
+		out.Status, out.ReasonCode = "not_connected", "registry_people_not_connected"
+		return out, nil
+	case "credit":
+		out.Status, out.ReasonCode = "not_connected", "credit_source_not_connected"
+		return out, nil
+	}
+	var dataSec dataapi.OrganizationDossierSection
+	switch req.Section {
+	case "registration":
+		dataSec = dataapi.OrganizationDossierSectionRegistration
+	case "won_history":
+		dataSec = dataapi.OrganizationDossierSectionWonHistory
+	case "procured_history":
+		dataSec = dataapi.OrganizationDossierSectionProcuredHistory
+	case "supplied_brands":
+		dataSec = dataapi.OrganizationDossierSectionSuppliedBrands
+	case "statistics":
+		dataSec = dataapi.OrganizationDossierSectionStatistics
+	default:
+		return nil, fmt.Errorf("dataplane：组织没有分区 %q", req.Section)
+	}
+	wireBasis, err := toDataAPIBasis(req.Basis)
+	if err != nil {
+		return nil, err
+	}
+	dossierReq := dataapi.OrganizationDossierRequest{
+		OrgID: req.Object.ID,
+		Basis: wireBasis,
+	}
+	dossierReq.Section.SetTo(dataSec)
+	if dataSec == dataapi.OrganizationDossierSectionWonHistory ||
+		dataSec == dataapi.OrganizationDossierSectionProcuredHistory ||
+		dataSec == dataapi.OrganizationDossierSectionSuppliedBrands {
+		dossierReq.Limit.SetTo(200)
+	}
+	res, err := reader.ReadOrganizationDossier(ctx, dossierReq)
+	if err != nil {
+		if isRouteNotWired(err) {
+			return nil, api.ErrNotWired
+		}
+		return nil, err
+	}
+	if res == nil {
+		return nil, api.ErrNotFound
+	}
+	if t, ok := res.AsOf.Get(); ok {
+		out.AsOf = t.UTC()
+	}
+
+	var all []map[string]any
+	switch req.Section {
+	case "registration":
+		out.TimeAxis = "recorded"
+		if !res.RegistryConfirmed || !res.Registration.IsSet() {
+			out.Status, out.ReasonCode = "not_connected", "registry_source_not_connected"
+			return out, nil
+		}
+		reg := res.Registration.Value
+		all = []map[string]any{{
+			"org_id":                  reg.OrgID,
+			"version":                 reg.Version,
+			"name":                    reg.Name,
+			"uscc":                    reg.Uscc,
+			"name_evidence_ref":       reg.NameEvidenceRef,
+			"identifier_evidence_ref": reg.IdentifierEvidenceRef,
+			"source_id":               reg.SourceID,
+		}}
+	case "won_history", "procured_history":
+		out.TimeAxis = "observed"
+		for _, it := range res.HistoryItems {
+			if len(req.Categories) > 0 && !slices.ContainsFunc(it.Categories, func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
+				continue
+			}
+			all = append(all, orgHistoryItemToMap(it))
+		}
+		if len(all) == 0 {
+			out.Status = "empty"
+			if len(res.HistoryItems) > 0 && len(req.Categories) > 0 {
+				out.ReasonCode = "no_matching_categories"
+			} else if req.Section == "won_history" {
+				out.ReasonCode = "no_won_history"
+			} else {
+				out.ReasonCode = "no_procured_history"
+			}
+			if req.Basis.View == api.ViewSignalTime {
+				if lc, ok := res.LaterCount.Get(); ok {
+					later := int(lc)
+					out.LaterCount = &later
+				}
+			}
+			return out, nil
+		}
+		if req.Basis.View == api.ViewSignalTime {
+			if lc, ok := res.LaterCount.Get(); ok {
+				later := int(lc)
+				out.LaterCount = &later
+			}
+		}
+	case "supplied_brands":
+		out.TimeAxis = "observed"
+		for _, it := range res.SuppliedBrands {
+			if len(req.Categories) > 0 && !slices.ContainsFunc(it.Categories, func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
+				continue
+			}
+			all = append(all, orgSuppliedBrandToMap(it))
+		}
+		if len(all) == 0 {
+			out.Status = "empty"
+			if len(res.SuppliedBrands) > 0 && len(req.Categories) > 0 {
+				out.ReasonCode = "no_matching_categories"
+			} else {
+				out.ReasonCode = "no_supplied_brands"
+			}
+			return out, nil
+		}
+	case "statistics":
+		out.TimeAxis = "observed"
+		out.StatsVersion = orgStatsVersion
+		if !res.Statistics.IsSet() {
+			out.Status, out.ReasonCode = "empty", "no_statistics"
+			return out, nil
+		}
+		st := res.Statistics.Value
+		rolesMap := make(map[string]int64, len(st.RolesBreakdown))
+		for k, v := range st.RolesBreakdown {
+			rolesMap[k] = v
+		}
+		item := map[string]any{
+			"org_id":                res.OrgID,
+			"name":                  res.Name,
+			"identity_basis":        string(res.IdentityBasis),
+			"registry_confirmed":    res.RegistryConfirmed,
+			"mention_count":         st.MentionCount,
+			"distinct_notice_count": st.DistinctNoticeCount,
+			"award_count":           st.AwardCount,
+			"buyer_count":           st.BuyerCount,
+			"agency_count":          st.AgencyCount,
+			"candidate_count":       st.CandidateCount,
+			"supplier_count":        st.SupplierCount,
+			"total_award_cny":       st.TotalAwardCny,
+			"total_budget_cny":      st.TotalBudgetCny,
+			"roles_breakdown":       rolesMap,
+			"top_regions":           append([]string{}, st.TopRegions...),
+			"top_categories":        append([]string{}, st.TopCategories...),
+		}
+		if u, ok := res.Uscc.Get(); ok {
+			item["uscc"] = u
+		}
+		if len(res.Aliases) > 0 {
+			item["aliases"] = append([]string{}, res.Aliases...)
+		}
+		if fs, ok := st.FirstSeenAt.Get(); ok {
+			item["first_seen_at"] = fs.UTC().Format(time.RFC3339)
+		}
+		if ls, ok := st.LastSeenAt.Get(); ok {
+			item["last_seen_at"] = ls.UTC().Format(time.RFC3339)
+		}
+		all = []map[string]any{item}
+	}
+	items, next, err := page(all, req.Cursor, req.Limit)
+	if err != nil {
+		return nil, err
+	}
+	out.Status, out.Items, out.NextCursor = "ok", items, next
 	return out, nil
 }

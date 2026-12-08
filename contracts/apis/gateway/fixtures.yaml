@@ -467,3 +467,46 @@ fixtures:
     - op: replace
       path: /notice_id
       value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+- schema: OrganizationLookupItem
+  base:
+    org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    name: 安徽医科大学第一附属医院
+    uscc: 12340000485000000X
+    identity_basis: uscc
+    registry_confirmed: false
+    mention_count: 5
+    award_count: 0
+    buyer_count: 5
+    last_seen_at: '2026-11-20T00:00:00Z'
+  cases:
+  - name: 组织条目允许省略uscc
+    valid: true
+    patch: [{op: remove, path: /uscc}]
+  - name: 组织条目拒绝负计数
+    valid: false
+    patch: [{op: replace, path: /mention_count, value: -1}]
+- schema: OrganizationLookupResponse
+  base:
+    items:
+    - org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      name: 安徽医科大学第一附属医院
+      uscc: 12340000485000000X
+      identity_basis: uscc
+      registry_confirmed: false
+      mention_count: 5
+      award_count: 0
+      buyer_count: 5
+      last_seen_at: '2026-11-20T00:00:00Z'
+  cases:
+  - name: 组织检索空列表有效
+    valid: true
+    patch:
+    - op: replace
+      path: /items
+      value: []
+  - name: 非法组织前缀被拒
+    valid: false
+    patch:
+    - op: replace
+      path: /items/0/org_id
+      value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1

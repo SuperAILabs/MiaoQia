@@ -68,12 +68,30 @@ func (UnimplementedHandler) GetNoticeChunk(ctx context.Context, req *NoticeChunk
 	return r, ht.ErrNotImplemented
 }
 
+// GetOrganizationDossier implements getOrganizationDossier operation.
+//
+// 读取已通过来源权利过滤的公开组织画像与历史分区.
+//
+// POST /internal/v1/data/get-organization-dossier
+func (UnimplementedHandler) GetOrganizationDossier(ctx context.Context, req *OrganizationDossierRequest) (r NilOrganizationDossierRead, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetPublicOrganization implements getPublicOrganization operation.
 //
 // 按固定版本读取当前已确认的公开登记主体.
 //
 // POST /internal/v1/data/get-public-organization
 func (UnimplementedHandler) GetPublicOrganization(ctx context.Context, req *PublicOrganizationRequest) (r NilPublicOrganizationRead, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
+// LookupOrganizations implements lookupOrganizations operation.
+//
+// 按名称、别名或统一社会信用代码检索公开组织档案.
+//
+// POST /internal/v1/data/lookup-organizations
+func (UnimplementedHandler) LookupOrganizations(ctx context.Context, req *OrganizationLookupRequest) (r *OrganizationLookupRead, _ error) {
 	return r, ht.ErrNotImplemented
 }
 

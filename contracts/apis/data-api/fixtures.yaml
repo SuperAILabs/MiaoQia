@@ -445,6 +445,172 @@ fixtures:
   - name: display拒收未知字段
     valid: false
     patch: [{op: add, path: /items/0/display/extra_field, value: 1}]
+- schema: OrganizationDossierSection
+  base: summary
+  cases:
+  - name: 组织统计分区有效
+    valid: true
+    instance: statistics
+  - name: 未知组织分区被拒
+    valid: false
+    instance: invalid_section
+- schema: OrganizationHistoryItem
+  base:
+    notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    notice_version: 1
+    role: winner
+    title: 某医院彩超中标结果公告
+    notice_type: award
+    source_id: anhui-open
+    evidence_ref: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    observed_at: '2026-11-20T00:00:00Z'
+  cases:
+  - name: 历史条目允许携带项目标识与金额
+    valid: true
+    patch: [{op: add, path: /procurement_project_id, value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1}, {op: add, path: /award_amount_cny, value: 1200000}]
+  - name: 历史条目拒绝未知角色
+    valid: false
+    patch: [{op: replace, path: /role, value: unknown_role}]
+- schema: OrganizationSuppliedBrand
+  base:
+    brand: 迈瑞
+    notice_count: 2
+    latest_at: '2026-11-20T00:00:00Z'
+    sample_notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    sample_evidence_ref: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+  cases:
+  - name: 供货品牌计数不能为0
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: 0}]
+- schema: OrganizationRegistrationInfo
+  base:
+    org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    version: 1
+    name: 示例科技有限公司
+    uscc: 91440300708467837A
+    name_evidence_ref: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    identifier_evidence_ref: ev_01JA8ZXXXXXXXXXXXXXXXXXXX2
+    source_id: reg-cn
+  cases:
+  - name: 登记信息拒绝非法证据标识
+    valid: false
+    patch: [{op: replace, path: /name_evidence_ref, value: bad-ev}]
+- schema: OrganizationStatistics
+  base:
+    mention_count: 3
+    distinct_notice_count: 2
+    award_count: 1
+    buyer_count: 1
+    agency_count: 0
+    candidate_count: 1
+    supplier_count: 0
+    total_award_cny: 1200000
+    total_budget_cny: 1500000
+    roles_breakdown: {winner: 1, buyer: 1, candidate: 1}
+    top_regions: ['340000']
+    top_categories: [medical_equipment]
+  cases:
+  - name: 统计金额不能为负
+    valid: false
+    patch: [{op: replace, path: /total_award_cny, value: -1}]
+- schema: OrganizationDossierRequest
+  base:
+    org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    basis: *current
+    section: won_history
+    limit: 20
+  cases:
+  - name: 组织画像请求可省略section且传approved_sources
+    valid: true
+    patch:
+    - op: remove
+      path: /section
+    - op: add
+      path: /approved_sources
+      value: [anhui-open]
+  - name: 组织画像拒绝无效分区名
+    valid: false
+    patch: [{op: replace, path: /section, value: unknown_section}]
+- schema: OrganizationDossierRead
+  base:
+    basis: *current
+    org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    requested_org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    name: 安徽医科大学第一附属医院
+    uscc: 12340000485000000X
+    identity_basis: uscc
+    registry_confirmed: false
+    source_coverage: public_procurement_notice
+    as_of: '2026-11-20T00:00:00Z'
+    aliases: [安医一附院]
+    rights_tags: ['public:anhui-open']
+  cases:
+  - name: 组织画像可为空
+    valid: true
+    instance: null
+  - name: 组织画像可携带统计与历史
+    valid: true
+    patch:
+    - op: add
+      path: /history_items
+      value:
+      - notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+        notice_version: 1
+        role: buyer
+        title: 某医院设备采购招标公告
+        notice_type: tender
+        source_id: anhui-open
+        evidence_ref: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+        observed_at: '2026-11-20T00:00:00Z'
+    - op: add
+      path: /later_count
+      value: 0
+  - name: 组织画像拒绝无效USCC
+    valid: false
+    patch: [{op: replace, path: /uscc, value: INVALID}]
+- schema: OrganizationLookupRequest
+  base:
+    query: 迈瑞
+    limit: 10
+  cases:
+  - name: 组织检索支持USCC
+    valid: true
+    patch: [{op: remove, path: /query}, {op: add, path: /uscc, value: 91440300708467837A}]
+  - name: 组织检索limit超出上限被拒
+    valid: false
+    patch: [{op: replace, path: /limit, value: 51}]
+- schema: OrganizationLookupItem
+  base:
+    org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    name: 深圳迈瑞生物医疗电子股份有限公司
+    identity_basis: name_only
+    registry_confirmed: false
+    mention_count: 3
+    award_count: 2
+    buyer_count: 0
+    rights_tags: ['public:anhui-open']
+  cases:
+  - name: 组织检索项拒绝非法前缀
+    valid: false
+    patch: [{op: replace, path: /org_id, value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1}]
+- schema: OrganizationLookupRead
+  base:
+    items:
+    - org_id: org_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      name: 深圳迈瑞生物医疗电子股份有限公司
+      identity_basis: name_only
+      registry_confirmed: false
+      mention_count: 3
+      award_count: 2
+      buyer_count: 0
+      rights_tags: ['public:anhui-open']
+  cases:
+  - name: 组织检索空列表有效
+    valid: true
+    patch: [{op: replace, path: /items, value: []}]
+  - name: 组织检索列表拒绝未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: true}]
 - schema: Problem
   base: {title: request rejected, status: 400}
   cases:

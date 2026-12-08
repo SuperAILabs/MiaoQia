@@ -1,0 +1,146 @@
+"""Real-PostgreSQL tests for mq-org-profile-backfill (`backfill_org_profiles`)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+import random
+import time
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+import pytest
+from sqlalchemy import text
+
+from miaoqia import domain_intelligence, entity_graph
+from miaoqia.entity_graph.api.procurement_mentions import ORG_ID_RE
+from miaoqia.kernel import db, ids, reqctx
+from miaoqia.runtime_data.org_backfill import backfill_org_profiles
+
+
+def _admin_dsn(admin: str, user: str, dbname: str) -> str:
+    u = urlsplit(admin)
+    return urlunsplit((u.scheme, f"{user}:pw@{u.hostname}:{u.port or 5432}", f"/{dbname}", u.query, ""))
+
+
+@pytest.fixture
+def dom_ent_dbs():
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    created = []
+
+    def make():
+        name = f"obf{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+            c.execute(f"CREATE ROLE {name}_app LOGIN PASSWORD 'pw' NOBYPASSRLS")
+            c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+        with psycopg.connect(_admin_dsn(admin, f"{name}_owner", name), autocommit=True) as c:
+            c.execute(f"GRANT USAGE ON SCHEMA public TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {name}_app")
+        created.append(name)
+        return {"owner": _admin_dsn(admin, f"{name}_owner", name), "app": _admin_dsn(admin, f"{name}_app", name)}
+
+    try:
+        dom, ent = make(), make()
+        db.migrate(dom["owner"], domain_intelligence.MIGRATIONS)
+        db.migrate(ent["owner"], entity_graph.MIGRATIONS)
+        yield dom["app"], ent["app"]
+    finally:
+        for name in created:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+                c.execute(f"DROP ROLE IF EXISTS {name}_app")
+
+
+def test_backfill_org_profiles_dry_run_execute_and_idempotency(dom_ent_dbs):
+    dom_dsn, ent_dsn = dom_ent_dbs
+    src_id = "zhejiang-zfcg"
+    f_public = ids.new("ntc")
+    f_restricted = ids.new("ntc")
+    obs = datetime(2026, 11, 20, 4, 0, tzinfo=timezone.utc)
+
+    public_content = {
+        "id": f_public,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "notice_type": "award",
+        "observed_at": "2026-11-20T04:00:00Z",
+        "recorded_at": "2026-11-20T04:05:00Z",
+        "buyer": {"name_raw": "杭州市生态环境局", "prov": {"evidence_ref": ids.new("ev")}},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "聚光科技(杭州)股份有限公司", "uscc": "91330100734501641X", "prov": {"evidence_ref": ids.new("ev")}},
+            }],
+        }],
+    }
+    restricted_content = {
+        "id": f_restricted,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "restricted",
+        "notice_type": "tender",
+        "observed_at": "2026-11-20T05:00:00Z",
+        "recorded_at": "2026-11-20T05:05:00Z",
+        "buyer": {"name_raw": "不应回填的非公开单位", "prov": {"evidence_ref": ids.new("ev")}},
+    }
+
+    with psycopg.connect(dom_dsn) as conn:
+        for fid, content, tag in (
+            (f_public, public_content, f"public:{src_id}"),
+            (f_restricted, restricted_content, "restricted:internal"),
+        ):
+            conn.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (fid, src_id, f"notice:{fid}"),
+            )
+            conn.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (fid, json.dumps(content, ensure_ascii=False), "sha256:" + "a" * 64, ids.new("snp"), ids.new("exr"), json.dumps([tag]), obs, obs),
+            )
+        conn.commit()
+
+    dom_db = db.Database(dom_dsn)
+    ent_db = db.Database(ent_dsn)
+    try:
+        with reqctx.use(reqctx.service("org-backfill-test")):
+            dry = backfill_org_profiles(dom_db, ent_db, batch_size=10, dry_run=True)
+            assert dry["dry_run"] is True
+            assert dry["scanned"] == 1
+            assert dry["errors"] == 0
+            assert dry["total_profiles"] == 0
+            assert dry["total_mentions"] == 0
+
+            run1 = backfill_org_profiles(dom_db, ent_db, batch_size=10, dry_run=False)
+            assert run1["dry_run"] is False
+            assert run1["scanned"] == 1
+            assert run1["errors"] == 0
+            assert run1["total_profiles"] == 2
+            assert run1["total_mentions"] == 2
+
+            # Idempotent re-run must keep counts identical with zero duplicate mentions.
+            run2 = backfill_org_profiles(dom_db, ent_db, batch_size=10, dry_run=False)
+            assert run2["errors"] == 0
+            assert run2["total_profiles"] == 2
+            assert run2["total_mentions"] == 2
+
+        with reqctx.use(reqctx.service("org-backfill-verify")), ent_db.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(text("SELECT display_name, public_org_id FROM ent_public_org_profiles")).all()
+            assert {r[0] for r in rows} == {"杭州市生态环境局", "聚光科技(杭州)股份有限公司"}
+            for _, oid in rows:
+                assert ORG_ID_RE.fullmatch(oid)
+    finally:
+        dom_db.close()
+        ent_db.close()

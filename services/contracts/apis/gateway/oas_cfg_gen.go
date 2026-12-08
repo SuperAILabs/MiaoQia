@@ -18,19 +18,20 @@ import (
 )
 
 var regexMap = map[string]ogenregex.Regexp{
-	"^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$": ogenregex.MustCompile("^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^APP-[A-Z]+\\.[A-Z][0-9]{2}$":          ogenregex.MustCompile("^APP-[A-Z]+\\.[A-Z][0-9]{2}$"),
-	"^ROLE-[A-Z]+$":                         ogenregex.MustCompile("^ROLE-[A-Z]+$"),
-	"^SP-[A-Z0-9]+(-[A-Z0-9]+)+$":           ogenregex.MustCompile("^SP-[A-Z0-9]+(-[A-Z0-9]+)+$"),
-	"^[A-Za-z0-9_-]+$":                      ogenregex.MustCompile("^[A-Za-z0-9_-]+$"),
-	"^[A-Za-z0-9_-]{16,128}$":               ogenregex.MustCompile("^[A-Za-z0-9_-]{16,128}$"),
-	"^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$":   ogenregex.MustCompile("^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^ev_[0-9A-HJKMNP-TV-Z]{26}$":           ogenregex.MustCompile("^ev_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^ntc_[0-9A-HJKMNP-TV-Z]{26}$":          ogenregex.MustCompile("^ntc_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^org_[0-9A-HJKMNP-TV-Z]{26}$":          ogenregex.MustCompile("^org_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^pp_[0-9A-HJKMNP-TV-Z]{26}$":           ogenregex.MustCompile("^pp_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^sig_[0-9A-HJKMNP-TV-Z]{26}$":          ogenregex.MustCompile("^sig_[0-9A-HJKMNP-TV-Z]{26}$"),
-	"^tnt_[0-9A-HJKMNP-TV-Z]{26}$":          ogenregex.MustCompile("^tnt_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$":                   ogenregex.MustCompile("^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^APP-[A-Z]+\\.[A-Z][0-9]{2}$":                            ogenregex.MustCompile("^APP-[A-Z]+\\.[A-Z][0-9]{2}$"),
+	"^ROLE-[A-Z]+$":                                           ogenregex.MustCompile("^ROLE-[A-Z]+$"),
+	"^SP-[A-Z0-9]+(-[A-Z0-9]+)+$":                             ogenregex.MustCompile("^SP-[A-Z0-9]+(-[A-Z0-9]+)+$"),
+	"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$": ogenregex.MustCompile("^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$"),
+	"^[A-Za-z0-9_-]+$":                                        ogenregex.MustCompile("^[A-Za-z0-9_-]+$"),
+	"^[A-Za-z0-9_-]{16,128}$":                                 ogenregex.MustCompile("^[A-Za-z0-9_-]{16,128}$"),
+	"^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$":                     ogenregex.MustCompile("^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^ev_[0-9A-HJKMNP-TV-Z]{26}$":                             ogenregex.MustCompile("^ev_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^ntc_[0-9A-HJKMNP-TV-Z]{26}$":                            ogenregex.MustCompile("^ntc_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^org_[0-9A-HJKMNP-TV-Z]{26}$":                            ogenregex.MustCompile("^org_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^pp_[0-9A-HJKMNP-TV-Z]{26}$":                             ogenregex.MustCompile("^pp_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^sig_[0-9A-HJKMNP-TV-Z]{26}$":                            ogenregex.MustCompile("^sig_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^tnt_[0-9A-HJKMNP-TV-Z]{26}$":                            ogenregex.MustCompile("^tnt_[0-9A-HJKMNP-TV-Z]{26}$"),
 }
 var (
 	// Allocate option closure once.
