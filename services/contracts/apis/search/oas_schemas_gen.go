@@ -538,6 +538,52 @@ func (o OptPublicHitSummary) Or(d PublicHitSummary) PublicHitSummary {
 	return d
 }
 
+// NewOptPublicHitSummaryPublishedAtSource returns new OptPublicHitSummaryPublishedAtSource with value set to v.
+func NewOptPublicHitSummaryPublishedAtSource(v PublicHitSummaryPublishedAtSource) OptPublicHitSummaryPublishedAtSource {
+	return OptPublicHitSummaryPublishedAtSource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicHitSummaryPublishedAtSource is optional PublicHitSummaryPublishedAtSource.
+type OptPublicHitSummaryPublishedAtSource struct {
+	Value PublicHitSummaryPublishedAtSource
+	Set   bool
+}
+
+// IsSet returns true if OptPublicHitSummaryPublishedAtSource was set.
+func (o OptPublicHitSummaryPublishedAtSource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicHitSummaryPublishedAtSource) Reset() {
+	var v PublicHitSummaryPublishedAtSource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicHitSummaryPublishedAtSource) SetTo(v PublicHitSummaryPublishedAtSource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicHitSummaryPublishedAtSource) Get() (v PublicHitSummaryPublishedAtSource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicHitSummaryPublishedAtSource) Or(d PublicHitSummaryPublishedAtSource) PublicHitSummaryPublishedAtSource {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicSearchFacets returns new OptPublicSearchFacets with value set to v.
 func NewOptPublicSearchFacets(v PublicSearchFacets) OptPublicSearchFacets {
 	return OptPublicSearchFacets{
@@ -1269,10 +1315,11 @@ func (s *PublicAnalyticsRequest) SetTopN(val OptInt) {
 type PublicAnalyticsRequestAmountField string
 
 const (
-	PublicAnalyticsRequestAmountFieldEffective PublicAnalyticsRequestAmountField = "effective"
-	PublicAnalyticsRequestAmountFieldBudget    PublicAnalyticsRequestAmountField = "budget"
-	PublicAnalyticsRequestAmountFieldMaxPrice  PublicAnalyticsRequestAmountField = "max_price"
-	PublicAnalyticsRequestAmountFieldAward     PublicAnalyticsRequestAmountField = "award"
+	PublicAnalyticsRequestAmountFieldEffective    PublicAnalyticsRequestAmountField = "effective"
+	PublicAnalyticsRequestAmountFieldBudget       PublicAnalyticsRequestAmountField = "budget"
+	PublicAnalyticsRequestAmountFieldMaxPrice     PublicAnalyticsRequestAmountField = "max_price"
+	PublicAnalyticsRequestAmountFieldAward        PublicAnalyticsRequestAmountField = "award"
+	PublicAnalyticsRequestAmountFieldCandidateBid PublicAnalyticsRequestAmountField = "candidate_bid"
 )
 
 // AllValues returns all PublicAnalyticsRequestAmountField values.
@@ -1282,6 +1329,7 @@ func (PublicAnalyticsRequestAmountField) AllValues() []PublicAnalyticsRequestAmo
 		PublicAnalyticsRequestAmountFieldBudget,
 		PublicAnalyticsRequestAmountFieldMaxPrice,
 		PublicAnalyticsRequestAmountFieldAward,
+		PublicAnalyticsRequestAmountFieldCandidateBid,
 	}
 }
 
@@ -1295,6 +1343,8 @@ func (s PublicAnalyticsRequestAmountField) MarshalText() ([]byte, error) {
 	case PublicAnalyticsRequestAmountFieldMaxPrice:
 		return []byte(s), nil
 	case PublicAnalyticsRequestAmountFieldAward:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldCandidateBid:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -1315,6 +1365,9 @@ func (s *PublicAnalyticsRequestAmountField) UnmarshalText(data []byte) error {
 		return nil
 	case PublicAnalyticsRequestAmountFieldAward:
 		*s = PublicAnalyticsRequestAmountFieldAward
+		return nil
+	case PublicAnalyticsRequestAmountFieldCandidateBid:
+		*s = PublicAnalyticsRequestAmountFieldCandidateBid
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -1415,6 +1468,7 @@ type PublicAnalyticsRequestQuery struct {
 	ConsortiumAllowed     OptBool                            `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                            `json:"authorization_required"`
 	SmeReserved           OptBool                            `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool                            `json:"exclude_sme_reserved"`
 	MinBudgetCny          OptFloat64                         `json:"min_budget_cny"`
 	MaxBudgetCny          OptFloat64                         `json:"max_budget_cny"`
 	MinMaxPriceCny        OptFloat64                         `json:"min_max_price_cny"`
@@ -1618,6 +1672,11 @@ func (s *PublicAnalyticsRequestQuery) GetAuthorizationRequired() OptBool {
 // GetSmeReserved returns the value of SmeReserved.
 func (s *PublicAnalyticsRequestQuery) GetSmeReserved() OptBool {
 	return s.SmeReserved
+}
+
+// GetExcludeSmeReserved returns the value of ExcludeSmeReserved.
+func (s *PublicAnalyticsRequestQuery) GetExcludeSmeReserved() OptBool {
+	return s.ExcludeSmeReserved
 }
 
 // GetMinBudgetCny returns the value of MinBudgetCny.
@@ -1893,6 +1952,11 @@ func (s *PublicAnalyticsRequestQuery) SetAuthorizationRequired(val OptBool) {
 // SetSmeReserved sets the value of SmeReserved.
 func (s *PublicAnalyticsRequestQuery) SetSmeReserved(val OptBool) {
 	s.SmeReserved = val
+}
+
+// SetExcludeSmeReserved sets the value of ExcludeSmeReserved.
+func (s *PublicAnalyticsRequestQuery) SetExcludeSmeReserved(val OptBool) {
+	s.ExcludeSmeReserved = val
 }
 
 // SetMinBudgetCny sets the value of MinBudgetCny.
@@ -2304,10 +2368,11 @@ func (s *PublicAnalyticsResponse) SetTrend(val []PublicAnalyticsTrendPoint) {
 type PublicAnalyticsResponseAmountField string
 
 const (
-	PublicAnalyticsResponseAmountFieldEffective PublicAnalyticsResponseAmountField = "effective"
-	PublicAnalyticsResponseAmountFieldBudget    PublicAnalyticsResponseAmountField = "budget"
-	PublicAnalyticsResponseAmountFieldMaxPrice  PublicAnalyticsResponseAmountField = "max_price"
-	PublicAnalyticsResponseAmountFieldAward     PublicAnalyticsResponseAmountField = "award"
+	PublicAnalyticsResponseAmountFieldEffective    PublicAnalyticsResponseAmountField = "effective"
+	PublicAnalyticsResponseAmountFieldBudget       PublicAnalyticsResponseAmountField = "budget"
+	PublicAnalyticsResponseAmountFieldMaxPrice     PublicAnalyticsResponseAmountField = "max_price"
+	PublicAnalyticsResponseAmountFieldAward        PublicAnalyticsResponseAmountField = "award"
+	PublicAnalyticsResponseAmountFieldCandidateBid PublicAnalyticsResponseAmountField = "candidate_bid"
 )
 
 // AllValues returns all PublicAnalyticsResponseAmountField values.
@@ -2317,6 +2382,7 @@ func (PublicAnalyticsResponseAmountField) AllValues() []PublicAnalyticsResponseA
 		PublicAnalyticsResponseAmountFieldBudget,
 		PublicAnalyticsResponseAmountFieldMaxPrice,
 		PublicAnalyticsResponseAmountFieldAward,
+		PublicAnalyticsResponseAmountFieldCandidateBid,
 	}
 }
 
@@ -2330,6 +2396,8 @@ func (s PublicAnalyticsResponseAmountField) MarshalText() ([]byte, error) {
 	case PublicAnalyticsResponseAmountFieldMaxPrice:
 		return []byte(s), nil
 	case PublicAnalyticsResponseAmountFieldAward:
+		return []byte(s), nil
+	case PublicAnalyticsResponseAmountFieldCandidateBid:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -2350,6 +2418,9 @@ func (s *PublicAnalyticsResponseAmountField) UnmarshalText(data []byte) error {
 		return nil
 	case PublicAnalyticsResponseAmountFieldAward:
 		*s = PublicAnalyticsResponseAmountFieldAward
+		return nil
+	case PublicAnalyticsResponseAmountFieldCandidateBid:
+		*s = PublicAnalyticsResponseAmountFieldCandidateBid
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -2547,6 +2618,8 @@ type PublicHitSummary struct {
 	ProjectStage          OptString                                `json:"project_stage"`
 	ProjectNoticeCount    OptInt64                                 `json:"project_notice_count"`
 	PublishedAt           OptDateTime                              `json:"published_at"`
+	PublishedAtSource     OptPublicHitSummaryPublishedAtSource     `json:"published_at_source"`
+	PublishedAtEstimated  OptBool                                  `json:"published_at_estimated"`
 	ObservedAt            OptDateTime                              `json:"observed_at"`
 	DeadlineAt            OptDateTime                              `json:"deadline_at"`
 	DocObtainEndAt        OptDateTime                              `json:"doc_obtain_end_at"`
@@ -2609,6 +2682,16 @@ func (s *PublicHitSummary) GetProjectNoticeCount() OptInt64 {
 // GetPublishedAt returns the value of PublishedAt.
 func (s *PublicHitSummary) GetPublishedAt() OptDateTime {
 	return s.PublishedAt
+}
+
+// GetPublishedAtSource returns the value of PublishedAtSource.
+func (s *PublicHitSummary) GetPublishedAtSource() OptPublicHitSummaryPublishedAtSource {
+	return s.PublishedAtSource
+}
+
+// GetPublishedAtEstimated returns the value of PublishedAtEstimated.
+func (s *PublicHitSummary) GetPublishedAtEstimated() OptBool {
+	return s.PublishedAtEstimated
 }
 
 // GetObservedAt returns the value of ObservedAt.
@@ -2761,6 +2844,16 @@ func (s *PublicHitSummary) SetPublishedAt(val OptDateTime) {
 	s.PublishedAt = val
 }
 
+// SetPublishedAtSource sets the value of PublishedAtSource.
+func (s *PublicHitSummary) SetPublishedAtSource(val OptPublicHitSummaryPublishedAtSource) {
+	s.PublishedAtSource = val
+}
+
+// SetPublishedAtEstimated sets the value of PublishedAtEstimated.
+func (s *PublicHitSummary) SetPublishedAtEstimated(val OptBool) {
+	s.PublishedAtEstimated = val
+}
+
 // SetObservedAt sets the value of ObservedAt.
 func (s *PublicHitSummary) SetObservedAt(val OptDateTime) {
 	s.ObservedAt = val
@@ -2894,6 +2987,54 @@ func (s *PublicHitSummaryFlexibleAttributesItem) SetKey(val string) {
 // SetValue sets the value of Value.
 func (s *PublicHitSummaryFlexibleAttributesItem) SetValue(val string) {
 	s.Value = val
+}
+
+type PublicHitSummaryPublishedAtSource string
+
+const (
+	PublicHitSummaryPublishedAtSourceNoticeBody       PublicHitSummaryPublishedAtSource = "notice_body"
+	PublicHitSummaryPublishedAtSourcePortalList       PublicHitSummaryPublishedAtSource = "portal_list"
+	PublicHitSummaryPublishedAtSourceObservedFallback PublicHitSummaryPublishedAtSource = "observed_fallback"
+)
+
+// AllValues returns all PublicHitSummaryPublishedAtSource values.
+func (PublicHitSummaryPublishedAtSource) AllValues() []PublicHitSummaryPublishedAtSource {
+	return []PublicHitSummaryPublishedAtSource{
+		PublicHitSummaryPublishedAtSourceNoticeBody,
+		PublicHitSummaryPublishedAtSourcePortalList,
+		PublicHitSummaryPublishedAtSourceObservedFallback,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicHitSummaryPublishedAtSource) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicHitSummaryPublishedAtSourceNoticeBody:
+		return []byte(s), nil
+	case PublicHitSummaryPublishedAtSourcePortalList:
+		return []byte(s), nil
+	case PublicHitSummaryPublishedAtSourceObservedFallback:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicHitSummaryPublishedAtSource) UnmarshalText(data []byte) error {
+	switch PublicHitSummaryPublishedAtSource(data) {
+	case PublicHitSummaryPublishedAtSourceNoticeBody:
+		*s = PublicHitSummaryPublishedAtSourceNoticeBody
+		return nil
+	case PublicHitSummaryPublishedAtSourcePortalList:
+		*s = PublicHitSummaryPublishedAtSourcePortalList
+		return nil
+	case PublicHitSummaryPublishedAtSourceObservedFallback:
+		*s = PublicHitSummaryPublishedAtSourceObservedFallback
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/PublicSearchFacets
@@ -3475,6 +3616,7 @@ type PublicSearchRequestQuery struct {
 	ConsortiumAllowed     OptBool                         `json:"consortium_allowed"`
 	AuthorizationRequired OptBool                         `json:"authorization_required"`
 	SmeReserved           OptBool                         `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool                         `json:"exclude_sme_reserved"`
 	MinBudgetCny          OptFloat64                      `json:"min_budget_cny"`
 	MaxBudgetCny          OptFloat64                      `json:"max_budget_cny"`
 	MinMaxPriceCny        OptFloat64                      `json:"min_max_price_cny"`
@@ -3678,6 +3820,11 @@ func (s *PublicSearchRequestQuery) GetAuthorizationRequired() OptBool {
 // GetSmeReserved returns the value of SmeReserved.
 func (s *PublicSearchRequestQuery) GetSmeReserved() OptBool {
 	return s.SmeReserved
+}
+
+// GetExcludeSmeReserved returns the value of ExcludeSmeReserved.
+func (s *PublicSearchRequestQuery) GetExcludeSmeReserved() OptBool {
+	return s.ExcludeSmeReserved
 }
 
 // GetMinBudgetCny returns the value of MinBudgetCny.
@@ -3953,6 +4100,11 @@ func (s *PublicSearchRequestQuery) SetAuthorizationRequired(val OptBool) {
 // SetSmeReserved sets the value of SmeReserved.
 func (s *PublicSearchRequestQuery) SetSmeReserved(val OptBool) {
 	s.SmeReserved = val
+}
+
+// SetExcludeSmeReserved sets the value of ExcludeSmeReserved.
+func (s *PublicSearchRequestQuery) SetExcludeSmeReserved(val OptBool) {
+	s.ExcludeSmeReserved = val
 }
 
 // SetMinBudgetCny sets the value of MinBudgetCny.
@@ -4478,23 +4630,37 @@ func (s *SavedSearchWatchList) SetWatches(val []SavedSearchWatch) {
 // 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。.
 // Ref: #/components/schemas/SavedSearchWatchQuery
 type SavedSearchWatchQuery struct {
-	FactTypes             []string `json:"fact_types"`
-	Regions               []string `json:"regions"`
-	Categories            []string `json:"categories"`
-	ExcludeCategories     []string `json:"exclude_categories"`
-	NoticeTypes           []string `json:"notice_types"`
-	KeywordsAny           []string `json:"keywords_any"`
-	KeywordsAll           []string `json:"keywords_all"`
-	ExcludeKeywords       []string `json:"exclude_keywords"`
-	Brands                []string `json:"brands"`
-	Buyers                []string `json:"buyers"`
-	Winners               []string `json:"winners"`
-	MinAmountCny          OptInt64 `json:"min_amount_cny"`
-	MaxAmountCny          OptInt64 `json:"max_amount_cny"`
-	AuthorizationRequired OptBool  `json:"authorization_required"`
-	ProcurementCategories []string `json:"procurement_categories"`
-	ExcludeProjectStages  []string `json:"exclude_project_stages"`
-	ConsortiumAllowed     OptBool  `json:"consortium_allowed"`
+	FactTypes             []string  `json:"fact_types"`
+	Regions               []string  `json:"regions"`
+	Categories            []string  `json:"categories"`
+	ExcludeCategories     []string  `json:"exclude_categories"`
+	NoticeTypes           []string  `json:"notice_types"`
+	KeywordsAny           []string  `json:"keywords_any"`
+	KeywordsAll           []string  `json:"keywords_all"`
+	ExcludeKeywords       []string  `json:"exclude_keywords"`
+	Brands                []string  `json:"brands"`
+	Buyers                []string  `json:"buyers"`
+	Winners               []string  `json:"winners"`
+	MinAmountCny          OptInt64  `json:"min_amount_cny"`
+	MaxAmountCny          OptInt64  `json:"max_amount_cny"`
+	AuthorizationRequired OptBool   `json:"authorization_required"`
+	ProcurementCategories []string  `json:"procurement_categories"`
+	ExcludeProjectStages  []string  `json:"exclude_project_stages"`
+	ConsortiumAllowed     OptBool   `json:"consortium_allowed"`
+	SmeReserved           OptBool   `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool   `json:"exclude_sme_reserved"`
+	TitleKeywords         []string  `json:"title_keywords"`
+	Methods               []string  `json:"methods"`
+	Tags                  []string  `json:"tags"`
+	Region                OptString `json:"region"`
+	Category              OptString `json:"category"`
+	NoticeType            OptString `json:"notice_type"`
+	ProcurementCategory   OptString `json:"procurement_category"`
+	Brand                 OptString `json:"brand"`
+	Buyer                 OptString `json:"buyer"`
+	Winner                OptString `json:"winner"`
+	Method                OptString `json:"method"`
+	Tag                   OptString `json:"tag"`
 }
 
 // GetFactTypes returns the value of FactTypes.
@@ -4582,6 +4748,76 @@ func (s *SavedSearchWatchQuery) GetConsortiumAllowed() OptBool {
 	return s.ConsortiumAllowed
 }
 
+// GetSmeReserved returns the value of SmeReserved.
+func (s *SavedSearchWatchQuery) GetSmeReserved() OptBool {
+	return s.SmeReserved
+}
+
+// GetExcludeSmeReserved returns the value of ExcludeSmeReserved.
+func (s *SavedSearchWatchQuery) GetExcludeSmeReserved() OptBool {
+	return s.ExcludeSmeReserved
+}
+
+// GetTitleKeywords returns the value of TitleKeywords.
+func (s *SavedSearchWatchQuery) GetTitleKeywords() []string {
+	return s.TitleKeywords
+}
+
+// GetMethods returns the value of Methods.
+func (s *SavedSearchWatchQuery) GetMethods() []string {
+	return s.Methods
+}
+
+// GetTags returns the value of Tags.
+func (s *SavedSearchWatchQuery) GetTags() []string {
+	return s.Tags
+}
+
+// GetRegion returns the value of Region.
+func (s *SavedSearchWatchQuery) GetRegion() OptString {
+	return s.Region
+}
+
+// GetCategory returns the value of Category.
+func (s *SavedSearchWatchQuery) GetCategory() OptString {
+	return s.Category
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *SavedSearchWatchQuery) GetNoticeType() OptString {
+	return s.NoticeType
+}
+
+// GetProcurementCategory returns the value of ProcurementCategory.
+func (s *SavedSearchWatchQuery) GetProcurementCategory() OptString {
+	return s.ProcurementCategory
+}
+
+// GetBrand returns the value of Brand.
+func (s *SavedSearchWatchQuery) GetBrand() OptString {
+	return s.Brand
+}
+
+// GetBuyer returns the value of Buyer.
+func (s *SavedSearchWatchQuery) GetBuyer() OptString {
+	return s.Buyer
+}
+
+// GetWinner returns the value of Winner.
+func (s *SavedSearchWatchQuery) GetWinner() OptString {
+	return s.Winner
+}
+
+// GetMethod returns the value of Method.
+func (s *SavedSearchWatchQuery) GetMethod() OptString {
+	return s.Method
+}
+
+// GetTag returns the value of Tag.
+func (s *SavedSearchWatchQuery) GetTag() OptString {
+	return s.Tag
+}
+
 // SetFactTypes sets the value of FactTypes.
 func (s *SavedSearchWatchQuery) SetFactTypes(val []string) {
 	s.FactTypes = val
@@ -4665,6 +4901,76 @@ func (s *SavedSearchWatchQuery) SetExcludeProjectStages(val []string) {
 // SetConsortiumAllowed sets the value of ConsortiumAllowed.
 func (s *SavedSearchWatchQuery) SetConsortiumAllowed(val OptBool) {
 	s.ConsortiumAllowed = val
+}
+
+// SetSmeReserved sets the value of SmeReserved.
+func (s *SavedSearchWatchQuery) SetSmeReserved(val OptBool) {
+	s.SmeReserved = val
+}
+
+// SetExcludeSmeReserved sets the value of ExcludeSmeReserved.
+func (s *SavedSearchWatchQuery) SetExcludeSmeReserved(val OptBool) {
+	s.ExcludeSmeReserved = val
+}
+
+// SetTitleKeywords sets the value of TitleKeywords.
+func (s *SavedSearchWatchQuery) SetTitleKeywords(val []string) {
+	s.TitleKeywords = val
+}
+
+// SetMethods sets the value of Methods.
+func (s *SavedSearchWatchQuery) SetMethods(val []string) {
+	s.Methods = val
+}
+
+// SetTags sets the value of Tags.
+func (s *SavedSearchWatchQuery) SetTags(val []string) {
+	s.Tags = val
+}
+
+// SetRegion sets the value of Region.
+func (s *SavedSearchWatchQuery) SetRegion(val OptString) {
+	s.Region = val
+}
+
+// SetCategory sets the value of Category.
+func (s *SavedSearchWatchQuery) SetCategory(val OptString) {
+	s.Category = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *SavedSearchWatchQuery) SetNoticeType(val OptString) {
+	s.NoticeType = val
+}
+
+// SetProcurementCategory sets the value of ProcurementCategory.
+func (s *SavedSearchWatchQuery) SetProcurementCategory(val OptString) {
+	s.ProcurementCategory = val
+}
+
+// SetBrand sets the value of Brand.
+func (s *SavedSearchWatchQuery) SetBrand(val OptString) {
+	s.Brand = val
+}
+
+// SetBuyer sets the value of Buyer.
+func (s *SavedSearchWatchQuery) SetBuyer(val OptString) {
+	s.Buyer = val
+}
+
+// SetWinner sets the value of Winner.
+func (s *SavedSearchWatchQuery) SetWinner(val OptString) {
+	s.Winner = val
+}
+
+// SetMethod sets the value of Method.
+func (s *SavedSearchWatchQuery) SetMethod(val OptString) {
+	s.Method = val
+}
+
+// SetTag sets the value of Tag.
+func (s *SavedSearchWatchQuery) SetTag(val OptString) {
+	s.Tag = val
 }
 
 // Ref: #/components/schemas/SavedSearchWatchStatus

@@ -79,7 +79,7 @@ type Invoker interface {
 	// UpdateSavedSearchWatch invokes updateSavedSearchWatch operation.
 	//
 	// 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入
-	// query 时完整替换过滤条件。.
+	// query 时按字段级 Merge Patch 合并更新。.
 	//
 	// PATCH /v1/search/watches/{watchID}
 	UpdateSavedSearchWatch(ctx context.Context, request *UpdateSavedSearchWatchRequest, params UpdateSavedSearchWatchParams) (*SavedSearchWatch, error)
@@ -1065,7 +1065,7 @@ func (c *Client) sendSearchPublic(ctx context.Context, request *PublicSearchRequ
 // UpdateSavedSearchWatch invokes updateSavedSearchWatch operation.
 //
 // 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入
-// query 时完整替换过滤条件。.
+// query 时按字段级 Merge Patch 合并更新。.
 //
 // PATCH /v1/search/watches/{watchID}
 func (c *Client) UpdateSavedSearchWatch(ctx context.Context, request *UpdateSavedSearchWatchRequest, params UpdateSavedSearchWatchParams) (*SavedSearchWatch, error) {

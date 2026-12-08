@@ -7,11 +7,13 @@ Strictly preserves MiaoQia's semantic invariants:
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import re
 
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
+
+_CHINA_TZ = timezone(timedelta(hours=8))
 
 MAX_PROJECT_CODE_CHARS = 128
 MAX_PROJECT_CODE_BYTES = 512
@@ -674,14 +676,56 @@ def derive_fallback_project_stage(fact: dict) -> str:
 
 
 def sanitize_published_at(published_at: datetime | None, observed_at: datetime | None) -> datetime | None:
-    """Reject pre-2010 or >observed_at+7d OCR/source year hallucinations so effective_published_at falls back to observed_at."""
+    """Reject pre-2010 or >observed_at+24h OCR/source year hallucinations so effective_published_at falls back cleanly."""
     if published_at is None or published_at.tzinfo is None:
         return None
     if published_at < _MIN_VALID_PUBLISHED_AT:
         return None
-    if observed_at is not None and observed_at.tzinfo is not None and published_at > observed_at + timedelta(days=7):
+    if observed_at is not None and observed_at.tzinfo is not None and published_at > observed_at + timedelta(hours=24):
         return None
     return published_at
+
+
+def _coerce_date(value: object) -> date | None:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.astimezone(_CHINA_TZ).date() if value.tzinfo else value.date()
+    if isinstance(value, str) and value.strip():
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def resolve_effective_published_at(
+    published_at_dt: datetime | None,
+    portal_published_on: object,
+    first_observed_at: datetime | None,
+    observed_at: datetime | None,
+) -> tuple[datetime | None, str, bool]:
+    """3-tier business-first published_at resolution:
+    1. notice_body -> verified instant inside the notice body (estimated=False)
+    2. portal_list -> list-page publication date at CST midnight (estimated=False)
+    3. observed_fallback -> earliest acquisition observed timestamp (estimated=True)
+    """
+    body_dt = sanitize_published_at(published_at_dt, observed_at)
+    if body_dt is not None:
+        return body_dt, "notice_body", False
+
+    portal_date = _coerce_date(portal_published_on)
+    if portal_date is not None:
+        portal_dt = datetime(portal_date.year, portal_date.month, portal_date.day, tzinfo=_CHINA_TZ).astimezone(timezone.utc)
+        if sanitize_published_at(portal_dt, observed_at) is not None:
+            return portal_dt, "portal_list", False
+
+    if first_observed_at is not None and first_observed_at.tzinfo is not None:
+        if observed_at is None or observed_at.tzinfo is None or first_observed_at <= observed_at:
+            return first_observed_at, "observed_fallback", True
+    if observed_at is not None and observed_at.tzinfo is not None:
+        return observed_at, "observed_fallback", True
+    return None, "observed_fallback", True
 
 
 def _safe_project_code(obj: object) -> str | None:
@@ -1032,6 +1076,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     seen_categories: set[str] = set()
     observed_at_dt = _instant_dt(fact.get("observed_at"))
     published_at_dt = sanitize_published_at(_instant_dt(fact.get("published_at")), observed_at_dt)
+    eff_pub_for_deadline = published_at_dt or observed_at_dt
     bid_submission_at: datetime | None = None
     doc_obtain_end_at: datetime | None = None
 
@@ -1141,7 +1186,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 continue
             dtype = ddl.get("type")
             at = _instant_dt(ddl.get("at"))
-            if at is None or _is_inverted_deadline(at, published_at_dt):
+            if at is None or _is_inverted_deadline(at, eff_pub_for_deadline):
                 continue
             if dtype == "bid_submission" and (bid_submission_at is None or at < bid_submission_at):
                 bid_submission_at = at
@@ -1374,6 +1419,30 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     )
     if effective_val is not None:
         out["effective_amount_cny"] = effective_val
+
+    cand_rank1_val = _quantize_cny(derive_candidate_rank1_amount_cny(fact))
+    if cand_rank1_val is not None:
+        out["candidate_rank1_amount_cny"] = cand_rank1_val
+    rank1_cands = derive_rank1_candidates(fact)
+    if rank1_cands:
+        safe_rank1 = _fit_list(rank1_cands, max_items=16, max_field_bytes=1024, max_item_bytes=MAX_BUYER_NAME_BYTES)
+        if safe_rank1:
+            out["rank1_candidates"] = safe_rank1
+    raw_bid_entries = extract_bid_entries(fact)
+    if raw_bid_entries:
+        bid_entries: list[dict] = []
+        bid_bytes = 0
+        for entry in raw_bid_entries:
+            if len(bid_entries) >= 16:
+                break
+            bsize = len(entry["bidder"].encode("utf-8")) + 48
+            if bid_bytes + bsize > 1536 or notice_rich_bytes + bsize > MAX_NOTICE_RICH_LIST_BYTES:
+                continue
+            bid_entries.append(entry)
+            bid_bytes += bsize
+            notice_rich_bytes += bsize
+        if bid_entries:
+            out["bid_entries"] = bid_entries
 
     if bid_submission_at is not None and bid_submission_at.tzinfo is not None:
         out["bid_submission_at"] = bid_submission_at
@@ -1667,23 +1736,151 @@ def _collect_bid_result_orgs(br: dict, names: list[str], seen_names: set[str], u
         _add_unique(usccs, seen_usccs, mu)
 
 
-def extract_notice_current(fact: dict, *, source_id: str) -> dict:
+def _bid_entry_total_cny(entry: dict, title: str) -> Decimal | None:
+    if entry.get("price_kind") != "total":
+        return None
+    dec = _cny_decimal(entry.get("price"))
+    if dec is None or dec <= Decimal(0):
+        return None
+    if _is_implausible_small_facility_amount(dec, title) or _is_implausible_tiny_unit_rate(dec, title):
+        return None
+    return dec
+
+
+def extract_bid_entries(fact: dict) -> list[dict]:
+    """Extract normalized per-bidder structured candidate bid_entries bounded for OpenSearch nested agg."""
+    if fact.get("notice_type") != "candidate":
+        return []
+    title = _text_value(fact.get("title")) or ""
+    out: list[dict] = []
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        lot_cand_idx = 0
+        for br in lot.get("bid_results") or []:
+            if not isinstance(br, dict):
+                continue
+            stage_raw = br.get("stage")
+            stage = stage_raw.strip() if isinstance(stage_raw, str) and stage_raw.strip() else ""
+            if stage != "candidate":
+                continue
+            rank_raw = br.get("rank")
+            if isinstance(rank_raw, int) and rank_raw > 0:
+                rank = rank_raw
+                lot_cand_idx = max(lot_cand_idx, rank_raw)
+            else:
+                lot_cand_idx += 1
+                rank = lot_cand_idx
+            names: list[str] = []
+            _collect_bid_result_orgs(br, names, set(), [], set())
+            if not names:
+                continue
+            price_kind = br.get("price_kind") if isinstance(br.get("price_kind"), str) and br.get("price_kind") else None
+            price_dec = _bid_entry_total_cny(br, title)
+            price_cny = _quantize_cny(price_dec) if len(names) == 1 else None
+            for bname in names:
+                if len(out) >= 16:
+                    return out
+                item: dict = {
+                    "bidder": bname,
+                    "rank": rank,
+                    "stage": stage,
+                    "is_winner": False,
+                }
+                if price_cny is not None:
+                    item["price_cny"] = price_cny
+                if price_kind is not None:
+                    item["price_kind"] = price_kind
+                out.append(item)
+    return out
+
+
+def derive_rank1_candidates(fact: dict) -> list[str]:
+    """Return unique cleaned bidder names ranked #1 at candidate stage across lots."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        lot_cand_idx = 0
+        for br in lot.get("bid_results") or []:
+            if not isinstance(br, dict) or br.get("stage") != "candidate":
+                continue
+            lot_cand_idx += 1
+            rank = br.get("rank")
+            eff_rank = rank if isinstance(rank, int) and rank > 0 else lot_cand_idx
+            if eff_rank != 1:
+                continue
+            _collect_bid_result_orgs(br, out, seen, [], set())
+    return out
+
+
+def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
+    """Derive Rank-1 candidate total bid amount (CNY) across candidate lots without mixing competing losers."""
+    if fact.get("notice_type") != "candidate" or fact.get("result_details_pending") is True:
+        return None
+    title = _text_value(fact.get("title")) or ""
+    lot_totals: list[Decimal] = []
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        cands: list[tuple[int, dict]] = []
+        for idx, br in enumerate(lot.get("bid_results") or [], start=1):
+            if not isinstance(br, dict) or br.get("stage") != "candidate":
+                continue
+            rank = br.get("rank")
+            eff_rank = rank if isinstance(rank, int) and rank > 0 else idx
+            cands.append((eff_rank, br))
+        if not cands:
+            continue
+        min_rank = min(r for r, _ in cands)
+        if min_rank != 1:
+            continue
+        rank1_prices = [_bid_entry_total_cny(br, title) for r, br in cands if r == 1]
+        valid = [p for p in rank1_prices if p is not None]
+        if not valid:
+            return None
+        # Take the first Rank-1 bid for this lot so tied rank-1 placeholders never double-count.
+        lot_totals.append(valid[0])
+    if not lot_totals:
+        return None
+    total = sum(lot_totals, Decimal(0))
+    if total <= Decimal(0) or total > MAX_CNY_AMOUNT:
+        return None
+    return total
+
+
+def extract_notice_current(
+    fact: dict,
+    *,
+    source_id: str,
+    portal_published_on: object = None,
+    first_observed_at: datetime | None = None,
+) -> dict:
     """Extract typed columns for dom_proc_notices_current from a full tendering.notice fact."""
     buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
-    location = fact.get("location") if isinstance(fact.get("location"), dict) else {}
 
     winner_names: list[str] = []
     seen_winner_names: set[str] = set()
     winner_usccs: list[str] = []
     seen_winner_usccs: set[str] = set()
-    ranked_candidates: list[tuple[int, list[str]]] = []
     categories: list[str] = []
     seen_categories: set[str] = set()
     observed_at = _instant_dt(fact.get("observed_at"))
     recorded_at = _instant_dt(fact.get("recorded_at"))
     if observed_at is None or recorded_at is None:
         raise ValueError("notice fact requires observed_at and recorded_at")
-    published_at_dt = sanitize_published_at(_instant_dt(fact.get("published_at")), observed_at)
+    eff_first_obs = (
+        first_observed_at
+        if (first_observed_at is not None and first_observed_at.tzinfo is not None and first_observed_at <= observed_at)
+        else observed_at
+    )
+    eff_published_at, published_at_source, published_at_estimated = resolve_effective_published_at(
+        _instant_dt(fact.get("published_at")),
+        portal_published_on,
+        eff_first_obs,
+        observed_at,
+    )
     bid_submission_at: datetime | None = None
 
     for sc in fact.get("subject_categories") or []:
@@ -1707,7 +1904,7 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         for ddl in lot.get("deadlines") or []:
             if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
                 at = _instant_dt(ddl.get("at"))
-                if at is not None and not _is_inverted_deadline(at, published_at_dt) and (bid_submission_at is None or at < bid_submission_at):
+                if at is not None and not _is_inverted_deadline(at, eff_published_at) and (bid_submission_at is None or at < bid_submission_at):
                     bid_submission_at = at
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
@@ -1750,7 +1947,11 @@ def extract_notice_current(fact: dict, *, source_id: str) -> dict:
         "region_code": effective_region_code(fact, source_id=source_id),
         "budget_cny": _derive_budget_cny(fact),
         "award_amount_cny": _derive_award_amount_cny(fact),
-        "published_at": published_at_dt,
+        "candidate_rank1_amount_cny": derive_candidate_rank1_amount_cny(fact),
+        "published_at": eff_published_at,
+        "published_at_source": published_at_source,
+        "published_at_estimated": published_at_estimated,
+        "first_observed_at": eff_first_obs,
         "bid_submission_at": bid_submission_at,
         "observed_at": observed_at,
         "recorded_at": recorded_at,

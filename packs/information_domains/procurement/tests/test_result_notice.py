@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.11"
+    assert ex.version == "0.2.12"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.11"
+    assert ex.version == "0.2.12"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1193,3 +1193,53 @@ def test_wave11a1_candidate_eval_table_guard_and_shenzhen_banner_awards():
         assert "medical_equipment" in cats
         assert normalize_procurement_category(None, med_title, cats) == "goods"
     assert "medical_equipment" not in classify_title_subject_categories("某医院CT室机房屏蔽及射线防护改造工程")
+
+
+def test_phase1_candidate_price_kind_and_discount_guard():
+    """Phase 1: candidate prices carry price_kind='total' and reject %/discount rates."""
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+
+    html = """
+    <h1>某医院医学影像设备采购中标候选人公示</h1>
+    <p>采购人：某市第一人民医院</p>
+    <table>
+      <tr><th>名次</th><th>中标候选人名称</th><th>投标报价（万元）</th></tr>
+      <tr><td>第一名</td><td>甲医疗设备有限公司</td><td>320.5</td></tr>
+      <tr><td>第二名</td><td>乙健康科技有限公司</td><td>335.0</td></tr>
+      <tr><td>第三名</td><td>丙折扣服务有限公司</td><td>92.5%</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "c" * 26))
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    bids = res.facts[0]["lots"][0]["bid_results"]
+    assert len(bids) == 3
+    assert bids[0]["rank"] == 1 and bids[0]["price_kind"] == "total" and bids[0]["price"]["value"] == "3205000"
+    assert bids[1]["rank"] == 2 and bids[1]["price_kind"] == "total" and bids[1]["price"]["value"] == "3350000"
+    assert bids[2]["rank"] == 3 and "price" not in bids[2] and "price_kind" not in bids[2]
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+    # Unit rate header/value marks price_kind='unit', never 'total'
+    html_unit = """
+    <h1>某物业服务项目中标候选人公示</h1>
+    <p>第一中标候选人：甲物业服务有限公司</p>
+    <p>投标单价：120元</p>
+    """
+    html_unit_tbl = """
+    <h1>某物业服务项目中标候选人公示</h1>
+    <table>
+      <tr><th>名次</th><th>中标候选人名称</th><th>投标报价（单价：元/㎡）</th></tr>
+      <tr><td>1</td><td>甲物业服务有限公司</td><td>120</td></tr>
+    </table>
+    """
+    doc_u = Document(prod_html(html_unit_tbl, "snp_" + "u" * 26))
+    ctx_u = ExtractionContext(doc_u, f"{ex.id}@{ex.version}")
+    res_u = ex.extract(doc_u, ctx_u)
+    assert not validate_extraction(doc_u, res_u.facts, ctx_u.evidence)
+    ubid = res_u.facts[0]["lots"][0]["bid_results"][0]
+    assert ubid["price_kind"] == "unit"

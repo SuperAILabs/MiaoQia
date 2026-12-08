@@ -1035,6 +1035,8 @@ class Fetcher:
         event = {"source_id": src.source_id, "notice_key": ref.source_key, "observation_version": check["v"],
                  "artifact_ref": body["a"], "rights_tags": rights_tags(src.source_id),
                  "content_hash": body["h"], "fetched_at": _instant(check["t"]), "source_url": ref.source_url}
+        if published is not None:
+            event["published_on"] = published.isoformat() if hasattr(published, "isoformat") else str(published)
         if parts:
             conn.execute(text("""
                 INSERT INTO acq_observation_attachments

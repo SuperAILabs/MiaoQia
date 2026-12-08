@@ -58,7 +58,7 @@ type Handler interface {
 	// UpdateSavedSearchWatch implements updateSavedSearchWatch operation.
 	//
 	// 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入
-	// query 时完整替换过滤条件。.
+	// query 时按字段级 Merge Patch 合并更新。.
 	//
 	// PATCH /v1/search/watches/{watchID}
 	UpdateSavedSearchWatch(ctx context.Context, req *UpdateSavedSearchWatchRequest, params UpdateSavedSearchWatchParams) (*SavedSearchWatch, error)

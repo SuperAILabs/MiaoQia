@@ -132,6 +132,10 @@ components:
             $ref: ../../schemas/common/event-types.schema.json#/$defs/sha256
           fetched_at:
             $ref: ../../schemas/common/event-types.schema.json#/$defs/occurred_at
+          published_on:
+            description: 列表页记录的公告发布日期（YYYY-MM-DD）；仅列表有明确日期时提供
+            type: string
+            format: date
           source_url:
             type: string
             format: uri
@@ -191,6 +195,10 @@ components:
             $ref: ../../schemas/common/event-types.schema.json#/$defs/sha256
           fetched_at:
             $ref: ../../schemas/common/event-types.schema.json#/$defs/occurred_at
+          published_on:
+            description: 列表页记录的公告发布日期（YYYY-MM-DD）；仅列表有明确日期时提供
+            type: string
+            format: date
           source_url:
             type: string
             format: uri
@@ -270,6 +278,10 @@ components:
             maxLength: 71
           fetched_at:
             $ref: ../../schemas/common/event-types.schema.json#/$defs/occurred_at
+          published_on:
+            description: 列表页记录的公告发布日期（YYYY-MM-DD）；仅列表有明确日期时提供
+            type: string
+            format: date
           source_url:
             type: string
             format: uri

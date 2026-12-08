@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol, Callable
 
 NAME = "evidence"
@@ -28,6 +28,7 @@ class Revision:
     quality_status: str
     facts: tuple[dict, ...]
     snapshot_seq: int = 0
+    published_on: date | None = None
 
 
 class Extractions(Protocol):
@@ -48,6 +49,7 @@ class ResolvedEvidence:
     snippet: str | None = None
     context: str | None = None
     derivation: dict | None = None
+    source_url: str | None = None
 
 
 @dataclass(frozen=True)

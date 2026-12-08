@@ -1,7 +1,7 @@
 """Turn ordered acquisition observations into evidence snapshots using verified original bytes."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import logging
 import secrets
 from time import monotonic
@@ -232,7 +232,8 @@ class LiveIngest:
             # The group endpoint is observation metadata. A normalized notice has no group download link.
             return Artifact(
                 source_id=d["source_id"], source_key=source_key, media_type=grouped.media_type, raw=raw,
-                rights_tags=tuple(d["rights_tags"]), observed_at=observed_at, html=html,
+                rights_tags=tuple(d["rights_tags"]), observed_at=observed_at,
+                published_on=grouped.published_on, html=html,
             )
         raw = verified_bytes(self.store, d["artifact_ref"], d["content_hash"], MAX_ORIGINAL)
         attachments = tuple(Attachment(**part) for part in d.get("attachments", ()))
@@ -243,10 +244,17 @@ class LiveIngest:
                 if len(content) != part.size_bytes:
                     raise ValueError("archived attachment does not match size")
         html, media_type = (adapter.to_html(raw), adapter.media_type) if adapter else (None, "text/html")
+        raw_pub = d.get("published_on")
+        pub_on: date | None = None
+        if isinstance(raw_pub, str) and raw_pub.strip():
+            try:
+                pub_on = date.fromisoformat(raw_pub.strip()[:10])
+            except ValueError:
+                pub_on = None
         return Artifact(
             source_id=d["source_id"], source_key=source_key, media_type=media_type, raw=raw,
             rights_tags=tuple(d["rights_tags"]), observed_at=observed_at,
-            source_url=d["source_url"], html=html, attachments=attachments,
+            source_url=d["source_url"], published_on=pub_on, html=html, attachments=attachments,
         )
 
     @staticmethod

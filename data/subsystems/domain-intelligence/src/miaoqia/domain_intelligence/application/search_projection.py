@@ -30,6 +30,7 @@ from ..domain.notice_projection import (
     effective_region_code,
     extract_search_metadata_fields,
     is_junk_project_code,
+    resolve_effective_published_at,
     sanitize_published_at,
 )
 from . import requirements
@@ -200,7 +201,7 @@ def _wrapped(fact, field, key="value"):
     return fact.get(field, {}).get(key)
 
 
-def _chunk_metadata(fact):
+def _chunk_metadata(fact, *, current_notice: dict | None = None):
     """Minimal metadata matching contracts/apis/data-api/openapi.yaml NoticeChunkReadMetadata."""
     fields = {}
     identifiers = [fact["id"]]
@@ -223,18 +224,39 @@ def _chunk_metadata(fact):
         if obs_dt.tzinfo is None:
             raise ProjectionUnavailable("stored observation time lacks timezone")
     published = _wrapped(fact, "published_at")
+    body_pub_dt = None
     if published:
-        dt = datetime.fromisoformat(published.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
+        body_pub_dt = datetime.fromisoformat(published.replace("Z", "+00:00"))
+        if body_pub_dt.tzinfo is None:
             raise ProjectionUnavailable("stored publication time lacks timezone")
-        dt = sanitize_published_at(dt, obs_dt)
+    if isinstance(fact.get("id"), str) and fact["id"].startswith("ntc_"):
+        cn_pub = current_notice.get("published_at") if isinstance(current_notice, dict) else None
+        cn_src = current_notice.get("published_at_source") if isinstance(current_notice, dict) else None
+        cn_est = current_notice.get("published_at_estimated") if isinstance(current_notice, dict) else None
+        cn_first_obs = current_notice.get("first_observed_at") if isinstance(current_notice, dict) else None
+        if isinstance(cn_pub, datetime) and cn_pub.tzinfo is not None and isinstance(cn_src, str) and cn_src:
+            eff_pub_dt, pub_source, pub_est = cn_pub, cn_src, bool(cn_est)
+        else:
+            eff_pub_dt, pub_source, pub_est = resolve_effective_published_at(body_pub_dt, None, cn_first_obs, obs_dt)
+        if eff_pub_dt is not None:
+            fields["published_at"] = eff_pub_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            fields["_published_at_source"] = pub_source
+            fields["_published_at_estimated"] = pub_est
+    elif body_pub_dt is not None:
+        dt = sanitize_published_at(body_pub_dt, obs_dt)
         if dt is not None:
             fields["published_at"] = dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     return fields
 
 
-def _metadata(fact):
-    fields = _chunk_metadata(fact)
+def _metadata(fact, *, current_notice: dict | None = None):
+    fields = _chunk_metadata(fact, current_notice=current_notice)
+    pub_source = fields.pop("_published_at_source", None)
+    pub_est = fields.pop("_published_at_estimated", None)
+    if isinstance(pub_source, str) and pub_source:
+        fields["published_at_source"] = pub_source
+    if isinstance(pub_est, bool):
+        fields["published_at_estimated"] = pub_est
     obs = fact.get("observed_at")
     if isinstance(obs, str) and obs.strip():
         dt = datetime.fromisoformat(obs.strip().replace("Z", "+00:00"))
@@ -768,9 +790,19 @@ class Projection:
             "ref": {"kind": kind, "domain": DOMAIN, "id": fact_id, "version": str(version)},
             "withdrawn": not live,
         }
+        current_notice = None
+        if live and kind == "notice":
+            has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+            if has_curr:
+                row = conn.execute(text("""
+                    SELECT published_at, published_at_source, published_at_estimated, first_observed_at
+                    FROM dom_proc_notices_current WHERE fact_id = :id
+                """), {"id": fact_id}).mappings().one_or_none()
+                if row is not None:
+                    current_notice = dict(row)
         if live:
             mutation["source_ids"] = sorted(sources)
-            mutation.update(_metadata(fact))
+            mutation.update(_metadata(fact, current_notice=current_notice))
             if kind == "notice":
                 mutation["project_group_key"] = fact_id
                 proj_meta = self._resolve_notice_project(conn, fact, approved_sources)
@@ -805,7 +837,7 @@ class Projection:
                 raise ProjectionUnavailable("approved notice chunk snapshot unavailable")
             texts = tuple(span.text for span in document.spans)
         chunk_slots = max(old["chunk_slots"] if old else 0, len(texts))
-        chunk_meta = _chunk_metadata(fact) if (live and texts) else None
+        chunk_meta = _chunk_metadata(fact, current_notice=current_notice) if (live and texts) else None
         chunk_mutations = []
         for ordinal in range(chunk_slots):
             piece = {"ref": {**mutation["ref"], "kind": "chunk", "id": f"{fact_id}~{ordinal:02d}"},

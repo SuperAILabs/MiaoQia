@@ -130,6 +130,8 @@ GRANT SELECT ON public.evd_snapshots, public.evd_grouped_observations, public.ev
     public.evd_requirement_sets TO mq_data_api_evd_ro, mq_search_export_evd_ro;
 GRANT SELECT (snapshot_id, is_anchor, event) ON public.evd_browser_observations
     TO mq_data_api_evd_ro, mq_search_export_evd_ro;
+GRANT SELECT (source_id, notice_key, stream_key, published_on, source_url) ON public.evd_live_observations
+    TO mq_data_api_evd_ro, mq_search_export_evd_ro;
 GRANT SELECT (id, snapshot_id, pack_id, pack_version, extractor, quality_status, facts)
     ON public.evd_extraction_revisions TO mq_data_api_evd_ro, mq_search_export_evd_ro;
 GRANT SELECT (id, content_hash) ON public.evd_derivations TO mq_data_api_evd_ro, mq_search_export_evd_ro;

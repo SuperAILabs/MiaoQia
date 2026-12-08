@@ -1,0 +1,3575 @@
+{
+  "components": {
+    "schemas": {
+      "Basis": {
+        "additionalProperties": false,
+        "description": "所用口径；signal_time 时带记录截止时点（信号的 evaluated_at）与固定版本",
+        "properties": {
+          "pinned": {
+            "items": {
+              "$ref": "#/components/schemas/PinnedItem"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "recorded_cutoff": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/components/schemas/View"
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "type": "object"
+      },
+      "CreateSavedSearchWatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchWatchQuery"
+          }
+        },
+        "required": [
+          "name",
+          "query"
+        ],
+        "type": "object"
+      },
+      "DisplayLevel": {
+        "enum": [
+          "full_text",
+          "excerpt",
+          "citation_only",
+          "none"
+        ],
+        "type": "string"
+      },
+      "EvidenceSource": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "title": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "unreachable_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EvidenceView": {
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "maxLength": 20000,
+            "type": "string"
+          },
+          "display_level": {
+            "$ref": "#/components/schemas/DisplayLevel"
+          },
+          "evidence_id": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "inputs": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "display_level": {
+                  "$ref": "#/components/schemas/DisplayLevel"
+                },
+                "evidence_id": {
+                  "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "evidence_id",
+                "display_level"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "document",
+              "record",
+              "derivation"
+            ],
+            "type": "string"
+          },
+          "locator": {
+            "description": "页码或段落",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "metadata_only": {
+            "description": "来源权利只允许保存元数据（没有快照正文）",
+            "type": "boolean"
+          },
+          "meter": {
+            "$ref": "#/components/schemas/MeterReceipt"
+          },
+          "object_id": {
+            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "reason_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "record_key": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "record_value": {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          "retracted": {
+            "description": "已撤回的原文",
+            "type": "boolean"
+          },
+          "snapshot_saved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "snippet": {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EvidenceSource"
+          },
+          "transform": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "kind",
+          "display_level",
+          "source",
+          "metadata_only",
+          "retracted",
+          "meter"
+        ],
+        "type": "object"
+      },
+      "MergeEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "合并事件的记录时间",
+            "format": "date-time",
+            "type": "string"
+          },
+          "basis": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "org_id": {
+            "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "description": "merged 已并入（org_id 为存续组织）；reverted 合并已撤销（org_id 为恢复独立的组织）",
+            "enum": [
+              "merged",
+              "reverted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "org_id",
+          "at"
+        ],
+        "type": "object"
+      },
+      "MeterReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "object_view",
+              "evidence_view"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "metering_day": {
+            "format": "date",
+            "type": "string"
+          },
+          "outcome": {
+            "description": "counted 本计量日首次；unchanged 已计过；deferred 计量服务不可用，已放行并待补记",
+            "enum": [
+              "counted",
+              "unchanged",
+              "deferred"
+            ],
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "used": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "NoticeDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/Basis"
+          },
+          "meter": {
+            "$ref": "#/components/schemas/MeterReceipt"
+          },
+          "notice": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "notice_id": {
+            "pattern": "^ntc_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "procurement_project_id": {
+            "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "watermark": {
+            "$ref": "#/components/schemas/Watermark"
+          }
+        },
+        "required": [
+          "notice_id",
+          "version",
+          "basis",
+          "notice",
+          "meter",
+          "watermark"
+        ],
+        "type": "object"
+      },
+      "ObjectName": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ObjectType"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ObjectPage": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/Basis"
+          },
+          "meter": {
+            "$ref": "#/components/schemas/MeterReceipt"
+          },
+          "object": {
+            "$ref": "#/components/schemas/ObjectRef"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SectionName"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "signal_context": {
+            "$ref": "#/components/schemas/SignalContext"
+          },
+          "signal_context_unavailable": {
+            "description": "信号上下文暂时读不到（只影响上下文条；公共部分照常）",
+            "type": "boolean"
+          },
+          "watermark": {
+            "$ref": "#/components/schemas/Watermark"
+          }
+        },
+        "required": [
+          "object",
+          "basis",
+          "sections",
+          "meter",
+          "watermark"
+        ],
+        "type": "object"
+      },
+      "ObjectRef": {
+        "additionalProperties": false,
+        "properties": {
+          "current_merge": {
+            "$ref": "#/components/schemas/MergeEvent",
+            "description": "当前口径下的合并或撤销（历史视角只另行提示，不替换历史主体）"
+          },
+          "id": {
+            "description": "按所用口径解析后的标识（合并后为存续组织）",
+            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "merged_from": {
+            "description": "解析经过的合并（旧标识 → 存续组织）",
+            "items": {
+              "$ref": "#/components/schemas/MergeEvent"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "requested_id": {
+            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ObjectType"
+          }
+        },
+        "required": [
+          "id",
+          "requested_id",
+          "type",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ObjectSection": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "description": "数据截至时间",
+            "format": "date-time",
+            "type": "string"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/Basis"
+          },
+          "capped": {
+            "description": "已到翻页深度上限（200 条），之后的内容需缩小范围查看",
+            "type": "boolean"
+          },
+          "coverage_start": {
+            "format": "date",
+            "type": "string"
+          },
+          "items": {
+            "description": "分区内容（数据平面返回的字段与字段状态，按调用方裁剪后的结果）",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "later_count": {
+            "description": "signal_time 视角下，记录截止之后另有的条数（只提示，不显示）",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "meter": {
+            "$ref": "#/components/schemas/MeterReceipt"
+          },
+          "next_cursor": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "object_id": {
+            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "reason_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "section": {
+            "$ref": "#/components/schemas/SectionName"
+          },
+          "stats_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SectionStatus"
+          },
+          "time_axis": {
+            "description": "所用时间轴，例如 source_published 来源发布时间、recorded 平台记录时间、effective 业务生效时间",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_id",
+          "section",
+          "status",
+          "basis",
+          "items"
+        ],
+        "type": "object"
+      },
+      "ObjectType": {
+        "enum": [
+          "procurement_project",
+          "project",
+          "organization"
+        ],
+        "type": "string"
+      },
+      "PinnedItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "稳定错误代码（含 commerce 第8节的不可用原因）",
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "object": {
+            "$ref": "#/components/schemas/ObjectName",
+            "description": "entitlement.coverage_insufficient 时只给出对象名称"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "maximum": 599,
+            "minimum": 400,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "used": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PublicAmountStats": {
+        "additionalProperties": false,
+        "properties": {
+          "avg_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "max_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "min_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "p25_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "p50_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "p75_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "p90_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "priced_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sum_cny": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "priced_count",
+          "sum_cny"
+        ],
+        "type": "object"
+      },
+      "PublicAnalyticsBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_sum_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "label": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "project_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "value": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "notice_count",
+          "project_count",
+          "amount_sum_cny"
+        ],
+        "type": "object"
+      },
+      "PublicAnalyticsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_field": {
+            "enum": [
+              "effective",
+              "budget",
+              "max_price",
+              "award",
+              "candidate_bid"
+            ],
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          },
+          "query": {
+            "additionalProperties": false,
+            "description": "文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。keywords_any（OR 精确/短语）、keywords_all（AND 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT 排除行业主题分类）、title_keywords（标题 OR 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。",
+            "properties": {
+              "agency": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "authorization_required": {
+                "type": "boolean"
+              },
+              "before": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "brand": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "buyer": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "categories": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "category": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "consortium_allowed": {
+                "type": "boolean"
+              },
+              "deadline_before": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "deadline_from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "doc_obtain_before": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "doc_obtain_from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "domain": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "evaluation_method": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "evaluation_methods": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_categories": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_keywords": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_project_stages": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_sme_reserved": {
+                "type": "boolean"
+              },
+              "from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "funding_source": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "identifier": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "keywords_all": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "keywords_any": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "notice",
+                  "chunk",
+                  "fact",
+                  "entity"
+                ],
+                "type": "string"
+              },
+              "max_amount_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_award_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_budget_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_max_price_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "method": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "methods": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "min_amount_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_award_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_budget_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_max_price_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "notice_type": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "notice_types": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "procurement_categories": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "procurement_category": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "project_id": {
+                "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+                "type": "string"
+              },
+              "project_owner": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "project_stage": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "project_stages": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "region": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "regions": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "requirement": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "single_source_supplier": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "sme_policy": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "sme_reserved": {
+                "type": "boolean"
+              },
+              "tag": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "text": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "title_keywords": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "trading_system": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "trading_systems": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "winner": {
+                "maxLength": 512,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "rank_by": {
+            "enum": [
+              "count",
+              "projects",
+              "amount"
+            ],
+            "type": "string"
+          },
+          "top_n": {
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "PublicAnalyticsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_field": {
+            "enum": [
+              "effective",
+              "budget",
+              "max_price",
+              "award",
+              "candidate_bid"
+            ],
+            "type": "string"
+          },
+          "amount_stats": {
+            "$ref": "#/components/schemas/PublicAmountStats"
+          },
+          "indexed_as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          },
+          "notice_type_breakdown": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "rank_by": {
+            "enum": [
+              "count",
+              "projects",
+              "amount"
+            ],
+            "type": "string"
+          },
+          "stage_breakdown": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "top_agencies": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_brands": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_buyers": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_categories": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_cities": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_provinces": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_semantic_tags": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "top_winners": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "total_notices": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_projects": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trend": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsTrendPoint"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "indexed_as_of",
+          "total_notices",
+          "total_projects",
+          "amount_field",
+          "interval",
+          "rank_by",
+          "amount_stats"
+        ],
+        "type": "object"
+      },
+      "PublicAnalyticsTrendPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_sum_cny": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "bucket_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "project_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bucket_start",
+          "notice_count",
+          "project_count",
+          "amount_sum_cny"
+        ],
+        "type": "object"
+      },
+      "PublicFacetBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "count"
+        ],
+        "type": "object"
+      },
+      "PublicHitSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_required": {
+            "type": "boolean"
+          },
+          "award_amount_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "brands": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "budget_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "buyer": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "categories": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "consortium_allowed": {
+            "type": "boolean"
+          },
+          "deadline_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decision_brief": {
+            "maxLength": 1536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "doc_obtain_end_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "effective_amount_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "evaluation_method": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "flexible_attributes": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "value": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "max_price_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "notice_type": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "primary_evidence_id": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "procurement_category": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "project_id": {
+            "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "project_notice_count": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project_stage": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "published_at_estimated": {
+            "type": "boolean"
+          },
+          "published_at_source": {
+            "enum": [
+              "notice_body",
+              "portal_list",
+              "observed_fallback"
+            ],
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "region_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "search_keywords": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "semantic_tags": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "sme_policy": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sme_reserved": {
+            "type": "boolean"
+          },
+          "winners": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PublicSearchFacets": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/PublicFacetBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "notice_types": {
+            "items": {
+              "$ref": "#/components/schemas/PublicFacetBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "procurement_categories": {
+            "items": {
+              "$ref": "#/components/schemas/PublicFacetBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "project_stages": {
+            "items": {
+              "$ref": "#/components/schemas/PublicFacetBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/PublicFacetBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "semantic_tags": {
+            "items": {
+              "$ref": "#/components/schemas/PublicFacetBucket"
+            },
+            "maxItems": 32,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PublicSearchPage": {
+        "additionalProperties": false,
+        "properties": {
+          "facets": {
+            "$ref": "#/components/schemas/PublicSearchFacets"
+          },
+          "hits": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "evidence_ref": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "excerpt": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "locator": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "block": {
+                      "format": "int64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "char_end": {
+                      "format": "int64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "char_start": {
+                      "format": "int64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "col": {
+                      "format": "int64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "row": {
+                      "format": "int64",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "block",
+                    "char_start",
+                    "char_end"
+                  ],
+                  "type": "object"
+                },
+                "ref": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "domain": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "id": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "notice",
+                        "chunk",
+                        "fact",
+                        "entity"
+                      ],
+                      "type": "string"
+                    },
+                    "version": {
+                      "pattern": "^[1-9][0-9]*$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "domain",
+                    "id",
+                    "version"
+                  ],
+                  "type": "object"
+                },
+                "snapshot_ref": {
+                  "pattern": "^snp_[0-9A-HJKMNP-TV-Z]{26}$",
+                  "type": "string"
+                },
+                "summary": {
+                  "$ref": "#/components/schemas/PublicHitSummary"
+                },
+                "text": {
+                  "maxLength": 768,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "title": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "indexed_as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "next_cursor": {
+            "maxLength": 16384,
+            "type": "string"
+          },
+          "total_hits": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_relation": {
+            "enum": [
+              "eq",
+              "gte"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "hits",
+          "indexed_as_of"
+        ],
+        "type": "object"
+      },
+      "PublicSearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "maxLength": 16384,
+            "type": "string"
+          },
+          "group_by": {
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          },
+          "page_size": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "additionalProperties": false,
+            "description": "文本及标识等字符串各最多 512 UTF-8 字节，多值数组各最多 32 项（OR 语义）。keywords_any（OR 精确/短语）、keywords_all（AND 精确/短语）、exclude_keywords（NOT 排除）、exclude_categories（NOT 排除行业主题分类）、title_keywords（标题 OR 精确短语）对每个词项做原子精确/短语匹配。from/deadline_from/doc_obtain_from 含边界，before/deadline_before/doc_obtain_before 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny 按有效金额（预算→最高限价→中标/合同额）筛选。",
+            "properties": {
+              "agency": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "authorization_required": {
+                "type": "boolean"
+              },
+              "before": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "brand": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "buyer": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "categories": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "category": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "consortium_allowed": {
+                "type": "boolean"
+              },
+              "deadline_before": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "deadline_from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "doc_obtain_before": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "doc_obtain_from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "domain": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "evaluation_method": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "evaluation_methods": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_categories": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_keywords": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_project_stages": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "exclude_sme_reserved": {
+                "type": "boolean"
+              },
+              "from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "funding_source": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "identifier": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "keywords_all": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "keywords_any": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "notice",
+                  "chunk",
+                  "fact",
+                  "entity"
+                ],
+                "type": "string"
+              },
+              "max_amount_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_award_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_budget_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_max_price_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "method": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "methods": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "min_amount_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_award_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_budget_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_max_price_cny": {
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "notice_type": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "notice_types": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "procurement_categories": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "procurement_category": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "project_id": {
+                "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+                "type": "string"
+              },
+              "project_owner": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "project_stage": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "project_stages": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "region": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "regions": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "requirement": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "single_source_supplier": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "sme_policy": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "sme_reserved": {
+                "type": "boolean"
+              },
+              "tag": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "text": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "title_keywords": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "trading_system": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "trading_systems": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "winner": {
+                "maxLength": 512,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "sort": {
+            "enum": [
+              "relevance",
+              "opportunity",
+              "research",
+              "urgent",
+              "high_value",
+              "published_desc",
+              "budget_desc",
+              "deadline_asc"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "page_size"
+        ],
+        "type": "object"
+      },
+      "SavedSearchWatch": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^swt_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchWatchQuery"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SavedSearchWatchStatus"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "query",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SavedSearchWatchHit": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "buyer_name": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "decision_brief": {
+            "maxLength": 1536,
+            "type": "string"
+          },
+          "fact_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "fact_type": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "fact_version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^swh_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "matched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notice_type": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "procurement_project_id": {
+            "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "watch_id": {
+            "pattern": "^swt_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "winner_name": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "watch_id",
+          "fact_id",
+          "fact_version",
+          "matched_at"
+        ],
+        "type": "object"
+      },
+      "SavedSearchWatchHitPage": {
+        "additionalProperties": false,
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/SavedSearchWatchHit"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "hits"
+        ],
+        "type": "object"
+      },
+      "SavedSearchWatchList": {
+        "additionalProperties": false,
+        "properties": {
+          "watches": {
+            "items": {
+              "$ref": "#/components/schemas/SavedSearchWatch"
+            },
+            "maxItems": 200,
+            "type": "array"
+          }
+        },
+        "required": [
+          "watches"
+        ],
+        "type": "object"
+      },
+      "SavedSearchWatchQuery": {
+        "additionalProperties": false,
+        "description": "检索订阅结构化过滤条件，各列表字段最多 32 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。",
+        "properties": {
+          "authorization_required": {
+            "type": "boolean"
+          },
+          "brand": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "brands": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "buyer": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "buyers": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "category": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "consortium_allowed": {
+            "type": "boolean"
+          },
+          "exclude_categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "exclude_keywords": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "exclude_project_stages": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "exclude_sme_reserved": {
+            "type": "boolean"
+          },
+          "fact_types": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "keywords_all": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "keywords_any": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "max_amount_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "method": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "methods": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "min_amount_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notice_type": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "notice_types": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "procurement_categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "procurement_category": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "regions": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "sme_reserved": {
+            "type": "boolean"
+          },
+          "tag": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "title_keywords": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "winner": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "winners": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SavedSearchWatchStatus": {
+        "enum": [
+          "active",
+          "paused"
+        ],
+        "type": "string"
+      },
+      "SearchPreset": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_profile_fields": {
+            "items": {
+              "enum": [
+                "regions",
+                "categories",
+                "brand"
+              ],
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^SP-[A-Z0-9]+(-[A-Z0-9]+)+$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "objective": {
+            "pattern": "^APP-[A-Z]+\\.[A-Z][0-9]{2}$",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile_bindings": {
+            "items": {
+              "enum": [
+                "regions",
+                "categories",
+                "brand"
+              ],
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "request": {
+            "$ref": "#/components/schemas/SearchPresetRequest"
+          },
+          "required_slots": {
+            "items": {
+              "enum": [
+                "text",
+                "buyer",
+                "winner",
+                "single_source_supplier",
+                "brand",
+                "requirement",
+                "identifier"
+              ],
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "roles": {
+            "items": {
+              "pattern": "^ROLE-[A-Z]+$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "say": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/SearchPresetTier"
+          }
+        },
+        "required": [
+          "id",
+          "order",
+          "name",
+          "say",
+          "objective",
+          "roles",
+          "tier",
+          "request"
+        ],
+        "type": "object"
+      },
+      "SearchPresetList": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/SearchPreset"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "profile_applied": {
+            "type": "boolean"
+          },
+          "profile_context_version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "profile_applied",
+          "presets"
+        ],
+        "type": "object"
+      },
+      "SearchPresetQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_required": {
+            "type": "boolean"
+          },
+          "before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "brand": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "consortium_allowed": {
+            "type": "boolean"
+          },
+          "deadline_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deadline_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "doc_obtain_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "doc_obtain_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "domain": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "evaluation_method": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "exclude_categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "exclude_project_stages": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "notice",
+              "chunk",
+              "fact",
+              "entity"
+            ],
+            "type": "string"
+          },
+          "max_amount_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "max_award_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "max_budget_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "max_max_price_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "methods": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "min_amount_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "min_award_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "min_budget_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "min_max_price_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "notice_types": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "procurement_categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "regions": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "requirement": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "sme_policy": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "sme_reserved": {
+            "type": "boolean"
+          },
+          "trading_systems": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SearchPresetRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "group_by": {
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          },
+          "page_size": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "$ref": "#/components/schemas/SearchPresetQuery"
+          },
+          "sort": {
+            "$ref": "#/components/schemas/SearchPresetSort"
+          }
+        },
+        "required": [
+          "query",
+          "sort",
+          "page_size"
+        ],
+        "type": "object"
+      },
+      "SearchPresetSort": {
+        "enum": [
+          "relevance",
+          "published_desc",
+          "budget_desc",
+          "deadline_asc"
+        ],
+        "type": "string"
+      },
+      "SearchPresetTier": {
+        "enum": [
+          "primary",
+          "enriched"
+        ],
+        "type": "string"
+      },
+      "SectionName": {
+        "description": "采购项目：summary 概要、lots 标包与中标结果、parent_projects 所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： registration 登记信息、people 主要人员与出资人（只读文本）、won_history 作为中标方、supplied_brands 供过的品牌与归属、 procured_history 作为采购人、statistics 汇总统计与画像、credit 信用（INF-CRED）",
+        "enum": [
+          "summary",
+          "lots",
+          "parent_projects",
+          "notice_timeline",
+          "procurement_projects",
+          "project_timeline",
+          "investment",
+          "registration",
+          "people",
+          "won_history",
+          "supplied_brands",
+          "procured_history",
+          "statistics",
+          "credit"
+        ],
+        "type": "string"
+      },
+      "SectionStatus": {
+        "description": "ok 正常；empty 空（reason_code 说明原因与覆盖起点）；unavailable 不可用（reason_code，可重试或说明原因）； history_unavailable 历史不可用（不以当前数据或更晚的版本代替）；not_connected 数据未接入（不显示为无记录）",
+        "enum": [
+          "ok",
+          "empty",
+          "unavailable",
+          "history_unavailable",
+          "not_connected"
+        ],
+        "type": "string"
+      },
+      "SignalContext": {
+        "additionalProperties": false,
+        "description": "信号上下文条（只对能看到该信号的用户出现）",
+        "properties": {
+          "context_snapshot_version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "created_at": {
+            "description": "信号生成时间（写入时间）",
+            "format": "date-time",
+            "type": "string"
+          },
+          "disposition": {
+            "enum": [
+              "pursue_candidate",
+              "review_candidate",
+              "watch_signal",
+              "excluded"
+            ],
+            "type": "string"
+          },
+          "evaluated_at": {
+            "description": "逻辑求值时间（触发事件的时间）",
+            "format": "date-time",
+            "type": "string"
+          },
+          "part_id": {
+            "pattern": "^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "signal_id": {
+            "pattern": "^sig_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "snapshot_available": {
+            "type": "boolean"
+          },
+          "subject_id": {
+            "pattern": "^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "subject_version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "signal_id",
+          "disposition",
+          "subject_id",
+          "subject_version",
+          "evaluated_at",
+          "created_at",
+          "context_snapshot_version",
+          "snapshot_available"
+        ],
+        "type": "object"
+      },
+      "UpdateSavedSearchWatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchWatchQuery"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SavedSearchWatchStatus"
+          }
+        },
+        "type": "object"
+      },
+      "View": {
+        "default": "current",
+        "description": "current 当前（业务有效）；signal_time 信号判断时（当时已知，以信号的 evaluated_at 为记录截止）",
+        "enum": [
+          "current",
+          "signal_time"
+        ],
+        "type": "string"
+      },
+      "Watermark": {
+        "additionalProperties": false,
+        "properties": {
+          "issued_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "member": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "tenant_id": {
+            "pattern": "^tnt_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "member",
+          "issued_at"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "统一的公共检索、分析统计、检索订阅、采购项目对象页、公告详情与溯源证据访问接口。",
+    "title": "妙洽 (MiaoQia) 公共招投标与采购情报 API",
+    "version": "0.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/evidence/{evidenceID}": {
+      "get": {
+        "description": "经 evidence 解析证据，按调用方当前的来源权利与用途逐维取最严格的展示级别（历史视角不放宽）：full_text 高亮并显示上下文； excerpt 只显示被引用的片段；citation_only 只显示来源名称、标题与链接；none 不显示内容，reason_code 为 rights.restricted。 派生证据的展示级别不高于任一输入。证据所属对象须在覆盖范围内；每次成功的请求计一次原文查看（计量操作标识去重）。",
+        "operationId": "resolveEvidence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidenceID",
+            "required": true,
+            "schema": {
+              "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceView"
+                }
+              }
+            },
+            "description": "证据"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "证据面板（ResolveEvidence）",
+        "x-idempotent": true,
+        "x-timeout-ms": 3000
+      }
+    },
+    "/v1/notices/{noticeID}": {
+      "get": {
+        "description": "按公告标识（ntc_*）读取经来源权利与数据覆盖范围裁剪后的公共公告详情（不含内部权利标签与快照引用），并返回所属 procurement_project_id（若已归属采购项目）；每次成功读取计一次对象查看计量。",
+        "operationId": "getNoticeDetail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "noticeID",
+            "required": true,
+            "schema": {
+              "pattern": "^ntc_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/View"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeDetail"
+                }
+              }
+            },
+            "description": "公告详情"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "单条公告详情（兼容未归属项目的公告与按公告直查）",
+        "x-idempotent": true,
+        "x-timeout-ms": 3000
+      }
+    },
+    "/v1/objects/{objectID}": {
+      "get": {
+        "description": "旧组织标识经合并历史解析到存续组织（当前视角）或按记录截止时点解析（signal_time），merged_from 说明来源；current_merge 为 当前口径下另行提示的合并或撤销。每次成功的页头请求计一次对象查看（计量操作标识去重：同一成员同一对象同一计量日只计一次）。 Idempotency-Key 是本次页面请求的尝试键（缺省由网关生成），超时后用同一键重发不重复计。",
+        "operationId": "getObjectPage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "objectID",
+            "required": true,
+            "schema": {
+              "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/View"
+            }
+          },
+          {
+            "in": "query",
+            "name": "signal_id",
+            "required": false,
+            "schema": {
+              "pattern": "^sig_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectPage"
+                }
+              }
+            },
+            "description": "页头"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "对象页页头（对象解析、视角、信号上下文、分区清单、计量）",
+        "x-idempotent": true,
+        "x-timeout-ms": 3000
+      }
+    },
+    "/v1/objects/{objectID}/sections/{section}": {
+      "get": {
+        "description": "分区返回自己的状态（ok / empty / unavailable / history_unavailable / not_connected）、原因码、所用口径与记录截止时点、 数据截至时间与时间轴；一个分区不可用不影响其他分区。列表每页至多 20 条，翻页深度至多 200 条，超过时 422 limit.safety_cap （缩小范围，不提示升级套餐）；游标绑定查看者、对象、分区、视角与筛选。mine=true 时按本租户档案品类（signal_time 视角为 信号固定的上下文快照版本中的品类）筛选，筛选只在本次响应中进行，不写入公共数据。返回内容的分区与页头共用对象查看计量。",
+        "operationId": "getObjectSection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "objectID",
+            "required": true,
+            "schema": {
+              "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "section",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SectionName"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/View"
+            }
+          },
+          {
+            "in": "query",
+            "name": "signal_id",
+            "required": false,
+            "schema": {
+              "pattern": "^sig_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mine",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectSection"
+                }
+              }
+            },
+            "description": "分区"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "对象页的一个分区（独立加载、独立状态）",
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      }
+    },
+    "/v1/search": {
+      "post": {
+        "description": "使用当前租户会话与来源权利核验候选。续页绑定查询、已认证身份和活动索引。",
+        "operationId": "searchPublic",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicSearchPage"
+                }
+              }
+            },
+            "description": "固定版本命中及索引截至时间"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "权限、游标、输入或依赖错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 8000
+      }
+    },
+    "/v1/search/analytics": {
+      "post": {
+        "description": "按与 POST /v1/search 一致的结构化查询条件对公开招采公告执行实时聚合统计，返回市场规模、金额分布与分位数、头部采购人/中标人/候选人/代理机构/品牌/区域/行业/标签排行及时间趋势。",
+        "operationId": "analyzePublicSearch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicAnalyticsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicAnalyticsResponse"
+                }
+              }
+            },
+            "description": "公开招采市场聚合统计结果及索引截至时间"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "权限、输入或依赖错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 8000
+      }
+    },
+    "/v1/search/presets": {
+      "get": {
+        "description": "读取当前应用领域包声明的组合式检索快捷入口，按租户 can_search_public 权限门禁并可选注入当前租户档案 （ContextPolicyView 中的区域、品类、品牌）与实时 UTC 时间窗，直接产出可提交给公共检索 POST /v1/search 的请求载体。",
+        "operationId": "listSearchPresets",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "pattern": "^ROLE-[A-Z]+$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "objective",
+            "required": false,
+            "schema": {
+              "pattern": "^APP-[A-Z]+\\.[A-Z][0-9]{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SearchPresetTier"
+            }
+          },
+          {
+            "in": "query",
+            "name": "apply_profile",
+            "required": false,
+            "schema": {
+              "default": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPresetList"
+                }
+              }
+            },
+            "description": "检索快捷入口列表（不含租户私密数据，响应 Cache-Control 为 no-store）"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "业务组合式检索快捷入口预设",
+        "x-idempotent": true,
+        "x-timeout-ms": 3000
+      }
+    },
+    "/v1/search/watches": {
+      "get": {
+        "description": "列出当前租户的检索订阅（SavedSearchWatch）。支持按 status 过滤（active/paused）。",
+        "operationId": "listSavedSearchWatches",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SavedSearchWatchStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchWatchList"
+                }
+              }
+            },
+            "description": "当前租户检索订阅列表"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "认证、权限或输入错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      },
+      "post": {
+        "description": "为当前租户创建一条结构化检索订阅（SavedSearchWatch），后续新公告入库命中后自动写入订阅命中流。",
+        "operationId": "createSavedSearchWatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSavedSearchWatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchWatch"
+                }
+              }
+            },
+            "description": "已创建的检索订阅"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "认证、参数、配额或内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": false,
+        "x-timeout-ms": 5000
+      }
+    },
+    "/v1/search/watches/{watchID}": {
+      "delete": {
+        "description": "删除当前租户的检索订阅（级联清理命中记录）。不属于本租户或不存在时返回 404 watch_not_found。",
+        "operationId": "deleteSavedSearchWatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watchID",
+            "required": true,
+            "schema": {
+              "pattern": "^swt_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已删除"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "认证、不存在或内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      },
+      "get": {
+        "description": "按 ID 获取当前租户的单条检索订阅详情。不属于本租户或不存在时返回 404 watch_not_found。",
+        "operationId": "getSavedSearchWatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watchID",
+            "required": true,
+            "schema": {
+              "pattern": "^swt_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchWatch"
+                }
+              }
+            },
+            "description": "检索订阅详情"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "认证、不存在或内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      },
+      "patch": {
+        "description": "更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入 query 时按字段级 Merge Patch 合并更新。",
+        "operationId": "updateSavedSearchWatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watchID",
+            "required": true,
+            "schema": {
+              "pattern": "^swt_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSavedSearchWatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchWatch"
+                }
+              }
+            },
+            "description": "更新后的检索订阅"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "认证、不存在或输入错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      }
+    },
+    "/v1/search/watches/{watchID}/hits": {
+      "get": {
+        "description": "按命中时间倒序分页读取指定检索订阅的新增命中公告流，支持游标翻页与 since 增量拉取。",
+        "operationId": "listSavedSearchWatchHits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "watchID",
+            "required": true,
+            "schema": {
+              "pattern": "^swt_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchWatchHitPage"
+                }
+              }
+            },
+            "description": "订阅命中公告分页"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "认证、游标、不存在或内部错误"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ]
+}

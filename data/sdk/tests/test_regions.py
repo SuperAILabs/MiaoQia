@@ -165,3 +165,7 @@ def test_find_region_span_priority_and_verbatim_provenance():
     assert resolve_region("浙江省金华市义乌市设备采购") == "330782"
     assert resolve_region("达川区屏南片区老旧小区改造项目") == "511703"
     assert resolve_region("中国电信海安分公司检测设施运行维护项目") == "320685"
+    # Phase 1: central ministries / central SOE HQs map to 100000 strictly below specific local regions
+    assert resolve_region("财政部政府采购项目") == "100000"
+    assert resolve_region("国家电网有限公司") == "100000"
+    assert resolve_region("国家电网安徽省电力公司") == "340000"

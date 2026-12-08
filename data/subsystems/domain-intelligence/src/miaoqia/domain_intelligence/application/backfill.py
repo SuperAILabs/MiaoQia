@@ -1,6 +1,7 @@
 """显式目标的本地项目补物化；不重放consumer inbox或改写Notice历史。"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import re
 
 from sqlalchemy import text
@@ -17,6 +18,7 @@ from .projects import (
     _active_round_members_for,
     _build_project_body,
     _emit,
+    _member_order_dt,
     _selected_title_member,
     _sync_notices_current_project,
     _write_project,
@@ -236,7 +238,7 @@ def refresh_current_notices(
 def _sorted_project_members(members: list[dict]) -> list[dict]:
     return sorted(
         {m["id"]: m for m in members}.values(),
-        key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]),
+        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
 
 

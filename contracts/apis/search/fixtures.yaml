@@ -45,6 +45,7 @@ fixtures:
         evaluation_methods: [comprehensive_scoring, lowest_price]
         consortium_allowed: false
         authorization_required: true
+        exclude_sme_reserved: true
         regions: ['340000', '430000']
         notice_types: [tender, award]
         procurement_categories: [goods, services]
@@ -144,6 +145,8 @@ fixtures:
     region: '340100'
     region_name: 合肥市
     published_at: '2026-11-19T00:00:00Z'
+    published_at_source: notice_body
+    published_at_estimated: false
     deadline_at: '2026-12-01T09:00:00Z'
     budget_cny: 1200000
     effective_amount_cny: 1200000
@@ -226,7 +229,7 @@ fixtures:
         before: '2026-12-31T00:00:00Z'
     - op: add
       path: /amount_field
-      value: award
+      value: candidate_bid
     - op: add
       path: /interval
       value: week
@@ -389,6 +392,24 @@ fixtures:
     - op: add
       path: /exclude_categories
       value: [property_service]
+    - op: add
+      path: /sme_reserved
+      value: false
+    - op: add
+      path: /exclude_sme_reserved
+      value: true
+    - op: add
+      path: /title_keywords
+      value: [彩超]
+    - op: add
+      path: /methods
+      value: [open_tender]
+    - op: add
+      path: /tags
+      value: [三甲医院]
+    - op: add
+      path: /region
+      value: '330000'
   - name: 订阅过滤金额超限被拒绝
     valid: false
     patch: [{op: replace, path: /max_amount_cny, value: 50000000001}]

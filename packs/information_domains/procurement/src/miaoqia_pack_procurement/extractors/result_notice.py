@@ -103,7 +103,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.11"
+    version = "0.2.12"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -340,6 +340,31 @@ class ResultNoticeExtractor:
 
     def _result(self, ctx: ExtractionContext, lot_key: str, stage: str, bidder: Span, seq: int) -> dict:
         return {"id": ctx.new_id("bdr", lot_key, stage, str(seq), bidder.text), "stage": stage, "bidder": ctx.org(bidder)}
+
+    _PERCENT_OR_RATE_RE = re.compile(r"[%％]|费率|折扣|下浮|让利")
+
+    def _attach_candidate_price(
+        self,
+        ctx: ExtractionContext,
+        result: dict,
+        price_span: Span,
+        *,
+        default_unit: str | None = None,
+        header: str = "",
+    ) -> None:
+        val_text = price_span.text.strip()
+        if self._PERCENT_OR_RATE_RE.search(val_text):
+            return
+        if self._PERCENT_OR_RATE_RE.search(header) and not any(u in val_text for u in ("元", "万元", "亿元")):
+            return
+        if "/" in header and is_unit_rate_price(val_text):
+            return
+        clean_header = re.sub(r"[/／]\s*[%％]", "", header)
+        is_unit = is_unit_rate_price(val_text, header=clean_header)
+        if (money := self._money(ctx, price_span, default_unit=default_unit)) is not None:
+            result["price"] = money
+            result["price_kind"] = "unit" if is_unit else "total"
+            result["price_kind_prov"] = money["prov"]
 
     # ---------- 中标（成交）结果 ----------
     def _awards(self, doc: Document, ctx: ExtractionContext, fact: dict, warnings: list[dict]) -> list[dict]:
@@ -756,8 +781,7 @@ class ResultNoticeExtractor:
                 result = self._result(ctx, "1", "candidate", name, len(results))
                 result["rank"] = rank
                 if price_row is not None and (p := grid[price_row][c]) is not None:
-                    if (money := self._money(ctx, p, default_unit=unit)) is not None:
-                        result["price"] = money
+                    self._attach_candidate_price(ctx, result, p, default_unit=unit, header=price_hdr)
                 results.append(result)
             if results:
                 return [{"lot_key": "1", "bid_results": results}]
@@ -820,8 +844,7 @@ class ResultNoticeExtractor:
                     result["bidder"]["uscc"] = u.text
                     result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
                 if price_col is not None and (p := row[price_col]) is not None:
-                    if (money := self._money(ctx, p, default_unit=unit)) is not None:
-                        result["price"] = money
+                    self._attach_candidate_price(ctx, result, p, default_unit=unit, header=header[price_col])
                 results.append(result)
             if results:
                 return [{"lot_key": "1", "bid_results": results}]
@@ -867,8 +890,7 @@ class ResultNoticeExtractor:
                         if val is None:
                             continue
                         unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
-                        if (money := self._money(ctx, val, default_unit=unit)) is not None:
-                            pending_result["price"] = money
+                        self._attach_candidate_price(ctx, pending_result, val, default_unit=unit, header=label)
         return [{"lot_key": "1", "bid_results": results}] if results else []
 
     def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
@@ -915,8 +937,8 @@ class ResultNoticeExtractor:
                     p_start, p_end = offset + pm.start(1), offset + pm.end(1)
                     while p_end > p_start and text[p_end - 1] in " \t\u3000。；;，,":
                         p_end -= 1
-                    if p_end > p_start and (money := self._money(ctx, unit.span(p_start, p_end))) is not None:
-                        pending_result["price"] = money
+                    if p_end > p_start:
+                        self._attach_candidate_price(ctx, pending_result, unit.span(p_start, p_end), header=line)
                 offset += len(raw_line)
         return [{"lot_key": "1", "bid_results": results}] if results else []
 

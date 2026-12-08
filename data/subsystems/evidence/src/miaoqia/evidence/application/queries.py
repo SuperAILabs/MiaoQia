@@ -57,19 +57,33 @@ class Resolver:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             row = conn.execute(text("""SELECT r.id, r.snapshot_id, r.pipeline_version, r.locator, r.quote_hash,
                                                s.source_id, s.source_key, s.rights_tags, s.observed_at, s.document_ref,
-                                               s.normalized_hash
-                                        FROM evd_evidence_refs r JOIN evd_snapshots s ON s.id = r.snapshot_id
+                                               s.normalized_hash,
+                                               CASE WHEN g.snapshot_id IS NULL
+                                                    THEN COALESCE(lo.source_url, b.event->>'source_url')
+                                                    ELSE NULL END AS obs_source_url,
+                                               (g.snapshot_id IS NOT NULL) AS is_grouped
+                                        FROM evd_evidence_refs r
+                                        JOIN evd_snapshots s ON s.id = r.snapshot_id
+                                        LEFT JOIN evd_live_observations lo ON lo.source_id = s.source_id AND lo.stream_key = s.source_key
+                                        LEFT JOIN evd_browser_observations b ON b.snapshot_id = s.id AND b.is_anchor
+                                        LEFT JOIN evd_grouped_observations g ON g.snapshot_id = s.id AND g.is_anchor
                                         WHERE r.id = :id"""), {"id": evidence_ref}).mappings().one_or_none()
         if row is None:
             return self.enrichments.resolve(evidence_ref) if self.enrichments else None
         level = self._level(tuple(row["rights_tags"]), lambda: self.provenance.evidence(evidence_ref))
         if level == "none":
             return None
+        obs_url = row["obs_source_url"] if isinstance(row["obs_source_url"], str) and row["obs_source_url"].startswith(("http://", "https://")) else None
+        if obs_url is None and not row["is_grouped"] and isinstance(row["source_key"], str) and row["source_key"].startswith(("http://", "https://")):
+            obs_url = row["source_key"]
         base = dict(id=evidence_ref, display_level=level, snapshot_ref=row["snapshot_id"], source_id=row["source_id"],
-                    source_key=row["source_key"], observed_at=row["observed_at"])
+                    source_key=row["source_key"], observed_at=row["observed_at"], source_url=obs_url)
         if level == "citation_only":
             return ResolvedEvidence(**base)
         document = load_document(self.store, row, deadline=deadline)
+        doc_url = document.get("source_url") if not row["is_grouped"] else None
+        if isinstance(doc_url, str) and doc_url.startswith(("http://", "https://")):
+            base["source_url"] = doc_url
         doc = Document(document)
         ref = {"id": row["id"], "snapshot_ref": row["snapshot_id"], "pipeline_version": row["pipeline_version"],
                "locator": row["locator"], "quote_hash": row["quote_hash"]}

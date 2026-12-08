@@ -508,10 +508,11 @@ def test_wave1_cny_cap_wanyuan_typo_published_at_and_fallback_stage(tmp_path):
     obs = datetime(2026, 11, 20, tzinfo=timezone.utc)
     assert sanitize_published_at(datetime(2009, 12, 31, tzinfo=timezone.utc), obs) is None
     assert sanitize_published_at(datetime(2029, 10, 29, tzinfo=timezone.utc), obs) is None
-    valid_pub = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    assert sanitize_published_at(datetime(2026, 11, 25, tzinfo=timezone.utc), obs) is None
+    valid_pub = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
     assert sanitize_published_at(valid_pub, obs) == valid_pub
 
-    # 1) >=100亿 wanyuan typo rejected, >500亿 rejected, 500亿 exactly accepted.
+    # 1) >=100亿 wanyuan typo rejected, >500亿 rejected, 500亿 exactly accepted; future date falls back cleanly.
     typo_fact = _sample_award_fact(
         award_amount={"value": "152445376900", "currency": "CNY", "raw": "15244537.69万元"},
     )
@@ -520,8 +521,43 @@ def test_wave1_cny_cap_wanyuan_typo_published_at_and_fallback_stage(tmp_path):
     row_typo = extract_notice_current(typo_fact, source_id="src-test")
     assert row_typo["award_amount_cny"] is None
     assert row_typo["budget_cny"] is None
-    assert row_typo["published_at"] is None
+    assert row_typo["published_at"] == row_typo["observed_at"]
+    assert row_typo["published_at_source"] == "observed_fallback"
+    assert row_typo["published_at_estimated"] is True
     assert row_typo["project_stage"] == "awarded"
+
+    # 2) 3-tier fallback & candidate rank-1 amount derivation
+    portal_fact = _sample_award_fact(award_amount=None)
+    portal_fact.pop("published_at", None)
+    portal_fact["notice_type"] = "candidate"
+    portal_fact["lots"] = [
+        {
+            "lot_key": "1",
+            "bid_results": [
+                {
+                    "id": ids.new("bdr"),
+                    "stage": "candidate",
+                    "rank": 1,
+                    "bidder": {"name_raw": "第一候选人有限公司", "prov": _prov()},
+                    "price": {"value": "1880000", "currency": "CNY", "prov": _prov()},
+                    "price_kind": "total",
+                },
+                {
+                    "id": ids.new("bdr"),
+                    "stage": "candidate",
+                    "rank": 2,
+                    "bidder": {"name_raw": "第二候选人有限公司", "prov": _prov()},
+                    "price": {"value": "1950000", "currency": "CNY", "prov": _prov()},
+                    "price_kind": "total",
+                },
+            ],
+        }
+    ]
+    row_portal = extract_notice_current(portal_fact, source_id="src-test", portal_published_on="2026-11-21")
+    assert row_portal["published_at_source"] == "portal_list"
+    assert row_portal["published_at_estimated"] is False
+    assert row_portal["published_at"] == datetime(2026, 11, 20, 16, 0, tzinfo=timezone.utc)
+    assert row_portal["candidate_rank1_amount_cny"] == Decimal("1880000")
 
     valid_cap_fact = _sample_award_fact(
         award_amount={"value": "50000000000", "currency": "CNY", "raw": "500亿元"},

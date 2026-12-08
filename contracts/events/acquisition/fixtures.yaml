@@ -41,6 +41,18 @@ fixtures:
       path: /attachments
       value:
       - {part_key: award-detail, required: true, status: pending}
+  - name: 列表页发布日期可选且与正文观察并存
+    valid: true
+    patch:
+    - op: add
+      path: /published_on
+      value: '2026-11-10'
+  - name: 列表页发布日期格式非法被拒绝
+    valid: false
+    patch:
+    - op: add
+      path: /published_on
+      value: '2026/11/10'
   - name: 标记取得的附件必须有完整原件校验值
     valid: false
     patch:

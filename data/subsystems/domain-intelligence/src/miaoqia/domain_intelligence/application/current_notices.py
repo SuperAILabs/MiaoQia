@@ -9,9 +9,22 @@ from sqlalchemy import Connection, text
 from ..domain.notice_projection import extract_notice_current
 
 
-def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str, force: bool = False) -> None:
+def upsert_proc_notice_current(
+    conn: Connection,
+    fact: dict,
+    *,
+    source_id: str,
+    portal_published_on: object = None,
+    first_observed_at: datetime | None = None,
+    force: bool = False,
+) -> None:
     """Atomically upsert the typed current-state projection for an INF-PROC tendering.notice."""
-    projected = extract_notice_current(fact, source_id=source_id)
+    projected = extract_notice_current(
+        fact,
+        source_id=source_id,
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+    )
     op = "<=" if force else "<"
     conn.execute(
         text(f"""
@@ -19,12 +32,14 @@ def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str, 
                 fact_id, current_version, source_id, notice_type, trading_system, method,
                 procurement_category, title, project_code, project_id, project_stage, buyer_name, buyer_uscc,
                 winner_names, winner_usccs, categories, region_code, budget_cny, award_amount_cny,
-                published_at, bid_submission_at, observed_at, recorded_at
+                candidate_rank1_amount_cny, published_at, published_at_source, published_at_estimated,
+                first_observed_at, bid_submission_at, observed_at, recorded_at
             ) VALUES (
                 :fact_id, :current_version, :source_id, :notice_type, :trading_system, :method,
                 :procurement_category, :title, :project_code, :project_id, :project_stage, :buyer_name, :buyer_uscc,
                 :winner_names, :winner_usccs, :categories, :region_code, :budget_cny, :award_amount_cny,
-                :published_at, :bid_submission_at, :observed_at, :recorded_at
+                :candidate_rank1_amount_cny, :published_at, :published_at_source, :published_at_estimated,
+                :first_observed_at, :bid_submission_at, :observed_at, :recorded_at
             )
             ON CONFLICT (fact_id) DO UPDATE SET
                 current_version      = EXCLUDED.current_version,
@@ -49,7 +64,29 @@ def upsert_proc_notice_current(conn: Connection, fact: dict, *, source_id: str, 
                 region_code          = EXCLUDED.region_code,
                 budget_cny           = EXCLUDED.budget_cny,
                 award_amount_cny     = EXCLUDED.award_amount_cny,
-                published_at         = EXCLUDED.published_at,
+                candidate_rank1_amount_cny = EXCLUDED.candidate_rank1_amount_cny,
+                first_observed_at    = LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at),
+                published_at_source  = CASE
+                    WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
+                    THEN EXCLUDED.published_at_source
+                    WHEN dom_proc_notices_current.published_at_source = 'portal_list'
+                    THEN 'portal_list'
+                    ELSE 'observed_fallback'
+                END,
+                published_at_estimated = CASE
+                    WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
+                    THEN false
+                    WHEN dom_proc_notices_current.published_at_source = 'portal_list'
+                    THEN false
+                    ELSE true
+                END,
+                published_at         = CASE
+                    WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
+                    THEN EXCLUDED.published_at
+                    WHEN dom_proc_notices_current.published_at_source = 'portal_list'
+                    THEN dom_proc_notices_current.published_at
+                    ELSE LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)
+                END,
                 bid_submission_at    = EXCLUDED.bid_submission_at,
                 observed_at          = EXCLUDED.observed_at,
                 recorded_at          = EXCLUDED.recorded_at

@@ -1216,7 +1216,7 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
 def _build_project_body(members: list[dict], project_id: str, prev: dict | None = None) -> dict:
     ordered = sorted(
         {m["id"]: m for m in members}.values(),
-        key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]),
+        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
     round_idx, round_members = _active_round_members_for(ordered)
     round_main = [
@@ -1606,7 +1606,10 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
 
 def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
-    members = sorted({m["id"]: m for m in [*members, notice]}.values(), key=lambda n: ((n.get("published_at") or {}).get("value", ""), n["id"]))
+    members = sorted(
+        {m["id"]: m for m in [*members, notice]}.values(),
+        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+    )
     body = _build_project_body(members, project_id, prev=prev)
     rights = sorted({tag for n in members for tag in n["rights_tags"]})
     derivation = hashlib.sha256(json.dumps([RULE, [(n["id"], n["version"]) for n in members]],

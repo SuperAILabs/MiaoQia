@@ -122,7 +122,7 @@ paths:
       operationId: updateSavedSearchWatch
       x-timeout-ms: 5000
       x-idempotent: true
-      description: 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入 query 时完整替换过滤条件。
+      description: 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入 query 时按字段级 Merge Patch 合并更新。
       security: [{bearer: []}]
       parameters: [*watchID]
       requestBody:
@@ -242,6 +242,7 @@ components:
             consortium_allowed: {type: boolean}
             authorization_required: {type: boolean}
             sme_reserved: {type: boolean}
+            exclude_sme_reserved: {type: boolean}
             min_budget_cny: &amountCny {type: number, minimum: 0, maximum: 1000000000000000}
             max_budget_cny: *amountCny
             min_max_price_cny: *amountCny
@@ -319,6 +320,8 @@ components:
         project_stage: {type: string, minLength: 1, maxLength: 64}
         project_notice_count: {type: integer, format: int64, minimum: 1}
         published_at: *instant
+        published_at_source: {type: string, enum: [notice_body, portal_list, observed_fallback]}
+        published_at_estimated: {type: boolean}
         observed_at: *instant
         deadline_at: *instant
         doc_obtain_end_at: *instant
@@ -395,7 +398,7 @@ components:
       required: [query]
       properties:
         query: *publicQuery
-        amount_field: &amountField {type: string, enum: [effective, budget, max_price, award]}
+        amount_field: &amountField {type: string, enum: [effective, budget, max_price, award, candidate_bid]}
         interval: &analyticsInterval {type: string, enum: [day, week, month]}
         rank_by: &analyticsRankBy {type: string, enum: [count, projects, amount]}
         top_n: {type: integer, minimum: 1, maximum: 30}
@@ -490,6 +493,20 @@ components:
         procurement_categories: *queryStringList
         exclude_project_stages: *queryStringList
         consortium_allowed: {type: boolean}
+        sme_reserved: {type: boolean}
+        exclude_sme_reserved: {type: boolean}
+        title_keywords: *queryStringList
+        methods: *queryStringList
+        tags: *queryStringList
+        region: *queryString
+        category: *queryString
+        notice_type: *queryString
+        procurement_category: *queryString
+        brand: *queryString
+        buyer: *queryString
+        winner: *queryString
+        method: *queryString
+        tag: *queryString
     CreateSavedSearchWatchRequest:
       type: object
       additionalProperties: false

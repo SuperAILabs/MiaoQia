@@ -356,7 +356,10 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     val = ctx_meta.get(opt_key)
                     if isinstance(val, str) and val:
                         ev_payload[opt_key] = val
-            if isinstance(value.source_key, str) and value.source_key.startswith(("http://", "https://")):
+            src_url = getattr(value, "source_url", None)
+            if isinstance(src_url, str) and src_url.startswith(("http://", "https://")):
+                ev_payload["source_url"] = src_url
+            elif isinstance(value.source_key, str) and value.source_key.startswith(("http://", "https://")):
                 ev_payload["source_url"] = value.source_key
             return PreparedResponse({"kind": "doc", "evidence": ev_payload}, confirm)
         except (ValueError, TypeError, AttributeError):

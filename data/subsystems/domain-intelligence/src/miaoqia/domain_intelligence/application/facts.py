@@ -166,7 +166,12 @@ def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, 
                   "r": json.dumps(rights_tags), "o": revision.observed_at, "rec": now})
     if object_type == "tendering.notice":
         from .current_notices import upsert_proc_notice_current
-        upsert_proc_notice_current(conn, full, source_id=source_id)
+        upsert_proc_notice_current(
+            conn,
+            full,
+            source_id=source_id,
+            portal_published_on=getattr(revision, "published_on", None),
+        )
     if not defer_closure:
         from . import requirements
         requirements.put(conn, full, source_closure if source_closure is not None else requirements.base(revision))

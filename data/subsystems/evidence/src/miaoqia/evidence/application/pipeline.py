@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import Connection, text
 
@@ -71,9 +71,21 @@ class Artifact:
     rights_tags: tuple[str, ...]
     observed_at: datetime
     source_url: str | None = None
+    published_on: date | None = None
     normalized: dict | None = None
     html: str | None = None
     attachments: tuple[Attachment, ...] = ()
+
+
+def _parse_published_on(raw: object) -> date | None:
+    if isinstance(raw, date) and not isinstance(raw, datetime):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return date.fromisoformat(raw.strip()[:10])
+        except ValueError:
+            return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -89,7 +101,8 @@ def browser_artifact(archive: ObjectStore, event: dict, observed_at: datetime) -
     return Artifact(
         source_id=event["source_id"], source_key=f"notice:{event['notice_key']}",
         media_type=event["media_type"], raw=raw, rights_tags=tuple(event["rights_tags"]),
-        observed_at=observed_at, source_url=event["source_url"], normalized=projection,
+        observed_at=observed_at, source_url=event["source_url"],
+        published_on=_parse_published_on(event.get("published_on")), normalized=projection,
     )
 
 
@@ -231,11 +244,11 @@ class Pipeline:
                                {"s": art.source_id, "k": art.source_key}).scalar_one()
             conn.execute(text("""
                 INSERT INTO evd_snapshots (id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref,
-                                           media_type, pipeline_version, rights_tags, observed_at)
-                VALUES (:id, :s, :k, :seq, :h, :raw, :a, :d, :m, :p, CAST(:r AS jsonb), :o)"""),
+                                           media_type, pipeline_version, rights_tags, observed_at, published_on)
+                VALUES (:id, :s, :k, :seq, :h, :raw, :a, :d, :m, :p, CAST(:r AS jsonb), :o, :pub)"""),
                 {"id": snapshot, "s": art.source_id, "k": art.source_key, "seq": seq, "h": digest, "raw": raw_digest,
                  "a": artifact_ref, "d": document_ref, "m": art.media_type, "p": document["pipeline_version"],
-                 "r": json.dumps(list(art.rights_tags)), "o": art.observed_at})
+                 "r": json.dumps(list(art.rights_tags)), "o": art.observed_at, "pub": art.published_on})
             if receipts:
                 conn.execute(text("""
                     INSERT INTO evd_snapshot_attachments (snapshot_id, receipts) VALUES (:id, CAST(:parts AS jsonb))

@@ -18,7 +18,7 @@ import copy
 import math
 import re
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from miaoqia.sdk import (
@@ -1630,7 +1630,17 @@ def verify_model_extraction(
         doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
         "/published_at", confidence, warnings,
     )) is not None:
-        fact["published_at"] = parsed_pub
+        pub_dt = _parse_iso_dt(parsed_pub.get("value"))
+        anchor_dt = _parse_iso_dt((base_fact or {}).get("observed_at")) or datetime.now(timezone.utc)
+        if pub_dt is not None and pub_dt.tzinfo is not None and pub_dt > anchor_dt + timedelta(hours=24):
+            _warn(
+                warnings,
+                "UNVERIFIED_MODEL_FUTURE_DATE",
+                "/published_at",
+                f"模型候选发布时间 {parsed_pub.get('value')} 晚于观察锚点超过 24 小时，疑似未来年份幻觉已忽略",
+            )
+        else:
+            fact["published_at"] = parsed_pub
 
     loc_quote, loc_hint = _unwrap_quote(candidate.get("location_quote"), _hint_block(candidate, "location"))
     if loc_quote is not None:

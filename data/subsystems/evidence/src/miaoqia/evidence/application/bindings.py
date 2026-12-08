@@ -1,5 +1,5 @@
 """Coordinate snapshot streams and persist or read their immutable input anchors."""
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -15,11 +15,29 @@ _SNAPSHOTS_WITH_BINDINGS = """
 """
 
 
+def _coerce_published_on(raw: object) -> date | None:
+    if isinstance(raw, date) and not isinstance(raw, datetime):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return date.fromisoformat(raw.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
 def advance_live_stream(conn, data: dict, stream: str) -> None:
+    pub = _coerce_published_on(data.get("published_on"))
+    url = data.get("source_url") if isinstance(data.get("source_url"), str) and data.get("source_url") else None
     conn.execute(text("""
-        INSERT INTO evd_live_observations (source_id, notice_key, version, stream_key) VALUES (:s, :n, :v, :stream)
-        ON CONFLICT (source_id, notice_key) DO UPDATE SET version = EXCLUDED.version
-    """), {"s": data["source_id"], "n": data["notice_key"], "v": data["observation_version"], "stream": stream})
+        INSERT INTO evd_live_observations (source_id, notice_key, version, stream_key, published_on, source_url)
+        VALUES (:s, :n, :v, :stream, :pub, :url)
+        ON CONFLICT (source_id, notice_key) DO UPDATE SET
+            version = EXCLUDED.version,
+            published_on = COALESCE(EXCLUDED.published_on, evd_live_observations.published_on),
+            source_url = COALESCE(EXCLUDED.source_url, evd_live_observations.source_url)
+    """), {"s": data["source_id"], "n": data["notice_key"], "v": data["observation_version"],
+           "stream": stream, "pub": pub, "url": url})
 
 
 def snapshot_with_binding(conn, snapshot_ref: str):

@@ -120,18 +120,20 @@ def test_exact_dto_for_notice_and_project(plane, export):
     assert notice_row["identifiers"][0] == notice["id"]
     assert notice_row["identifiers"][-1] == "XCXCG-2025-008"
     assert notice_row["notice_type"] == notice["notice_type"]
-    assert ("published_at" in notice_row) == ("published_at" in notice)
+    assert "published_at" in notice_row
+    assert notice_row["published_at_source"] in ("notice_body", "portal_list", "observed_fallback")
     assert project_row["ref"]["kind"] == "fact" and project_row["ref"]["id"].startswith("pp_")
     assert project_row["identifiers"][-1] == "XCXCG-2025-008"
     allowed = {
         "ref", "revision", "withdrawn", "source_ids", "identifiers", "region", "notice_type",
         "procurement_category", "categories", "method", "trading_system",
         "project_id", "project_group_key", "project_stage", "project_notice_count",
-        "buyer", "agency", "project_owner", "winners", "candidates", "single_source_supplier", "funding_source",
+        "buyer", "agency", "project_owner", "winners", "candidates", "rank1_candidates", "bid_entries",
+        "single_source_supplier", "funding_source",
         "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies", "sme_reserved",
         "evaluation_methods", "consortium_allowed", "authorization_required",
-        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny",
-        "published_at", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
+        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny", "candidate_rank1_amount_cny",
+        "published_at", "published_at_source", "published_at_estimated", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
     }
     assert all(set(row) <= allowed and row["withdrawn"] is False for row in rows)
     assert notice_row["source_ids"] == [SOURCE] and project_row["source_ids"] == [SOURCE]
@@ -1107,7 +1109,9 @@ def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, e
     assert "budget_cny" not in notice_mut
     assert "max_price_cny" not in notice_mut
     assert "effective_amount_cny" not in notice_mut
-    assert "published_at" not in notice_mut
+    assert notice_mut["published_at"] == notice_mut["observed_at"]
+    assert notice_mut["published_at_source"] == "observed_fallback"
+    assert notice_mut["published_at_estimated"] is True
     assert "observed_at" in notice_mut
     for piece in muts[1:]:
         assert piece["source_ids"] == [SOURCE]
