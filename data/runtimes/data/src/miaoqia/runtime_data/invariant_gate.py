@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import ssl
 import sys
 from typing import Any
 
@@ -21,6 +22,7 @@ from miaoqia.kernel import reqctx
 from miaoqia.sdk.canon import normalize_procurement_category
 
 from .quality_common import (
+    build_ssl_context,
     check_brand_list_hygiene,
     check_org_list_hygiene,
     collect_ev_refs,
@@ -317,6 +319,7 @@ def check_inv03_temporal_and_regions(
     max_null_region_ratio: float = 0.01,
     gateway_url: str | None = None,
     bearer: str | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     """INV-03 (P0/P1): 0 null published_at, 0 future dates, <1% null region, published_desc sort & 100000 coverage."""
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
@@ -350,6 +353,7 @@ def check_inv03_temporal_and_regions(
             f"{gateway_url.rstrip('/')}/v1/search",
             payload={"query": {"kind": "notice"}, "sort": "published_desc", "page_size": 50},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_sort != 200 or not isinstance(sort_body, dict):
             gw_failures.append(f"published_desc HTTP {st_sort}")
@@ -393,6 +397,7 @@ def check_inv03_temporal_and_regions(
             f"{gateway_url.rstrip('/')}/v1/search",
             payload={"query": {"region": "100000"}, "page_size": 1},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_reg != 200 or not isinstance(reg_body, dict):
             gw_failures.append(f"region=100000 HTTP {st_reg}")
@@ -434,6 +439,8 @@ def check_inv04_canon_and_org_dossiers(
     bearer: str | None = None,
     opensearch_url: str | None = None,
     opensearch_index: str = "mq-public-procurement",
+    opensearch_ssl: ssl.SSLContext | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     """INV-04 (P0/P1): Top-500 buyer/winner/candidate/brand hygiene + org_* lookup & dossier health."""
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
@@ -530,6 +537,7 @@ def check_inv04_canon_and_org_dossiers(
                 "query": {"bool": {"filter": [{"term": {"ref.kind": "notice"}}, {"term": {"withdrawn": False}}]}},
                 "aggs": {"top_brands": {"terms": {"field": "brands.raw", "size": top_n}}},
             },
+            ssl_context=opensearch_ssl,
         )
         if st_agg != 200 or not isinstance(agg_body, dict):
             gw_errors.append(f"OpenSearch top_brands agg HTTP {st_agg}")
@@ -582,6 +590,7 @@ def check_inv04_canon_and_org_dossiers(
             f"{gateway_url.rstrip('/')}/v1/search/analytics",
             payload={"query": {"kind": "notice"}, "top_n": 30},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_an != 200 or not isinstance(an_body, dict):
             gw_errors.append(f"/v1/search/analytics HTTP {st_an}")
@@ -611,6 +620,7 @@ def check_inv04_canon_and_org_dossiers(
                 "GET",
                 f"{gateway_url.rstrip('/')}/v1/organizations/lookup?q={quote(term)}&limit=5",
                 headers=headers,
+                ssl_context=gateway_ssl,
             )
             gw_org_checks += 1
             if st_lk != 200 or not isinstance(lk_body, dict):
@@ -621,7 +631,12 @@ def check_inv04_canon_and_org_dossiers(
                 if isinstance(oid, str) and oid.startswith("org_") and oid not in org_ids:
                     org_ids.append(oid)
         for oid in org_ids[:5]:
-            st_obj, obj_body = http_json("GET", f"{gateway_url.rstrip('/')}/v1/objects/{oid}", headers=headers)
+            st_obj, obj_body = http_json(
+                "GET",
+                f"{gateway_url.rstrip('/')}/v1/objects/{oid}",
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
             gw_org_checks += 1
             if st_obj != 200 or not isinstance(obj_body, dict):
                 gw_errors.append(f"GET /v1/objects/{oid} HTTP {st_obj}")
@@ -630,6 +645,7 @@ def check_inv04_canon_and_org_dossiers(
                     "GET",
                     f"{gateway_url.rstrip('/')}/v1/objects/{oid}/sections/{sec_name}",
                     headers=headers,
+                    ssl_context=gateway_ssl,
                 )
                 gw_org_checks += 1
                 if st_sec != 200:
@@ -638,6 +654,7 @@ def check_inv04_canon_and_org_dossiers(
             "GET",
             f"{gateway_url.rstrip('/')}/v1/objects/org_00000000000000000000000000",
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         gw_org_checks += 1
         if st_404 != 404:
@@ -789,6 +806,7 @@ def check_inv06_rights_access_and_watches(
     search_db=None,
     opensearch_url: str | None = None,
     opensearch_index: str = "mq-public-procurement",
+    opensearch_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     """INV-06 (P0): Zero revoked/staged source leaks, clean deferred_access_review discovery, zero stale watches."""
     _active_sources, staged_sources = load_source_catalog_sets(packs_dir)
@@ -822,6 +840,7 @@ def check_inv06_rights_access_and_watches(
                 },
                 "aggs": {"by_source": {"terms": {"field": "source_ids", "size": len(forbidden_sources)}}},
             },
+            ssl_context=opensearch_ssl,
         )
         if st_os != 200 or not isinstance(os_body, dict):
             leaked_os_sources["__opensearch_error__"] = st_os
@@ -898,6 +917,8 @@ def check_inv07_parity_replay_and_smoke(
     opensearch_index: str = "mq-public-procurement",
     gateway_url: str | None = None,
     bearer: str | None = None,
+    opensearch_ssl: ssl.SSLContext | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     """INV-07 (P0/P1): PG <-> OS <-> Gateway parity, replay conflict=0/gaps=[], 100 cross-surface checks & cold-start smoke."""
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
@@ -942,6 +963,7 @@ def check_inv07_parity_replay_and_smoke(
             "POST",
             f"{opensearch_url.rstrip('/')}/{opensearch_index}/_count",
             payload={"query": {"bool": {"filter": [{"term": {"ref.kind": "notice"}}, {"term": {"withdrawn": False}}]}}},
+            ssl_context=opensearch_ssl,
         )
         if st_os != 200 or not isinstance(os_body, dict) or "count" not in os_body:
             failures.append(f"OpenSearch _count HTTP {st_os}")
@@ -959,6 +981,7 @@ def check_inv07_parity_replay_and_smoke(
             f"{gateway_url.rstrip('/')}/v1/search/analytics",
             payload={"query": {"kind": "notice"}, "top_n": 10},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_an != 200 or not isinstance(an_body, dict):
             failures.append(f"/v1/search/analytics HTTP {st_an}")
@@ -974,7 +997,13 @@ def check_inv07_parity_replay_and_smoke(
             req_body: dict[str, Any] = {"query": {"kind": "notice"}, "page_size": 50}
             if cursor_tok:
                 req_body["cursor"] = cursor_tok
-            st_s, s_body = http_json("POST", f"{gateway_url.rstrip('/')}/v1/search", payload=req_body, headers=headers)
+            st_s, s_body = http_json(
+                "POST",
+                f"{gateway_url.rstrip('/')}/v1/search",
+                payload=req_body,
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
             if st_s != 200 or not isinstance(s_body, dict):
                 failures.append(f"POST /v1/search HTTP {st_s}")
                 break
@@ -997,24 +1026,40 @@ def check_inv07_parity_replay_and_smoke(
             cross_checked += 1
             if isinstance(pp_id, str) and pp_id.startswith("pp_"):
                 st_sum, sum_body = http_json(
-                    "GET", f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/summary", headers=headers
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/summary",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
                 )
                 if st_sum != 200 or not isinstance(sum_body, dict):
                     failures.append(f"GET /v1/objects/{pp_id}/sections/summary HTTP {st_sum}")
                     break
                 st_lots, _ = http_json(
-                    "GET", f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/lots", headers=headers
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/lots",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
                 )
                 if st_lots != 200:
                     failures.append(f"GET /v1/objects/{pp_id}/sections/lots HTTP {st_lots}")
                     break
             if isinstance(ntc_id, str) and ntc_id.startswith("ntc_"):
-                st_n, n_body = http_json("GET", f"{gateway_url.rstrip('/')}/v1/notices/{ntc_id}", headers=headers)
+                st_n, n_body = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/notices/{ntc_id}",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
                 if st_n != 200 or not isinstance(n_body, dict) or n_body.get("notice_id") != ntc_id:
                     failures.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
                     break
             if isinstance(ev_id, str) and ev_id.startswith("ev_"):
-                st_e, e_body = http_json("GET", f"{gateway_url.rstrip('/')}/v1/evidence/{ev_id}", headers=headers)
+                st_e, e_body = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/evidence/{ev_id}",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
                 src = (e_body.get("source") or {}) if isinstance(e_body, dict) else {}
                 if st_e != 200 or not isinstance(src.get("url"), str) or not src["url"].strip():
                     failures.append(f"GET /v1/evidence/{ev_id} HTTP {st_e} source.url={src.get('url')!r}")
@@ -1023,7 +1068,12 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"observed {null_total_hits} responses with total_hits: null")
 
         # 2) Cold-start contract smoke suite
-        st_oa, oa_body = http_json("GET", f"{gateway_url.rstrip('/')}/openapi.json", headers=headers)
+        st_oa, oa_body = http_json(
+            "GET",
+            f"{gateway_url.rstrip('/')}/openapi.json",
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
         if st_oa != 200 or not isinstance(oa_body, dict) or "/v1/search" not in (oa_body.get("paths") or {}):
             failures.append(f"GET /openapi.json failed ({st_oa})")
 
@@ -1032,6 +1082,7 @@ def check_inv07_parity_replay_and_smoke(
             f"{gateway_url.rstrip('/')}/v1/search",
             payload={"query": {"text": "(公安部 OR 财政部) AND 服务器"}, "page_size": 5},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_bool != 200 or not isinstance(bool_body, dict) or bool_body.get("total_hits") is None:
             failures.append(f"boolean AST search failed ({st_bool})")
@@ -1041,12 +1092,14 @@ def check_inv07_parity_replay_and_smoke(
             f"{gateway_url.rstrip('/')}/v1/search",
             payload={"query": {"keywords_any": ["CT OR 核磁"]}, "page_size": 5},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         st_kw2, kw2_body = http_json(
             "POST",
             f"{gateway_url.rstrip('/')}/v1/search",
             payload={"query": {"keywords_any": ["CT", "核磁"]}, "page_size": 5},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_kw1 != 200 or st_kw2 != 200 or (kw1_body or {}).get("total_hits") != (kw2_body or {}).get("total_hits"):
             failures.append("keywords_any ['CT OR 核磁'] diverged from ['CT', '核磁']")
@@ -1056,6 +1109,7 @@ def check_inv07_parity_replay_and_smoke(
             f"{gateway_url.rstrip('/')}/v1/search",
             payload={"query": {"sme_reserved": False}, "page_size": 20},
             headers=headers,
+            ssl_context=gateway_ssl,
         )
         if st_sme != 200 or not isinstance(sme_body, dict):
             failures.append(f"sme_reserved:false HTTP {st_sme}")
@@ -1072,6 +1126,7 @@ def check_inv07_parity_replay_and_smoke(
                 f"{gateway_url.rstrip('/')}/v1/search/watches",
                 payload={"name": _WATCH_SMOKE_NAME, "query": {"regions": ["330000"], "keywords_any": ["CT"]}},
                 headers=headers,
+                ssl_context=gateway_ssl,
             )
             if st_wc != 201 or not isinstance(wc_body, dict) or not wc_body.get("id"):
                 failures.append(f"POST /v1/search/watches failed ({st_wc})")
@@ -1082,13 +1137,19 @@ def check_inv07_parity_replay_and_smoke(
                     f"{gateway_url.rstrip('/')}/v1/search/watches/{watch_id}",
                     payload={"query": {"min_amount_cny": 100000}},
                     headers=headers,
+                    ssl_context=gateway_ssl,
                 )
                 pq = (wp_body or {}).get("query") or {} if isinstance(wp_body, dict) else {}
                 if st_wp != 200 or pq.get("regions") != ["330000"] or pq.get("keywords_any") != ["CT"] or pq.get("min_amount_cny") != 100000:
                     failures.append(f"PATCH /v1/search/watches did not preserve omitted fields: status={st_wp} query={pq}")
         finally:
             if watch_id:
-                http_json("DELETE", f"{gateway_url.rstrip('/')}/v1/search/watches/{watch_id}", headers=headers)
+                http_json(
+                    "DELETE",
+                    f"{gateway_url.rstrip('/')}/v1/search/watches/{watch_id}",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
 
     return {
         "id": "INV-07",
@@ -1114,9 +1175,14 @@ def run_invariant_gate(
     ent_dsn: str | None = None,
     acq_dsn: str | None = None,
     search_dsn: str | None = None,
+    public_search_dsn: str | None = None,
     opensearch_url: str | None = None,
     opensearch_index: str = "mq-public-procurement",
+    opensearch_ca: str | None = None,
+    opensearch_cert: str | None = None,
+    opensearch_key: str | None = None,
     gateway_url: str | None = None,
+    gateway_ca: str | None = None,
     bearer_token: str | None = None,
     replay_status_json: str | Path | None = None,
     packs_dir: str | Path = "packs",
@@ -1133,6 +1199,9 @@ def run_invariant_gate(
     ent_db = open_pg_database(ent_dsn) if ent_dsn else None
     acq_db = open_pg_database(acq_dsn) if acq_dsn else None
     search_db = open_pg_database(search_dsn) if search_dsn else None
+    public_search_db = open_pg_database(public_search_dsn) if public_search_dsn else None
+    opensearch_ssl = build_ssl_context(opensearch_ca, opensearch_cert, opensearch_key)
+    gateway_ssl = build_ssl_context(gateway_ca)
 
     try:
         with reqctx.use(reqctx.service("mq-invariant-gate")):
@@ -1159,6 +1228,7 @@ def run_invariant_gate(
                     max_null_region_ratio=max_null_region_ratio,
                     gateway_url=gateway_url,
                     bearer=bearer_token,
+                    gateway_ssl=gateway_ssl,
                 ),
                 check_inv04_canon_and_org_dossiers(
                     dom_db,
@@ -1169,6 +1239,8 @@ def run_invariant_gate(
                     bearer=bearer_token,
                     opensearch_url=opensearch_url,
                     opensearch_index=opensearch_index,
+                    opensearch_ssl=opensearch_ssl,
+                    gateway_ssl=gateway_ssl,
                 ),
                 check_inv05_yield_and_classification(dom_db, excluded_sources=excluded),
                 check_inv06_rights_access_and_watches(
@@ -1177,6 +1249,7 @@ def run_invariant_gate(
                     search_db=search_db,
                     opensearch_url=opensearch_url,
                     opensearch_index=opensearch_index,
+                    opensearch_ssl=opensearch_ssl,
                 ),
                 check_inv07_parity_replay_and_smoke(
                     dom_db,
@@ -1184,15 +1257,17 @@ def run_invariant_gate(
                     max_parity_drift=max_parity_drift,
                     cross_surface_samples=cross_surface_samples,
                     replay_status_json=replay_status_json,
-                    search_db=search_db,
+                    search_db=public_search_db or search_db,
                     opensearch_url=opensearch_url,
                     opensearch_index=opensearch_index,
                     gateway_url=gateway_url,
                     bearer=bearer_token,
+                    opensearch_ssl=opensearch_ssl,
+                    gateway_ssl=gateway_ssl,
                 ),
             ]
     finally:
-        for d in (dom_db, evd_db, ent_db, acq_db, search_db):
+        for d in (dom_db, evd_db, ent_db, acq_db, search_db, public_search_db):
             if d is not None:
                 d.close()
 
@@ -1240,9 +1315,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ent-dsn", default=os.environ.get("MIAOQIA_ENTITY_GRAPH_DB_DSN"))
     ap.add_argument("--acq-dsn", default=os.environ.get("MIAOQIA_ACQUISITION_DB_DSN"))
     ap.add_argument("--search-dsn", default=os.environ.get("MIAOQIA_SEARCH_DB_DSN"))
+    ap.add_argument("--public-search-dsn", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_DB_DSN"))
     ap.add_argument("--opensearch-url", default=os.environ.get("MIAOQIA_OPENSEARCH_URL"))
     ap.add_argument("--opensearch-index", default="mq-public-procurement")
+    ap.add_argument("--opensearch-ca", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_OPENSEARCH_TLS_CA"))
+    ap.add_argument("--opensearch-cert", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_OPENSEARCH_TLS_CERT"))
+    ap.add_argument("--opensearch-key", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_OPENSEARCH_TLS_KEY"))
     ap.add_argument("--gateway-url", default=os.environ.get("MIAOQIA_GATEWAY_URL"))
+    ap.add_argument("--gateway-ca")
     ap.add_argument("--bearer-token")
     ap.add_argument("--bearer-file")
     ap.add_argument("--replay-status-json", type=Path)
@@ -1269,9 +1349,14 @@ def main(argv: list[str] | None = None) -> int:
             ent_dsn=args.ent_dsn,
             acq_dsn=args.acq_dsn,
             search_dsn=args.search_dsn,
+            public_search_dsn=args.public_search_dsn,
             opensearch_url=args.opensearch_url,
             opensearch_index=args.opensearch_index,
+            opensearch_ca=args.opensearch_ca,
+            opensearch_cert=args.opensearch_cert,
+            opensearch_key=args.opensearch_key,
             gateway_url=args.gateway_url,
+            gateway_ca=args.gateway_ca,
             bearer_token=bearer,
             replay_status_json=args.replay_status_json,
             packs_dir=args.packs,

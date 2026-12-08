@@ -28,7 +28,7 @@ from miaoqia.runtime_data.invariant_gate import (
     main as cli_main,
     run_invariant_gate,
 )
-from miaoqia.runtime_data.quality_common import load_source_catalog_sets
+from miaoqia.runtime_data.quality_common import build_ssl_context, load_source_catalog_sets
 
 REPO = Path(__file__).resolve().parents[4]
 PACKS_DIR = REPO / "packs"
@@ -548,3 +548,26 @@ def test_load_source_catalog_sets_defaults_active():
     for sid in ("anhui-ggzy-construction", "anhui-government-procurement-spa", "national-public-resources"):
         assert sid in active, f"{sid} must default to active per acquisition rules"
         assert sid not in staged, f"{sid} must not be classified as staged"
+
+
+def test_build_ssl_context_and_public_search_dsn_cli(gate_dbs, tmp_path):
+    assert build_ssl_context(None, None, None) is None
+    seeded = _seed_clean_corpus(gate_dbs)
+    replay_file = tmp_path / "replay-status.json"
+    replay_file.write_text(json.dumps({"gaps": []}), encoding="utf-8")
+    with _MockServer(seeded["state"]) as srv:
+        rc = cli_main([
+            "--dom-dsn", gate_dbs["dom"],
+            "--evd-dsn", gate_dbs["evd"],
+            "--ent-dsn", gate_dbs["ent"],
+            "--acq-dsn", gate_dbs["acq"],
+            "--search-dsn", gate_dbs["search_app"],
+            "--public-search-dsn", gate_dbs["search_app"],
+            "--opensearch-url", srv.url,
+            "--gateway-url", srv.url,
+            "--bearer-token", "tok",
+            "--replay-status-json", str(replay_file),
+            "--packs", str(PACKS_DIR),
+            "--strict-all",
+        ])
+    assert rc == 0

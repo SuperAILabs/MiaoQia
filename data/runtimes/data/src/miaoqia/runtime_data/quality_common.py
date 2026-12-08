@@ -5,6 +5,7 @@ import json
 import os
 import re
 import resource
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -149,6 +150,20 @@ def resolve_bearer(token: str | None, bearer_file: str | None) -> str | None:
     return env_tok or None
 
 
+def build_ssl_context(
+    cafile: str | None = None,
+    certfile: str | None = None,
+    keyfile: str | None = None,
+) -> ssl.SSLContext | None:
+    """Build an SSLContext when a custom CA and/or mTLS client certificate is supplied."""
+    if not cafile and not certfile and not keyfile:
+        return None
+    ctx = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+    if certfile:
+        ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
+    return ctx
+
+
 def http_json(
     method: str,
     url: str,
@@ -156,6 +171,7 @@ def http_json(
     payload: Any = None,
     headers: dict[str, str] | None = None,
     timeout: float = 8.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> tuple[int, Any]:
     req_headers = {"Accept": "application/json", **(headers or {})}
     data = None
@@ -164,7 +180,7 @@ def http_json(
         req_headers.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as resp:
             raw = resp.read()
             if not raw:
                 return resp.status, None
