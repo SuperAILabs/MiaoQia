@@ -354,6 +354,52 @@ func (o OptPublicAnalyticsRequestAmountField) Or(d PublicAnalyticsRequestAmountF
 	return d
 }
 
+// NewOptPublicAnalyticsRequestDedupMode returns new OptPublicAnalyticsRequestDedupMode with value set to v.
+func NewOptPublicAnalyticsRequestDedupMode(v PublicAnalyticsRequestDedupMode) OptPublicAnalyticsRequestDedupMode {
+	return OptPublicAnalyticsRequestDedupMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsRequestDedupMode is optional PublicAnalyticsRequestDedupMode.
+type OptPublicAnalyticsRequestDedupMode struct {
+	Value PublicAnalyticsRequestDedupMode
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsRequestDedupMode was set.
+func (o OptPublicAnalyticsRequestDedupMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsRequestDedupMode) Reset() {
+	var v PublicAnalyticsRequestDedupMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsRequestDedupMode) SetTo(v PublicAnalyticsRequestDedupMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsRequestDedupMode) Get() (v PublicAnalyticsRequestDedupMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsRequestDedupMode) Or(d PublicAnalyticsRequestDedupMode) PublicAnalyticsRequestDedupMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicAnalyticsRequestInterval returns new OptPublicAnalyticsRequestInterval with value set to v.
 func NewOptPublicAnalyticsRequestInterval(v PublicAnalyticsRequestInterval) OptPublicAnalyticsRequestInterval {
 	return OptPublicAnalyticsRequestInterval{
@@ -486,6 +532,52 @@ func (o OptPublicAnalyticsRequestRankBy) Get() (v PublicAnalyticsRequestRankBy, 
 
 // Or returns value if set, or given parameter if does not.
 func (o OptPublicAnalyticsRequestRankBy) Or(d PublicAnalyticsRequestRankBy) PublicAnalyticsRequestRankBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicAnalyticsResponseDedupMode returns new OptPublicAnalyticsResponseDedupMode with value set to v.
+func NewOptPublicAnalyticsResponseDedupMode(v PublicAnalyticsResponseDedupMode) OptPublicAnalyticsResponseDedupMode {
+	return OptPublicAnalyticsResponseDedupMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsResponseDedupMode is optional PublicAnalyticsResponseDedupMode.
+type OptPublicAnalyticsResponseDedupMode struct {
+	Value PublicAnalyticsResponseDedupMode
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsResponseDedupMode was set.
+func (o OptPublicAnalyticsResponseDedupMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsResponseDedupMode) Reset() {
+	var v PublicAnalyticsResponseDedupMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsResponseDedupMode) SetTo(v PublicAnalyticsResponseDedupMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsResponseDedupMode) Get() (v PublicAnalyticsResponseDedupMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsResponseDedupMode) Or(d PublicAnalyticsResponseDedupMode) PublicAnalyticsResponseDedupMode {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -1259,6 +1351,7 @@ type PublicAnalyticsRequest struct {
 	AmountField OptPublicAnalyticsRequestAmountField `json:"amount_field"`
 	Interval    OptPublicAnalyticsRequestInterval    `json:"interval"`
 	RankBy      OptPublicAnalyticsRequestRankBy      `json:"rank_by"`
+	DedupMode   OptPublicAnalyticsRequestDedupMode   `json:"dedup_mode"`
 	TopN        OptInt                               `json:"top_n"`
 }
 
@@ -1280,6 +1373,11 @@ func (s *PublicAnalyticsRequest) GetInterval() OptPublicAnalyticsRequestInterval
 // GetRankBy returns the value of RankBy.
 func (s *PublicAnalyticsRequest) GetRankBy() OptPublicAnalyticsRequestRankBy {
 	return s.RankBy
+}
+
+// GetDedupMode returns the value of DedupMode.
+func (s *PublicAnalyticsRequest) GetDedupMode() OptPublicAnalyticsRequestDedupMode {
+	return s.DedupMode
 }
 
 // GetTopN returns the value of TopN.
@@ -1305,6 +1403,11 @@ func (s *PublicAnalyticsRequest) SetInterval(val OptPublicAnalyticsRequestInterv
 // SetRankBy sets the value of RankBy.
 func (s *PublicAnalyticsRequest) SetRankBy(val OptPublicAnalyticsRequestRankBy) {
 	s.RankBy = val
+}
+
+// SetDedupMode sets the value of DedupMode.
+func (s *PublicAnalyticsRequest) SetDedupMode(val OptPublicAnalyticsRequestDedupMode) {
+	s.DedupMode = val
 }
 
 // SetTopN sets the value of TopN.
@@ -1368,6 +1471,61 @@ func (s *PublicAnalyticsRequestAmountField) UnmarshalText(data []byte) error {
 		return nil
 	case PublicAnalyticsRequestAmountFieldCandidateBid:
 		*s = PublicAnalyticsRequestAmountFieldCandidateBid
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PublicAnalyticsRequestDedupMode string
+
+const (
+	PublicAnalyticsRequestDedupModeAuto    PublicAnalyticsRequestDedupMode = "auto"
+	PublicAnalyticsRequestDedupModeProject PublicAnalyticsRequestDedupMode = "project"
+	PublicAnalyticsRequestDedupModeStage   PublicAnalyticsRequestDedupMode = "stage"
+	PublicAnalyticsRequestDedupModeRaw     PublicAnalyticsRequestDedupMode = "raw"
+)
+
+// AllValues returns all PublicAnalyticsRequestDedupMode values.
+func (PublicAnalyticsRequestDedupMode) AllValues() []PublicAnalyticsRequestDedupMode {
+	return []PublicAnalyticsRequestDedupMode{
+		PublicAnalyticsRequestDedupModeAuto,
+		PublicAnalyticsRequestDedupModeProject,
+		PublicAnalyticsRequestDedupModeStage,
+		PublicAnalyticsRequestDedupModeRaw,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsRequestDedupMode) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsRequestDedupModeAuto:
+		return []byte(s), nil
+	case PublicAnalyticsRequestDedupModeProject:
+		return []byte(s), nil
+	case PublicAnalyticsRequestDedupModeStage:
+		return []byte(s), nil
+	case PublicAnalyticsRequestDedupModeRaw:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsRequestDedupMode) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsRequestDedupMode(data) {
+	case PublicAnalyticsRequestDedupModeAuto:
+		*s = PublicAnalyticsRequestDedupModeAuto
+		return nil
+	case PublicAnalyticsRequestDedupModeProject:
+		*s = PublicAnalyticsRequestDedupModeProject
+		return nil
+	case PublicAnalyticsRequestDedupModeStage:
+		*s = PublicAnalyticsRequestDedupModeStage
+		return nil
+	case PublicAnalyticsRequestDedupModeRaw:
+		*s = PublicAnalyticsRequestDedupModeRaw
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -2154,25 +2312,26 @@ func (s *PublicAnalyticsRequestRankBy) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/PublicAnalyticsResponse
 type PublicAnalyticsResponse struct {
-	IndexedAsOf         time.Time                          `json:"indexed_as_of"`
-	TotalNotices        int64                              `json:"total_notices"`
-	TotalProjects       int64                              `json:"total_projects"`
-	AmountField         PublicAnalyticsResponseAmountField `json:"amount_field"`
-	Interval            PublicAnalyticsResponseInterval    `json:"interval"`
-	RankBy              PublicAnalyticsResponseRankBy      `json:"rank_by"`
-	AmountStats         PublicAmountStats                  `json:"amount_stats"`
-	TopBuyers           []PublicAnalyticsBucket            `json:"top_buyers"`
-	TopWinners          []PublicAnalyticsBucket            `json:"top_winners"`
-	TopCandidates       []PublicAnalyticsBucket            `json:"top_candidates"`
-	TopAgencies         []PublicAnalyticsBucket            `json:"top_agencies"`
-	TopBrands           []PublicAnalyticsBucket            `json:"top_brands"`
-	TopProvinces        []PublicAnalyticsBucket            `json:"top_provinces"`
-	TopCities           []PublicAnalyticsBucket            `json:"top_cities"`
-	TopCategories       []PublicAnalyticsBucket            `json:"top_categories"`
-	TopSemanticTags     []PublicAnalyticsBucket            `json:"top_semantic_tags"`
-	StageBreakdown      []PublicAnalyticsBucket            `json:"stage_breakdown"`
-	NoticeTypeBreakdown []PublicAnalyticsBucket            `json:"notice_type_breakdown"`
-	Trend               []PublicAnalyticsTrendPoint        `json:"trend"`
+	IndexedAsOf         time.Time                           `json:"indexed_as_of"`
+	TotalNotices        int64                               `json:"total_notices"`
+	TotalProjects       int64                               `json:"total_projects"`
+	AmountField         PublicAnalyticsResponseAmountField  `json:"amount_field"`
+	Interval            PublicAnalyticsResponseInterval     `json:"interval"`
+	RankBy              PublicAnalyticsResponseRankBy       `json:"rank_by"`
+	DedupMode           OptPublicAnalyticsResponseDedupMode `json:"dedup_mode"`
+	AmountStats         PublicAmountStats                   `json:"amount_stats"`
+	TopBuyers           []PublicAnalyticsBucket             `json:"top_buyers"`
+	TopWinners          []PublicAnalyticsBucket             `json:"top_winners"`
+	TopCandidates       []PublicAnalyticsBucket             `json:"top_candidates"`
+	TopAgencies         []PublicAnalyticsBucket             `json:"top_agencies"`
+	TopBrands           []PublicAnalyticsBucket             `json:"top_brands"`
+	TopProvinces        []PublicAnalyticsBucket             `json:"top_provinces"`
+	TopCities           []PublicAnalyticsBucket             `json:"top_cities"`
+	TopCategories       []PublicAnalyticsBucket             `json:"top_categories"`
+	TopSemanticTags     []PublicAnalyticsBucket             `json:"top_semantic_tags"`
+	StageBreakdown      []PublicAnalyticsBucket             `json:"stage_breakdown"`
+	NoticeTypeBreakdown []PublicAnalyticsBucket             `json:"notice_type_breakdown"`
+	Trend               []PublicAnalyticsTrendPoint         `json:"trend"`
 }
 
 // GetIndexedAsOf returns the value of IndexedAsOf.
@@ -2203,6 +2362,11 @@ func (s *PublicAnalyticsResponse) GetInterval() PublicAnalyticsResponseInterval 
 // GetRankBy returns the value of RankBy.
 func (s *PublicAnalyticsResponse) GetRankBy() PublicAnalyticsResponseRankBy {
 	return s.RankBy
+}
+
+// GetDedupMode returns the value of DedupMode.
+func (s *PublicAnalyticsResponse) GetDedupMode() OptPublicAnalyticsResponseDedupMode {
+	return s.DedupMode
 }
 
 // GetAmountStats returns the value of AmountStats.
@@ -2298,6 +2462,11 @@ func (s *PublicAnalyticsResponse) SetInterval(val PublicAnalyticsResponseInterva
 // SetRankBy sets the value of RankBy.
 func (s *PublicAnalyticsResponse) SetRankBy(val PublicAnalyticsResponseRankBy) {
 	s.RankBy = val
+}
+
+// SetDedupMode sets the value of DedupMode.
+func (s *PublicAnalyticsResponse) SetDedupMode(val OptPublicAnalyticsResponseDedupMode) {
+	s.DedupMode = val
 }
 
 // SetAmountStats sets the value of AmountStats.
@@ -2421,6 +2590,61 @@ func (s *PublicAnalyticsResponseAmountField) UnmarshalText(data []byte) error {
 		return nil
 	case PublicAnalyticsResponseAmountFieldCandidateBid:
 		*s = PublicAnalyticsResponseAmountFieldCandidateBid
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PublicAnalyticsResponseDedupMode string
+
+const (
+	PublicAnalyticsResponseDedupModeAuto    PublicAnalyticsResponseDedupMode = "auto"
+	PublicAnalyticsResponseDedupModeProject PublicAnalyticsResponseDedupMode = "project"
+	PublicAnalyticsResponseDedupModeStage   PublicAnalyticsResponseDedupMode = "stage"
+	PublicAnalyticsResponseDedupModeRaw     PublicAnalyticsResponseDedupMode = "raw"
+)
+
+// AllValues returns all PublicAnalyticsResponseDedupMode values.
+func (PublicAnalyticsResponseDedupMode) AllValues() []PublicAnalyticsResponseDedupMode {
+	return []PublicAnalyticsResponseDedupMode{
+		PublicAnalyticsResponseDedupModeAuto,
+		PublicAnalyticsResponseDedupModeProject,
+		PublicAnalyticsResponseDedupModeStage,
+		PublicAnalyticsResponseDedupModeRaw,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsResponseDedupMode) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsResponseDedupModeAuto:
+		return []byte(s), nil
+	case PublicAnalyticsResponseDedupModeProject:
+		return []byte(s), nil
+	case PublicAnalyticsResponseDedupModeStage:
+		return []byte(s), nil
+	case PublicAnalyticsResponseDedupModeRaw:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsResponseDedupMode) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsResponseDedupMode(data) {
+	case PublicAnalyticsResponseDedupModeAuto:
+		*s = PublicAnalyticsResponseDedupModeAuto
+		return nil
+	case PublicAnalyticsResponseDedupModeProject:
+		*s = PublicAnalyticsResponseDedupModeProject
+		return nil
+	case PublicAnalyticsResponseDedupModeStage:
+		*s = PublicAnalyticsResponseDedupModeStage
+		return nil
+	case PublicAnalyticsResponseDedupModeRaw:
+		*s = PublicAnalyticsResponseDedupModeRaw
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -2614,6 +2838,7 @@ type PublicHitSummary struct {
 	ProcurementCategory   OptString                                `json:"procurement_category"`
 	Region                OptString                                `json:"region"`
 	RegionName            OptString                                `json:"region_name"`
+	ClusterID             OptString                                `json:"cluster_id"`
 	ProjectID             OptString                                `json:"project_id"`
 	ProjectStage          OptString                                `json:"project_stage"`
 	ProjectNoticeCount    OptInt64                                 `json:"project_notice_count"`
@@ -2662,6 +2887,11 @@ func (s *PublicHitSummary) GetRegion() OptString {
 // GetRegionName returns the value of RegionName.
 func (s *PublicHitSummary) GetRegionName() OptString {
 	return s.RegionName
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *PublicHitSummary) GetClusterID() OptString {
+	return s.ClusterID
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -2822,6 +3052,11 @@ func (s *PublicHitSummary) SetRegion(val OptString) {
 // SetRegionName sets the value of RegionName.
 func (s *PublicHitSummary) SetRegionName(val OptString) {
 	s.RegionName = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *PublicHitSummary) SetClusterID(val OptString) {
+	s.ClusterID = val
 }
 
 // SetProjectID sets the value of ProjectID.
@@ -3540,12 +3775,14 @@ type PublicSearchRequestGroupBy string
 
 const (
 	PublicSearchRequestGroupByProject PublicSearchRequestGroupBy = "project"
+	PublicSearchRequestGroupByNone    PublicSearchRequestGroupBy = "none"
 )
 
 // AllValues returns all PublicSearchRequestGroupBy values.
 func (PublicSearchRequestGroupBy) AllValues() []PublicSearchRequestGroupBy {
 	return []PublicSearchRequestGroupBy{
 		PublicSearchRequestGroupByProject,
+		PublicSearchRequestGroupByNone,
 	}
 }
 
@@ -3553,6 +3790,8 @@ func (PublicSearchRequestGroupBy) AllValues() []PublicSearchRequestGroupBy {
 func (s PublicSearchRequestGroupBy) MarshalText() ([]byte, error) {
 	switch s {
 	case PublicSearchRequestGroupByProject:
+		return []byte(s), nil
+	case PublicSearchRequestGroupByNone:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -3564,6 +3803,9 @@ func (s *PublicSearchRequestGroupBy) UnmarshalText(data []byte) error {
 	switch PublicSearchRequestGroupBy(data) {
 	case PublicSearchRequestGroupByProject:
 		*s = PublicSearchRequestGroupByProject
+		return nil
+	case PublicSearchRequestGroupByNone:
+		*s = PublicSearchRequestGroupByNone
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

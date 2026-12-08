@@ -344,3 +344,29 @@ def test_get_fact_and_batch_attach_notice_temporals():
     }
     assert single_res.payload["notice_temporal"] == expected
     assert batch_res.payload["notice_temporals"] == {"ntc_00000000000000000000000001": expected}
+
+
+def test_get_facts_batch_approved_sources_validation():
+    handlers, _, _ = _routes()
+    basis = {"view": "current", "recorded_cutoff": None}
+    fn = handlers["/internal/v1/data/get-facts-batch"][1]
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        ok_resp = fn(
+            {
+                "basis": basis,
+                "items": [{"fact_id": "ntc_1", "version": 2}],
+                "approved_sources": ["synthetic-fixture"],
+            },
+            10.0,
+        )
+        assert len(ok_resp.payload["items"]) == 1
+        ok_resp.before_send(9.0)
+
+        for bad in (
+            {"basis": basis, "items": [{"fact_id": "ntc_1", "version": 2}], "approved_sources": "not-a-list"},
+            {"basis": basis, "items": [{"fact_id": "ntc_1", "version": 2}], "approved_sources": ["Invalid Source!"]},
+            {"basis": basis, "items": [{"fact_id": "ntc_1", "version": 2}], "approved_sources": ["synthetic-fixture"] * 257},
+            {"basis": basis, "items": [{"fact_id": "ntc_1", "version": 2}], "unknown_key": 1},
+        ):
+            with pytest.raises(ValueError):
+                fn(bad, 10.0)

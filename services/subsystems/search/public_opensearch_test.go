@@ -354,6 +354,10 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		`"candidates":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
 		`"search_keywords":{"type":"text","analyzer":"cjk","fields":{"raw":{"type":"keyword"}}}`,
 		`"project_id":{"type":"keyword"}`,
+		`"cluster_id":{"type":"keyword"}`,
+		`"is_content_dup":{"type":"boolean"}`,
+		`"is_cluster_rep":{"type":"boolean"}`,
+		`"dedup_roles":{"type":"keyword"}`,
 		`"project_group_key":{"type":"keyword"}`,
 		`"project_stage":{"type":"keyword"}`,
 		`"project_notice_count":{"type":"integer"}`,
@@ -389,5 +393,45 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 	if err != nil || unlinkedDoc.ProjectGroupKey != "ntc_01JXYZ00000000000000000100" ||
 		len(unlinkedDoc.SourceIDs) != 1 || unlinkedDoc.SourceIDs[0] != "anhui-ggzy" {
 		t.Fatalf("unexpected unlinkedDoc: %+v err=%v", unlinkedDoc, err)
+	}
+
+	// Commit 3B: dedup field synthesis & preservation
+	if unlinkedDoc.IsContentDup == nil || *unlinkedDoc.IsContentDup ||
+		unlinkedDoc.IsClusterRep == nil || !*unlinkedDoc.IsClusterRep ||
+		len(unlinkedDoc.DedupRoles) != 2 || unlinkedDoc.DedupRoles[0] != "cluster_rep" {
+		t.Fatalf("expected legacy notice to auto-synthesize default dedup fields, got %+v", unlinkedDoc)
+	}
+	boolTrue, boolFalse := true, false
+	losingMirror, err := (PublicMutation{
+		Ref:          api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000101", Version: "1"},
+		Revision:     1,
+		ClusterID:    "pcl_01JXYZ00000000000000000101",
+		IsContentDup: &boolFalse,
+		IsClusterRep: &boolFalse,
+		DedupRoles:   []string{},
+		Title:        "Losing Cross-Source Mirror",
+	}).document()
+	if err != nil || losingMirror.ClusterID != "pcl_01JXYZ00000000000000000101" ||
+		losingMirror.IsClusterRep == nil || *losingMirror.IsClusterRep || len(losingMirror.DedupRoles) != 0 {
+		t.Fatalf("expected losing cluster mirror to preserve empty dedup_roles without synthesis, got %+v err=%v", losingMirror, err)
+	}
+	contentDup, err := (PublicMutation{
+		Ref:          api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000102", Version: "1"},
+		Revision:     1,
+		ClusterID:    "pcl_01JXYZ00000000000000000101",
+		IsContentDup: &boolTrue,
+		IsClusterRep: &boolFalse,
+		Title:        "Duplicate Notice",
+	}).document()
+	if err != nil || contentDup.IsContentDup == nil || !*contentDup.IsContentDup || len(contentDup.DedupRoles) != 0 {
+		t.Fatalf("expected content dup to set is_content_dup=true and empty dedup_roles, got %+v err=%v", contentDup, err)
+	}
+	factDoc, err := (PublicMutation{
+		Ref:      api.PublicRef{Kind: api.PublicFact, Domain: "INF-PROC", ID: "pp_01JXYZ00000000000000000103", Version: "1"},
+		Revision: 1,
+		Title:    "Project Fact",
+	}).document()
+	if err != nil || factDoc.ClusterID != "" || factDoc.IsContentDup != nil || factDoc.IsClusterRep != nil || len(factDoc.DedupRoles) != 0 {
+		t.Fatalf("expected non-notice fact to omit cluster/dedup fields, got %+v err=%v", factDoc, err)
 	}
 }

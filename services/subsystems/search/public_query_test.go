@@ -1277,8 +1277,9 @@ func TestPublicSearchSourceScopeAndExcludeProjectStagesDSL(t *testing.T) {
 	if !bytes.Contains(rawAllow, []byte(`"terms":{"source_ids":["src-a","src-b"]}`)) {
 		t.Fatalf("expected source_ids terms filter in DSL: %s", rawAllow)
 	}
-	if !bytes.Contains(rawAllow, []byte(`"must_not":[{"terms":{"project_stage":["awarded","contracted"]}}]`)) {
-		t.Fatalf("expected exclude_project_stages must_not in DSL: %s", rawAllow)
+	if !bytes.Contains(rawAllow, []byte(`{"terms":{"project_stage":["awarded","contracted"]}}`)) ||
+		!bytes.Contains(rawAllow, []byte(`{"term":{"is_content_dup":true}}`)) {
+		t.Fatalf("expected exclude_project_stages and is_content_dup in must_not DSL: %s", rawAllow)
 	}
 	if !bytes.Contains(rawAllow, []byte(`"term":{"ref.kind":"notice"}`)) {
 		t.Fatalf("expected ref.kind=notice restriction when exclude_project_stages set: %s", rawAllow)
@@ -1475,9 +1476,10 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dslExclSME), `"must_not":[{"term":{"sme_reserved":true}}]`) ||
+	if !strings.Contains(string(dslExclSME), `{"term":{"sme_reserved":true}}`) ||
+		!strings.Contains(string(dslExclSME), `{"term":{"is_content_dup":true}}`) ||
 		!strings.Contains(string(dslExclSME), `"ref.kind":"notice"`) {
-		t.Fatalf("expected exclude_sme_reserved=true must_not filter + notice kind guard, got %s", dslExclSME)
+		t.Fatalf("expected exclude_sme_reserved=true must_not filter + is_content_dup + notice kind guard, got %s", dslExclSME)
 	}
 	dslFactSME, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicFact, SMEReserved: &smeFalse}, false, []string{"src-a"}))
 	if err != nil {
@@ -1563,16 +1565,16 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	mustBool, _ := mustObj["bool"].(map[string]any)
 	textMustNot, _ := mustBool["must_not"].([]any)
 	topMustNot, _ := parsedTextExp["must_not"].([]any)
-	if len(textMustNot) != 1 || len(topMustNot) != 1 {
-		t.Fatalf("expected 1 NOT clause in must.bool.must_not and 1 ExcludeKeywords clause in top-level must_not, got (%d, %d): %s", len(textMustNot), len(topMustNot), rawTextExp)
+	if len(textMustNot) != 1 || len(topMustNot) != 2 {
+		t.Fatalf("expected 1 NOT clause in must.bool.must_not and 2 clauses (is_content_dup + ExcludeKeywords) in top-level must_not, got (%d, %d): %s", len(textMustNot), len(topMustNot), rawTextExp)
 	}
 	notMindrayJSON, _ := json.Marshal(textMustNot[0])
 	if strings.Contains(string(notMindrayJSON), `"迈瑞"`) || !strings.Contains(string(notMindrayJSON), `"Mindray"`) {
 		t.Fatalf("expected NOT Mindray must_not clause to stay unexpanded, got %s", notMindrayJSON)
 	}
-	exclJSON, _ := json.Marshal(topMustNot[0])
-	if strings.Contains(string(exclJSON), `"Mindray"`) || strings.Contains(string(exclJSON), `"value":"迈瑞"`) || !strings.Contains(string(exclJSON), `"迈瑞医疗"`) {
-		t.Fatalf("expected ExcludeKeywords 迈瑞医疗 must_not clause to stay unexpanded without 迈瑞 or Mindray, got %s", exclJSON)
+	exclJSON, _ := json.Marshal(topMustNot)
+	if !strings.Contains(string(exclJSON), `"is_content_dup":true`) || strings.Contains(string(exclJSON), `"Mindray"`) || strings.Contains(string(exclJSON), `"value":"迈瑞"`) || !strings.Contains(string(exclJSON), `"迈瑞医疗"`) {
+		t.Fatalf("expected top must_not to contain is_content_dup and unexpanded ExcludeKeywords 迈瑞医疗, got %s", exclJSON)
 	}
 	// Extra isolated check: NOT Mindray alone must not contain any 迈瑞 token anywhere in the DSL.
 	dslNotOnly, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
@@ -1584,5 +1586,81 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	}
 	if strings.Contains(string(dslNotOnly), `"迈瑞"`) {
 		t.Fatalf("expected NOT Mindray never to expand 迈瑞 anywhere in DSL, got %s", dslNotOnly)
+	}
+}
+
+func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-c3b-"+generation, "mq-public-c3b-current"
+	activation := generation + ":1795068000000"
+	ref1 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01TEST00000000000000000001", Version: "1"}
+	var capturedBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias"):
+			_ = json.NewEncoder(w).Encode(map[string]any{physical: map[string]any{"aliases": map[string]any{alias: map[string]any{"filter": map[string]any{"match_all": map[string]any{"_name": activation}}}}}})
+		case strings.Contains(r.URL.Path, "_search/point_in_time"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"pit_id": "pit-c3b-1", "_shards": map[string]any{"failed": 0}})
+		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+			raw, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, string(raw))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"_shards": map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 1, "relation": "eq"},
+					"hits": []any{
+						map[string]any{"_source": map[string]any{"ref": ref1}, "sort": []any{1.0, publicKey(ref1)}},
+					},
+				},
+				"aggregations": map[string]any{
+					"project_groups": map[string]any{"value": 1},
+					"regions": map[string]any{"buckets": []any{
+						map[string]any{"key": "340100", "doc_count": 7, "project_count": map[string]any{"value": 2}},
+					}},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+	idx, err := NewPublicOpenSearch(srv.URL, "c3b", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcher, err := NewPublicSearcher(idx, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{4}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), reqctx.Context{Principal: reqctx.Principal{ID: "u1", Kind: "user"}, Tenant: "t1", Cell: "c1", Purpose: "interactive"})
+
+	// 1. Project collapse uses project_count cardinality for facet buckets.
+	projPage, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 10,
+		GroupBy:  api.PublicGroupByProject,
+		Query:    api.PublicQuery{Domain: "INF-PROC"},
+	})
+	if err != nil || projPage.Facets == nil || len(projPage.Facets.Regions) != 1 || projPage.Facets.Regions[0].Count != 2 {
+		t.Fatalf("expected project_count=2 on collapsed facet, got %+v err=%v", projPage.Facets, err)
+	}
+	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key"}}`) {
+		t.Fatalf("expected project_count sub-agg in collapsed DSL: %s", capturedBodies[0])
+	}
+
+	// 2. Explicit group_by='none' uncollapsed search omits collapse and uses doc_count.
+	nonePage, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 10,
+		GroupBy:  api.PublicGroupByNone,
+		Query:    api.PublicQuery{Domain: "INF-PROC"},
+	})
+	if err != nil || nonePage.Facets == nil || nonePage.Facets.Regions[0].Count != 7 {
+		t.Fatalf("expected raw doc_count=7 for group_by='none', got %+v err=%v", nonePage.Facets, err)
+	}
+	if strings.Contains(capturedBodies[1], `"collapse"`) {
+		t.Fatalf("expected group_by='none' to omit collapse: %s", capturedBodies[1])
 	}
 }

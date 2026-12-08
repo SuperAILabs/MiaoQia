@@ -537,6 +537,141 @@ class Queries:
             out[fact_id] = entry
         return out
 
+    def cluster_sibling_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
+        """Return distinct source_ids appearing in clusters of the given public notice facts."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notice_ids = [
+            f["id"]
+            for f in items
+            if isinstance(f, dict)
+            and f.get("classification") == "public"
+            and isinstance(f.get("id"), str)
+            and f["id"].startswith("ntc_")
+        ]
+        if not notice_ids:
+            return set()
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is None:
+                return set()
+            rows = conn.execute(
+                text("""
+                    SELECT DISTINCT m2.source_id
+                    FROM dom_project_cluster_members m1
+                    JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+                    JOIN dom_facts df ON df.id = m2.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE m1.fact_id = ANY(:fids)
+                      AND dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || m2.source_id)
+                """),
+                {"fids": notice_ids},
+            ).scalars().all()
+        return {s for s in rows if isinstance(s, str) and s}
+
+    def notice_clusters_batch(
+        self,
+        items: list[dict],
+        *,
+        approved_sources: frozenset[str],
+        deadline=None,
+    ) -> dict[str, dict]:
+        """Resolve rights-verified persistent cluster summaries for public notice facts."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f
+            for f in items
+            if isinstance(f, dict)
+            and f.get("classification") == "public"
+            and isinstance(f.get("id"), str)
+            and f["id"].startswith("ntc_")
+        ]
+        if not notices:
+            return {}
+        notice_ids = [f["id"] for f in notices]
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is None:
+                return {}
+            cluster_rows = conn.execute(
+                text("""
+                    WITH target_clusters AS (
+                        SELECT DISTINCT cluster_id
+                        FROM dom_project_cluster_members
+                        WHERE fact_id = ANY(:fids)
+                    )
+                    SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
+                           k.notice_type, k.completeness_score, k.source_tier,
+                           k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
+                           dv.content->'title'->>'value' AS member_title,
+                           dv.content->'acceptance'->>'result' AS acceptance_result
+                    FROM target_clusters tc
+                    JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = m.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
+                """),
+                {"fids": notice_ids},
+            ).mappings().all()
+        if not cluster_rows:
+            return {}
+        from ..domain.clustering import elect_cluster_representatives
+        from ..domain.notice_projection import derive_fallback_project_stage
+
+        members_by_cluster: dict[str, list[dict]] = {}
+        cluster_by_fact: dict[str, str] = {}
+        target_set = set(notice_ids)
+        for cr in cluster_rows:
+            rec = dict(cr)
+            rec["project_stage"] = derive_fallback_project_stage({
+                "notice_type": rec.get("notice_type"),
+                "title": {"value": rec.pop("member_title", None) or ""},
+                "acceptance": {"result": rec.pop("acceptance_result", None)},
+            })
+            cid = rec["cluster_id"]
+            members_by_cluster.setdefault(cid, []).append(rec)
+            if rec["fact_id"] in target_set:
+                cluster_by_fact[rec["fact_id"]] = cid
+
+        elected_by_cluster: dict[str, dict] = {}
+        out: dict[str, dict] = {}
+        for fid in notice_ids:
+            cid = cluster_by_fact.get(fid)
+            if not cid:
+                continue
+            members = members_by_cluster[cid]
+            self_member = next((m for m in members if m["fact_id"] == fid), None)
+            if self_member is None or self_member.get("source_id") not in approved_sources:
+                continue
+            elected = elected_by_cluster.get(cid)
+            if elected is None:
+                elected = elect_cluster_representatives(members, approved_sources)
+                elected_by_cluster[cid] = elected
+            cluster_stage = elected["cluster_stage"]
+            if not isinstance(cluster_stage, str) or not cluster_stage:
+                continue
+            is_dup = bool(self_member["is_content_dup"])
+            self_election = elected["by_fact"].get(fid) or {
+                "is_cluster_rep": not is_dup,
+                "is_content_dup": is_dup,
+            }
+            out[fid] = {
+                "cluster_id": cid,
+                "cluster_stage": cluster_stage,
+                "member_count": max(1, int(elected["approved_member_count"] or 1)),
+                "is_content_dup": bool(self_election["is_content_dup"]),
+                "is_cluster_rep": bool(self_election["is_cluster_rep"]),
+            }
+        return out
+
     def notice_temporal_for_fact(self, fact: dict, *, deadline=None) -> dict | None:
         if not isinstance(fact, dict) or not isinstance(fact.get("id"), str):
             return None

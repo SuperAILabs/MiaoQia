@@ -287,6 +287,7 @@ func TestPublicAnalyticsFailClosedAndValidation(t *testing.T) {
 		{Query: api.PublicQuery{Region: "340000"}, RankBy: "score"},
 		{Query: api.PublicQuery{Region: "340000"}, TopN: -1},
 		{Query: api.PublicQuery{Region: "340000"}, TopN: 31},
+		{Query: api.PublicQuery{Region: "340000"}, DedupMode: "bad"},
 	} {
 		if _, err := analyzer.Analyze(ctx, bad); !errors.Is(err, api.ErrPublicRequest) {
 			t.Fatalf("expected ErrPublicRequest for %+v, got %v", bad, err)
@@ -363,5 +364,134 @@ func TestPublicAnalyticsFailClosedAndValidation(t *testing.T) {
 	if !strings.Contains(capturedAnalyticsDSL, `"terms":{"source_ids":["anhui-open"]}`) ||
 		!strings.Contains(capturedAnalyticsDSL, `"terms":{"project_stage":["awarded"]}`) {
 		t.Fatalf("analytics DSL missing source_ids or exclude_project_stages: %s", capturedAnalyticsDSL)
+	}
+}
+
+func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	var lastReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, physical, alias, activation)
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+				t.Fatalf("decode analytics DSL failed: %v", err)
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 10, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 4},
+					"dedup_scope": map[string]any{
+						"doc_count":          4,
+						"total_projects":     map[string]any{"value": 4},
+						"amount_stats":       map[string]any{"count": 3, "min": 1000, "max": 5000, "avg": 3000, "sum": 9000},
+						"amount_percentiles": map[string]any{"values": map[string]any{"50.0": 3000, "75.0": 4000}},
+						"top_buyers":         map[string]any{"buckets": []map[string]any{{"key": "医院A", "doc_count": 2, "project_count": map[string]any{"value": 2}, "amount_sum": map[string]any{"value": 6000}}}},
+						"trend":              map[string]any{"buckets": []map[string]any{{"key": 1793491200000, "doc_count": 4, "project_count": map[string]any{"value": 4}, "amount_sum": map[string]any{"value": 9000}}}},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+
+	// 1. auto + no notice_type -> cluster_rep inside dedup_scope, hits.total=10 & total_projects=4.
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query: api.PublicQuery{Region: "340000"},
+	})
+	if err != nil {
+		t.Fatalf("auto default Analyze failed: %v", err)
+	}
+	if resp.DedupMode != api.PublicDedupModeAuto || resp.TotalNotices != 10 || resp.TotalProjects != 4 ||
+		len(resp.TopBuyers) != 1 || resp.TopBuyers[0].ProjectCount != 2 {
+		t.Fatalf("unexpected auto scoped analytics response: %+v", resp)
+	}
+	dslAuto, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dslAuto), `"dedup_scope"`) ||
+		!strings.Contains(string(dslAuto), `"dedup_roles":"cluster_rep"`) {
+		t.Fatalf("expected dedup_scope with cluster_rep, got %s", dslAuto)
+	}
+
+	// 2. auto + no notice_type + budget amount_field -> budget_rep + award_scope.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:       api.PublicQuery{Region: "340000"},
+		AmountField: api.PublicAmountBudget,
+	})
+	if err != nil {
+		t.Fatalf("auto budget Analyze failed: %v", err)
+	}
+	dslBudget, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dslBudget), `"dedup_roles":"budget_rep"`) ||
+		!strings.Contains(string(dslBudget), `"award_scope"`) {
+		t.Fatalf("expected budget_rep + award_scope for auto budget mode, got %s", dslBudget)
+	}
+
+	// 3. auto + notice_type=tender -> stage_rep without award_scope.
+	respStage, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query: api.PublicQuery{Region: "340000", NoticeType: "tender"},
+	})
+	if err != nil {
+		t.Fatalf("auto tender Analyze failed: %v", err)
+	}
+	if respStage.DedupMode != api.PublicDedupModeAuto {
+		t.Fatalf("expected auto mode echoed, got %q", respStage.DedupMode)
+	}
+	dslStage, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dslStage), `"dedup_roles":"stage_rep"`) ||
+		strings.Contains(string(dslStage), `"award_scope"`) {
+		t.Fatalf("expected stage_rep without award_scope for tender auto mode, got %s", dslStage)
+	}
+
+	// 4. explicit project overrides notice_type=tender back to cluster_rep.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:     api.PublicQuery{Region: "340000", NoticeType: "tender"},
+		DedupMode: api.PublicDedupModeProject,
+	})
+	if err != nil {
+		t.Fatalf("explicit project Analyze failed: %v", err)
+	}
+	dslProject, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dslProject), `"dedup_roles":"cluster_rep"`) {
+		t.Fatalf("expected cluster_rep override, got %s", dslProject)
+	}
+
+	// 5. raw -> excludes is_content_dup=true without dedup_scope wrapper.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:     api.PublicQuery{Region: "340000"},
+		DedupMode: api.PublicDedupModeRaw,
+	})
+	if err != nil {
+		t.Fatalf("raw Analyze failed: %v", err)
+	}
+	dslRaw, _ := json.Marshal(lastReq)
+	if strings.Contains(string(dslRaw), `"dedup_scope"`) || !strings.Contains(string(dslRaw), `"is_content_dup":true`) {
+		t.Fatalf("expected raw mode without dedup_scope and excluding is_content_dup, got %s", dslRaw)
 	}
 }

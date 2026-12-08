@@ -858,3 +858,36 @@ type testContinuationProjectionSource struct {
 func (s *testContinuationProjectionSource) LoadPublicMutationPage(ctx context.Context, env outbox.Envelope, after string) (PublicMutationPage, error) {
 	return s.fn(ctx, env, after)
 }
+
+func TestCommit3BContinuedPublicEventAcceptsNoticesAndProjects(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  outbox.Envelope
+		want bool
+	}{
+		{
+			name: "project_upserted",
+			env:  outbox.Envelope{Type: "domain.fact.upserted.v1", Subject: "pp_01JAAAAAAAAAAAAAAAAAAAAA01"},
+			want: true,
+		},
+		{
+			name: "notice_upserted",
+			env:  outbox.Envelope{Type: "domain.fact.upserted.v1", Subject: "ntc_01JAAAAAAAAAAAAAAAAAAAAA01"},
+			want: true,
+		},
+		{
+			name: "chunk_upserted",
+			env:  outbox.Envelope{Type: "domain.fact.upserted.v1", Subject: "chk_01JAAAAAAAAAAAAAAAAAAAAA01"},
+			want: false,
+		},
+		{
+			name: "notice_other_event",
+			env:  outbox.Envelope{Type: "domain.rights.changed.v1", Subject: "ntc_01JAAAAAAAAAAAAAAAAAAAAA01"},
+			want: false,
+		},
+	} {
+		if got := continuedPublicEvent(tc.env); got != tc.want {
+			t.Fatalf("%s: continuedPublicEvent() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

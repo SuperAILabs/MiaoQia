@@ -2974,6 +2974,8 @@ func (s SearchPresetRequestGroupBy) Validate() error {
 	switch s {
 	case "project":
 		return nil
+	case "none":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}

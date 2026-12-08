@@ -262,7 +262,7 @@ components:
             project_stages: *queryStringList
             exclude_project_stages: *queryStringList
         sort: {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
-        group_by: {type: string, enum: [project]}
+        group_by: {type: string, enum: [project, none]}
         page_size: {type: integer, minimum: 1, maximum: 50}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:
@@ -316,6 +316,7 @@ components:
         procurement_category: {type: string, minLength: 1, maxLength: 64}
         region: {type: string, minLength: 1, maxLength: 64}
         region_name: {type: string, minLength: 1, maxLength: 128}
+        cluster_id: {type: string, pattern: '^pcl_[0-9A-HJKMNP-TV-Z]{26}$'}
         project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
         project_stage: {type: string, minLength: 1, maxLength: 64}
         project_notice_count: {type: integer, format: int64, minimum: 1}
@@ -401,6 +402,7 @@ components:
         amount_field: &amountField {type: string, enum: [effective, budget, max_price, award, candidate_bid]}
         interval: &analyticsInterval {type: string, enum: [day, week, month]}
         rank_by: &analyticsRankBy {type: string, enum: [count, projects, amount]}
+        dedup_mode: &analyticsDedupMode {type: string, enum: [auto, project, stage, raw]}
         top_n: {type: integer, minimum: 1, maximum: 30}
     PublicAmountStats:
       type: object
@@ -446,6 +448,7 @@ components:
         amount_field: *amountField
         interval: *analyticsInterval
         rank_by: *analyticsRankBy
+        dedup_mode: *analyticsDedupMode
         amount_stats: {$ref: '#/components/schemas/PublicAmountStats'}
         top_buyers: &analyticsBuckets
           type: array

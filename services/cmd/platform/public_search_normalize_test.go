@@ -500,6 +500,7 @@ func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
 		{"bad_amount_field", `{"query":{"region":"340000"},"amount_field":"bad"}`, "amount_field="},
 		{"bad_interval", `{"query":{"region":"340000"},"interval":"year"}`, "interval="},
 		{"bad_rank_by", `{"query":{"region":"340000"},"rank_by":"bad"}`, "rank_by="},
+		{"bad_dedup_mode", `{"query":{"region":"340000"},"dedup_mode":"bad"}`, "dedup_mode="},
 		{"non_notice_kind", `{"query":{"kind":"entity"}}`, `仅支持 query.kind=`},
 		{"conflict_stage", `{"query":{"project_stage":"已中标","project_stages":["招标中"]}}`, "无交集"},
 		{"conflict_exclude_scalar", `{"query":{"project_stage":"已中标","exclude_project_stages":["已中标"]}}`, "exclude_project_stages 冲突"},
@@ -517,5 +518,58 @@ func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
 	exRec := doReq(`{"query":{"exclude_project_stages":["已中标","已签合同","流标","已终止"]}}`)
 	if exRec.Code != http.StatusOK || !slices.Equal(captured.Query.ExcludeProjectStages, []string{"awarded", "contracted", "failed", "terminated"}) {
 		t.Fatalf("exclude_project_stages normalize failed: code=%d got=%v", exRec.Code, captured.Query.ExcludeProjectStages)
+	}
+}
+
+func TestCommit3BNormalizeDefaultsGroupByProjectAndDedupMode(t *testing.T) {
+	// Empty group_by + empty kind + empty identifier/project_id -> defaults to group_by=project + kind=notice.
+	defReq, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Region: "340000"},
+	})
+	if conflict != "" || defReq.GroupBy != searchapi.PublicGroupByProject || defReq.Query.Kind != searchapi.PublicNotice {
+		t.Fatalf("expected default group_by=project & kind=notice, got %+v conflict=%q", defReq, conflict)
+	}
+
+	// Explicit group_by=none must stay "none" without forcing kind=notice.
+	noneReq, conflict := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		GroupBy:  searchapi.PublicGroupByNone,
+		Query:    searchapi.PublicQuery{Region: "340000"},
+	})
+	if conflict != "" || noneReq.GroupBy != searchapi.PublicGroupByNone || noneReq.Query.Kind != "" {
+		t.Fatalf("expected group_by=none preserved and kind empty, got %+v conflict=%q", noneReq, conflict)
+	}
+	if detail := validatePublicSearchRequestDetail(noneReq); detail != "" {
+		t.Fatalf("expected group_by=none to pass validation, got %q", detail)
+	}
+
+	// Identifier or ProjectID lookup skips default collapsing.
+	idReq, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{Identifier: "AH-001"},
+	})
+	if idReq.GroupBy != "" || idReq.Query.Kind != "" {
+		t.Fatalf("expected identifier lookup not to force group_by/kind, got %+v", idReq)
+	}
+	projReq, _ := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
+		PageSize: 10,
+		Query:    searchapi.PublicQuery{ProjectID: "pp_01JAAAAAAAAAAAAAAAAAAAAA01"},
+	})
+	if projReq.GroupBy != "" || projReq.Query.Kind != "" {
+		t.Fatalf("expected project_id lookup not to force group_by/kind, got %+v", projReq)
+	}
+
+	// Analytics dedup_mode normalization.
+	aDefault, aErr := normalizePublicAnalyticsRequest(searchapi.PublicAnalyticsRequest{Query: searchapi.PublicQuery{Region: "340000"}})
+	if aErr != "" || aDefault.DedupMode != searchapi.PublicDedupModeAuto {
+		t.Fatalf("expected analytics default dedup_mode=auto, got %q err=%q", aDefault.DedupMode, aErr)
+	}
+	aProject, aErr := normalizePublicAnalyticsRequest(searchapi.PublicAnalyticsRequest{
+		Query:     searchapi.PublicQuery{Region: "340000"},
+		DedupMode: " PROJECT ",
+	})
+	if aErr != "" || aProject.DedupMode != searchapi.PublicDedupModeProject {
+		t.Fatalf("expected normalized dedup_mode=project, got %q err=%q", aProject.DedupMode, aErr)
 	}
 }

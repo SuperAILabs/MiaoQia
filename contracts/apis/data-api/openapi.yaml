@@ -213,6 +213,12 @@ components:
           minItems: 1
           maxItems: 64
           items: {$ref: '#/components/schemas/FactBatchItem'}
+        approved_sources:
+          type: array
+          maxItems: 256
+          items:
+            type: string
+            pattern: '^[a-z][a-z0-9_-]{0,95}$'
     FactHistoryRequest:
       type: object
       additionalProperties: false
@@ -275,6 +281,21 @@ components:
           description: 公告有效发布时间与时间来源元数据（以 notice_id 为键；非公告或无当前投影时不出现）。
           additionalProperties:
             $ref: '#/components/schemas/FactNoticeTemporal'
+        notice_clusters:
+          type: object
+          description: 跨源持久化项目聚类与代表判定信息（以 notice_id 为键；仅按当前已授权来源计算，未聚类或非公告时不出现）。
+          additionalProperties:
+            $ref: '#/components/schemas/FactNoticeCluster'
+    FactNoticeCluster:
+      type: object
+      additionalProperties: false
+      required: [cluster_id, cluster_stage, member_count, is_content_dup, is_cluster_rep]
+      properties:
+        cluster_id: {type: string, pattern: '^pcl_[0-9A-HJKMNP-TV-Z]{26}$'}
+        cluster_stage: {type: string, minLength: 1, maxLength: 64}
+        member_count: {type: integer, format: int64, minimum: 1}
+        is_content_dup: {type: boolean}
+        is_cluster_rep: {type: boolean}
     FactProjectLink:
       type: object
       additionalProperties: false

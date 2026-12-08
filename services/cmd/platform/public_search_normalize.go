@@ -150,7 +150,10 @@ func singlePluralDisjoint(single string, list []string) bool {
 func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.PublicSearchRequest, string) {
 	q, conflictDetail := normalizePublicQuery(req.Query)
 	req.GroupBy = searchapi.PublicGroupBy(strings.TrimSpace(string(req.GroupBy)))
-	if req.GroupBy == searchapi.PublicGroupByProject && q.Kind == "" {
+	if req.GroupBy == "" && (q.Kind == "" || q.Kind == searchapi.PublicNotice) && q.ProjectID == "" && q.Identifier == "" {
+		req.GroupBy = searchapi.PublicGroupByProject
+		q.Kind = searchapi.PublicNotice
+	} else if req.GroupBy == searchapi.PublicGroupByProject && q.Kind == "" {
 		q.Kind = searchapi.PublicNotice
 	}
 	req.Query = q
@@ -174,6 +177,10 @@ func normalizePublicAnalyticsRequest(req searchapi.PublicAnalyticsRequest) (sear
 	req.RankBy = searchapi.PublicAnalyticsRankBy(strings.ToLower(strings.TrimSpace(string(req.RankBy))))
 	if req.RankBy == "" {
 		req.RankBy = searchapi.PublicRankByCount
+	}
+	req.DedupMode = searchapi.PublicDedupMode(strings.ToLower(strings.TrimSpace(string(req.DedupMode))))
+	if req.DedupMode == "" {
+		req.DedupMode = searchapi.PublicDedupModeAuto
 	}
 	return req, conflictDetail
 }
@@ -202,8 +209,8 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 	default:
 		return fmt.Sprintf("sort=%q 无效，支持: relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc", req.Sort)
 	}
-	if req.GroupBy != "" && req.GroupBy != searchapi.PublicGroupByProject {
-		return fmt.Sprintf("group_by=%q 无效，支持: project", req.GroupBy)
+	if req.GroupBy != "" && req.GroupBy != searchapi.PublicGroupByProject && req.GroupBy != searchapi.PublicGroupByNone {
+		return fmt.Sprintf("group_by=%q 无效，支持: project, none", req.GroupBy)
 	}
 	if req.GroupBy == searchapi.PublicGroupByProject && req.Query.Kind != "" && req.Query.Kind != searchapi.PublicNotice {
 		return "group_by=\"project\" 仅支持 query.kind=\"notice\""
@@ -229,6 +236,11 @@ func validatePublicAnalyticsRequestDetail(req searchapi.PublicAnalyticsRequest) 
 	case searchapi.PublicRankByCount, searchapi.PublicRankByProjects, searchapi.PublicRankByAmount:
 	default:
 		return fmt.Sprintf("rank_by=%q 无效，支持: count, projects, amount", req.RankBy)
+	}
+	switch req.DedupMode {
+	case "", searchapi.PublicDedupModeAuto, searchapi.PublicDedupModeProject, searchapi.PublicDedupModeStage, searchapi.PublicDedupModeRaw:
+	default:
+		return fmt.Sprintf("dedup_mode=%q 无效，支持: auto, project, stage, raw", req.DedupMode)
 	}
 	if req.Query.Kind != "" && req.Query.Kind != searchapi.PublicNotice {
 		return "POST /v1/search/analytics 仅支持 query.kind=\"notice\""

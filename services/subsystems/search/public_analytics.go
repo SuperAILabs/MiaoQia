@@ -79,6 +79,21 @@ func normalizeAnalyticsRankBy(rankBy api.PublicAnalyticsRankBy) (api.PublicAnaly
 	}
 }
 
+func normalizeAnalyticsDedupMode(mode api.PublicDedupMode) (api.PublicDedupMode, bool) {
+	switch api.PublicDedupMode(strings.ToLower(strings.TrimSpace(string(mode)))) {
+	case "", api.PublicDedupModeAuto:
+		return api.PublicDedupModeAuto, true
+	case api.PublicDedupModeProject:
+		return api.PublicDedupModeProject, true
+	case api.PublicDedupModeStage:
+		return api.PublicDedupModeStage, true
+	case api.PublicDedupModeRaw:
+		return api.PublicDedupModeRaw, true
+	default:
+		return "", false
+	}
+}
+
 func normalizeAnalyticsTopN(topN int) (int, bool) {
 	if topN == 0 {
 		return defaultAnalyticsTopN, true
@@ -313,26 +328,88 @@ func equalSplitSubAggs(amountOSField, arrayField string) map[string]any {
 	}
 }
 
+func analyticsPrimaryDedupRole(mode api.PublicDedupMode, amountField api.PublicAmountField, query api.PublicQuery) string {
+	switch mode {
+	case api.PublicDedupModeProject:
+		return "cluster_rep"
+	case api.PublicDedupModeStage:
+		return "stage_rep"
+	default:
+		if query.NoticeType != "" || len(query.NoticeTypes) > 0 {
+			return "stage_rep"
+		}
+		switch amountField {
+		case api.PublicAmountBudget, api.PublicAmountMaxPrice:
+			return "budget_rep"
+		case api.PublicAmountAward:
+			return "award_rep"
+		case api.PublicAmountCandidateBid:
+			return "stage_rep"
+		default:
+			return "cluster_rep"
+		}
+	}
+}
+
+type rawAnalyticsTrend struct {
+	Buckets []struct {
+		KeyAsString  string `json:"key_as_string"`
+		Key          int64  `json:"key"`
+		DocCount     int64  `json:"doc_count"`
+		ProjectCount *struct {
+			Value int64 `json:"value"`
+		} `json:"project_count"`
+		AmountSum *struct {
+			Value *float64 `json:"value"`
+		} `json:"amount_sum"`
+	} `json:"buckets"`
+}
+
+type rawAnalyticsAmountStats struct {
+	Count int64    `json:"count"`
+	Min   *float64 `json:"min"`
+	Max   *float64 `json:"max"`
+	Avg   *float64 `json:"avg"`
+	Sum   *float64 `json:"sum"`
+}
+
+type rawAnalyticsPercentiles struct {
+	Values map[string]*float64 `json:"values"`
+}
+
+type rawAnalyticsScope struct {
+	AmountStats         *rawAnalyticsAmountStats `json:"amount_stats"`
+	AmountPercentiles   *rawAnalyticsPercentiles `json:"amount_percentiles"`
+	TopBuyers           *rawAnalyticsTerms       `json:"top_buyers"`
+	TopWinners          *rawAnalyticsTerms       `json:"top_winners"`
+	TopCandidates       *rawCandidateAgg         `json:"top_candidates"`
+	TopAgencies         *rawAnalyticsTerms       `json:"top_agencies"`
+	TopBrands           *rawAnalyticsTerms       `json:"top_brands"`
+	TopProvinces        *rawAnalyticsTerms       `json:"top_provinces"`
+	TopCities           *rawAnalyticsTerms       `json:"top_cities"`
+	TopCategories       *rawAnalyticsTerms       `json:"top_categories"`
+	TopSemanticTags     *rawAnalyticsTerms       `json:"top_semantic_tags"`
+	StageBreakdown      *rawAnalyticsTerms       `json:"stage_breakdown"`
+	NoticeTypeBreakdown *rawAnalyticsTerms       `json:"notice_type_breakdown"`
+	Trend               *rawAnalyticsTrend       `json:"trend"`
+}
+
 func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string, allowedSources ...[]string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
 	subAggs := map[string]any{
 		"amount_sum":    map[string]any{"sum": map[string]any{"field": amountOSField}},
 		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
 	}
-	aggs := map[string]any{
-		"total_projects":        map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
-		"amount_stats":          map[string]any{"stats": map[string]any{"field": amountOSField}},
-		"amount_percentiles":    map[string]any{"percentiles": map[string]any{"field": amountOSField, "percents": []int{25, 50, 75, 90}}},
-		"top_buyers":            analyticsTermsAgg("buyer.raw", req.TopN, "", "", req.RankBy, subAggs),
-		"top_winners":           analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "winners.raw")),
-		"top_candidates":        nestedCandidateRank1Agg(req.TopN, req.RankBy),
-		"top_agencies":          analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, subAggs),
-		"top_brands":            analyticsTermsAgg("brands.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "brands.raw")),
-		"top_provinces":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, subAggs),
-		"top_cities":            analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", "[0-9]{2}0000", req.RankBy, subAggs),
-		"top_categories":        analyticsTermsAgg("categories", req.TopN, "", "", req.RankBy, subAggs),
-		"top_semantic_tags":     analyticsTermsAgg("semantic_tags.raw", req.TopN, "", "", req.RankBy, subAggs),
-		"stage_breakdown":       analyticsTermsAgg("project_stage", 16, "", "", req.RankBy, subAggs),
-		"notice_type_breakdown": analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, subAggs),
+	dedupAggs := map[string]any{
+		"amount_stats":       map[string]any{"stats": map[string]any{"field": amountOSField}},
+		"amount_percentiles": map[string]any{"percentiles": map[string]any{"field": amountOSField, "percents": []int{25, 50, 75, 90}}},
+		"top_buyers":         analyticsTermsAgg("buyer.raw", req.TopN, "", "", req.RankBy, subAggs),
+		"top_agencies":       analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, subAggs),
+		"top_brands":         analyticsTermsAgg("brands.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "brands.raw")),
+		"top_provinces":      analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, subAggs),
+		"top_cities":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", "[0-9]{2}0000", req.RankBy, subAggs),
+		"top_categories":     analyticsTermsAgg("categories", req.TopN, "", "", req.RankBy, subAggs),
+		"top_semantic_tags":  analyticsTermsAgg("semantic_tags.raw", req.TopN, "", "", req.RankBy, subAggs),
+		"stage_breakdown":    analyticsTermsAgg("project_stage", 16, "", "", req.RankBy, subAggs),
 		"trend": map[string]any{
 			"date_histogram": map[string]any{
 				"field":             "effective_published_at",
@@ -343,6 +420,48 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			},
 			"aggs": subAggs,
 		},
+	}
+	topWinnersAgg := analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "winners.raw"))
+	topCandidatesAgg := nestedCandidateRank1Agg(req.TopN, req.RankBy)
+	noticeTypeBreakdownAgg := analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, subAggs)
+
+	aggs := map[string]any{
+		"total_projects": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+	}
+	dedupMode, _ := normalizeAnalyticsDedupMode(req.DedupMode)
+	if dedupMode == api.PublicDedupModeRaw {
+		for k, v := range dedupAggs {
+			aggs[k] = v
+		}
+		aggs["top_winners"] = topWinnersAgg
+		aggs["top_candidates"] = topCandidatesAgg
+		aggs["notice_type_breakdown"] = noticeTypeBreakdownAgg
+	} else {
+		stageAggs := map[string]any{
+			"notice_type_breakdown": noticeTypeBreakdownAgg,
+		}
+		if dedupMode == api.PublicDedupModeProject {
+			dedupAggs["top_candidates"] = topCandidatesAgg
+		} else {
+			stageAggs["top_candidates"] = topCandidatesAgg
+		}
+		if dedupMode == api.PublicDedupModeAuto && req.Query.NoticeType == "" && len(req.Query.NoticeTypes) == 0 {
+			aggs["award_scope"] = map[string]any{
+				"filter": map[string]any{"term": map[string]any{"dedup_roles": "award_rep"}},
+				"aggs":   map[string]any{"top_winners": topWinnersAgg},
+			}
+		} else {
+			dedupAggs["top_winners"] = topWinnersAgg
+		}
+		primaryRole := analyticsPrimaryDedupRole(dedupMode, req.AmountField, req.Query)
+		aggs["dedup_scope"] = map[string]any{
+			"filter": map[string]any{"term": map[string]any{"dedup_roles": primaryRole}},
+			"aggs":   dedupAggs,
+		}
+		aggs["stage_scope"] = map[string]any{
+			"filter": map[string]any{"term": map[string]any{"dedup_roles": "stage_rep"}},
+			"aggs":   stageAggs,
+		}
 	}
 	var srcFilter []string
 	if len(allowedSources) > 0 {
@@ -378,40 +497,10 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			TotalProjects *struct {
 				Value int64 `json:"value"`
 			} `json:"total_projects"`
-			AmountStats *struct {
-				Count int64    `json:"count"`
-				Min   *float64 `json:"min"`
-				Max   *float64 `json:"max"`
-				Avg   *float64 `json:"avg"`
-				Sum   *float64 `json:"sum"`
-			} `json:"amount_stats"`
-			AmountPercentiles *struct {
-				Values map[string]*float64 `json:"values"`
-			} `json:"amount_percentiles"`
-			TopBuyers           *rawAnalyticsTerms `json:"top_buyers"`
-			TopWinners          *rawAnalyticsTerms `json:"top_winners"`
-			TopCandidates       *rawCandidateAgg   `json:"top_candidates"`
-			TopAgencies         *rawAnalyticsTerms `json:"top_agencies"`
-			TopBrands           *rawAnalyticsTerms `json:"top_brands"`
-			TopProvinces        *rawAnalyticsTerms `json:"top_provinces"`
-			TopCities           *rawAnalyticsTerms `json:"top_cities"`
-			TopCategories       *rawAnalyticsTerms `json:"top_categories"`
-			TopSemanticTags     *rawAnalyticsTerms `json:"top_semantic_tags"`
-			StageBreakdown      *rawAnalyticsTerms `json:"stage_breakdown"`
-			NoticeTypeBreakdown *rawAnalyticsTerms `json:"notice_type_breakdown"`
-			Trend               *struct {
-				Buckets []struct {
-					KeyAsString  string `json:"key_as_string"`
-					Key          int64  `json:"key"`
-					DocCount     int64  `json:"doc_count"`
-					ProjectCount *struct {
-						Value int64 `json:"value"`
-					} `json:"project_count"`
-					AmountSum *struct {
-						Value *float64 `json:"value"`
-					} `json:"amount_sum"`
-				} `json:"buckets"`
-			} `json:"trend"`
+			DedupScope *rawAnalyticsScope `json:"dedup_scope"`
+			StageScope *rawAnalyticsScope `json:"stage_scope"`
+			AwardScope *rawAnalyticsScope `json:"award_scope"`
+			rawAnalyticsScope
 		} `json:"aggregations"`
 	}
 
@@ -449,6 +538,23 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 	}
 
 	ag := result.Aggregations
+	dedupScope := ag.DedupScope
+	if dedupScope == nil {
+		dedupScope = &ag.rawAnalyticsScope
+	}
+	stageScope := ag.StageScope
+	if stageScope == nil {
+		stageScope = &ag.rawAnalyticsScope
+	}
+	awardScope := ag.AwardScope
+	if awardScope == nil {
+		if dedupScope.TopWinners != nil {
+			awardScope = dedupScope
+		} else {
+			awardScope = &ag.rawAnalyticsScope
+		}
+	}
+
 	var totalProjects int64
 	if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
 		totalProjects = ag.TotalProjects.Value
@@ -457,29 +563,41 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		totalProjects = totalObj.Value
 	}
 
+	amountStatsRaw := dedupScope.AmountStats
+	if amountStatsRaw == nil {
+		amountStatsRaw = ag.AmountStats
+	}
+	amountPercentilesRaw := dedupScope.AmountPercentiles
+	if amountPercentilesRaw == nil {
+		amountPercentilesRaw = ag.AmountPercentiles
+	}
 	var stats api.PublicAmountStats
-	if ag.AmountStats != nil && ag.AmountStats.Count > 0 {
-		stats.PricedCount = ag.AmountStats.Count
-		if ag.AmountStats.Sum != nil {
-			if sum, ok := roundCNY(*ag.AmountStats.Sum); ok {
+	if amountStatsRaw != nil && amountStatsRaw.Count > 0 {
+		stats.PricedCount = amountStatsRaw.Count
+		if amountStatsRaw.Sum != nil {
+			if sum, ok := roundCNY(*amountStatsRaw.Sum); ok {
 				stats.SumCNY = sum
 			}
 		}
-		stats.AvgCNY = roundCNYPtr(ag.AmountStats.Avg)
-		stats.MinCNY = roundCNYPtr(ag.AmountStats.Min)
-		stats.MaxCNY = roundCNYPtr(ag.AmountStats.Max)
-		if ag.AmountPercentiles != nil && ag.AmountPercentiles.Values != nil {
-			stats.P25CNY = roundCNYPtr(ag.AmountPercentiles.Values["25.0"])
-			stats.P50CNY = roundCNYPtr(ag.AmountPercentiles.Values["50.0"])
-			stats.P75CNY = roundCNYPtr(ag.AmountPercentiles.Values["75.0"])
-			stats.P90CNY = roundCNYPtr(ag.AmountPercentiles.Values["90.0"])
+		stats.AvgCNY = roundCNYPtr(amountStatsRaw.Avg)
+		stats.MinCNY = roundCNYPtr(amountStatsRaw.Min)
+		stats.MaxCNY = roundCNYPtr(amountStatsRaw.Max)
+		if amountPercentilesRaw != nil && amountPercentilesRaw.Values != nil {
+			stats.P25CNY = roundCNYPtr(amountPercentilesRaw.Values["25.0"])
+			stats.P50CNY = roundCNYPtr(amountPercentilesRaw.Values["50.0"])
+			stats.P75CNY = roundCNYPtr(amountPercentilesRaw.Values["75.0"])
+			stats.P90CNY = roundCNYPtr(amountPercentilesRaw.Values["90.0"])
 		}
 	}
 
+	trendRaw := dedupScope.Trend
+	if trendRaw == nil {
+		trendRaw = ag.Trend
+	}
 	var trend []api.PublicAnalyticsTrendPoint
-	if ag.Trend != nil && len(ag.Trend.Buckets) > 0 {
-		trend = make([]api.PublicAnalyticsTrendPoint, 0, len(ag.Trend.Buckets))
-		for _, b := range ag.Trend.Buckets {
+	if trendRaw != nil && len(trendRaw.Buckets) > 0 {
+		trend = make([]api.PublicAnalyticsTrendPoint, 0, len(trendRaw.Buckets))
+		for _, b := range trendRaw.Buckets {
 			if b.DocCount < 0 {
 				continue
 			}
@@ -521,24 +639,42 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		}
 	}
 
+	pickTerms := func(primary, fallback *rawAnalyticsTerms) *rawAnalyticsTerms {
+		if primary != nil {
+			return primary
+		}
+		return fallback
+	}
+	pickCandidates := func() *rawCandidateAgg {
+		if dedupMode == api.PublicDedupModeProject {
+			if dedupScope.TopCandidates != nil {
+				return dedupScope.TopCandidates
+			}
+		} else if stageScope.TopCandidates != nil {
+			return stageScope.TopCandidates
+		}
+		return ag.TopCandidates
+	}
+
 	return api.PublicAnalyticsResponse{
 		TotalNotices:        totalObj.Value,
 		TotalProjects:       totalProjects,
 		AmountField:         req.AmountField,
 		Interval:            req.Interval,
 		RankBy:              req.RankBy,
+		DedupMode:           dedupMode,
 		AmountStats:         stats,
-		TopBuyers:           convertAnalyticsBuckets(ag.TopBuyers),
-		TopWinners:          convertAnalyticsBuckets(ag.TopWinners),
-		TopCandidates:       convertCandidateAnalyticsBuckets(ag.TopCandidates),
-		TopAgencies:         convertAnalyticsBuckets(ag.TopAgencies),
-		TopBrands:           convertAnalyticsBuckets(ag.TopBrands),
-		TopProvinces:        convertAnalyticsBuckets(ag.TopProvinces),
-		TopCities:           convertAnalyticsBuckets(ag.TopCities),
-		TopCategories:       convertAnalyticsBuckets(ag.TopCategories),
-		TopSemanticTags:     convertAnalyticsBuckets(ag.TopSemanticTags),
-		StageBreakdown:      convertAnalyticsBuckets(ag.StageBreakdown),
-		NoticeTypeBreakdown: convertAnalyticsBuckets(ag.NoticeTypeBreakdown),
+		TopBuyers:           convertAnalyticsBuckets(pickTerms(dedupScope.TopBuyers, ag.TopBuyers)),
+		TopWinners:          convertAnalyticsBuckets(pickTerms(awardScope.TopWinners, ag.TopWinners)),
+		TopCandidates:       convertCandidateAnalyticsBuckets(pickCandidates()),
+		TopAgencies:         convertAnalyticsBuckets(pickTerms(dedupScope.TopAgencies, ag.TopAgencies)),
+		TopBrands:           convertAnalyticsBuckets(pickTerms(dedupScope.TopBrands, ag.TopBrands)),
+		TopProvinces:        convertAnalyticsBuckets(pickTerms(dedupScope.TopProvinces, ag.TopProvinces)),
+		TopCities:           convertAnalyticsBuckets(pickTerms(dedupScope.TopCities, ag.TopCities)),
+		TopCategories:       convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories)),
+		TopSemanticTags:     convertAnalyticsBuckets(pickTerms(dedupScope.TopSemanticTags, ag.TopSemanticTags)),
+		StageBreakdown:      convertAnalyticsBuckets(pickTerms(dedupScope.StageBreakdown, ag.StageBreakdown)),
+		NoticeTypeBreakdown: convertAnalyticsBuckets(pickTerms(stageScope.NoticeTypeBreakdown, ag.NoticeTypeBreakdown)),
 		Trend:               trend,
 	}, probeRefs, nil
 }
@@ -559,14 +695,16 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 	amountField, amountOSField, okAmount := normalizeAnalyticsAmountField(request.AmountField)
 	interval, okInterval := normalizeAnalyticsInterval(request.Interval)
 	rankBy, okRankBy := normalizeAnalyticsRankBy(request.RankBy)
+	dedupMode, okDedupMode := normalizeAnalyticsDedupMode(request.DedupMode)
 	topN, okTopN := normalizeAnalyticsTopN(request.TopN)
-	if !okAmount || !okInterval || !okRankBy || !okTopN || !validPublicQueryFilters(request.Query) {
+	if !okAmount || !okInterval || !okRankBy || !okDedupMode || !okTopN || !validPublicQueryFilters(request.Query) {
 		return api.PublicAnalyticsResponse{}, api.ErrPublicRequest
 	}
 	request.Query.Kind = api.PublicNotice
 	request.AmountField = amountField
 	request.Interval = interval
 	request.RankBy = rankBy
+	request.DedupMode = dedupMode
 	request.TopN = topN
 
 	current, err := a.index.Current(ctx)
@@ -612,6 +750,7 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 			AmountField: request.AmountField,
 			Interval:    request.Interval,
 			RankBy:      request.RankBy,
+			DedupMode:   request.DedupMode,
 		}, nil
 	}
 

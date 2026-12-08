@@ -1,31 +1,24 @@
 """Reconcile current owner versions into a minimal public discovery DTO."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import lru_cache
-import hashlib
-import json
 import re
 import time
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import text
 
 from miaoqia.acquisition.api import ID as SOURCE_ID
 from miaoqia.evidence.api import ProvenanceIntegrityError, Unbound
 from miaoqia.kernel import outbox, payloads
-from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.derivation import fingerprint
 
 from ..api import FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
+from ..domain.clustering import elect_cluster_representatives, project_stage_rank
 from ..domain.notice_projection import (
-    _EPC_TAIL_SERVICE_RE,
-    _JOINT_WORKS_SUP_RE,
-    _WORKS_CONSTRUCTION_EXEMPT_RE,
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
-    _instant_dt,
-    _safe_org_name,
     derive_fallback_project_stage,
     derive_project_effective_deadlines,
     effective_region_code,
@@ -53,96 +46,6 @@ EVENT_SOURCES = {
 }
 MAX_BATCH = 32
 _FACT_ID = re.compile(r"(ntc|pp)_[0-9A-HJKMNP-TV-Z]{26}")
-_PROVINCIAL_MIRROR_GROUPS = {
-    "anhui-ggzy-construction": "anhui-ggzy",
-    "hefei-ggzy-engineer": "anhui-ggzy",
-}
-_MIRROR_PARTNERS = {
-    "anhui-ggzy-construction": "hefei-ggzy-engineer",
-    "hefei-ggzy-engineer": "anhui-ggzy-construction",
-}
-_NATIONAL_MIRROR_SOURCE = "national-public-resources"
-_REGIONAL_GGZY_MIRROR_SOURCES = (
-    "sichuan-ggzy-construction",
-    "anhui-ggzy-construction",
-    "hefei-ggzy-engineer",
-    "beijing-ggzy",
-    "jiangsu-ggzy-construction",
-    "changzhou-ggzy",
-    "suzhou-ggzy-trade",
-    "xuzhou-ggzy",
-    "henan-ggzy-homepage-direct",
-    "hubei-ggzy-construction",
-    "hunan-ggzy-construction",
-    "jiangxi-ggzy-announcements",
-    "shaanxi-ggzy-construction",
-    "shijiazhuang-ggzy-construction",
-    "chongqing-ggzy-trade-014",
-    "luzhou-ggzy-tzgg",
-    "tibet-ggzy-construction",
-    "xinjiang-ggzy-construction",
-    "shanxi-prec",
-    "shenzhen-ggzy",
-    "zhejiang-ggzy",
-    "nanjing-ggzy",
-)
-_REGIONAL_GGZY_MIRROR_SET = frozenset(_REGIONAL_GGZY_MIRROR_SOURCES)
-_MIRROR_ANCILLARY_RE = re.compile(
-    r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
-)
-_MIRROR_BRACKET_RE = re.compile(r"【[^】]*】|\[[^\]]*\]|[（(]\s*第?[一二三四五六七八九十0-9]+次\s*[）)]")
-_MIRROR_STAGE_SUFFIX_RE = re.compile(
-    r"(?:的)?(?:非政府采购|政府采购)?(?:公开|邀请)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|中标候选人|成交候选人|中标结果|成交结果|结果|招标|采购|询价|磋商|谈判|更正|变更|澄清|补遗|答疑|中标|成交|合同|终止|废标|流标|验收)"
-    r"(?:结果)?(?:公告|公示|通知|函)?$|的$"
-)
-_MIRROR_PUNCT_SPACE_RE = re.compile(r"[\s\-—_（）()【】\[\]、，,。.：:;；/／]+")
-_MIRROR_STAGE_RANK = {
-    "intent": 1,
-    "announced": 2,
-    "amended": 3,
-    "candidate_published": 4,
-    "awarded": 5,
-    "terminated": 5,
-    "failed": 5,
-    "contracted": 6,
-    "partially_accepted": 7,
-    "acceptance_failed": 7,
-    "accepted": 7,
-}
-
-
-def _mirror_title_scope(title: str) -> str:
-    t = title or ""
-    if not _MIRROR_ANCILLARY_RE.search(t):
-        return "main"
-    if not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or (_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t)):
-        return "ancillary"
-    return "main"
-
-
-def _mirror_core_title(title: str) -> str:
-    s = _MIRROR_BRACKET_RE.sub("", (title or "").strip())
-    for _ in range(2):
-        nxt = _MIRROR_STAGE_SUFFIX_RE.sub("", s).strip()
-        if nxt == s or not nxt:
-            break
-        s = nxt
-    core = _MIRROR_PUNCT_SPACE_RE.sub("", s)
-    return core if len(core) >= 8 else ""
-
-
-def _mirror_buyer_key(buyer: object) -> str | None:
-    if not isinstance(buyer, dict):
-        return None
-    if isinstance(buyer.get("uscc"), str) and buyer["uscc"].strip():
-        return "uscc:" + buyer["uscc"].strip()
-    raw = buyer.get("name_raw")
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    cleaned = _canon.clean_org_name(raw)
-    if not cleaned:
-        cleaned = re.sub(r"\s+", " ", _canon.to_halfwidth_ascii(raw.strip()))
-    return ("name:" + cleaned) if cleaned else None
 _CURRENT = """
 SELECT f.id, f.object_type, f.current_version, v.content
 FROM dom_facts f JOIN dom_fact_versions v ON (v.fact_id,v.version) = (f.id,f.current_version)
@@ -331,7 +234,7 @@ class Projection:
     def prepare(self, event, *, deadline, after=""):
         name, data = _event(event)
         if after and not (
-            (name == RIGHTS_CHANGED or (name == FACT_UPSERTED and data.get("object_type") == "tendering.procurement_project"))
+            (name == RIGHTS_CHANGED or (name == FACT_UPSERTED and data.get("object_type") in ("tendering.procurement_project", "tendering.notice")))
             and _FACT_ID.fullmatch(after)
         ):
             raise InvalidProjectionEvent("invalid source refresh continuation")
@@ -347,6 +250,8 @@ class Projection:
                     return self._prepare(conn, self._for_fact(conn, data), deadline)
                 if fact_id.startswith("pp_") and data.get("object_type") == "tendering.procurement_project":
                     return self._prepare_project_upsert(conn, data, after, deadline)
+                if fact_id.startswith("ntc_") and data.get("object_type") == "tendering.notice":
+                    return self._prepare_notice_upsert(conn, data, after, deadline)
                 self._lock_facts(conn, (fact_id,), deadline)
                 return self._prepare(conn, self._for_fact(conn, data), deadline)
             self._lock_global(conn, deadline)
@@ -456,6 +361,57 @@ class Projection:
             prepared.next_after = next_after
         return prepared
 
+    def _prepare_notice_upsert(self, conn, data, after, deadline):
+        fact_id = data["fact_id"]
+        has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+        if not has_clusters:
+            self._lock_facts(conn, (fact_id,), deadline)
+            return self._prepare(conn, self._for_fact(conn, data), deadline)
+
+        sibling_ids = conn.execute(
+            text("""
+                SELECT m2.fact_id
+                FROM dom_project_cluster_members m1
+                JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+                WHERE m1.fact_id = :fid
+            """),
+            {"fid": fact_id},
+        ).scalars().all()
+        if after == "" and len(sibling_ids) <= 1:
+            self._lock_facts(conn, (fact_id,), deadline)
+            return self._prepare(conn, self._for_fact(conn, data), deadline)
+
+        all_ids = sorted({fact_id, *(sid for sid in sibling_ids if isinstance(sid, str) and _FACT_ID.fullmatch(sid))})
+        remaining = [fid for fid in all_ids if fid > after]
+        page_size = self.page_size
+        page_ids = remaining[:page_size]
+        next_after = page_ids[-1] if len(remaining) > page_size else None
+
+        self._lock_facts(conn, sorted({fact_id, *page_ids}), deadline)
+        self_rows = self._for_fact(conn, data)
+        if not self_rows:
+            return self._prepare(conn, [], deadline)
+        self_fact = self_rows[0]["content"]
+        try:
+            self_sources = _sources(conn, self_fact)
+        except ProvenanceIntegrityError as exc:
+            raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
+        self_live = bool(self_sources and self_sources <= self._decide(self_sources, deadline).approved)
+        if not self_live:
+            if after == "":
+                return self._prepare(conn, self_rows, deadline)
+            return self._prepare(conn, [], deadline)
+
+        rows = conn.execute(
+            text(_CURRENT + ' WHERE f.id=ANY(:ids) AND f.info_domain=:domain '
+                 'AND f.object_type=ANY(:types) ORDER BY f.id COLLATE "C"'),
+            {"ids": page_ids, "domain": DOMAIN, "types": list(_TYPES)},
+        ).mappings().all()
+        prepared = self._prepare(conn, rows, deadline)
+        if next_after is not None:
+            prepared.next_after = next_after
+        return prepared
+
     def _for_fact(self, conn, data):
         fact_id = data["fact_id"]
         supported = data["info_domain"] == DOMAIN and data["object_type"] in KINDS
@@ -481,13 +437,24 @@ class Projection:
         return [row] if supported else []
 
     def _for_source(self, conn, source_id, *, after, include_new):
-        return conn.execute(text(_CURRENT + """
+        has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+        cluster_branch = (
+            """
+              UNION
+              SELECT m2.fact_id
+              FROM dom_project_cluster_members m1
+              JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+              WHERE m1.source_id = :source
+            """
+            if has_clusters else ""
+        )
+        return conn.execute(text(_CURRENT + f"""
           WHERE f.id IN (
               SELECT fact_id FROM dom_search_projection WHERE source_ids @> ARRAY[:source]::text[]
               UNION
               SELECT r.fact_id FROM dom_version_requirements r
               JOIN dom_facts cf ON (cf.id,cf.current_version)=(r.fact_id,r.version)
-              WHERE :include_new AND (r.closure->'sources') @> jsonb_build_array(jsonb_build_object('source_id', :source))
+              WHERE :include_new AND (r.closure->'sources') @> jsonb_build_array(jsonb_build_object('source_id', :source)){cluster_branch}
           )
           AND f.info_domain=:domain AND f.object_type=ANY(:types)
           AND f.id COLLATE "C" > :after
@@ -497,6 +464,7 @@ class Projection:
 
     def _prepare(self, conn, rows, deadline, *, trigger=None):
         versions, candidates = {}, []
+        notice_ids = []
         for row in rows:
             fact = row["content"]
             fact_id, version = row["id"], row["current_version"]
@@ -509,14 +477,51 @@ class Projection:
             except ProvenanceIntegrityError as exc:
                 raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
             candidates.append((fact, kind, sources))
-        source_ids = frozenset().union(*(groups for _, _, groups in candidates))
-        for mirror_src, partner_src in _MIRROR_PARTNERS.items():
-            if mirror_src in source_ids:
-                source_ids |= {partner_src}
-        if _NATIONAL_MIRROR_SOURCE in source_ids:
-            source_ids |= _REGIONAL_GGZY_MIRROR_SET
-        if source_ids & _REGIONAL_GGZY_MIRROR_SET:
-            source_ids |= {_NATIONAL_MIRROR_SOURCE}
+            if kind == "notice":
+                notice_ids.append(fact_id)
+
+        cluster_id_by_fact: dict[str, str] = {}
+        members_by_cluster: dict[str, list[dict]] = {}
+        cluster_sources: set[str] = set()
+        if notice_ids and conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
+            cluster_rows = conn.execute(
+                text("""
+                    WITH target_clusters AS (
+                        SELECT DISTINCT cluster_id
+                        FROM dom_project_cluster_members
+                        WHERE fact_id = ANY(:fids)
+                    )
+                    SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
+                           k.notice_type, k.completeness_score, k.source_tier,
+                           k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
+                           dv.content->'title'->>'value' AS member_title,
+                           dv.content->'acceptance'->>'result' AS acceptance_result
+                    FROM target_clusters tc
+                    JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = m.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
+                """),
+                {"fids": notice_ids},
+            ).mappings().all()
+            target_set = set(notice_ids)
+            for cr in cluster_rows:
+                rec = dict(cr)
+                rec["project_stage"] = derive_fallback_project_stage({
+                    "notice_type": rec.get("notice_type"),
+                    "title": {"value": rec.pop("member_title", None) or ""},
+                    "acceptance": {"result": rec.pop("acceptance_result", None)},
+                })
+                cid = rec["cluster_id"]
+                members_by_cluster.setdefault(cid, []).append(rec)
+                if rec["fact_id"] in target_set:
+                    cluster_id_by_fact[rec["fact_id"]] = cid
+                if isinstance(rec.get("source_id"), str) and rec["source_id"]:
+                    cluster_sources.add(rec["source_id"])
+
+        source_ids = frozenset().union(*(groups for _, _, groups in candidates)) | frozenset(cluster_sources)
         if trigger is not None:
             source_id, previous = trigger
             source_ids |= {source_id}
@@ -529,7 +534,12 @@ class Projection:
         approved = decision.approved if decision is not None else frozenset()
         for fact, kind, sources in candidates:
             live = bool(sources and sources <= decision.approved)
-            projected = self._record(conn, fact, kind, sources, live, deadline, approved_sources=approved)
+            cid = cluster_id_by_fact.get(fact["id"]) if live and kind == "notice" else None
+            c_info = (cid, members_by_cluster[cid]) if cid and cid in members_by_cluster else None
+            projected = self._record(
+                conn, fact, kind, sources, live, deadline,
+                approved_sources=approved, cluster_info=c_info,
+            )
             if projected:
                 mutations.extend(projected)
                 revisions[fact["id"]] = projected[0]["revision"]
@@ -610,185 +620,7 @@ class Projection:
                     out[f"_effective_{ts_key}"] = ts_val
         return out
 
-    def _resolve_mirror_group(self, conn, fact, sources, approved_sources, current_stage):
-        if len(sources) != 1:
-            return None, None
-        src = next(iter(sources))
-        buyer_key = _mirror_buyer_key(fact.get("buyer"))
-        if buyer_key is None:
-            return None, None
-        raw_title = _wrapped(fact, "title") or ""
-        scope = _mirror_title_scope(raw_title)
-        core_title = _mirror_core_title(raw_title)
-        code = ((fact.get("project_code") or {}).get("value") or "").strip()
-        has_valid_code = bool(code and not is_junk_project_code(code))
-        has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-        buyer_name = _safe_org_name(fact.get("buyer"))
-        fact_obs_dt = _instant_dt(fact.get("observed_at"))
-
-        def _within_window(row_obs: object) -> bool:
-            if fact_obs_dt is None:
-                return True
-            row_dt = _instant_dt(row_obs) if not isinstance(row_obs, datetime) else row_obs
-            if row_dt is None or row_dt.tzinfo is None:
-                return True
-            return abs(row_dt - fact_obs_dt) <= timedelta(days=90)
-
-        def _matching_rows(rows: list[dict]) -> list[dict]:
-            matched: list[dict] = []
-            for row in rows:
-                row_title = row.get("title") or ""
-                if _mirror_title_scope(row_title) != scope or not _within_window(row.get("observed_at")):
-                    continue
-                rc = (row.get("project_code") or "").strip() if isinstance(row.get("project_code"), str) else ""
-                if has_valid_code and rc and rc == code:
-                    matched.append(row)
-                elif core_title and _mirror_core_title(row_title) == core_title:
-                    matched.append(row)
-            return matched
-
-        def _query_partner_rows(psrcs: list[str]) -> list[dict]:
-            if not (has_curr and buyer_name and len(buyer_name.encode("utf-8")) <= 1024 and psrcs):
-                return []
-            bnames = [buyer_name]
-            if "(" in buyer_name or ")" in buyer_name:
-                bnames.append(buyer_name.replace("(", "（").replace(")", "）"))
-            stmt = text("""
-                SELECT source_id, title, project_code, project_stage, observed_at
-                FROM dom_proc_notices_current
-                WHERE buyer_name IS NOT NULL
-                  AND octet_length(buyer_name) <= 1024
-                  AND buyer_name IN :bnames
-                  AND source_id IN :psrcs
-                ORDER BY observed_at DESC
-                LIMIT 50
-            """).bindparams(bindparam("bnames", expanding=True), bindparam("psrcs", expanding=True))
-            return conn.execute(stmt, {"psrcs": list(psrcs), "bnames": bnames}).mappings().all()
-
-        group_name = _PROVINCIAL_MIRROR_GROUPS.get(src)
-        partner_src = _MIRROR_PARTNERS.get(src)
-
-        def _provincial_fact_stage(cand_code: str) -> str | None:
-            if not (partner_src and partner_src in approved_sources and cand_code):
-                return None
-            partner_ns = f"{partner_src}:buyer-project-code"
-            sks = [json.dumps([partner_ns, buyer_key, cand_code], ensure_ascii=False)]
-            if buyer_key.startswith("name:") and ("(" in buyer_key or ")" in buyer_key):
-                legacy_bk = buyer_key.replace("(", "（").replace(")", "）")
-                sks.append(json.dumps([partner_ns, legacy_bk, cand_code], ensure_ascii=False))
-            partner_content = conn.execute(
-                text("""SELECT v.content FROM dom_facts f
-                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                        WHERE f.info_domain = 'INF-PROC'
-                          AND f.object_type = 'tendering.procurement_project'
-                          AND f.source_id = :ns
-                          AND f.source_key IN :sks
-                          AND f.ordinal = 0
-                        LIMIT 1""").bindparams(bindparam("sks", expanding=True)),
-                {"ns": partner_ns, "sks": sks},
-            ).scalar_one_or_none()
-            if isinstance(partner_content, dict):
-                try:
-                    psrc = _sources(conn, partner_content)
-                except ProvenanceIntegrityError:
-                    psrc = frozenset()
-                if psrc and psrc <= approved_sources:
-                    if _mirror_title_scope(_wrapped(partner_content, "title") or "") == scope:
-                        ps = partner_content.get("stage")
-                        return ps if isinstance(ps, str) else None
-            return None
-
-        # Multi-partner national <-> regional GGZY mirror folding takes priority when national & regional both match
-        if src == _NATIONAL_MIRROR_SOURCE:
-            national_partners = [s for s in _REGIONAL_GGZY_MIRROR_SOURCES if s in approved_sources]
-        elif src in _REGIONAL_GGZY_MIRROR_SET and _NATIONAL_MIRROR_SOURCE in approved_sources:
-            national_partners = [_NATIONAL_MIRROR_SOURCE]
-        else:
-            national_partners = []
-        if national_partners:
-            nat_rows = _query_partner_rows(national_partners)
-            nat_matched = _matching_rows(nat_rows)
-            if nat_matched:
-                combined_matched = list(nat_matched)
-                if group_name and partner_src and partner_src in approved_sources:
-                    prov_rows = _query_partner_rows([partner_src])
-                    combined_matched.extend(_matching_rows(prov_rows))
-
-                partner_stage = None
-                valid_codes = {code} if has_valid_code else set()
-                for r in combined_matched:
-                    rc = (r.get("project_code") or "").strip() if isinstance(r.get("project_code"), str) else ""
-                    if rc and not is_junk_project_code(rc):
-                        valid_codes.add(rc)
-                    ps = r.get("project_stage")
-                    if isinstance(ps, str) and _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(
-                        partner_stage or current_stage or "", 0
-                    ):
-                        partner_stage = ps
-
-                if len(valid_codes) == 1:
-                    only_code = next(iter(valid_codes))
-                    if prov_ps := _provincial_fact_stage(only_code):
-                        if _MIRROR_STAGE_RANK.get(prov_ps, 0) > _MIRROR_STAGE_RANK.get(
-                            partner_stage or current_stage or "", 0
-                        ):
-                            partner_stage = prov_ps
-                    digest = hashlib.sha256(f"{buyer_key}|{only_code}".encode("utf-8")).hexdigest()[:16]
-                    return f"grp:ggzy-national:{scope}:{digest}", partner_stage
-                if core_title:
-                    digest = hashlib.sha256(f"{buyer_key}|{core_title}".encode("utf-8")).hexdigest()[:16]
-                    return f"grp:ggzy-national:{scope}:t:{digest}", partner_stage
-
-        if group_name and partner_src and partner_src in approved_sources:
-            partner_rows = _query_partner_rows([partner_src])
-            partner_stage = None
-
-            def _maybe_upgrade_stage(ps: object) -> None:
-                nonlocal partner_stage
-                if isinstance(ps, str) and _MIRROR_STAGE_RANK.get(ps, 0) > _MIRROR_STAGE_RANK.get(
-                    partner_stage or current_stage or "", 0
-                ):
-                    partner_stage = ps
-
-            if not has_valid_code:
-                matched_rows = [
-                    r for r in partner_rows
-                    if core_title and _within_window(r.get("observed_at"))
-                    and _mirror_title_scope(r.get("title") or "") == scope
-                    and _mirror_core_title(r.get("title") or "") == core_title
-                ]
-                if not matched_rows:
-                    return None, None
-                adopted_code = next(
-                    (
-                        str(r["project_code"]).strip()
-                        for r in matched_rows
-                        if isinstance(r.get("project_code"), str) and not is_junk_project_code(r["project_code"])
-                    ),
-                    None,
-                )
-                for r in matched_rows:
-                    _maybe_upgrade_stage(r.get("project_stage"))
-                if adopted_code:
-                    code = adopted_code
-                    digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
-                    group_key = f"grp:{group_name}:{scope}:{digest}"
-                else:
-                    digest = hashlib.sha256(f"{buyer_key}|{core_title}".encode("utf-8")).hexdigest()[:16]
-                    return f"grp:{group_name}:{scope}:t:{digest}", partner_stage
-            else:
-                digest = hashlib.sha256(f"{buyer_key}|{code}".encode("utf-8")).hexdigest()[:16]
-                group_key = f"grp:{group_name}:{scope}:{digest}"
-
-            _maybe_upgrade_stage(_provincial_fact_stage(code))
-            if has_curr and partner_rows:
-                for r in _matching_rows(partner_rows):
-                    _maybe_upgrade_stage(r.get("project_stage"))
-            return group_key, partner_stage
-
-        return None, None
-
-    def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset()):
+    def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset(), cluster_info=None):
         fact_id = fact["id"]
         old = conn.execute(text("SELECT * FROM dom_search_projection WHERE fact_id=:id"),
                            {"id": fact_id}).mappings().one_or_none()
@@ -828,13 +660,40 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
-                mirror_key, partner_stage = self._resolve_mirror_group(
-                    conn, fact, sources, approved_sources, mutation.get("project_stage"),
-                )
-                if mirror_key:
-                    mutation["project_group_key"] = mirror_key
-                if partner_stage:
-                    mutation["project_stage"] = partner_stage
+                if cluster_info is not None:
+                    cluster_id, cluster_members = cluster_info
+                    elected = elect_cluster_representatives(cluster_members, approved_sources)
+                    self_member = next((m for m in cluster_members if m["fact_id"] == fact_id), None)
+                    is_dup = bool(self_member["is_content_dup"]) if self_member else False
+                    self_election = elected["by_fact"].get(fact_id) or {
+                        "is_cluster_rep": not is_dup,
+                        "is_content_dup": is_dup,
+                        "dedup_roles": [],
+                    }
+                    mutation["cluster_id"] = cluster_id
+                    mutation["project_group_key"] = cluster_id
+                    mutation["is_content_dup"] = bool(self_election["is_content_dup"])
+                    mutation["is_cluster_rep"] = bool(self_election["is_cluster_rep"])
+                    mutation["dedup_roles"] = list(self_election["dedup_roles"])
+                    cluster_stage = elected["cluster_stage"]
+                    if isinstance(cluster_stage, str) and project_stage_rank(cluster_stage) > project_stage_rank(
+                        mutation.get("project_stage")
+                    ):
+                        mutation["project_stage"] = cluster_stage
+                    approved_cnt = int(elected["approved_member_count"] or 0)
+                    if "project_notice_count" in mutation:
+                        mutation["project_notice_count"] = max(int(mutation["project_notice_count"]), approved_cnt, 1)
+                    elif approved_cnt >= 2:
+                        mutation["project_notice_count"] = approved_cnt
+                else:
+                    mutation["is_content_dup"] = False
+                    mutation["is_cluster_rep"] = True
+                    fallback_roles = ["cluster_rep", "stage_rep"]
+                    if "budget_cny" in mutation or "max_price_cny" in mutation:
+                        fallback_roles.append("budget_rep")
+                    if "award_amount_cny" in mutation or mutation.get("winners"):
+                        fallback_roles.append("award_rep")
+                    mutation["dedup_roles"] = sorted(fallback_roles)
         texts = ()
         if live and kind == "notice" and self.notice_chunks is not None:
             document = self.notice_chunks.read(

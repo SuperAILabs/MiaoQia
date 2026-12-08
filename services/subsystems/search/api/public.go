@@ -47,6 +47,7 @@ type PublicGroupBy string
 
 const (
 	PublicGroupByProject PublicGroupBy = "project"
+	PublicGroupByNone    PublicGroupBy = "none"
 )
 
 type PublicQuery struct {
@@ -153,6 +154,7 @@ type PublicHitSummary struct {
 	DecisionBrief         string                    `json:"decision_brief,omitempty"`
 	FlexibleAttributes    []PublicFlexibleAttribute `json:"flexible_attributes,omitempty"`
 	PrimaryEvidenceID     string                    `json:"primary_evidence_id,omitempty"`
+	ClusterID             string                    `json:"cluster_id,omitempty"`
 	ProjectID             string                    `json:"project_id,omitempty"`
 	ProjectStage          string                    `json:"project_stage,omitempty"`
 	ProjectNoticeCount    *int64                    `json:"project_notice_count,omitempty"`
@@ -246,11 +248,21 @@ const (
 	PublicRankByAmount   PublicAnalyticsRankBy = "amount"
 )
 
+type PublicDedupMode string
+
+const (
+	PublicDedupModeAuto    PublicDedupMode = "auto"
+	PublicDedupModeProject PublicDedupMode = "project"
+	PublicDedupModeStage   PublicDedupMode = "stage"
+	PublicDedupModeRaw     PublicDedupMode = "raw"
+)
+
 type PublicAnalyticsRequest struct {
 	Query       PublicQuery             `json:"query"`
 	AmountField PublicAmountField       `json:"amount_field,omitempty"`
 	Interval    PublicAnalyticsInterval `json:"interval,omitempty"`
 	RankBy      PublicAnalyticsRankBy   `json:"rank_by,omitempty"`
+	DedupMode   PublicDedupMode         `json:"dedup_mode,omitempty"`
 	TopN        int                     `json:"top_n,omitempty"`
 }
 
@@ -288,6 +300,7 @@ type PublicAnalyticsResponse struct {
 	AmountField         PublicAmountField           `json:"amount_field"`
 	Interval            PublicAnalyticsInterval     `json:"interval"`
 	RankBy              PublicAnalyticsRankBy       `json:"rank_by"`
+	DedupMode           PublicDedupMode             `json:"dedup_mode,omitempty"`
 	AmountStats         PublicAmountStats           `json:"amount_stats"`
 	TopBuyers           []PublicAnalyticsBucket     `json:"top_buyers,omitempty"`
 	TopWinners          []PublicAnalyticsBucket     `json:"top_winners,omitempty"`

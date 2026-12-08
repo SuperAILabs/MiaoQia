@@ -273,6 +273,22 @@ def cluster_notice(
         return {"cluster_id": None, "is_content_dup": False}
 
     fact_id = fact["id"]
+    is_pure_public = (
+        fact.get("classification") == "public"
+        and sorted(fact.get("rights_tags") or ()) == [f"public:{source_id}"]
+    )
+    if not is_pure_public:
+        prev_cid = conn.execute(
+            text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :fid"),
+            {"fid": fact_id},
+        ).scalar_one_or_none()
+        if prev_cid:
+            _advisory_lock_keys(conn, "pcl:", [prev_cid])
+            conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = :fid"), {"fid": fact_id})
+            conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = :fid"), {"fid": fact_id})
+            _recompute_or_delete_cluster(conn, prev_cid)
+        return {"cluster_id": None, "is_content_dup": False}
+
     if project_id is None or effective_pub_at is None:
         cur_row = conn.execute(
             text("""

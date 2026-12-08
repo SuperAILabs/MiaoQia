@@ -591,6 +591,24 @@ func (s *PublicAnalyticsRequest) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.DedupMode.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "dedup_mode",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if value, ok := s.TopN.Get(); ok {
 			if err := func() error {
 				if err := (validate.Int{
@@ -635,6 +653,21 @@ func (s PublicAnalyticsRequestAmountField) Validate() error {
 	case "award":
 		return nil
 	case "candidate_bid":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s PublicAnalyticsRequestDedupMode) Validate() error {
+	switch s {
+	case "auto":
+		return nil
+	case "project":
+		return nil
+	case "stage":
+		return nil
+	case "raw":
 		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
@@ -2398,6 +2431,24 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.DedupMode.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "dedup_mode",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if err := s.AmountStats.Validate(); err != nil {
 			return err
 		}
@@ -2863,6 +2914,21 @@ func (s PublicAnalyticsResponseAmountField) Validate() error {
 	}
 }
 
+func (s PublicAnalyticsResponseDedupMode) Validate() error {
+	switch s {
+	case "auto":
+		return nil
+	case "project":
+		return nil
+	case "stage":
+		return nil
+	case "raw":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
 func (s PublicAnalyticsResponseInterval) Validate() error {
 	switch s {
 	case "day":
@@ -3173,6 +3239,36 @@ func (s *PublicHitSummary) Validate() error {
 	}(); err != nil {
 		failures = append(failures, validate.FieldError{
 			Name:  "region_name",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.ClusterID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     0,
+					MaxLengthSet:  false,
+					Email:         false,
+					Hostname:      false,
+					Regex:         regexMap["^pcl_[0-9A-HJKMNP-TV-Z]{26}$"],
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "cluster_id",
 			Error: err,
 		})
 	}
@@ -4886,6 +4982,8 @@ func (s *PublicSearchRequest) Validate() error {
 func (s PublicSearchRequestGroupBy) Validate() error {
 	switch s {
 	case "project":
+		return nil
+	case "none":
 		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)

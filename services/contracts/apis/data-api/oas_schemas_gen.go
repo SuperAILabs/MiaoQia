@@ -1781,6 +1781,9 @@ type FactBatchRead struct {
 	// 公告有效发布时间与时间来源元数据（以 notice_id
 	// 为键；非公告或无当前投影时不出现）。.
 	NoticeTemporals OptFactBatchReadNoticeTemporals `json:"notice_temporals"`
+	// 跨源持久化项目聚类与代表判定信息（以 notice_id
+	// 为键；仅按当前已授权来源计算，未聚类或非公告时不出现）。.
+	NoticeClusters OptFactBatchReadNoticeClusters `json:"notice_clusters"`
 }
 
 // GetBasis returns the value of Basis.
@@ -1803,6 +1806,11 @@ func (s *FactBatchRead) GetNoticeTemporals() OptFactBatchReadNoticeTemporals {
 	return s.NoticeTemporals
 }
 
+// GetNoticeClusters returns the value of NoticeClusters.
+func (s *FactBatchRead) GetNoticeClusters() OptFactBatchReadNoticeClusters {
+	return s.NoticeClusters
+}
+
 // SetBasis sets the value of Basis.
 func (s *FactBatchRead) SetBasis(val Basis) {
 	s.Basis = val
@@ -1821,6 +1829,24 @@ func (s *FactBatchRead) SetProjectLinks(val OptFactBatchReadProjectLinks) {
 // SetNoticeTemporals sets the value of NoticeTemporals.
 func (s *FactBatchRead) SetNoticeTemporals(val OptFactBatchReadNoticeTemporals) {
 	s.NoticeTemporals = val
+}
+
+// SetNoticeClusters sets the value of NoticeClusters.
+func (s *FactBatchRead) SetNoticeClusters(val OptFactBatchReadNoticeClusters) {
+	s.NoticeClusters = val
+}
+
+// 跨源持久化项目聚类与代表判定信息（以 notice_id
+// 为键；仅按当前已授权来源计算，未聚类或非公告时不出现）。.
+type FactBatchReadNoticeClusters map[string]FactNoticeCluster
+
+func (s *FactBatchReadNoticeClusters) init() FactBatchReadNoticeClusters {
+	m := *s
+	if m == nil {
+		m = map[string]FactNoticeCluster{}
+		*s = m
+	}
+	return m
 }
 
 // 公告有效发布时间与时间来源元数据（以 notice_id
@@ -1851,8 +1877,9 @@ func (s *FactBatchReadProjectLinks) init() FactBatchReadProjectLinks {
 
 // Ref: #/components/schemas/FactBatchRequest
 type FactBatchRequest struct {
-	Basis Basis           `json:"basis"`
-	Items []FactBatchItem `json:"items"`
+	Basis           Basis           `json:"basis"`
+	Items           []FactBatchItem `json:"items"`
+	ApprovedSources []string        `json:"approved_sources"`
 }
 
 // GetBasis returns the value of Basis.
@@ -1865,6 +1892,11 @@ func (s *FactBatchRequest) GetItems() []FactBatchItem {
 	return s.Items
 }
 
+// GetApprovedSources returns the value of ApprovedSources.
+func (s *FactBatchRequest) GetApprovedSources() []string {
+	return s.ApprovedSources
+}
+
 // SetBasis sets the value of Basis.
 func (s *FactBatchRequest) SetBasis(val Basis) {
 	s.Basis = val
@@ -1873,6 +1905,11 @@ func (s *FactBatchRequest) SetBasis(val Basis) {
 // SetItems sets the value of Items.
 func (s *FactBatchRequest) SetItems(val []FactBatchItem) {
 	s.Items = val
+}
+
+// SetApprovedSources sets the value of ApprovedSources.
+func (s *FactBatchRequest) SetApprovedSources(val []string) {
+	s.ApprovedSources = val
 }
 
 // Ref: #/components/schemas/FactHistoryPage
@@ -1983,6 +2020,65 @@ func (s *FactHistoryRequest) SetAfter(val int64) {
 // SetLimit sets the value of Limit.
 func (s *FactHistoryRequest) SetLimit(val int) {
 	s.Limit = val
+}
+
+// Ref: #/components/schemas/FactNoticeCluster
+type FactNoticeCluster struct {
+	ClusterID    string `json:"cluster_id"`
+	ClusterStage string `json:"cluster_stage"`
+	MemberCount  int64  `json:"member_count"`
+	IsContentDup bool   `json:"is_content_dup"`
+	IsClusterRep bool   `json:"is_cluster_rep"`
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *FactNoticeCluster) GetClusterID() string {
+	return s.ClusterID
+}
+
+// GetClusterStage returns the value of ClusterStage.
+func (s *FactNoticeCluster) GetClusterStage() string {
+	return s.ClusterStage
+}
+
+// GetMemberCount returns the value of MemberCount.
+func (s *FactNoticeCluster) GetMemberCount() int64 {
+	return s.MemberCount
+}
+
+// GetIsContentDup returns the value of IsContentDup.
+func (s *FactNoticeCluster) GetIsContentDup() bool {
+	return s.IsContentDup
+}
+
+// GetIsClusterRep returns the value of IsClusterRep.
+func (s *FactNoticeCluster) GetIsClusterRep() bool {
+	return s.IsClusterRep
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *FactNoticeCluster) SetClusterID(val string) {
+	s.ClusterID = val
+}
+
+// SetClusterStage sets the value of ClusterStage.
+func (s *FactNoticeCluster) SetClusterStage(val string) {
+	s.ClusterStage = val
+}
+
+// SetMemberCount sets the value of MemberCount.
+func (s *FactNoticeCluster) SetMemberCount(val int64) {
+	s.MemberCount = val
+}
+
+// SetIsContentDup sets the value of IsContentDup.
+func (s *FactNoticeCluster) SetIsContentDup(val bool) {
+	s.IsContentDup = val
+}
+
+// SetIsClusterRep sets the value of IsClusterRep.
+func (s *FactNoticeCluster) SetIsClusterRep(val bool) {
+	s.IsClusterRep = val
 }
 
 // Ref: #/components/schemas/FactNoticeTemporal
@@ -4076,6 +4172,52 @@ func (o OptDateTime) Get() (v time.Time, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptDateTime) Or(d time.Time) time.Time {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptFactBatchReadNoticeClusters returns new OptFactBatchReadNoticeClusters with value set to v.
+func NewOptFactBatchReadNoticeClusters(v FactBatchReadNoticeClusters) OptFactBatchReadNoticeClusters {
+	return OptFactBatchReadNoticeClusters{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFactBatchReadNoticeClusters is optional FactBatchReadNoticeClusters.
+type OptFactBatchReadNoticeClusters struct {
+	Value FactBatchReadNoticeClusters
+	Set   bool
+}
+
+// IsSet returns true if OptFactBatchReadNoticeClusters was set.
+func (o OptFactBatchReadNoticeClusters) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFactBatchReadNoticeClusters) Reset() {
+	var v FactBatchReadNoticeClusters
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFactBatchReadNoticeClusters) SetTo(v FactBatchReadNoticeClusters) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFactBatchReadNoticeClusters) Get() (v FactBatchReadNoticeClusters, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFactBatchReadNoticeClusters) Or(d FactBatchReadNoticeClusters) FactBatchReadNoticeClusters {
 	if v, ok := o.Get(); ok {
 		return v
 	}

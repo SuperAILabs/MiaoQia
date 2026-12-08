@@ -72,6 +72,10 @@ type PublicMutation struct {
 	Categories            []string
 	Method                string
 	TradingSystem         string
+	ClusterID             string
+	IsContentDup          *bool
+	IsClusterRep          *bool
+	DedupRoles            []string
 	ProjectID             string
 	ProjectGroupKey       string
 	ProjectStage          string
@@ -125,6 +129,10 @@ type publicDocument struct {
 	Categories              []string             `json:"categories,omitempty"`
 	Method                  string               `json:"method,omitempty"`
 	TradingSystem           string               `json:"trading_system,omitempty"`
+	ClusterID               string               `json:"cluster_id,omitempty"`
+	IsContentDup            *bool                `json:"is_content_dup,omitempty"`
+	IsClusterRep            *bool                `json:"is_cluster_rep,omitempty"`
+	DedupRoles              []string             `json:"dedup_roles,omitempty"`
 	ProjectID               string               `json:"project_id,omitempty"`
 	ProjectGroupKey         string               `json:"project_group_key,omitempty"`
 	ProjectStage            string               `json:"project_stage,omitempty"`
@@ -237,6 +245,31 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.Method = m.Method
 		doc.TradingSystem = m.TradingSystem
 		doc.ProjectID = m.ProjectID
+		if m.Ref.Kind == api.PublicNotice {
+			doc.ClusterID = m.ClusterID
+			isDup := false
+			if m.IsContentDup != nil {
+				isDup = *m.IsContentDup
+			}
+			isRep := !isDup
+			if m.IsClusterRep != nil {
+				isRep = *m.IsClusterRep
+			}
+			doc.IsContentDup = &isDup
+			doc.IsClusterRep = &isRep
+			if len(m.DedupRoles) > 0 {
+				doc.DedupRoles = m.DedupRoles
+			} else if m.IsClusterRep == nil && m.ClusterID == "" && !isDup {
+				roles := []string{"cluster_rep", "stage_rep"}
+				if m.BudgetCNY != nil || m.MaxPriceCNY != nil {
+					roles = append(roles, "budget_rep")
+				}
+				if m.AwardAmountCNY != nil || len(m.Winners) > 0 {
+					roles = append(roles, "award_rep")
+				}
+				doc.DedupRoles = roles
+			}
+		}
 		if m.ProjectGroupKey != "" {
 			doc.ProjectGroupKey = m.ProjectGroupKey
 		} else if m.ProjectID != "" {
@@ -320,6 +353,10 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "method": {"type": "keyword"},
 	      "trading_system": {"type": "keyword"},
 	      "project_id": {"type": "keyword"},
+	      "cluster_id": {"type": "keyword"},
+	      "is_content_dup": {"type": "boolean"},
+	      "is_cluster_rep": {"type": "boolean"},
+	      "dedup_roles": {"type": "keyword"},
 	      "project_group_key": {"type": "keyword"},
 	      "project_stage": {"type": "keyword"},
 	      "project_notice_count": {"type": "integer"},

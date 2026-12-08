@@ -119,6 +119,8 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 			byID := make(map[string]dataapi.Fact, len(factSlots))
 			linksByID := make(map[string]dataapi.FactProjectLink)
 			temporalsByID := make(map[string]dataapi.FactNoticeTemporal)
+			clustersByID := make(map[string]dataapi.FactNoticeCluster)
+			allowedSources, _ := a.AllowedPublicSources(ctx)
 			const maxBatch = 64
 			for start := 0; start < len(factSlots) && work.Err() == nil; start += maxBatch {
 				end := min(start+maxBatch, len(factSlots))
@@ -130,7 +132,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 							continue
 						}
 						// Conflicting versions for the same FactID cannot be queried in one batch item.
-						if items, links, temporals, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}); err != nil {
+						if items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}, allowedSources); err != nil {
 							cancel(err)
 							return
 						} else if len(items) > 0 && items[0].ID == s.ref.ID && items[0].Version == s.ver {
@@ -146,6 +148,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 								if nt, ok := temporals[s.ref.ID]; ok {
 									fields.NoticeTemporal = &nt
 								}
+								if nc, ok := clusters[s.ref.ID]; ok {
+									fields.NoticeCluster = &nc
+								}
 								if fields.matches(query, s.ref, a.discovery) {
 									return buildNoticeHit(s.ref, fields)
 								}
@@ -157,7 +162,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 					seenVer[s.ref.ID] = s.ver
 					batchReq = append(batchReq, dataapi.FactBatchItem{FactID: s.ref.ID, Version: s.ver})
 				}
-				items, links, temporals, err := fetchBatchFactsSplit(work, batchReader, batchReq)
+				items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, batchReq, allowedSources)
 				if err != nil {
 					cancel(err)
 					return
@@ -170,6 +175,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				}
 				for fid, nt := range temporals {
 					temporalsByID[fid] = nt
+				}
+				for fid, nc := range clusters {
+					clustersByID[fid] = nc
 				}
 			}
 			for _, s := range factSlots {
@@ -190,6 +198,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				}
 				if nt, ok := temporalsByID[s.ref.ID]; ok {
 					fields.NoticeTemporal = &nt
+				}
+				if nc, ok := clustersByID[s.ref.ID]; ok {
+					fields.NoticeCluster = &nc
 				}
 				if fields.matches(query, s.ref, a.discovery) {
 					hits[s.idx] = buildNoticeHit(s.ref, fields)
@@ -227,19 +238,23 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 	return allowed, nil
 }
 
-func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem) ([]dataapi.Fact, map[string]dataapi.FactProjectLink, map[string]dataapi.FactNoticeTemporal, error) {
+func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem, approvedSources []string) ([]dataapi.Fact, map[string]dataapi.FactProjectLink, map[string]dataapi.FactNoticeTemporal, map[string]dataapi.FactNoticeCluster, error) {
 	if len(items) == 0 {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	basis := dataapi.Basis{View: dataapi.BasisViewCurrent}
 	basis.RecordedCutoff.SetToNull()
-	resp, err := reader.ReadFactsBatch(ctx, dataapi.FactBatchRequest{
+	req := dataapi.FactBatchRequest{
 		Basis: basis,
 		Items: items,
-	})
+	}
+	if len(approvedSources) > 0 {
+		req.ApprovedSources = approvedSources
+	}
+	resp, err := reader.ReadFactsBatch(ctx, req)
 	if err == nil {
 		if resp == nil {
-			return nil, nil, nil, searchapi.ErrPublicUnavailable
+			return nil, nil, nil, nil, searchapi.ErrPublicUnavailable
 		}
 		var links map[string]dataapi.FactProjectLink
 		if rawLinks, ok := resp.ProjectLinks.Get(); ok {
@@ -249,20 +264,24 @@ func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, 
 		if rawTemporals, ok := resp.NoticeTemporals.Get(); ok {
 			temporals = map[string]dataapi.FactNoticeTemporal(rawTemporals)
 		}
-		return resp.Items, links, temporals, nil
+		var clusters map[string]dataapi.FactNoticeCluster
+		if rawClusters, ok := resp.NoticeClusters.Get(); ok {
+			clusters = map[string]dataapi.FactNoticeCluster(rawClusters)
+		}
+		return resp.Items, links, temporals, clusters, nil
 	}
 	var drErr *dataread.Error
 	isTooLarge := (errors.As(err, &drErr) && drErr.Status == http.StatusRequestEntityTooLarge) ||
 		strings.Contains(err.Error(), "exceeds limit")
 	if len(items) > 1 && isTooLarge {
 		mid := len(items) / 2
-		left, leftLinks, leftTemporals, err := fetchBatchFactsSplit(ctx, reader, items[:mid])
+		left, leftLinks, leftTemporals, leftClusters, err := fetchBatchFactsSplit(ctx, reader, items[:mid], approvedSources)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		right, rightLinks, rightTemporals, err := fetchBatchFactsSplit(ctx, reader, items[mid:])
+		right, rightLinks, rightTemporals, rightClusters, err := fetchBatchFactsSplit(ctx, reader, items[mid:], approvedSources)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		mergedLinks := make(map[string]dataapi.FactProjectLink, len(leftLinks)+len(rightLinks))
 		for k, v := range leftLinks {
@@ -278,9 +297,16 @@ func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, 
 		for k, v := range rightTemporals {
 			mergedTemporals[k] = v
 		}
-		return append(left, right...), mergedLinks, mergedTemporals, nil
+		mergedClusters := make(map[string]dataapi.FactNoticeCluster, len(leftClusters)+len(rightClusters))
+		for k, v := range leftClusters {
+			mergedClusters[k] = v
+		}
+		for k, v := range rightClusters {
+			mergedClusters[k] = v
+		}
+		return append(left, right...), mergedLinks, mergedTemporals, mergedClusters, nil
 	}
-	return nil, nil, nil, publicReaderError(err)
+	return nil, nil, nil, nil, publicReaderError(err)
 }
 
 func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.PublicQuery, ref searchapi.PublicRef) (searchapi.PublicHit, error) {
@@ -664,6 +690,7 @@ type publicFactFields struct {
 	} `json:"acceptance"`
 	ProjectLink    *dataapi.FactProjectLink    `json:"-"`
 	NoticeTemporal *dataapi.FactNoticeTemporal `json:"-"`
+	NoticeCluster  *dataapi.FactNoticeCluster  `json:"-"`
 }
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
@@ -2315,6 +2342,20 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 			summary.ProjectNoticeCount = &cnt
 		}
 	}
+	if f.NoticeCluster != nil {
+		summary.ClusterID = f.NoticeCluster.ClusterID
+		if f.NoticeCluster.MemberCount > 0 {
+			if summary.ProjectNoticeCount != nil {
+				if f.NoticeCluster.MemberCount > *summary.ProjectNoticeCount {
+					cnt := f.NoticeCluster.MemberCount
+					summary.ProjectNoticeCount = &cnt
+				}
+			} else if f.NoticeCluster.MemberCount >= 2 {
+				cnt := f.NoticeCluster.MemberCount
+				summary.ProjectNoticeCount = &cnt
+			}
+		}
+	}
 	if stage := f.effectiveProjectStage(); stage != "" {
 		summary.ProjectStage = stage
 	}
@@ -2360,7 +2401,7 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEReserved != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
 		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0 ||
-		s.PrimaryEvidenceID != "" || s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
+		s.PrimaryEvidenceID != "" || s.ClusterID != "" || s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
 }
 
 func validEvidenceID(s string) bool {
@@ -2895,7 +2936,28 @@ func (f publicFactFields) effectivePublishedAtWithProvenance() (time.Time, strin
 	return eff, source, estimated, true
 }
 
-func (f publicFactFields) effectiveProjectStage() string {
+func projectStageRank(stage string) int {
+	switch strings.TrimSpace(stage) {
+	case "intent":
+		return 1
+	case "announced":
+		return 2
+	case "amended":
+		return 3
+	case "candidate_published":
+		return 4
+	case "awarded", "terminated", "failed":
+		return 5
+	case "contracted":
+		return 6
+	case "partially_accepted", "acceptance_failed", "accepted":
+		return 7
+	default:
+		return 0
+	}
+}
+
+func (f publicFactFields) baseProjectStage() string {
 	if f.ProjectLink != nil && f.ProjectLink.Stage != "" {
 		return f.ProjectLink.Stage
 	}
@@ -2934,6 +2996,14 @@ func (f publicFactFields) effectiveProjectStage() string {
 	default:
 		return ""
 	}
+}
+
+func (f publicFactFields) effectiveProjectStage() string {
+	stage := f.baseProjectStage()
+	if f.NoticeCluster != nil && projectStageRank(f.NoticeCluster.ClusterStage) > projectStageRank(stage) {
+		return f.NoticeCluster.ClusterStage
+	}
+	return stage
 }
 
 func (f publicFactFields) effectivePublishedAt() (time.Time, bool) {

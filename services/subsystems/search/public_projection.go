@@ -402,7 +402,7 @@ func continuedPublicEvent(event outbox.Envelope) bool {
 	case "acquisition.source.rights_changed.v1", "entity.merge.applied.v1", "entity.merge.reverted.v1":
 		return true
 	case "domain.fact.upserted.v1":
-		return strings.HasPrefix(event.Subject, "pp_")
+		return strings.HasPrefix(event.Subject, "pp_") || strings.HasPrefix(event.Subject, "ntc_")
 	default:
 		return false
 	}

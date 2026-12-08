@@ -74,6 +74,15 @@ fixtures:
     - op: add
       path: /group_by
       value: project
+  - name: 显式不折叠返回原始公告列表
+    valid: true
+    patch:
+    - op: add
+      path: /group_by
+      value: none
+  - name: 不支持的分组维度
+    valid: false
+    patch: [{op: add, path: /group_by, value: invalid_group}]
   - name: 排除项目阶段不能为空字符串
     valid: false
     patch: [{op: add, path: /query/exclude_project_stages, value: ['']}]
@@ -175,6 +184,9 @@ fixtures:
       path: /candidates
       value: [第一中标候选人有限公司, 第二中标候选人有限公司]
     - op: add
+      path: /cluster_id
+      value: pcl_00000000000000000000000001
+    - op: add
       path: /project_id
       value: pp_00000000000000000000000001
     - op: add
@@ -183,6 +195,9 @@ fixtures:
     - op: add
       path: /project_notice_count
       value: 2
+  - name: 聚类标识前缀错误拒绝
+    valid: false
+    patch: [{op: add, path: /cluster_id, value: pp_00000000000000000000000001}]
   - name: 命中摘要拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]
@@ -237,8 +252,14 @@ fixtures:
       path: /rank_by
       value: amount
     - op: add
+      path: /dedup_mode
+      value: project
+    - op: add
       path: /top_n
       value: 15
+  - name: 不支持的去重口径
+    valid: false
+    patch: [{op: add, path: /dedup_mode, value: invalid_dedup}]
   - name: 头部返回数量不能为 0
     valid: false
     patch: [{op: add, path: /top_n, value: 0}]
@@ -262,6 +283,7 @@ fixtures:
     amount_field: effective
     interval: month
     rank_by: count
+    dedup_mode: auto
     amount_stats:
       priced_count: 703
       sum_cny: 2068714888.98

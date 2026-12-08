@@ -398,7 +398,7 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 		return w
 	}
 
-	valid := `{"query":{"text":"安徽工程","region":"340000","from":"2026-11-19T00:00:00Z","before":"2026-11-20T00:00:00Z"},"page_size":10}`
+	valid := `{"group_by":"none","query":{"text":"安徽工程","region":"340000","from":"2026-11-19T00:00:00Z","before":"2026-11-20T00:00:00Z"},"page_size":10}`
 	invalid := `{"query":{},"page_size":10,"tenant":"forged-tenant"}`
 	expectSearchStatus(t, call(handler, "", valid), http.StatusUnauthorized, "unauthenticated")
 	expectSearchStatus(t, call(handler, token+"tampered", valid), http.StatusUnauthorized, "unauthenticated")
@@ -937,7 +937,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 			Items: []dataapi.Fact{{ID: req.Items[0].FactID, Version: req.Items[0].Version}},
 		}, nil
 	})
-	got, _, _, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}})
+	got, _, _, _, err := fetchBatchFactsSplit(t.Context(), splitOn413, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}, []string{"synthetic"})
 	if err != nil || len(got) != 2 || calls != 3 {
 		t.Fatalf("splitOn413: got=%+v err=%v calls=%d", got, err, calls)
 	}
@@ -947,7 +947,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 		calls++
 		return nil, &dataread.Error{Status: http.StatusServiceUnavailable, Code: "unavailable"}
 	})
-	if _, _, _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
+	if _, _, _, _, err := fetchBatchFactsSplit(t.Context(), noSplit503, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}, []string{"synthetic"}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicUnavailable on 503, got err=%v calls=%d", err, calls)
 	}
 
@@ -956,7 +956,7 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 		calls++
 		return nil, &dataread.Error{Status: http.StatusForbidden, Code: "forbidden"}
 	})
-	if _, _, _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
+	if _, _, _, _, err := fetchBatchFactsSplit(t.Context(), noSplit403, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}, []string{"synthetic"}); !errors.Is(err, searchapi.ErrPublicDenied) || calls != 1 {
 		t.Fatalf("expected 1 call -> ErrPublicDenied on 403, got err=%v calls=%d", err, calls)
 	}
 }
@@ -2905,5 +2905,67 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	}
 	if kylinFact.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Brand: "高密市"}, ref, tierDisc) {
 		t.Fatalf("expected Tier B noise Brand query 高密市 NOT to match kylinFact")
+	}
+}
+
+func TestCommit3BPublicSearchClusterDecodeAndAuthority(t *testing.T) {
+	// Commit 3B: decodePublicMutationPage cluster/dedup fields + notice cluster stage/count authority.
+	page, err := decodePublicMutationPage(strings.NewReader(`{
+		"mutations":[{
+			"ref":{"kind":"notice","domain":"INF-PROC","id":"`+testPublicNotice+`","version":"2"},
+			"revision":2,
+			"withdrawn":false,
+			"source_ids":["anhui-open"],
+			"region":"340000",
+			"notice_type":"award",
+			"title":"测试公告",
+			"cluster_id":"pcl_01JAAAAAAAAAAAAAAAAAAAAA01",
+			"is_content_dup":false,
+			"is_cluster_rep":true,
+			"dedup_roles":["stage_rep","cluster_rep"],
+			"project_stage":"awarded"
+		}]
+	}`), "")
+	if err != nil || len(page.Mutations) != 1 {
+		t.Fatalf("decodePublicMutationPage failed: err=%v page=%+v", err, page)
+	}
+	m := page.Mutations[0]
+	if m.ClusterID != "pcl_01JAAAAAAAAAAAAAAAAAAAAA01" || m.IsContentDup == nil || *m.IsContentDup || m.IsClusterRep == nil || !*m.IsClusterRep ||
+		!slices.Equal(m.DedupRoles, []string{"stage_rep", "cluster_rep"}) {
+		t.Fatalf("unexpected decoded Commit 3B mutation: %+v", m)
+	}
+	if _, err := decodePublicMutationPage(strings.NewReader(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"`+testPublicNotice+`","version":"2"},"revision":2,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"测试公告","dedup_roles":["bogus"]}]}`), ""); err == nil {
+		t.Fatalf("expected invalid dedup_roles to be rejected")
+	}
+	if _, err := decodePublicMutationPage(strings.NewReader(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"`+testPublicNotice+`","version":"2"},"revision":2,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"测试公告","cluster_id":"bad_id"}]}`), ""); err == nil {
+		t.Fatalf("expected invalid cluster_id to be rejected")
+	}
+
+	var clusterFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":2,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"tender","title":{"value":"安徽省医院超声设备招标公告"}
+	}`), &clusterFact); err != nil {
+		t.Fatal(err)
+	}
+	clusterFact.NoticeCluster = &dataapi.FactNoticeCluster{
+		ClusterID:    "pcl_01JAAAAAAAAAAAAAAAAAAAAA01",
+		ClusterStage: "awarded",
+		MemberCount:  3,
+		IsContentDup: false,
+		IsClusterRep: true,
+	}
+	clusterHit := buildNoticeHit(searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "2"}, clusterFact)
+	if clusterHit.Summary.ClusterID != "pcl_01JAAAAAAAAAAAAAAAAAAAAA01" ||
+		clusterHit.Summary.ProjectStage != "awarded" ||
+		clusterHit.Summary.ProjectNoticeCount == nil || *clusterHit.Summary.ProjectNoticeCount != 3 {
+		t.Fatalf("expected cluster stage/count/id on notice hit, got %+v", clusterHit.Summary)
+	}
+	// Verify stage monotonic upgrade never downgrades (cluster_stage=tendering vs own=awarded -> awarded).
+	if got := (publicFactFields{
+		NoticeType:    "award",
+		NoticeCluster: &dataapi.FactNoticeCluster{ClusterStage: "tendering"},
+	}).effectiveProjectStage(); got != "awarded" {
+		t.Fatalf("expected effectiveProjectStage not to downgrade award -> %q", got)
 	}
 }

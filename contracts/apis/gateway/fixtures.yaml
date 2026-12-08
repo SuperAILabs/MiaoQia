@@ -352,6 +352,18 @@ fixtures:
       domain: INF-PROC
       min_amount_cny: 1000000
   cases:
+  - name: 允许显式不按项目折叠
+    valid: true
+    patch:
+    - op: add
+      path: /group_by
+      value: none
+  - name: 不支持的分组枚举
+    valid: false
+    patch:
+    - op: add
+      path: /group_by
+      value: invalid_group
   - name: 页大小超出公共检索上限
     valid: false
     patch:

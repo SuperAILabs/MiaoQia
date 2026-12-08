@@ -663,6 +663,15 @@
             ],
             "type": "string"
           },
+          "dedup_mode": {
+            "enum": [
+              "auto",
+              "project",
+              "stage",
+              "raw"
+            ],
+            "type": "string"
+          },
           "interval": {
             "enum": [
               "day",
@@ -1021,6 +1030,15 @@
           "amount_stats": {
             "$ref": "#/components/schemas/PublicAmountStats"
           },
+          "dedup_mode": {
+            "enum": [
+              "auto",
+              "project",
+              "stage",
+              "raw"
+            ],
+            "type": "string"
+          },
           "indexed_as_of": {
             "format": "date-time",
             "type": "string"
@@ -1249,6 +1267,10 @@
             },
             "maxItems": 8,
             "type": "array"
+          },
+          "cluster_id": {
+            "pattern": "^pcl_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
           },
           "consortium_allowed": {
             "type": "boolean"
@@ -1598,7 +1620,8 @@
           },
           "group_by": {
             "enum": [
-              "project"
+              "project",
+              "none"
             ],
             "type": "string"
           },
@@ -2624,7 +2647,8 @@
         "properties": {
           "group_by": {
             "enum": [
-              "project"
+              "project",
+              "none"
             ],
             "type": "string"
           },

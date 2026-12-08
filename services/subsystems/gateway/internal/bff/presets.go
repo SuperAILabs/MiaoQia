@@ -348,7 +348,7 @@ func validatePresetTemplate(item PresetTemplate) error {
 		return fmt.Errorf("invalid sort %q", item.Sort)
 	}
 	switch item.GroupBy {
-	case "", "project":
+	case "", "project", "none":
 	default:
 		return fmt.Errorf("invalid group_by %q", item.GroupBy)
 	}

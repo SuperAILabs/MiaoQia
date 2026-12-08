@@ -652,6 +652,105 @@ def test_elect_cluster_representatives_failover_and_roles():
     assert failover["cluster_stage"] == "candidate_published"
     assert failover["by_fact"]["ntc_01A00000000000000000000004"]["dedup_roles"] == ["budget_rep", "stage_rep"]
 
+    # Content-dup failover promotion:
+    # 1) Single-stage cluster where canonical (src_a) is revoked & two content dups (src_b tier=3 score=60, src_c tier=4 score=80) remain -> best surviving dup promoted to is_content_dup=False, weaker stays True.
+    single_stage_dups = [
+        {
+            "fact_id": "ntc_01B00000000000000000000001",
+            "source_id": "src-a",
+            "source_tier": 2,
+            "notice_type": "tender",
+            "completeness_score": 90,
+            "has_amount": True,
+            "has_budget": True,
+            "has_award": False,
+            "is_content_dup": False,
+            "effective_pub_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01B00000000000000000000002",
+            "source_id": "src-b",
+            "source_tier": 3,
+            "notice_type": "tender",
+            "completeness_score": 60,
+            "has_amount": True,
+            "has_budget": True,
+            "has_award": False,
+            "is_content_dup": True,
+            "effective_pub_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01B00000000000000000000003",
+            "source_id": "src-c",
+            "source_tier": 4,
+            "notice_type": "tender",
+            "completeness_score": 80,
+            "has_amount": True,
+            "has_budget": True,
+            "has_award": False,
+            "is_content_dup": True,
+            "effective_pub_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+    ]
+    all_single = elect_cluster_representatives(single_stage_dups, frozenset({"src-a", "src-b", "src-c"}))
+    assert all_single["by_fact"]["ntc_01B00000000000000000000001"]["is_content_dup"] is False
+    assert all_single["by_fact"]["ntc_01B00000000000000000000002"]["is_content_dup"] is True
+    assert all_single["by_fact"]["ntc_01B00000000000000000000003"]["is_content_dup"] is True
+
+    promoted_single = elect_cluster_representatives(single_stage_dups, frozenset({"src-b", "src-c"}))
+    assert promoted_single["approved_member_count"] == 1
+    assert promoted_single["rep_fact_id"] == "ntc_01B00000000000000000000003"
+    assert promoted_single["by_fact"]["ntc_01B00000000000000000000003"]["is_content_dup"] is False
+    assert promoted_single["by_fact"]["ntc_01B00000000000000000000003"]["is_cluster_rep"] is True
+    assert set(promoted_single["by_fact"]["ntc_01B00000000000000000000003"]["dedup_roles"]) == {
+        "budget_rep",
+        "cluster_rep",
+        "stage_rep",
+    }
+    assert promoted_single["by_fact"]["ntc_01B00000000000000000000002"]["is_content_dup"] is True
+    assert promoted_single["by_fact"]["ntc_01B00000000000000000000002"]["dedup_roles"] == []
+
+    # 2) Multi-stage cluster: tender has non-dup + dup, award canonical revoked leaving award dup -> award dup promoted even while tender non-dup exists!
+    multi_stage_dups = [
+        single_stage_dups[0],
+        {
+            "fact_id": "ntc_01B00000000000000000000004",
+            "source_id": "src-a",
+            "source_tier": 2,
+            "notice_type": "award",
+            "completeness_score": 95,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "effective_pub_at": datetime(2026, 10, 10, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01B00000000000000000000005",
+            "source_id": "src-b",
+            "source_tier": 3,
+            "notice_type": "award",
+            "completeness_score": 80,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": True,
+            "effective_pub_at": datetime(2026, 10, 10, tzinfo=timezone.utc),
+        },
+    ]
+    # Note: src-a holds award canonical; if src-a revoked, src-b award dup is promoted (is_content_dup=False) even alongside a src-c tender non-dup!
+    multi_promoted = elect_cluster_representatives(
+        [*multi_stage_dups, {**single_stage_dups[2], "is_content_dup": False}],
+        frozenset({"src-b", "src-c"}),
+    )
+    assert multi_promoted["by_fact"]["ntc_01B00000000000000000000005"]["is_content_dup"] is False
+    assert multi_promoted["by_fact"]["ntc_01B00000000000000000000005"]["is_cluster_rep"] is True
+    assert set(multi_promoted["by_fact"]["ntc_01B00000000000000000000005"]["dedup_roles"]) == {
+        "award_rep",
+        "cluster_rep",
+        "stage_rep",
+    }
+
 
 def test_backfill_clusters_dry_run_and_live(plane):
     tender, award = _revisions(plane)

@@ -32,7 +32,14 @@ const (
 )
 
 func validPublicGroupBy(groupBy api.PublicGroupBy) bool {
-	return groupBy == "" || groupBy == api.PublicGroupByProject
+	return groupBy == "" || groupBy == api.PublicGroupByProject || groupBy == api.PublicGroupByNone
+}
+
+func normalizePublicGroupBy(groupBy api.PublicGroupBy) api.PublicGroupBy {
+	if groupBy == api.PublicGroupByNone {
+		return ""
+	}
+	return groupBy
 }
 
 type publicCandidate struct {
@@ -306,7 +313,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	} else if len(must) > 1 {
 		query["must"] = must
 	}
-	var mustNot []any
+	mustNot := []any{term("is_content_dup", true)}
 	for _, kw := range q.ExcludeKeywords {
 		mustNot = append(mustNot, keywordMatchClauseRaw(kw))
 	}
@@ -357,13 +364,27 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		request["search_after"] = after
 	}
 	if isFirstPage {
+		facetTerms := func(field string, size int) map[string]any {
+			termsSpec := map[string]any{"field": field, "size": size}
+			if groupBy != api.PublicGroupByProject {
+				return map[string]any{"terms": termsSpec}
+			}
+			termsSpec["order"] = map[string]string{"project_count": "desc"}
+			termsSpec["shard_size"] = max(size*4, 100)
+			return map[string]any{
+				"terms": termsSpec,
+				"aggs": map[string]any{
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+				},
+			}
+		}
 		aggs := map[string]any{
-			"regions":                map[string]any{"terms": map[string]any{"field": "region", "size": 32}},
-			"notice_types":           map[string]any{"terms": map[string]any{"field": "notice_type", "size": 16}},
-			"procurement_categories": map[string]any{"terms": map[string]any{"field": "procurement_category", "size": 8}},
-			"categories":             map[string]any{"terms": map[string]any{"field": "categories", "size": 24}},
-			"project_stages":         map[string]any{"terms": map[string]any{"field": "project_stage", "size": 16}},
-			"semantic_tags":          map[string]any{"terms": map[string]any{"field": "semantic_tags.raw", "size": 20}},
+			"regions":                facetTerms("region", 32),
+			"notice_types":           facetTerms("notice_type", 16),
+			"procurement_categories": facetTerms("procurement_category", 8),
+			"categories":             facetTerms("categories", 24),
+			"project_stages":         facetTerms("project_stage", 16),
+			"semantic_tags":          facetTerms("semantic_tags.raw", 20),
 		}
 		if groupBy == api.PublicGroupByProject {
 			aggs["project_groups"] = map[string]any{"cardinality": map[string]any{"field": "project_group_key"}}
@@ -372,8 +393,11 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	}
 	type rawAggBuckets struct {
 		Buckets []struct {
-			Key      string `json:"key"`
-			DocCount int64  `json:"doc_count"`
+			Key          string `json:"key"`
+			DocCount     int64  `json:"doc_count"`
+			ProjectCount *struct {
+				Value int64 `json:"value"`
+			} `json:"project_count"`
 		} `json:"buckets"`
 	}
 	var result struct {
@@ -464,7 +488,11 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 				if strings.TrimSpace(b.Key) == "" || b.DocCount < 0 {
 					continue
 				}
-				buckets = append(buckets, api.PublicFacetBucket{Value: b.Key, Count: b.DocCount})
+				count := b.DocCount
+				if groupBy == api.PublicGroupByProject && b.ProjectCount != nil && b.ProjectCount.Value >= 0 {
+					count = min(b.ProjectCount.Value, b.DocCount)
+				}
+				buckets = append(buckets, api.PublicFacetBucket{Value: b.Key, Count: count})
 			}
 			return buckets
 		}
@@ -853,6 +881,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
+	request.GroupBy = normalizePublicGroupBy(request.GroupBy)
 	effectiveSort := normalizePublicSort(request.Sort)
 	binding, err := json.Marshal(struct {
 		Query   api.PublicQuery

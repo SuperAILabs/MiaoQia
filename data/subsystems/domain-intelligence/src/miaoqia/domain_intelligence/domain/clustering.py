@@ -94,6 +94,11 @@ def source_tier_for(source_id: str) -> int:
     return 3
 
 
+def project_stage_rank(stage: str | None) -> int:
+    """Return numeric rank of a project lifecycle stage (higher = further along)."""
+    return _PROJECT_STAGE_RANK.get((stage or "").strip(), 0)
+
+
 def stage_bucket_for(notice_type: str | None) -> str:
     return _STAGE_BUCKET_BY_TYPE.get((notice_type or "").strip(), "opportunity")
 
@@ -263,10 +268,16 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     c_body = candidate.get("body_sha256")
     pub_days = _pub_days_diff(target.get("effective_pub_at"), candidate.get("effective_pub_at"))
 
-    # Tier 0: Exact normalized body SHA-256 (immune to scope classifier quirks when bytes match verbatim)
+    # Tier 0: Exact normalized body SHA-256 (immune to scope classifier quirks when bytes match verbatim;
+    # national tier-4 aggregators bypass fallback-vs-buyer region asymmetry when buyer is compatible)
     if t_body and c_body and t_body == c_body:
-        if (pub_days is None or pub_days <= 60.0) and region_compatible(
+        is_national_agg = target.get("source_tier") == 4 or candidate.get("source_tier") == 4
+        region_ok = region_compatible(
             target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True
+        )
+        if (pub_days is None or pub_days <= 60.0) and (
+            region_ok
+            or (is_national_agg and _buyers_compatible(target.get("buyer_equiv_key"), candidate.get("buyer_equiv_key")))
         ):
             if target.get("subproject_token") and candidate.get("subproject_token") and target["subproject_token"] != candidate["subproject_token"]:
                 return None
@@ -293,13 +304,14 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
 
     title_dice = dice_3gram(target.get("core_title_norm") or "", candidate.get("core_title_norm") or "")
 
-    # Tier 0-near: Body SimHash Hamming <= 3 within same stage_bucket and compatible region
+    # Tier 0-near: Body SimHash Hamming <= 3 within same stage_bucket, compatible buyer and region
     if target.get("stage_bucket") == candidate.get("stage_bucket"):
         hamming = simhash_hamming(int(target["body_simhash"]), int(candidate["body_simhash"]))
         if hamming <= 3 and (pub_days is None or pub_days <= 30.0):
             if region_compatible(target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True):
-                if title_dice >= 0.70 or (
-                    target.get("code_norm") and candidate.get("code_norm") and target["code_norm"] == candidate["code_norm"]
+                if _buyers_compatible(t_buyer, c_buyer) and (
+                    title_dice >= 0.70
+                    or (target.get("code_norm") and candidate.get("code_norm") and target["code_norm"] == candidate["code_norm"])
                 ):
                     return (0, "simhash_near_dup", 0.95)
 
@@ -411,7 +423,7 @@ def elect_cluster_representatives(
       - rep_fact_id: str | None
       - cluster_stage: str | None
       - approved_member_count: int
-      - by_fact: {fact_id: {"is_cluster_rep": bool, "dedup_roles": list[str]}}
+      - by_fact: {fact_id: {"is_cluster_rep": bool, "is_content_dup": bool, "dedup_roles": list[str]}}
     """
     approved = [m for m in members if m.get("source_id") in approved_sources]
     if not approved:
@@ -422,12 +434,44 @@ def elect_cluster_representatives(
             "by_fact": {},
         }
 
-    non_dup = [m for m in approved if not m.get("is_content_dup")]
-    pool = non_dup or approved
-
     def _pub_ts(m: dict) -> float:
         dt = _instant_dt(m.get("effective_pub_at")) if not isinstance(m.get("effective_pub_at"), datetime) else m.get("effective_pub_at")
         return dt.timestamp() if dt is not None else 0.0
+
+    # Sort descending on score metrics, ascending on fact_id tie-breaker
+    def _best(items: list[dict], key_fn) -> dict | None:
+        if not items:
+            return None
+        return max(
+            items,
+            key=lambda m: (*key_fn(m)[:-1], tuple(-ord(ch) for ch in str(key_fn(m)[-1]))),
+        )
+
+    def _stage_key(m: dict) -> tuple:
+        return (
+            1 if m.get("has_amount") else 0,
+            int(m.get("completeness_score") or 0),
+            -int(m.get("source_tier") or 3),
+            _pub_ts(m),
+            "" if m.get("fact_id") is None else m["fact_id"],
+        )
+
+    # Promote the best approved duplicate per notice_type when its canonical sibling is unapproved.
+    effective_dup_by_fact: dict[str, bool] = {}
+    by_nt_all: dict[str, list[dict]] = {}
+    for m in approved:
+        by_nt_all.setdefault(m.get("notice_type") or "tender", []).append(m)
+    for items in by_nt_all.values():
+        if any(not m.get("is_content_dup") for m in items):
+            for m in items:
+                effective_dup_by_fact[m["fact_id"]] = bool(m.get("is_content_dup"))
+        else:
+            winner = _best(items, _stage_key)
+            winner_fid = winner["fact_id"] if winner is not None else None
+            for m in items:
+                effective_dup_by_fact[m["fact_id"]] = m["fact_id"] != winner_fid
+
+    pool = [m for m in approved if not effective_dup_by_fact[m["fact_id"]]]
 
     def _cluster_rep_key(m: dict) -> tuple:
         return (
@@ -437,15 +481,6 @@ def elect_cluster_representatives(
             -int(m.get("source_tier") or 3),
             _pub_ts(m),
             "" if m.get("fact_id") is None else m["fact_id"],
-        )
-
-    # Sort descending on score metrics, ascending on fact_id tie-breaker
-    def _best(items: list[dict], key_fn) -> dict | None:
-        if not items:
-            return None
-        return max(
-            items,
-            key=lambda m: (*key_fn(m)[:-1], tuple(-ord(ch) for ch in str(key_fn(m)[-1]))),
         )
 
     rep_member = _best(pool, _cluster_rep_key)
@@ -465,16 +500,7 @@ def elect_cluster_representatives(
     for m in pool:
         by_nt.setdefault(m.get("notice_type") or "tender", []).append(m)
     for items in by_nt.values():
-        winner = _best(
-            items,
-            lambda m: (
-                1 if m.get("has_amount") else 0,
-                int(m.get("completeness_score") or 0),
-                -int(m.get("source_tier") or 3),
-                _pub_ts(m),
-                m["fact_id"],
-            ),
-        )
+        winner = _best(items, _stage_key)
         if winner is not None:
             roles_by_fact[winner["fact_id"]].add("stage_rep")
 
@@ -507,6 +533,7 @@ def elect_cluster_representatives(
     by_fact = {
         fid: {
             "is_cluster_rep": fid == rep_fact_id,
+            "is_content_dup": effective_dup_by_fact[fid],
             "dedup_roles": sorted(rset),
         }
         for fid, rset in roles_by_fact.items()
@@ -524,6 +551,7 @@ __all__ = [
     "completeness_score_for",
     "elect_cluster_representatives",
     "evaluate_cluster_match",
+    "project_stage_rank",
     "source_tier_for",
     "stage_bucket_for",
 ]

@@ -1087,3 +1087,43 @@ func TestReadNoticeWhitelistAndProjectID(t *testing.T) {
 		t.Fatalf("expected errInvalid for non-INF-PROC notice, got %v", err)
 	}
 }
+
+func TestCommit3BDedupAwardTopAmounts(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	obj, err := p.Resolve(ctx, pp, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil {
+			return
+		}
+		switch fact["id"] {
+		case pp:
+			delete(fact, "award_amount")
+			delete(fact, "lots")
+			fact["stage"] = "awarded"
+		case ntc1:
+			fact["notice_type"] = "award"
+			fact["award_amount"] = map[string]any{"value": "500000.00", "currency": "CNY"}
+			delete(fact, "lots")
+		case ntc2:
+			fact["notice_type"] = "award"
+			fact["award_amount"] = map[string]any{"value": "500000", "currency": "CNY"}
+			delete(fact, "lots")
+		case ntc3:
+			delete(fact, "award_amount")
+			delete(fact, "lots")
+		}
+	}
+	s, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s.Items) != 1 {
+		t.Fatalf("summary failed: %+v err=%v", s, err)
+	}
+	got, _ := s.Items[0]["award_amount"].(map[string]any)
+	if got == nil || got["value"] != "500000" || got["currency"] != "CNY" {
+		t.Fatalf("expected deduplicated award_amount 500000 CNY across ntc1/ntc2, got %+v (summary=%+v)", got, s.Items[0])
+	}
+}

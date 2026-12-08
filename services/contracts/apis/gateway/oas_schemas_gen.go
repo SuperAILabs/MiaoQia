@@ -2836,12 +2836,14 @@ type SearchPresetRequestGroupBy string
 
 const (
 	SearchPresetRequestGroupByProject SearchPresetRequestGroupBy = "project"
+	SearchPresetRequestGroupByNone    SearchPresetRequestGroupBy = "none"
 )
 
 // AllValues returns all SearchPresetRequestGroupBy values.
 func (SearchPresetRequestGroupBy) AllValues() []SearchPresetRequestGroupBy {
 	return []SearchPresetRequestGroupBy{
 		SearchPresetRequestGroupByProject,
+		SearchPresetRequestGroupByNone,
 	}
 }
 
@@ -2849,6 +2851,8 @@ func (SearchPresetRequestGroupBy) AllValues() []SearchPresetRequestGroupBy {
 func (s SearchPresetRequestGroupBy) MarshalText() ([]byte, error) {
 	switch s {
 	case SearchPresetRequestGroupByProject:
+		return []byte(s), nil
+	case SearchPresetRequestGroupByNone:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -2860,6 +2864,9 @@ func (s *SearchPresetRequestGroupBy) UnmarshalText(data []byte) error {
 	switch SearchPresetRequestGroupBy(data) {
 	case SearchPresetRequestGroupByProject:
 		*s = SearchPresetRequestGroupByProject
+		return nil
+	case SearchPresetRequestGroupByNone:
+		*s = SearchPresetRequestGroupByNone
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

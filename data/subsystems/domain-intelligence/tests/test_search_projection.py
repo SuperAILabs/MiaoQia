@@ -127,6 +127,7 @@ def test_exact_dto_for_notice_and_project(plane, export):
     allowed = {
         "ref", "revision", "withdrawn", "source_ids", "identifiers", "region", "notice_type",
         "procurement_category", "categories", "method", "trading_system",
+        "cluster_id", "is_content_dup", "is_cluster_rep", "dedup_roles",
         "project_id", "project_group_key", "project_stage", "project_notice_count",
         "buyer", "agency", "project_owner", "winners", "candidates", "rank1_candidates", "bid_entries",
         "single_source_supplier", "funding_source",
@@ -303,8 +304,9 @@ def test_source_refresh_resumes_bounded_pages_and_retries(plane, export, monkeyp
     assert last.payload["mutations"][0]["withdrawn"]
     assert last.payload["mutations"][0]["ref"]["id"] > cursor
     assert _prepared(handle, {"event": signal, "after": cursor}).payload == last.payload
+    evidence_ev = _events(plane[0], "evidence.extraction.revised.v1")[0]
     with pytest.raises(Problem) as invalid:
-        _prepared(handle, {"event": events[0], "after": cursor})
+        _prepared(handle, {"event": evidence_ev, "after": cursor})
     assert invalid.value.status == 400
 
 
@@ -1016,9 +1018,12 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     nid1 = mut_n1["ref"]["id"]
     pid = mut_n1["project_id"]
     assert pid.startswith("pp_")
-    assert mut_n1["project_group_key"] == pid
+    assert mut_n1["project_group_key"] == mut_n1["cluster_id"]
+    assert mut_n1["project_group_key"].startswith("pcl_")
     assert mut_n1["project_stage"] == "announced"
     assert mut_n1["project_notice_count"] == 1
+    assert mut_n1["is_content_dup"] is False
+    assert mut_n1["is_cluster_rep"] is True
 
     # Add second notice (award -> project stage transitions to awarded with 2 notices)
     rev_n2 = _ingest(plane, "award", [f"public:{SOURCE}"])
@@ -1045,20 +1050,21 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     for m in collected:
         if m["ref"]["kind"] == "notice":
             assert m["project_id"] == pid
-            assert m["project_group_key"] == pid
+            assert m["project_group_key"] == mut_n1["project_group_key"]
             assert m["project_stage"] == "awarded"
             assert m["project_notice_count"] == 2
 
-    # Notice v2 retains project linkage in projection.
+    # Notice v2 retains project linkage and fans out across cluster siblings.
     v2_facts = deepcopy(list(rev_n1.facts))
     v2_facts[0]["title"]["value"] = "更正后的项目化招标公告"
     _materialize(plane, replace(rev_n1, id="exr_" + "2" * 26, facts=tuple(v2_facts)))
     ev_n1_v2 = _facts_events(plane)[-1]
-    mut_n1_v2 = _mutations(handle, ev_n1_v2)[0]
+    monkeypatch.setattr(search_projection, "MAX_BATCH", 32)
+    mut_n1_v2 = next(m for m in _mutations(handle, ev_n1_v2) if m["ref"]["id"] == nid1)
     assert mut_n1_v2["ref"]["id"] == nid1 and mut_n1_v2["ref"]["version"] == "2"
-    assert mut_n1_v2["project_id"] == pid and mut_n1_v2["project_group_key"] == pid
+    assert mut_n1_v2["project_id"] == pid and mut_n1_v2["project_group_key"] == mut_n1["project_group_key"]
 
-    # Unlinked notice falls back project_group_key to its own ntc_ ID without project_id.
+    # Unlinked notice gets its own isolated singleton pcl_ cluster without project_id.
     unlinked_facts = deepcopy(list(rev_n1.facts))
     unlinked_facts[0].pop("project_code", None)
     unlinked_facts[0]["notice_code"] = {**unlinked_facts[0]["title"], "value": "NO-PROJ-CODE-001"}
@@ -1068,23 +1074,28 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     mut_unlinked = _mutations(handle, ev_unlinked)[0]
     assert "project_id" not in mut_unlinked
     assert mut_unlinked["project_stage"] == "announced"
-    assert mut_unlinked["project_group_key"] == mut_unlinked["ref"]["id"]
+    assert mut_unlinked["project_group_key"] == mut_unlinked["cluster_id"]
+    assert mut_unlinked["project_group_key"].startswith("pcl_")
+    assert mut_unlinked["project_group_key"] != mut_n1["project_group_key"]
 
-    # Mixed-provenance pp_* must NOT leak onto public member notice.
+    # Mixed-provenance notice must NOT leak stage or cluster membership onto pure-public notice.
     mix_pub_facts = deepcopy(list(rev_n1.facts))
     mix_pub_facts[0]["project_code"]["value"] = "MIXED-PROV-001"
+    mix_pub_facts[0]["title"]["value"] = "混合来源测试项目招标公告"
     _materialize(plane, replace(rev_n1, id="exr_" + "4" * 26, source_key="mix-pub-key", facts=tuple(mix_pub_facts)))
     ev_mix_pub = _facts_events(plane)[-2]
 
     mix_spec_facts = deepcopy(list(rev_n2.facts))
     mix_spec_facts[0]["project_code"]["value"] = "MIXED-PROV-001"
+    mix_spec_facts[0]["title"]["value"] = "混合来源测试项目中标公告"
     _materialize(plane, replace(rev_n2, id="exr_" + "5" * 26, source_key="mix-spec-key", rights_tags=(f"public:{SOURCE}", "test:special-source"), facts=tuple(mix_spec_facts)))
     ev_mix_pp = _facts_events(plane)[-1]
 
     mut_mix_pub = _mutations(handle, ev_mix_pub)[0]
     assert "project_id" not in mut_mix_pub
     assert mut_mix_pub.get("project_stage") == "announced"
-    assert mut_mix_pub["project_group_key"] == mut_mix_pub["ref"]["id"]
+    assert mut_mix_pub["project_group_key"] == mut_mix_pub["cluster_id"]
+    assert mut_mix_pub["project_group_key"].startswith("pcl_")
     assert _mutations(handle, ev_mix_pp) == []
 
 
@@ -1106,7 +1117,8 @@ def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, e
     assert notice_mut["source_ids"] == [SOURCE]
     assert "project_id" not in notice_mut
     assert notice_mut["project_stage"] == "announced"
-    assert notice_mut["project_group_key"] == notice_mut["ref"]["id"]
+    assert notice_mut["project_group_key"] == notice_mut["cluster_id"]
+    assert notice_mut["project_group_key"].startswith("pcl_")
     assert "budget_cny" not in notice_mut
     assert "max_price_cny" not in notice_mut
     assert "effective_amount_cny" not in notice_mut
@@ -1408,18 +1420,25 @@ def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg
         hefei_notice_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
         anhui_notice_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:anhui-ggzy-construction" in e["data"]["rights_tags"])
 
-        # When BOTH mirrors are approved -> identical grp:anhui-ggzy:main:... key & hefei reconciles stage -> awarded!
+        # When BOTH mirrors are approved -> shared pcl_ cluster key, hefei reconciles stage -> awarded, single cluster_rep!
         both_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["anhui-ggzy-construction", "hefei-ggzy-engineer"])))
-        mut_h = _mutations(both_handle, hefei_notice_ev)[0]
-        mut_a = _mutations(both_handle, anhui_notice_ev)[0]
-        assert mut_h["project_group_key"].startswith("grp:anhui-ggzy:main:")
-        assert mut_h["project_group_key"] == mut_a["project_group_key"]
+        h_id = hefei_notice_ev["data"]["fact_id"]
+        a_id = anhui_notice_ev["data"]["fact_id"]
+        mut_h = next(m for m in _mutations(both_handle, hefei_notice_ev) if m["ref"]["id"] == h_id)
+        mut_a = next(m for m in _mutations(both_handle, anhui_notice_ev) if m["ref"]["id"] == a_id)
+        assert mut_h["cluster_id"].startswith("pcl_")
+        assert mut_h["project_group_key"] == mut_h["cluster_id"] == mut_a["project_group_key"]
         assert mut_h["project_stage"] == "awarded"
+        assert mut_a["is_cluster_rep"] is True
+        assert mut_h["is_cluster_rep"] is False
+        assert mut_h["project_notice_count"] == 2
 
-        # When ONLY hefei is approved -> falls back cleanly to its own pp_ without mirror group leak!
+        # When ONLY hefei is approved -> keeps its own opaque pcl_ key WITHOUT unapproved anhui stage/count leak!
         only_hefei_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer"])))
-        mut_h_only = _mutations(only_hefei_handle, hefei_notice_ev)[0]
-        assert mut_h_only["project_group_key"].startswith("pp_")
+        mut_h_only = next(m for m in _mutations(only_hefei_handle, hefei_notice_ev) if m["ref"]["id"] == h_id)
+        assert mut_h_only["project_group_key"].startswith("pcl_")
+        assert mut_h_only["is_cluster_rep"] is True
+        assert mut_h_only["project_notice_count"] == 1
     finally:
         reader.close()
     assert mut_h_only["project_stage"] == "announced"
@@ -1562,10 +1581,12 @@ def test_wave7b_projection_precision_and_uncoded_anhui_hefei_mirror(plane, pg_fa
         hf_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
 
         both_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["anhui-ggzy-construction", "hefei-ggzy-engineer"])))
-        mut_ah = _mutations(both_handle, ah_ev)[0]
-        mut_hf = _mutations(both_handle, hf_ev)[0]
+        ah_id = ah_ev["data"]["fact_id"]
+        hf_id = hf_ev["data"]["fact_id"]
+        mut_ah = next(m for m in _mutations(both_handle, ah_ev) if m["ref"]["id"] == ah_id)
+        mut_hf = next(m for m in _mutations(both_handle, hf_ev) if m["ref"]["id"] == hf_id)
         assert mut_hf["project_group_key"] == mut_ah["project_group_key"]
-        assert mut_hf["project_group_key"].startswith("grp:anhui-ggzy:main:")
+        assert mut_hf["project_group_key"].startswith("pcl_")
         assert mut_hf["project_stage"] == "awarded"
 
         # Verify partial index dom_proc_notices_current_buyer is usable even with enable_seqscan=off
@@ -1907,9 +1928,11 @@ def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
         f_nat_ah = dict(rev_nat_ah.facts[0])
         f_sc.pop("project_code", None)
         f_nat.pop("project_code", None)
-        # Use distinct buyer on Triangle B so Sichuan pair and Anhui-Hefei-National triangle stay isolated
+        # Use distinct buyer (incl. distinct USCC) and distinct project_code on Triangle B so Pair A and Triangle B stay isolated
         for tri in (f_ah, f_hf, f_nat_ah):
-            tri["buyer"] = {**tri["buyer"], "name_raw": "安徽省江山测试水务公司"}
+            tri["buyer"] = {k: v for k, v in tri["buyer"].items() if k != "uscc"} | {"name_raw": "安徽省江山测试水务公司"}
+            tri["location"] = {"code": "340100", "prov": dict(tri["title"]["prov"])}
+        f_ah["project_code"] = {**f_ah["project_code"], "value": "TRI-B-AH-2026-009"}
         f_hf.pop("project_code", None)
         f_nat_ah.pop("project_code", None)
         _materialize(plane, replace(rev_sc, facts=(f_sc,)))
@@ -1928,24 +1951,33 @@ def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
         assert len(nat_evs) == 2
         nat_ev, nat_ah_ev = nat_evs
 
-        # 1. Fail-closed when national-public-resources is unapproved: sichuan does NOT emit grp:ggzy-national
+        sc_id = sc_ev["data"]["fact_id"]
+        ah_id = ah_ev["data"]["fact_id"]
+        hf_id = hf_ev["data"]["fact_id"]
+        nat_id = nat_ev["data"]["fact_id"]
+        nat_ah_id = nat_ah_ev["data"]["fact_id"]
+
+        # 1. Fail-closed when national-public-resources is unapproved: sichuan keeps opaque pcl_ key with no unapproved count leak
         only_sc = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["sichuan-ggzy-construction"])))
-        mut_sc_only = _mutations(only_sc, sc_ev)[0]
-        assert mut_sc_only["project_group_key"].startswith("ntc_")
+        mut_sc_only = next(m for m in _mutations(only_sc, sc_ev) if m["ref"]["id"] == sc_id)
+        assert mut_sc_only["project_group_key"].startswith("pcl_")
+        assert mut_sc_only["is_cluster_rep"] is True
+        assert "project_notice_count" not in mut_sc_only
 
         # 2. Uncoded Pair A (sichuan <-> national) + Combined 3-way Triangle B (anhui coded + hefei uncoded + national uncoded)
         all_nat = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["sichuan-ggzy-construction", "national-public-resources", "anhui-ggzy-construction", "hefei-ggzy-engineer"])))
-        mut_sc = _mutations(all_nat, sc_ev)[0]
-        mut_nat = _mutations(all_nat, nat_ev)[0]
-        assert mut_sc["project_group_key"].startswith("grp:ggzy-national:main:t:")
+        mut_sc = next(m for m in _mutations(all_nat, sc_ev) if m["ref"]["id"] == sc_id)
+        mut_nat = next(m for m in _mutations(all_nat, nat_ev) if m["ref"]["id"] == nat_id)
+        assert mut_sc["project_group_key"].startswith("pcl_")
         assert mut_sc["project_group_key"] == mut_nat["project_group_key"]
+        assert mut_sc["project_notice_count"] == 2
 
-        mut_ah = _mutations(all_nat, ah_ev)[0]
-        mut_hf = _mutations(all_nat, hf_ev)[0]
-        mut_nat_ah = _mutations(all_nat, nat_ah_ev)[0]
-        assert mut_ah["project_group_key"].startswith("grp:ggzy-national:main:")
-        assert not mut_ah["project_group_key"].startswith("grp:ggzy-national:main:t:")
+        mut_ah = next(m for m in _mutations(all_nat, ah_ev) if m["ref"]["id"] == ah_id)
+        mut_hf = next(m for m in _mutations(all_nat, hf_ev) if m["ref"]["id"] == hf_id)
+        mut_nat_ah = next(m for m in _mutations(all_nat, nat_ah_ev) if m["ref"]["id"] == nat_ah_id)
+        assert mut_ah["project_group_key"].startswith("pcl_")
         assert mut_ah["project_group_key"] == mut_hf["project_group_key"] == mut_nat_ah["project_group_key"]
+        assert mut_ah["project_group_key"] != mut_sc["project_group_key"]
         assert mut_hf["project_stage"] == "awarded"
     finally:
         reader.close()
@@ -2101,3 +2133,170 @@ def test_commit2b_tier_abc_brand_isolation_and_specs_retention():
     for dropped in ("高密市", "北京市", "国产", "按附件要求"):
         assert dropped not in meta["brands"]
         assert dropped not in meta["item_specs"]
+
+
+def test_commit3b_rights_changed_cluster_failover_and_ntc_fanout_and_batch_clusters(plane, pg_factory):
+    """Commit 3B: RIGHTS_CHANGED cluster sibling failover, ntc_ fanout pagination, and owner-rights-verified notice_clusters_batch."""
+    from miaoqia.domain_intelligence.application import queries as dom_queries, read_transport
+
+    dsns, operator_dsn = pg_factory(), pg_factory()
+    db.migrate(dsns["owner"], ACQ_MIGRATIONS)
+    reader_name = urlsplit(dsns["app"]).username
+    operator_name = urlsplit(operator_dsn["app"]).username
+    provision(dsns["owner"], reader_name, operator_name)
+    with psycopg.connect(dsns["owner"]) as conn:
+        for sid in ("hefei-ggzy-engineer", "anhui-ggzy-construction"):
+            conn.execute("INSERT INTO acq_sources(source_id,handler,access) VALUES (%s,'test:Handler','{}')", (sid,))
+    reader = Registry(dsns["app"])
+    operator = Registry(dsns["app"].replace(reader_name + ":", operator_name + ":"))
+    try:
+        with reqctx.use(CTX):
+            reader.ensure_reader()
+
+        art_hf = replace(
+            corpus_artifact(CORPUS / "official-building-tender-20261026"),
+            source_id="hefei-ggzy-engineer",
+            source_key="c3b-hf-1",
+            rights_tags=["public:hefei-ggzy-engineer"],
+        )
+        art_ah = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="anhui-ggzy-construction",
+            source_key="c3b-ah-1",
+            rights_tags=["public:anhui-ggzy-construction"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rh = plane[2].ingest(conn, art_hf).revisions[0]
+            ra = plane[2].ingest(conn, art_ah).revisions[0]
+        _materialize(plane, plane[3].extractions.revision(rh))
+        _materialize(plane, plane[3].extractions.revision(ra))
+
+        events = _facts_events(plane)
+        hf_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
+        ah_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:anhui-ggzy-construction" in e["data"]["rights_tags"])
+        hf_id, ah_id = hf_ev["data"]["fact_id"], ah_ev["data"]["fact_id"]
+
+        # 1. ntc_ cluster fan-out pagination when page_size == 1 (notice_chunks enabled)
+        class _EmptyChunks:
+            def read(self, ref, allow, *, deadline):
+                class _Doc:
+                    spans = ()
+                return _Doc()
+
+        policy = RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer", "anhui-ggzy-construction"])
+        paged_handle = route(owner(plane[1], policy, notice_chunks=_EmptyChunks()))
+        ordered_pair = sorted([hf_id, ah_id])
+        pages = []
+        after = ""
+        while True:
+            body = {"event": ah_ev, "after": after} if after else ah_ev
+            prep = _prepared(paged_handle, body)
+            assert len(prep.payload["mutations"]) == 1
+            pages.append(prep.payload["mutations"][0])
+            prep.before_send(time.monotonic() + 5)
+            after = prep.payload.get("next_after") or ""
+            if not after:
+                break
+        assert [m["ref"]["id"] for m in pages] == ordered_pair
+
+        # 2. Both approved -> anhui is cluster_rep, hefei sees project_stage='awarded' and is_cluster_rep=False
+        both_handle = route(owner(plane[1], policy))
+        muts_before = {m["ref"]["id"]: m for m in _mutations(both_handle, ah_ev)}
+        assert muts_before[ah_id]["is_cluster_rep"] is True
+        assert muts_before[hf_id]["is_cluster_rep"] is False
+        assert muts_before[hf_id]["project_stage"] == "awarded"
+
+        # 3. Revoke anhui-ggzy-construction -> RIGHTS_CHANGED sweep re-projects BOTH anhui (withdrawn) AND hefei (failover rep)
+        with reqctx.use(CTX):
+            epoch = operator.command(
+                {"action": "revoke_public", "source_id": "anhui-ggzy-construction", "expected_epoch": 0},
+                "fixture-operator",
+                "commit3b-failover-test",
+            )
+        with psycopg.connect(dsns["owner"]) as conn:
+            ((revoke_ev,),) = conn.execute(
+                """
+                SELECT envelope FROM kernel_outbox WHERE topic='public.acquisition'
+                  AND partition_key=%s AND envelope->'data'->>'rights_version'=%s
+                """,
+                ("anhui-ggzy-construction", str(epoch)),
+            ).fetchall()
+
+        approved_sources = {"hefei-ggzy-engineer", "anhui-ggzy-construction"}
+
+        def admit_batch(op, inputs, deadline):
+            srcs = {g["source_id"] for g in inputs}
+            if not srcs <= approved_sources:
+                raise PermissionError("source denied")
+            snapshot_set = frozenset(srcs)
+            def confirm(rem):
+                if not snapshot_set <= approved_sources:
+                    raise PermissionError("revoked before send")
+            return confirm
+
+        fact_queries = dom_queries.Queries(
+            plane[1],
+            allowed=lambda tags, purpose: True,
+            provenance=evidence.source_requirements(plane[0]),
+        )
+        handlers = {
+            path: fn
+            for path, (_op, fn) in read_transport.routes(
+                fact_queries,
+                evidence=None,
+                admit=admit_batch,
+                evidence_groups=lambda *_: (),
+            ).items()
+        }
+        batch_fn = handlers["/internal/v1/data/get-facts-batch"]
+        user_ctx = reqctx.Context(reqctx.Principal("u1", "user"), "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", "cell-01", "interactive")
+
+        # 4a. Forged approved_sources containing an unapproved/unknown source does NOT bypass owner admit()
+        approved_sources = {"hefei-ggzy-engineer"}
+        with reqctx.use(user_ctx):
+            res_only_hf = batch_fn(
+                {
+                    "basis": {"view": "current", "recorded_cutoff": None},
+                    "items": [{"fact_id": hf_id, "version": 1}],
+                    "approved_sources": ["hefei-ggzy-engineer", "anhui-ggzy-construction", "forged-source"],
+                },
+                time.monotonic() + 5,
+            )
+            res_only_hf.before_send(time.monotonic() + 5)
+            nc_only_hf = res_only_hf.payload["notice_clusters"][hf_id]
+            assert nc_only_hf["cluster_stage"] == "announced"
+            assert nc_only_hf["member_count"] == 1
+            assert nc_only_hf["is_cluster_rep"] is True
+
+        # 4b. When anhui IS approved -> notice_clusters upgrades hefei stage to awarded & revoking anhui before send fails closed
+        approved_sources = {"hefei-ggzy-engineer", "anhui-ggzy-construction"}
+        with reqctx.use(user_ctx):
+            res_both = batch_fn(
+                {
+                    "basis": {"view": "current", "recorded_cutoff": None},
+                    "items": [{"fact_id": hf_id, "version": 1}],
+                    "approved_sources": ["anhui-ggzy-construction", "hefei-ggzy-engineer"],
+                },
+                time.monotonic() + 5,
+            )
+            nc_both = res_both.payload["notice_clusters"][hf_id]
+            assert nc_both["cluster_stage"] == "awarded"
+            assert nc_both["member_count"] == 2
+            assert nc_both["is_cluster_rep"] is False
+            approved_sources = {"hefei-ggzy-engineer"}
+            with pytest.raises(PermissionError):
+                res_both.before_send(time.monotonic() + 5)
+
+        # Verify RIGHTS_CHANGED sweep with anhui revoked promotes hefei back to cluster_rep + announced
+        handle_after_revoke = route(owner(plane[1], policy))
+        sweep_muts = {m["ref"]["id"]: m for m in _mutations(handle_after_revoke, revoke_ev)}
+        assert sweep_muts[ah_id]["withdrawn"] is True
+        assert sweep_muts[hf_id]["withdrawn"] is False
+        assert sweep_muts[hf_id]["is_content_dup"] is False
+        assert sweep_muts[hf_id]["is_cluster_rep"] is True
+        assert sweep_muts[hf_id]["project_stage"] == "announced"
+        assert "cluster_rep" in sweep_muts[hf_id]["dedup_roles"]
+        assert sweep_muts[hf_id]["project_notice_count"] == 1
+    finally:
+        operator.close()
+        reader.close()

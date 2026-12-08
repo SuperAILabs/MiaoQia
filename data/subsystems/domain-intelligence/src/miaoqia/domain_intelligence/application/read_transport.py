@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from datetime import datetime
 import re
 
-from miaoqia.acquisition.api import DISPLAYS, inputs as source_inputs
+from miaoqia.acquisition.api import DISPLAYS, ID as SOURCE_ID, inputs as source_inputs
 from miaoqia.evidence.api import Unbound
 from miaoqia.evidence.api.chunks import MAX_NOTICE_CHUNKS
 from miaoqia.kernel import reqctx
@@ -241,13 +241,25 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             deadline)
 
     def get_facts_batch(body, deadline):
-        body = closed(body, {"basis", "items"})
+        if not isinstance(body, dict) or not {"basis", "items"} <= set(body) <= {"basis", "items", "approved_sources"}:
+            raise ValueError("invalid object")
         basis = _basis(body["basis"])
         if basis.view != "current":
             raise ValueError("batch read requires current basis")
         raw_items = body["items"]
         if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 64:
             raise ValueError("batch items must have length 1..64")
+        requested_approved: frozenset[str] | None = None
+        if "approved_sources" in body and body["approved_sources"] is not None:
+            raw_approved = body["approved_sources"]
+            if not isinstance(raw_approved, list) or len(raw_approved) > 256:
+                raise ValueError("approved_sources must be a list of <= 256 strings")
+            validated_approved: list[str] = []
+            for src in raw_approved:
+                if not isinstance(src, str) or not SOURCE_ID.fullmatch(src):
+                    raise ValueError("invalid approved source_id")
+                validated_approved.append(src)
+            requested_approved = frozenset(validated_approved)
         seen_versions: dict[str, int] = {}
         pairs_req: list[tuple[str, int]] = []
         for entry in raw_items:
@@ -312,6 +324,48 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             except (ValueError, TypeError):
                 raise Problem(503) from None
 
+        notice_clusters: dict[str, dict] = {}
+        if (
+            loaded
+            and hasattr(facts, "cluster_sibling_sources_batch")
+            and hasattr(facts, "notice_clusters_batch")
+        ):
+            loaded_facts = [fact for fact, _ in loaded]
+            admitted_public_sources = {
+                g["source_id"]
+                for g in unique_groups
+                if set(g.get("tags", ())) == {f"public:{g['source_id']}"}
+            }
+            verified_sources = set(admitted_public_sources)
+            if requested_approved is not None:
+                verified_sources &= requested_approved
+            try:
+                sibling_sources = facts.cluster_sibling_sources_batch(loaded_facts, deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+            candidate_extra = sibling_sources - admitted_public_sources
+            if requested_approved is not None:
+                candidate_extra &= requested_approved
+            for sid in sorted(candidate_extra):
+                try:
+                    extra_confirm = admit(
+                        "data.get_facts_batch",
+                        [{"source_id": sid, "tags": [f"public:{sid}"]}],
+                        deadline,
+                    )
+                except PermissionError:
+                    continue
+                confirmations.append(extra_confirm)
+                verified_sources.add(sid)
+            try:
+                notice_clusters = facts.notice_clusters_batch(
+                    loaded_facts,
+                    approved_sources=frozenset(verified_sources),
+                    deadline=deadline,
+                )
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+
         def confirm_all(remaining_deadline):
             for confirm_fn in confirmations:
                 confirm_fn(remaining_deadline)
@@ -321,6 +375,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             payload["project_links"] = project_links
         if notice_temporals:
             payload["notice_temporals"] = notice_temporals
+        if notice_clusters:
+            payload["notice_clusters"] = notice_clusters
         return PreparedResponse(payload, confirm_all)
 
     def history(body, deadline):

@@ -510,13 +510,20 @@ func TestLoadSearchPresetsRejectsInvalidDirsAndMalformedYAML(t *testing.T) {
 		t.Fatalf("expected valid query.kind 'entity', got len=%d err=%v", len(loaded), err)
 	}
 
-	// Invalid group_by and invalid exclude_project_stages rejected.
-	badGroupBy := makePack(
+	// Valid group_by='none' accepted; invalid group_by and invalid exclude_project_stages rejected.
+	noneGroupBy := makePack(
 		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
 		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      group_by: none\n      page_size: 20\n",
 	)
+	if loaded, err := LoadSearchPresets(noneGroupBy); err != nil || len(loaded) != 1 || loaded[0].GroupBy != "none" {
+		t.Fatalf("expected valid group_by 'none', got len=%d err=%v", len(loaded), err)
+	}
+	badGroupBy := makePack(
+		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",
+		"search_presets:\n  id: SPR-X\n  version: 0.1.0\n  items:\n    - id: SP-X-1\n      order: 1\n      name: x\n      say: x\n      objective: O\n      roles: [R]\n      tier: primary\n      sort: relevance\n      group_by: invalid_group\n      page_size: 20\n",
+	)
 	if _, err := LoadSearchPresets(badGroupBy); err == nil {
-		t.Fatal("expected error for invalid group_by 'none'")
+		t.Fatal("expected error for invalid group_by 'invalid_group'")
 	}
 	badStage := makePack(
 		"pack:\n  provides:\n    search_presets: [search_presets.yaml]\n",

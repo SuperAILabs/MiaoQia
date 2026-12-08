@@ -349,6 +349,39 @@ func (s *OptPublicAnalyticsRequestAmountField) UnmarshalJSON(data []byte) error 
 	return s.Decode(d)
 }
 
+// Encode encodes PublicAnalyticsRequestDedupMode as json.
+func (o OptPublicAnalyticsRequestDedupMode) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicAnalyticsRequestDedupMode from json.
+func (o *OptPublicAnalyticsRequestDedupMode) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicAnalyticsRequestDedupMode to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicAnalyticsRequestDedupMode) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicAnalyticsRequestDedupMode) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes PublicAnalyticsRequestInterval as json.
 func (o OptPublicAnalyticsRequestInterval) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -444,6 +477,39 @@ func (s OptPublicAnalyticsRequestRankBy) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptPublicAnalyticsRequestRankBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicAnalyticsResponseDedupMode as json.
+func (o OptPublicAnalyticsResponseDedupMode) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicAnalyticsResponseDedupMode from json.
+func (o *OptPublicAnalyticsResponseDedupMode) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicAnalyticsResponseDedupMode to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicAnalyticsResponseDedupMode) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicAnalyticsResponseDedupMode) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -1406,6 +1472,12 @@ func (s *PublicAnalyticsRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.DedupMode.Set {
+			e.FieldStart("dedup_mode")
+			s.DedupMode.Encode(e)
+		}
+	}
+	{
 		if s.TopN.Set {
 			e.FieldStart("top_n")
 			s.TopN.Encode(e)
@@ -1413,12 +1485,13 @@ func (s *PublicAnalyticsRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsRequest = [5]string{
+var jsonFieldsNameOfPublicAnalyticsRequest = [6]string{
 	0: "query",
 	1: "amount_field",
 	2: "interval",
 	3: "rank_by",
-	4: "top_n",
+	4: "dedup_mode",
+	5: "top_n",
 }
 
 // Decode decodes PublicAnalyticsRequest from json.
@@ -1469,6 +1542,16 @@ func (s *PublicAnalyticsRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"rank_by\"")
+			}
+		case "dedup_mode":
+			if err := func() error {
+				s.DedupMode.Reset()
+				if err := s.DedupMode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"dedup_mode\"")
 			}
 		case "top_n":
 			if err := func() error {
@@ -1578,6 +1661,50 @@ func (s PublicAnalyticsRequestAmountField) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicAnalyticsRequestAmountField) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicAnalyticsRequestDedupMode as json.
+func (s PublicAnalyticsRequestDedupMode) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicAnalyticsRequestDedupMode from json.
+func (s *PublicAnalyticsRequestDedupMode) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicAnalyticsRequestDedupMode to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicAnalyticsRequestDedupMode(v) {
+	case PublicAnalyticsRequestDedupModeAuto:
+		*s = PublicAnalyticsRequestDedupModeAuto
+	case PublicAnalyticsRequestDedupModeProject:
+		*s = PublicAnalyticsRequestDedupModeProject
+	case PublicAnalyticsRequestDedupModeStage:
+		*s = PublicAnalyticsRequestDedupModeStage
+	case PublicAnalyticsRequestDedupModeRaw:
+		*s = PublicAnalyticsRequestDedupModeRaw
+	default:
+		*s = PublicAnalyticsRequestDedupMode(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicAnalyticsRequestDedupMode) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicAnalyticsRequestDedupMode) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -2937,6 +3064,12 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 		s.RankBy.Encode(e)
 	}
 	{
+		if s.DedupMode.Set {
+			e.FieldStart("dedup_mode")
+			s.DedupMode.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("amount_stats")
 		s.AmountStats.Encode(e)
 	}
@@ -3062,26 +3195,27 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsResponse = [19]string{
+var jsonFieldsNameOfPublicAnalyticsResponse = [20]string{
 	0:  "indexed_as_of",
 	1:  "total_notices",
 	2:  "total_projects",
 	3:  "amount_field",
 	4:  "interval",
 	5:  "rank_by",
-	6:  "amount_stats",
-	7:  "top_buyers",
-	8:  "top_winners",
-	9:  "top_candidates",
-	10: "top_agencies",
-	11: "top_brands",
-	12: "top_provinces",
-	13: "top_cities",
-	14: "top_categories",
-	15: "top_semantic_tags",
-	16: "stage_breakdown",
-	17: "notice_type_breakdown",
-	18: "trend",
+	6:  "dedup_mode",
+	7:  "amount_stats",
+	8:  "top_buyers",
+	9:  "top_winners",
+	10: "top_candidates",
+	11: "top_agencies",
+	12: "top_brands",
+	13: "top_provinces",
+	14: "top_cities",
+	15: "top_categories",
+	16: "top_semantic_tags",
+	17: "stage_breakdown",
+	18: "notice_type_breakdown",
+	19: "trend",
 }
 
 // Decode decodes PublicAnalyticsResponse from json.
@@ -3159,8 +3293,18 @@ func (s *PublicAnalyticsResponse) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"rank_by\"")
 			}
+		case "dedup_mode":
+			if err := func() error {
+				s.DedupMode.Reset()
+				if err := s.DedupMode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"dedup_mode\"")
+			}
 		case "amount_stats":
-			requiredBitSet[0] |= 1 << 6
+			requiredBitSet[0] |= 1 << 7
 			if err := func() error {
 				if err := s.AmountStats.Decode(d); err != nil {
 					return err
@@ -3383,7 +3527,7 @@ func (s *PublicAnalyticsResponse) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [3]uint8{
-		0b01111111,
+		0b10111111,
 		0b00000000,
 		0b00000000,
 	} {
@@ -3473,6 +3617,50 @@ func (s PublicAnalyticsResponseAmountField) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicAnalyticsResponseAmountField) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicAnalyticsResponseDedupMode as json.
+func (s PublicAnalyticsResponseDedupMode) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicAnalyticsResponseDedupMode from json.
+func (s *PublicAnalyticsResponseDedupMode) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicAnalyticsResponseDedupMode to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicAnalyticsResponseDedupMode(v) {
+	case PublicAnalyticsResponseDedupModeAuto:
+		*s = PublicAnalyticsResponseDedupModeAuto
+	case PublicAnalyticsResponseDedupModeProject:
+		*s = PublicAnalyticsResponseDedupModeProject
+	case PublicAnalyticsResponseDedupModeStage:
+		*s = PublicAnalyticsResponseDedupModeStage
+	case PublicAnalyticsResponseDedupModeRaw:
+		*s = PublicAnalyticsResponseDedupModeRaw
+	default:
+		*s = PublicAnalyticsResponseDedupMode(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicAnalyticsResponseDedupMode) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicAnalyticsResponseDedupMode) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -3872,6 +4060,12 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ClusterID.Set {
+			e.FieldStart("cluster_id")
+			s.ClusterID.Encode(e)
+		}
+	}
+	{
 		if s.ProjectID.Set {
 			e.FieldStart("project_id")
 			s.ProjectID.Encode(e)
@@ -4069,39 +4263,40 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [32]string{
+var jsonFieldsNameOfPublicHitSummary = [33]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "region",
 	3:  "region_name",
-	4:  "project_id",
-	5:  "project_stage",
-	6:  "project_notice_count",
-	7:  "published_at",
-	8:  "published_at_source",
-	9:  "published_at_estimated",
-	10: "observed_at",
-	11: "deadline_at",
-	12: "doc_obtain_end_at",
-	13: "budget_cny",
-	14: "max_price_cny",
-	15: "award_amount_cny",
-	16: "effective_amount_cny",
-	17: "buyer",
-	18: "winners",
-	19: "candidates",
-	20: "categories",
-	21: "evaluation_method",
-	22: "consortium_allowed",
-	23: "authorization_required",
-	24: "sme_reserved",
-	25: "sme_policy",
-	26: "brands",
-	27: "semantic_tags",
-	28: "search_keywords",
-	29: "decision_brief",
-	30: "flexible_attributes",
-	31: "primary_evidence_id",
+	4:  "cluster_id",
+	5:  "project_id",
+	6:  "project_stage",
+	7:  "project_notice_count",
+	8:  "published_at",
+	9:  "published_at_source",
+	10: "published_at_estimated",
+	11: "observed_at",
+	12: "deadline_at",
+	13: "doc_obtain_end_at",
+	14: "budget_cny",
+	15: "max_price_cny",
+	16: "award_amount_cny",
+	17: "effective_amount_cny",
+	18: "buyer",
+	19: "winners",
+	20: "candidates",
+	21: "categories",
+	22: "evaluation_method",
+	23: "consortium_allowed",
+	24: "authorization_required",
+	25: "sme_reserved",
+	26: "sme_policy",
+	27: "brands",
+	28: "semantic_tags",
+	29: "search_keywords",
+	30: "decision_brief",
+	31: "flexible_attributes",
+	32: "primary_evidence_id",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -4151,6 +4346,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"region_name\"")
+			}
+		case "cluster_id":
+			if err := func() error {
+				s.ClusterID.Reset()
+				if err := s.ClusterID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"cluster_id\"")
 			}
 		case "project_id":
 			if err := func() error {
@@ -5863,6 +6068,8 @@ func (s *PublicSearchRequestGroupBy) Decode(d *jx.Decoder) error {
 	switch PublicSearchRequestGroupBy(v) {
 	case PublicSearchRequestGroupByProject:
 		*s = PublicSearchRequestGroupByProject
+	case PublicSearchRequestGroupByNone:
+		*s = PublicSearchRequestGroupByNone
 	default:
 		*s = PublicSearchRequestGroupBy(v)
 	}

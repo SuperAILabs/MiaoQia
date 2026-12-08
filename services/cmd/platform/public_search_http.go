@@ -51,6 +51,7 @@ func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
 			AmountField searchapi.PublicAmountField       `json:"amount_field"`
 			Interval    searchapi.PublicAnalyticsInterval `json:"interval"`
 			RankBy      searchapi.PublicAnalyticsRankBy   `json:"rank_by"`
+			DedupMode   searchapi.PublicDedupMode         `json:"dedup_mode"`
 			TopN        *int                              `json:"top_n"`
 		}
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
@@ -75,6 +76,7 @@ func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
 			AmountField: input.AmountField,
 			Interval:    input.Interval,
 			RankBy:      input.RankBy,
+			DedupMode:   input.DedupMode,
 			TopN:        topN,
 		})
 		if detail := validatePublicAnalyticsRequestDetail(req); detail != "" {
@@ -198,6 +200,7 @@ type publicProjectionSource struct {
 var _ search.PublicProjectionSource = (*publicProjectionSource)(nil)
 var publicProjectionFactID = regexp.MustCompile(`^(ntc|pp)_[0-9A-HJKMNP-TV-Z]{26}$`)
 var publicProjectionOrgCursor = regexp.MustCompile(`^~org:(org_[0-9A-HJKMNP-TV-Z]{26})?$`)
+var publicClusterID = regexp.MustCompile(`^pcl_[0-9A-HJKMNP-TV-Z]{26}$`)
 
 const publicOrgPhase = "~org:"
 
@@ -272,6 +275,25 @@ func validMutationBidEntries(entries []searchapi.PublicBidEntry) bool {
 	return true
 }
 
+func validMutationDedupRoles(roles []string) bool {
+	if len(roles) > 8 {
+		return false
+	}
+	seen := make(map[string]bool, len(roles))
+	for _, r := range roles {
+		switch r {
+		case "cluster_rep", "stage_rep", "budget_rep", "award_rep":
+		default:
+			return false
+		}
+		if seen[r] {
+			return false
+		}
+		seen[r] = true
+	}
+	return true
+}
+
 func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutationPage, error) {
 	var page search.PublicMutationPage
 	var payload struct {
@@ -288,6 +310,10 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Categories            []string            `json:"categories"`
 			Method                string              `json:"method"`
 			TradingSystem         string              `json:"trading_system"`
+			ClusterID             string              `json:"cluster_id"`
+			IsContentDup          *bool               `json:"is_content_dup"`
+			IsClusterRep          *bool               `json:"is_cluster_rep"`
+			DedupRoles            []string            `json:"dedup_roles"`
 			ProjectID             string              `json:"project_id"`
 			ProjectGroupKey       string              `json:"project_group_key"`
 			ProjectStage          string              `json:"project_stage"`
@@ -354,7 +380,8 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			parent = chunk.FactID
 		}
 		hasRichMeta := row.ProcurementCategory != "" || len(row.Categories) != 0 || row.Method != "" ||
-			row.TradingSystem != "" || row.ProjectID != "" || row.ProjectGroupKey != "" ||
+			row.TradingSystem != "" || row.ClusterID != "" || row.IsContentDup != nil || row.IsClusterRep != nil || len(row.DedupRoles) != 0 ||
+			row.ProjectID != "" || row.ProjectGroupKey != "" ||
 			row.ProjectStage != "" || row.ProjectNoticeCount != nil ||
 			row.Buyer != "" || row.Agency != "" || row.ProjectOwner != "" ||
 			len(row.Winners) != 0 || len(row.Candidates) != 0 || len(row.Rank1Candidates) != 0 || len(row.BidEntries) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
@@ -372,6 +399,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			(*row.Withdrawn && len(row.SourceIDs) != 0) ||
 			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 || len(row.Rank1Candidates) > 32 || !validMutationBidEntries(row.BidEntries) ||
 			len(row.ProjectID) > 128 || len(row.ProjectGroupKey) > 128 || len(row.ProjectStage) > 64 ||
+			(row.ClusterID != "" && !publicClusterID.MatchString(row.ClusterID)) || !validMutationDedupRoles(row.DedupRoles) ||
 			(row.ProjectNoticeCount != nil && *row.ProjectNoticeCount < 1) ||
 			len(row.LotNames) > 32 || len(row.ItemNames) > 32 || len(row.ItemSpecs) > 32 ||
 			len(row.Brands) > 32 || len(row.Requirements) > 32 || len(row.Scopes) > 32 ||
@@ -405,6 +433,10 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Categories:            row.Categories,
 			Method:                row.Method,
 			TradingSystem:         row.TradingSystem,
+			ClusterID:             row.ClusterID,
+			IsContentDup:          row.IsContentDup,
+			IsClusterRep:          row.IsClusterRep,
+			DedupRoles:            row.DedupRoles,
 			ProjectID:             row.ProjectID,
 			ProjectGroupKey:       row.ProjectGroupKey,
 			ProjectStage:          row.ProjectStage,

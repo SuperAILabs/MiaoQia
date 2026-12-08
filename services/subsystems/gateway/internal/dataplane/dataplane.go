@@ -1192,6 +1192,7 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 	var awardTopAmounts []map[string]any
 	var contractAmounts []map[string]any
 	seenContractAmts := map[string]bool{}
+	seenAwardTopAmts := map[string]bool{}
 	seenWinnerPriceKeys := map[string]bool{}
 	normMoneyKey := func(pr map[string]any) string {
 		cur, _ := pr["currency"].(string)
@@ -1310,7 +1311,11 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 			if len(awardPrices) == noticePriceCountBefore {
 				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
 					if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
-						awardTopAmounts = append(awardTopAmounts, aw)
+						aKey := normMoneyKey(aw)
+						if !seenAwardTopAmts[aKey] {
+							seenAwardTopAmts[aKey] = true
+							awardTopAmounts = append(awardTopAmounts, aw)
+						}
 					}
 				}
 			}

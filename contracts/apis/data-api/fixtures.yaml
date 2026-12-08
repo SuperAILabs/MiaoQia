@@ -298,10 +298,33 @@ fixtures:
 - schema: FactBatchRequest
   base: {basis: *current, items: [{fact_id: ntc_mock, version: 1}]}
   cases:
+  - name: 批量请求可携带已授权来源白名单
+    valid: true
+    patch: [{op: add, path: /approved_sources, value: [anhui-ggzy-construction, hefei-ggzy-engineer]}]
+  - name: 批量请求拒绝非法来源标识
+    valid: false
+    patch: [{op: add, path: /approved_sources, value: [Invalid Source!]}]
   - name: 批量项不能为空
     valid: false
     patch: [{op: replace, path: /items, value: []}]
   - name: 批量请求拒收未知键
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: FactNoticeCluster
+  base:
+    cluster_id: pcl_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    cluster_stage: awarded
+    member_count: 2
+    is_content_dup: false
+    is_cluster_rep: true
+  cases:
+  - name: 聚类标识须为pcl前缀
+    valid: false
+    patch: [{op: replace, path: /cluster_id, value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1}]
+  - name: 聚类成员数须为正整数
+    valid: false
+    patch: [{op: replace, path: /member_count, value: 0}]
+  - name: 聚类对象拒绝额外字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]
 - schema: FactProjectLink
@@ -346,6 +369,15 @@ fixtures:
           published_at_source: portal_list
           published_at_estimated: false
           first_observed_at: '2026-11-18T00:00:00Z'
+    - op: add
+      path: /notice_clusters
+      value:
+        ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1:
+          cluster_id: pcl_01JA8ZXXXXXXXXXXXXXXXXXXX1
+          cluster_stage: awarded
+          member_count: 2
+          is_content_dup: false
+          is_cluster_rep: true
   - name: 批量返回拒收未知字段
     valid: false
     patch: [{op: add, path: /extra, value: true}]

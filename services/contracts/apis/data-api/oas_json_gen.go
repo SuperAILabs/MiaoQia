@@ -4395,13 +4395,20 @@ func (s *FactBatchRead) encodeFields(e *jx.Encoder) {
 			s.NoticeTemporals.Encode(e)
 		}
 	}
+	{
+		if s.NoticeClusters.Set {
+			e.FieldStart("notice_clusters")
+			s.NoticeClusters.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfFactBatchRead = [4]string{
+var jsonFieldsNameOfFactBatchRead = [5]string{
 	0: "basis",
 	1: "items",
 	2: "project_links",
 	3: "notice_temporals",
+	4: "notice_clusters",
 }
 
 // Decode decodes FactBatchRead from json.
@@ -4461,6 +4468,16 @@ func (s *FactBatchRead) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_temporals\"")
 			}
+		case "notice_clusters":
+			if err := func() error {
+				s.NoticeClusters.Reset()
+				if err := s.NoticeClusters.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_clusters\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -4513,6 +4530,60 @@ func (s *FactBatchRead) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *FactBatchRead) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s FactBatchReadNoticeClusters) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s FactBatchReadNoticeClusters) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		elem.Encode(e)
+	}
+}
+
+// Decode decodes FactBatchReadNoticeClusters from json.
+func (s *FactBatchReadNoticeClusters) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode FactBatchReadNoticeClusters to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem FactNoticeCluster
+		if err := func() error {
+			if err := elem.Decode(d); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode FactBatchReadNoticeClusters")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s FactBatchReadNoticeClusters) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *FactBatchReadNoticeClusters) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -4646,11 +4717,22 @@ func (s *FactBatchRequest) encodeFields(e *jx.Encoder) {
 		}
 		e.ArrEnd()
 	}
+	{
+		if s.ApprovedSources != nil {
+			e.FieldStart("approved_sources")
+			e.ArrStart()
+			for _, elem := range s.ApprovedSources {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfFactBatchRequest = [2]string{
+var jsonFieldsNameOfFactBatchRequest = [3]string{
 	0: "basis",
 	1: "items",
+	2: "approved_sources",
 }
 
 // Decode decodes FactBatchRequest from json.
@@ -4689,6 +4771,25 @@ func (s *FactBatchRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"items\"")
+			}
+		case "approved_sources":
+			if err := func() error {
+				s.ApprovedSources = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ApprovedSources = append(s.ApprovedSources, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"approved_sources\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -5146,6 +5247,170 @@ func (s *FactHistoryRequest) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *FactHistoryRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *FactNoticeCluster) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *FactNoticeCluster) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("cluster_id")
+		e.Str(s.ClusterID)
+	}
+	{
+		e.FieldStart("cluster_stage")
+		e.Str(s.ClusterStage)
+	}
+	{
+		e.FieldStart("member_count")
+		e.Int64(s.MemberCount)
+	}
+	{
+		e.FieldStart("is_content_dup")
+		e.Bool(s.IsContentDup)
+	}
+	{
+		e.FieldStart("is_cluster_rep")
+		e.Bool(s.IsClusterRep)
+	}
+}
+
+var jsonFieldsNameOfFactNoticeCluster = [5]string{
+	0: "cluster_id",
+	1: "cluster_stage",
+	2: "member_count",
+	3: "is_content_dup",
+	4: "is_cluster_rep",
+}
+
+// Decode decodes FactNoticeCluster from json.
+func (s *FactNoticeCluster) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode FactNoticeCluster to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "cluster_id":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.ClusterID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"cluster_id\"")
+			}
+		case "cluster_stage":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.ClusterStage = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"cluster_stage\"")
+			}
+		case "member_count":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int64()
+				s.MemberCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"member_count\"")
+			}
+		case "is_content_dup":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Bool()
+				s.IsContentDup = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"is_content_dup\"")
+			}
+		case "is_cluster_rep":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Bool()
+				s.IsClusterRep = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"is_cluster_rep\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode FactNoticeCluster")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00011111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfFactNoticeCluster) {
+					name = jsonFieldsNameOfFactNoticeCluster[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *FactNoticeCluster) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *FactNoticeCluster) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -8952,6 +9217,40 @@ func (s OptDateTime) MarshalJSON() ([]byte, error) {
 func (s *OptDateTime) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d, json.DecodeDateTime)
+}
+
+// Encode encodes FactBatchReadNoticeClusters as json.
+func (o OptFactBatchReadNoticeClusters) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes FactBatchReadNoticeClusters from json.
+func (o *OptFactBatchReadNoticeClusters) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptFactBatchReadNoticeClusters to nil")
+	}
+	o.Set = true
+	o.Value = make(FactBatchReadNoticeClusters)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptFactBatchReadNoticeClusters) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptFactBatchReadNoticeClusters) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
 }
 
 // Encode encodes FactBatchReadNoticeTemporals as json.

@@ -4808,6 +4808,8 @@ func (s *SearchPresetRequestGroupBy) Decode(d *jx.Decoder) error {
 	switch SearchPresetRequestGroupBy(v) {
 	case SearchPresetRequestGroupByProject:
 		*s = SearchPresetRequestGroupByProject
+	case SearchPresetRequestGroupByNone:
+		*s = SearchPresetRequestGroupByNone
 	default:
 		*s = SearchPresetRequestGroupBy(v)
 	}
