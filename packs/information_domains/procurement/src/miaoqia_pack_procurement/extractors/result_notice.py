@@ -19,7 +19,15 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buye
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_money
 
-from ._common import MAX_ORG_NAME_BYTES, attach_title_subject_categories, clean_org_span, extract_published_at, is_unit_rate_price
+from ._common import (
+    MAX_ORG_NAME_BYTES,
+    attach_title_subject_categories,
+    clean_org_span,
+    extract_buyer,
+    extract_project_code,
+    extract_published_at,
+    is_unit_rate_price,
+)
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
 RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
@@ -48,7 +56,7 @@ UI_BANNER_LINE = re.compile(
 _GENERIC_RESULT_TITLE_RE = re.compile(
     r"^(?:(?:采购|招标)?(?:中标|成交|评标|入围)?(?:候选(?:人|供应商))?(?:结果)?(?:公告|公示))$"
 )
-CODE = re.compile(r"(?:项目编号|招标编号|采购编号)[：:]\s*([A-Za-z0-9][A-Za-z0-9_\-/]*)")
+CODE = re.compile(r"(?:采购项目编号|项目编号|招标编号|采购编号|工程编号|交易编号)[：:]\s*([A-Za-z0-9][A-Za-z0-9_.\-/]*)")
 PUBLISHED_LABELS = ["公示时间", "发布时间", "发布日期", "公告时间", "公告日期", "公告发布时间", "信息时间"]
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -103,7 +111,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.12"
+    version = "0.2.13"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -166,7 +174,10 @@ class ResultNoticeExtractor:
             framework = False
         fact: dict = {"notice_type": "candidate" if candidate else "award", "title": ctx.text(title)}
         attach_title_subject_categories(ctx, fact, title)
-        if (code := self._first(doc, CODE)) is not None and len(code.text) <= 128:
+        code = extract_project_code(doc)
+        if code is None or len(code.text) > 128:
+            code = self._first(doc, CODE)
+        if code is not None and len(code.text) <= 128:
             fact["project_code"] = ctx.text(code)
         if framework and self._first(doc, re.compile(r"框架协议采购")) is not None:
             fact["method"] = "framework"
@@ -262,7 +273,10 @@ class ResultNoticeExtractor:
         return None
 
     def _buyer(self, doc: Document) -> Span | None:
-        """招标人/采购人：“招标人：X”或“采购人信息”小节中的“名称/单位名称：X”。"""
+        """招标人/采购人：优先复用 _common.extract_buyer（覆盖采购人/招标人小节、表格KV与叙述正文），失败再走宽容正则。"""
+        common_buyer = clean_org_span(extract_buyer(doc))
+        if common_buyer is not None and _within_org_bytes(common_buyer):
+            return common_buyer
         label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|采\s*购\s*人|建\s*设\s*单\s*位)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
         for u in doc.units():
             if (m := label.search(u.text)):

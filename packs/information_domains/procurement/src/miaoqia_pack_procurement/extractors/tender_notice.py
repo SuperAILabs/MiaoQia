@@ -52,7 +52,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.6"
+    version = "0.5.7"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -82,7 +82,7 @@ class TenderNoticeExtractor:
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:
             fact["method"] = method
-        if self._valid_code(s := doc.find_labeled(["项目编号"])):
+        if self._valid_code(s := doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"])):
             fact["project_code"] = ctx.text(s)
         buyer_span: Span | None = None
         for key, labels, summary_label, sec_start, sec_stop in (

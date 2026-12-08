@@ -19,6 +19,7 @@ from miaoqia.acquisition.api.browser_pairs import read_browser_pair
 from miaoqia.kernel import ids, outbox, reqctx
 from miaoqia.kernel.objectstore import ObjectStore, versioned
 from miaoqia.sdk import Document, ExtractionContext
+from miaoqia.sdk.fingerprint import body_fingerprint_from_document
 from miaoqia.sdk.normalize import decode_html_bytes, docx_to_document, html_to_document, plain_text_to_document
 from miaoqia.sdk.regions import resolve_region
 from miaoqia.sdk.validation import evidence_links, validate_extraction
@@ -204,6 +205,7 @@ class Pipeline:
             raise ValueError("invalid grouped pipeline input")
         document, receipts = self._document(art)
         digest = normalized_hash(document)
+        body_digest, _, _ = body_fingerprint_from_document(document)
         raw_digest = raw_hash(art.raw)
         artifact_ref = f"raw/{raw_digest.removeprefix('sha256:')}"
         if archived_ref is not None and archived_ref != artifact_ref:
@@ -243,12 +245,13 @@ class Pipeline:
             seq = conn.execute(text("SELECT coalesce(max(seq), 0) + 1 FROM evd_snapshots WHERE source_id = :s AND source_key = :k"),
                                {"s": art.source_id, "k": art.source_key}).scalar_one()
             conn.execute(text("""
-                INSERT INTO evd_snapshots (id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref,
+                INSERT INTO evd_snapshots (id, source_id, source_key, seq, normalized_hash, raw_sha256, body_sha256, artifact_ref, document_ref,
                                            media_type, pipeline_version, rights_tags, observed_at, published_on)
-                VALUES (:id, :s, :k, :seq, :h, :raw, :a, :d, :m, :p, CAST(:r AS jsonb), :o, :pub)"""),
+                VALUES (:id, :s, :k, :seq, :h, :raw, :body_h, :a, :d, :m, :p, CAST(:r AS jsonb), :o, :pub)"""),
                 {"id": snapshot, "s": art.source_id, "k": art.source_key, "seq": seq, "h": digest, "raw": raw_digest,
-                 "a": artifact_ref, "d": document_ref, "m": art.media_type, "p": document["pipeline_version"],
-                 "r": json.dumps(list(art.rights_tags)), "o": art.observed_at, "pub": art.published_on})
+                 "body_h": body_digest, "a": artifact_ref, "d": document_ref, "m": art.media_type,
+                 "p": document["pipeline_version"], "r": json.dumps(list(art.rights_tags)), "o": art.observed_at,
+                 "pub": art.published_on})
             if receipts:
                 conn.execute(text("""
                     INSERT INTO evd_snapshot_attachments (snapshot_id, receipts) VALUES (:id, CAST(:parts AS jsonb))

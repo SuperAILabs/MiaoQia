@@ -1,7 +1,7 @@
 """冻结来源的保守采购项目聚合；公告原版本不回填，关联和依赖独立保存。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -15,8 +15,18 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.fingerprint import (
+    classify_project_scope,
+    dice_3gram,
+    extract_subproject_or_lot_token,
+    normalize_buyer_equiv_name,
+    normalize_core_title,
+    normalize_project_code,
+    region_compatible,
+)
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
+from ..domain.clustering import _extract_orig_ref_hints
 from ..domain.notice_projection import (
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
@@ -31,12 +41,14 @@ from ..domain.notice_projection import (
     _normalize_procurement_category,
     _raw_money_text,
     derive_project_effective_deadlines,
+    effective_region_code,
     is_junk_project_code,
     sanitize_published_at,
 )
+from .clusters import resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@0.9.4"
+RULE = "procurement-project@1.0.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -855,15 +867,26 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
 
     confirmed_discs: set[str] = set()
     disc_to_gkey: dict[str, tuple[str, str]] = {}
+    numeric_lot_keys: dict[str, tuple[str, str]] = {}
     if not split_by_title and not any_multi_lot:
         for m in round_members:
             m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+            if len(m_lots) == 1:
+                norm_key = str(m_lots[0].get("lot_key") or "1").strip() or "1"
+                if _is_confirmed_notice_lot(m_lots[0], 1) and norm_key not in _UNPARTITIONED_LOT_KEYS and norm_key.isdigit():
+                    numeric_lot_keys.setdefault(str(int(norm_key)), (f"k:{norm_key}", norm_key))
             if len(m_lots) == 1 and (disc := single_lot_discs.get(m["id"])):
                 if _is_confirmed_notice_lot(m_lots[0], 1):
                     confirmed_discs.add(disc)
                     norm_key = str(m_lots[0].get("lot_key") or "1").strip() or "1"
                     if norm_key not in _UNPARTITIONED_LOT_KEYS and disc not in disc_to_gkey:
                         disc_to_gkey[disc] = (f"k:{norm_key}", norm_key)
+        for disc in sorted(confirmed_discs):
+            if disc not in disc_to_gkey and disc.startswith(("seg:", "lot:")):
+                suf = disc.split(":", 1)[1]
+                num_key = str(int(suf)) if suf.isdigit() else suf
+                if num_key in numeric_lot_keys:
+                    disc_to_gkey[disc] = numeric_lot_keys[num_key]
 
     non_amend_keys: set[str] = set()
     for m in round_members:
@@ -1193,7 +1216,17 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
                 for pr in prices:
                     win_entries.append((bkey, pr))
     if win_entries:
-        if summed := _sum_money_dicts([p for _, p in win_entries]):
+        deduped_prices: list[dict] = []
+        seen_wp: set[tuple[str, str]] = set()
+        for bkey, pr in win_entries:
+            pdec = _cny_decimal(pr)
+            if pdec is not None and bkey.startswith("n:"):
+                sig = (bkey, _format_decimal_str(pdec))
+                if sig in seen_wp:
+                    continue
+                seen_wp.add(sig)
+            deduped_prices.append(pr)
+        if summed := _sum_money_dicts(deduped_prices):
             return summed
     for m in reversed(chron_main):
         if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
@@ -1406,44 +1439,94 @@ def _legacy_buyer_key(buyer_key: str) -> str | None:
     return None
 
 
-def _identity(revision, notice):
-    namespace = NAMESPACES.get(revision.source_id)
+def _notice_code_for_identity(notice: dict) -> tuple[str | None, str | None]:
+    """Extract primary valid project_code or error status for strict Tier-1 identity."""
     code = notice.get("project_code", {})
-    buyer = notice.get("buyer", {})
-    if namespace is None:
-        return None, "pending_namespace"
-    if notice["notice_type"] not in PROJECT_ELIGIBLE_NOTICE_TYPES:
-        return None, "pending_notice_type"
     if not code.get("value", "").strip() or not code.get("prov"):
         return None, "pending_project_code"
-    if not buyer.get("name_raw", "").strip() or not buyer.get("prov"):
-        return None, "pending_buyer"
-    code_value = code["value"].strip()  # 不删连字符、不改大小写、不猜年份
+    code_value = code["value"].strip()  # Keep exact case & hyphens for Tier 1 exact identity
     if is_junk_project_code(code_value) or len(code_value.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
         return None, "pending_project_code"
     if any(lot.get("project_code", {}).get("value", code_value).strip() != code_value
            for lot in notice.get("lots", [])):
         return None, "pending_conflicting_code"
-    buyer_name = buyer["name_raw"].strip()
-    if not buyer.get("uscc") and len(buyer_name.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+    return code_value, None
+
+
+def _identity(revision, notice, *, buyer_uscc_override: str | None = None):
+    namespace = NAMESPACES.get(revision.source_id)
+    buyer = notice.get("buyer", {})
+    if namespace is None:
+        return None, "pending_namespace"
+    if notice["notice_type"] not in PROJECT_ELIGIBLE_NOTICE_TYPES:
+        return None, "pending_notice_type"
+    code_value, code_err = _notice_code_for_identity(notice)
+    if code_err is not None:
+        return None, code_err
+    if not buyer.get("name_raw", "").strip() or not buyer.get("prov"):
         return None, "pending_buyer"
-    # name仅在该来源命名空间内作受约束键，不宣称组织已解析。同名异体若提供USCC则分离。
-    buyer_key = "uscc:" + buyer["uscc"] if buyer.get("uscc") else "name:" + _normalize_buyer_key_name(buyer_name)
-    return (namespace, buyer_key, code_value), "confirmed"
+    buyer_name = buyer["name_raw"].strip()
+    effective_uscc = (buyer.get("uscc") or buyer_uscc_override or "").strip()
+    if not effective_uscc and len(buyer_name.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+        return None, "pending_buyer"
+    buyer_key = "uscc:" + effective_uscc if effective_uscc else "name:" + _normalize_buyer_key_name(buyer_name)
+    scope = classify_project_scope(((notice.get("title") or {}).get("value") or ""))
+    scoped_code = code_value if scope == "main" else f"{code_value}|scope:{scope}"
+    return (namespace, buyer_key, scoped_code), "confirmed"
+
+
+def _candidate_buyer_keys(buyer: object, primary_buyer_key: str) -> list[str]:
+    out: list[str] = [primary_buyer_key]
+    if not isinstance(buyer, dict):
+        return out
+    name_raw = (buyer.get("name_raw") or "").strip()
+    if not name_raw:
+        return out
+    for cand_name in (_normalize_buyer_key_name(name_raw), normalize_buyer_equiv_name(name_raw) or ""):
+        if not cand_name:
+            continue
+        nk = "name:" + cand_name
+        if nk not in out:
+            out.append(nk)
+        if legacy := _legacy_buyer_key(nk):
+            if legacy not in out:
+                out.append(legacy)
+    if legacy_p := _legacy_buyer_key(primary_buyer_key):
+        if legacy_p not in out:
+            out.append(legacy_p)
+    return out
 
 
 def lock_identities(conn, *revisions):
     keys = set()
     for revision in revisions:
         for fact in revision.facts:
-            identity, _ = _identity(revision, fact)
+            buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+            reg = effective_region_code(fact)
+            ppref = reg[:2] if reg and len(reg) >= 2 and reg != "000000" else ""
+            inferred_uscc = None
+            if not (buyer.get("uscc") or "").strip():
+                inferred_uscc = resolve_buyer_uscc(
+                    conn, norm_name=normalize_buyer_equiv_name(buyer.get("name_raw")), province_prefix=ppref
+                )
+            identity, _ = _identity(revision, fact, buyer_uscc_override=inferred_uscc)
             if identity:
                 namespace, buyer_key, code = identity
                 keys.add(json.dumps(identity, ensure_ascii=False))
-                if legacy_bk := _legacy_buyer_key(buyer_key):
-                    keys.add(json.dumps((namespace, legacy_bk, code), ensure_ascii=False))
-    for key in sorted(keys):
-        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + key})
+                for alt_bk in _candidate_buyer_keys(buyer, buyer_key):
+                    keys.add(json.dumps((namespace, alt_bk, code), ensure_ascii=False))
+    if keys:
+        conn.execute(
+            text("""
+                SELECT pg_advisory_xact_lock(h)
+                FROM (
+                    SELECT DISTINCT hashtext('pp:' || k) AS h
+                    FROM unnest(CAST(:ks AS text[])) AS k
+                    ORDER BY h
+                ) t
+            """),
+            {"ks": list(keys)},
+        )
 
 
 def _confirmed_prior_project_id(conn, notice_id: str) -> str | None:
@@ -1517,10 +1600,266 @@ def _sync_notices_current_project(
             )
 
 
+def _no_conflicting_uscc(conn, project_id: str, notice: dict) -> bool:
+    notice_uscc = ((notice.get("buyer") or {}).get("uscc") or "").strip() if isinstance(notice.get("buyer"), dict) else ""
+    if not notice_uscc:
+        return True
+    prev = fact_version(conn, project_id)
+    if not prev:
+        return True
+    prev_uscc = ((prev.get("buyer") or {}).get("uscc") or "").strip() if isinstance(prev.get("buyer"), dict) else ""
+    if prev_uscc and prev_uscc != notice_uscc:
+        return False
+    member_usccs = conn.execute(
+        text("""
+            SELECT DISTINCT v.content->'buyer'->>'uscc'
+            FROM dom_project_dependencies d
+            JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+            WHERE d.project_id = :p
+              AND d.project_version = :v
+              AND coalesce(v.content->'buyer'->>'uscc', '') <> ''
+        """),
+        {"p": project_id, "v": prev["version"]},
+    ).scalars().all()
+    return all(u == notice_uscc for u in member_usccs)
+
+
+def _member_or_project_dt(obj: dict) -> datetime | None:
+    dt = _member_order_dt(obj)
+    if dt is not None:
+        return dt
+    fp = obj.get("first_published_at")
+    if isinstance(fp, dict):
+        return _instant_dt(fp)
+    return _instant_dt(obj.get("observed_at"))
+
+
+def _is_project_compatible_for_stitch(
+    prev: dict | None,
+    notice: dict,
+    *,
+    notice_scope: str,
+    notice_sub: str | None,
+    max_days: float,
+) -> bool:
+    if prev is None:
+        return False
+    prev_code = ((prev.get("project_code") or {}).get("value") or "").strip()
+    if is_junk_project_code(prev_code):
+        return False
+    prev_title = ((prev.get("title") or {}).get("value") or "").strip()
+    if classify_project_scope(prev_title) != notice_scope:
+        return False
+    prev_sub = extract_subproject_or_lot_token(prev_code, prev_title)
+    if prev_sub and notice_sub and prev_sub != notice_sub:
+        return False
+    prev_buyer = prev.get("buyer") if isinstance(prev.get("buyer"), dict) else {}
+    new_buyer = notice.get("buyer") if isinstance(notice.get("buyer"), dict) else {}
+    prev_uscc = (prev_buyer.get("uscc") or "").strip()
+    new_uscc = (new_buyer.get("uscc") or "").strip()
+    if prev_uscc and new_uscc and prev_uscc != new_uscc:
+        return False
+    if not region_compatible(effective_region_code(prev), effective_region_code(notice)):
+        return False
+    d_prev = _member_or_project_dt(prev)
+    d_new = _member_order_dt(notice)
+    if d_prev is not None and d_new is not None:
+        if abs((d_new - d_prev).total_seconds()) / 86400.0 > max_days:
+            return False
+    return True
+
+
+def _resolve_fallback_project_id(
+    conn,
+    source_id: str,
+    notice: dict,
+    status: str,
+) -> tuple[str, str, float, str] | None:
+    """Single-source Tier 2/3/4 conservative fallback stitching for pending notices."""
+    if source_id not in NAMESPACES or notice.get("notice_type") not in PROJECT_ELIGIBLE_NOTICE_TYPES:
+        return None
+    if status not in ("pending_buyer", "pending_project_code"):
+        return None
+
+    title_val = ((notice.get("title") or {}).get("value") or "").strip()
+    notice_scope = classify_project_scope(title_val)
+    raw_code = (notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value")
+    code_norm, _, sub_tok, is_he = normalize_project_code(raw_code)
+    notice_sub = sub_tok or extract_subproject_or_lot_token(code_norm, title_val)
+    buyer = notice.get("buyer") if isinstance(notice.get("buyer"), dict) else {}
+    notice_uscc = (buyer.get("uscc") or "").strip()
+    fid = notice["id"]
+
+    def _pick_unique(candidate_pids: list[str], *, max_days: float) -> str | None:
+        seen: list[str] = []
+        for pid in candidate_pids:
+            if pid and pid not in seen:
+                seen.append(pid)
+        valid: list[str] = []
+        for pid in seen:
+            prev = fact_version(conn, pid)
+            if _is_project_compatible_for_stitch(
+                prev,
+                notice,
+                notice_scope=notice_scope,
+                notice_sub=notice_sub,
+                max_days=max_days,
+            ) and _no_conflicting_uscc(conn, pid, notice):
+                valid.append(pid)
+        return valid[0] if len(valid) == 1 else None
+
+    # Tier 2: Missing buyer + exact or normalized high-entropy project_code within same source
+    if status == "pending_buyer":
+        code_value, code_err = _notice_code_for_identity(notice)
+        if code_err is None and is_he and code_norm:
+            exact_pids = conn.execute(
+                text("""
+                    SELECT DISTINCT project_id
+                    FROM dom_proc_notices_current
+                    WHERE source_id = :sid
+                      AND project_id IS NOT NULL
+                      AND fact_id <> :fid
+                      AND project_code = :raw
+                    LIMIT 10
+                """),
+                {"sid": source_id, "fid": fid, "raw": code_value},
+            ).scalars().all()
+            if (pid := _pick_unique(list(exact_pids), max_days=365.0)) is not None:
+                return pid, "project_code", 0.95, "tier2_same_source_high_entropy_code"
+            recent_rows = conn.execute(
+                text("""
+                    SELECT project_id, project_code
+                    FROM dom_proc_notices_current
+                    WHERE source_id = :sid
+                      AND project_id IS NOT NULL
+                      AND fact_id <> :fid
+                      AND project_code IS NOT NULL
+                    ORDER BY published_at DESC NULLS LAST
+                    LIMIT 300
+                """),
+                {"sid": source_id, "fid": fid},
+            ).all()
+            norm_pids = [
+                r.project_id
+                for r in recent_rows
+                if normalize_project_code(r.project_code)[0] == code_norm
+            ]
+            if (pid := _pick_unique(norm_pids, max_days=365.0)) is not None:
+                return pid, "project_code", 0.95, "tier2_same_source_high_entropy_code"
+
+    ref_dt = _member_order_dt(notice) or datetime.now(timezone.utc)
+    win_low = ref_dt - timedelta(days=185)
+    win_high = ref_dt + timedelta(days=185)
+
+    # Tier 4: Amendment / clarification explicit original_reference
+    if notice.get("notice_type") in ("amendment", "clarification"):
+        orig_ref_code, orig_ref_title = _extract_orig_ref_hints(notice)
+        if orig_ref_code:
+            code_rows = conn.execute(
+                text("""
+                    SELECT project_id, project_code
+                    FROM dom_proc_notices_current
+                    WHERE source_id = :sid
+                      AND project_id IS NOT NULL
+                      AND fact_id <> :fid
+                      AND project_code IS NOT NULL
+                    ORDER BY published_at DESC NULLS LAST
+                    LIMIT 300
+                """),
+                {"sid": source_id, "fid": fid},
+            ).all()
+            ref_pids = [
+                r.project_id
+                for r in code_rows
+                if orig_ref_code in normalize_project_code(r.project_code)[:2]
+            ]
+            if (pid := _pick_unique(ref_pids, max_days=365.0)) is not None:
+                return pid, "explicit_reference", 0.95, "tier4_amendment_orig_code"
+        if orig_ref_title and len(orig_ref_title) >= 10:
+            norm_buyer = normalize_buyer_equiv_name(buyer.get("name_raw"))
+            cand_rows = conn.execute(
+                text("""
+                    SELECT project_id, title, buyer_name
+                    FROM dom_proc_notices_current
+                    WHERE source_id = :sid
+                      AND project_id IS NOT NULL
+                      AND fact_id <> :fid
+                      AND published_at BETWEEN :low AND :high
+                    ORDER BY published_at DESC NULLS LAST
+                    LIMIT 250
+                """),
+                {"sid": source_id, "fid": fid, "low": win_low, "high": win_high},
+            ).all()
+            title_pids: list[str] = []
+            for r in cand_rows:
+                if norm_buyer and r.buyer_name:
+                    rb = normalize_buyer_equiv_name(r.buyer_name) or ""
+                    if rb and rb != norm_buyer and dice_3gram(rb, norm_buyer) < 0.85:
+                        continue
+                rt = normalize_core_title(r.title)
+                if len(rt) >= 10 and (rt == orig_ref_title or dice_3gram(rt, orig_ref_title) >= 0.88):
+                    title_pids.append(r.project_id)
+            if (pid := _pick_unique(title_pids, max_days=180.0)) is not None:
+                return pid, "explicit_reference", 0.90, "tier4_amendment_orig_title"
+
+    # Tier 3: Missing project_code + same buyer + long normalized title (len >= 10)
+    if status == "pending_project_code" and (buyer.get("name_raw") or "").strip() and buyer.get("prov"):
+        norm_buyer = normalize_buyer_equiv_name(buyer["name_raw"])
+        core_title = normalize_core_title(title_val)
+        if norm_buyer and len(core_title) >= 10:
+            cand_rows = conn.execute(
+                text("""
+                    SELECT project_id, title, buyer_name, buyer_uscc
+                    FROM dom_proc_notices_current
+                    WHERE source_id = :sid
+                      AND project_id IS NOT NULL
+                      AND fact_id <> :fid
+                      AND published_at BETWEEN :low AND :high
+                    ORDER BY published_at DESC NULLS LAST
+                    LIMIT 300
+                """),
+                {"sid": source_id, "fid": fid, "low": win_low, "high": win_high},
+            ).all()
+            tier3_pids: list[str] = []
+            for r in cand_rows:
+                buyer_ok = False
+                if notice_uscc and r.buyer_uscc and notice_uscc == r.buyer_uscc:
+                    buyer_ok = True
+                elif r.buyer_name:
+                    rb = normalize_buyer_equiv_name(r.buyer_name) or ""
+                    if rb and (rb == norm_buyer or dice_3gram(rb, norm_buyer) >= 0.85):
+                        buyer_ok = True
+                if not buyer_ok:
+                    continue
+                rt = normalize_core_title(r.title)
+                if len(rt) >= 10 and (rt == core_title or dice_3gram(rt, core_title) >= 0.85):
+                    tier3_pids.append(r.project_id)
+            if (pid := _pick_unique(tier3_pids, max_days=180.0)) is not None:
+                return pid, "attribute_match", 0.90, "tier3_same_source_buyer_title"
+
+    return None
+
+
 def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = None):
-    identity, status = _identity(revision, notice)
+    buyer_obj = notice.get("buyer") if isinstance(notice.get("buyer"), dict) else {}
+    reg_code = effective_region_code(notice)
+    province_prefix = reg_code[:2] if reg_code and len(reg_code) >= 2 and reg_code != "000000" else ""
+    inferred_uscc: str | None = None
+    if (buyer_obj.get("uscc") or "").strip():
+        upsert_buyer_alias(conn, buyer=buyer_obj, province_prefix=province_prefix, fact_id=notice["id"])
+    else:
+        inferred_uscc = resolve_buyer_uscc(
+            conn,
+            norm_name=normalize_buyer_equiv_name(buyer_obj.get("name_raw")),
+            province_prefix=province_prefix,
+        )
+
+    identity, status = _identity(revision, notice, buyer_uscc_override=inferred_uscc)
     project_id, project, active_project = None, None, None
     stage_refreshed = False
+    link_method = "project_code"
+    link_confidence: float | int = 1
+    fallback_rule: str | None = None
     if notice["version"] > 1:
         prior_pid = _confirmed_prior_project_id(conn, notice["id"])
         if prior_pid is not None:
@@ -1558,30 +1897,41 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
     if identity and not stage_refreshed:
         namespace, buyer_key, code = identity
         lock = json.dumps(identity, ensure_ascii=False)
-        lock_keys = [lock]
-        legacy_bk = _legacy_buyer_key(buyer_key)
-        if legacy_bk is not None:
-            lock_keys.append(json.dumps((namespace, legacy_bk, code), ensure_ascii=False))
-        for lk in sorted(set(lock_keys)):
-            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + lk})
-        if legacy_bk is not None:
-            project_id = conn.execute(
-                text("""SELECT project_id FROM dom_project_keys
-                    WHERE namespace=:n AND buyer_key IN (:b, :b_legacy) AND project_code=:c
-                    ORDER BY CASE WHEN buyer_key = :b THEN 0 ELSE 1 END
-                    LIMIT 1"""),
-                {"n": namespace, "b": buyer_key, "b_legacy": legacy_bk, "c": code},
-            ).scalar_one_or_none()
-        else:
-            project_id = conn.execute(
-                text("""SELECT project_id FROM dom_project_keys
-                    WHERE namespace=:n AND buyer_key=:b AND project_code=:c"""),
-                {"n": namespace, "b": buyer_key, "c": code},
-            ).scalar_one_or_none()
+        cand_bks = _candidate_buyer_keys(buyer_obj, buyer_key)
+        lock_keys = [json.dumps((namespace, bk, code), ensure_ascii=False) for bk in cand_bks]
+        conn.execute(
+            text("""
+                SELECT pg_advisory_xact_lock(h)
+                FROM (
+                    SELECT DISTINCT hashtext('pp:' || k) AS h
+                    FROM unnest(CAST(:ks AS text[])) AS k
+                    ORDER BY h
+                ) t
+            """),
+            {"ks": lock_keys},
+        )
+        key_rows = conn.execute(
+            text("""
+                SELECT buyer_key, project_id
+                FROM dom_project_keys
+                WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
+            """),
+            {"n": namespace, "bks": cand_bks, "c": code},
+        ).all()
+        prio_idx = {bk: i for i, bk in enumerate(cand_bks)}
+        for r in sorted(key_rows, key=lambda row: prio_idx.get(row.buyer_key, 999)):
+            if _no_conflicting_uscc(conn, r.project_id, notice):
+                project_id = r.project_id
+                break
         if project_id is None:
             project_id = ids.new("pp")
-            conn.execute(text("""INSERT INTO dom_project_keys VALUES (:n,:b,:c,:p,:r)"""),
-                         {"n": namespace, "b": buyer_key, "c": code, "p": project_id, "r": RULE})
+            conn.execute(
+                text("""
+                    INSERT INTO dom_project_keys VALUES (:n, :b, :c, :p, :r)
+                    ON CONFLICT (namespace, buyer_key, project_code) DO NOTHING
+                """),
+                {"n": namespace, "b": buyer_key, "c": code, "p": project_id, "r": RULE},
+            )
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
         prev = fact_version(conn, project_id)
         existing_sk = conn.execute(text("SELECT source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).scalar_one_or_none()
@@ -1599,10 +1949,49 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
         if project and (not prev or prev["stage"] != project["stage"]):
             _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                   **{"from": prev["stage"] if prev else None, "to": project["stage"]})
+    elif not stage_refreshed and status in ("pending_buyer", "pending_project_code"):
+        fb = _resolve_fallback_project_id(conn, revision.source_id, notice, status)
+        if fb is not None:
+            fb_pid, cand_method, cand_conf, cand_rule = fb
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + fb_pid})
+            prev = fact_version(conn, fb_pid)
+            proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id=:p"), {"p": fb_pid}).first()
+            title_val = ((notice.get("title") or {}).get("value") or "").strip()
+            raw_code = (notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value")
+            code_norm, _, sub_tok, _ = normalize_project_code(raw_code)
+            notice_sub = sub_tok or extract_subproject_or_lot_token(code_norm, title_val)
+            max_days = 365.0 if cand_method == "project_code" or cand_rule == "tier4_amendment_orig_code" else 180.0
+            if proj_row and _is_project_compatible_for_stitch(
+                prev,
+                notice,
+                notice_scope=classify_project_scope(title_val),
+                notice_sub=notice_sub,
+                max_days=max_days,
+            ) and _no_conflicting_uscc(conn, fb_pid, notice):
+                members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+                    JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
+                    WHERE d.project_id=:p AND d.project_version=:v"""),
+                    {"p": fb_pid, "v": prev["version"]}).scalars().all()
+                project = _write_project(conn, revision, notice, fb_pid, members, prev, proj_row.source_id, proj_row.source_key)
+                active_project = project or prev
+                project_id = fb_pid
+                status = "confirmed"
+                link_method = cand_method
+                link_confidence = cand_conf
+                fallback_rule = cand_rule
+                if active_project:
+                    merged_members = list({m["id"]: m for m in [*members, notice]}.values())
+                    _sync_notices_current_project(conn, project_id, active_project, members=merged_members)
+                if project and (not prev or prev["stage"] != project["stage"]):
+                    _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
+                          **{"from": prev["stage"] if prev else None, "to": project["stage"]})
+
     reason = {"rule": resolution_rule or RULE, "source_id": revision.source_id, "identity": identity,
               "project_code": notice.get("project_code"), "buyer": notice.get("buyer"),
               "project_version": active_project["version"] if active_project else None,
               "lots": "unconfirmed: no cross-notice lot evidence"}
+    if fallback_rule is not None:
+        reason["fallback_rule"] = fallback_rule
     if resolution_rule is not None:
         conn.execute(text("""
             INSERT INTO dom_notice_link_resolutions (notice_id, notice_version, rule_version, project_id, status, reason)
@@ -1612,7 +2001,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                "p": project_id, "s": status, "reason": json.dumps(reason, ensure_ascii=False)})
         if project_id:
             _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
-                  method="project_code", confidence=1, status="confirmed")
+                  method=link_method, confidence=link_confidence, status="confirmed")
             if notice["notice_type"] == "award":
                 _emit(conn, "result.published", notice, project_id, active_project["rights_tags"], stage="award", lot_ids=[])
     else:
@@ -1624,12 +2013,12 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             _emit(conn, "notice.published", notice, project_id, event_rights, notice_type=notice["notice_type"])
             if project_id:
                 _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
-                      method="project_code", confidence=1, status="confirmed")
+                      method=link_method, confidence=link_confidence, status="confirmed")
             if notice["notice_type"] == "award":
                 _emit(conn, "result.published", notice, project_id, event_rights, stage="award", lot_ids=[])
         elif project_id:
             _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
-                  method="project_code", confidence=1, status="confirmed")
+                  method=link_method, confidence=link_confidence, status="confirmed")
 
 
 def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):

@@ -613,3 +613,10 @@ def test_wave6_epc_supervision_shortlist_tender_sichuan_amt_multilot_and_amend_p
     )
     att_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_attach_stop)
     assert "max_price" not in att_res.facts[0]
+    assert att_res.facts[0]["amendment"]["changes"] == []
+
+    # 8. Deterministic amendment.changes[] populated with valid amd_ IDs and provenance
+    chg_paths = {c["field_path"] for c in amt_res.facts[0]["amendment"]["changes"]}
+    assert chg_paths == {"/budget", "/max_price"}
+    assert all(c["id"].startswith("amd_") for c in amt_res.facts[0]["amendment"]["changes"])
+    assert any(c["field_path"] == "/lots/0/deadlines/0/at" for c in af_res.facts[0]["amendment"]["changes"])

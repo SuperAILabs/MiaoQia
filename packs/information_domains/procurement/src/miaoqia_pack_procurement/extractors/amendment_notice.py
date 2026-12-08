@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import copy
 import re
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
@@ -90,7 +91,7 @@ _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦�
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.3"
+    version = "0.1.4"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -120,13 +121,34 @@ class AmendmentNoticeExtractor:
             amendment["summary"] = ctx.text(summary_span, confidence=0.9)
 
         lot_entry: dict = {"lot_key": lot_key}
+        changes: list[dict] = []
         if deadlines := self._deadlines(doc, ctx, lot_key):
             lot_entry["deadlines"] = deadlines
+            for idx, ddl in enumerate(deadlines):
+                changes.append({
+                    "id": ctx.new_id("amd", lot_key, "deadline", ddl["type"]),
+                    "field_path": f"/lots/0/deadlines/{idx}/at",
+                    "after": copy.deepcopy(ddl["at"]),
+                    "prov": copy.deepcopy(ddl["at"]["prov"]),
+                })
         amended_budget, amended_max_price = self._amended_amounts(doc, ctx)
         if amended_budget is not None:
             lot_entry["budget"] = dict(amended_budget)
+            changes.append({
+                "id": ctx.new_id("amd", lot_key, "budget"),
+                "field_path": "/budget",
+                "after": copy.deepcopy(amended_budget),
+                "prov": copy.deepcopy(amended_budget["prov"]),
+            })
         if amended_max_price is not None:
             lot_entry["max_price"] = dict(amended_max_price)
+            changes.append({
+                "id": ctx.new_id("amd", lot_key, "max_price"),
+                "field_path": "/max_price",
+                "after": copy.deepcopy(amended_max_price),
+                "prov": copy.deepcopy(amended_max_price["prov"]),
+            })
+        amendment["changes"] = changes
         fact: dict = {
             "notice_type": notice_type,
             "title": ctx.text(title_span),

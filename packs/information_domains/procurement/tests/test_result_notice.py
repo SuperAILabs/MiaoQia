@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.12"
+    assert ex.version == "0.2.13"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.12"
+    assert ex.version == "0.2.13"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1243,3 +1243,55 @@ def test_phase1_candidate_price_kind_and_discount_guard():
     assert not validate_extraction(doc_u, res_u.facts, ctx_u.evidence)
     ubid = res_u.facts[0]["lots"][0]["bid_results"][0]
     assert ubid["price_kind"] == "unit"
+
+
+def test_commit3a_extractor_project_code_and_buyer_symmetry():
+    """Commit 3A: tender & result extractors extract dotted KV project_code, 招标人信息, and narrative buyer symmetrically."""
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    t_html = (
+        "<h1>合肥市某医院信息系统建设公开招标公告</h1>"
+        "<table><tr><th>采购项目编号</th><td>AH-2026.088-01</td></tr></table>"
+        "<p>采购人名称：合肥市第一人民医院</p>"
+    )
+    t_doc = Document(prod_html(t_html, "snp_" + "t" * 26))
+    tex = TenderNoticeExtractor()
+    t_ctx = ExtractionContext(t_doc, f"{tex.id}@{tex.version}")
+    t_res = tex.extract(t_doc, t_ctx)
+    assert not validate_extraction(t_doc, t_res.facts, t_ctx.evidence)
+    assert t_res.facts[0]["project_code"]["value"] == "AH-2026.088-01"
+
+    r_html = (
+        "<h1>合肥市某医院信息系统建设中标结果公告</h1>"
+        "<table><tr><th>采购项目编号</th><td>AH-2026.088-01</td></tr></table>"
+        "<p>二、招标人信息</p>"
+        "<p>单位名称：合肥市第一人民医院</p>"
+        "<p>中标供应商：甲软件股份公司</p>"
+        "<p>中标金额：120万元</p>"
+    )
+    r_doc = Document(prod_html(r_html, "snp_" + "r" * 26))
+    rex = ResultNoticeExtractor()
+    r_ctx = ExtractionContext(r_doc, f"{rex.id}@{rex.version}")
+    r_res = rex.extract(r_doc, r_ctx)
+    assert not validate_extraction(r_doc, r_res.facts, r_ctx.evidence)
+    assert r_res.facts[0]["project_code"]["value"] == "AH-2026.088-01"
+    assert r_res.facts[0]["buyer"]["name_raw"] == "合肥市第一人民医院"
+    assert set(r_ctx.evidence) == {ref for _, ref in evidence_links(r_res.facts)}
+
+    narr_html = (
+        "<h1>某工程施工中标结果公告</h1>"
+        "<p>项目编号：GC-2026.09</p>"
+        "<p>本项目的招标人为安徽某交通投资集团有限公司，现将中标结果公示如下：</p>"
+        "<p>中标单位：乙建设有限公司</p>"
+        "<p>中标价：500万元</p>"
+    )
+    n_doc = Document(prod_html(narr_html, "snp_" + "n" * 26))
+    n_ctx = ExtractionContext(n_doc, f"{rex.id}@{rex.version}")
+    n_res = rex.extract(n_doc, n_ctx)
+    assert not validate_extraction(n_doc, n_res.facts, n_ctx.evidence)
+    assert n_res.facts[0]["project_code"]["value"] == "GC-2026.09"
+    assert n_res.facts[0]["buyer"]["name_raw"] == "安徽某交通投资集团有限公司"

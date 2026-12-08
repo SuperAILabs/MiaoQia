@@ -1,0 +1,124 @@
+"""Tests for miaoqia.sdk.fingerprint pure content fingerprinting and project identity normalization."""
+from __future__ import annotations
+
+from miaoqia.sdk.fingerprint import (
+    body_fingerprint_from_document,
+    body_fingerprint_from_notice,
+    classify_project_scope,
+    dice_3gram,
+    extract_subproject_or_lot_token,
+    is_junk_project_code,
+    normalize_buyer_equiv_name,
+    normalize_core_title,
+    normalize_project_code,
+    region_compatible,
+    simhash_bands,
+    simhash_hamming,
+)
+
+
+def test_body_fingerprint_ignores_source_url_and_volatile_ui_chrome():
+    doc_a = {
+        "snapshot_ref": "snp_" + "1" * 26,
+        "source_url": "https://czggzy.example.gov/contract/11111111",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "常州市某道路工程合同公告"},
+            {"index": 1, "kind": "paragraph", "text": "阅读次数：123"},
+            {"index": 2, "kind": "paragraph", "text": "合同编号：CZ-2026-001 合同金额：3500000元"},
+            {"index": 3, "kind": "paragraph", "text": "打印"},
+        ],
+    }
+    doc_b = {
+        "snapshot_ref": "snp_" + "2" * 26,
+        "source_url": "https://czggzy.example.gov/contract/99999999?t=999",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "常州市某道路工程合同公告"},
+            {"index": 1, "kind": "paragraph", "text": "阅读次数：8842"},
+            {"index": 2, "kind": "paragraph", "text": "合同编号：CZ-2026-001　合同金额：3500000元"},
+            {"index": 3, "kind": "paragraph", "text": "关闭"},
+        ],
+    }
+    h_a, sim_a, bands_a = body_fingerprint_from_document(doc_a)
+    h_b, sim_b, bands_b = body_fingerprint_from_document(doc_b)
+    assert h_a == h_b
+    assert sim_a == sim_b
+    assert bands_a == bands_b
+    assert simhash_hamming(sim_a, sim_b) == 0
+
+
+def test_notice_body_fingerprint_and_simhash_pigeonhole_property():
+    base_fact = {
+        "id": "ntc_" + "A" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "安徽省立医院麻醉机等医疗设备采购中标结果公告"},
+        "project_code": {"value": "AHSL-2026-0881"},
+        "buyer": {"name_raw": "安徽省立医院"},
+        "award_amount": {"value": "2480000", "currency": "CNY"},
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "bidder": {"name_raw": "安徽某医疗科技有限公司"}, "price": {"value": "2480000", "currency": "CNY"}}]}],
+    }
+    mirror_fact = {
+        **base_fact,
+        "id": "ntc_" + "B" * 26,
+        "observed_at": "2026-12-09T01:00:00Z",
+        "rights_tags": ["public:national-public-resources"],
+    }
+    unrelated = {
+        **base_fact,
+        "id": "ntc_" + "C" * 26,
+        "notice_type": "tender",
+        "title": {"value": "四川省成都市某高速公路路面大修施工总承包招标公告"},
+        "project_code": {"value": "SCJT-2026-9901"},
+        "buyer": {"name_raw": "四川省交通运输厅公路局"},
+        "award_amount": None,
+        "budget": {"value": "98000000", "currency": "CNY"},
+        "lots": [],
+    }
+    h1, s1, b1 = body_fingerprint_from_notice(base_fact)
+    h2, s2, b2 = body_fingerprint_from_notice(mirror_fact)
+    h3, s3, _ = body_fingerprint_from_notice(unrelated)
+    assert h1 == h2 and s1 == s2 and b1 == b2
+    assert h1 != h3
+    assert simhash_hamming(s1, s3) > 3
+    assert any(x == y for x, y in zip(simhash_bands(s1), simhash_bands(s2)))
+
+
+def test_scope_classification_isolates_ancillary_from_main_works():
+    assert classify_project_scope("怀远经开区汽车零部件产业园建设一期施工总承包招标公告") == "main"
+    assert classify_project_scope("怀远经开区汽车零部件产业园建设一期项目EPC监理中标结果公告") == "ancillary:supervision"
+    assert classify_project_scope("某医院门诊楼工程造价咨询及跟踪审计招标公告") == "ancillary:cost_audit"
+    assert classify_project_scope("某园区勘察设计服务采购公告") == "ancillary:design"
+    assert classify_project_scope("某高速公路机电工程施工及监理招标公告") == "main"
+
+
+def test_project_code_normalization_preserves_subprojects_and_strips_lots():
+    assert is_junk_project_code("/") is True
+    assert is_junk_project_code("无编号") is True
+    assert is_junk_project_code("XM-2026-001") is False
+
+    c1, b1, s1, he1 = normalize_project_code("11000026210200166233-XM007")
+    c2, b2, s2, he2 = normalize_project_code("11000026210200166233-XM008")
+    assert c1 == "11000026210200166233-XM007"
+    assert b1 == c1 and s1 == "XM007" and he1 is True
+    assert c2 == "11000026210200166233-XM008"
+    assert b2 == c2 and s2 == "XM008" and he2 is True
+    assert b1 != b2  # Subprojects NEVER collide!
+
+    lc, lb, ls, lhe = normalize_project_code("JSGGZY－2026－1001－01")
+    assert lc == "JSGGZY-2026-1001-01"
+    assert lb == "JSGGZY-2026-1001"
+    assert ls is None and lhe is True
+
+
+def test_core_title_buyer_token_dice_and_region_compatibility():
+    t1 = "【公开】关于南京市建邺区政务云扩容采购项目（第二次）招标公告"
+    t2 = "[竞争性磋商]南京市建邺区政务云扩容采购项目成交结果公告"
+    assert normalize_core_title(t1) == normalize_core_title(t2) == "南京市建邺区政务云扩容采购项目"
+    assert dice_3gram(normalize_core_title(t1), normalize_core_title(t2)) == 1.0
+    assert extract_subproject_or_lot_token(None, "某项目一标段招标公告") == "seg:1"
+    assert extract_subproject_or_lot_token(None, "某项目二标段中标公告") == "seg:2"
+    assert normalize_buyer_equiv_name("安徽省交通运输厅（本级）") == "安徽省交通运输厅"
+    assert region_compatible("320100", "320000") is True
+    assert region_compatible("320100", "440100") is False
+    assert region_compatible("100000", "320100", allow_central_cross_province=False) is False
+    assert region_compatible("100000", "320100", allow_central_cross_province=True) is True

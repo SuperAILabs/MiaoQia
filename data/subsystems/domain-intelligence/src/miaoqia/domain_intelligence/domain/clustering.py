@@ -1,0 +1,529 @@
+"""Pure domain rules for 4-tier notice deduplication, cross-source clustering, and representative election.
+
+Zero SQL/kernel imports (safe under R5).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import re
+
+from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.fingerprint import (
+    body_fingerprint_from_notice,
+    classify_project_scope,
+    dice_3gram,
+    extract_subproject_or_lot_token,
+    normalize_buyer_equiv_name,
+    normalize_core_title,
+    normalize_project_code,
+    region_compatible,
+    simhash_hamming,
+)
+
+from .notice_projection import (
+    _instant_dt,
+    derive_fallback_project_stage,
+    effective_region_code,
+    extract_search_metadata_fields,
+)
+
+_MUNICIPAL_SOURCE_PREFIXES = (
+    "hefei-", "nanjing-", "changzhou-", "suzhou-", "xuzhou-", "shenzhen-",
+    "shijiazhuang-", "luzhou-", "beijing-", "shanghai-", "chongqing-", "tianjin-",
+    "guangzhou-", "wuhan-", "chengdu-", "hangzhou-", "ningbo-", "qingdao-", "jinan-",
+)
+_ORIGIN_SOURCE_TOKENS = (
+    "-uni", "comac", "cnce", "sinopec", "state-grid", "csg-", "china-", "crec", "ccccltd",
+    "ccgp-central", "cgw-", "ceci-",
+)
+_STAGE_BUCKET_BY_TYPE = {
+    "tender": "opportunity",
+    "negotiation": "opportunity",
+    "consultation": "opportunity",
+    "inquiry": "opportunity",
+    "prequalification": "opportunity",
+    "single_source": "opportunity",
+    "framework": "opportunity",
+    "price_limit": "opportunity",
+    "intent": "opportunity",
+    "plan": "opportunity",
+    "supplier_enrollment": "opportunity",
+    "amendment": "amendment",
+    "clarification": "amendment",
+    "candidate": "candidate",
+    "award": "award",
+    "contract": "contract",
+    "acceptance": "acceptance",
+    "termination": "ending",
+    "failure": "ending",
+}
+_REP_STAGE_PRIORITY = {
+    "award": 6,
+    "contract": 5,
+    "candidate": 4,
+    "opportunity": 3,
+    "amendment": 2,
+    "acceptance": 2,
+    "ending": 1,
+}
+_PROJECT_STAGE_RANK = {
+    "intent": 1,
+    "announced": 2,
+    "amended": 3,
+    "candidate_published": 4,
+    "awarded": 5,
+    "terminated": 5,
+    "failed": 5,
+    "contracted": 6,
+    "partially_accepted": 7,
+    "acceptance_failed": 7,
+    "accepted": 7,
+}
+_ORIG_REF_CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,}[A-Za-z0-9\-_/\.]{3,}[A-Za-z0-9])")
+
+
+def source_tier_for(source_id: str) -> int:
+    """Rank portal authority: 1=origin/central, 2=municipal, 3=provincial, 4=national aggregator."""
+    sid = (source_id or "").strip().lower()
+    if sid == "national-public-resources":
+        return 4
+    if any(tok in sid for tok in _ORIGIN_SOURCE_TOKENS):
+        return 1
+    if sid.startswith(_MUNICIPAL_SOURCE_PREFIXES):
+        return 2
+    return 3
+
+
+def stage_bucket_for(notice_type: str | None) -> str:
+    return _STAGE_BUCKET_BY_TYPE.get((notice_type or "").strip(), "opportunity")
+
+
+def completeness_score_for(
+    fact: dict,
+    *,
+    search_meta: dict | None = None,
+    published_at_source: str = "observed_fallback",
+) -> int:
+    """Compute 0..100 deterministic completeness score for representative election."""
+    meta = search_meta if search_meta is not None else extract_search_metadata_fields(fact)
+    score = 0
+    if isinstance(fact.get("buyer"), dict) and (fact["buyer"].get("name_raw") or "").strip():
+        score += 15
+        if (fact["buyer"].get("uscc") or "").strip():
+            score += 10
+    pcode = ((fact.get("project_code") or {}).get("value") or (fact.get("notice_code") or {}).get("value") or "")
+    code_norm, _, _, _ = normalize_project_code(pcode)
+    if code_norm:
+        score += 15
+    if any(meta.get(k) is not None for k in ("budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny")):
+        score += 15
+    if meta.get("winners") or meta.get("candidates") or meta.get("item_names"):
+        score += 15
+    if published_at_source == "notice_body":
+        score += 10
+    elif published_at_source == "portal_list":
+        score += 5
+    title_val = ((fact.get("title") or {}).get("value") or "").strip()
+    if len(title_val) >= 12:
+        score += 10
+    loc = ((fact.get("location") or {}).get("code") or "").strip()
+    if _canon.is_six_digits(loc):
+        score += 5
+    return min(100, score)
+
+
+def _extract_orig_ref_hints(fact: dict) -> tuple[str | None, str | None]:
+    amd = fact.get("amendment")
+    if not isinstance(amd, dict):
+        return None, None
+    orig_ref = ((amd.get("original_reference") or {}).get("value") or "").strip()
+    if not orig_ref or orig_ref.startswith(("http://", "https://")):
+        return None, None
+    orig_code: str | None = None
+    for m in _ORIG_REF_CODE_RE.finditer(orig_ref):
+        c_norm, _, _, is_he = normalize_project_code(m.group(1))
+        if c_norm and is_he:
+            orig_code = c_norm
+            break
+    core = normalize_core_title(orig_ref)
+    orig_title = core if len(core) >= 10 else None
+    return orig_code, orig_title
+
+
+def build_canonical_key_record(
+    fact: dict,
+    *,
+    source_id: str,
+    buyer_uscc_override: str | None = None,
+    effective_pub_at: datetime | None = None,
+    published_at_source: str = "observed_fallback",
+    project_id: str | None = None,
+) -> dict:
+    """Build deterministic canonical key & LSH fingerprint record for dom_notice_canonical_keys."""
+    title_val = ((fact.get("title") or {}).get("value") or "").strip()
+    raw_code = (fact.get("project_code") or {}).get("value")
+    code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_code)
+    if code_norm is None:
+        raw_ncode = (fact.get("notice_code") or {}).get("value")
+        code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_ncode)
+    if subproject_token is None:
+        subproject_token = extract_subproject_or_lot_token(code_norm, title_val)
+
+    buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    buyer_uscc = (buyer.get("uscc") or buyer_uscc_override or "").strip()
+    if buyer_uscc:
+        buyer_equiv_key: str | None = "uscc:" + buyer_uscc
+    else:
+        norm_b = normalize_buyer_equiv_name(buyer.get("name_raw"))
+        buyer_equiv_key = ("name:" + norm_b) if norm_b else None
+
+    region_code = effective_region_code(fact)
+    province_prefix = region_code[:2] if region_code and len(region_code) >= 2 and region_code != "000000" else ""
+
+    core_title = normalize_core_title(title_val)
+    title_stem_len = len(core_title)
+    body_sha256, body_simhash, (b0, b1, b2, b3) = body_fingerprint_from_notice(fact)
+
+    search_meta = extract_search_metadata_fields(fact)
+    has_budget = search_meta.get("budget_cny") is not None or search_meta.get("max_price_cny") is not None
+    has_award = search_meta.get("award_amount_cny") is not None or bool(search_meta.get("winners"))
+    has_amount = search_meta.get("effective_amount_cny") is not None or has_budget or has_award
+
+    pub_dt = (
+        effective_pub_at
+        or _instant_dt(fact.get("published_at"))
+        or _instant_dt(fact.get("observed_at"))
+        or datetime.now(timezone.utc)
+    )
+    orig_ref_code, orig_ref_title = _extract_orig_ref_hints(fact)
+    notice_type = (fact.get("notice_type") or "tender").strip()
+    return {
+        "fact_id": fact["id"],
+        "fact_version": int(fact.get("version") or 1),
+        "source_id": source_id,
+        "source_tier": source_tier_for(source_id),
+        "notice_type": notice_type,
+        "stage_bucket": stage_bucket_for(notice_type),
+        "scope": classify_project_scope(title_val),
+        "region_code": region_code,
+        "province_prefix": province_prefix,
+        "code_norm": code_norm,
+        "code_base_norm": code_base_norm,
+        "subproject_token": subproject_token,
+        "code_high_entropy": bool(is_he),
+        "buyer_equiv_key": buyer_equiv_key,
+        "core_title_norm": core_title or None,
+        "title_stem_len": title_stem_len,
+        "body_sha256": body_sha256,
+        "body_simhash": body_simhash,
+        "simhash_b0": b0,
+        "simhash_b1": b1,
+        "simhash_b2": b2,
+        "simhash_b3": b3,
+        "is_content_dup": False,
+        "content_dup_of": None,
+        "completeness_score": completeness_score_for(fact, search_meta=search_meta, published_at_source=published_at_source),
+        "effective_pub_at": pub_dt,
+        "has_amount": has_amount,
+        "has_budget": has_budget,
+        "has_award": has_award,
+        "orig_ref_code": orig_ref_code,
+        "orig_ref_title": orig_ref_title,
+        "project_id": project_id,
+    }
+
+
+def _pub_days_diff(dt_a: object, dt_b: object) -> float | None:
+    da = _instant_dt(dt_a) if not isinstance(dt_a, datetime) else dt_a
+    db = _instant_dt(dt_b) if not isinstance(dt_b, datetime) else dt_b
+    if da is None or db is None:
+        return None
+    return abs((da - db).total_seconds()) / 86400.0
+
+
+def _buyers_compatible(b1: str | None, b2: str | None) -> bool:
+    if not b1 or not b2:
+        return True
+    if b1 == b2:
+        return True
+    if b1.startswith("name:") and b2.startswith("name:"):
+        return dice_3gram(b1[5:], b2[5:]) >= 0.85
+    return False
+
+
+def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, float] | None:
+    """Evaluate 4-tier clustering compatibility between two canonical key records.
+
+    Returns (match_tier, match_rule, confidence) or None when incompatible.
+    """
+    if target["fact_id"] == candidate["fact_id"]:
+        return None
+
+    t_body = target.get("body_sha256")
+    c_body = candidate.get("body_sha256")
+    pub_days = _pub_days_diff(target.get("effective_pub_at"), candidate.get("effective_pub_at"))
+
+    # Tier 0: Exact normalized body SHA-256 (immune to scope classifier quirks when bytes match verbatim)
+    if t_body and c_body and t_body == c_body:
+        if (pub_days is None or pub_days <= 60.0) and region_compatible(
+            target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True
+        ):
+            if target.get("subproject_token") and candidate.get("subproject_token") and target["subproject_token"] != candidate["subproject_token"]:
+                return None
+            rule = "same_source_body_sha256" if target["source_id"] == candidate["source_id"] else "cross_source_body_sha256"
+            return (0, rule, 1.0)
+
+    # Hard scope & subproject conflict isolation for Tiers 0-near / 1 / 2 / 3 / 4
+    if target.get("scope") != candidate.get("scope"):
+        return None
+    t_sub = target.get("subproject_token")
+    c_sub = candidate.get("subproject_token")
+    if t_sub and c_sub and t_sub != c_sub:
+        return None
+    t_buyer = target.get("buyer_equiv_key")
+    c_buyer = candidate.get("buyer_equiv_key")
+    if (
+        isinstance(t_buyer, str)
+        and isinstance(c_buyer, str)
+        and t_buyer.startswith("uscc:")
+        and c_buyer.startswith("uscc:")
+        and t_buyer != c_buyer
+    ):
+        return None
+
+    title_dice = dice_3gram(target.get("core_title_norm") or "", candidate.get("core_title_norm") or "")
+
+    # Tier 0-near: Body SimHash Hamming <= 3 within same stage_bucket and compatible region
+    if target.get("stage_bucket") == candidate.get("stage_bucket"):
+        hamming = simhash_hamming(int(target["body_simhash"]), int(candidate["body_simhash"]))
+        if hamming <= 3 and (pub_days is None or pub_days <= 30.0):
+            if region_compatible(target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True):
+                if title_dice >= 0.70 or (
+                    target.get("code_norm") and candidate.get("code_norm") and target["code_norm"] == candidate["code_norm"]
+                ):
+                    return (0, "simhash_near_dup", 0.95)
+
+    # Tier 1: High-entropy canonical project_code across any tiers/portals
+    t_code = target.get("code_norm")
+    c_code = candidate.get("code_norm")
+    if t_code and c_code and target.get("code_high_entropy") and candidate.get("code_high_entropy") and t_code == c_code:
+        if (pub_days is None or pub_days <= 365.0) and region_compatible(
+            target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True
+        ):
+            if _buyers_compatible(target.get("buyer_equiv_key"), candidate.get("buyer_equiv_key")) or title_dice >= 0.35:
+                return (1, "high_entropy_code", 0.98)
+
+    # Tier 2: (buyer_equiv_key, code_norm or code_base_norm)
+    if (
+        t_buyer
+        and c_buyer
+        and _buyers_compatible(t_buyer, c_buyer)
+        and region_compatible(target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True)
+        and (pub_days is None or pub_days <= 365.0)
+    ):
+        t_base = target.get("code_base_norm")
+        c_base = candidate.get("code_base_norm")
+        if t_code and c_code and t_code == c_code:
+            return (2, "buyer_code_exact", 0.96)
+        if t_base and c_base and t_base == c_base and len(t_base) >= 8:
+            if not (t_sub and c_sub and t_sub != c_sub):
+                return (2, "buyer_code_base", 0.94)
+
+    # Guard against merging two notices that carry conflicting high-entropy project codes in Tier 3!
+    if (
+        target.get("code_high_entropy")
+        and candidate.get("code_high_entropy")
+        and t_code != c_code
+        and target.get("code_base_norm") != candidate.get("code_base_norm")
+    ):
+        return None
+
+    # Tier 4: Amendment original_reference code or title match
+    if target.get("stage_bucket") == "amendment" or candidate.get("stage_bucket") == "amendment":
+        amd_pairs = []
+        if target.get("stage_bucket") == "amendment":
+            amd_pairs.append((target, candidate))
+        if candidate.get("stage_bucket") == "amendment":
+            amd_pairs.append((candidate, target))
+        for amd_node, ref_node in amd_pairs:
+            if not region_compatible(amd_node.get("region_code"), ref_node.get("region_code"), allow_central_cross_province=True):
+                continue
+            ref_code = amd_node.get("orig_ref_code")
+            if ref_code and ref_code in (ref_node.get("code_norm"), ref_node.get("code_base_norm")) and (pub_days is None or pub_days <= 365.0):
+                return (4, "amendment_original_code", 0.95)
+            ref_title = amd_node.get("orig_ref_title")
+            other_title = ref_node.get("core_title_norm") or ""
+            if (
+                ref_title
+                and other_title
+                and (pub_days is None or pub_days <= 180.0)
+                and _buyers_compatible(t_buyer, c_buyer)
+            ):
+                if ref_title == other_title or dice_3gram(ref_title, other_title) >= 0.85:
+                    return (4, "amendment_original_title", 0.90)
+
+    # Tier 3: Same normalized buyer + same region branch + title stem len >= 10 + exact or Dice >= 0.85
+    if (
+        t_buyer
+        and c_buyer
+        and _buyers_compatible(t_buyer, c_buyer)
+        and region_compatible(target.get("region_code"), candidate.get("region_code"))
+        and (pub_days is None or pub_days <= 180.0)
+        and min(int(target.get("title_stem_len") or 0), int(candidate.get("title_stem_len") or 0)) >= 10
+    ):
+        if target.get("core_title_norm") == candidate.get("core_title_norm"):
+            return (3, "buyer_title_exact", 0.92)
+        if title_dice >= 0.85:
+            return (3, "buyer_title_dice", 0.88)
+
+    return None
+
+
+def _stage_rank_for_member(member: dict) -> str:
+    ps = (member.get("project_stage") or "").strip()
+    if ps in _PROJECT_STAGE_RANK:
+        return ps
+    nt = (member.get("notice_type") or "").strip()
+    if nt == "award":
+        return "awarded"
+    if nt == "contract":
+        return "contracted"
+    if nt == "acceptance":
+        return "accepted"
+    if nt == "candidate":
+        return "candidate_published"
+    if nt in ("amendment", "clarification"):
+        return "amended"
+    if nt in ("termination", "failure"):
+        return "terminated"
+    if nt == "intent":
+        return "intent"
+    return "announced"
+
+
+def elect_cluster_representatives(
+    members: list[dict],
+    approved_sources: frozenset[str],
+) -> dict[str, object]:
+    """Deterministically elect rights-safe cluster representatives among approved sources.
+
+    Returns dict with:
+      - rep_fact_id: str | None
+      - cluster_stage: str | None
+      - approved_member_count: int
+      - by_fact: {fact_id: {"is_cluster_rep": bool, "dedup_roles": list[str]}}
+    """
+    approved = [m for m in members if m.get("source_id") in approved_sources]
+    if not approved:
+        return {
+            "rep_fact_id": None,
+            "cluster_stage": None,
+            "approved_member_count": 0,
+            "by_fact": {},
+        }
+
+    non_dup = [m for m in approved if not m.get("is_content_dup")]
+    pool = non_dup or approved
+
+    def _pub_ts(m: dict) -> float:
+        dt = _instant_dt(m.get("effective_pub_at")) if not isinstance(m.get("effective_pub_at"), datetime) else m.get("effective_pub_at")
+        return dt.timestamp() if dt is not None else 0.0
+
+    def _cluster_rep_key(m: dict) -> tuple:
+        return (
+            1 if m.get("has_amount") else 0,
+            _REP_STAGE_PRIORITY.get(stage_bucket_for(m.get("notice_type")), 0),
+            int(m.get("completeness_score") or 0),
+            -int(m.get("source_tier") or 3),
+            _pub_ts(m),
+            "" if m.get("fact_id") is None else m["fact_id"],
+        )
+
+    # Sort descending on score metrics, ascending on fact_id tie-breaker
+    def _best(items: list[dict], key_fn) -> dict | None:
+        if not items:
+            return None
+        return max(
+            items,
+            key=lambda m: (*key_fn(m)[:-1], tuple(-ord(ch) for ch in str(key_fn(m)[-1]))),
+        )
+
+    rep_member = _best(pool, _cluster_rep_key)
+    rep_fact_id = rep_member["fact_id"] if rep_member else None
+
+    best_stage = max(
+        (_stage_rank_for_member(m) for m in approved),
+        key=lambda s: _PROJECT_STAGE_RANK.get(s, 0),
+        default="announced",
+    )
+
+    roles_by_fact: dict[str, set[str]] = {m["fact_id"]: set() for m in approved}
+    if rep_fact_id is not None:
+        roles_by_fact[rep_fact_id].add("cluster_rep")
+
+    by_nt: dict[str, list[dict]] = {}
+    for m in pool:
+        by_nt.setdefault(m.get("notice_type") or "tender", []).append(m)
+    for items in by_nt.values():
+        winner = _best(
+            items,
+            lambda m: (
+                1 if m.get("has_amount") else 0,
+                int(m.get("completeness_score") or 0),
+                -int(m.get("source_tier") or 3),
+                _pub_ts(m),
+                m["fact_id"],
+            ),
+        )
+        if winner is not None:
+            roles_by_fact[winner["fact_id"]].add("stage_rep")
+
+    budget_pool = [m for m in pool if m.get("has_budget")]
+    if budget_winner := _best(
+        budget_pool,
+        lambda m: (
+            2 if stage_bucket_for(m.get("notice_type")) == "amendment" else (1 if stage_bucket_for(m.get("notice_type")) == "opportunity" else 0),
+            int(m.get("completeness_score") or 0),
+            -int(m.get("source_tier") or 3),
+            _pub_ts(m),
+            m["fact_id"],
+        ),
+    ):
+        roles_by_fact[budget_winner["fact_id"]].add("budget_rep")
+
+    award_pool = [m for m in pool if m.get("has_award")]
+    if award_winner := _best(
+        award_pool,
+        lambda m: (
+            2 if m.get("notice_type") == "award" else (1 if m.get("notice_type") == "contract" else 0),
+            int(m.get("completeness_score") or 0),
+            -int(m.get("source_tier") or 3),
+            _pub_ts(m),
+            m["fact_id"],
+        ),
+    ):
+        roles_by_fact[award_winner["fact_id"]].add("award_rep")
+
+    by_fact = {
+        fid: {
+            "is_cluster_rep": fid == rep_fact_id,
+            "dedup_roles": sorted(rset),
+        }
+        for fid, rset in roles_by_fact.items()
+    }
+    return {
+        "rep_fact_id": rep_fact_id,
+        "cluster_stage": best_stage,
+        "approved_member_count": len(pool),
+        "by_fact": by_fact,
+    }
+
+
+__all__ = [
+    "build_canonical_key_record",
+    "completeness_score_for",
+    "elect_cluster_representatives",
+    "evaluate_cluster_match",
+    "source_tier_for",
+    "stage_bucket_for",
+]

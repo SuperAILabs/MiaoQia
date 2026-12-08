@@ -12,7 +12,35 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+_VOLATILE_QUERY_PARAMS = frozenset({
+    "t", "_", "timestamp", "ts", "spm", "from",
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "rnd", "rand",
+})
+
+
+def canonicalize_url(raw_url: str) -> str:
+    """Normalize HTTP(S) URL by lowercasing scheme/host, stripping default port/fragment/tracking params, and sorting queries."""
+    parts = urlsplit(raw_url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    host_out = f"[{host}]" if ":" in host else host
+    port = parts.port
+    if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        netloc = f"{host_out}:{port}"
+    else:
+        netloc = host_out
+    if parts.username is not None:
+        userinfo = parts.username if parts.password is None else f"{parts.username}:{parts.password}"
+        netloc = f"{userinfo}@{netloc}"
+    query_pairs = sorted(
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() not in _VOLATILE_QUERY_PARAMS
+    )
+    return urlunsplit((scheme, netloc, parts.path, urlencode(query_pairs, doseq=True), ""))
 
 
 class SourceBlocked(RuntimeError):
@@ -45,8 +73,8 @@ class FetchRequest:
                                                               separators=(",", ":")), headers=headers)
 
     def fingerprint(self) -> str:
-        """请求指纹：方法、地址与请求体决定；请求头不参与（不改变所请求的对象）。"""
-        canonical = json.dumps([self.method, self.url, sorted(self.form), self.json_body],
+        """请求指纹：方法、规范化地址与请求体决定；请求头不参与（不改变所请求的对象）。"""
+        canonical = json.dumps([self.method, canonicalize_url(self.url), sorted(self.form), self.json_body],
                                ensure_ascii=False, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

@@ -12,6 +12,12 @@ from decimal import Decimal, InvalidOperation
 import re
 
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.fingerprint import (
+    EPC_TAIL_SERVICE_RE as _EPC_TAIL_SERVICE_RE,
+    JOINT_WORKS_SUP_RE as _JOINT_WORKS_SUP_RE,
+    WORKS_CONSTRUCTION_EXEMPT_RE as _WORKS_CONSTRUCTION_EXEMPT_RE,
+    is_junk_project_code,
+)
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 _CHINA_TZ = timezone(timedelta(hours=8))
@@ -42,13 +48,6 @@ _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"|运行维护|运维服务|系统运维|信息化运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
     r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
 )
-_WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
-    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
-)
-_EPC_TAIL_SERVICE_RE = re.compile(
-    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
-)
-_JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
 _RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
 _LOT1_OR_UNIT_RAW_RE = re.compile(r"^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价")
 _WORKS_INFER_TITLE_RE = re.compile(
@@ -81,12 +80,6 @@ _OEM_AUTH_REQ_POS_RE = re.compile(
     r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函"
 )
 _OEM_AUTH_REQ_NEG_RE = re.compile(r"无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权")
-_JUNK_PROJECT_CODES = frozenset({
-    "/", "-", "—", "--", "无", "暂无", "空", "不详",
-    "见附件", "详见附件", "无编号", "暂无编号", "未编号",
-    "null", "none", "n/a", "na",
-})
-_PROJECT_CODE_CORE_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff]")
 _NEGATED_SME_MARKERS = (
     "非专门面向",
     "不属于专门面向",
@@ -231,19 +224,6 @@ def _text_value(obj: object) -> str | None:
         if isinstance(v, str) and v.strip():
             return v.strip()
     return None
-
-
-def is_junk_project_code(code: str | None) -> bool:
-    """Reject meaningless placeholders or <4-char project codes that cause false collapses."""
-    if not isinstance(code, str):
-        return True
-    cleaned = code.strip()
-    if not cleaned or cleaned.lower() in _JUNK_PROJECT_CODES:
-        return True
-    core = _PROJECT_CODE_CORE_RE.sub("", cleaned)
-    if len(core) < 4 or len(set(core)) == 1:
-        return True
-    return False
 
 
 TERMINAL_PROJECT_STAGES = frozenset({

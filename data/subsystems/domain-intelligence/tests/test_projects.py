@@ -76,8 +76,8 @@ def test_pair_links_without_lots_and_is_replay_idempotent(plane, reverse):
         assert denied.query_facts("INF-PROC", projects.PROJECT_TYPE, Basis("current")).items == ()
 
 
-@pytest.mark.parametrize("kind,expected", [("buyer", "confirmed"), ("missing_code", "pending_project_code"),
-    ("missing_buyer", "pending_buyer"), ("conflict", "pending_conflicting_code"), ("namespace", "pending_namespace")])
+@pytest.mark.parametrize("kind,expected", [("buyer", "confirmed"), ("missing_code", "confirmed"),
+    ("missing_buyer", "confirmed"), ("conflict", "pending_conflicting_code"), ("namespace", "pending_namespace")])
 def test_missing_and_conflicting_identity_never_merges(plane, kind, expected):
     tender, award = _revisions(plane)
     _materialize(plane, tender)
@@ -96,7 +96,26 @@ def test_missing_and_conflicting_identity_never_merges(plane, kind, expected):
     notice = _materialize(plane, dataclasses.replace(award, facts=tuple(facts), source_id=source))[0]
     projects_ = _projects(plane)
     assert len(projects_) == (2 if kind == "buyer" else 1)
-    assert all(len(p["notice_ids"]) == 1 and p["lots"] == [] for p in projects_)
+    if kind in ("missing_code", "missing_buyer"):
+        # Paired same-source notices recover project linkage via Tier 2/3 stitching
+        assert len(projects_[0]["notice_ids"]) == 2 and projects_[0]["lots"] == []
+    else:
+        assert all(len(p["notice_ids"]) == 1 and p["lots"] == [] for p in projects_)
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        status = conn.execute(text("SELECT status FROM dom_notice_links WHERE notice_id=:n"), {"n": notice["id"]}).scalar_one()
+    assert status == expected
+
+
+@pytest.mark.parametrize("kind,expected", [("missing_code", "pending_project_code"), ("missing_buyer", "pending_buyer")])
+def test_standalone_missing_identity_stays_pending(plane, kind, expected):
+    _, award = _revisions(plane)
+    facts = copy.deepcopy(list(award.facts))
+    if kind == "missing_code":
+        facts[0].pop("project_code")
+    else:
+        facts[0].pop("buyer")
+    notice = _materialize(plane, dataclasses.replace(award, facts=tuple(facts)))[0]
+    assert _projects(plane) == ()
     with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
         status = conn.execute(text("SELECT status FROM dom_notice_links WHERE notice_id=:n"), {"n": notice["id"]}).scalar_one()
     assert status == expected
@@ -422,7 +441,8 @@ def test_wave4a_chronological_stage_reopen_and_main_title_priority(plane):
     }
     assert projects.compute_project_stage([old_tender, term_m]) == "terminated"
 
-    # 2. Ancillary 监理 notice arriving earlier with smaller ULID loses project title to main 施工 tender
+    # 2. Scope isolation: 监理 notice and 施工 notice sharing project_code materialize as 2 separate pp_* projects;
+    #    meanwhile legacy already-merged members still keep main 施工 title ahead of ancillary 监理 in _build_project_body.
     tender, _ = _revisions(plane)
     sup_facts = copy.deepcopy(list(tender.facts))
     sup_facts[0]["project_code"]["value"] = "W4A-MAIN-TITLE"
@@ -430,10 +450,16 @@ def test_wave4a_chronological_stage_reopen_and_main_title_priority(plane):
     main_facts = copy.deepcopy(list(tender.facts))
     main_facts[0]["project_code"]["value"] = "W4A-MAIN-TITLE"
     main_facts[0]["title"]["value"] = "合肥市市政管网工程施工招标公告"
-    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-sup", facts=tuple(sup_facts)))
-    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-main", facts=tuple(main_facts)))
-    (proj_title,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W4A-MAIN-TITLE"]
-    assert proj_title["title"]["value"] == "合肥市市政管网工程施工招标公告"
+    n_sup = _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-sup", facts=tuple(sup_facts)))[0]
+    n_main = _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w4a-main", facts=tuple(main_facts)))[0]
+    w4a_projs = [p for p in _projects(plane) if p["project_code"]["value"] == "W4A-MAIN-TITLE"]
+    assert len(w4a_projs) == 2
+    assert {p["title"]["value"] for p in w4a_projs} == {
+        "合肥市市政管网工程施工监理招标公告",
+        "合肥市市政管网工程施工招标公告",
+    }
+    legacy_body = projects._build_project_body([n_sup, n_main], "pp_" + "L" * 26)
+    assert legacy_body["title"]["value"] == "合肥市市政管网工程施工招标公告"
 
 
 def test_wave4b_confirmed_project_lots_budget_location_and_round_isolation(plane):
@@ -682,11 +708,12 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@0.9.4"
+    assert projects.RULE == "procurement-project@1.0.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
-    # 1. Mixed works + supervision (EPC监理) keeps main works stage/lots/budget while isolating supervision lots/fees
+    # 1. Mixed works + supervision (EPC监理) strictly isolate into 2 distinct pp_* projects;
+    #    legacy _build_project_body still isolates supervision lots/budget/stage when pre-merged.
     works_t = copy.deepcopy(list(tender.facts))
     works_t[0]["project_code"]["value"] = "W6-MIX-001"
     works_t[0]["title"]["value"] = "怀远经开区汽车零部件产业园建设一期施工总承包招标公告"
@@ -700,13 +727,24 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     sup_aw[0]["published_at"] = {"value": "2026-10-15T08:00:00Z", "precision": "second", "prov": prov}
     sup_aw[0]["lots"] = [{"lot_key": "1", "name": {"value": "监理费率1%标段", "prov": prov}, "consortium_allowed": False}]
 
-    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w6-mix-w", facts=tuple(works_t)))
-    _materialize(plane, dataclasses.replace(award, id=ids.new("exr"), source_key="w6-mix-s", facts=tuple(sup_aw)))
-    (mix_proj,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-MIX-001"]
-    assert mix_proj["stage"] == "announced"
-    assert mix_proj["budget"]["value"] == "120000000"
-    assert len(mix_proj["lots"]) == 1 and mix_proj["lots"][0]["name"]["value"] == "主厂房施工标段"
-    assert mix_proj["lots"][0]["consortium_allowed"] is True
+    n_works = _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w6-mix-w", facts=tuple(works_t)))[0]
+    n_sup_aw = _materialize(plane, dataclasses.replace(award, id=ids.new("exr"), source_key="w6-mix-s", facts=tuple(sup_aw)))[0]
+    w6_mix_projs = sorted(
+        [p for p in _projects(plane) if p["project_code"]["value"] == "W6-MIX-001"],
+        key=lambda p: p["stage"],
+    )
+    assert len(w6_mix_projs) == 2
+    assert [p["stage"] for p in w6_mix_projs] == ["announced", "awarded"]
+    works_proj = w6_mix_projs[0]
+    assert works_proj["budget"]["value"] == "120000000"
+    assert len(works_proj["lots"]) == 1 and works_proj["lots"][0]["name"]["value"] == "主厂房施工标段"
+    assert works_proj["lots"][0]["consortium_allowed"] is True
+
+    mix_body = projects._build_project_body([n_works, n_sup_aw], "pp_" + "M" * 26)
+    assert mix_body["stage"] == "announced"
+    assert mix_body["budget"]["value"] == "120000000"
+    assert len(mix_body["lots"]) == 1 and mix_body["lots"][0]["name"]["value"] == "主厂房施工标段"
+    assert mix_body["lots"][0]["consortium_allowed"] is True
 
     # 2. Result-amendment title sets project stage to awarded
     assert projects.compute_project_stage([

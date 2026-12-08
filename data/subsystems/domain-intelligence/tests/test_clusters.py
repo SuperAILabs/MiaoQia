@@ -1,0 +1,834 @@
+"""Real-PG tests for L1-L3 persistent project clustering, 4-tier stitching, and rep election."""
+from __future__ import annotations
+
+import copy
+import dataclasses
+from datetime import datetime, timezone
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+
+from miaoqia.domain_intelligence import MIGRATIONS as DOM_MIGRATIONS
+from miaoqia.domain_intelligence.application import clusters, projects
+from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives
+from miaoqia.kernel import db, ids, reqctx
+
+from test_facts import _events, plane  # noqa: F401
+from test_projects import _materialize, _projects, _revisions
+
+
+def _alembic_cfg(dsn: str) -> Config:
+    cfg = Config()
+    cfg.set_main_option("script_location", str(DOM_MIGRATIONS))
+    cfg.set_main_option("sqlalchemy.url", dsn.replace("postgres://", "postgresql+psycopg://", 1).replace("%", "%%"))
+    return cfg
+
+
+def _clone_rev(
+    base_rev,
+    *,
+    source_id: str,
+    source_key: str,
+    notice_type: str | None = None,
+    title: str | None = None,
+    project_code: str | None = "KEEP",
+    buyer_name: str | None = "KEEP",
+    buyer_uscc: str | None = "KEEP",
+    region_code: str | None = None,
+    published_at: str | None = None,
+    budget_val: str | None = None,
+    award_amount_val: str | None = None,
+    contract_amount_val: str | None = None,
+    amendment_orig_ref: str | None = None,
+    lot_scope: str | None = None,
+    drop_lots: bool = False,
+):
+    facts = copy.deepcopy(list(base_rev.facts))
+    f = facts[0]
+    prov = copy.deepcopy(f["title"]["prov"])
+    if notice_type is not None:
+        f["notice_type"] = notice_type
+    if title is not None:
+        f["title"]["value"] = title
+    if project_code is None:
+        f.pop("project_code", None)
+        f.pop("notice_code", None)
+    elif project_code != "KEEP":
+        f["project_code"] = {"value": project_code, "prov": prov}
+        f.pop("notice_code", None)
+    if buyer_name is None:
+        f.pop("buyer", None)
+    else:
+        if "buyer" not in f or not isinstance(f["buyer"], dict):
+            f["buyer"] = {"name_raw": "", "prov": prov}
+        if buyer_name != "KEEP":
+            f["buyer"]["name_raw"] = buyer_name
+        if buyer_uscc is None:
+            f["buyer"].pop("uscc", None)
+        elif buyer_uscc != "KEEP":
+            f["buyer"]["uscc"] = buyer_uscc
+    if region_code is not None:
+        f["location"] = {"code": region_code, "name_raw": "测试地区", "prov": prov}
+    if published_at is not None:
+        f["published_at"] = {"value": published_at, "precision": "second", "prov": prov}
+    if budget_val is not None:
+        f["budget"] = {"value": budget_val, "currency": "CNY", "prov": prov}
+    if award_amount_val is not None:
+        f["award_amount"] = {"value": award_amount_val, "currency": "CNY", "prov": prov}
+    if contract_amount_val is not None:
+        f.pop("award_amount", None)
+        f["lots"] = [{"lot_key": "1"}]
+        f["contract"] = {
+            "id": ids.new("ctr"),
+            "supplier": {"name_raw": "常州二建建设有限公司", "prov": prov},
+            "amount": {"value": contract_amount_val, "currency": "CNY", "prov": prov},
+        }
+    elif drop_lots:
+        f["lots"] = [{"lot_key": "1"}]
+    if lot_scope is not None:
+        lots_list = f.get("lots") or [{"lot_key": "1"}]
+        lots_list[0]["conditions"] = {"scope": {"value": lot_scope, "prov": prov}}
+        f["lots"] = lots_list
+    if amendment_orig_ref is not None:
+        f["amendment"] = {
+            "amends_notice_ids": [],
+            "original_reference": {"value": amendment_orig_ref, "prov": prov},
+            "changes": [],
+        }
+    return dataclasses.replace(
+        base_rev,
+        id=ids.new("exr"),
+        source_id=source_id,
+        source_key=source_key,
+        rights_tags=(f"public:{source_id}",),
+        facts=tuple(facts),
+    )
+
+
+def test_migration_0007_upgrade_downgrade_roundtrip(pg_factory):
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    cfg = _alembic_cfg(dsns["owner"])
+    command.downgrade(cfg, "0006")
+    command.upgrade(cfg, "head")
+
+    database = db.Database(dsns["app"])
+    try:
+        with reqctx.use(reqctx.service("test")), database.tx() as conn:
+            tables = conn.execute(
+                text("""
+                    SELECT table_name FROM information_schema.tables
+                    WHERE table_schema = 'public'
+                      AND table_name IN (
+                          'dom_buyer_aliases',
+                          'dom_notice_canonical_keys',
+                          'dom_project_clusters',
+                          'dom_project_cluster_members',
+                          'dom_project_cluster_events'
+                      )
+                    ORDER BY table_name
+                """)
+            ).scalars().all()
+            assert tables == [
+                "dom_buyer_aliases",
+                "dom_notice_canonical_keys",
+                "dom_project_cluster_events",
+                "dom_project_cluster_members",
+                "dom_project_clusters",
+            ]
+    finally:
+        database.close()
+
+
+def test_changzhou_same_source_exact_dup_contracts(plane):
+    _, award = _revisions(plane)
+    notices = []
+    for idx in range(1, 4):
+        rev = _clone_rev(
+            award,
+            source_id="changzhou-ggzy",
+            source_key=f"cz-contract-{idx}",
+            notice_type="contract",
+            title="常州高铁新城智慧大道工程施工总承包合同公告",
+            project_code="CZ-2026-001",
+            buyer_name="常州市新北区政府投资建设中心",
+            buyer_uscc=None,
+            region_code="320400",
+            published_at=f"2026-11-0{idx}T08:00:00Z",
+            contract_amount_val="147691737.47",
+        )
+        notices.append(_materialize(plane, rev)[0])
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        key_rows = conn.execute(
+            text("""
+                SELECT fact_id, is_content_dup, content_dup_of
+                FROM dom_notice_canonical_keys
+                ORDER BY effective_pub_at ASC, fact_id ASC
+            """)
+        ).mappings().all()
+        assert len(key_rows) == 3
+        prim = key_rows[0]
+        assert prim["is_content_dup"] is False and prim["content_dup_of"] is None
+        assert all(r["is_content_dup"] is True and r["content_dup_of"] == prim["fact_id"] for r in key_rows[1:])
+
+        member_rows = conn.execute(
+            text("SELECT cluster_id, is_content_dup FROM dom_project_cluster_members")
+        ).mappings().all()
+        assert len({r["cluster_id"] for r in member_rows}) == 1
+        assert sum(1 for r in member_rows if r["is_content_dup"]) == 2
+        dup_events = conn.execute(
+            text("SELECT count(*) FROM dom_project_cluster_events WHERE event_type = 'content_dup_marked'")
+        ).scalar_one()
+        assert dup_events == 2
+
+
+def test_transitive_3way_cross_source_mirror_merge(plane):
+    tender, award = _revisions(plane)
+    # Seed 3 isolated clusters first without shared code? Use code on N1+N2 vs title/buyer bridge,
+    # or ensure transitive merge across two previously separate clusters when a bridge notice arrives!
+    # N1 (nanjing-ggzy): code=JS-NJ-2026-099 (buyer + title missing/short? No, give different cluster seed by no buyer, only high-entropy code)
+    n1 = _clone_rev(
+        tender,
+        source_id="nanjing-ggzy",
+        source_key="nj-1",
+        title="南京市江北新区核心区地下综合管廊建设项目",
+        project_code="NJ-2026-GY-0099",
+        buyer_name=None,
+        region_code="320100",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    # N2 (national-public-resources): same buyer + core title (>=10), MISSING code -> starts in its OWN cluster!
+    n2 = _clone_rev(
+        tender,
+        source_id="national-public-resources",
+        source_key="nat-1",
+        title="南京市江北新区核心区地下综合管廊建设项目招标公告",
+        project_code=None,
+        buyer_name="南京江北新区公共工程建设中心",
+        buyer_uscc=None,
+        region_code="320100",
+        published_at="2026-10-02T08:00:00Z",
+    )
+    _materialize(plane, n1)
+    _materialize(plane, n2)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        assert conn.execute(text("SELECT count(*) FROM dom_project_clusters")).scalar_one() == 2
+
+    # N3 (jiangsu-ggzy-construction): carries BOTH high-entropy code (matches N1 Tier 1) AND buyer+title (matches N2 Tier 3)
+    # -> bridges and transitively merges N1's cluster and N2's cluster into 1 cluster!
+    n3 = _clone_rev(
+        award,
+        source_id="jiangsu-ggzy-construction",
+        source_key="js-1",
+        title="南京市江北新区核心区地下综合管廊建设项目中标结果公告",
+        project_code="NJ-2026-GY-0099",
+        buyer_name="南京江北新区公共工程建设中心",
+        buyer_uscc=None,
+        region_code="320000",
+        published_at="2026-10-20T08:00:00Z",
+        award_amount_val="98000000",
+    )
+    f3 = _materialize(plane, n3)[0]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_rows = conn.execute(text("SELECT cluster_id, member_count, rep_fact_id FROM dom_project_clusters")).mappings().all()
+        assert len(c_rows) == 1
+        assert c_rows[0]["member_count"] == 3
+        assert c_rows[0]["rep_fact_id"] == f3["id"]
+        merge_events = conn.execute(
+            text("SELECT count(*) FROM dom_project_cluster_events WHERE event_type = 'clusters_merged'")
+        ).scalar_one()
+        assert merge_events >= 1
+
+
+def test_subproject_xm007_vs_xm008_strict_isolation(plane):
+    tender, _ = _revisions(plane)
+    xm7_ccgp = _clone_rev(
+        tender,
+        source_id="beijing-ccgp",
+        source_key="bj-ccgp-007",
+        title="北京某政务信息平台运维服务采购项目",
+        project_code="ZTXY-2026-F12345-XM007",
+        buyer_name="北京市大数据中心",
+        buyer_uscc=None,
+        region_code="110000",
+        published_at="2026-10-10T08:00:00Z",
+    )
+    xm7_ggzy = _clone_rev(
+        tender,
+        source_id="beijing-ggzy",
+        source_key="bj-ggzy-007",
+        title="北京某政务信息平台运维服务采购项目招标公告",
+        project_code="ZTXY-2026-F12345-XM007",
+        buyer_name="北京市大数据中心",
+        buyer_uscc=None,
+        region_code="110100",
+        published_at="2026-10-10T09:00:00Z",
+    )
+    xm8_ccgp = _clone_rev(
+        tender,
+        source_id="beijing-ccgp",
+        source_key="bj-ccgp-008",
+        title="北京某政务信息平台运维服务采购项目",
+        project_code="ZTXY-2026-F12345-XM008",
+        buyer_name="北京市大数据中心",
+        buyer_uscc=None,
+        region_code="110000",
+        published_at="2026-10-10T10:00:00Z",
+    )
+    f1 = _materialize(plane, xm7_ccgp)[0]
+    f2 = _materialize(plane, xm7_ggzy)[0]
+    f3 = _materialize(plane, xm8_ccgp)[0]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rows = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert rows[f1["id"]] == rows[f2["id"]]
+        assert rows[f3["id"]] != rows[f1["id"]]
+
+
+def test_scope_isolation_works_vs_epc_supervision(plane):
+    tender, award = _revisions(plane)
+    w_rev = _clone_rev(
+        tender,
+        source_id="anhui-ggzy-construction",
+        source_key="scope-works",
+        title="怀远经开区汽车零部件产业园建设一期施工总承包招标公告",
+        project_code="AH-HY-2026-8801",
+        buyer_name="怀远县重点工程建设管理中心",
+        buyer_uscc=None,
+        region_code="340300",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    s_rev = _clone_rev(
+        award,
+        source_id="anhui-ggzy-construction",
+        source_key="scope-sup",
+        title="怀远经开区汽车零部件产业园建设一期EPC监理中标结果公告",
+        project_code="AH-HY-2026-8801",
+        buyer_name="怀远县重点工程建设管理中心",
+        buyer_uscc=None,
+        region_code="340300",
+        published_at="2026-10-15T08:00:00Z",
+    )
+    fw = _materialize(plane, w_rev)[0]
+    fs = _materialize(plane, s_rev)[0]
+
+    assert len(_projects(plane)) == 2
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_rows = conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        by_fid = {r["fact_id"]: r["cluster_id"] for r in c_rows}
+        assert by_fid[fw["id"]] != by_fid[fs["id"]]
+
+
+def test_uscc_vs_name_split_eliminated_via_buyer_aliases(plane):
+    tender, award = _revisions(plane)
+    uscc_a = "91340100MA2U12345X"
+    uscc_b = "91340100MA2U99999Y"
+
+    # Order 1: USCC first, Name second
+    r1 = _clone_rev(
+        tender,
+        source_id="anhui-ggzy-construction",
+        source_key="uscc-first-t",
+        title="合肥滨湖科学城智慧交通一期招标公告",
+        project_code="HF-BH-2026-101",
+        buyer_name="合肥滨湖投资控股集团有限公司（本级）",
+        buyer_uscc=uscc_a,
+        region_code="340100",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    r2 = _clone_rev(
+        award,
+        source_id="anhui-ggzy-construction",
+        source_key="uscc-first-a",
+        title="合肥滨湖科学城智慧交通一期中标结果公告",
+        project_code="HF-BH-2026-101",
+        buyer_name="合肥滨湖投资控股集团有限公司",
+        buyer_uscc=None,
+        region_code="340100",
+        published_at="2026-10-12T08:00:00Z",
+    )
+    f1 = _materialize(plane, r1)[0]
+    f2 = _materialize(plane, r2)[0]
+
+    # Order 2: Name first, USCC second
+    r3 = _clone_rev(
+        tender,
+        source_id="nanjing-ggzy",
+        source_key="name-first-t",
+        title="南京南部新城排水防涝工程招标公告",
+        project_code="NJ-NB-2026-202",
+        buyer_name="南京南部新城开发建设集团",
+        buyer_uscc=None,
+        region_code="320100",
+        published_at="2026-10-03T08:00:00Z",
+    )
+    r4 = _clone_rev(
+        award,
+        source_id="nanjing-ggzy",
+        source_key="name-first-a",
+        title="南京南部新城排水防涝工程中标公告",
+        project_code="NJ-NB-2026-202",
+        buyer_name="南京南部新城开发建设集团",
+        buyer_uscc=uscc_a,
+        region_code="320100",
+        published_at="2026-10-18T08:00:00Z",
+    )
+    f3 = _materialize(plane, r3)[0]
+    f4 = _materialize(plane, r4)[0]
+
+    # Conflict check: same buyer name + code, DIFFERENT explicit USCC must stay separate!
+    r5 = _clone_rev(
+        award,
+        source_id="nanjing-ggzy",
+        source_key="conflict-uscc",
+        title="南京南部新城排水防涝工程异体采购人中标公告",
+        project_code="NJ-NB-2026-202",
+        buyer_name="南京南部新城开发建设集团",
+        buyer_uscc=uscc_b,
+        region_code="320100",
+        published_at="2026-10-19T08:00:00Z",
+    )
+    f5 = _materialize(plane, r5)[0]
+
+    projs = _projects(plane)
+    assert len(projs) == 3  # 1 merged for HF-BH, 1 merged for NJ-NB(r3+r4), 1 separate for conflicting USCC(r5)
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_rows = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert c_rows[f1["id"]] == c_rows[f2["id"]]
+        assert c_rows[f3["id"]] == c_rows[f4["id"]]
+        assert c_rows[f5["id"]] != c_rows[f3["id"]]
+
+
+def test_tier2_tier3_tier4_single_source_stitching(plane):
+    tender, award = _revisions(plane)
+    sid = "anhui-ggzy-construction"
+    t_base = _clone_rev(
+        tender,
+        source_id=sid,
+        source_key="stitch-base",
+        title="安庆市中心医院智慧医疗信息化平台建设项目招标公告",
+        project_code="AQ-WS-2026-077",
+        buyer_name="安庆市第一人民医院",
+        buyer_uscc=None,
+        region_code="340800",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    _materialize(plane, t_base)
+    (proj0,) = _projects(plane)
+    pid = proj0["id"]
+
+    # Tier 2: missing buyer + exact high-entropy project_code
+    aw_t2 = _clone_rev(
+        award,
+        source_id=sid,
+        source_key="stitch-t2",
+        title="安庆市中心医院智慧医疗中标结果公告",
+        project_code="AQ-WS-2026-077",
+        buyer_name=None,
+        region_code="340800",
+        published_at="2026-10-18T08:00:00Z",
+    )
+    # Tier 3: missing project_code + same buyer + long title (>= 10)
+    t3_cand = _clone_rev(
+        award,
+        source_id=sid,
+        source_key="stitch-t3",
+        notice_type="candidate",
+        title="安庆市中心医院智慧医疗信息化平台建设项目中标候选人公示",
+        project_code=None,
+        buyer_name="安庆市第一人民医院",
+        buyer_uscc=None,
+        region_code="340800",
+        published_at="2026-10-14T08:00:00Z",
+    )
+    # Tier 4: amendment missing project_code + original_reference mentioning original code/title
+    amd_t4 = _clone_rev(
+        tender,
+        source_id=sid,
+        source_key="stitch-t4",
+        notice_type="amendment",
+        title="医疗平台采购时间变更通知",
+        project_code=None,
+        buyer_name=None,
+        region_code="340800",
+        published_at="2026-10-05T08:00:00Z",
+        amendment_orig_ref="原项目编号 AQ-WS-2026-077",
+        drop_lots=True,
+    )
+    n2 = _materialize(plane, aw_t2)[0]
+    n3 = _materialize(plane, t3_cand)[0]
+    n4 = _materialize(plane, amd_t4)[0]
+
+    (proj_final,) = _projects(plane)
+    assert proj_final["id"] == pid
+    assert len(proj_final["notice_ids"]) == 4
+
+    linked_methods = {
+        e["data"]["notice_id"]: e["data"]["method"]
+        for e in _events(plane[1], "tendering.project.linked.v1")
+    }
+    assert linked_methods[n2["id"]] == "project_code"
+    assert linked_methods[n3["id"]] == "attribute_match"
+    assert linked_methods[n4["id"]] == "explicit_reference"
+
+
+def test_short_title_and_circuit_breaker_guards(plane):
+    tender, _ = _revisions(plane)
+    # 1) Short title (< 10 chars core_title_norm) without project_code must NOT merge via Tier 3
+    s1 = _clone_rev(
+        tender,
+        source_id="anhui-ggzy-construction",
+        source_key="short-1",
+        title="办公耗材采购招标公告",  # core_title = "办公耗材" -> len 4 < 10
+        project_code=None,
+        buyer_name="某单位",
+        buyer_uscc=None,
+        region_code="340100",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    s2 = _clone_rev(
+        tender,
+        source_id="beijing-ggzy",
+        source_key="short-2",
+        title="办公耗材采购中标结果公告",
+        project_code=None,
+        buyer_name="某单位",
+        buyer_uscc=None,
+        region_code="110000",
+        published_at="2026-10-05T08:00:00Z",
+    )
+    fs1 = _materialize(plane, s1)[0]
+    fs2 = _materialize(plane, s2)[0]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        short_cids = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(
+                text("SELECT fact_id, cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": [fs1["id"], fs2["id"]]},
+            ).mappings().all()
+        }
+        assert short_cids[fs1["id"]] != short_cids[fs2["id"]]
+
+    # 2) Circuit breaker: 21st uncoded same-buyer+long-title notice cannot exceed MAX_NO_CODE_CLUSTER_SIZE=20
+    day0 = datetime(2026, 9, 1, 8, 0, tzinfo=timezone.utc)
+    scopes = [
+        "东区市政道路沥青摊铺与人行道透水砖翻新改造专项任务",
+        "西区工业园区雨水泵站机电检修与配电柜更新维护",
+        "南区老旧小区二次供水加压泵房防腐保温整治工程",
+        "北区高架桥伸缩缝更换及桥面防水涂装养护施工",
+        "经开区地下综合管廊通风照明消防巡检维护项目",
+        "政务中心办公大楼中央空调冷水机组清洗保养服务",
+        "高新区体育场看台钢结构除锈刷漆与膜结构检修",
+        "创新大道沿线交通信号灯及电子警察立杆迁移安装",
+        "科学城河道生态护坡木桩加固及水生植物补种维护",
+        "滨湖片区公共卫生间无障碍坡道及洁具标准化升级",
+        "蜀山麓森林防火通道碎石铺装与蓄水池防渗修补",
+        "科技园地下车库环氧地坪起砂打磨及标志标线重划",
+        "高架桥下公共停车场智能道闸系统立柱基础浇筑",
+        "城市驿站环卫工人休息室屋顶防水卷材热熔重铺",
+        "自贸试验区口岸联检大楼外墙真石漆空鼓铲除修补",
+        "示范区中小学校园周边非机动车道彩色防滑路面施工",
+        "铁路沿线绿道夜景亮化LED洗墙灯更换及电缆敷设",
+        "重点商圈人行天桥自动扶梯桁架油漆翻新及防滑条更换",
+        "储备粮库园区雨污分流管网疏通清淤与检查井修复",
+        "消防救援支队训练塔橡胶防撞垫更换及跑道塑胶修补",
+        "机场快速路沿线声屏障立柱螺栓紧固及亚克力板更换",
+    ]
+    fids_cb = []
+    for i in range(1, clusters.MAX_NO_CODE_CLUSTER_SIZE + 2):
+        pub_s = day0.replace(day=((i - 1) % 28) + 1).isoformat().replace("+00:00", "Z")
+        rev = _clone_rev(
+            tender,
+            source_id="anhui-ggzy-construction",
+            source_key=f"cb-{i}",
+            notice_type="tender" if i % 2 else "candidate",
+            title="合肥高新区年度零星维修改造框架协议定点供应商入围采购公告",
+            project_code=None,
+            buyer_name="合肥高新区财政国库支付中心",
+            buyer_uscc=None,
+            region_code="340100",
+            published_at=pub_s,
+            budget_val=str(100000 + i * 1000),
+            lot_scope=scopes[i - 1],
+        )
+        fids_cb.append(_materialize(plane, rev)[0]["id"])
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        blocks = conn.execute(
+            text("SELECT count(*) FROM dom_project_cluster_events WHERE event_type = 'circuit_breaker_blocked'")
+        ).scalar_one()
+        assert blocks >= 1
+        max_sz = conn.execute(text("SELECT max(member_count) FROM dom_project_clusters")).scalar_one()
+        assert max_sz <= clusters.MAX_NO_CODE_CLUSTER_SIZE
+        # Verify circuit_breaker_blocked did not leave an empty cluster behind
+        orphans = conn.execute(
+            text("""
+                SELECT count(*) FROM dom_project_clusters c
+                WHERE NOT EXISTS (SELECT 1 FROM dom_project_cluster_members m WHERE m.cluster_id = c.cluster_id)
+            """)
+        ).scalar_one()
+        assert orphans == 0
+
+
+def test_elect_cluster_representatives_failover_and_roles():
+    members = [
+        {
+            "fact_id": "ntc_01A00000000000000000000001",
+            "source_id": "nanjing-ggzy",
+            "source_tier": 2,
+            "notice_type": "tender",
+            "completeness_score": 70,
+            "has_amount": True,
+            "has_budget": True,
+            "has_award": False,
+            "is_content_dup": False,
+            "effective_pub_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01A00000000000000000000002",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "candidate",
+            "completeness_score": 75,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": False,
+            "is_content_dup": False,
+            "effective_pub_at": datetime(2026, 10, 10, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01A00000000000000000000003",
+            "source_id": "nanjing-ggzy",
+            "source_tier": 2,
+            "notice_type": "award",
+            "completeness_score": 85,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "effective_pub_at": datetime(2026, 10, 15, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01A00000000000000000000004",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "tender",
+            "completeness_score": 60,
+            "has_amount": True,
+            "has_budget": True,
+            "has_award": False,
+            "is_content_dup": False,
+            "effective_pub_at": datetime(2026, 10, 2, tzinfo=timezone.utc),
+        },
+    ]
+
+    full = elect_cluster_representatives(members, frozenset({"nanjing-ggzy", "national-public-resources"}))
+    assert full["rep_fact_id"] == "ntc_01A00000000000000000000003"
+    assert full["cluster_stage"] == "awarded"
+    assert set(full["by_fact"]["ntc_01A00000000000000000000003"]["dedup_roles"]) == {
+        "award_rep",
+        "cluster_rep",
+        "stage_rep",
+    }
+    assert set(full["by_fact"]["ntc_01A00000000000000000000001"]["dedup_roles"]) == {"budget_rep", "stage_rep"}
+    assert full["by_fact"]["ntc_01A00000000000000000000002"]["dedup_roles"] == ["stage_rep"]
+
+    # Revoke nanjing-ggzy: rep and roles must cleanly fail over to national-public-resources without leaking revoked facts
+    failover = elect_cluster_representatives(members, frozenset({"national-public-resources"}))
+    assert "ntc_01A00000000000000000000001" not in failover["by_fact"]
+    assert "ntc_01A00000000000000000000003" not in failover["by_fact"]
+    assert failover["rep_fact_id"] == "ntc_01A00000000000000000000002"
+    assert failover["cluster_stage"] == "candidate_published"
+    assert failover["by_fact"]["ntc_01A00000000000000000000004"]["dedup_roles"] == ["budget_rep", "stage_rep"]
+
+
+def test_backfill_clusters_dry_run_and_live(plane):
+    tender, award = _revisions(plane)
+    _materialize(plane, _clone_rev(tender, source_id="nanjing-ggzy", source_key="bf-1", project_code="NJ-BF-01", region_code="320100"))
+    _materialize(plane, _clone_rev(award, source_id="jiangsu-ggzy-construction", source_key="bf-2", project_code="NJ-BF-01", region_code="320000"))
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(text("DELETE FROM dom_project_cluster_events"))
+        conn.execute(text("DELETE FROM dom_project_cluster_members"))
+        conn.execute(text("DELETE FROM dom_project_clusters"))
+        conn.execute(text("DELETE FROM dom_notice_canonical_keys"))
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        dry = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=True)
+    assert dry["dry_run"] is True
+    assert dry["scanned"] == 2
+    assert dry["total_clusters"] == 1
+    assert len(dry["top_clusters"]) == 1
+    assert dry["top_clusters"][0]["member_count"] == 2
+
+    # Dry-run MUST roll back completely
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        assert conn.execute(text("SELECT count(*) FROM dom_project_clusters")).scalar_one() == 0
+        assert conn.execute(text("SELECT count(*) FROM dom_notice_canonical_keys")).scalar_one() == 0
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        live1 = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=False)
+        live2 = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=False)
+    assert live1["dry_run"] is False and live1["total_clusters"] == 1 and live1["multi_member_clusters"] == 1
+    assert live2["total_clusters"] == 1 and live2["total_keys"] == 2
+
+
+def test_bridge_notice_never_merges_conflicting_uscc_clusters(plane):
+    """P1-1: USCC-less bridging notice cannot transitively merge two conflicting explicit-USCC clusters."""
+    tender, award = _revisions(plane)
+    c1 = _clone_rev(
+        tender,
+        source_id="nanjing-ggzy",
+        source_key="uscc-bridge-1",
+        title="南京雨花台区市政供水管网改造工程招标公告",
+        project_code="CONF-USCC-999",
+        buyer_name="单位甲",
+        buyer_uscc="91320100000000001A",
+        region_code="320100",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    c2 = _clone_rev(
+        tender,
+        source_id="jiangsu-ggzy-construction",
+        source_key="uscc-bridge-2",
+        title="南京雨花台区市政供水管网改造工程招标公告",
+        project_code="CONF-USCC-999",
+        buyer_name="单位乙",
+        buyer_uscc="91320100000000002B",
+        region_code="320000",
+        published_at="2026-10-02T08:00:00Z",
+    )
+    bridge = _clone_rev(
+        award,
+        source_id="national-public-resources",
+        source_key="uscc-bridge-3",
+        title="南京雨花台区市政供水管网改造工程结果公告",
+        project_code="CONF-USCC-999",
+        buyer_name=None,
+        region_code="320100",
+        published_at="2026-10-10T08:00:00Z",
+    )
+    f1 = _materialize(plane, c1)[0]
+    f2 = _materialize(plane, c2)[0]
+    _materialize(plane, bridge)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cids = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert cids[f1["id"]] != cids[f2["id"]]
+        per_cluster_usccs = conn.execute(
+            text("""
+                SELECT m.cluster_id, array_agg(DISTINCT k.buyer_equiv_key) AS bks
+                FROM dom_project_cluster_members m
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                WHERE k.buyer_equiv_key LIKE 'uscc:%'
+                GROUP BY m.cluster_id
+            """)
+        ).all()
+        assert all(len(r.bks) == 1 for r in per_cluster_usccs)
+
+
+def test_scope_change_v2_cleans_up_orphan_cluster(plane):
+    """P1-3: Moving a notice out of a singleton cluster due to scope change removes the stale empty cluster."""
+    tender, award = _revisions(plane)
+    rev_a1 = _clone_rev(
+        tender,
+        source_id="anhui-ggzy-construction",
+        source_key="scope-move-a",
+        title="某园区一期道路施工总承包招标公告",
+        project_code="CODE-SCOPE-1",
+        buyer_name="园区管委会",
+        buyer_uscc=None,
+        region_code="340100",
+        published_at="2026-10-01T08:00:00Z",
+        budget_val="1000000",
+    )
+    fa = _materialize(plane, rev_a1)[0]
+    rev_b = _clone_rev(
+        award,
+        source_id="anhui-ggzy-construction",
+        source_key="scope-move-b",
+        title="某园区一期道路EPC监理中标结果公告",
+        project_code="CODE-SCOPE-1",
+        buyer_name="园区管委会",
+        buyer_uscc=None,
+        region_code="340100",
+        published_at="2026-10-10T08:00:00Z",
+        budget_val="2000000",
+    )
+    fb = _materialize(plane, rev_b)[0]
+
+    # Re-cluster updated v2 of fact A where scope flips to ancillary:supervision -> moves into B's cluster cleanly
+    fa_v2 = copy.deepcopy(fa)
+    fa_v2["title"]["value"] = "某园区一期道路工程监理招标公告"
+    fa_v2["version"] = 2
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        clusters.cluster_notice(conn, fa_v2, source_id="anhui-ggzy-construction")
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_rows = conn.execute(text("SELECT cluster_id, member_count FROM dom_project_clusters")).mappings().all()
+        assert len(c_rows) == 1
+        assert c_rows[0]["member_count"] == 2
+        members = conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        assert {m["fact_id"] for m in members} == {fa["id"], fb["id"]}
+
+
+def test_concurrent_tier3_cluster_no_duplicate_split(plane):
+    """P1-4: Concurrent Tier-3 notices without project_code serialize cleanly into 1 cluster."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    tender, award = _revisions(plane)
+    r1 = _clone_rev(
+        tender,
+        source_id="nanjing-ggzy",
+        source_key="conc-t3-1",
+        title="南京高淳区农业物联网示范园建设工程招标公告",
+        project_code=None,
+        buyer_name="南京市高淳区农业农村局",
+        buyer_uscc=None,
+        region_code="320100",
+        published_at="2026-10-01T08:00:00Z",
+        budget_val="5000000",
+    )
+    r2 = _clone_rev(
+        award,
+        source_id="jiangsu-ggzy-construction",
+        source_key="conc-t3-2",
+        title="南京高淳区农业物联网示范园建设工程中标公告",
+        project_code=None,
+        buyer_name="南京市高淳区农业农村局",
+        buyer_uscc=None,
+        region_code="320000",
+        published_at="2026-10-15T08:00:00Z",
+        award_amount_val="4900000",
+    )
+
+    barrier = threading.Barrier(2)
+
+    def _run(rev):
+        barrier.wait(timeout=5)
+        return _materialize(plane, rev)[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1, f2 = list(pool.map(_run, [r1, r2]))
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_rows = conn.execute(text("SELECT cluster_id, member_count FROM dom_project_clusters")).mappings().all()
+        assert len(c_rows) == 1
+        assert c_rows[0]["member_count"] == 2
+        mems = {r["fact_id"] for r in conn.execute(text("SELECT fact_id FROM dom_project_cluster_members")).mappings().all()}
+        assert mems == {f1["id"], f2["id"]}

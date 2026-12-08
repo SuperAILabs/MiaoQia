@@ -1,0 +1,975 @@
+"""Persistent L1-L3 content deduplication & cross-source canonical project cluster engine."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import re
+
+from sqlalchemy import Connection, text
+
+from miaoqia.kernel import ids
+from miaoqia.sdk.fingerprint import normalize_buyer_equiv_name, region_compatible, simhash_hamming
+
+from ..domain.clustering import (
+    build_canonical_key_record,
+    elect_cluster_representatives,
+    evaluate_cluster_match,
+)
+
+log = logging.getLogger("miaoqia.domain_intelligence.clusters")
+
+MAX_NO_CODE_CLUSTER_SIZE = 20
+_NT_ID_RE = re.compile(r"^ntc_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+def _advisory_lock_keys(conn: Connection, prefix: str, raw_keys: list[str]) -> int | None:
+    uniq = [k for k in set(raw_keys) if k]
+    if not uniq:
+        return None
+    return conn.execute(
+        text("""
+            SELECT max(h) FROM (
+                SELECT h FROM (
+                    SELECT DISTINCT hashtext(:pref || k) AS h
+                    FROM unnest(CAST(:ks AS text[])) AS k
+                    ORDER BY h
+                ) locks
+                WHERE pg_advisory_xact_lock(h) IS NOT NULL
+            ) done
+        """),
+        {"pref": prefix, "ks": uniq},
+    ).scalar_one_or_none()
+
+
+def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | None:
+    members = [
+        dict(r)
+        for r in conn.execute(
+            text("""
+                SELECT k.*, m.is_content_dup AS member_is_dup, cur.project_stage
+                FROM dom_project_cluster_members m
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                WHERE m.cluster_id = :cid
+            """),
+            {"cid": cluster_id},
+        ).mappings().all()
+    ]
+    if not members:
+        conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cluster_id})
+        return None
+    all_sources = frozenset(m["source_id"] for m in members)
+    elected = elect_cluster_representatives(members, all_sources)
+    member_cnt = len(members)
+    has_he = any(bool(m["code_high_entropy"]) for m in members)
+    conn.execute(
+        text("""
+            UPDATE dom_project_clusters
+            SET member_count = :cnt,
+                has_high_entropy_code = :he,
+                rep_fact_id = :rep,
+                cluster_stage = :st,
+                updated_at = now()
+            WHERE cluster_id = :cid
+        """),
+        {
+            "cnt": member_cnt,
+            "he": has_he,
+            "rep": elected["rep_fact_id"],
+            "st": elected["cluster_stage"],
+            "cid": cluster_id,
+        },
+    )
+    return {
+        "rep_fact_id": elected["rep_fact_id"],
+        "cluster_stage": elected["cluster_stage"],
+        "member_count": member_cnt,
+        "has_high_entropy_code": has_he,
+    }
+
+
+def _cluster_tables_ready(conn: Connection) -> bool:
+    return bool(
+        conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys') IS NOT NULL")).scalar_one()
+    )
+
+
+def _buyer_alias_table_ready(conn: Connection) -> bool:
+    return bool(conn.execute(text("SELECT to_regclass('public.dom_buyer_aliases') IS NOT NULL")).scalar_one())
+
+
+def upsert_buyer_alias(
+    conn: Connection,
+    *,
+    buyer: object,
+    province_prefix: str,
+    fact_id: str,
+) -> None:
+    """Persist verified (norm_name, province_prefix) -> uscc mapping observed on a single notice."""
+    if not isinstance(buyer, dict):
+        return
+    uscc = (buyer.get("uscc") or "").strip()
+    norm_name = normalize_buyer_equiv_name(buyer.get("name_raw"))
+    if not uscc or not norm_name or not _buyer_alias_table_ready(conn):
+        return
+    conn.execute(
+        text("""
+            INSERT INTO dom_buyer_aliases (norm_name, province_prefix, uscc, sample_fact_id)
+            VALUES (:n, :p, :u, :f)
+            ON CONFLICT (norm_name, province_prefix, uscc) DO NOTHING
+        """),
+        {"n": norm_name, "p": province_prefix or "", "u": uscc, "f": fact_id},
+    )
+
+
+def resolve_buyer_uscc(
+    conn: Connection,
+    *,
+    norm_name: str | None,
+    province_prefix: str = "",
+) -> str | None:
+    """Return unique USCC for normalized buyer name (province-scoped first, then global if unambiguous)."""
+    if not norm_name or not _buyer_alias_table_ready(conn):
+        return None
+    if province_prefix:
+        rows = conn.execute(
+            text("""
+                SELECT DISTINCT uscc FROM dom_buyer_aliases
+                WHERE norm_name = :n AND province_prefix = :p
+                LIMIT 2
+            """),
+            {"n": norm_name, "p": province_prefix},
+        ).scalars().all()
+        if len(rows) == 1:
+            return rows[0]
+        if len(rows) > 1:
+            return None
+    rows = conn.execute(
+        text("""
+            SELECT DISTINCT uscc FROM dom_buyer_aliases
+            WHERE norm_name = :n
+            LIMIT 2
+        """),
+        {"n": norm_name},
+    ).scalars().all()
+    return rows[0] if len(rows) == 1 else None
+
+
+def _load_candidates(conn: Connection, rec: dict) -> list[dict]:
+    """Run bounded index-backed candidate probes (never full-table scan)."""
+    cand_map: dict[str, dict] = {}
+    select_cols = """
+        SELECT k.fact_id, k.fact_version, k.source_id, k.source_tier, k.notice_type,
+               k.stage_bucket, k.scope, k.region_code, k.province_prefix,
+               k.code_norm, k.code_base_norm, k.subproject_token, k.code_high_entropy,
+               k.buyer_equiv_key, k.core_title_norm, k.title_stem_len,
+               k.body_sha256, k.body_simhash, k.is_content_dup, k.content_dup_of,
+               k.completeness_score, k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
+               k.orig_ref_code, k.orig_ref_title, k.project_id,
+               m.cluster_id, m.match_tier, m.match_rule
+        FROM dom_notice_canonical_keys k
+        LEFT JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
+    """
+
+    def _collect(sql: str, params: dict) -> None:
+        for row in conn.execute(text(select_cols + sql), params).mappings().all():
+            fid = row["fact_id"]
+            if fid != rec["fact_id"] and fid not in cand_map:
+                cand_map[fid] = dict(row)
+
+    _collect(" WHERE k.body_sha256 = :bh LIMIT 32", {"bh": rec["body_sha256"]})
+
+    for bcol in ("simhash_b0", "simhash_b1", "simhash_b2", "simhash_b3"):
+        _collect(
+            f" WHERE k.scope = :scope AND k.stage_bucket = :sb AND k.{bcol} = :bv LIMIT 16",
+            {"scope": rec["scope"], "sb": rec["stage_bucket"], "bv": rec[bcol]},
+        )
+
+    if rec["code_norm"]:
+        _collect(
+            " WHERE k.scope = :scope AND k.code_norm = :cn LIMIT 64",
+            {"scope": rec["scope"], "cn": rec["code_norm"]},
+        )
+    if rec["code_base_norm"]:
+        _collect(
+            " WHERE k.scope = :scope AND k.code_base_norm = :cbn LIMIT 64",
+            {"scope": rec["scope"], "cbn": rec["code_base_norm"]},
+        )
+        _collect(
+            " WHERE k.orig_ref_code = :cbn AND k.scope = :scope LIMIT 32",
+            {"scope": rec["scope"], "cbn": rec["code_base_norm"]},
+        )
+    if rec["buyer_equiv_key"]:
+        pub_at = rec["effective_pub_at"]
+        _collect(
+            " WHERE k.buyer_equiv_key = :bq AND k.scope = :scope AND k.effective_pub_at BETWEEN :low AND :high LIMIT 64",
+            {
+                "bq": rec["buyer_equiv_key"],
+                "scope": rec["scope"],
+                "low": pub_at - timedelta(days=185),
+                "high": pub_at + timedelta(days=185),
+            },
+        )
+    if rec["title_stem_len"] >= 10 and rec["core_title_norm"]:
+        _collect(
+            " WHERE k.core_title_norm = :ctn AND k.scope = :scope AND k.title_stem_len >= 10 LIMIT 32",
+            {"ctn": rec["core_title_norm"], "scope": rec["scope"]},
+        )
+    if rec["orig_ref_code"]:
+        _collect(
+            " WHERE (k.code_norm = :orc OR k.code_base_norm = :orc) AND k.scope = :scope LIMIT 32",
+            {"orc": rec["orig_ref_code"], "scope": rec["scope"]},
+        )
+    if rec["orig_ref_title"]:
+        _collect(
+            " WHERE k.core_title_norm = :ort AND k.scope = :scope LIMIT 32",
+            {"ort": rec["orig_ref_title"], "scope": rec["scope"]},
+        )
+    if rec["project_id"]:
+        _collect(" WHERE k.project_id = :pid LIMIT 64", {"pid": rec["project_id"]})
+
+    return list(cand_map.values())
+
+
+def _log_cluster_event(
+    conn: Connection,
+    *,
+    event_type: str,
+    cluster_id: str,
+    merged_from_cluster_id: str | None = None,
+    fact_id: str | None = None,
+    match_rule: str | None = None,
+    details: dict | None = None,
+) -> None:
+    conn.execute(
+        text("""
+            INSERT INTO dom_project_cluster_events (
+                event_type, cluster_id, merged_from_cluster_id, fact_id, match_rule, details
+            ) VALUES (:et, :cid, :mf, :fid, :mr, CAST(:det AS jsonb))
+        """),
+        {
+            "et": event_type,
+            "cid": cluster_id,
+            "mf": merged_from_cluster_id,
+            "fid": fact_id,
+            "mr": match_rule,
+            "det": json.dumps(details or {}, ensure_ascii=False),
+        },
+    )
+
+
+def cluster_notice(
+    conn: Connection,
+    fact: dict,
+    *,
+    source_id: str,
+    project_id: str | None = None,
+    effective_pub_at: datetime | None = None,
+    published_at_source: str = "observed_fallback",
+) -> dict:
+    """Persistently assign/merge a materialized notice into dom_project_clusters."""
+    if not _cluster_tables_ready(conn):
+        return {"cluster_id": None, "is_content_dup": False}
+
+    fact_id = fact["id"]
+    if project_id is None or effective_pub_at is None:
+        cur_row = conn.execute(
+            text("""
+                SELECT project_id, published_at, published_at_source
+                FROM dom_proc_notices_current
+                WHERE fact_id = :fid
+            """),
+            {"fid": fact_id},
+        ).mappings().one_or_none()
+        if cur_row is not None:
+            if project_id is None:
+                project_id = cur_row["project_id"]
+            if effective_pub_at is None and cur_row["published_at"] is not None:
+                effective_pub_at = cur_row["published_at"]
+            if cur_row["published_at_source"]:
+                published_at_source = cur_row["published_at_source"]
+
+    buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    norm_buyer = normalize_buyer_equiv_name(buyer.get("name_raw"))
+    rec_probe = build_canonical_key_record(
+        fact,
+        source_id=source_id,
+        effective_pub_at=effective_pub_at,
+        published_at_source=published_at_source,
+        project_id=project_id,
+    )
+    if buyer.get("uscc"):
+        upsert_buyer_alias(conn, buyer=buyer, province_prefix=rec_probe["province_prefix"], fact_id=fact_id)
+        rec = rec_probe
+    else:
+        inferred_uscc = resolve_buyer_uscc(conn, norm_name=norm_buyer, province_prefix=rec_probe["province_prefix"])
+        if inferred_uscc:
+            rec = build_canonical_key_record(
+                fact,
+                source_id=source_id,
+                buyer_uscc_override=inferred_uscc,
+                effective_pub_at=effective_pub_at,
+                published_at_source=published_at_source,
+                project_id=project_id,
+            )
+        else:
+            rec = rec_probe
+
+    match_lock_keys = [f"body:{rec['body_sha256']}"]
+    if rec["code_norm"]:
+        match_lock_keys.append(f"code:{rec['scope']}:{rec['code_norm']}")
+    if rec["code_base_norm"]:
+        match_lock_keys.append(f"base:{rec['scope']}:{rec['code_base_norm']}")
+    if rec["orig_ref_code"]:
+        match_lock_keys.append(f"code:{rec['scope']}:{rec['orig_ref_code']}")
+    if rec["title_stem_len"] >= 10 and rec["core_title_norm"]:
+        match_lock_keys.append(f"title:{rec['scope']}:{rec['core_title_norm']}")
+    if rec["orig_ref_title"]:
+        match_lock_keys.append(f"title:{rec['scope']}:{rec['orig_ref_title']}")
+    if rec["project_id"]:
+        match_lock_keys.append(f"pp:{rec['project_id']}")
+    _advisory_lock_keys(conn, "pcl-key:", match_lock_keys)
+
+    candidates = _load_candidates(conn, rec)
+    matched: list[tuple[dict, tuple[int, str, float]]] = []
+    for cand in candidates:
+        ev = evaluate_cluster_match(rec, cand)
+        if project_id and cand.get("project_id") == project_id and rec["scope"] == cand.get("scope"):
+            if ev is None or ev[0] > 2:
+                ev = (2, "same_project_id", 1.0)
+        if ev is not None:
+            matched.append((cand, ev))
+
+    # Same-source exact/near-dup marking (always preserves earlier persisted primary for stability)
+    same_src_primaries = [
+        c
+        for c, ev in matched
+        if c["source_id"] == rec["source_id"]
+        and not c["is_content_dup"]
+        and ev[0] == 0
+        and c["stage_bucket"] == rec["stage_bucket"]
+        and (
+            c["body_sha256"] == rec["body_sha256"]
+            or (
+                simhash_hamming(int(c["body_simhash"]), int(rec["body_simhash"])) <= 2
+                and c["core_title_norm"]
+                and c["core_title_norm"] == rec["core_title_norm"]
+            )
+        )
+    ]
+    if same_src_primaries:
+        primary = min(
+            same_src_primaries,
+            key=lambda c: (c["effective_pub_at"], c["fact_id"]),
+        )
+        rec["is_content_dup"] = True
+        rec["content_dup_of"] = primary["fact_id"]
+
+    conn.execute(
+        text("""
+            INSERT INTO dom_notice_canonical_keys (
+                fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope,
+                region_code, province_prefix, code_norm, code_base_norm, subproject_token, code_high_entropy,
+                buyer_equiv_key, core_title_norm, title_stem_len,
+                body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3,
+                is_content_dup, content_dup_of, completeness_score, effective_pub_at,
+                has_amount, has_budget, has_award, orig_ref_code, orig_ref_title, project_id, updated_at
+            ) VALUES (
+                :fact_id, :fact_version, :source_id, :source_tier, :notice_type, :stage_bucket, :scope,
+                :region_code, :province_prefix, :code_norm, :code_base_norm, :subproject_token, :code_high_entropy,
+                :buyer_equiv_key, :core_title_norm, :title_stem_len,
+                :body_sha256, :body_simhash, :simhash_b0, :simhash_b1, :simhash_b2, :simhash_b3,
+                :is_content_dup, :content_dup_of, :completeness_score, :effective_pub_at,
+                :has_amount, :has_budget, :has_award, :orig_ref_code, :orig_ref_title, :project_id, now()
+            )
+            ON CONFLICT (fact_id) DO UPDATE SET
+                fact_version = EXCLUDED.fact_version,
+                source_tier = EXCLUDED.source_tier,
+                notice_type = EXCLUDED.notice_type,
+                stage_bucket = EXCLUDED.stage_bucket,
+                scope = EXCLUDED.scope,
+                region_code = EXCLUDED.region_code,
+                province_prefix = EXCLUDED.province_prefix,
+                code_norm = EXCLUDED.code_norm,
+                code_base_norm = EXCLUDED.code_base_norm,
+                subproject_token = EXCLUDED.subproject_token,
+                code_high_entropy = EXCLUDED.code_high_entropy,
+                buyer_equiv_key = EXCLUDED.buyer_equiv_key,
+                core_title_norm = EXCLUDED.core_title_norm,
+                title_stem_len = EXCLUDED.title_stem_len,
+                body_sha256 = EXCLUDED.body_sha256,
+                body_simhash = EXCLUDED.body_simhash,
+                simhash_b0 = EXCLUDED.simhash_b0,
+                simhash_b1 = EXCLUDED.simhash_b1,
+                simhash_b2 = EXCLUDED.simhash_b2,
+                simhash_b3 = EXCLUDED.simhash_b3,
+                is_content_dup = CASE
+                    WHEN dom_notice_canonical_keys.is_content_dup THEN true
+                    ELSE EXCLUDED.is_content_dup
+                END,
+                content_dup_of = COALESCE(dom_notice_canonical_keys.content_dup_of, EXCLUDED.content_dup_of),
+                completeness_score = EXCLUDED.completeness_score,
+                effective_pub_at = EXCLUDED.effective_pub_at,
+                has_amount = EXCLUDED.has_amount,
+                has_budget = EXCLUDED.has_budget,
+                has_award = EXCLUDED.has_award,
+                orig_ref_code = EXCLUDED.orig_ref_code,
+                orig_ref_title = EXCLUDED.orig_ref_title,
+                project_id = COALESCE(EXCLUDED.project_id, dom_notice_canonical_keys.project_id),
+                updated_at = now()
+        """),
+        rec,
+    )
+    persisted_dup = conn.execute(
+        text("SELECT is_content_dup FROM dom_notice_canonical_keys WHERE fact_id = :fid"),
+        {"fid": fact_id},
+    ).scalar_one()
+    rec["is_content_dup"] = bool(persisted_dup)
+
+    existing_self = conn.execute(
+        text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :fid"),
+        {"fid": fact_id},
+    ).scalar_one_or_none()
+
+    # Best match per cluster_id
+    by_cluster: dict[str, tuple[int, str, float, dict]] = {}
+    for cand, ev in matched:
+        cid = cand.get("cluster_id")
+        if not cid:
+            continue
+        prev_best = by_cluster.get(cid)
+        if prev_best is None or (ev[0], -ev[2]) < (prev_best[0], -prev_best[2]):
+            by_cluster[cid] = (ev[0], ev[1], ev[2], cand)
+
+    locked_cids: set[str] = set()
+    max_locked_hash: int | None = None
+    probe_fids = list({fact_id, *(c["fact_id"] for c, _ in matched)})
+
+    for _ in range(4):
+        needed_cids = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
+        new_cids = sorted(set(needed_cids) - locked_cids)
+        if not new_cids:
+            break
+        hash_rows = conn.execute(
+            text("""
+                SELECT k, hashtext('pcl:' || k) AS h
+                FROM unnest(CAST(:ks AS text[])) AS k
+                ORDER BY h
+            """),
+            {"ks": new_cids},
+        ).all()
+        min_new_h = min(r.h for r in hash_rows)
+        if max_locked_hash is None or min_new_h > max_locked_hash:
+            new_max = _advisory_lock_keys(conn, "pcl:", new_cids)
+            locked_cids.update(new_cids)
+            if new_max is not None:
+                max_locked_hash = new_max if max_locked_hash is None else max(max_locked_hash, new_max)
+        else:
+            # Non-blocking try-lock avoids AB-BA hash order inversion across concurrent cluster merges
+            for r in hash_rows:
+                acquired = bool(conn.execute(text("SELECT pg_try_advisory_xact_lock(:h)"), {"h": r.h}).scalar_one())
+                if acquired:
+                    locked_cids.add(r.k)
+                    max_locked_hash = max(max_locked_hash, r.h)
+                elif r.k in by_cluster:
+                    by_cluster.pop(r.k, None)
+
+        # Re-query current cluster_ids under held advisory locks to reflect concurrent merges
+        fresh_cluster_by_fid = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(
+                text("SELECT fact_id, cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": probe_fids},
+            ).mappings().all()
+        }
+        existing_self = fresh_cluster_by_fid.get(fact_id)
+        by_cluster = {}
+        for cand, ev in matched:
+            cid = fresh_cluster_by_fid.get(cand["fact_id"])
+            if not cid:
+                continue
+            prev_best = by_cluster.get(cid)
+            if prev_best is None or (ev[0], -ev[2]) < (prev_best[0], -prev_best[2]):
+                by_cluster[cid] = (ev[0], ev[1], ev[2], cand)
+
+    if any(cid not in locked_cids for cid in by_cluster):
+        for cid in list(by_cluster):
+            if cid not in locked_cids:
+                by_cluster.pop(cid, None)
+
+    all_cids_cand = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
+    cluster_usccs: dict[str, set[str]] = {}
+    if all_cids_cand:
+        for r in conn.execute(
+            text("""
+                SELECT DISTINCT m.cluster_id, k.buyer_equiv_key
+                FROM dom_project_cluster_members m
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                WHERE m.cluster_id = ANY(:cids)
+                  AND k.buyer_equiv_key LIKE 'uscc:%'
+            """),
+            {"cids": all_cids_cand},
+        ).mappings().all():
+            cluster_usccs.setdefault(r["cluster_id"], set()).add(r["buyer_equiv_key"])
+
+    bq = rec.get("buyer_equiv_key")
+    rec_uscc = bq if isinstance(bq, str) and bq.startswith("uscc:") else None
+    if by_cluster and rec_uscc is not None:
+        for bad_cid in [cid for cid in by_cluster if (us := cluster_usccs.get(cid)) and any(u != rec_uscc for u in us)]:
+            by_cluster.pop(bad_cid, None)
+
+    all_cids_cand = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
+    cluster_rows = (
+        {
+            r["cluster_id"]: dict(r)
+            for r in conn.execute(
+                text("""
+                    SELECT cluster_id, scope, has_high_entropy_code, member_count, rep_fact_id
+                    FROM dom_project_clusters
+                    WHERE cluster_id = ANY(:cids)
+                """),
+                {"cids": all_cids_cand},
+            ).mappings().all()
+        }
+        if all_cids_cand
+        else {}
+    )
+
+    if not cluster_rows:
+        cluster_id = ids.new("pcl")
+        elected = elect_cluster_representatives([rec], frozenset({source_id}))
+        canon_key = (
+            f"{rec['scope']}|he:{rec['code_norm']}"
+            if rec["code_high_entropy"] and rec["code_norm"]
+            else f"{rec['scope']}|pcl:{cluster_id}"
+        )
+        # Ensure canonical_key uniqueness in rare race/collision fallback
+        if conn.execute(text("SELECT 1 FROM dom_project_clusters WHERE canonical_key = :ck"), {"ck": canon_key}).first():
+            canon_key = f"{rec['scope']}|pcl:{cluster_id}"
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_clusters (
+                    cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code,
+                    member_count, rep_fact_id, cluster_stage
+                ) VALUES (:cid, :ck, :sc, :pp, :he, 1, :rep, :st)
+            """),
+            {
+                "cid": cluster_id,
+                "ck": canon_key,
+                "sc": rec["scope"],
+                "pp": rec["province_prefix"],
+                "he": rec["code_high_entropy"],
+                "rep": elected["rep_fact_id"],
+                "st": elected["cluster_stage"],
+            },
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_cluster_members (
+                    cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                ) VALUES (:cid, :fid, :sid, 0, 'seed', 1.0, :dup)
+            """),
+            {"cid": cluster_id, "fid": fact_id, "sid": source_id, "dup": rec["is_content_dup"]},
+        )
+        _log_cluster_event(
+            conn,
+            event_type="created",
+            cluster_id=cluster_id,
+            fact_id=fact_id,
+            match_rule="seed",
+            details={"scope": rec["scope"], "code_norm": rec["code_norm"]},
+        )
+        return {
+            "cluster_id": cluster_id,
+            "match_tier": 0,
+            "match_rule": "seed",
+            "is_content_dup": rec["is_content_dup"],
+            "rep_fact_id": elected["rep_fact_id"],
+            "member_count": 1,
+        }
+
+    # Choose primary target cluster (lexicographically smallest surviving matched cluster, or existing_self)
+    all_cids = sorted(cluster_rows)
+    live_matched_cids = sorted(cid for cid in by_cluster if cid in cluster_rows)
+    target_cid = live_matched_cids[0] if live_matched_cids else existing_self
+    target_row = cluster_rows[target_cid]
+    best_ev = by_cluster[target_cid] if target_cid in by_cluster else (1, "existing_member", 1.0, rec)
+    target_tier, target_rule, target_conf = best_ev[0], best_ev[1], best_ev[2]
+
+    # Circuit breaker for target addition without high-entropy code
+    running_count = int(target_row["member_count"])
+    target_has_he = bool(target_row["has_high_entropy_code"]) or bool(rec["code_high_entropy"])
+    if existing_self != target_cid and target_tier >= 3 and not target_has_he and running_count >= MAX_NO_CODE_CLUSTER_SIZE:
+        _log_cluster_event(
+            conn,
+            event_type="circuit_breaker_blocked",
+            cluster_id=target_cid,
+            fact_id=fact_id,
+            match_rule=target_rule,
+            details={"reason": "max_no_code_cluster_size", "member_count": running_count},
+        )
+        if existing_self is not None and existing_self in cluster_rows:
+            conn.execute(
+                text("""
+                    UPDATE dom_project_cluster_members
+                    SET is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END
+                    WHERE fact_id = :fid
+                """),
+                {"dup": rec["is_content_dup"], "fid": fact_id},
+            )
+            self_row = cluster_rows[existing_self]
+            return {
+                "cluster_id": existing_self,
+                "match_tier": 0,
+                "match_rule": "circuit_breaker_blocked",
+                "is_content_dup": rec["is_content_dup"],
+                "rep_fact_id": self_row["rep_fact_id"],
+                "member_count": int(self_row["member_count"]),
+            }
+        # Isolate into a fresh cluster instead of creating a mega-cluster
+        new_cid = ids.new("pcl")
+        elected = elect_cluster_representatives([rec], frozenset({source_id}))
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_clusters (
+                    cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code,
+                    member_count, rep_fact_id, cluster_stage
+                ) VALUES (:cid, :ck, :sc, :pp, false, 1, :rep, :st)
+            """),
+            {
+                "cid": new_cid,
+                "ck": f"{rec['scope']}|pcl:{new_cid}",
+                "sc": rec["scope"],
+                "pp": rec["province_prefix"],
+                "rep": elected["rep_fact_id"],
+                "st": elected["cluster_stage"],
+            },
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_cluster_members (
+                    cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                ) VALUES (:cid, :fid, :sid, 0, 'circuit_breaker_isolated', 1.0, :dup)
+                ON CONFLICT (fact_id) DO UPDATE SET cluster_id = EXCLUDED.cluster_id
+            """),
+            {"cid": new_cid, "fid": fact_id, "sid": source_id, "dup": rec["is_content_dup"]},
+        )
+        return {
+            "cluster_id": new_cid,
+            "match_tier": 0,
+            "match_rule": "circuit_breaker_isolated",
+            "is_content_dup": rec["is_content_dup"],
+            "rep_fact_id": elected["rep_fact_id"],
+            "member_count": 1,
+        }
+
+    # Transitive merges of any other matched clusters into target_cid
+    target_usccs = set(cluster_usccs.get(target_cid, ()))
+    if rec_uscc:
+        target_usccs.add(rec_uscc)
+    merged_away: set[str] = set()
+    blocked_existing_self = False
+
+    for other_cid in all_cids:
+        if other_cid == target_cid:
+            continue
+        other_row = cluster_rows.get(other_cid)
+        if other_row is None:
+            continue
+        other_usccs = cluster_usccs.get(other_cid, set())
+        if target_usccs and other_usccs and len(target_usccs | other_usccs) > 1:
+            if other_cid == existing_self:
+                blocked_existing_self = True
+            continue
+        ev_other = by_cluster.get(other_cid)
+        tier_other = ev_other[0] if ev_other else target_tier
+        rule_other = ev_other[1] if ev_other else target_rule
+        combined_count = running_count + int(other_row["member_count"])
+        pair_he = target_has_he or bool(other_row["has_high_entropy_code"])
+        if tier_other >= 3 and not pair_he and combined_count > MAX_NO_CODE_CLUSTER_SIZE:
+            _log_cluster_event(
+                conn,
+                event_type="circuit_breaker_blocked",
+                cluster_id=target_cid,
+                merged_from_cluster_id=other_cid,
+                fact_id=fact_id,
+                match_rule=rule_other,
+                details={"combined_count": combined_count},
+            )
+            if other_cid == existing_self:
+                blocked_existing_self = True
+            continue
+        if target_row["scope"] != other_row["scope"] and tier_other != 0:
+            continue
+        conn.execute(
+            text("UPDATE dom_project_cluster_members SET cluster_id = :target WHERE cluster_id = :other"),
+            {"target": target_cid, "other": other_cid},
+        )
+        conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})
+        merged_away.add(other_cid)
+        running_count = combined_count
+        target_has_he = pair_he
+        target_usccs |= other_usccs
+        _log_cluster_event(
+            conn,
+            event_type="clusters_merged",
+            cluster_id=target_cid,
+            merged_from_cluster_id=other_cid,
+            fact_id=fact_id,
+            match_rule=rule_other,
+            details={"tier": tier_other},
+        )
+
+    if blocked_existing_self and existing_self is not None and existing_self in cluster_rows:
+        conn.execute(
+            text("""
+                UPDATE dom_project_cluster_members
+                SET is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END
+                WHERE fact_id = :fid
+            """),
+            {"dup": rec["is_content_dup"], "fid": fact_id},
+        )
+        recomputed = _recompute_or_delete_cluster(conn, existing_self)
+        return {
+            "cluster_id": existing_self,
+            "match_tier": 0,
+            "match_rule": "circuit_breaker_blocked",
+            "is_content_dup": rec["is_content_dup"],
+            "rep_fact_id": recomputed["rep_fact_id"] if recomputed else None,
+            "member_count": recomputed["member_count"] if recomputed else 0,
+        }
+
+    if existing_self == target_cid and target_cid not in by_cluster:
+        conn.execute(
+            text("""
+                UPDATE dom_project_cluster_members
+                SET is_content_dup = CASE
+                    WHEN is_content_dup THEN true
+                    ELSE :dup
+                END
+                WHERE fact_id = :fid
+            """),
+            {"dup": rec["is_content_dup"], "fid": fact_id},
+        )
+    else:
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_cluster_members (
+                    cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                ) VALUES (:cid, :fid, :sid, :tier, :rule, :conf, :dup)
+                ON CONFLICT (fact_id) DO UPDATE SET
+                    cluster_id = EXCLUDED.cluster_id,
+                    match_tier = EXCLUDED.match_tier,
+                    match_rule = EXCLUDED.match_rule,
+                    confidence = EXCLUDED.confidence,
+                    is_content_dup = CASE
+                        WHEN dom_project_cluster_members.is_content_dup THEN true
+                        ELSE EXCLUDED.is_content_dup
+                    END
+            """),
+            {
+                "cid": target_cid,
+                "fid": fact_id,
+                "sid": source_id,
+                "tier": target_tier,
+                "rule": target_rule,
+                "conf": float(target_conf),
+                "dup": rec["is_content_dup"],
+            },
+        )
+
+    if existing_self is not None and existing_self != target_cid and existing_self not in merged_away:
+        _recompute_or_delete_cluster(conn, existing_self)
+
+    old_rep = target_row["rep_fact_id"]
+    recomputed_target = _recompute_or_delete_cluster(conn, target_cid)
+    new_rep = recomputed_target["rep_fact_id"] if recomputed_target else None
+    member_cnt = recomputed_target["member_count"] if recomputed_target else 0
+    if existing_self is None:
+        _log_cluster_event(
+            conn,
+            event_type="content_dup_marked" if rec["is_content_dup"] else "member_added",
+            cluster_id=target_cid,
+            fact_id=fact_id,
+            match_rule=target_rule,
+            details={"tier": target_tier, "dup_of": rec["content_dup_of"]},
+        )
+    if old_rep != new_rep and new_rep is not None:
+        _log_cluster_event(
+            conn,
+            event_type="rep_changed",
+            cluster_id=target_cid,
+            fact_id=new_rep,
+            match_rule=target_rule,
+            details={"from": old_rep, "to": new_rep},
+        )
+    return {
+        "cluster_id": target_cid,
+        "match_tier": target_tier,
+        "match_rule": target_rule,
+        "is_content_dup": rec["is_content_dup"],
+        "rep_fact_id": new_rep,
+        "member_count": member_cnt,
+    }
+
+
+def _collect_cluster_summary(conn: Connection, *, top_n: int = 20) -> dict:
+    totals = conn.execute(
+        text("""
+            SELECT
+                (SELECT count(*)::int FROM dom_notice_canonical_keys) AS total_keys,
+                (SELECT count(*)::int FROM dom_notice_canonical_keys WHERE is_content_dup) AS content_dups,
+                (SELECT count(*)::int FROM dom_project_clusters) AS total_clusters,
+                (SELECT count(*)::int FROM dom_project_clusters WHERE member_count > 1) AS multi_member_clusters,
+                (SELECT count(*)::int FROM dom_project_cluster_events WHERE event_type = 'circuit_breaker_blocked') AS circuit_breaker_blocks
+        """)
+    ).mappings().one()
+    top_rows = conn.execute(
+        text("""
+            SELECT
+                c.cluster_id,
+                c.scope,
+                c.province_prefix,
+                c.has_high_entropy_code,
+                c.member_count,
+                c.cluster_stage,
+                (SELECT array_agg(DISTINCT m.source_id ORDER BY m.source_id)
+                 FROM dom_project_cluster_members m WHERE m.cluster_id = c.cluster_id) AS distinct_sources,
+                (SELECT array_agg(cur.title ORDER BY cur.published_at ASC, cur.fact_id ASC)
+                 FROM dom_project_cluster_members m
+                 JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                 WHERE m.cluster_id = c.cluster_id) AS sample_titles
+            FROM dom_project_clusters c
+            ORDER BY c.member_count DESC, c.cluster_id ASC
+            LIMIT :top_n
+        """),
+        {"top_n": top_n},
+    ).mappings().all()
+    top_clusters = [
+        {
+            "cluster_id": r["cluster_id"],
+            "scope": r["scope"],
+            "province_prefix": r["province_prefix"],
+            "has_high_entropy_code": r["has_high_entropy_code"],
+            "member_count": r["member_count"],
+            "cluster_stage": r["cluster_stage"],
+            "distinct_sources": list(r["distinct_sources"] or ()),
+            "sample_titles": list(r["sample_titles"] or ())[:5],
+        }
+        for r in top_rows
+    ]
+    return {
+        **dict(totals),
+        "top_clusters": top_clusters,
+    }
+
+
+def backfill_clusters(
+    database,
+    *,
+    batch_size: int = 200,
+    limit: int = 0,
+    after: str = "",
+    dry_run: bool = False,
+) -> dict:
+    """Streamingly populate/refresh L1-L3 canonical keys & project clusters using keyset pagination (<80MB RSS)."""
+    if not 1 <= batch_size <= 500:
+        raise ValueError("batch_size must be in 1..500")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+    if after and not _NT_ID_RE.fullmatch(after):
+        raise ValueError("after must be a valid ntc_ id")
+
+    scanned = 0
+    clustered = 0
+    content_dups = 0
+    cursor = after
+
+    def _run_batch(conn: Connection, lim: int) -> int:
+        nonlocal scanned, clustered, content_dups, cursor
+        conn.execute(text("SET LOCAL work_mem = '16MB'"))
+        rows = conn.execute(
+            text("""
+                SELECT f.id, f.source_id, v.content,
+                       cur.project_id, cur.published_at, cur.published_at_source
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = f.id
+                WHERE f.info_domain = 'INF-PROC'
+                  AND f.object_type = 'tendering.notice'
+                  AND f.id COLLATE "C" > :after
+                ORDER BY f.id COLLATE "C"
+                LIMIT :lim
+            """),
+            {"after": cursor, "lim": lim},
+        ).all()
+        if not rows:
+            return 0
+        for r in rows:
+            out = cluster_notice(
+                conn,
+                r.content,
+                source_id=r.source_id,
+                project_id=r.project_id,
+                effective_pub_at=r.published_at,
+                published_at_source=r.published_at_source or "observed_fallback",
+            )
+            clustered += 1
+            if out.get("is_content_dup"):
+                content_dups += 1
+        scanned += len(rows)
+        cursor = rows[-1].id
+        return len(rows)
+
+    if dry_run:
+        class _DryRunRollback(Exception):
+            pass
+
+        summary: dict = {}
+        try:
+            with database.tx() as conn:
+                while limit == 0 or scanned < limit:
+                    fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+                    if _run_batch(conn, fetch) == 0:
+                        break
+                summary = _collect_cluster_summary(conn, top_n=20)
+                raise _DryRunRollback()
+        except _DryRunRollback:
+            pass
+        return {
+            "dry_run": True,
+            "scanned": scanned,
+            "clustered": clustered,
+            "batch_content_dups": content_dups,
+            "last_notice_id": cursor,
+            **summary,
+        }
+
+    while limit == 0 or scanned < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        with database.tx() as conn:
+            got = _run_batch(conn, fetch)
+        if got == 0:
+            break
+
+    with database.tx() as conn:
+        summary = _collect_cluster_summary(conn, top_n=20)
+
+    return {
+        "dry_run": False,
+        "scanned": scanned,
+        "clustered": clustered,
+        "batch_content_dups": content_dups,
+        "last_notice_id": cursor,
+        **summary,
+    }
+
+
+__all__ = [
+    "MAX_NO_CODE_CLUSTER_SIZE",
+    "backfill_clusters",
+    "cluster_notice",
+    "resolve_buyer_uscc",
+    "upsert_buyer_alias",
+]

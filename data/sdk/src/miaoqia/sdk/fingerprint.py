@@ -1,0 +1,414 @@
+"""Pure deterministic content fingerprinting, project-code/title normalization, and equivalence guards.
+
+Zero database or subsystem imports: safe for R3/R5 across sdk, evidence, domain-intelligence, and packs.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from hashlib import blake2b, sha256
+import re
+
+from . import canon as _canon
+
+_VOLATILE_UI_LINE_RE = re.compile(
+    r"^(?:打印|关闭|返回|收藏|分享|下载|上一篇|下一篇|阅读次数\s*[：:].*|浏览次数\s*[：:].*|来源\s*[：:].*)$"
+)
+_JUNK_PROJECT_CODES = frozenset({
+    "/", "-", "—", "--", "无", "暂无", "空", "不详",
+    "见附件", "详见附件", "无编号", "暂无编号", "未编号",
+    "null", "none", "n/a", "na",
+})
+_PROJECT_CODE_CORE_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff]")
+
+WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
+)
+EPC_TAIL_SERVICE_RE = re.compile(
+    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
+)
+JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
+
+_ANCILLARY_SUPERVISION_RE = re.compile(r"监理")
+_ANCILLARY_DESIGN_RE = re.compile(r"勘察|设计")
+_ANCILLARY_COST_AUDIT_RE = re.compile(r"造价|跟踪审计|审计|评估")
+_ANCILLARY_AGENCY_RE = re.compile(r"招标代理|代理服务|全过程(?:工程)?咨询|工程咨询|项目管理服务")
+_ANCILLARY_TESTING_RE = re.compile(r"检测|监测|测绘|图审|施工图审查")
+_ANCILLARY_ANY_RE = re.compile(
+    r"监理|造价|招标代理|代理服务|工程咨询|全过程(?:工程)?咨询|项目管理服务|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计|图审|施工图审查"
+)
+
+_SUBPROJECT_CODE_RE = re.compile(r"(?:^|[-_/])(XM\d{1,6})(?:$|[-_/])")
+_LOT_SUFFIX_RE = re.compile(
+    r"(?:-(?:0?[1-9]|[1-9]\d|BD\d{1,3}|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
+)
+_WRAP_CHARS_RE = re.compile(r"^[《〈「『\[【(\"'\s]+|[》〉」』\]】)\"'\s]+$")
+_DASH_UNIFY_RE = re.compile(r"[—–－―‐]+")
+_YEAR_DATE_8_RE = re.compile(r"^(?:19|20)\d{6}$")
+
+_CORE_TITLE_BRACKET_RE = re.compile(
+    r"【[^】]*】|\[[^\]]*\]|[（(]\s*(?:第?\s*[一二三四五六七八九十0-9]+\s*次|重招|重新招标|公开|竞争性磋商|竞争性谈判|单一来源|询价)\s*[）)]"
+)
+_CORE_TITLE_STAGE_SUFFIX_RE = re.compile(
+    r"(?:的)?(?:非政府采购|政府采购)?(?:公开|邀请)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|中标候选人|成交候选人|中标结果|成交结果|结果|招标|采购|询价|磋商|谈判|更正|变更|澄清|补遗|答疑|中标|成交|合同|终止|废标|流标|验收)"
+    r"(?:结果)?(?:公告|公示|通知|函)?$|的$"
+)
+_CORE_TITLE_LEAD_RE = re.compile(r"^关于")
+_PUNCT_SPACE_RE = re.compile(r"[\s\-—–_（）()【】\[\]、，,。.：:;；/／·•\"'“”‘’《》]+")
+
+_LOT_TOKEN_MAP = {
+    "一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
+    "四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
+    "七": "7", "Ⅶ": "7", "八": "8", "Ⅷ": "8", "九": "9", "Ⅸ": "9",
+    "十": "10", "Ⅹ": "10",
+}
+_LOT_SEG_PATTERNS = (
+    re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)"),
+    re.compile(r"(?<![总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
+    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*标段?\s*[）)]"),
+    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包)"),
+)
+_LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
+
+_BUYER_SUFFIX_RE = re.compile(r"(?:\s*[（(]?\s*本级\s*[)）]?|\s*(?:采购人|招标人)(?:名称)?)+$")
+_BUYER_AMP_NOISE_RE = re.compile(r"&{2,}.*$")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}|[\u4e00-\u9fff]+")
+
+
+def is_junk_project_code(code: str | None) -> bool:
+    """Reject meaningless placeholders or <4-char project codes that cause false collapses."""
+    if not isinstance(code, str):
+        return True
+    cleaned = code.strip()
+    if not cleaned or cleaned.lower() in _JUNK_PROJECT_CODES:
+        return True
+    core = _PROJECT_CODE_CORE_RE.sub("", cleaned)
+    if len(core) < 4 or len(set(core)) == 1:
+        return True
+    return False
+
+
+def _u64_to_i64(val: int) -> int:
+    val &= 0xFFFFFFFFFFFFFFFF
+    return val - (1 << 64) if val >= (1 << 63) else val
+
+
+def simhash_bands(simhash_i64: int) -> tuple[int, int, int, int]:
+    """Split a 64-bit signed SimHash into four 16-bit unsigned LSH bucket integers."""
+    u = simhash_i64 & 0xFFFFFFFFFFFFFFFF
+    return (
+        u & 0xFFFF,
+        (u >> 16) & 0xFFFF,
+        (u >> 32) & 0xFFFF,
+        (u >> 48) & 0xFFFF,
+    )
+
+
+def simhash_hamming(a: int, b: int) -> int:
+    """Compute Hamming distance between two 64-bit SimHash values."""
+    return ((a ^ b) & 0xFFFFFFFFFFFFFFFF).bit_count()
+
+
+def _simhash64_from_tokens(tokens: list[str]) -> int:
+    if not tokens:
+        return 0
+    weights = [0] * 64
+    counts = Counter(tokens)
+    for tok, freq in counts.items():
+        h = int.from_bytes(blake2b(tok.encode("utf-8"), digest_size=8).digest(), "little")
+        for bit in range(64):
+            if (h >> bit) & 1:
+                weights[bit] += freq
+            else:
+                weights[bit] -= freq
+    u = 0
+    for bit, w in enumerate(weights):
+        if w > 0:
+            u |= 1 << bit
+    return _u64_to_i64(u)
+
+
+def _shingle_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    for seg in _TOKEN_RE.findall(text):
+        if seg.isascii():
+            tokens.append(seg.lower())
+        else:
+            n = len(seg)
+            if n <= 3:
+                tokens.append(seg)
+            else:
+                for i in range(n - 2):
+                    tokens.append(seg[i : i + 3])
+    return tokens
+
+
+def text_fingerprint(raw_text: str) -> tuple[str, int, tuple[int, int, int, int]]:
+    """Compute URL-free (body_sha256, signed int64 body_simhash, (b0,b1,b2,b3)) from normalized text."""
+    lines: list[str] = []
+    for raw_line in (raw_text or "").splitlines():
+        line = " ".join(_canon.to_halfwidth_ascii(raw_line).split())
+        if not line or _VOLATILE_UI_LINE_RE.match(line):
+            continue
+        lines.append(line)
+    canonical = "\n".join(lines)
+    digest = "sha256:" + sha256(canonical.encode("utf-8")).hexdigest()
+    compact = _PUNCT_SPACE_RE.sub("", canonical)
+    simhash_i64 = _simhash64_from_tokens(_shingle_tokens(canonical))
+    if not compact:
+        simhash_i64 = 0
+    return digest, simhash_i64, simhash_bands(simhash_i64)
+
+
+def body_fingerprint_from_document(doc: dict) -> tuple[str, int, tuple[int, int, int, int]]:
+    """Compute URL-free content fingerprint solely from NormalizedDocument blocks."""
+    chunks: list[str] = []
+    for block in doc.get("blocks") or ():
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("kind")
+        if kind == "table":
+            for row in block.get("rows") or ():
+                if not isinstance(row, list):
+                    continue
+                row_cells = [
+                    " ".join(str(cell.get("text") or "").split())
+                    for cell in row
+                    if isinstance(cell, dict) and str(cell.get("text") or "").strip()
+                ]
+                if row_cells:
+                    chunks.append(" | ".join(row_cells))
+        else:
+            txt = block.get("text")
+            if isinstance(txt, str) and txt.strip():
+                chunks.append(txt)
+    return text_fingerprint("\n".join(chunks))
+
+
+def body_fingerprint_from_notice(fact: dict) -> tuple[str, int, tuple[int, int, int, int]]:
+    """Compute deterministic URL-free content fingerprint directly from a Notice fact dict."""
+    parts: list[str] = []
+
+    def add(v: object) -> None:
+        if isinstance(v, str) and v.strip():
+            parts.append(v.strip())
+
+    def add_money(m: object) -> None:
+        if isinstance(m, dict) and m.get("value") is not None:
+            parts.append(f"{m.get('currency') or 'CNY'}:{m.get('value')}")
+
+    add(fact.get("notice_type"))
+    add((fact.get("title") or {}).get("value") if isinstance(fact.get("title"), dict) else None)
+    add((fact.get("project_code") or {}).get("value") if isinstance(fact.get("project_code"), dict) else None)
+    add((fact.get("notice_code") or {}).get("value") if isinstance(fact.get("notice_code"), dict) else None)
+    buyer = fact.get("buyer")
+    if isinstance(buyer, dict):
+        add(normalize_buyer_equiv_name(buyer.get("name_raw")) or buyer.get("name_raw"))
+        add(buyer.get("uscc"))
+    add_money(fact.get("budget"))
+    add_money(fact.get("max_price"))
+    add_money(fact.get("award_amount"))
+
+    amd = fact.get("amendment")
+    if isinstance(amd, dict):
+        if isinstance(amd.get("summary"), dict):
+            add(amd["summary"].get("value"))
+        if isinstance(amd.get("original_reference"), dict):
+            add(amd["original_reference"].get("value"))
+
+    ctr = fact.get("contract")
+    if isinstance(ctr, dict):
+        add_money(ctr.get("amount"))
+        sup = ctr.get("supplier")
+        if isinstance(sup, dict):
+            add(normalize_buyer_equiv_name(sup.get("name_raw")) or sup.get("name_raw"))
+
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        add((lot.get("name") or {}).get("value") if isinstance(lot.get("name"), dict) else None)
+        add_money(lot.get("budget"))
+        add_money(lot.get("max_price"))
+        cond = lot.get("conditions")
+        if isinstance(cond, dict) and isinstance(cond.get("scope"), dict):
+            add(cond["scope"].get("value"))
+        for item in lot.get("items") or ():
+            if isinstance(item, dict):
+                add((item.get("name") or {}).get("value") if isinstance(item.get("name"), dict) else None)
+                add((item.get("spec") or {}).get("value") if isinstance(item.get("spec"), dict) else None)
+                add((item.get("brand_required") or {}).get("value") if isinstance(item.get("brand_required"), dict) else None)
+        for br in lot.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            add(br.get("stage"))
+            bidder = br.get("bidder")
+            if isinstance(bidder, dict):
+                add(normalize_buyer_equiv_name(bidder.get("name_raw")) or bidder.get("name_raw"))
+            add_money(br.get("price"))
+
+    return text_fingerprint("\n".join(parts))
+
+
+def dice_3gram(a: str, b: str) -> float:
+    """Sørensen-Dice coefficient over character 3-gram multisets (2-gram fallback for short strings)."""
+    sa = _PUNCT_SPACE_RE.sub("", _canon.to_halfwidth_ascii(a or "").lower())
+    sb = _PUNCT_SPACE_RE.sub("", _canon.to_halfwidth_ascii(b or "").lower())
+    if not sa or not sb:
+        return 0.0
+    if sa == sb:
+        return 1.0
+    k = 3 if min(len(sa), len(sb)) >= 3 else 2
+    if min(len(sa), len(sb)) < k:
+        return 0.0
+    ca = Counter(sa[i : i + k] for i in range(len(sa) - k + 1))
+    cb = Counter(sb[i : i + k] for i in range(len(sb) - k + 1))
+    overlap = sum((ca & cb).values())
+    total = sum(ca.values()) + sum(cb.values())
+    return (2.0 * overlap / total) if total else 0.0
+
+
+def classify_project_scope(title: str | None) -> str:
+    """Partition ancillary procurement (supervision, design, audit, agency, testing) from main works/goods."""
+    t = title or ""
+    if not _ANCILLARY_ANY_RE.search(t):
+        return "main"
+    is_works_exempt = bool(WORKS_CONSTRUCTION_EXEMPT_RE.search(t))
+    epc_tail = bool(EPC_TAIL_SERVICE_RE.search(t) and not JOINT_WORKS_SUP_RE.search(t))
+    if is_works_exempt and not epc_tail:
+        return "main"
+    if _ANCILLARY_SUPERVISION_RE.search(t):
+        return "ancillary:supervision"
+    if _ANCILLARY_COST_AUDIT_RE.search(t):
+        return "ancillary:cost_audit"
+    if _ANCILLARY_DESIGN_RE.search(t):
+        return "ancillary:design"
+    if _ANCILLARY_TESTING_RE.search(t):
+        return "ancillary:testing"
+    if _ANCILLARY_AGENCY_RE.search(t):
+        return "ancillary:agency"
+    return "main"
+
+
+def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str | None, bool]:
+    """Return (code_norm, code_base_norm, subproject_token, is_high_entropy)."""
+    if not isinstance(raw, str):
+        return None, None, None, False
+    work = _WRAP_CHARS_RE.sub("", _canon.to_halfwidth_ascii(raw).strip())
+    work = _DASH_UNIFY_RE.sub("-", work)
+    work = "".join(work.split()).upper()
+    if is_junk_project_code(work):
+        return None, None, None, False
+    code_norm = work
+    subproject_token: str | None = None
+    if sub_m := _SUBPROJECT_CODE_RE.search(code_norm):
+        subproject_token = sub_m.group(1)
+        code_base_norm = code_norm  # Preserve XM007 vs XM008 strictly!
+    else:
+        stripped = _LOT_SUFFIX_RE.sub("", code_norm)
+        stripped_alnum = _PROJECT_CODE_CORE_RE.sub("", stripped)
+        if stripped and stripped != code_norm and len(stripped_alnum) >= 8:
+            code_base_norm = stripped
+        else:
+            code_base_norm = code_norm
+    alnum = re.sub(r"[^A-Za-z0-9]", "", code_norm)
+    has_alpha = any(ch.isalpha() for ch in alnum)
+    has_digit = any(ch.isdigit() for ch in alnum)
+    is_high_entropy = (
+        len(alnum) >= 8
+        and ((has_alpha and has_digit) or len(alnum) >= 12)
+        and not _YEAR_DATE_8_RE.fullmatch(alnum)
+        and len(set(alnum)) >= 3
+    )
+    return code_norm, code_base_norm, subproject_token, is_high_entropy
+
+
+def _normalize_lot_num(raw: str) -> str:
+    s = raw.strip().upper()
+    if s in _LOT_TOKEN_MAP:
+        return _LOT_TOKEN_MAP[s]
+    if s.isdigit():
+        return str(int(s))
+    if len(s) >= 2 and s[0] == "十":
+        return "1" + (_LOT_TOKEN_MAP.get(s[1:], s[1:]) if len(s) == 2 else s[1:])
+    if len(s) == 2 and s[1] == "十" and s[0] in _LOT_TOKEN_MAP:
+        return _LOT_TOKEN_MAP[s[0]] + "0"
+    return s
+
+
+def extract_subproject_or_lot_token(code_norm: str | None, title: str | None) -> str | None:
+    """Extract subproject token (XM007) or unambiguous lot/phase discriminator to prevent cross-lot over-merging."""
+    if code_norm and (sub_m := _SUBPROJECT_CODE_RE.search(code_norm)):
+        return sub_m.group(1)
+    t = _canon.to_halfwidth_ascii(title or "").upper()
+    if t and (sub_m := _SUBPROJECT_CODE_RE.search(t)):
+        return sub_m.group(1)
+    seg_hits: set[str] = set()
+    for pat in _LOT_SEG_PATTERNS:
+        for match in pat.finditer(title or ""):
+            seg_hits.add(f"seg:{_normalize_lot_num(match.group(1))}")
+    if len(seg_hits) == 1:
+        return next(iter(seg_hits))
+    phase_hits = {f"phase:{_normalize_lot_num(match.group(1))}" for match in _LOT_PHASE_RE.finditer(title or "")}
+    if len(phase_hits) == 1:
+        return next(iter(phase_hits))
+    return None
+
+
+def normalize_core_title(title: str | None) -> str:
+    """Normalize title stem by stripping portal tags, repeat markers, and procurement stage suffixes."""
+    s = _canon.to_halfwidth_ascii((title or "").strip())
+    s = _CORE_TITLE_BRACKET_RE.sub("", s).strip()
+    s = _CORE_TITLE_LEAD_RE.sub("", s).strip()
+    for _ in range(3):
+        nxt = _CORE_TITLE_STAGE_SUFFIX_RE.sub("", s).strip()
+        if not nxt or nxt == s:
+            break
+        s = nxt
+    core = _PUNCT_SPACE_RE.sub("", s).lower()
+    return core
+
+
+def normalize_buyer_equiv_name(raw: str | None) -> str | None:
+    """Canonicalize buyer name for USCC bridging and equivalence keys."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    work = _canon.to_halfwidth_ascii(raw.strip())
+    work = _BUYER_AMP_NOISE_RE.sub("", work).strip()
+    cleaned = _canon.clean_org_name(work)
+    if not cleaned:
+        cleaned = " ".join(work.split())
+    cleaned = _BUYER_SUFFIX_RE.sub("", cleaned).strip()
+    cleaned = _canon.strip_cjk_inner_spaces(" ".join(_canon.to_halfwidth_ascii(cleaned).split()))
+    return cleaned or None
+
+
+def region_compatible(r1: str | None, r2: str | None, *, allow_central_cross_province: bool = False) -> bool:
+    """Return True if two region codes lie on the same administrative branch or involve national wildcard 000000."""
+    c1 = (r1 or "").strip()
+    c2 = (r2 or "").strip()
+    if not c1 or not c2 or c1 == "000000" or c2 == "000000":
+        return True
+    if c1 == c2:
+        return True
+    if c1 == "100000" or c2 == "100000":
+        return allow_central_cross_province
+    return _canon.region_matches(c1, c2) or _canon.region_matches(c2, c1)
+
+
+__all__ = [
+    "EPC_TAIL_SERVICE_RE",
+    "JOINT_WORKS_SUP_RE",
+    "WORKS_CONSTRUCTION_EXEMPT_RE",
+    "body_fingerprint_from_document",
+    "body_fingerprint_from_notice",
+    "classify_project_scope",
+    "dice_3gram",
+    "extract_subproject_or_lot_token",
+    "is_junk_project_code",
+    "normalize_buyer_equiv_name",
+    "normalize_core_title",
+    "normalize_project_code",
+    "region_compatible",
+    "simhash_bands",
+    "simhash_hamming",
+    "text_fingerprint",
+]

@@ -91,8 +91,14 @@ class Materializer:
             if full is not None:
                 if revision.pack_id == "INF-PROC":
                     from .projects import aggregate_notice
+
                     aggregate_notice(conn, revision, full)
                 published.append(full)
+        if revision.pack_id == "INF-PROC" and published:
+            from .clusters import cluster_notice
+
+            for full in published:
+                cluster_notice(conn, full, source_id=revision.source_id)
         return published
 
     def _accept_snapshot(self, conn: Connection, revision) -> bool:

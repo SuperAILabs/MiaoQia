@@ -886,7 +886,7 @@ def _claim_candidates(
                         WITH latest_snapshots AS (
                             SELECT DISTINCT ON (s.source_id, s.source_key)
                                 s.id, s.source_id, s.source_key, s.seq, s.document_ref,
-                                s.rights_tags, s.observed_at
+                                s.rights_tags, s.observed_at, s.body_sha256
                             FROM evd_snapshots s
                             WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
                             ORDER BY s.source_id, s.source_key, s.seq DESC
@@ -999,6 +999,19 @@ def _claim_candidates(
                             cr.snapshot_id IS NULL
                             OR (:retry_errors AND cr.status = 'error')
                         )
+                          AND NOT (
+                              ls.body_sha256 IS NOT NULL
+                              AND EXISTS (
+                                  SELECT 1 FROM evd_snapshots s_dup
+                                  WHERE s_dup.source_id = ls.source_id
+                                    AND s_dup.source_key <> ls.source_key
+                                    AND s_dup.body_sha256 = ls.body_sha256
+                                    AND (
+                                        s_dup.observed_at < ls.observed_at
+                                        OR (s_dup.observed_at = ls.observed_at AND s_dup.id < ls.id)
+                                    )
+                              )
+                          )
                           AND NOT EXISTS (
                               SELECT 1 FROM evd_extraction_revisions r2
                               WHERE r2.snapshot_id = ls.id AND r2.extractor = :cleaner_version

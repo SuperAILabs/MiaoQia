@@ -1062,6 +1062,7 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     unlinked_facts = deepcopy(list(rev_n1.facts))
     unlinked_facts[0].pop("project_code", None)
     unlinked_facts[0]["notice_code"] = {**unlinked_facts[0]["title"], "value": "NO-PROJ-CODE-001"}
+    unlinked_facts[0]["title"] = {**unlinked_facts[0]["title"], "value": "独立未关联项目招标公告"}
     _materialize(plane, replace(rev_n1, id="exr_" + "3" * 26, source_key="unlinked-src-key", facts=tuple(unlinked_facts)))
     ev_unlinked = _facts_events(plane)[-1]
     mut_unlinked = _mutations(handle, ev_unlinked)[0]

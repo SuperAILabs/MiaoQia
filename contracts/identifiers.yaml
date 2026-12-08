@@ -17,6 +17,7 @@ prefixes:
   ev:  { object: EvidenceRef, owner: evidence }
   # domain-intelligence · INF-PROC
   pp:  { object: ProcurementProject, owner: domain-intelligence, pack: INF-PROC }
+  pcl: { object: ProjectCluster, owner: domain-intelligence, pack: INF-PROC }
   ntc: { object: Notice, owner: domain-intelligence, pack: INF-PROC }
   amd: { object: Amendment, owner: domain-intelligence, pack: INF-PROC }
   lot: { object: Lot, owner: domain-intelligence, pack: INF-PROC }
