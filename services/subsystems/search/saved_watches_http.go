@@ -1,9 +1,11 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -43,7 +45,7 @@ func sanitizeWatchProtocolDetail(status int, err error) string {
 			}
 		}
 		cause = strings.TrimPrefix(cause, "callback: ")
-		msg = "invalid watch query: " + cause + "；query 可用字段：fact_types, regions, categories, exclude_categories, notice_types, procurement_categories, keywords_any, keywords_all, exclude_keywords, brands, buyers, winners, min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, exclude_project_stages"
+		msg = "invalid watch query: " + cause + "；query 可用字段：fact_types, regions, categories, exclude_categories, notice_types, procurement_categories, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, buyers, winners, methods, tags, min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
 	}
 	runes := []rune(msg)
 	if len(runes) > 480 {
@@ -113,21 +115,136 @@ func (*watchServer) AnalyzePublicSearch(context.Context, *searchcontract.PublicA
 	return nil, &watchError{Status: http.StatusNotFound, Code: "not_found"}
 }
 
+func mergeWatchSliceAndSingle(list []string, single searchcontract.OptString) []string {
+	v, ok := single.Get()
+	if !ok {
+		return list
+	}
+	out := append([]string(nil), list...)
+	return append(out, v)
+}
+
+var knownWatchQueryFields = map[string]bool{
+	"fact_types": true, "regions": true, "region": true,
+	"categories": true, "category": true, "exclude_categories": true,
+	"notice_types": true, "notice_type": true,
+	"keywords_any": true, "keywords_all": true, "exclude_keywords": true, "title_keywords": true,
+	"brands": true, "brand": true, "buyers": true, "buyer": true, "winners": true, "winner": true,
+	"min_amount_cny": true, "max_amount_cny": true, "authorization_required": true,
+	"procurement_categories": true, "procurement_category": true, "exclude_project_stages": true,
+	"consortium_allowed": true, "sme_reserved": true, "exclude_sme_reserved": true,
+	"methods": true, "method": true, "tags": true, "tag": true,
+}
+
+func watchPatchCanonicalField(key string) string {
+	switch key {
+	case "region":
+		return "regions"
+	case "category":
+		return "categories"
+	case "notice_type":
+		return "notice_types"
+	case "procurement_category":
+		return "procurement_categories"
+	case "brand":
+		return "brands"
+	case "buyer":
+		return "buyers"
+	case "winner":
+		return "winners"
+	case "method":
+		return "methods"
+	case "tag":
+		return "tags"
+	default:
+		return key
+	}
+}
+
+func prepareWatchPatchRequest(r *http.Request) (*http.Request, error) {
+	if r.Method != http.MethodPatch || r.Body == nil {
+		return r, nil
+	}
+	const maxWatchPatchBytes = 64 << 10
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxWatchPatchBytes+1))
+	if err != nil {
+		return r, err
+	}
+	if len(raw) > maxWatchPatchBytes {
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		return r, nil
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		return r, nil
+	}
+	rawQuery, hasQuery := top["query"]
+	if !hasQuery || bytes.Equal(bytes.TrimSpace(rawQuery), []byte("null")) {
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		return r, nil
+	}
+	var qMap map[string]json.RawMessage
+	if json.Unmarshal(rawQuery, &qMap) != nil || qMap == nil {
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		return r, nil
+	}
+	mask := watchQueryPatchMask{
+		Present: make(map[string]bool, len(qMap)),
+		Cleared: make(map[string]bool, len(qMap)),
+	}
+	nonNullPresent := make(map[string]bool, len(qMap))
+	nullKeys := make(map[string]bool)
+	for k, v := range qMap {
+		if !knownWatchQueryFields[k] {
+			continue
+		}
+		canon := watchPatchCanonicalField(k)
+		mask.Present[canon] = true
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			nullKeys[canon] = true
+			delete(qMap, k)
+		} else {
+			nonNullPresent[canon] = true
+		}
+	}
+	for canon := range nullKeys {
+		if !nonNullPresent[canon] {
+			mask.Cleared[canon] = true
+		}
+	}
+	encodedQuery, err := json.Marshal(qMap)
+	if err != nil {
+		return r, err
+	}
+	top["query"] = encodedQuery
+	encodedTop, err := json.Marshal(top)
+	if err != nil {
+		return r, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(encodedTop))
+	r.ContentLength = int64(len(encodedTop))
+	return r.WithContext(withWatchQueryPatchMask(r.Context(), mask)), nil
+}
+
 func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 	out := savedWatchQuery{
-		FactTypes:         q.FactTypes,
-		Regions:           q.Regions,
-		Categories:        q.Categories,
-		ExcludeCategories: q.ExcludeCategories,
-		NoticeTypes:       q.NoticeTypes,
-		KeywordsAny:     q.KeywordsAny,
-		KeywordsAll:     q.KeywordsAll,
-		ExcludeKeywords: q.ExcludeKeywords,
-		Brands:          q.Brands,
-		Buyers:                q.Buyers,
-		Winners:               q.Winners,
-		ProcurementCategories: q.ProcurementCategories,
+		FactTypes:             q.FactTypes,
+		Regions:               mergeWatchSliceAndSingle(q.Regions, q.Region),
+		Categories:            mergeWatchSliceAndSingle(q.Categories, q.Category),
+		ExcludeCategories:     q.ExcludeCategories,
+		NoticeTypes:           mergeWatchSliceAndSingle(q.NoticeTypes, q.NoticeType),
+		KeywordsAny:           q.KeywordsAny,
+		KeywordsAll:           q.KeywordsAll,
+		ExcludeKeywords:       q.ExcludeKeywords,
+		TitleKeywords:         q.TitleKeywords,
+		Brands:                mergeWatchSliceAndSingle(q.Brands, q.Brand),
+		Buyers:                mergeWatchSliceAndSingle(q.Buyers, q.Buyer),
+		Winners:               mergeWatchSliceAndSingle(q.Winners, q.Winner),
+		ProcurementCategories: mergeWatchSliceAndSingle(q.ProcurementCategories, q.ProcurementCategory),
 		ExcludeProjectStages:  q.ExcludeProjectStages,
+		Methods:               mergeWatchSliceAndSingle(q.Methods, q.Method),
+		Tags:                  mergeWatchSliceAndSingle(q.Tags, q.Tag),
 	}
 	if v, ok := q.MinAmountCny.Get(); ok {
 		out.MinAmountCNY = &v
@@ -141,24 +258,33 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 	if v, ok := q.ConsortiumAllowed.Get(); ok {
 		out.ConsortiumAllowed = &v
 	}
+	if v, ok := q.SmeReserved.Get(); ok {
+		out.SMEReserved = &v
+	}
+	if v, ok := q.ExcludeSmeReserved.Get(); ok {
+		out.ExcludeSMEReserved = &v
+	}
 	return out
 }
 
 func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 	out := searchcontract.SavedSearchWatchQuery{
-		FactTypes:         q.FactTypes,
-		Regions:           q.Regions,
-		Categories:        q.Categories,
-		ExcludeCategories: q.ExcludeCategories,
-		NoticeTypes:       q.NoticeTypes,
-		KeywordsAny:     q.KeywordsAny,
-		KeywordsAll:     q.KeywordsAll,
-		ExcludeKeywords: q.ExcludeKeywords,
-		Brands:          q.Brands,
+		FactTypes:             q.FactTypes,
+		Regions:               q.Regions,
+		Categories:            q.Categories,
+		ExcludeCategories:     q.ExcludeCategories,
+		NoticeTypes:           q.NoticeTypes,
+		KeywordsAny:           q.KeywordsAny,
+		KeywordsAll:           q.KeywordsAll,
+		ExcludeKeywords:       q.ExcludeKeywords,
+		TitleKeywords:         q.TitleKeywords,
+		Brands:                q.Brands,
 		Buyers:                q.Buyers,
 		Winners:               q.Winners,
 		ProcurementCategories: q.ProcurementCategories,
 		ExcludeProjectStages:  q.ExcludeProjectStages,
+		Methods:               q.Methods,
+		Tags:                  q.Tags,
 	}
 	if q.MinAmountCNY != nil {
 		out.MinAmountCny = searchcontract.NewOptInt64(*q.MinAmountCNY)
@@ -171,6 +297,12 @@ func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 	}
 	if q.ConsortiumAllowed != nil {
 		out.ConsortiumAllowed = searchcontract.NewOptBool(*q.ConsortiumAllowed)
+	}
+	if q.SMEReserved != nil {
+		out.SmeReserved = searchcontract.NewOptBool(*q.SMEReserved)
+	}
+	if q.ExcludeSMEReserved != nil {
+		out.ExcludeSmeReserved = searchcontract.NewOptBool(*q.ExcludeSMEReserved)
 	}
 	return out
 }

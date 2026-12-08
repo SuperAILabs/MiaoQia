@@ -501,13 +501,20 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		case "/_search":
 			buf := new(bytes.Buffer)
 			_, _ = buf.ReadFrom(r.Body)
-			capturedBodies = append(capturedBodies, buf.Bytes())
+			reqBytes := buf.Bytes()
+			capturedBodies = append(capturedBodies, reqBytes)
+			sort1 := []any{sortVal, publicKey(ref1)}
+			sort2 := []any{"-Infinity", publicKey(ref2)}
+			if bytes.Contains(reqBytes, []byte(`"published_day_cst"`)) {
+				sort1 = []any{20261201, 2, sortVal, publicKey(ref1)}
+				sort2 = []any{0, 0, "-Infinity", publicKey(ref2)}
+			}
 			putPublicJSON(t, w, map[string]any{
 				"hits": map[string]any{
 					"total": map[string]any{"value": 42, "relation": "eq"},
 					"hits": []any{
-						map[string]any{"_source": map[string]any{"ref": ref1}, "sort": []any{sortVal, publicKey(ref1)}},
-						map[string]any{"_source": map[string]any{"ref": ref2}, "sort": []any{"-Infinity", publicKey(ref2)}},
+						map[string]any{"_source": map[string]any{"ref": ref1}, "sort": sort1},
+						map[string]any{"_source": map[string]any{"ref": ref2}, "sort": sort2},
 					},
 				},
 				"aggregations": map[string]any{
@@ -627,7 +634,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 	// 4. published_desc and deadline_asc accept epoch-millis and MinInt64 missing sentinels cleanly.
 	sortVal = int64(-9223372036854775808)
 	for mode, expectedSort := range map[api.PublicSort]string{
-		api.PublicSortPublishedDesc: `"sort":[{"effective_published_at":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
+		api.PublicSortPublishedDesc: `"sort":[{"published_day_cst":{"missing":"_last","order":"desc"}},{"published_provenance_rank":{"missing":"_last","order":"desc"}},{"effective_published_at":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
 		api.PublicSortDeadlineAsc:   `"sort":[{"bid_submission_at":{"missing":"_last","order":"asc"}},{"key":"asc"}]`,
 	} {
 		p, err := searcher.Search(ctx, api.PublicSearchRequest{PageSize: 1, Sort: mode, Query: api.PublicQuery{Kind: api.PublicNotice}})
@@ -655,8 +662,8 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		t.Fatalf("multi-token text query failed: %v", err)
 	}
 	multiBody := capturedBodies[len(capturedBodies)-1]
-	if bytes.Contains(multiBody, []byte(`"minimum_should_match":1`)) {
-		t.Fatalf("multi-token text should not use identifier should fallback: %s", multiBody)
+	if !bytes.Contains(multiBody, []byte(`"query":"ahcg"`)) || !bytes.Contains(multiBody, []byte(`"query":"2026"`)) {
+		t.Fatalf("multi-token text missing AST term clauses: %s", multiBody)
 	}
 
 	// 6. Verify requirements in multi_match, track_total_hits, aggregations, and evaluation_methods filter.
@@ -703,7 +710,7 @@ func TestPublicSearchZeroAuthorizedHitsSuppressesTotalHitsAndFacets(t *testing.T
 			if returnDocs {
 				hits = append(hits, map[string]any{
 					"_source": map[string]any{"ref": ref},
-					"sort":    []any{1795068000000, publicKey(ref)},
+					"sort":    []any{20261201, 2, 1795068000000, publicKey(ref)},
 				})
 			}
 			putPublicJSON(t, w, map[string]any{
@@ -1460,9 +1467,17 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dslFalse), `"must_not":[{"term":{"sme_reserved":true}}]`) ||
+	if !strings.Contains(string(dslFalse), `"term":{"sme_reserved":false}`) ||
 		!strings.Contains(string(dslFalse), `"ref.kind":"notice"`) {
-		t.Fatalf("expected sme_reserved=false must_not filter + notice kind guard, got %s", dslFalse)
+		t.Fatalf("expected strict sme_reserved=false term filter + notice kind guard, got %s", dslFalse)
+	}
+	dslExclSME, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{ExcludeSMEReserved: &smeTrue}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dslExclSME), `"must_not":[{"term":{"sme_reserved":true}}]`) ||
+		!strings.Contains(string(dslExclSME), `"ref.kind":"notice"`) {
+		t.Fatalf("expected exclude_sme_reserved=true must_not filter + notice kind guard, got %s", dslExclSME)
 	}
 	dslFactSME, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicFact, SMEReserved: &smeFalse}, false, []string{"src-a"}))
 	if err != nil {
@@ -1487,7 +1502,7 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawMulti := string(dslMultiTokenOR)
-	if !strings.Contains(rawMulti, `"minimum_should_match":1`) || !strings.Contains(rawMulti, `"华为 交换机"`) || !strings.Contains(rawMulti, `"锐捷 交换机"`) {
-		t.Fatalf("expected multi-token OR bool.should DSL, got %s", rawMulti)
+	if !strings.Contains(rawMulti, `"minimum_should_match":1`) || !strings.Contains(rawMulti, `"query":"华为"`) || !strings.Contains(rawMulti, `"query":"锐捷"`) || !strings.Contains(rawMulti, `"query":"交换机"`) {
+		t.Fatalf("expected multi-token OR bool.should AST DSL, got %s", rawMulti)
 	}
 }

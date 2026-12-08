@@ -46,6 +46,8 @@ func normalizeAnalyticsAmountField(field api.PublicAmountField) (api.PublicAmoun
 		return api.PublicAmountMaxPrice, "max_price_cny", true
 	case api.PublicAmountAward:
 		return api.PublicAmountAward, "award_amount_cny", true
+	case api.PublicAmountCandidateBid:
+		return api.PublicAmountCandidateBid, "candidate_rank1_amount_cny", true
 	default:
 		return "", "", false
 	}
@@ -188,6 +190,114 @@ func convertAnalyticsBuckets(raw *rawAnalyticsTerms) []api.PublicAnalyticsBucket
 	return out
 }
 
+type rawCandidateAgg struct {
+	Buckets []rawAnalyticsBucket `json:"buckets"`
+	Rank1   *struct {
+		Bidders *struct {
+			Buckets []struct {
+				Key     string `json:"key"`
+				Notices *struct {
+					DocCount     int64 `json:"doc_count"`
+					ProjectCount *struct {
+						Value int64 `json:"value"`
+					} `json:"project_count"`
+				} `json:"notices"`
+				TotalPrice *struct {
+					AmountSum *struct {
+						Value *float64 `json:"value"`
+					} `json:"amount_sum"`
+				} `json:"total_price"`
+			} `json:"buckets"`
+		} `json:"bidders"`
+	} `json:"rank1"`
+}
+
+func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[string]any {
+	termsSpec := map[string]any{
+		"field": "bid_entries.bidder_name",
+		"size":  size,
+	}
+	switch rankBy {
+	case api.PublicRankByAmount:
+		termsSpec["order"] = map[string]string{"total_price>amount_sum": "desc"}
+		termsSpec["shard_size"] = max(size*4, 100)
+	case api.PublicRankByProjects:
+		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
+		termsSpec["shard_size"] = max(size*4, 100)
+	default:
+		termsSpec["order"] = map[string]string{"notices>_count": "desc"}
+		termsSpec["shard_size"] = max(size*4, 100)
+	}
+	return map[string]any{
+		"nested": map[string]any{"path": "bid_entries"},
+		"aggs": map[string]any{
+			"rank1": map[string]any{
+				"filter": map[string]any{"term": map[string]any{"bid_entries.rank": 1}},
+				"aggs": map[string]any{
+					"bidders": map[string]any{
+						"terms": termsSpec,
+						"aggs": map[string]any{
+							"notices": map[string]any{
+								"reverse_nested": map[string]any{},
+								"aggs": map[string]any{
+									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+								},
+							},
+							"total_price": map[string]any{
+								"filter": map[string]any{"term": map[string]any{"bid_entries.price_kind": "total"}},
+								"aggs": map[string]any{
+									"amount_sum": map[string]any{"sum": map[string]any{"field": "bid_entries.price_cny"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func convertCandidateAnalyticsBuckets(raw *rawCandidateAgg) []api.PublicAnalyticsBucket {
+	if raw == nil {
+		return nil
+	}
+	if raw.Rank1 != nil && raw.Rank1.Bidders != nil && len(raw.Rank1.Bidders.Buckets) > 0 {
+		out := make([]api.PublicAnalyticsBucket, 0, len(raw.Rank1.Bidders.Buckets))
+		for _, b := range raw.Rank1.Bidders.Buckets {
+			if strings.TrimSpace(b.Key) == "" || b.Notices == nil || b.Notices.DocCount < 0 {
+				continue
+			}
+			var projectCount int64
+			if b.Notices.ProjectCount != nil && b.Notices.ProjectCount.Value > 0 {
+				projectCount = b.Notices.ProjectCount.Value
+			}
+			if projectCount > b.Notices.DocCount {
+				projectCount = b.Notices.DocCount
+			}
+			var amountSum float64
+			if b.TotalPrice != nil && b.TotalPrice.AmountSum != nil && b.TotalPrice.AmountSum.Value != nil {
+				if rounded, ok := roundCNY(*b.TotalPrice.AmountSum.Value); ok {
+					amountSum = rounded
+				}
+			}
+			out = append(out, api.PublicAnalyticsBucket{
+				Value:        b.Key,
+				NoticeCount:  b.Notices.DocCount,
+				ProjectCount: projectCount,
+				AmountSumCNY: amountSum,
+			})
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	if len(raw.Buckets) > 0 {
+		return convertAnalyticsBuckets(&rawAnalyticsTerms{Buckets: raw.Buckets})
+	}
+	return nil
+}
+
 func equalSplitSubAggs(amountOSField, arrayField string) map[string]any {
 	return map[string]any{
 		"amount_sum": map[string]any{
@@ -214,7 +324,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		"amount_percentiles":    map[string]any{"percentiles": map[string]any{"field": amountOSField, "percents": []int{25, 50, 75, 90}}},
 		"top_buyers":            analyticsTermsAgg("buyer.raw", req.TopN, "", "", req.RankBy, subAggs),
 		"top_winners":           analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "winners.raw")),
-		"top_candidates":        analyticsTermsAgg("candidates.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "candidates.raw")),
+		"top_candidates":        nestedCandidateRank1Agg(req.TopN, req.RankBy),
 		"top_agencies":          analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, subAggs),
 		"top_brands":            analyticsTermsAgg("brands.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "brands.raw")),
 		"top_provinces":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, subAggs),
@@ -280,7 +390,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			} `json:"amount_percentiles"`
 			TopBuyers           *rawAnalyticsTerms `json:"top_buyers"`
 			TopWinners          *rawAnalyticsTerms `json:"top_winners"`
-			TopCandidates       *rawAnalyticsTerms `json:"top_candidates"`
+			TopCandidates       *rawCandidateAgg   `json:"top_candidates"`
 			TopAgencies         *rawAnalyticsTerms `json:"top_agencies"`
 			TopBrands           *rawAnalyticsTerms `json:"top_brands"`
 			TopProvinces        *rawAnalyticsTerms `json:"top_provinces"`
@@ -420,7 +530,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		AmountStats:         stats,
 		TopBuyers:           convertAnalyticsBuckets(ag.TopBuyers),
 		TopWinners:          convertAnalyticsBuckets(ag.TopWinners),
-		TopCandidates:       convertAnalyticsBuckets(ag.TopCandidates),
+		TopCandidates:       convertCandidateAnalyticsBuckets(ag.TopCandidates),
 		TopAgencies:         convertAnalyticsBuckets(ag.TopAgencies),
 		TopBrands:           convertAnalyticsBuckets(ag.TopBrands),
 		TopProvinces:        convertAnalyticsBuckets(ag.TopProvinces),

@@ -91,6 +91,7 @@ type PublicQuery struct {
 	ConsortiumAllowed     *bool      `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired *bool      `json:"authorization_required,omitempty"`
 	SMEReserved           *bool      `json:"sme_reserved,omitempty"`
+	ExcludeSMEReserved    *bool      `json:"exclude_sme_reserved,omitempty"`
 	MinBudgetCNY          *float64   `json:"min_budget_cny,omitempty"`
 	MaxBudgetCNY          *float64   `json:"max_budget_cny,omitempty"`
 	MinMaxPriceCNY        *float64   `json:"min_max_price_cny,omitempty"`
@@ -128,6 +129,8 @@ type PublicHitSummary struct {
 	Region                string                    `json:"region,omitempty"`
 	RegionName            string                    `json:"region_name,omitempty"`
 	PublishedAt           *time.Time                `json:"published_at,omitempty"`
+	PublishedAtSource     string                    `json:"published_at_source,omitempty"`
+	PublishedAtEstimated  *bool                     `json:"published_at_estimated,omitempty"`
 	ObservedAt            *time.Time                `json:"observed_at,omitempty"`
 	DeadlineAt            *time.Time                `json:"deadline_at,omitempty"`
 	DocObtainEndAt        *time.Time                `json:"doc_obtain_end_at,omitempty"`
@@ -211,11 +214,21 @@ const PublicSearchBinding = "search.PublicSearcher"
 type PublicAmountField string
 
 const (
-	PublicAmountEffective PublicAmountField = "effective"
-	PublicAmountBudget    PublicAmountField = "budget"
-	PublicAmountMaxPrice  PublicAmountField = "max_price"
-	PublicAmountAward     PublicAmountField = "award"
+	PublicAmountEffective    PublicAmountField = "effective"
+	PublicAmountBudget       PublicAmountField = "budget"
+	PublicAmountMaxPrice     PublicAmountField = "max_price"
+	PublicAmountAward        PublicAmountField = "award"
+	PublicAmountCandidateBid PublicAmountField = "candidate_bid"
 )
+
+// PublicBidEntry represents a structured candidate bid ranking row indexed in OpenSearch.
+type PublicBidEntry struct {
+	Rank       int      `json:"rank"`
+	BidderName string   `json:"bidder_name,omitempty"`
+	BidderUSCC string   `json:"bidder_uscc,omitempty"`
+	PriceCNY   *float64 `json:"price_cny,omitempty"`
+	PriceKind  string   `json:"price_kind,omitempty"`
+}
 
 type PublicAnalyticsInterval string
 

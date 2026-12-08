@@ -56,6 +56,7 @@ type savedWatchQuery struct {
 	KeywordsAny           []string `json:"keywords_any,omitempty"`
 	KeywordsAll           []string `json:"keywords_all,omitempty"`
 	ExcludeKeywords       []string `json:"exclude_keywords,omitempty"`
+	TitleKeywords         []string `json:"title_keywords,omitempty"`
 	Brands                []string `json:"brands,omitempty"`
 	Buyers                []string `json:"buyers,omitempty"`
 	Winners               []string `json:"winners,omitempty"`
@@ -65,6 +66,87 @@ type savedWatchQuery struct {
 	ProcurementCategories []string `json:"procurement_categories,omitempty"`
 	ExcludeProjectStages  []string `json:"exclude_project_stages,omitempty"`
 	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
+	SMEReserved           *bool    `json:"sme_reserved,omitempty"`
+	ExcludeSMEReserved    *bool    `json:"exclude_sme_reserved,omitempty"`
+	Methods               []string `json:"methods,omitempty"`
+	Tags                  []string `json:"tags,omitempty"`
+}
+
+type watchQueryPatchMask struct {
+	Present map[string]bool
+	Cleared map[string]bool
+}
+
+type watchQueryPatchMaskKey struct{}
+
+func withWatchQueryPatchMask(ctx context.Context, mask watchQueryPatchMask) context.Context {
+	return context.WithValue(ctx, watchQueryPatchMaskKey{}, mask)
+}
+
+func watchQueryPatchMaskFromContext(ctx context.Context) (watchQueryPatchMask, bool) {
+	mask, ok := ctx.Value(watchQueryPatchMaskKey{}).(watchQueryPatchMask)
+	return mask, ok
+}
+
+func mergeSavedWatchQueryPatch(cur, patch savedWatchQuery, mask watchQueryPatchMask) savedWatchQuery {
+	out := cur
+	pickSlice := func(key string, dst *[]string, src []string) {
+		if mask.Cleared[key] {
+			*dst = nil
+			return
+		}
+		if mask.Present[key] {
+			*dst = src
+		}
+	}
+	pickSlice("fact_types", &out.FactTypes, patch.FactTypes)
+	pickSlice("regions", &out.Regions, patch.Regions)
+	pickSlice("categories", &out.Categories, patch.Categories)
+	pickSlice("exclude_categories", &out.ExcludeCategories, patch.ExcludeCategories)
+	pickSlice("notice_types", &out.NoticeTypes, patch.NoticeTypes)
+	pickSlice("keywords_any", &out.KeywordsAny, patch.KeywordsAny)
+	pickSlice("keywords_all", &out.KeywordsAll, patch.KeywordsAll)
+	pickSlice("exclude_keywords", &out.ExcludeKeywords, patch.ExcludeKeywords)
+	pickSlice("title_keywords", &out.TitleKeywords, patch.TitleKeywords)
+	pickSlice("brands", &out.Brands, patch.Brands)
+	pickSlice("buyers", &out.Buyers, patch.Buyers)
+	pickSlice("winners", &out.Winners, patch.Winners)
+	pickSlice("procurement_categories", &out.ProcurementCategories, patch.ProcurementCategories)
+	pickSlice("exclude_project_stages", &out.ExcludeProjectStages, patch.ExcludeProjectStages)
+	pickSlice("methods", &out.Methods, patch.Methods)
+	pickSlice("tags", &out.Tags, patch.Tags)
+
+	if mask.Cleared["min_amount_cny"] {
+		out.MinAmountCNY = nil
+	} else if mask.Present["min_amount_cny"] {
+		out.MinAmountCNY = patch.MinAmountCNY
+	}
+	if mask.Cleared["max_amount_cny"] {
+		out.MaxAmountCNY = nil
+	} else if mask.Present["max_amount_cny"] {
+		out.MaxAmountCNY = patch.MaxAmountCNY
+	}
+	if mask.Cleared["authorization_required"] {
+		out.AuthorizationRequired = nil
+	} else if mask.Present["authorization_required"] {
+		out.AuthorizationRequired = patch.AuthorizationRequired
+	}
+	if mask.Cleared["consortium_allowed"] {
+		out.ConsortiumAllowed = nil
+	} else if mask.Present["consortium_allowed"] {
+		out.ConsortiumAllowed = patch.ConsortiumAllowed
+	}
+	if mask.Cleared["sme_reserved"] {
+		out.SMEReserved = nil
+	} else if mask.Present["sme_reserved"] {
+		out.SMEReserved = patch.SMEReserved
+	}
+	if mask.Cleared["exclude_sme_reserved"] {
+		out.ExcludeSMEReserved = nil
+	} else if mask.Present["exclude_sme_reserved"] {
+		out.ExcludeSMEReserved = patch.ExcludeSMEReserved
+	}
+	return out
 }
 
 type savedWatch struct {
@@ -89,6 +171,7 @@ type updateWatchInput struct {
 	Description *string
 	Status      *string
 	Query       *savedWatchQuery
+	PatchMask   *watchQueryPatchMask
 }
 
 type savedWatchHit struct {
@@ -227,11 +310,32 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.Regions, err = normalizeFilterList("regions", q.Regions); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.Regions = NormalizeWatchRegionList(q.Regions)
+	if len(q.Regions) > maxWatchFilterItems {
+		return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("regions 最多允许 %d 项", maxWatchFilterItems)}
+	}
+	for _, reg := range q.Regions {
+		if !IsSixDigits(reg) {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("regions 包含无效行政区划 %q", reg)}
+		}
+	}
 	if q.Categories, err = normalizeFilterList("categories", q.Categories); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.Categories = MapSliceAliases(q.Categories, SubjectCategoryAliases)
+	for _, cat := range q.Categories {
+		if SubjectCategoryCodeLabels[cat] == "" {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("categories 包含不支持的枚举值 %q", cat)}
+		}
+	}
 	if q.ExcludeCategories, err = normalizeFilterList("exclude_categories", q.ExcludeCategories); err != nil {
 		return savedWatchQuery{}, err
+	}
+	q.ExcludeCategories = MapSliceAliases(q.ExcludeCategories, SubjectCategoryAliases)
+	for _, cat := range q.ExcludeCategories {
+		if SubjectCategoryCodeLabels[cat] == "" {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("exclude_categories 包含不支持的枚举值 %q", cat)}
+		}
 	}
 	if len(q.Categories) > 0 && len(q.ExcludeCategories) > 0 {
 		allExcluded := true
@@ -259,30 +363,94 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.NoticeTypes, err = normalizeFilterList("notice_types", q.NoticeTypes); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.NoticeTypes = MapSliceAliases(q.NoticeTypes, NoticeTypeAliases)
+	for _, nt := range q.NoticeTypes {
+		if NoticeTypeCodeLabels[nt] == "" {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("notice_types 包含不支持的枚举值 %q", nt)}
+		}
+	}
 	if q.KeywordsAny, err = normalizeFilterList("keywords_any", q.KeywordsAny); err != nil {
 		return savedWatchQuery{}, err
+	}
+	q.KeywordsAny = NormalizeKeywordSlice(q.KeywordsAny)
+	if len(q.KeywordsAny) > 0 {
+		split, splitErr := SplitKeywordsAny(q.KeywordsAny)
+		if splitErr != nil {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: splitErr.Error()}
+		}
+		q.KeywordsAny = NormalizeKeywordSlice(split)
+		if len(q.KeywordsAny) > maxWatchFilterItems {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("keywords_any 最多允许 %d 项", maxWatchFilterItems)}
+		}
 	}
 	if q.KeywordsAll, err = normalizeFilterList("keywords_all", q.KeywordsAll); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.KeywordsAll = NormalizeKeywordSlice(q.KeywordsAll)
 	if q.ExcludeKeywords, err = normalizeFilterList("exclude_keywords", q.ExcludeKeywords); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.ExcludeKeywords = NormalizeKeywordSlice(q.ExcludeKeywords)
+	if q.TitleKeywords, err = normalizeFilterList("title_keywords", q.TitleKeywords); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.TitleKeywords = NormalizeKeywordSlice(q.TitleKeywords)
 	if q.Brands, err = normalizeFilterList("brands", q.Brands); err != nil {
 		return savedWatchQuery{}, err
+	}
+	if len(q.Brands) > 0 {
+		seenBrands := make(map[string]struct{}, len(q.Brands))
+		normBrands := make([]string, 0, len(q.Brands))
+		for _, b := range q.Brands {
+			nb := NormalizeBrand(b)
+			if nb == "" {
+				continue
+			}
+			if _, ok := seenBrands[nb]; !ok {
+				seenBrands[nb] = struct{}{}
+				normBrands = append(normBrands, nb)
+			}
+		}
+		q.Brands = normBrands
 	}
 	if q.Buyers, err = normalizeFilterList("buyers", q.Buyers); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.Buyers = NormalizeKeywordSlice(q.Buyers)
 	if q.Winners, err = normalizeFilterList("winners", q.Winners); err != nil {
 		return savedWatchQuery{}, err
 	}
+	q.Winners = NormalizeKeywordSlice(q.Winners)
+	if q.ProcurementCategories, err = normalizeFilterList("procurement_categories", q.ProcurementCategories); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.ProcurementCategories = MapSliceAliases(q.ProcurementCategories, ProcurementCategoryAliases)
 	if q.ProcurementCategories, err = normalizeEnumFilterList("procurement_categories", q.ProcurementCategories, validProcurementCategories); err != nil {
 		return savedWatchQuery{}, err
 	}
+	if q.ExcludeProjectStages, err = normalizeFilterList("exclude_project_stages", q.ExcludeProjectStages); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.ExcludeProjectStages = MapSliceAliases(q.ExcludeProjectStages, ProjectStageAliases)
 	if q.ExcludeProjectStages, err = normalizeEnumFilterList("exclude_project_stages", q.ExcludeProjectStages, validExcludeProjectStages); err != nil {
 		return savedWatchQuery{}, err
 	}
+	if q.Methods, err = normalizeFilterList("methods", q.Methods); err != nil {
+		return savedWatchQuery{}, err
+	}
+	_, q.Methods, _ = NormalizeMethodsSlice("", q.Methods)
+	if len(q.Methods) > maxWatchFilterItems {
+		return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("methods 最多允许 %d 项", maxWatchFilterItems)}
+	}
+	for _, m := range q.Methods {
+		if !ValidMethodCodes[m] {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("methods 包含不支持的枚举值 %q", m)}
+		}
+	}
+	if q.Tags, err = normalizeFilterList("tags", q.Tags); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.Tags = MapSliceAliases(q.Tags, nil)
 	if q.MinAmountCNY != nil {
 		v := *q.MinAmountCNY
 		if v < 0 || v > maxWatchAmountCNY {
@@ -308,24 +476,39 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 		v := *q.ConsortiumAllowed
 		q.ConsortiumAllowed = &v
 	}
+	if q.SMEReserved != nil {
+		v := *q.SMEReserved
+		q.SMEReserved = &v
+	}
+	if q.ExcludeSMEReserved != nil {
+		v := *q.ExcludeSMEReserved
+		q.ExcludeSMEReserved = &v
+	}
+	if q.SMEReserved != nil && *q.SMEReserved && q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
+		return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: "sme_reserved=true 与 exclude_sme_reserved=true 冲突"}
+	}
 	hasEffectiveFilter := len(q.Regions) > 0 ||
 		len(q.Categories) > 0 ||
 		len(q.NoticeTypes) > 0 ||
 		len(q.KeywordsAny) > 0 ||
 		len(q.KeywordsAll) > 0 ||
+		len(q.TitleKeywords) > 0 ||
 		len(q.Brands) > 0 ||
 		len(q.Buyers) > 0 ||
 		len(q.Winners) > 0 ||
 		len(q.ProcurementCategories) > 0 ||
+		len(q.Methods) > 0 ||
+		len(q.Tags) > 0 ||
 		q.MinAmountCNY != nil ||
 		q.MaxAmountCNY != nil ||
 		q.AuthorizationRequired != nil ||
-		q.ConsortiumAllowed != nil
+		q.ConsortiumAllowed != nil ||
+		q.SMEReserved != nil
 	if !hasEffectiveFilter {
 		return savedWatchQuery{}, &watchError{
 			Status: http.StatusBadRequest,
 			Code:   "invalid_watch_filter",
-			Detail: "至少须指定一个有效过滤维度（region/category/notice_type/procurement_category/keywords/brand/buyer/winner/amount/authorization/consortium）",
+			Detail: "至少须指定一个有效过滤维度（region/category/notice_type/procurement_category/keywords/title_keywords/brand/buyer/winner/method/tag/amount/authorization/consortium/sme_reserved）",
 		}
 	}
 	return q, nil
@@ -359,15 +542,17 @@ func validateWatchStatus(raw string) (string, error) {
 func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, error) {
 	var w savedWatch
 	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
-	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
+	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
-	var rawProcCats, rawExcludeStages []byte
+	var rawProcCats, rawExcludeStages, rawMethods, rawTags []byte
 	if err := scanner.Scan(
 		&w.ID, &w.Name, &w.Description, &w.Status,
 		&rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
-		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
+		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords, &rawTitleKeywords,
 		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages,
+		&rawMethods, &rawTags,
 		&w.Query.MinAmountCNY, &w.Query.MaxAmountCNY, &w.Query.AuthorizationRequired, &w.Query.ConsortiumAllowed,
+		&w.Query.SMEReserved, &w.Query.ExcludeSMEReserved,
 		&w.CreatedBy, &w.CreatedAt, &w.UpdatedAt,
 	); err != nil {
 		return savedWatch{}, err
@@ -384,11 +569,14 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		{rawKeywordsAny, &w.Query.KeywordsAny},
 		{rawKeywordsAll, &w.Query.KeywordsAll},
 		{rawExcludeKeywords, &w.Query.ExcludeKeywords},
+		{rawTitleKeywords, &w.Query.TitleKeywords},
 		{rawBrands, &w.Query.Brands},
 		{rawBuyers, &w.Query.Buyers},
 		{rawWinners, &w.Query.Winners},
 		{rawProcCats, &w.Query.ProcurementCategories},
 		{rawExcludeStages, &w.Query.ExcludeProjectStages},
+		{rawMethods, &w.Query.Methods},
+		{rawTags, &w.Query.Tags},
 	} {
 		if len(pair.raw) == 0 {
 			continue
@@ -404,9 +592,11 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 
 const savedWatchSelectCols = `id, name, description, status,
 	fact_types, regions, categories, exclude_categories,
-	notice_types, keywords_any, keywords_all, exclude_keywords,
+	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages,
+	methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
+	sme_reserved, exclude_sme_reserved,
 	created_by, created_at, updated_at`
 
 func (s *savedWatchService) tx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -489,11 +679,14 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	rawKeywordsAny, _ := marshalStringArrayJSON(query.KeywordsAny)
 	rawKeywordsAll, _ := marshalStringArrayJSON(query.KeywordsAll)
 	rawExcludeKeywords, _ := marshalStringArrayJSON(query.ExcludeKeywords)
+	rawTitleKeywords, _ := marshalStringArrayJSON(query.TitleKeywords)
 	rawBrands, _ := marshalStringArrayJSON(query.Brands)
 	rawBuyers, _ := marshalStringArrayJSON(query.Buyers)
 	rawWinners, _ := marshalStringArrayJSON(query.Winners)
 	rawProcCats, _ := marshalStringArrayJSON(query.ProcurementCategories)
 	rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
+	rawMethods, _ := marshalStringArrayJSON(query.Methods)
+	rawTags, _ := marshalStringArrayJSON(query.Tags)
 
 	now := s.now().UTC()
 	id := ids.New("swt")
@@ -516,23 +709,29 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 		row := tx.QueryRow(ctx, `INSERT INTO sea_saved_watches (
 	id, tenant_id, cell, created_by, name, description, status,
 	fact_types, regions, categories, exclude_categories,
-	notice_types, keywords_any, keywords_all, exclude_keywords,
+	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages,
+	methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
+	sme_reserved, exclude_sme_reserved,
 	created_at, updated_at
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, 'active',
 	$7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-	$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb,
-	$15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb,
-	$20, $21, $22, $23,
-	$24, $24
+	$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
+	$16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb, $20::jsonb,
+	$21::jsonb, $22::jsonb,
+	$23, $24, $25, $26,
+	$27, $28,
+	$29, $29
 ) RETURNING `+savedWatchSelectCols,
 			id, rc.Tenant, rc.Cell, rc.Principal.ID, name, desc,
 			rawTypes, rawRegions, rawCategories, rawExcludeCategories,
-			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
+			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords,
 			rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
+			rawMethods, rawTags,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
+			query.SMEReserved, query.ExcludeSMEReserved,
 			now)
 		w, err := scanSavedWatchRow(row)
 		if err != nil {
@@ -615,7 +814,13 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		}
 		query := cur.Query
 		if in.Query != nil {
-			query, err = normalizeSavedWatchQuery(*in.Query)
+			candidate := *in.Query
+			if in.PatchMask != nil {
+				candidate = mergeSavedWatchQueryPatch(cur.Query, *in.Query, *in.PatchMask)
+			} else if mask, ok := watchQueryPatchMaskFromContext(ctx); ok {
+				candidate = mergeSavedWatchQueryPatch(cur.Query, *in.Query, mask)
+			}
+			query, err = normalizeSavedWatchQuery(candidate)
 			if err != nil {
 				return err
 			}
@@ -629,11 +834,14 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		rawKeywordsAny, _ := marshalStringArrayJSON(query.KeywordsAny)
 		rawKeywordsAll, _ := marshalStringArrayJSON(query.KeywordsAll)
 		rawExcludeKeywords, _ := marshalStringArrayJSON(query.ExcludeKeywords)
+		rawTitleKeywords, _ := marshalStringArrayJSON(query.TitleKeywords)
 		rawBrands, _ := marshalStringArrayJSON(query.Brands)
 		rawBuyers, _ := marshalStringArrayJSON(query.Buyers)
 		rawWinners, _ := marshalStringArrayJSON(query.Winners)
 		rawProcCats, _ := marshalStringArrayJSON(query.ProcurementCategories)
 		rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
+		rawMethods, _ := marshalStringArrayJSON(query.Methods)
+		rawTags, _ := marshalStringArrayJSON(query.Tags)
 
 		now := s.now().UTC()
 		uRow := tx.QueryRow(ctx, `UPDATE sea_saved_watches SET
@@ -648,23 +856,30 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 	keywords_any = $11::jsonb,
 	keywords_all = $12::jsonb,
 	exclude_keywords = $13::jsonb,
-	brands = $14::jsonb,
-	buyers = $15::jsonb,
-	winners = $16::jsonb,
-	procurement_categories = $17::jsonb,
-	exclude_project_stages = $18::jsonb,
-	min_amount_cny = $19,
-	max_amount_cny = $20,
-	authorization_required = $21,
-	consortium_allowed = $22,
-	updated_at = $23
+	title_keywords = $14::jsonb,
+	brands = $15::jsonb,
+	buyers = $16::jsonb,
+	winners = $17::jsonb,
+	procurement_categories = $18::jsonb,
+	exclude_project_stages = $19::jsonb,
+	methods = $20::jsonb,
+	tags = $21::jsonb,
+	min_amount_cny = $22,
+	max_amount_cny = $23,
+	authorization_required = $24,
+	consortium_allowed = $25,
+	sme_reserved = $26,
+	exclude_sme_reserved = $27,
+	updated_at = $28
 WHERE tenant_id = $1 AND id = $2
 RETURNING `+savedWatchSelectCols,
 			rc.Tenant, watchID, name, desc, status,
 			rawTypes, rawRegions, rawCategories, rawExcludeCategories,
-			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
+			rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords,
 			rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
+			rawMethods, rawTags,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
+			query.SMEReserved, query.ExcludeSMEReserved,
 			now)
 		w, err := scanSavedWatchRow(uRow)
 		if err != nil {

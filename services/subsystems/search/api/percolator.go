@@ -21,6 +21,7 @@ type FactUnit struct {
 	SubjectCategories     []string       `json:"subject_categories,omitempty"`
 	Title                 string         `json:"title,omitempty"`
 	NoticeType            string         `json:"notice_type,omitempty"`
+	Method                string         `json:"method,omitempty"`
 	BuyerName             string         `json:"buyer_name,omitempty"`
 	WinnerName            string         `json:"winner_name,omitempty"`
 	Candidates            []string       `json:"candidates,omitempty"`
@@ -30,6 +31,7 @@ type FactUnit struct {
 	DecisionBrief         string         `json:"decision_brief,omitempty"`
 	AmountCNY             *int64         `json:"amount_cny,omitempty"`
 	AuthorizationRequired *bool          `json:"authorization_required,omitempty"`
+	SMEReserved           *bool          `json:"sme_reserved,omitempty"`
 	ProcurementCategory   string         `json:"procurement_category,omitempty"`
 	ProjectStage          string         `json:"project_stage,omitempty"`
 	ConsortiumAllowed     *bool          `json:"consortium_allowed,omitempty"`
@@ -68,6 +70,11 @@ type WatchQuery struct {
 	ProcurementCategories []string `json:"procurement_categories,omitempty"`
 	ExcludeProjectStages  []string `json:"exclude_project_stages,omitempty"`
 	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
+	SMEReserved           *bool    `json:"sme_reserved,omitempty"`
+	ExcludeSMEReserved    *bool    `json:"exclude_sme_reserved,omitempty"`
+	TitleKeywords         []string `json:"title_keywords,omitempty"`
+	Methods               []string `json:"methods,omitempty"`
+	Tags                  []string `json:"tags,omitempty"`
 }
 
 type WatchKind string

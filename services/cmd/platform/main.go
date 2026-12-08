@@ -54,6 +54,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/superailabs/miaoqia/services/contracts/events"
+	"github.com/superailabs/miaoqia/services/contracts/publicspec"
 	"github.com/superailabs/miaoqia/services/kernel/db"
 	"github.com/superailabs/miaoqia/services/kernel/outbox"
 	"github.com/superailabs/miaoqia/services/kernel/relay"
@@ -486,6 +487,19 @@ func apiHandlers(ctx context.Context, loaded []runtime.Module, envs []*runtime.E
 			DevCell:     os.Getenv("MIAOQIA_WEB_DEV_CELL"),
 		})
 	}
+	basePub := pub
+	pub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/openapi.json" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "public, max-age=300")
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(publicspec.SpecJSON)
+			}
+			return
+		}
+		basePub.ServeHTTP(w, r)
+	})
 	return pub, internal, nil
 }
 

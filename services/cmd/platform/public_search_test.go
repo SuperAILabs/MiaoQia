@@ -31,6 +31,7 @@ import (
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
 	"github.com/superailabs/miaoqia/services/kernel/transportsecurity"
+	"github.com/superailabs/miaoqia/services/subsystems/search"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
 
@@ -1413,8 +1414,11 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 		t.Fatal("expected Slice 4A winner match on candidate notice and observed_at From/Before fallback")
 	}
 	obsHit := buildNoticeHit(obsRef, obsFields)
-	if obsHit.Summary == nil || obsHit.Summary.PublishedAt != nil || len(obsHit.Summary.Candidates) != 1 {
-		t.Fatalf("expected Summary.PublishedAt to remain nil when falling back to observed_at: %+v", obsHit.Summary)
+	if obsHit.Summary == nil || obsHit.Summary.PublishedAt == nil || !obsHit.Summary.PublishedAt.Equal(obsFields.ObservedAt.UTC()) ||
+		obsHit.Summary.PublishedAtSource != search.PublishedAtSourceObservedFallback ||
+		obsHit.Summary.PublishedAtEstimated == nil || !*obsHit.Summary.PublishedAtEstimated ||
+		len(obsHit.Summary.Candidates) != 1 {
+		t.Fatalf("expected Summary.PublishedAt fallback to observed_at with provenance: %+v", obsHit.Summary)
 	}
 	mutJSON := `{"next_after":"","mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01M89W00000000000000000001","version":"1"},"revision":1,"withdrawn":false,"source_ids":["synthetic"],"notice_type":"candidate","candidates":["山西一建集团有限公司"],"observed_at":"2026-12-03T04:00:00Z","title":"候选人公示"}]}`
 	decodedPage, err := decodePublicMutationPage(strings.NewReader(mutJSON), "")
@@ -1517,8 +1521,11 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 		t.Fatalf("expected strong brand 超聚变 from decision_brief to match query.brand")
 	}
 	hit := buildNoticeHit(refNotice, hkFields)
-	if hit.Summary == nil || hit.Summary.PublishedAt != nil || hit.Summary.ObservedAt == nil {
-		t.Fatalf("expected Summary.PublishedAt=nil and Summary.ObservedAt!=nil, got %+v", hit.Summary)
+	if hit.Summary == nil || hit.Summary.PublishedAt == nil || hit.Summary.ObservedAt == nil ||
+		!hit.Summary.PublishedAt.Equal(*hit.Summary.ObservedAt) ||
+		hit.Summary.PublishedAtSource != search.PublishedAtSourceObservedFallback ||
+		hit.Summary.PublishedAtEstimated == nil || !*hit.Summary.PublishedAtEstimated {
+		t.Fatalf("expected Summary.PublishedAt fallback to ObservedAt with provenance, got %+v", hit.Summary)
 	}
 	if !slices.Equal(hit.Summary.Candidates, wantCands[:1]) {
 		t.Fatalf("expected Summary.Candidates on tender hit, got %+v", hit.Summary.Candidates)
@@ -1653,8 +1660,11 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 		t.Fatal(err)
 	}
 	badHit := buildNoticeHit(searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: badDateFact.ID, Version: "1"}, badFields)
-	if badHit.Summary == nil || badHit.Summary.PublishedAt != nil || badHit.Summary.DeadlineAt == nil {
-		t.Fatalf("expected sanitized Summary.PublishedAt == nil and preserved DeadlineAt for 2029-10-29, got %+v", badHit.Summary)
+	if badHit.Summary == nil || badHit.Summary.PublishedAt == nil || !badHit.Summary.PublishedAt.Equal(obsAt) ||
+		badHit.Summary.PublishedAtSource != search.PublishedAtSourceObservedFallback ||
+		badHit.Summary.PublishedAtEstimated == nil || !*badHit.Summary.PublishedAtEstimated ||
+		badHit.Summary.DeadlineAt == nil {
+		t.Fatalf("expected sanitized Summary.PublishedAt fallback to observed_at %v and preserved DeadlineAt for 2029-10-29, got %+v", obsAt, badHit.Summary)
 	}
 	if eff, ok := badFields.effectivePublishedAt(); !ok || !eff.Equal(obsAt) {
 		t.Fatalf("expected effectivePublishedAt fallback to observed_at %v, got (%v, %v)", obsAt, eff, ok)
@@ -2501,10 +2511,20 @@ func TestWave9ASMEReservedTriStateAndSummary(t *testing.T) {
 	if pos.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) {
 		t.Fatal("expected sme_reserved=false to exclude reserved notice")
 	}
-	if !neg.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) ||
-		!unstated.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) ||
-		!titleLeak.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) {
-		t.Fatal("expected sme_reserved=false to keep explicit non-reserved and unstated open tenders")
+	if !neg.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) {
+		t.Fatal("expected strict sme_reserved=false to keep explicit non-reserved notice")
+	}
+	if unstated.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) ||
+		titleLeak.matches(searchapi.PublicQuery{SMEReserved: &smeFalse}, ref, rights) {
+		t.Fatal("expected strict sme_reserved=false to exclude unstated notices")
+	}
+	if pos.matches(searchapi.PublicQuery{ExcludeSMEReserved: &smeTrue}, ref, rights) {
+		t.Fatal("expected exclude_sme_reserved=true to exclude reserved notice")
+	}
+	if !neg.matches(searchapi.PublicQuery{ExcludeSMEReserved: &smeTrue}, ref, rights) ||
+		!unstated.matches(searchapi.PublicQuery{ExcludeSMEReserved: &smeTrue}, ref, rights) ||
+		!titleLeak.matches(searchapi.PublicQuery{ExcludeSMEReserved: &smeTrue}, ref, rights) {
+		t.Fatal("expected exclude_sme_reserved=true to keep explicit non-reserved and unstated open tenders")
 	}
 
 	posHit := buildNoticeHit(ref, pos)

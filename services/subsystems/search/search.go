@@ -42,6 +42,14 @@ func Module() runtime.Module {
 			}
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Cache-Control", "no-store")
+				if r.Method == http.MethodPatch {
+					var prepErr error
+					r, prepErr = prepareWatchPatchRequest(r)
+					if prepErr != nil {
+						writeWatchProtocolError(r.Context(), w, r, prepErr)
+						return
+					}
+				}
 				srv.ServeHTTP(w, r)
 			})
 			for _, pattern := range savedWatchRoutes {

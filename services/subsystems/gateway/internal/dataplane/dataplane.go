@@ -146,17 +146,55 @@ var summaryFields = []string{"title", "stage", "trading_system", "method", "proc
 	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "award_amount", "first_published_at"}
 
 // 公告时间线每条的字段白名单（契约 notice.schema.json）。
-var noticeFields = []string{"notice_type", "title", "notice_code", "published_at",
+var noticeFields = []string{"notice_type", "title", "notice_code", "published_at", "observed_at",
 	"procurement_category", "location", "budget", "max_price", "award_amount", "decision_brief", "amendment"}
 
 // 单条公告详情页的字段白名单（严格剔除 rights_tags / snapshot_ref / revision_ref / classification）。
 var publicNoticeDetailFields = []string{
 	"notice_type", "title", "notice_code", "project_code", "approval_code", "investment_project_id",
 	"trading_system", "method", "procurement_category", "buyer", "agency", "project_owner",
-	"single_source_supplier", "location", "published_at", "budget", "max_price", "award_amount",
+	"single_source_supplier", "location", "published_at", "observed_at", "budget", "max_price", "award_amount",
 	"lots", "contract", "acceptance", "amendment", "decision_brief", "funding_source",
 	"subject_categories", "semantic_tags", "search_keywords", "flexible_attributes",
 	"result_details_pending", "quality",
+}
+
+var gatewayMinValidPublishedAt = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func parseGatewayInstant(v any) (time.Time, bool) {
+	switch raw := v.(type) {
+	case string:
+		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+		return t, err == nil && !t.IsZero()
+	case map[string]any:
+		s, _ := raw["value"].(string)
+		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
+		return t, err == nil && !t.IsZero()
+	default:
+		return time.Time{}, false
+	}
+}
+
+func normalizeNoticeTemporalFields(raw, target map[string]any) {
+	obs, hasObs := parseGatewayInstant(raw["observed_at"])
+	pub, hasPub := parseGatewayInstant(raw["published_at"])
+	pubValid := hasPub && !pub.Before(gatewayMinValidPublishedAt) && (!hasObs || !pub.After(obs.Add(24*time.Hour)))
+	if pubValid {
+		src, _ := raw["published_at_source"].(string)
+		if src != "portal_list" {
+			src = "notice_body"
+		}
+		target["published_at_source"] = src
+		target["published_at_estimated"] = false
+		return
+	}
+	if hasObs {
+		target["published_at"] = map[string]any{"value": obs.UTC().Format(time.RFC3339Nano)}
+		target["published_at_source"] = "observed_fallback"
+		target["published_at_estimated"] = true
+		return
+	}
+	delete(target, "published_at")
 }
 
 const (
@@ -352,6 +390,7 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		return nil, fmt.Errorf("%w：信息领域", errInvalid)
 	}
 	notice := pick(f.raw, publicNoticeDetailFields)
+	normalizeNoticeTemporalFields(f.raw, notice)
 	if rawLots, ok := notice["lots"].([]any); ok {
 		normLots := make([]any, 0, len(rawLots))
 		for _, l := range rawLots {
@@ -1444,6 +1483,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 		for k, v := range pick(n.raw, noticeFields) {
 			item[k] = v
 		}
+		normalizeNoticeTemporalFields(n.raw, item)
 	}
 	out.Status, out.Items, out.NextCursor = "ok", items, next
 	if req.Basis.View == api.ViewSignalTime {

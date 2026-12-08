@@ -79,6 +79,8 @@ func openSearchSort(sort api.PublicSort) []any {
 	switch normalizePublicSort(sort) {
 	case api.PublicSortPublishedDesc:
 		return []any{
+			map[string]any{"published_day_cst": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]any{"published_provenance_rank": map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]any{"effective_published_at": map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]string{"key": "asc"},
 		}
@@ -99,7 +101,7 @@ func openSearchSort(sort api.PublicSort) []any {
 
 func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
-	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || q.SMEReserved != nil) && q.Kind == ""
+	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
 	if len(allowedSources) > 0 && allowedSources[0] != nil {
 		if len(allowedSources[0]) == 0 {
 			filters = append(filters, map[string]any{"match_none": map[string]any{}})
@@ -124,8 +126,18 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if forcesNoticeKind {
 		filters = append(filters, term("ref.kind", string(api.PublicNotice)))
 	}
+	regionSingle := q.Region
+	if regionSingle == "000000" {
+		regionSingle = ""
+	}
+	regionList := make([]string, 0, len(q.Regions))
+	for _, r := range q.Regions {
+		if r != "" && r != "000000" {
+			regionList = append(regionList, r)
+		}
+	}
 	for _, field := range []struct{ name, value string }{
-		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", q.Region},
+		{"ref.kind", string(q.Kind)}, {"ref.domain", q.Domain}, {"region", regionSingle},
 		{"notice_type", q.NoticeType},
 		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
 		{"method", q.Method}, {"trading_system", q.TradingSystem},
@@ -143,7 +155,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		name   string
 		values []string
 	}{
-		{"region", q.Regions}, {"notice_type", q.NoticeTypes},
+		{"region", regionList}, {"notice_type", q.NoticeTypes},
 		{"procurement_category", q.ProcurementCategories}, {"categories", q.Categories},
 		{"method", q.Methods}, {"trading_system", q.TradingSystems},
 		{"project_stage", q.ProjectStages},
@@ -159,8 +171,8 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if q.AuthorizationRequired != nil {
 		filters = append(filters, term("authorization_required", *q.AuthorizationRequired))
 	}
-	if q.SMEReserved != nil && *q.SMEReserved {
-		filters = append(filters, term("sme_reserved", true))
+	if q.SMEReserved != nil {
+		filters = append(filters, term("sme_reserved", *q.SMEReserved))
 	}
 	if dates := timeRange(q.From, q.Before); len(dates) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"effective_published_at": dates}})
@@ -213,18 +225,10 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		}})
 	}
 	if q.Text != "" {
-		clauses := splitTextOrClauses(q.Text)
-		if len(clauses) == 1 {
-			must = append(must, buildSingleTextClause(clauses[0]))
-		} else if len(clauses) > 1 {
-			should := make([]any, 0, len(clauses))
-			for _, clause := range clauses {
-				should = append(should, buildSingleTextClause(clause))
+		if root, err := ParseTextExpr(q.Text); err == nil && root != nil {
+			if expr := CompileTextExprOpenSearch(root); expr != nil {
+				must = append(must, expr)
 			}
-			must = append(must, map[string]any{"bool": map[string]any{
-				"should":               should,
-				"minimum_should_match": 1,
-			}})
 		}
 	}
 	for _, field := range []struct{ name, value string }{
@@ -270,7 +274,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if len(q.ExcludeCategories) > 0 {
 		mustNot = append(mustNot, terms("categories", q.ExcludeCategories))
 	}
-	if q.SMEReserved != nil && !*q.SMEReserved {
+	if q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
 		mustNot = append(mustNot, term("sme_reserved", true))
 	}
 	if len(mustNot) > 0 {
@@ -438,19 +442,8 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	return out, nil
 }
 
-func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bool {
-	if len(sort) != 2 {
-		return false
-	}
-	var sortedKey string
-	if json.Unmarshal(sort[1], &sortedKey) != nil || sortedKey != key {
-		return false
-	}
-	if isScoreBasedSort(mode) {
-		var score *float64
-		return json.Unmarshal(sort[0], &score) == nil && score != nil && !math.IsNaN(*score) && !math.IsInf(*score, 0)
-	}
-	raw := bytes.TrimSpace(sort[0])
+func validSortNumericOrNull(rawMsg json.RawMessage) bool {
+	raw := bytes.TrimSpace(rawMsg)
 	if bytes.Equal(raw, []byte("null")) {
 		return true
 	}
@@ -469,6 +462,31 @@ func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bo
 	}
 	f, err := strconv.ParseFloat(num.String(), 64)
 	return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func validPublicSort(sort []json.RawMessage, mode api.PublicSort, key string) bool {
+	if normalizePublicSort(mode) == api.PublicSortPublishedDesc {
+		if len(sort) != 4 {
+			return false
+		}
+		var sortedKey string
+		if json.Unmarshal(sort[3], &sortedKey) != nil || sortedKey != key {
+			return false
+		}
+		return validSortNumericOrNull(sort[0]) && validSortNumericOrNull(sort[1]) && validSortNumericOrNull(sort[2])
+	}
+	if len(sort) != 2 {
+		return false
+	}
+	var sortedKey string
+	if json.Unmarshal(sort[1], &sortedKey) != nil || sortedKey != key {
+		return false
+	}
+	if isScoreBasedSort(mode) {
+		var score *float64
+		return json.Unmarshal(sort[0], &score) == nil && score != nil && !math.IsNaN(*score) && !math.IsInf(*score, 0)
+	}
+	return validSortNumericOrNull(sort[0])
 }
 
 func term(field string, value any) map[string]any {
@@ -802,6 +820,14 @@ func validPublicAmount(v *float64) bool {
 }
 
 func validPublicQueryFilters(q api.PublicQuery) bool {
+	if strings.TrimSpace(q.Text) != "" {
+		if _, err := ParseTextExpr(q.Text); err != nil {
+			return false
+		}
+	}
+	if q.SMEReserved != nil && *q.SMEReserved && q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
+		return false
+	}
 	if (q.Kind != "" && !validPublicKind(q.Kind)) ||
 		(q.From != nil && q.Before != nil && !q.From.Before(*q.Before)) ||
 		(q.DeadlineFrom != nil && q.DeadlineBefore != nil && !q.DeadlineFrom.Before(*q.DeadlineBefore)) ||
@@ -990,27 +1016,6 @@ func (s *publicSearcher) decode(encoded string) (publicPageToken, error) {
 	}
 	err = json.Unmarshal(plain, &token)
 	return token, err
-}
-
-func splitTextOrClauses(raw string) []string {
-	var clauses []string
-	for _, pipePart := range strings.Split(raw, "|") {
-		var cur []string
-		for _, tok := range strings.Fields(pipePart) {
-			if tok == "OR" {
-				if len(cur) > 0 {
-					clauses = append(clauses, strings.Join(cur, " "))
-					cur = cur[:0]
-				}
-				continue
-			}
-			cur = append(cur, tok)
-		}
-		if len(cur) > 0 {
-			clauses = append(clauses, strings.Join(cur, " "))
-		}
-	}
-	return clauses
 }
 
 func buildSingleTextClause(clause string) any {

@@ -1435,7 +1435,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         for entry in raw_bid_entries:
             if len(bid_entries) >= 16:
                 break
-            bsize = len(entry["bidder"].encode("utf-8")) + 48
+            bsize = len(entry["bidder_name"].encode("utf-8")) + 48
             if bid_bytes + bsize > 1536 or notice_rich_bytes + bsize > MAX_NOTICE_RICH_LIST_BYTES:
                 continue
             bid_entries.append(entry)
@@ -1782,14 +1782,13 @@ def extract_bid_entries(fact: dict) -> list[dict]:
                 if len(out) >= 16:
                     return out
                 item: dict = {
-                    "bidder": bname,
                     "rank": rank,
-                    "stage": stage,
-                    "is_winner": False,
+                    "bidder_name": bname,
                 }
                 if price_cny is not None:
                     item["price_cny"] = price_cny
-                if price_kind is not None:
+                    item["price_kind"] = price_kind or "total"
+                elif price_kind is not None:
                     item["price_kind"] = price_kind
                 out.append(item)
     return out

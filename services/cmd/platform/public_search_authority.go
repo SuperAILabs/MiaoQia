@@ -19,6 +19,7 @@ import (
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	"github.com/superailabs/miaoqia/services/subsystems/search"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 	"sort"
 )
@@ -323,7 +324,7 @@ func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 		q.Winner != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
 		q.Brand != "" || q.Requirement != "" || q.SMEPolicy != "" ||
 		q.Tag != "" || len(q.Tags) != 0 ||
-		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil || q.SMEReserved != nil ||
+		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil || q.SMEReserved != nil || q.ExcludeSMEReserved != nil ||
 		q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil ||
 		q.MinMaxPriceCNY != nil || q.MaxMaxPriceCNY != nil ||
 		q.MinAwardCNY != nil || q.MaxAwardCNY != nil ||
@@ -603,6 +604,7 @@ type publicFactFields struct {
 	AwardAmount          *publicMoneyField                      `json:"award_amount"`
 	ResultDetailsPending bool                                   `json:"result_details_pending"`
 	PublishedAt          *contracts.Instant                     `json:"published_at"`
+	PublishedAtSource    string                                 `json:"published_at_source"`
 	ObservedAt           *time.Time                             `json:"observed_at"`
 	SubjectCategories    []struct {
 		Category publicCategoryCode `json:"category"`
@@ -725,24 +727,7 @@ func (f publicFactFields) effectiveRegionCode() string {
 }
 
 func regionMatches(factCode, queryCode string) bool {
-	if queryCode == "" {
-		return true
-	}
-	if factCode == "" {
-		return false
-	}
-	if factCode == queryCode {
-		return true
-	}
-	if isSixDigits(factCode) && isSixDigits(queryCode) {
-		if strings.HasSuffix(queryCode, "0000") {
-			return factCode[:2] == queryCode[:2]
-		}
-		if strings.HasSuffix(queryCode, "00") {
-			return factCode[:4] == queryCode[:4]
-		}
-	}
-	return false
+	return search.RegionMatches(factCode, queryCode)
 }
 
 var (
@@ -1569,48 +1554,33 @@ func cjkTokensMatchAny(fields []string, query string) bool {
 	return true
 }
 
-func splitTextOrClauses(raw string) []string {
-	var clauses []string
-	for _, pipePart := range strings.Split(raw, "|") {
-		var cur []string
-		for _, tok := range strings.Fields(pipePart) {
-			if tok == "OR" {
-				if len(cur) > 0 {
-					clauses = append(clauses, strings.Join(cur, " "))
-					cur = cur[:0]
-				}
-				continue
-			}
-			cur = append(cur, tok)
-		}
-		if len(cur) > 0 {
-			clauses = append(clauses, strings.Join(cur, " "))
-		}
-	}
-	return clauses
-}
-
 func textQueryMatches(baseFields, singleTokenExtraFields []string, raw string) bool {
-	clauses := splitTextOrClauses(raw)
-	if len(clauses) == 0 {
+	root, err := search.ParseTextExpr(raw)
+	if err != nil {
+		return false
+	}
+	if root == nil {
 		return true
 	}
 	var allFields []string
-	for _, clause := range clauses {
-		fields := baseFields
-		if len(strings.Fields(clause)) == 1 && len(singleTokenExtraFields) > 0 {
-			if allFields == nil {
-				allFields = make([]string, 0, len(baseFields)+len(singleTokenExtraFields))
-				allFields = append(allFields, baseFields...)
-				allFields = append(allFields, singleTokenExtraFields...)
-			}
-			fields = allFields
+	getAllFields := func() []string {
+		if allFields == nil {
+			allFields = make([]string, 0, len(baseFields)+len(singleTokenExtraFields))
+			allFields = append(allFields, baseFields...)
+			allFields = append(allFields, singleTokenExtraFields...)
 		}
-		if tokensMatchAny(fields, clause) {
-			return true
-		}
+		return allFields
 	}
-	return false
+	return search.EvalTextExpr(root, func(value string, isPhrase bool) bool {
+		fields := baseFields
+		if len(singleTokenExtraFields) > 0 {
+			fields = getAllFields()
+		}
+		if isPhrase {
+			return phraseMatchesAny(fields, value)
+		}
+		return tokensMatchAny(fields, value)
+	})
 }
 
 func tokensMatchAny(fields []string, query string) bool {
@@ -2276,15 +2246,7 @@ var (
 )
 
 func normalizeBrand(raw string) string {
-	b := strings.TrimSpace(raw)
-	if utf8.RuneCountInString(b) >= 3 && strings.HasSuffix(b, "牌") && !strings.HasSuffix(b, "品牌") && b != "壳牌" {
-		b = strings.TrimSpace(strings.TrimSuffix(b, "牌"))
-	}
-	b = strings.Join(strings.Fields(b), " ")
-	if canonical, ok := canonicalBrandAliasMap[strings.ToLower(b)]; ok {
-		return canonical
-	}
-	return b
+	return search.NormalizeBrand(raw)
 }
 
 func appendMatchingBrands(dst []string, text string, rules []canonicalBrandRule, isMedical bool) []string {
@@ -2771,9 +2733,11 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	winnerNames, _ := f.winners()
 	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
 	summary.Candidates = uniqueCappedStrings(f.candidates(), 10, 512)
-	if pub, ok := sanitizePublishedAt(f.PublishedAt, f.ObservedAt); ok {
-		t := pub.UTC()
+	if eff, resolvedSource, estimated, ok := f.effectivePublishedAtWithProvenance(); ok {
+		t := eff.UTC()
 		summary.PublishedAt = &t
+		summary.PublishedAtSource = resolvedSource
+		summary.PublishedAtEstimated = &estimated
 	}
 	if f.ObservedAt != nil && !f.ObservedAt.IsZero() {
 		t := f.ObservedAt.UTC()
@@ -3131,7 +3095,7 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		(len(q.Methods) != 0 && !slices.Contains(q.Methods, method)) ||
 		(q.TradingSystem != "" && q.TradingSystem != tradingSys) ||
 		(len(q.TradingSystems) != 0 && !slices.Contains(q.TradingSystems, tradingSys)) ||
-		((q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 || len(q.ExcludeProjectStages) != 0 || q.SMEReserved != nil) && ref.Kind != searchapi.PublicNotice) ||
+		((q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 || len(q.ExcludeProjectStages) != 0 || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && ref.Kind != searchapi.PublicNotice) ||
 		(q.ProjectID != "" && (f.ProjectLink == nil || f.ProjectLink.ProjectID != q.ProjectID)) ||
 		(q.ProjectStage != "" && stage != q.ProjectStage) ||
 		(len(q.ProjectStages) != 0 && (stage == "" || !slices.Contains(q.ProjectStages, stage))) ||
@@ -3154,14 +3118,14 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 	}
 	if q.SMEReserved != nil {
 		val, ok := f.smeReserved()
-		if *q.SMEReserved {
-			if !ok || !val {
-				return false
-			}
-		} else {
-			if ok && val {
-				return false
-			}
+		if !ok || val != *q.SMEReserved {
+			return false
+		}
+	}
+	if q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
+		val, ok := f.smeReserved()
+		if ok && val {
+			return false
 		}
 	}
 	if !orgNameMatches(f.Buyer, q.Buyer) || !orgNameMatches(f.Agency, q.Agency) ||
@@ -3252,17 +3216,25 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 }
 
 func sanitizePublishedAt(pub *contracts.Instant, obs *time.Time) (time.Time, bool) {
-	if pub == nil || pub.Value.IsZero() {
-		return time.Time{}, false
+	var pubPtr *time.Time
+	if pub != nil && !pub.Value.IsZero() {
+		t := pub.Value
+		pubPtr = &t
 	}
-	t := pub.Value
-	if t.Before(minValidPublishedAt) {
-		return time.Time{}, false
+	return search.SanitizePublishedAt(pubPtr, obs)
+}
+
+func (f publicFactFields) effectivePublishedAtWithProvenance() (time.Time, string, bool, bool) {
+	var pubPtr *time.Time
+	if f.PublishedAt != nil && !f.PublishedAt.Value.IsZero() {
+		t := f.PublishedAt.Value
+		pubPtr = &t
 	}
-	if obs != nil && !obs.IsZero() && t.After(obs.Add(7*24*time.Hour)) {
-		return time.Time{}, false
+	eff, source, estimated, _, _ := search.ResolveEffectivePublishedAt(pubPtr, f.PublishedAtSource, f.ObservedAt)
+	if eff.IsZero() {
+		return time.Time{}, "", false, false
 	}
-	return t, true
+	return eff, source, estimated, true
 }
 
 func (f publicFactFields) effectiveProjectStage() string {
@@ -3307,11 +3279,6 @@ func (f publicFactFields) effectiveProjectStage() string {
 }
 
 func (f publicFactFields) effectivePublishedAt() (time.Time, bool) {
-	if pub, ok := sanitizePublishedAt(f.PublishedAt, f.ObservedAt); ok {
-		return pub, true
-	}
-	if f.ObservedAt != nil && !f.ObservedAt.IsZero() {
-		return *f.ObservedAt, true
-	}
-	return time.Time{}, false
+	eff, _, _, ok := f.effectivePublishedAtWithProvenance()
+	return eff, ok
 }

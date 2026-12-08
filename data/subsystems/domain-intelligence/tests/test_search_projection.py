@@ -2017,3 +2017,50 @@ def test_wave11bfix_procurement_category_symmetry():
     assert normalize_procurement_category(None, "某单位服务器采购", ["industrial_equipment"]) == "goods"
     assert _normalize_procurement_category(None, "无服务器架构计算平台") is None
     assert normalize_procurement_category(None, "无服务器架构计算平台") is None
+
+
+def test_commit1b_bid_entries_canonical_schema():
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    fact_total = {
+        "id": "ntc_" + "B" * 26,
+        "version": 1,
+        "notice_type": "candidate",
+        "title": {"value": "某医院彩超设备采购中标候选人公示"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {
+                    "stage": "candidate",
+                    "rank": 1,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "第一候选科技有限公司"},
+                    "price": {"value": "1880000", "currency": "CNY", "raw": "188万元"},
+                },
+                {
+                    "stage": "candidate",
+                    "rank": 2,
+                    "bidder": {"name_raw": "第二单价候选公司"},
+                    "price_kind": "unit",
+                    "price": {"value": "500", "currency": "CNY", "raw": "500元/套"},
+                },
+            ],
+        }],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    meta = extract_search_metadata_fields(fact_total)
+    assert meta["rank1_candidates"] == ["第一候选科技有限公司"]
+    assert meta["candidate_rank1_amount_cny"] == 1880000.0
+    assert meta["bid_entries"] == [
+        {
+            "rank": 1,
+            "bidder_name": "第一候选科技有限公司",
+            "price_cny": 1880000.0,
+            "price_kind": "total",
+        },
+        {
+            "rank": 2,
+            "bidder_name": "第二单价候选公司",
+            "price_kind": "unit",
+        },
+    ]

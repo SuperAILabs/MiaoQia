@@ -63,11 +63,14 @@ func normalizeWatchQuery(query api.WatchQuery) (api.WatchQuery, error) {
 	query.KeywordsAny = cleanStringSlice(query.KeywordsAny)
 	query.KeywordsAll = cleanStringSlice(query.KeywordsAll)
 	query.ExcludeKeywords = cleanStringSlice(query.ExcludeKeywords)
+	query.TitleKeywords = cleanStringSlice(query.TitleKeywords)
 	query.Brands = cleanStringSlice(query.Brands)
 	query.Buyers = cleanStringSlice(query.Buyers)
 	query.Winners = cleanStringSlice(query.Winners)
 	query.ProcurementCategories = cleanStringSlice(query.ProcurementCategories)
 	query.ExcludeProjectStages = cleanStringSlice(query.ExcludeProjectStages)
+	query.Methods = cleanStringSlice(query.Methods)
+	query.Tags = cleanStringSlice(query.Tags)
 	if query.MinAmountCNY != nil {
 		v := *query.MinAmountCNY
 		query.MinAmountCNY = &v
@@ -79,6 +82,21 @@ func normalizeWatchQuery(query api.WatchQuery) (api.WatchQuery, error) {
 	if query.AuthorizationRequired != nil {
 		v := *query.AuthorizationRequired
 		query.AuthorizationRequired = &v
+	}
+	if query.ConsortiumAllowed != nil {
+		v := *query.ConsortiumAllowed
+		query.ConsortiumAllowed = &v
+	}
+	if query.SMEReserved != nil {
+		v := *query.SMEReserved
+		query.SMEReserved = &v
+	}
+	if query.ExcludeSMEReserved != nil {
+		v := *query.ExcludeSMEReserved
+		query.ExcludeSMEReserved = &v
+	}
+	if query.SMEReserved != nil && *query.SMEReserved && query.ExcludeSMEReserved != nil && *query.ExcludeSMEReserved {
+		return api.WatchQuery{}, errors.New("search：订阅 sme_reserved=true 与 exclude_sme_reserved=true 冲突")
 	}
 	return query, nil
 }
@@ -165,17 +183,30 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 		if err != nil {
 			return err
 		}
+		rawTitleKeywords, err := marshalStringArrayJSON(normalized.TitleKeywords)
+		if err != nil {
+			return err
+		}
+		rawMethods, err := marshalStringArrayJSON(normalized.Methods)
+		if err != nil {
+			return err
+		}
+		rawTags, err := marshalStringArrayJSON(normalized.Tags)
+		if err != nil {
+			return err
+		}
 		return p.db.Tx(ctx, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO sea_watch_queries (
 	id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
-	notice_types, keywords_any, keywords_all, exclude_keywords,
-	brands, buyers, winners, procurement_categories, exclude_project_stages,
-	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, updated_at
+	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
+	brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
+	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
+	sme_reserved, exclude_sme_reserved, updated_at
 ) VALUES (
 	$1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb,
-	$8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb,
-	$12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-	$17, $18, $19, $20, now()
+	$8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
+	$13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb,
+	$20, $21, $22, $23, $24, $25, now()
 ) ON CONFLICT (id) DO UPDATE SET
 	tenant_id = EXCLUDED.tenant_id,
 	cell = EXCLUDED.cell,
@@ -187,20 +218,26 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	keywords_any = EXCLUDED.keywords_any,
 	keywords_all = EXCLUDED.keywords_all,
 	exclude_keywords = EXCLUDED.exclude_keywords,
+	title_keywords = EXCLUDED.title_keywords,
 	brands = EXCLUDED.brands,
 	buyers = EXCLUDED.buyers,
 	winners = EXCLUDED.winners,
 	procurement_categories = EXCLUDED.procurement_categories,
 	exclude_project_stages = EXCLUDED.exclude_project_stages,
+	methods = EXCLUDED.methods,
+	tags = EXCLUDED.tags,
 	min_amount_cny = EXCLUDED.min_amount_cny,
 	max_amount_cny = EXCLUDED.max_amount_cny,
 	authorization_required = EXCLUDED.authorization_required,
 	consortium_allowed = EXCLUDED.consortium_allowed,
+	sme_reserved = EXCLUDED.sme_reserved,
+	exclude_sme_reserved = EXCLUDED.exclude_sme_reserved,
 	updated_at = now()`,
 				normalized.ID, normalized.Tenant, normalized.Cell, rawTypes, rawRegions, rawCategories, rawExcludeCategories,
-				rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords,
-				rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages,
-				normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired, normalized.ConsortiumAllowed)
+				rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords,
+				rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages, rawMethods, rawTags,
+				normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired, normalized.ConsortiumAllowed,
+				normalized.SMEReserved, normalized.ExcludeSMEReserved)
 			return err
 		})
 	}
@@ -236,6 +273,9 @@ func isSixDigitRegion(code string) bool {
 }
 
 func regionAncestors(code string) []string {
+	if code == "100000" {
+		return []string{"000000", "100000"}
+	}
 	return []string{"000000", code[:2], code[:2] + "0000", code[:4], code[:4] + "00", code}
 }
 
@@ -365,21 +405,24 @@ SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE 
 
 			whereClause := strings.Join(conds, " AND ")
 			sqlQuery := `SELECT kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
-	notice_types, keywords_any, keywords_all, exclude_keywords,
-	brands, buyers, winners, procurement_categories, exclude_project_stages,
-	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
+	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
+	brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
+	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
+	sme_reserved, exclude_sme_reserved
 FROM (
 	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
-		notice_types, keywords_any, keywords_all, exclude_keywords,
-		brands, buyers, winners, procurement_categories, exclude_project_stages,
-		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
+		notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
+		brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
+		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
+		sme_reserved, exclude_sme_reserved
 	FROM sea_watch_queries
 	WHERE ` + whereClause + `
 	UNION ALL
 	SELECT 'saved_search'::text AS kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
-		notice_types, keywords_any, keywords_all, exclude_keywords,
-		brands, buyers, winners, procurement_categories, exclude_project_stages,
-		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed
+		notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
+		brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
+		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
+		sme_reserved, exclude_sme_reserved
 	FROM sea_saved_watches
 	WHERE status = 'active' AND ` + whereClause + `
 ) w`
@@ -608,15 +651,16 @@ func collectAllUnitRegionAncestors(units []api.FactUnit) ([]string, bool) {
 func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error) {
 	var query api.WatchQuery
 	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
-	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords []byte
+	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
-	var rawProcCats, rawExcludeStages []byte
+	var rawProcCats, rawExcludeStages, rawMethods, rawTags []byte
 	if err := rows.Scan(
 		kind,
 		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
-		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords,
-		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages,
+		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords, &rawTitleKeywords,
+		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages, &rawMethods, &rawTags,
 		&query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired, &query.ConsortiumAllowed,
+		&query.SMEReserved, &query.ExcludeSMEReserved,
 	); err != nil {
 		return api.WatchQuery{}, err
 	}
@@ -632,11 +676,14 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 		{rawKeywordsAny, &query.KeywordsAny},
 		{rawKeywordsAll, &query.KeywordsAll},
 		{rawExcludeKeywords, &query.ExcludeKeywords},
+		{rawTitleKeywords, &query.TitleKeywords},
 		{rawBrands, &query.Brands},
 		{rawBuyers, &query.Buyers},
 		{rawWinners, &query.Winners},
 		{rawProcCats, &query.ProcurementCategories},
 		{rawExcludeStages, &query.ExcludeProjectStages},
+		{rawMethods, &query.Methods},
+		{rawTags, &query.Tags},
 	} {
 		if len(pair.raw) == 0 {
 			continue
@@ -759,6 +806,22 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 			}
 		}
 	}
+	if len(query.TitleKeywords) > 0 {
+		title := unitTitle(unit)
+		if title == "" {
+			return false
+		}
+		hit := false
+		for _, kw := range query.TitleKeywords {
+			if containsTerm([]string{title}, kw) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
 	if len(query.Brands) > 0 {
 		brands := unitBrands(unit)
 		if len(brands) == 0 || !anyTermMatchesSlice(brands, query.Brands) {
@@ -815,10 +878,48 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 			return false
 		}
 	}
+	if len(query.Methods) > 0 {
+		method := unitMethod(unit)
+		if method == "" || !anyEqualFold(query.Methods, method) {
+			return false
+		}
+	}
+	if len(query.Tags) > 0 {
+		tags := unitSemanticTags(unit)
+		if len(tags) == 0 {
+			return false
+		}
+		tagMatched := false
+		for _, want := range query.Tags {
+			if anyEqualFold(tags, want) {
+				tagMatched = true
+				break
+			}
+		}
+		if !tagMatched {
+			return false
+		}
+	}
+	if query.SMEReserved != nil {
+		sme := unitSMEReserved(unit)
+		if sme == nil || *sme != *query.SMEReserved {
+			return false
+		}
+	}
+	if query.ExcludeSMEReserved != nil && *query.ExcludeSMEReserved {
+		if sme := unitSMEReserved(unit); sme != nil && *sme {
+			return false
+		}
+	}
 	return true
 }
 
 func anyRegionWithin(rules []string, value string) bool {
+	for _, rule := range rules {
+		if strings.TrimSpace(rule) == "000000" {
+			return true
+		}
+	}
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return false
@@ -828,8 +929,11 @@ func anyRegionWithin(rules []string, value string) bool {
 		if rule == "" {
 			continue
 		}
-		if rule == "000000" {
-			return true
+		if rule == "100000" {
+			if value == "100000" {
+				return true
+			}
+			continue
 		}
 		if isSixDigitRegion(rule) {
 			switch {
@@ -1065,6 +1169,56 @@ func unitConsortiumAllowed(unit api.FactUnit) *bool {
 	}
 	if unit.Fields != nil {
 		if v, ok := unit.Fields["consortium_allowed"].(bool); ok {
+			return &v
+		}
+	}
+	return nil
+}
+
+func unitTitle(unit api.FactUnit) string {
+	if t := strings.TrimSpace(unit.Title); t != "" {
+		return t
+	}
+	return stringField(unit.Fields, "title")
+}
+
+func unitMethod(unit api.FactUnit) string {
+	if m := strings.TrimSpace(unit.Method); m != "" {
+		return m
+	}
+	return stringField(unit.Fields, "method")
+}
+
+func unitSemanticTags(unit api.FactUnit) []string {
+	if len(unit.SemanticTags) > 0 {
+		return unit.SemanticTags
+	}
+	if unit.Fields == nil {
+		return nil
+	}
+	raw, _ := unit.Fields["semantic_tags"].([]any)
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		switch v := item.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		case map[string]any:
+			if s := stringField(v, "tag"); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func unitSMEReserved(unit api.FactUnit) *bool {
+	if unit.SMEReserved != nil {
+		return unit.SMEReserved
+	}
+	if unit.Fields != nil {
+		if v, ok := unit.Fields["sme_reserved"].(bool); ok {
 			return &v
 		}
 	}

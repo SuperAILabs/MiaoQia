@@ -260,6 +260,18 @@ func validMutationSourceIDs(ids []string) bool {
 	return true
 }
 
+func validMutationBidEntries(entries []searchapi.PublicBidEntry) bool {
+	if len(entries) > 32 {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Rank < 1 || strings.TrimSpace(entry.BidderName) == "" || !validMutationAmount(entry.PriceCNY) {
+			return false
+		}
+	}
+	return true
+}
+
 func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutationPage, error) {
 	var page search.PublicMutationPage
 	var payload struct {
@@ -283,32 +295,37 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Buyer                 string              `json:"buyer"`
 			Agency                string              `json:"agency"`
 			ProjectOwner          string              `json:"project_owner"`
-			Winners               []string            `json:"winners"`
-			Candidates            []string            `json:"candidates"`
-			SingleSourceSupplier  string              `json:"single_source_supplier"`
-			FundingSource         string              `json:"funding_source"`
-			LotNames              []string            `json:"lot_names"`
-			ItemNames             []string            `json:"item_names"`
-			ItemSpecs             []string            `json:"item_specs"`
-			Brands                []string            `json:"brands"`
-			Requirements          []string            `json:"requirements"`
-			Scopes                []string            `json:"scopes"`
-			SMEPolicies           []string            `json:"sme_policies"`
-			EvaluationMethods     []string            `json:"evaluation_methods"`
-			SemanticTags          []string            `json:"semantic_tags"`
-			SearchKeywords        []string            `json:"search_keywords"`
-			FlexibleAttributes    []string            `json:"flexible_attributes"`
-			DecisionBrief         string              `json:"decision_brief"`
-			ConsortiumAllowed     *bool               `json:"consortium_allowed"`
-			AuthorizationRequired *bool               `json:"authorization_required"`
-			SMEReserved           *bool               `json:"sme_reserved"`
-			BudgetCNY             *float64            `json:"budget_cny"`
-			MaxPriceCNY           *float64            `json:"max_price_cny"`
-			AwardAmountCNY        *float64            `json:"award_amount_cny"`
-			EffectiveAmountCNY    *float64            `json:"effective_amount_cny"`
-			PublishedAt           *time.Time          `json:"published_at"`
-			ObservedAt            *time.Time          `json:"observed_at"`
-			BidSubmissionAt       *time.Time          `json:"bid_submission_at"`
+			Winners                 []string                   `json:"winners"`
+			Candidates              []string                   `json:"candidates"`
+			Rank1Candidates         []string                   `json:"rank1_candidates"`
+			BidEntries              []searchapi.PublicBidEntry `json:"bid_entries"`
+			SingleSourceSupplier    string                  `json:"single_source_supplier"`
+			FundingSource           string                  `json:"funding_source"`
+			LotNames                []string                `json:"lot_names"`
+			ItemNames               []string                `json:"item_names"`
+			ItemSpecs               []string                `json:"item_specs"`
+			Brands                  []string                `json:"brands"`
+			Requirements            []string                `json:"requirements"`
+			Scopes                  []string                `json:"scopes"`
+			SMEPolicies             []string                `json:"sme_policies"`
+			EvaluationMethods       []string                `json:"evaluation_methods"`
+			SemanticTags            []string                `json:"semantic_tags"`
+			SearchKeywords          []string                `json:"search_keywords"`
+			FlexibleAttributes      []string                `json:"flexible_attributes"`
+			DecisionBrief           string                  `json:"decision_brief"`
+			ConsortiumAllowed       *bool                   `json:"consortium_allowed"`
+			AuthorizationRequired   *bool                   `json:"authorization_required"`
+			SMEReserved             *bool                   `json:"sme_reserved"`
+			BudgetCNY               *float64                `json:"budget_cny"`
+			MaxPriceCNY             *float64                `json:"max_price_cny"`
+			AwardAmountCNY          *float64                `json:"award_amount_cny"`
+			EffectiveAmountCNY      *float64                `json:"effective_amount_cny"`
+			CandidateRank1AmountCNY *float64                `json:"candidate_rank1_amount_cny"`
+			PublishedAt             *time.Time              `json:"published_at"`
+			PublishedAtSource       string                  `json:"published_at_source"`
+			PublishedAtEstimated    *bool                   `json:"published_at_estimated"`
+			ObservedAt              *time.Time              `json:"observed_at"`
+			BidSubmissionAt         *time.Time              `json:"bid_submission_at"`
 			DocObtainEndAt        *time.Time          `json:"doc_obtain_end_at"`
 			Title                 string              `json:"title"`
 			Text                  string              `json:"text"`
@@ -340,20 +357,20 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			row.TradingSystem != "" || row.ProjectID != "" || row.ProjectGroupKey != "" ||
 			row.ProjectStage != "" || row.ProjectNoticeCount != nil ||
 			row.Buyer != "" || row.Agency != "" || row.ProjectOwner != "" ||
-			len(row.Winners) != 0 || len(row.Candidates) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
+			len(row.Winners) != 0 || len(row.Candidates) != 0 || len(row.Rank1Candidates) != 0 || len(row.BidEntries) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
 			len(row.LotNames) != 0 || len(row.ItemNames) != 0 || len(row.ItemSpecs) != 0 ||
 			len(row.Brands) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
 			len(row.SMEPolicies) != 0 || len(row.EvaluationMethods) != 0 ||
 			len(row.SemanticTags) != 0 || len(row.SearchKeywords) != 0 || len(row.FlexibleAttributes) != 0 || row.DecisionBrief != "" ||
 			row.ConsortiumAllowed != nil || row.AuthorizationRequired != nil || row.SMEReserved != nil ||
 			row.BudgetCNY != nil || row.MaxPriceCNY != nil || row.AwardAmountCNY != nil ||
-			row.EffectiveAmountCNY != nil || row.BidSubmissionAt != nil || row.DocObtainEndAt != nil
+			row.EffectiveAmountCNY != nil || row.CandidateRank1AmountCNY != nil || row.BidSubmissionAt != nil || row.DocObtainEndAt != nil
 		if (!fact && !isChunk && !org) || (orgPhase && !org) ||
 			(org && !orgPhase && (after != "" || payload.NextAfter != "")) ||
 			row.Revision < 1 || row.Withdrawn == nil ||
 			(!*row.Withdrawn && !validMutationSourceIDs(row.SourceIDs)) ||
 			(*row.Withdrawn && len(row.SourceIDs) != 0) ||
-			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 ||
+			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 || len(row.Rank1Candidates) > 32 || !validMutationBidEntries(row.BidEntries) ||
 			len(row.ProjectID) > 128 || len(row.ProjectGroupKey) > 128 || len(row.ProjectStage) > 64 ||
 			(row.ProjectNoticeCount != nil && *row.ProjectNoticeCount < 1) ||
 			len(row.LotNames) > 32 || len(row.ItemNames) > 32 || len(row.ItemSpecs) > 32 ||
@@ -362,13 +379,14 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			len(row.SemanticTags) > 16 || len(row.SearchKeywords) > 32 || len(row.FlexibleAttributes) > 16 || len(row.DecisionBrief) > 1536 ||
 			!validMutationAmount(row.BudgetCNY) || !validMutationAmount(row.MaxPriceCNY) ||
 			!validMutationAmount(row.AwardAmountCNY) || !validMutationAmount(row.EffectiveAmountCNY) ||
+			!validMutationAmount(row.CandidateRank1AmountCNY) ||
 			(!isChunk && row.Text != "") ||
 			(isChunk && !*row.Withdrawn && (row.Text == "" || utf8.RuneCountInString(row.Text) > 768 || len(row.Identifiers) > 4 || hasRichMeta)) ||
 			(org && !*row.Withdrawn && (len(row.Identifiers) != 2 || row.Identifiers[0] != row.Ref.ID ||
 				len(row.Identifiers[1]) != 18 || strings.TrimSpace(row.Title) == "" ||
-				row.Region != "" || row.NoticeType != "" || row.PublishedAt != nil || row.ObservedAt != nil || hasRichMeta)) ||
+				row.Region != "" || row.NoticeType != "" || row.PublishedAt != nil || row.PublishedAtSource != "" || row.PublishedAtEstimated != nil || row.ObservedAt != nil || hasRichMeta)) ||
 			(*row.Withdrawn && (len(row.Identifiers) != 0 || row.Region != "" || row.NoticeType != "" ||
-				row.PublishedAt != nil || row.ObservedAt != nil || row.Title != "" || row.Text != "" || hasRichMeta)) {
+				row.PublishedAt != nil || row.PublishedAtSource != "" || row.PublishedAtEstimated != nil || row.ObservedAt != nil || row.Title != "" || row.Text != "" || hasRichMeta)) {
 			return page, errors.New("public search owner export returned an invalid mutation")
 		}
 		if parent <= previous || row.Ref.ID <= lastID || (bound != "" && parent > bound) {
@@ -394,32 +412,35 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			Buyer:                 row.Buyer,
 			Agency:                row.Agency,
 			ProjectOwner:          row.ProjectOwner,
-			Winners:               row.Winners,
-			Candidates:            row.Candidates,
-			SingleSourceSupplier:  row.SingleSourceSupplier,
-			FundingSource:         row.FundingSource,
-			LotNames:              row.LotNames,
-			ItemNames:             row.ItemNames,
-			ItemSpecs:             row.ItemSpecs,
-			Brands:                row.Brands,
-			Requirements:          row.Requirements,
-			Scopes:                row.Scopes,
-			SMEPolicies:           row.SMEPolicies,
-			EvaluationMethods:     row.EvaluationMethods,
-			SemanticTags:          row.SemanticTags,
-			SearchKeywords:        row.SearchKeywords,
-			FlexibleAttributes:    row.FlexibleAttributes,
-			DecisionBrief:         row.DecisionBrief,
-			ConsortiumAllowed:     row.ConsortiumAllowed,
-			AuthorizationRequired: row.AuthorizationRequired,
-			SMEReserved:           row.SMEReserved,
-			BudgetCNY:             row.BudgetCNY,
-			MaxPriceCNY:           row.MaxPriceCNY,
-			AwardAmountCNY:        row.AwardAmountCNY,
-			EffectiveAmountCNY:    row.EffectiveAmountCNY,
-			PublishedAt:           row.PublishedAt,
-			ObservedAt:            row.ObservedAt,
-			BidSubmissionAt:       row.BidSubmissionAt,
+			Winners:                 row.Winners,
+			Candidates:              row.Candidates,
+			BidEntries:              row.BidEntries,
+			SingleSourceSupplier:    row.SingleSourceSupplier,
+			FundingSource:           row.FundingSource,
+			LotNames:                row.LotNames,
+			ItemNames:               row.ItemNames,
+			ItemSpecs:               row.ItemSpecs,
+			Brands:                  row.Brands,
+			Requirements:            row.Requirements,
+			Scopes:                  row.Scopes,
+			SMEPolicies:             row.SMEPolicies,
+			EvaluationMethods:       row.EvaluationMethods,
+			SemanticTags:            row.SemanticTags,
+			SearchKeywords:          row.SearchKeywords,
+			FlexibleAttributes:      row.FlexibleAttributes,
+			DecisionBrief:           row.DecisionBrief,
+			ConsortiumAllowed:       row.ConsortiumAllowed,
+			AuthorizationRequired:   row.AuthorizationRequired,
+			SMEReserved:             row.SMEReserved,
+			BudgetCNY:               row.BudgetCNY,
+			MaxPriceCNY:             row.MaxPriceCNY,
+			AwardAmountCNY:          row.AwardAmountCNY,
+			EffectiveAmountCNY:      row.EffectiveAmountCNY,
+			CandidateRank1AmountCNY: row.CandidateRank1AmountCNY,
+			PublishedAt:             row.PublishedAt,
+			PublishedAtSource:       row.PublishedAtSource,
+			ObservedAt:              row.ObservedAt,
+			BidSubmissionAt:         row.BidSubmissionAt,
 			DocObtainEndAt:        row.DocObtainEndAt,
 			Title:                 row.Title,
 			Text:                  row.Text,

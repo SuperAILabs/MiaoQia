@@ -79,87 +79,96 @@ type PublicMutation struct {
 	Buyer                 string
 	Agency                string
 	ProjectOwner          string
-	Winners               []string
-	Candidates            []string
-	SingleSourceSupplier  string
-	FundingSource         string
-	LotNames              []string
-	ItemNames             []string
-	ItemSpecs             []string
-	Brands                []string
-	Requirements          []string
-	Scopes                []string
-	SMEPolicies           []string
-	EvaluationMethods     []string
-	SemanticTags          []string
-	SearchKeywords        []string
-	FlexibleAttributes    []string
-	DecisionBrief         string
-	ConsortiumAllowed     *bool
-	AuthorizationRequired *bool
-	SMEReserved           *bool
-	BudgetCNY             *float64
-	MaxPriceCNY           *float64
-	AwardAmountCNY        *float64
-	EffectiveAmountCNY    *float64
-	PublishedAt           *time.Time
-	ObservedAt            *time.Time
-	BidSubmissionAt       *time.Time
-	DocObtainEndAt        *time.Time
-	Title                 string
-	Text                  string
+	Winners                 []string
+	Candidates              []string
+	BidEntries              []api.PublicBidEntry
+	SingleSourceSupplier    string
+	FundingSource           string
+	LotNames                []string
+	ItemNames               []string
+	ItemSpecs               []string
+	Brands                  []string
+	Requirements            []string
+	Scopes                  []string
+	SMEPolicies             []string
+	EvaluationMethods       []string
+	SemanticTags            []string
+	SearchKeywords          []string
+	FlexibleAttributes      []string
+	DecisionBrief           string
+	ConsortiumAllowed       *bool
+	AuthorizationRequired   *bool
+	SMEReserved             *bool
+	BudgetCNY               *float64
+	MaxPriceCNY             *float64
+	AwardAmountCNY          *float64
+	EffectiveAmountCNY      *float64
+	CandidateRank1AmountCNY *float64
+	PublishedAt             *time.Time
+	PublishedAtSource       string
+	ObservedAt              *time.Time
+	BidSubmissionAt         *time.Time
+	DocObtainEndAt          *time.Time
+	Title                   string
+	Text                    string
 }
 
 type publicDocument struct {
-	Ref                   api.PublicRef `json:"ref"`
-	Key                   string        `json:"key"`
-	Withdrawn             bool          `json:"withdrawn"`
-	SourceIDs             []string      `json:"source_ids,omitempty"`
-	Identifiers           []string      `json:"identifiers,omitempty"`
-	Region                []string      `json:"region,omitempty"`
-	NoticeType            string        `json:"notice_type,omitempty"`
-	ProcurementCategory   string        `json:"procurement_category,omitempty"`
-	Categories            []string      `json:"categories,omitempty"`
-	Method                string        `json:"method,omitempty"`
-	TradingSystem         string        `json:"trading_system,omitempty"`
-	ProjectID             string        `json:"project_id,omitempty"`
-	ProjectGroupKey       string        `json:"project_group_key,omitempty"`
-	ProjectStage          string        `json:"project_stage,omitempty"`
-	ProjectNoticeCount    *int64        `json:"project_notice_count,omitempty"`
-	Buyer                 string        `json:"buyer,omitempty"`
-	Agency                string        `json:"agency,omitempty"`
-	ProjectOwner          string        `json:"project_owner,omitempty"`
-	Winners               []string      `json:"winners,omitempty"`
-	Candidates            []string      `json:"candidates,omitempty"`
-	SingleSourceSupplier  string        `json:"single_source_supplier,omitempty"`
-	FundingSource         string        `json:"funding_source,omitempty"`
-	LotNames              []string      `json:"lot_names,omitempty"`
-	ItemNames             []string      `json:"item_names,omitempty"`
-	ItemSpecs             []string      `json:"item_specs,omitempty"`
-	Brands                []string      `json:"brands,omitempty"`
-	Requirements          []string      `json:"requirements,omitempty"`
-	Scopes                []string      `json:"scopes,omitempty"`
-	SMEPolicies           []string      `json:"sme_policies,omitempty"`
-	EvaluationMethods     []string      `json:"evaluation_methods,omitempty"`
-	SemanticTags          []string      `json:"semantic_tags,omitempty"`
-	SearchKeywords        []string      `json:"search_keywords,omitempty"`
-	FlexibleAttributes    []string      `json:"flexible_attributes,omitempty"`
-	DecisionBrief         string        `json:"decision_brief,omitempty"`
-	ConsortiumAllowed     *bool         `json:"consortium_allowed,omitempty"`
-	AuthorizationRequired *bool         `json:"authorization_required,omitempty"`
-	SMEReserved           *bool         `json:"sme_reserved,omitempty"`
-	BudgetCNY             *float64      `json:"budget_cny,omitempty"`
-	MaxPriceCNY           *float64      `json:"max_price_cny,omitempty"`
-	AwardAmountCNY        *float64      `json:"award_amount_cny,omitempty"`
-	EffectiveAmountCNY    *float64      `json:"effective_amount_cny,omitempty"`
-	PublishedAt           *time.Time    `json:"published_at,omitempty"`
-	ObservedAt            *time.Time    `json:"observed_at,omitempty"`
-	EffectivePublishedAt  *time.Time    `json:"effective_published_at,omitempty"`
-	BidSubmissionAt       *time.Time    `json:"bid_submission_at,omitempty"`
-	DocObtainEndAt        *time.Time    `json:"doc_obtain_end_at,omitempty"`
-	Title                 string        `json:"title,omitempty"`
-	Text                  string        `json:"text,omitempty"`
-	Digest                string        `json:"digest,omitempty"`
+	Ref                     api.PublicRef        `json:"ref"`
+	Key                     string               `json:"key"`
+	Withdrawn               bool                 `json:"withdrawn"`
+	SourceIDs               []string             `json:"source_ids,omitempty"`
+	Identifiers             []string             `json:"identifiers,omitempty"`
+	Region                  []string             `json:"region,omitempty"`
+	NoticeType              string               `json:"notice_type,omitempty"`
+	ProcurementCategory     string               `json:"procurement_category,omitempty"`
+	Categories              []string             `json:"categories,omitempty"`
+	Method                  string               `json:"method,omitempty"`
+	TradingSystem           string               `json:"trading_system,omitempty"`
+	ProjectID               string               `json:"project_id,omitempty"`
+	ProjectGroupKey         string               `json:"project_group_key,omitempty"`
+	ProjectStage            string               `json:"project_stage,omitempty"`
+	ProjectNoticeCount      *int64               `json:"project_notice_count,omitempty"`
+	Buyer                   string               `json:"buyer,omitempty"`
+	Agency                  string               `json:"agency,omitempty"`
+	ProjectOwner            string               `json:"project_owner,omitempty"`
+	Winners                 []string             `json:"winners,omitempty"`
+	Candidates              []string             `json:"candidates,omitempty"`
+	BidEntries              []api.PublicBidEntry `json:"bid_entries,omitempty"`
+	SingleSourceSupplier    string               `json:"single_source_supplier,omitempty"`
+	FundingSource           string               `json:"funding_source,omitempty"`
+	LotNames                []string             `json:"lot_names,omitempty"`
+	ItemNames               []string             `json:"item_names,omitempty"`
+	ItemSpecs               []string             `json:"item_specs,omitempty"`
+	Brands                  []string             `json:"brands,omitempty"`
+	Requirements            []string             `json:"requirements,omitempty"`
+	Scopes                  []string             `json:"scopes,omitempty"`
+	SMEPolicies             []string             `json:"sme_policies,omitempty"`
+	EvaluationMethods       []string             `json:"evaluation_methods,omitempty"`
+	SemanticTags            []string             `json:"semantic_tags,omitempty"`
+	SearchKeywords          []string             `json:"search_keywords,omitempty"`
+	FlexibleAttributes      []string             `json:"flexible_attributes,omitempty"`
+	DecisionBrief           string               `json:"decision_brief,omitempty"`
+	ConsortiumAllowed       *bool                `json:"consortium_allowed,omitempty"`
+	AuthorizationRequired   *bool                `json:"authorization_required,omitempty"`
+	SMEReserved             *bool                `json:"sme_reserved,omitempty"`
+	BudgetCNY               *float64             `json:"budget_cny,omitempty"`
+	MaxPriceCNY             *float64             `json:"max_price_cny,omitempty"`
+	AwardAmountCNY          *float64             `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY      *float64             `json:"effective_amount_cny,omitempty"`
+	CandidateRank1AmountCNY *float64             `json:"candidate_rank1_amount_cny,omitempty"`
+	PublishedAt             *time.Time           `json:"published_at,omitempty"`
+	ObservedAt              *time.Time           `json:"observed_at,omitempty"`
+	EffectivePublishedAt    *time.Time           `json:"effective_published_at,omitempty"`
+	PublishedAtSource       string               `json:"published_at_source,omitempty"`
+	PublishedAtEstimated    *bool                `json:"published_at_estimated,omitempty"`
+	PublishedDayCST         *int                 `json:"published_day_cst,omitempty"`
+	PublishedProvenanceRank *int                 `json:"published_provenance_rank,omitempty"`
+	BidSubmissionAt         *time.Time           `json:"bid_submission_at,omitempty"`
+	DocObtainEndAt          *time.Time           `json:"doc_obtain_end_at,omitempty"`
+	Title                   string               `json:"title,omitempty"`
+	Text                    string               `json:"text,omitempty"`
+	Digest                  string               `json:"digest,omitempty"`
 }
 
 func validPublicKind(kind api.PublicKind) bool {
@@ -184,31 +193,25 @@ func publicKey(ref api.PublicRef) string {
 }
 
 func regionHierarchy(code string) []string {
-	if code == "" {
+	if code == "" || code == "000000" {
 		return nil
+	}
+	if code == "100000" {
+		return []string{"100000"}
 	}
 	// Expand 6-digit GB/T 2260 administrative codes so province/city queries
 	// match nested district/city records cleanly with exact keyword terms.
-	if len(code) == 6 {
-		allDigits := true
-		for i := 0; i < 6; i++ {
-			if code[i] < '0' || code[i] > '9' {
-				allDigits = false
-				break
-			}
+	if IsSixDigits(code) {
+		out := []string{code}
+		city := code[:4] + "00"
+		if city != code {
+			out = append(out, city)
 		}
-		if allDigits {
-			out := []string{code}
-			city := code[:4] + "00"
-			if city != code {
-				out = append(out, city)
-			}
-			province := code[:2] + "0000"
-			if province != code && province != city {
-				out = append(out, province)
-			}
-			return out
+		province := code[:2] + "0000"
+		if province != code && province != city {
+			out = append(out, province)
 		}
+		return out
 	}
 	return []string{code}
 }
@@ -221,6 +224,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 	if !m.Withdrawn {
 		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) ||
 			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) ||
+			!validPublicAmount(m.CandidateRank1AmountCNY) ||
 			(m.ProjectNoticeCount != nil && *m.ProjectNoticeCount < 1) {
 			return publicDocument{}, errors.New("search: projection amount or project count out of bounds")
 		}
@@ -247,6 +251,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.ProjectOwner = m.ProjectOwner
 		doc.Winners = m.Winners
 		doc.Candidates = m.Candidates
+		doc.BidEntries = m.BidEntries
 		doc.SingleSourceSupplier = m.SingleSourceSupplier
 		doc.FundingSource = m.FundingSource
 		doc.LotNames = m.LotNames
@@ -268,12 +273,15 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.MaxPriceCNY = m.MaxPriceCNY
 		doc.AwardAmountCNY = m.AwardAmountCNY
 		doc.EffectiveAmountCNY = m.EffectiveAmountCNY
+		doc.CandidateRank1AmountCNY = m.CandidateRank1AmountCNY
 		doc.PublishedAt = m.PublishedAt
 		doc.ObservedAt = m.ObservedAt
-		if m.PublishedAt != nil {
-			doc.EffectivePublishedAt = m.PublishedAt
-		} else {
-			doc.EffectivePublishedAt = m.ObservedAt
+		if eff, resolvedSource, est, dayCST, provRank := ResolveEffectivePublishedAt(m.PublishedAt, m.PublishedAtSource, m.ObservedAt); !eff.IsZero() {
+			doc.EffectivePublishedAt = &eff
+			doc.PublishedAtSource = resolvedSource
+			doc.PublishedAtEstimated = &est
+			doc.PublishedDayCST = &dayCST
+			doc.PublishedProvenanceRank = &provRank
 		}
 		doc.BidSubmissionAt = m.BidSubmissionAt
 		doc.DocObtainEndAt = m.DocObtainEndAt
@@ -341,9 +349,24 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "candidate_rank1_amount_cny": {"type": "double"},
+	      "bid_entries": {
+	        "type": "nested",
+	        "properties": {
+	          "rank": {"type": "integer"},
+	          "bidder_name": {"type": "keyword"},
+	          "bidder_uscc": {"type": "keyword"},
+	          "price_cny": {"type": "double"},
+	          "price_kind": {"type": "keyword"}
+	        }
+	      },
 	      "published_at": {"type": "date"},
 	      "observed_at": {"type": "date"},
 	      "effective_published_at": {"type": "date"},
+	      "published_at_source": {"type": "keyword"},
+	      "published_at_estimated": {"type": "boolean"},
+	      "published_day_cst": {"type": "integer"},
+	      "published_provenance_rank": {"type": "integer"},
 	      "bid_submission_at": {"type": "date"},
 	      "doc_obtain_end_at": {"type": "date"},
 	      "title": {"type": "text", "analyzer": "cjk"},
