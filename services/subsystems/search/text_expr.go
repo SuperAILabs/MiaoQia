@@ -344,13 +344,23 @@ func ParseTextExpr(raw string) (*TextExprNode, error) {
 // CompileTextExprOpenSearch lowers a parsed TextExprNode AST into OpenSearch
 // bool/multi_match/identifier DSL.
 func CompileTextExprOpenSearch(node *TextExprNode) any {
+	return compileTextExprOpenSearch(node, false)
+}
+
+func compileTextExprOpenSearch(node *TextExprNode, negated bool) any {
 	if node == nil {
 		return nil
 	}
 	switch node.Op {
 	case "term":
+		if negated {
+			return buildSingleTextClauseRaw(node.Value)
+		}
 		return buildSingleTextClause(node.Value)
 	case "phrase":
+		if negated {
+			return buildPhraseTextClauseRaw(node.Value)
+		}
 		return buildPhraseTextClause(node.Value)
 	case "not":
 		if len(node.Children) == 0 {
@@ -358,7 +368,7 @@ func CompileTextExprOpenSearch(node *TextExprNode) any {
 		}
 		return map[string]any{
 			"bool": map[string]any{
-				"must_not": []any{CompileTextExprOpenSearch(node.Children[0])},
+				"must_not": []any{compileTextExprOpenSearch(node.Children[0], true)},
 			},
 		}
 	case "and":
@@ -366,10 +376,10 @@ func CompileTextExprOpenSearch(node *TextExprNode) any {
 		mustNot := make([]any, 0)
 		for _, ch := range node.Children {
 			if ch != nil && ch.Op == "not" && len(ch.Children) == 1 {
-				mustNot = append(mustNot, CompileTextExprOpenSearch(ch.Children[0]))
+				mustNot = append(mustNot, compileTextExprOpenSearch(ch.Children[0], true))
 				continue
 			}
-			must = append(must, CompileTextExprOpenSearch(ch))
+			must = append(must, compileTextExprOpenSearch(ch, negated))
 		}
 		boolBody := map[string]any{}
 		if len(must) > 0 {
@@ -382,7 +392,7 @@ func CompileTextExprOpenSearch(node *TextExprNode) any {
 	case "or":
 		should := make([]any, 0, len(node.Children))
 		for _, ch := range node.Children {
-			should = append(should, CompileTextExprOpenSearch(ch))
+			should = append(should, compileTextExprOpenSearch(ch, negated))
 		}
 		return map[string]any{
 			"bool": map[string]any{
@@ -395,7 +405,7 @@ func CompileTextExprOpenSearch(node *TextExprNode) any {
 	}
 }
 
-func buildPhraseTextClause(phrase string) any {
+func buildPhraseTextClauseRaw(phrase string) any {
 	multiMatch := map[string]any{"multi_match": map[string]any{
 		"query":  phrase,
 		"fields": textSearchFields,
@@ -403,6 +413,33 @@ func buildPhraseTextClause(phrase string) any {
 	}}
 	return map[string]any{"bool": map[string]any{
 		"should":               []any{multiMatch, termCaseInsensitive("identifiers", phrase)},
+		"minimum_should_match": 1,
+	}}
+}
+
+func buildPhraseTextClause(phrase string) any {
+	aliases, isBrand := PositiveTextAliases(phrase)
+	if len(aliases) <= 1 {
+		return buildPhraseTextClauseRaw(phrase)
+	}
+	phraseLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(phrase)))
+	should := make([]any, 0, len(aliases)*2)
+	for _, alias := range aliases {
+		if isBrand {
+			should = append(should, termCaseInsensitive("brands.raw", alias))
+		}
+		if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != phraseLow && IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		should = append(should, map[string]any{"multi_match": map[string]any{
+			"query":  alias,
+			"fields": textSearchFields,
+			"type":   "phrase",
+		}})
+	}
+	should = append(should, termCaseInsensitive("identifiers", phrase))
+	return map[string]any{"bool": map[string]any{
+		"should":               should,
 		"minimum_should_match": 1,
 	}}
 }

@@ -1319,3 +1319,47 @@ def test_wave11a2_intralot_winner_dedup_rebid_non_split_and_amendment_lot():
     assert b_amend["lots"][0]["consortium_allowed"] is False
 
 
+def test_commit2b_legacy_fullwidth_project_key_reused_without_duplicate(plane, monkeypatch):
+    """Pre-Commit-2B fullwidth （） dom_project_keys rows stay linked to new halfwidth/fullwidth notices."""
+    import re
+    from miaoqia.kernel import ids
+
+    tender, award = _revisions(plane)
+    tf = copy.deepcopy(list(tender.facts))
+    tf[0]["buyer"].pop("uscc", None)
+    tf[0]["buyer"]["name_raw"] = "合肥工业大学设计院（集团）有限公司"
+    tf[0]["project_code"]["value"] = "PRJ-LEGACY-PAREN-001"
+    rev_t = dataclasses.replace(tender, facts=tuple(tf))
+
+    # Materialize the initial notice using pre-Commit-2B fullwidth key normalization trigger-cleanly.
+    monkeypatch.setattr(
+        projects,
+        "_normalize_buyer_key_name",
+        lambda name: re.sub(r"\s+", " ", name.strip().replace("(", "（").replace(")", "）")),
+    )
+    _materialize(plane, rev_t)
+    monkeypatch.undo()
+
+    projs = _projects(plane)
+    assert len(projs) == 1
+    pid = projs[0]["id"]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        bk = conn.execute(text("SELECT buyer_key FROM dom_project_keys WHERE project_id = :pid"), {"pid": pid}).scalar_one()
+        assert bk == "name:合肥工业大学设计院（集团）有限公司"
+
+    af = copy.deepcopy(list(award.facts))
+    af[0]["buyer"].pop("uscc", None)
+    af[0]["buyer"]["name_raw"] = "合肥工业大学设计院(集团)有限公司"
+    af[0]["project_code"]["value"] = "PRJ-LEGACY-PAREN-001"
+    rev_a = dataclasses.replace(award, id=ids.new("exr"), facts=tuple(af))
+    _materialize(plane, rev_a)
+
+    after = _projects(plane)
+    assert len(after) == 1
+    assert after[0]["id"] == pid
+    assert after[0]["stage"] == "awarded"
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        key_rows = conn.execute(text("SELECT count(*) FROM dom_project_keys")).scalar_one()
+        assert key_rows == 1
+
+

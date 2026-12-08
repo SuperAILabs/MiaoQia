@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import yaml
 
@@ -126,3 +127,41 @@ def test_golden_taxonomy():
             assert classify_title_subject_categories(case["title"]) == case["expected"], case["id"]
         else:
             raise AssertionError(f"unknown op: {op}")
+
+
+def test_commit2b_anti_drift_no_hardcoded_canon_tables():
+    """Ensure runtime modules never re-introduce hardcoded brand/region/taxonomy alias tables."""
+    runtime_files = [
+        ROOT / "data/sdk/src/miaoqia/sdk/regions.py",
+        ROOT / "data/subsystems/domain-intelligence/src/miaoqia/domain_intelligence/domain/notice_projection.py",
+        ROOT / "data/subsystems/domain-intelligence/src/miaoqia/domain_intelligence/domain/views.py",
+        ROOT / "packs/information_domains/procurement/src/miaoqia_pack_procurement/extractors/_common.py",
+        ROOT / "packs/information_domains/procurement/src/miaoqia_pack_procurement/extractors/tender_notice.py",
+        ROOT / "packs/information_domains/procurement/src/miaoqia_pack_procurement/extractors/llm_verified.py",
+        ROOT / "services/subsystems/search/filter_normalize.go",
+        ROOT / "services/subsystems/gateway/internal/dataplane/dataplane.go",
+        ROOT / "services/cmd/platform/public_search_authority.go",
+    ]
+    forbidden_markers = (
+        "SOURCE_FALLBACK_REGION = {",
+        "_CANONICAL_BRAND_SPECS =",
+        "_STRONG_TEXT_BRAND_SPECS =",
+        "canonicalBrandSpecs =",
+        "var sourceFallbackRegion = map[",
+        "dpWinnerSplitRe",
+    )
+    forbidden_regexes = (
+        r"RegionNameToCode\s*=\s*map\[string\]string\{\s*[^}\s]",
+        r"SubjectCategoryAliases\s*=\s*map\[string\]string\{\s*[^}\s]",
+    )
+    for path in runtime_files:
+        text = path.read_text(encoding="utf-8")
+        collapsed = " ".join(text.split())
+        for marker in forbidden_markers:
+            assert marker not in text and marker not in collapsed, (
+                f"Found hardcoded canon table {marker!r} in {path}"
+            )
+        for pattern in forbidden_regexes:
+            assert not re.search(pattern, text), (
+                f"Found populated hardcoded canon map {pattern!r} in {path}"
+            )

@@ -787,9 +787,10 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 	}
 	if len(query.KeywordsAny) > 0 {
 		c := getCorpus()
+		b := unitBrands(unit)
 		hit := false
 		for _, term := range query.KeywordsAny {
-			if containsTerm(c, term) {
+			if matchExpandedTextTerm(c, b, term) {
 				hit = true
 				break
 			}
@@ -800,8 +801,9 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 	}
 	if len(query.KeywordsAll) > 0 {
 		c := getCorpus()
+		b := unitBrands(unit)
 		for _, term := range query.KeywordsAll {
-			if !containsTerm(c, term) {
+			if !matchExpandedTextTerm(c, b, term) {
 				return false
 			}
 		}
@@ -813,7 +815,7 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 		}
 		hit := false
 		for _, kw := range query.TitleKeywords {
-			if containsTerm([]string{title}, kw) {
+			if matchExpandedTitleTerm(title, kw) {
 				hit = true
 				break
 			}
@@ -824,19 +826,26 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 	}
 	if len(query.Brands) > 0 {
 		brands := unitBrands(unit)
-		if len(brands) == 0 || !anyTermMatchesSlice(brands, query.Brands) {
+		hit := false
+		for _, want := range query.Brands {
+			if matchExpandedBrandFilter(brands, want) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
 			return false
 		}
 	}
 	if len(query.Buyers) > 0 {
 		buyer := unitBuyerName(unit)
-		if buyer == "" || !anyTermMatchesSlice([]string{buyer}, query.Buyers) {
+		if buyer == "" || !anyExpandedOrgMatches([]string{buyer}, query.Buyers) {
 			return false
 		}
 	}
 	if len(query.Winners) > 0 {
 		winners := unitWinnerNames(unit)
-		if len(winners) == 0 || !anyTermMatchesSlice(winners, query.Winners) {
+		if len(winners) == 0 || !anyExpandedOrgMatches(winners, query.Winners) {
 			return false
 		}
 	}
@@ -929,26 +938,9 @@ func anyRegionWithin(rules []string, value string) bool {
 		if rule == "" {
 			continue
 		}
-		if rule == "100000" {
-			if value == "100000" {
+		if IsSixDigits(rule) {
+			if RegionMatches(value, rule) {
 				return true
-			}
-			continue
-		}
-		if isSixDigitRegion(rule) {
-			switch {
-			case strings.HasSuffix(rule, "0000"):
-				if strings.HasPrefix(value, rule[:2]) {
-					return true
-				}
-			case strings.HasSuffix(rule, "00"):
-				if strings.HasPrefix(value, rule[:4]) {
-					return true
-				}
-			default:
-				if value == rule {
-					return true
-				}
 			}
 			continue
 		}
@@ -995,14 +987,84 @@ func isShortASCIIAlnumTerm(term string) bool {
 	return true
 }
 
+func matchExpandedTextTerm(corpus, brands []string, term string) bool {
+	trimmedLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(term)))
+	aliases, isBrand := PositiveTextAliases(term)
+	for _, alias := range aliases {
+		if isBrand && anyEqualFold(brands, alias) {
+			return true
+		}
+		isLiteral := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) == trimmedLow
+		if !isLiteral && IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		if containsTerm(corpus, alias) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchExpandedTitleTerm(title, kw string) bool {
+	trimmedLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(kw)))
+	aliases, _ := PositiveTextAliases(kw)
+	for _, alias := range aliases {
+		isLiteral := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) == trimmedLow
+		if !isLiteral && IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		if containsTerm([]string{title}, alias) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchExpandedBrandFilter(brands []string, want string) bool {
+	trimmed := strings.TrimSpace(want)
+	if trimmed == "" || len(brands) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, 8)
+	terms := make([]string, 0, 8)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		low := strings.ToLower(ToHalfwidthASCII(v))
+		if !seen[low] {
+			seen[low] = true
+			terms = append(terms, v)
+		}
+	}
+	add(trimmed)
+	add(ToHalfwidthASCII(trimmed))
+	for _, a := range ExpandBrandAliases(trimmed, false) {
+		add(a)
+	}
+	return anyTermMatchesSlice(brands, terms)
+}
+
+func anyExpandedOrgMatches(candidates, wants []string) bool {
+	for _, want := range wants {
+		for _, alias := range ExpandOrgFilterAliases(want) {
+			if containsTerm(candidates, alias) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func containsTerm(parts []string, term string) bool {
-	needle := strings.ToLower(strings.TrimSpace(term))
+	needle := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(term)))
 	if needle == "" {
 		return false
 	}
 	shortASCII := isShortASCIIAlnumTerm(needle)
 	for _, part := range parts {
-		hay := strings.ToLower(strings.TrimSpace(part))
+		hay := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(part)))
 		if hay == "" {
 			continue
 		}

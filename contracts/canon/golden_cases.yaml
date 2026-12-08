@@ -132,6 +132,11 @@ brand_classify:
   - {id: bc_049, raw: "迈思特医疗", exp_tier: "C", exp_canonical: null}
   - {id: bc_050, raw: "科达精密仪器", exp_tier: "C", exp_canonical: null}
   - {id: bc_051, raw: "普瑞斯", exp_tier: "C", exp_canonical: null}
+  - {id: bc_052, raw: "英潍捷基", exp_tier: "A", exp_canonical: "赛默飞"}
+  - {id: bc_053, raw: "联塑牌", exp_tier: "A", exp_canonical: "联塑"}
+  - {id: bc_054, raw: "高密市", exp_tier: "B", exp_canonical: null}
+  - {id: bc_055, raw: "新锐科技牌未知品牌X", exp_tier: "C", exp_canonical: null}
+  - {id: bc_056, raw: "麒麟", exp_tier: "A", exp_canonical: "麒麟"}
 
 brand_extract_text:
   - {id: be_001, text: "某医院采购卡尔蔡司手术显微镜一台", strong_only: false, medical: true, expected: ["蔡司"]}
@@ -159,6 +164,7 @@ brand_extract_text:
   - {id: be_023, text: "GREE格力精密空调采购", strong_only: true, medical: false, expected: ["格力"]}
   - {id: be_024, text: "Inspur浪潮信息存储设备采购", strong_only: true, medical: false, expected: ["浪潮"]}
   - {id: be_025, text: "瑞金医院达芬奇及奥林巴斯内镜采购", strong_only: true, medical: true, expected: ["奥林巴斯"]}
+  - {id: be_026, text: "麒麟水厂及麒麟复烤厂保洁服务招标公告", strong_only: false, medical: false, expected: []}
 
 org_clean:
   - {id: oc_001, raw: "中国建筑第三工程局有限公司", exp_clean: "中国建筑第三工程局有限公司", exp_key: "中国建筑第三工程局有限公司", exp_junk: false}
@@ -196,6 +202,13 @@ org_clean:
   - {id: oc_033, op: expand_aliases, raw: "中科大附一院", exp_contains: ["中国科学技术大学附属第一医院", "安徽省立医院", "中科大附一院"]}
   - {id: oc_034, op: expand_aliases, raw: "国家电网", exp_contains: ["国家电网有限公司", "国家电网", "国网"]}
   - {id: oc_035, op: expand_aliases, raw: "协和医院", exp_contains: ["中国医学科学院北京协和医院", "北京协和医院", "协和医院"]}
+  - {id: oc_036, op: split_consortium, raw: "牵头人：甲设计研究院有限公司（乙建筑工程集团有限公司）", expected: ["甲设计研究院有限公司", "乙建筑工程集团有限公司"]}
+  - {id: oc_037, op: split_consortium, raw: "中国建筑第八工程局有限公司（华东分公司）", expected: ["中国建筑第八工程局有限公司(华东分公司)"]}
+  - {id: oc_038, op: split_consortium, raw: "【润建股份有限公司（联合体单位：河南华兴勘测设计有限公司）", expected: ["润建股份有限公司", "河南华兴勘测设计有限公司"]}
+  - {id: oc_039, op: split_consortium, raw: "合肥高新创业投资中心（有限合伙）", expected: ["合肥高新创业投资中心(有限合伙)"]}
+  - {id: oc_040, op: split_consortium, raw: "安徽建工路港建设集团有限公司（/）", expected: ["安徽建工路港建设集团有限公司"]}
+  - {id: oc_041, op: split_consortium, raw: "中铁四局集团有限公司-中铁建工集团有限公司", expected: ["中铁四局集团有限公司", "中铁建工集团有限公司"]}
+  - {id: oc_042, op: split_consortium, raw: "中鑫华筑（四川）建设有限公司", expected: ["中鑫华筑(四川)建设有限公司"]}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

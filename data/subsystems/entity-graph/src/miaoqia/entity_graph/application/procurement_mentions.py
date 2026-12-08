@@ -6,6 +6,7 @@ from sqlalchemy import Connection
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
 
+from .canonical_aliases import record_unverified_brand_candidates
 from ..domain.procurement_mentions import (
     MAX_ORG_NAME_BYTES,
     PublicOrgMention,
@@ -13,6 +14,7 @@ from ..domain.procurement_mentions import (
     USCC_RE,
     VALID_ROLES,
     extract_procurement_org_mentions,
+    extract_tier_c_brand_candidates,
     normalize_org_name,
 )
 from ..infrastructure import procurement_mentions as store
@@ -58,9 +60,12 @@ class ProcurementMentionHarvester:
 
 
 def harvest_procurement_notice(conn: Connection, fact: dict, *, source_id: str) -> list[PublicOrgMention]:
-    """Extract and idempotently persist all verified org mentions from a procurement notice fact."""
+    """Extract and idempotently persist all verified org mentions and Tier C brand candidates from a notice fact."""
     mentions = extract_procurement_org_mentions(fact, source_id=source_id)
     store.upsert_procurement_mentions(conn, mentions)
+    tier_c_candidates = extract_tier_c_brand_candidates(fact)
+    if tier_c_candidates:
+        record_unverified_brand_candidates(conn, tier_c_candidates)
     return mentions
 
 

@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads
-
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 from ..domain.notice_projection import (
@@ -1393,9 +1393,17 @@ def _emit(conn, name, notice, project_id, rights_tags, **extra):
 
 
 def _normalize_buyer_key_name(name: str) -> str:
-    """Normalize trivial whitespace and fullwidth/ASCII parentheses within one source namespace."""
-    cleaned = name.strip().replace("(", "（").replace(")", "）")
-    return re.sub(r"\s+", " ", cleaned)
+    """Normalize buyer name with unified halfwidth parentheses within one source namespace."""
+    cleaned = _canon.clean_org_name(name)
+    if not cleaned:
+        cleaned = re.sub(r"\s+", " ", _canon.to_halfwidth_ascii(name).strip())
+    return cleaned
+
+
+def _legacy_buyer_key(buyer_key: str) -> str | None:
+    if buyer_key.startswith("name:") and ("(" in buyer_key or ")" in buyer_key):
+        return buyer_key.replace("(", "（").replace(")", "）")
+    return None
 
 
 def _identity(revision, notice):
@@ -1430,7 +1438,10 @@ def lock_identities(conn, *revisions):
         for fact in revision.facts:
             identity, _ = _identity(revision, fact)
             if identity:
+                namespace, buyer_key, code = identity
                 keys.add(json.dumps(identity, ensure_ascii=False))
+                if legacy_bk := _legacy_buyer_key(buyer_key):
+                    keys.add(json.dumps((namespace, legacy_bk, code), ensure_ascii=False))
     for key in sorted(keys):
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + key})
 
@@ -1547,23 +1558,40 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
     if identity and not stage_refreshed:
         namespace, buyer_key, code = identity
         lock = json.dumps(identity, ensure_ascii=False)
-        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + lock})
-        project_id = conn.execute(text("""SELECT project_id FROM dom_project_keys
-            WHERE namespace=:n AND buyer_key=:b AND project_code=:c"""),
-            {"n": namespace, "b": buyer_key, "c": code}).scalar_one_or_none()
+        lock_keys = [lock]
+        legacy_bk = _legacy_buyer_key(buyer_key)
+        if legacy_bk is not None:
+            lock_keys.append(json.dumps((namespace, legacy_bk, code), ensure_ascii=False))
+        for lk in sorted(set(lock_keys)):
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp:" + lk})
+        if legacy_bk is not None:
+            project_id = conn.execute(
+                text("""SELECT project_id FROM dom_project_keys
+                    WHERE namespace=:n AND buyer_key IN (:b, :b_legacy) AND project_code=:c
+                    ORDER BY CASE WHEN buyer_key = :b THEN 0 ELSE 1 END
+                    LIMIT 1"""),
+                {"n": namespace, "b": buyer_key, "b_legacy": legacy_bk, "c": code},
+            ).scalar_one_or_none()
+        else:
+            project_id = conn.execute(
+                text("""SELECT project_id FROM dom_project_keys
+                    WHERE namespace=:n AND buyer_key=:b AND project_code=:c"""),
+                {"n": namespace, "b": buyer_key, "c": code},
+            ).scalar_one_or_none()
         if project_id is None:
             project_id = ids.new("pp")
             conn.execute(text("""INSERT INTO dom_project_keys VALUES (:n,:b,:c,:p,:r)"""),
                          {"n": namespace, "b": buyer_key, "c": code, "p": project_id, "r": RULE})
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
         prev = fact_version(conn, project_id)
+        existing_sk = conn.execute(text("SELECT source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).scalar_one_or_none()
         members = []
         if prev:
             members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
                 JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
                 WHERE d.project_id=:p AND d.project_version=:v"""),
                 {"p": project_id, "v": prev["version"]}).scalars().all()
-        project = _write_project(conn, revision, notice, project_id, members, prev, namespace, lock)
+        project = _write_project(conn, revision, notice, project_id, members, prev, namespace, existing_sk or lock)
         active_project = project or prev
         if active_project:
             merged_members = list({m["id"]: m for m in [*members, notice]}.values())

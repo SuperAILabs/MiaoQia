@@ -1505,4 +1505,84 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	if !strings.Contains(rawMulti, `"minimum_should_match":1`) || !strings.Contains(rawMulti, `"query":"华为"`) || !strings.Contains(rawMulti, `"query":"锐捷"`) || !strings.Contains(rawMulti, `"query":"交换机"`) {
 		t.Fatalf("expected multi-token OR bool.should AST DSL, got %s", rawMulti)
 	}
+
+	// Commit 2B: bidirectional Brand & Org alias expansion, Tier C item_specs fallback,
+	// Tier A non-item_specs precision, and NO expansion on NOT / ExcludeKeywords / short ASCII aliases.
+	dslBrandExp, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicNotice, Brand: "Mindray"}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBrandExp := string(dslBrandExp)
+	if !strings.Contains(rawBrandExp, `"query":"迈瑞"`) || !strings.Contains(rawBrandExp, `"query":"Mindray"`) {
+		t.Fatalf("expected Mindray brand query to expand canonically to 迈瑞, got %s", rawBrandExp)
+	}
+	dslKylinBrand, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicNotice, Brand: "麒麟"}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(dslKylinBrand), `"item_specs"`) {
+		t.Fatalf("expected Tier A brand query 麒麟 not to match unfielded item_specs, got %s", dslKylinBrand)
+	}
+	dslTierCBrand, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicNotice, Brand: "新锐科技牌未知品牌X"}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dslTierCBrand), `"item_specs":{"query":"新锐科技牌未知品牌X"}`) {
+		t.Fatalf("expected Tier C brand query to include item_specs fallback, got %s", dslTierCBrand)
+	}
+	dslBuyerWinner, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
+		Kind: api.PublicNotice, Buyer: "中建三局", Winner: "安医一附院",
+	}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBW := string(dslBuyerWinner)
+	if !strings.Contains(rawBW, `"中国建筑第三工程局有限公司"`) || !strings.Contains(rawBW, `"安徽医科大学第一附属医院"`) {
+		t.Fatalf("expected buyer/winner org alias expansion, got %s", rawBW)
+	}
+	dslTextExpand, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
+		Kind:            api.PublicNotice,
+		Text:            `通用电气 NOT Mindray`,
+		ExcludeKeywords: []string{"迈瑞医疗"},
+	}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTextExp := string(dslTextExpand)
+	if !strings.Contains(rawTextExp, `"GE医疗"`) || !strings.Contains(rawTextExp, `"brands.raw":{"case_insensitive":true,"value":"GE"}`) {
+		t.Fatalf("expected positive 通用电气 text query to expand GE医疗 + exact brands.raw GE, got %s", rawTextExp)
+	}
+	if strings.Contains(rawTextExp, `"query":"GE"`) {
+		t.Fatalf("expected ambiguous short ASCII alias GE excluded from unfielded multi_match text expansion, got %s", rawTextExp)
+	}
+	var parsedTextExp map[string]any
+	if err := json.Unmarshal(dslTextExpand, &parsedTextExp); err != nil {
+		t.Fatal(err)
+	}
+	mustObj, _ := parsedTextExp["must"].(map[string]any)
+	mustBool, _ := mustObj["bool"].(map[string]any)
+	textMustNot, _ := mustBool["must_not"].([]any)
+	topMustNot, _ := parsedTextExp["must_not"].([]any)
+	if len(textMustNot) != 1 || len(topMustNot) != 1 {
+		t.Fatalf("expected 1 NOT clause in must.bool.must_not and 1 ExcludeKeywords clause in top-level must_not, got (%d, %d): %s", len(textMustNot), len(topMustNot), rawTextExp)
+	}
+	notMindrayJSON, _ := json.Marshal(textMustNot[0])
+	if strings.Contains(string(notMindrayJSON), `"迈瑞"`) || !strings.Contains(string(notMindrayJSON), `"Mindray"`) {
+		t.Fatalf("expected NOT Mindray must_not clause to stay unexpanded, got %s", notMindrayJSON)
+	}
+	exclJSON, _ := json.Marshal(topMustNot[0])
+	if strings.Contains(string(exclJSON), `"Mindray"`) || strings.Contains(string(exclJSON), `"value":"迈瑞"`) || !strings.Contains(string(exclJSON), `"迈瑞医疗"`) {
+		t.Fatalf("expected ExcludeKeywords 迈瑞医疗 must_not clause to stay unexpanded without 迈瑞 or Mindray, got %s", exclJSON)
+	}
+	// Extra isolated check: NOT Mindray alone must not contain any 迈瑞 token anywhere in the DSL.
+	dslNotOnly, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
+		Kind: api.PublicNotice,
+		Text: `通用电气 NOT Mindray`,
+	}, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(dslNotOnly), `"迈瑞"`) {
+		t.Fatalf("expected NOT Mindray never to expand 迈瑞 anywhere in DSL, got %s", dslNotOnly)
+	}
 }

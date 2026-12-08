@@ -73,6 +73,8 @@ class _CompiledOrgs:
     no_consortium_suffix_re: re.Pattern[str]
     bid_for_project_suffix_re: re.Pattern[str]
     org_suffix_split_re: re.Pattern[str]
+    org_dash_split_re: re.Pattern[str]
+    bare_generic_suffixes: frozenset[str]
     alias_groups_by_key: dict[str, tuple[str, ...]]
 
 
@@ -121,6 +123,8 @@ def _compiled() -> _CompiledOrgs:
         no_consortium_suffix_re=_c("no_consortium_suffix_pattern"),
         bid_for_project_suffix_re=_c("bid_for_project_suffix_pattern"),
         org_suffix_split_re=_c("org_suffix_split_pattern"),
+        org_dash_split_re=_c("org_dash_split_pattern"),
+        bare_generic_suffixes=frozenset(cfg.get("bare_generic_suffixes") or ()),
         alias_groups_by_key=alias_groups,
     )
     return _CACHE
@@ -183,6 +187,15 @@ def clean_org_name(raw: str | None) -> str:
     return cleaned
 
 
+def is_bare_generic_org_suffix(raw: str | None) -> bool:
+    """Return True iff raw is a standalone generic org suffix (e.g. 人民医院) with no distinguishing prefix."""
+    if not isinstance(raw, str):
+        return False
+    cleaned = strip_cjk_inner_spaces(raw).lstrip("【").rstrip("】").strip()
+    compact = re.sub(r"[\s：:]+", "", cleaned)
+    return compact in _compiled().bare_generic_suffixes
+
+
 def org_match_key(raw: str | None) -> str:
     """Return canonical lowercase match key for organization equality across services."""
     cleaned = clean_org_name(raw)
@@ -192,9 +205,14 @@ def org_match_key(raw: str | None) -> str:
 def _split_clean_part(raw: str) -> str:
     c = _compiled()
     s = c.winner_prefix_re.sub("", raw.strip())
+    s = _trim_unbalanced_brackets(_clean_org_surface(s))
+    s = c.winner_prefix_re.sub("", s)
+    s = c.bid_for_project_suffix_re.sub("", s)
     s = c.credit_suffix_re.sub("", s)
     s = c.role_suffix_re.sub("", s)
     s = c.empty_paren_suffix_re.sub("", s)
+    s = c.no_consortium_suffix_re.sub("", s)
+    s = _trim_unbalanced_brackets(_clean_org_surface(s))
     if s.endswith("联合体"):
         s = s[:-3].strip()
     s = c.role_suffix_re.sub("", s)
@@ -220,22 +238,29 @@ def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
     if open_idx <= 3:
         return None
     outer = _split_clean_part(cleaned[:open_idx])
-    inner = cleaned[open_idx + 1:-1].strip()
+    inner_raw = cleaned[open_idx + 1:-1].strip()
     c = _compiled()
-    if inner in c.non_org_legal_suffixes:
+    if not outer or not inner_raw or inner_raw in c.non_org_legal_suffixes:
         return None
-    if not outer or is_junk_org(outer):
+    if len(outer) < 4 or not c.entity_end_re.search(outer) or is_junk_org(outer):
         return None
-    inner_parts: list[str] = []
-    for seg in c.winner_split_re.split(inner):
-        cand = _split_clean_part(seg)
-        if cand and not is_junk_org(cand):
-            inner_parts.append(cand)
-    if len(inner_parts) < 2 and len(inner_parts) == 1 and inner_parts[0] == inner:
+    raw_inners = c.org_suffix_split_re.split(inner_raw) if c.org_suffix_split_re.search(inner_raw) else [inner_raw]
+    clean_inners = [_split_clean_part(p) for p in raw_inners if p.strip()]
+    if not clean_inners:
+        return None
+    if any(
+        len(p) < 4
+        or p in c.non_org_legal_suffixes
+        or not c.entity_end_re.search(p)
+        or is_junk_org(p)
+        for p in clean_inners
+    ):
+        return None
+    if len(clean_inners) == 1 and clean_inners[0].endswith(("分公司", "办事处", "项目部")):
         return None
     out: list[str] = []
-    for cand in (outer, *inner_parts):
-        if cand and cand not in out and not is_junk_org(cand):
+    for cand in (outer, *clean_inners):
+        if cand and cand not in out:
             out.append(cand)
     return out if len(out) >= 2 else None
 
@@ -265,12 +290,27 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
             for p in nested:
                 _add(p)
             continue
-        sub_parts = [p.strip() for p in c.org_suffix_split_re.split(cleaned) if p.strip()]
-        if len(sub_parts) > 1 and all(not is_junk_org(p) and c.entity_end_re.search(p) for p in sub_parts):
-            for p in sub_parts:
-                _add(p)
-        else:
-            _add(cleaned)
+        if c.org_suffix_split_re.search(cleaned):
+            sub_parts = c.org_suffix_split_re.split(cleaned)
+            clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
+            if len(clean_subs) > 1 and all(
+                len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
+                for sc in clean_subs
+            ):
+                for sc in clean_subs:
+                    _add(sc)
+                continue
+        if c.org_dash_split_re.search(cleaned):
+            dash_parts = c.org_dash_split_re.split(cleaned)
+            clean_dash = [_split_clean_part(dp) for dp in dash_parts if dp.strip()]
+            if len(clean_dash) > 1 and all(
+                len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
+                for sc in clean_dash
+            ):
+                for sc in clean_dash:
+                    _add(sc)
+                continue
+        _add(cleaned)
     return out
 
 

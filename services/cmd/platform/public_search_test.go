@@ -1175,10 +1175,10 @@ func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T)
 	if eHit.Summary.SMEPolicy != "专门面向：中小企业。" {
 		t.Fatalf("expected cleaned SMEPolicy '专门面向：中小企业。', got %q", eHit.Summary.SMEPolicy)
 	}
-	if len(eHit.Summary.Brands) != 2 || eHit.Summary.Brands[0] != "英潍捷基（Invitrogen/Thermo Fisher）" || eHit.Summary.Brands[1] != "华为" {
+	if len(eHit.Summary.Brands) != 2 || eHit.Summary.Brands[0] != "赛默飞" || eHit.Summary.Brands[1] != "华为" {
 		t.Fatalf("unexpected paren-safe brands: %+v", eHit.Summary.Brands)
 	}
-	wantWinners := []string{"龙邦建设股份有限公司", "合肥工业大学设计院（集团）有限公司", "润建股份有限公司", "河南华兴勘测设计有限公司"}
+	wantWinners := []string{"龙邦建设股份有限公司", "合肥工业大学设计院(集团)有限公司", "润建股份有限公司", "河南华兴勘测设计有限公司"}
 	if !slices.Equal(eHit.Summary.Winners, wantWinners) {
 		t.Fatalf("unexpected deduped/split winners: got %+v, want %+v", eHit.Summary.Winners, wantWinners)
 	}
@@ -2341,14 +2341,14 @@ func TestWave5BProjectionParityNormalizationAndGuards(t *testing.T) {
 		"合肥城建投资控股有限公司",
 		"中铁四局集团有限公司",
 		"中铁建工集团有限公司",
-		"中煤科工重庆设计研究院（集团）有限公司",
+		"中煤科工重庆设计研究院(集团)有限公司",
 	}
 	if !slices.Equal(w7ah.Summary.Winners, wantWinners) {
 		t.Fatalf("unexpected Wave 7B winners: got %v, want %v", w7ah.Summary.Winners, wantWinners)
 	}
 	allW7Names, _ := w7Gate.winners()
-	if !slices.Contains(allW7Names, "合肥高新创业投资中心（有限合伙）") {
-		t.Fatalf("expected （有限合伙） org preserved intact, got %v", allW7Names)
+	if !slices.Contains(allW7Names, "合肥高新创业投资中心(有限合伙)") {
+		t.Fatalf("expected (有限合伙) org preserved intact, got %v", allW7Names)
 	}
 	for _, bad := range []publicMoneyField{
 		{Value: "84.867", Currency: "CNY", Raw: "￥84.867"},
@@ -2843,5 +2843,67 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	}
 	if got := normalizeProcurementCategory("", "无服务器架构计算平台", nil); got != "" {
 		t.Fatalf("expected 无服务器架构计算平台 -> empty, got %q", got)
+	}
+
+	// Commit 2B: Tier A/B/C brand isolation & bidirectional Brand/Org alias matching in Authority.
+	var tierFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],
+		"notice_type":"award","title":{"value":"安徽医科大学第一附属医院实验室设备采购中标公告"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}}],
+		"buyer":{"name_raw":"安徽医科大学第一附属医院"},
+		"lots":[{"lot_key":"1","items":[{"name":{"value":"设备"},"brand_required":{"value":"Mindray、高密市、国产、新锐科技牌未知品牌X"}}],
+			"bid_results":[{"stage":"award","is_winner":true,"bidder":{"name_raw":"中国建筑第三工程局有限公司"}}]}]
+	}`), &tierFact); err != nil {
+		t.Fatal(err)
+	}
+	tierHit := buildNoticeHit(ref, tierFact)
+	if !slices.Equal(tierHit.Summary.Brands, []string{"迈瑞"}) {
+		t.Fatalf("expected strictly Tier A brands [迈瑞], got %v", tierHit.Summary.Brands)
+	}
+	tierDisc := map[string]bool{"public:test": true}
+	for _, qOK := range []searchapi.PublicQuery{
+		{Kind: searchapi.PublicNotice, Brand: "Mindray"},
+		{Kind: searchapi.PublicNotice, Brand: "新锐科技牌未知品牌X"},
+		{Kind: searchapi.PublicNotice, Buyer: "安医一附院"},
+		{Kind: searchapi.PublicNotice, Winner: "中建三局"},
+		{Kind: searchapi.PublicNotice, Text: "迈瑞医疗"},
+		{Kind: searchapi.PublicNotice, Text: "中建三局"},
+	} {
+		if !tierFact.matches(qOK, ref, tierDisc) {
+			t.Fatalf("expected Commit 2B query %+v to match", qOK)
+		}
+	}
+	if !tierFact.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "Mindray NOT 通用电气"}, ref, tierDisc) {
+		t.Fatalf("expected NOT clause not to exclude unrelated notice")
+	}
+	if !tierFact.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: "Mindray", ExcludeKeywords: []string{"中国中铁"}}, ref, tierDisc) {
+		t.Fatalf("expected ExcludeKeywords not to false-trigger")
+	}
+	// Tier B noise in raw brand_required must NEVER match Brand filter queries, and Tier A query must NOT match Tier C item strings.
+	for _, qReject := range []searchapi.PublicQuery{
+		{Kind: searchapi.PublicNotice, Brand: "高密市"},
+		{Kind: searchapi.PublicNotice, Brand: "国产"},
+	} {
+		if tierFact.matches(qReject, ref, tierDisc) {
+			t.Fatalf("expected Tier B noise Brand query %+v NOT to match", qReject)
+		}
+	}
+	var kylinFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],
+		"notice_type":"tender","title":{"value":"麒麟水厂及麒麟复烤厂保洁服务"},
+		"lots":[{"lot_key":"1","items":[{"name":{"value":"保洁服务"},"brand_required":{"value":"麒麟水厂、高密市、国产"}}]}]
+	}`), &kylinFact); err != nil {
+		t.Fatal(err)
+	}
+	if kylinFact.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Brand: "麒麟"}, ref, tierDisc) {
+		t.Fatalf("expected Tier A Brand query 麒麟 NOT to fall back to Tier C item brand string 麒麟水厂")
+	}
+	if !kylinFact.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Brand: "麒麟水厂"}, ref, tierDisc) {
+		t.Fatalf("expected Tier C Brand query 麒麟水厂 to match Tier C item brand string")
+	}
+	if kylinFact.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Brand: "高密市"}, ref, tierDisc) {
+		t.Fatalf("expected Tier B noise Brand query 高密市 NOT to match kylinFact")
 	}
 }

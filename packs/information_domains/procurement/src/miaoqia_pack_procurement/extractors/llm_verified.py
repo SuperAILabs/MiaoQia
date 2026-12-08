@@ -34,12 +34,10 @@ from miaoqia.sdk import (
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
+from miaoqia.sdk import canon as _canon
+
 from ._common import (
-    EMPLOYEE_CHECKUP_TITLE_RE,
-    IT_WEAK_CURRENT_CUE_RE,
     MAX_ORG_NAME_BYTES,
-    MEDICAL_DEVICE_TITLE_RE,
-    PURE_GUARD_ESCORT_TITLE_RE,
     SUBJECT_CATEGORY_SCHEME,
     SUBJECT_CATEGORY_SCHEME_VERSION,
     UNIT_RATE_INLINE_RE,
@@ -135,25 +133,8 @@ VALID_CONDITION_FIELDS = (
     "planned_publication",
 )
 
-SUBJECT_CATEGORY_CODES = (
-    "construction_engineering",
-    "municipal_infrastructure",
-    "water_conservancy_agriculture",
-    "electrical_power",
-    "consulting_design",
-    "property_service",
-    "environmental_protection",
-    "transport_logistics",
-    "financial_legal_admin",
-    "it_software",
-    "security_weak_current",
-    "medical_equipment",
-    "industrial_equipment",
-    "education_research",
-    "building_materials",
-    "office_supplies",
-    "food_catering",
-    "vehicles_fuel",
+SUBJECT_CATEGORY_CODES = tuple(
+    spec["code"] for spec in _canon.load_bundle()["taxonomy"]["subject_categories"]["specs"]
 )
 USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
 POSITIVE_DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
@@ -278,28 +259,6 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
 
 
 _BARE_NUMBER_RE = re.compile(r"^\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*$")
-_JUNK_ORG_HEADERS = frozenset({
-    "名称", "单位名称", "机构名称", "企业名称", "公司名称",
-    "采购人", "采购人名称", "采购单位", "采购单位名称",
-    "招标人", "招标人名称", "招标单位", "招标单位名称",
-    "发包人", "发包人名称", "建设单位", "建设单位名称", "甲方", "甲方名称",
-    "代理机构", "代理机构名称", "采购代理机构", "采购代理机构名称", "招标代理机构",
-    "供应商", "供应商名称", "中标人", "中标人名称", "中标单位", "中标单位名称",
-    "中标供应商", "中标供应商名称", "成交供应商", "成交供应商名称", "成交人",
-    "投标人", "投标人名称", "报价人", "报价人名称", "候选人", "候选人名称",
-    "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
-    "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
-    "联系地址", "联系方式", "联系人", "地址", "电话", "邮编", "备注", "序号", "合计", "小计",
-})
-_JUNK_ORG_INVALID_RE = re.compile(
-    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）]+$"
-    r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
-    r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$"
-)
-_JUNK_ORG_CLAUSE_RE = re.compile(
-    r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
-    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额)\s*[：:]"
-)
 _FORWARD_DEADLINE_TYPES = frozenset({
     "registration_end",
     "doc_obtain_end",
@@ -313,17 +272,7 @@ _FORWARD_DEADLINE_TYPES = frozenset({
 
 
 def _is_junk_org_placeholder(name: object) -> bool:
-    if not isinstance(name, str):
-        return True
-    cleaned = name.strip().lstrip("【").rstrip("】").strip()
-    if len(cleaned) < 2:
-        return True
-    if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned):
-        return True
-    if is_junk_org_name(cleaned):
-        return True
-    compact = re.sub(r"[\s：:]+", "", cleaned)
-    return compact in _JUNK_ORG_HEADERS
+    return is_junk_org_name(name)
 
 
 def _parse_iso_dt(value: object) -> datetime | None:
@@ -736,10 +685,6 @@ def _locator_within_title(locator: dict, title_locator: dict | None) -> bool:
     return True
 
 
-_PURE_GUARD_ESCORT_TITLE_RE = PURE_GUARD_ESCORT_TITLE_RE
-_IT_WEAK_CURRENT_CUE_RE = IT_WEAK_CURRENT_CUE_RE
-
-
 def _verify_subject_categories(
     doc: Document,
     ctx: ExtractionContext,
@@ -764,15 +709,6 @@ def _verify_subject_categories(
                   f"模型候选主题品类编码不在白名单内：{code!r}")
             continue
         if code in seen_codes:
-            continue
-        if (
-            code == "medical_equipment"
-            and safe_title
-            and _EMPLOYEE_CHECKUP_TITLE_RE.search(safe_title)
-            and not _MEDICAL_DEVICE_TITLE_RE.search(safe_title)
-        ):
-            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "职工体检服务类公告不归类为 medical_equipment")
             continue
         quote, hint_block = _unwrap_quote(item.get("evidence_quote"), _hint_block(item, "evidence"))
         if not quote or not quote.strip():
@@ -901,46 +837,6 @@ def _verify_lot_deadlines(
     return out
 
 
-_JUNK_BRAND_VALUES = frozenset({
-    "详见清单", "详见附件", "见附件", "见清单",
-    "国产品牌", "国产", "国产化", "国产设备", "进口品牌", "进口",
-    "同等档次", "同档次", "参考品牌", "指定品牌",
-    "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
-    "无要求", "待定", "FibroScan", "Center",
-    "按附件要求", "详见招标文件", "详见采购文件",
-    "无", "暂无", "不限", "-", "/", "—",
-    # Generic category/noun placeholders & crop varieties that pollute top_brands
-    "图书", "教材", "报刊", "期刊", "文献", "电子书",
-    "蔬菜", "水果", "粮食", "大米", "面粉", "食用油", "猪肉", "牛肉", "羊肉", "鸡肉", "鸡蛋", "牛奶", "鲜奶",
-    "苗木", "种子", "树苗", "化肥", "农药", "饲料", "宝萝1号",
-    "办公用品", "劳保用品", "耗材", "配件", "辅材", "设备", "仪器", "家具", "服装", "工作服", "校服", "制服",
-    "其他", "其它", "通用", "标准", "常规", "常规品牌", "详见参数", "详见技术参数", "详见规格",
-    # Natural stone / material names often misclassified as equipment brands
-    "山西黑", "中国黑", "芝麻黑", "芝麻灰", "芝麻白", "黄锈石", "黄金麻",
-    "五莲红", "五莲花", "福鼎黑", "蒙古黑", "鲁灰", "青石", "花岗岩", "大理石",
-    # Major Chinese provinces/municipalities/cities occasionally misextracted as brand strings
-    "北京", "北京市", "上海", "上海市", "天津", "天津市", "重庆", "重庆市",
-    "深圳", "深圳市", "广州", "广州市", "成都", "成都市", "杭州", "杭州市",
-    "南京", "南京市", "苏州", "苏州市", "合肥", "合肥市", "长沙", "长沙市",
-    "武汉", "武汉市", "西安", "西安市", "青岛", "青岛市", "宁波", "宁波市",
-    "郑州", "郑州市", "济南", "济南市", "福州", "福州市", "厦门", "厦门市",
-    "沈阳", "沈阳市", "大连", "大连市", "哈尔滨", "哈尔滨市", "长春", "长春市",
-    "昆明", "昆明市", "贵阳", "贵阳市", "南宁", "南宁市", "海口", "海口市",
-    "兰州", "兰州市", "银川", "银川市", "西宁", "西宁市", "乌鲁木齐", "乌鲁木齐市",
-    "拉萨", "拉萨市", "呼和浩特", "呼和浩特市", "太原", "太原市", "石家庄", "石家庄市",
-    "南昌", "南昌市", "珠海", "东莞", "佛山", "无锡", "常州", "温州", "泉州",
-    "广东", "广东省", "江苏", "江苏省", "浙江", "浙江省", "安徽", "安徽省",
-    "湖南", "湖南省", "湖北", "湖北省", "四川", "四川省", "河南", "河南省",
-    "河北", "河北省", "山东", "山东省", "福建", "福建省", "江西", "江西省",
-    "陕西", "陕西省", "山西", "山西省", "辽宁", "辽宁省", "吉林", "吉林省",
-    "黑龙江", "黑龙江省", "云南", "云南省", "贵州", "贵州省", "广西", "海南",
-    "甘肃", "青海", "内蒙古", "宁夏", "新疆", "西藏",
-})
-_JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
-_BRAND_COMPANY_SUFFIX_RE = re.compile(
-    r"(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$"
-)
-_BRAND_COMPANY_KEEP_ALIASES = frozenset({"深圳开立", "开立生物", "联想智慧", "联想智慧科技", "联想开天"})
 _SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪·þ¨▇ \t　"
 _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
@@ -961,22 +857,7 @@ _SEMANTIC_TAG_CANONICAL = {
 
 
 def _is_junk_brand(value: str | None) -> bool:
-    if not isinstance(value, str):
-        return True
-    cleaned = value.strip()
-    if cleaned in _BRAND_COMPANY_KEEP_ALIASES:
-        return False
-    if not cleaned or cleaned in _JUNK_BRAND_VALUES or len(cleaned) > 40:
-        return True
-    if any(ch in cleaned for ch in ("。", "；")):
-        return True
-    if "需与" in cleaned and "相同" in cleaned:
-        return True
-    if any(noise in cleaned for noise in _JUNK_BRAND_NOISE):
-        return True
-    if _BRAND_COMPANY_SUFFIX_RE.search(cleaned):
-        return True
-    return False
+    return _canon.is_junk_brand(value)
 
 
 def _is_title_leak_sme(value: str) -> bool:
@@ -1264,8 +1145,6 @@ _OEM_AUTH_POSITIVE_RE = re.compile(
     r"(?:原厂|制造商|生产厂家|生产商|厂商|品牌)(?:[^。；\n]{0,18})(?:授权|质保承诺|售后服务承诺|保修承诺)"
     r"|品牌授权|产品授权|经销授权|代理授权"
 )
-_EMPLOYEE_CHECKUP_TITLE_RE = EMPLOYEE_CHECKUP_TITLE_RE
-_MEDICAL_DEVICE_TITLE_RE = MEDICAL_DEVICE_TITLE_RE
 _SOE_ORG_TITLE_RE = re.compile(
     r"(?:中国铁塔|铁塔能源|中国电信|中国移动|中国联通|南方电网|国家电网|中国石油|中国石化|中海油|中国邮政|光大环保|中国中铁|中国铁建|中国建筑|中国交建)"
 )
@@ -1286,16 +1165,7 @@ def _clean_single_line(value: object, *, min_len: int, max_len: int) -> str | No
 
 
 def _to_halfwidth_ascii(s: str) -> str:
-    out: list[str] = []
-    for ch in s:
-        code = ord(ch)
-        if 0xFF01 <= code <= 0xFF5E:
-            out.append(chr(code - 0xFEE0))
-        elif code == 0x3000:
-            out.append(" ")
-        else:
-            out.append(ch)
-    return "".join(out)
+    return _canon.to_halfwidth_ascii(s)
 
 
 def _verify_flexible_attributes(

@@ -164,8 +164,6 @@ def compile_canon_bundle(repo: Repo) -> dict:
     for item in brands_doc.get("tier_a_brands") or ():
         canonical = str(item["canonical"])
         aliases = [str(a) for a in (item.get("aliases") or ())]
-        if canonical not in aliases:
-            aliases.insert(0, canonical)
         tier_a_brands.append({
             "canonical": canonical,
             "aliases": aliases,

@@ -13,6 +13,7 @@ from sqlalchemy import bindparam, text
 from miaoqia.acquisition.api import ID as SOURCE_ID
 from miaoqia.evidence.api import ProvenanceIntegrityError, Unbound
 from miaoqia.kernel import outbox, payloads
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.derivation import fingerprint
 
 from ..api import FACT_UPSERTED
@@ -138,7 +139,9 @@ def _mirror_buyer_key(buyer: object) -> str | None:
     raw = buyer.get("name_raw")
     if not isinstance(raw, str) or not raw.strip():
         return None
-    cleaned = re.sub(r"\s+", " ", raw.strip().replace("(", "（").replace(")", "）"))
+    cleaned = _canon.clean_org_name(raw)
+    if not cleaned:
+        cleaned = re.sub(r"\s+", " ", _canon.to_halfwidth_ascii(raw.strip()))
     return ("name:" + cleaned) if cleaned else None
 _CURRENT = """
 SELECT f.id, f.object_type, f.current_version, v.content
@@ -647,17 +650,20 @@ class Projection:
         def _query_partner_rows(psrcs: list[str]) -> list[dict]:
             if not (has_curr and buyer_name and len(buyer_name.encode("utf-8")) <= 1024 and psrcs):
                 return []
+            bnames = [buyer_name]
+            if "(" in buyer_name or ")" in buyer_name:
+                bnames.append(buyer_name.replace("(", "（").replace(")", "）"))
             stmt = text("""
                 SELECT source_id, title, project_code, project_stage, observed_at
                 FROM dom_proc_notices_current
                 WHERE buyer_name IS NOT NULL
                   AND octet_length(buyer_name) <= 1024
-                  AND buyer_name = :bname
+                  AND buyer_name IN :bnames
                   AND source_id IN :psrcs
                 ORDER BY observed_at DESC
                 LIMIT 50
-            """).bindparams(bindparam("psrcs", expanding=True))
-            return conn.execute(stmt, {"psrcs": list(psrcs), "bname": buyer_name}).mappings().all()
+            """).bindparams(bindparam("bnames", expanding=True), bindparam("psrcs", expanding=True))
+            return conn.execute(stmt, {"psrcs": list(psrcs), "bnames": bnames}).mappings().all()
 
         group_name = _PROVINCIAL_MIRROR_GROUPS.get(src)
         partner_src = _MIRROR_PARTNERS.get(src)
@@ -666,17 +672,20 @@ class Projection:
             if not (partner_src and partner_src in approved_sources and cand_code):
                 return None
             partner_ns = f"{partner_src}:buyer-project-code"
-            partner_sk = json.dumps([partner_ns, buyer_key, cand_code], ensure_ascii=False)
+            sks = [json.dumps([partner_ns, buyer_key, cand_code], ensure_ascii=False)]
+            if buyer_key.startswith("name:") and ("(" in buyer_key or ")" in buyer_key):
+                legacy_bk = buyer_key.replace("(", "（").replace(")", "）")
+                sks.append(json.dumps([partner_ns, legacy_bk, cand_code], ensure_ascii=False))
             partner_content = conn.execute(
                 text("""SELECT v.content FROM dom_facts f
                         JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
                         WHERE f.info_domain = 'INF-PROC'
                           AND f.object_type = 'tendering.procurement_project'
                           AND f.source_id = :ns
-                          AND f.source_key = :sk
+                          AND f.source_key IN :sks
                           AND f.ordinal = 0
-                        LIMIT 1"""),
-                {"ns": partner_ns, "sk": partner_sk},
+                        LIMIT 1""").bindparams(bindparam("sks", expanding=True)),
+                {"ns": partner_ns, "sks": sks},
             ).scalar_one_or_none()
             if isinstance(partner_content, dict):
                 try:

@@ -884,10 +884,10 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     e_meta = extract_search_metadata_fields(e_fact)
     assert "max_price_cny" not in e_meta
     assert e_meta["sme_policies"] == ["专门面向：中小企业。"]
-    assert e_meta["brands"] == ["英潍捷基（Invitrogen/Thermo Fisher）", "华为"]
+    assert e_meta["brands"] == ["赛默飞", "华为"]
     assert e_meta["winners"] == [
         "龙邦建设股份有限公司",
-        "合肥工业大学设计院（集团）有限公司",
+        "合肥工业大学设计院(集团)有限公司",
         "润建股份有限公司",
         "河南华兴勘测设计有限公司",
     ]
@@ -1164,18 +1164,17 @@ def test_wave4a_project_deadline_inheritance_for_amendment(plane, export):
 
 
 def test_wave4a_effective_region_fallback_and_go_python_parity():
-    """Python and Go keep identical single-province/city portal fallback maps and never fabricate on national portals."""
-    import re
+    """Python and Go share the canonical single-province/city portal fallback registry and never fabricate on national portals."""
     from miaoqia.domain_intelligence.domain.notice_projection import (
         SOURCE_FALLBACK_REGION,
         effective_region_code,
     )
+    from miaoqia.sdk.canon import load_bundle
 
     go_src = (REPO / "services/cmd/platform/public_search_authority.go").read_text(encoding="utf-8")
-    m = re.search(r"var sourceFallbackRegion = map\[string\]string\{(.*?)\n\}", go_src, re.S)
-    assert m is not None, "sourceFallbackRegion map not found in Go public_search_authority.go"
-    go_map = dict(re.findall(r'"([^"]+)"\s*:\s*"([0-9]{6})"', m.group(1)))
-    assert go_map == SOURCE_FALLBACK_REGION
+    assert "canon.EffectiveRegionCode(" in go_src
+    assert "var sourceFallbackRegion = map[" not in go_src
+    assert SOURCE_FALLBACK_REGION == load_bundle()["regions"]["source_fallback_regions"]
     assert len(SOURCE_FALLBACK_REGION) == 40
     assert effective_region_code({"rights_tags": ["public:fudan-cggg"]}) == "310000"
     assert effective_region_code({"rights_tags": ["public:nanjing-ggzy"]}) == "320100"
@@ -1203,7 +1202,12 @@ def test_wave5b_projection_hygiene_and_go_python_parity():
     )
 
     go_src = (REPO / "services/cmd/platform/public_search_authority.go").read_text(encoding="utf-8")
-    for pattern_lit in ("包件名称", "宝萝1号", "环境保护技术服务", "运动场", "单价|费率"):
+    canon_json = (REPO / "services/contracts/canon/canon_bundle.json").read_text(encoding="utf-8")
+    for canon_lit in ("包件名称", "宝萝1号"):
+        assert canon_lit in canon_json
+    for auth_lit in ("canon.CleanOrgName(", "canon.ClassifyBrand(", "canon.IsPureGuardNotice("):
+        assert auth_lit in go_src
+    for pattern_lit in ("环境保护技术服务", "运动场", "单价|费率"):
         assert pattern_lit in go_src
 
     # 1. Pure supervision labeled "works" -> "services", missing proc_cat inferred, unit rate/tiny/school outlier suppressed
@@ -1508,10 +1512,10 @@ def test_wave7b_projection_precision_and_uncoded_anhui_hefei_mirror(plane, pg_fa
         "中铁四局集团有限公司",
         "安徽省建筑设计研究总院股份有限公司",
     ]
-    assert _split_org_list("中煤科工重庆设计研究院（集团）有限公司") == ["中煤科工重庆设计研究院（集团）有限公司"]
-    assert _split_org_list("中鑫华筑（四川）建设有限公司") == ["中鑫华筑（四川）建设有限公司"]
-    assert _split_org_list("合肥高新创业投资中心（有限合伙）") == ["合肥高新创业投资中心（有限合伙）"]
-    assert _split_org_list("中国建筑第八工程局有限公司（华东分公司）") == ["中国建筑第八工程局有限公司（华东分公司）"]
+    assert _split_org_list("中煤科工重庆设计研究院（集团）有限公司") == ["中煤科工重庆设计研究院(集团)有限公司"]
+    assert _split_org_list("中鑫华筑（四川）建设有限公司") == ["中鑫华筑(四川)建设有限公司"]
+    assert _split_org_list("合肥高新创业投资中心（有限合伙）") == ["合肥高新创业投资中心(有限合伙)"]
+    assert _split_org_list("中国建筑第八工程局有限公司（华东分公司）") == ["中国建筑第八工程局有限公司(华东分公司)"]
 
     # 3. Uncoded Hefei notice matches coded Anhui partner via dom_proc_notices_current and adopts code/stage; uncoded-uncoded uses title key
     dsns, operator = pg_factory(), pg_factory()
@@ -2064,3 +2068,35 @@ def test_commit1b_bid_entries_canonical_schema():
             "price_kind": "unit",
         },
     ]
+
+
+def test_commit2b_tier_abc_brand_isolation_and_specs_retention():
+    """Tier A populates brands[], Tier B is dropped everywhere, and Tier C moves to item_specs without polluting brands[]."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    fact = {
+        "id": "ntc_" + "C" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某医院检验科设备采购招标公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "lots": [{
+            "lot_key": "1",
+            "items": [{
+                "name": {"value": "检验设备"},
+                "spec": {"value": "台式全自动"},
+                "brand_required": {
+                    "value": "迈瑞医疗、英潍捷基、联塑牌、上海联影医疗科技有限公司、高密市、北京市、国产、按附件要求、新锐科技牌未知品牌X"
+                },
+            }],
+        }],
+        "observed_at": "2026-12-08T00:00:00Z",
+        "recorded_at": "2026-12-08T00:00:00Z",
+    }
+    meta = extract_search_metadata_fields(fact)
+    assert meta["brands"] == ["迈瑞", "赛默飞", "联塑", "联影"]
+    assert "台式全自动" in meta["item_specs"]
+    assert "新锐科技牌未知品牌X" in meta["item_specs"]
+    for dropped in ("高密市", "北京市", "国产", "按附件要求"):
+        assert dropped not in meta["brands"]
+        assert dropped not in meta["item_specs"]

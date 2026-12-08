@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import re
 
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 _CHINA_TZ = timezone(timedelta(hours=8))
@@ -34,26 +35,6 @@ _UNIT_RATE_INLINE_RE = re.compile(
     re.IGNORECASE,
 )
 _TOTAL_INVEST_RAW_RE = re.compile(r"总投资|概算总投资")
-_PURE_GUARD_ESCORT_TITLE_RE = re.compile(
-    r"(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?"
-    r"|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员"
-    r"|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品"
-    r"|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?"
-    r"|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包"
-)
-_IT_WEAK_CURRENT_CUE_RE = re.compile(
-    r"视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发"
-    r"|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房"
-)
-_UNCONDITIONAL_NON_MEDICAL_TITLE_RE = re.compile(r"机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?")
-_NON_MEDICAL_EQUIPMENT_TITLE_RE = re.compile(
-    r"(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)"
-    r"|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗"
-    r"|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗"
-    r"|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)"
-    r"|机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?"
-)
-_CLINICAL_MEDICAL_CUE_RE = re.compile(r"医疗|医用|临床|病理|放疗|放射科|影像科|体检")
 _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审"
     r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
@@ -142,222 +123,14 @@ _SME_GLYPH_TRANS = str.maketrans({ch: " " for ch in "￡£■□☑√✓●◆�
 _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
 _SME_RESERVED_POS_RE = re.compile(r"专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)")
-_JUNK_BRAND_VALUES = frozenset({
-    "详见清单", "详见附件", "见附件", "见清单",
-    "国产品牌", "国产", "国产化", "国产设备", "进口品牌", "进口",
-    "同等档次", "同档次", "参考品牌", "指定品牌", "精密",
-    "品牌不限", "无品牌", "一线品牌", "知名品牌", "国标", "优质", "定制", "自产",
-    "无要求", "待定", "FibroScan", "Center",
-    "无", "暂无", "不限", "-", "/", "—",
-    "按附件要求", "详见招标文件", "详见采购文件",
-    "图书", "教材", "报刊", "期刊", "文献", "电子书",
-    "蔬菜", "水果", "粮食", "大米", "面粉", "食用油", "猪肉", "牛肉", "羊肉", "鸡肉", "鸡蛋", "牛奶", "鲜奶",
-    "苗木", "种子", "树苗", "化肥", "农药", "饲料", "宝萝1号",
-    "办公用品", "劳保用品", "耗材", "配件", "辅材", "设备", "仪器", "家具", "服装", "工作服", "校服", "制服",
-    "其他", "其它", "通用", "标准", "常规", "常规品牌", "详见参数", "详见技术参数", "详见规格",
-    "山西黑", "中国黑", "芝麻黑", "芝麻灰", "芝麻白", "黄锈石", "黄金麻",
-    "五莲红", "五莲花", "福鼎黑", "蒙古黑", "鲁灰", "青石", "花岗岩", "大理石",
-    # Major Chinese provinces/municipalities/cities occasionally misextracted as brand strings.
-    "北京", "北京市", "上海", "上海市", "天津", "天津市", "重庆", "重庆市",
-    "深圳", "深圳市", "广州", "广州市", "成都", "成都市", "杭州", "杭州市",
-    "南京", "南京市", "苏州", "苏州市", "合肥", "合肥市", "长沙", "长沙市",
-    "武汉", "武汉市", "西安", "西安市", "青岛", "青岛市", "宁波", "宁波市",
-    "郑州", "郑州市", "济南", "济南市", "福州", "福州市", "厦门", "厦门市",
-    "沈阳", "沈阳市", "大连", "大连市", "哈尔滨", "哈尔滨市", "长春", "长春市",
-    "昆明", "昆明市", "贵阳", "贵阳市", "南宁", "南宁市", "海口", "海口市",
-    "兰州", "兰州市", "银川", "银川市", "西宁", "西宁市", "乌鲁木齐", "乌鲁木齐市",
-    "拉萨", "拉萨市", "呼和浩特", "呼和浩特市", "太原", "太原市", "石家庄", "石家庄市",
-    "南昌", "南昌市", "珠海", "东莞", "佛山", "无锡", "常州", "温州", "泉州",
-    "广东", "广东省", "江苏", "江苏省", "浙江", "浙江省", "安徽", "安徽省",
-    "湖南", "湖南省", "湖北", "湖北省", "四川", "四川省", "河南", "河南省",
-    "河北", "河北省", "山东", "山东省", "福建", "福建省", "江西", "江西省",
-    "陕西", "陕西省", "山西", "山西省", "辽宁", "辽宁省", "吉林", "吉林省",
-    "黑龙江", "黑龙江省", "云南", "云南省", "贵州", "贵州省", "广西", "海南",
-    "甘肃", "青海", "内蒙古", "宁夏", "新疆", "西藏",
-})
-_JUNK_BRAND_NOISE = ("按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购")
-_COMPANY_BRAND_SUFFIX_RE = re.compile(
-    r"(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$"
-)
-
-def _compile_brand_patterns(
-    specs: tuple[tuple[str, tuple[str, ...]], ...],
-) -> tuple[tuple[str, re.Pattern[str]], ...]:
-    return tuple(
-        (
-            canonical,
-            re.compile(
-                "|".join(
-                    (rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])" if alias.isascii() else re.escape(alias))
-                    for alias in sorted(aliases, key=len, reverse=True)
-                ),
-                re.IGNORECASE,
-            ),
-        )
-        for canonical, aliases in specs
-    )
 
 
-_CANONICAL_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("华为", ("华为", "华为云", "华为海思", "Huawei", "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为")),
-    ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
-    ("联影", ("联影", "联影医疗", "上海联影", "UIH")),
-    ("西门子", ("西门子", "西门子医疗", "Siemens")),
-    ("飞利浦", ("飞利浦", "飞利浦医疗", "Philips")),
-    ("GE", ("GE", "GE医疗", "通用电气")),
-    ("奥林巴斯", ("奥林巴斯", "Olympus")),
-    ("富士", ("富士", "富士胶片", "Fujifilm")),
-    ("富士施乐", ("富士施乐", "Fuji Xerox", "富士胶片商业创新")),
-    ("爱普生", ("爱普生", "Epson")),
-    ("理光", ("理光", "Ricoh")),
-    ("柯尼卡美能达", ("柯尼卡美能达", "Konica Minolta")),
-    ("东软医疗", ("东软医疗", "东软医疗系统", "Neusoft Medical")),
-    ("海康威视", ("海康威视", "海康", "Hikvision")),
-    ("大华", ("大华", "大华股份", "Dahua")),
-    ("新华三", ("新华三", "H3C", "紫光华智")),
-    ("锐捷", ("锐捷", "锐捷网络", "Ruijie")),
-    ("浪潮", ("浪潮", "Inspur")),
-    ("曙光", ("曙光", "中科曙光", "Sugon")),
-    ("超聚变", ("超聚变", "xFusion")),
-    ("深信服", ("深信服", "Sangfor")),
-    ("奇安信", ("奇安信",)),
-    ("启明星辰", ("启明星辰",)),
-    ("绿盟", ("绿盟", "绿盟科技")),
-    ("天融信", ("天融信",)),
-    ("山石网科", ("山石网科",)),
-    ("迪普", ("迪普", "迪普科技")),
-    ("安恒", ("安恒", "安恒信息")),
-    ("联想", ("联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天", "联想至像")),
-    ("奔图", ("奔图", "Pantum")),
-    ("立思辰", ("立思辰", "LANXUM")),
-    ("得实", ("得实", "DASCOM")),
-    ("光电通", ("光电通", "TOEC")),
-    ("戴尔", ("戴尔", "Dell")),
-    ("惠普", ("惠普", "HP", "HPE")),
-    ("思科", ("思科", "Cisco")),
-    ("宇视", ("宇视", "宇视科技", "Uniview")),
-    ("佳能", ("佳能", "Canon")),
-    ("岛津", ("岛津", "Shimadzu")),
-    ("罗氏", ("罗氏", "Roche")),
-    ("雅培", ("雅培", "Abbott")),
-    ("贝克曼", ("贝克曼", "贝克曼库尔特", "Beckman")),
-    ("希森美康", ("希森美康", "Sysmex")),
-    ("鱼跃", ("鱼跃", "Yuwell")),
-    ("开立", ("开立", "开立医疗", "Sonoscape", "深圳开立", "开立生物")),
-    ("理邦", ("理邦", "Edan")),
-    ("威高", ("威高", "Weigao")),
-    ("万东", ("万东", "万东医疗", "Wandong")),
-    ("新华医疗", ("新华医疗", "Shinva")),
-    ("美敦力", ("美敦力", "Medtronic")),
-    ("史赛克", ("史赛克", "Stryker")),
-    ("卡尔史托斯", ("卡尔史托斯", "Karl Storz", "KARLSTORZ", "Storz")),
-    ("徕卡", ("徕卡", "Leica")),
-    ("蔡司", ("蔡司", "Zeiss")),
-    ("施耐德", ("施耐德", "Schneider")),
-    ("伊顿", ("伊顿", "Eaton")),
-    ("维谛", ("维谛", "Vertiv")),
-    ("麒麟", ("银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS")),
-    ("统信", ("统信", "统信软件", "UOS")),
-    ("达梦", ("达梦", "达梦数据库")),
-    ("人大金仓", ("人大金仓",)),
-    ("格力", ("格力", "GREE格力", "格力电器", "Gree")),
-    ("美的", ("美的",)),
-    ("海尔", ("海尔",)),
-)
-
-_STRONG_TEXT_BRAND_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("华为", ("华为", "华为云", "华为海思", "Huawei")),
-    ("迈瑞", ("迈瑞", "迈瑞医疗", "Mindray")),
-    ("联影", ("联影", "联影医疗", "上海联影")),
-    ("西门子", ("西门子", "西门子医疗", "Siemens")),
-    ("飞利浦", ("飞利浦", "飞利浦医疗", "Philips")),
-    ("GE", ("GE医疗",)),
-    ("奥林巴斯", ("奥林巴斯", "Olympus")),
-    ("富士", ("富士胶片", "Fujifilm")),
-    ("富士施乐", ("富士施乐", "Fuji Xerox", "富士胶片商业创新")),
-    ("爱普生", ("爱普生", "Epson")),
-    ("理光", ("理光", "Ricoh")),
-    ("柯尼卡美能达", ("柯尼卡美能达", "Konica Minolta")),
-    ("东软医疗", ("东软医疗", "东软医疗系统", "Neusoft Medical")),
-    ("海康威视", ("海康威视", "Hikvision")),
-    ("大华", ("大华股份", "Dahua")),
-    ("新华三", ("新华三", "H3C", "紫光华智")),
-    ("锐捷", ("锐捷网络", "Ruijie")),
-    ("曙光", ("中科曙光", "Sugon")),
-    ("超聚变", ("超聚变", "xFusion")),
-    ("深信服", ("深信服", "Sangfor")),
-    ("奇安信", ("奇安信",)),
-    ("启明星辰", ("启明星辰",)),
-    ("绿盟", ("绿盟科技",)),
-    ("天融信", ("天融信",)),
-    ("山石网科", ("山石网科",)),
-    ("迪普", ("迪普科技",)),
-    ("安恒", ("安恒信息",)),
-    ("希森美康", ("希森美康", "Sysmex")),
-    ("贝克曼", ("贝克曼库尔特",)),
-    ("开立", ("开立医疗", "Sonoscape")),
-    ("万东", ("万东医疗", "Wandong")),
-    ("新华医疗", ("新华医疗", "Shinva")),
-    ("美敦力", ("美敦力", "Medtronic")),
-    ("史赛克", ("史赛克", "Stryker")),
-    ("卡尔史托斯", ("卡尔史托斯", "Karl Storz", "KARLSTORZ")),
-    ("施耐德", ("施耐德", "Schneider")),
-    ("维谛", ("维谛", "Vertiv")),
-    ("麒麟", ("银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS")),
-    ("统信", ("统信软件", "UOS")),
-    ("达梦", ("达梦数据库",)),
-    ("人大金仓", ("人大金仓",)),
-    ("格力", ("GREE格力", "格力电器")),
-)
-
-_BRAND_ALIAS_PATTERNS = _compile_brand_patterns(_CANONICAL_BRAND_SPECS)
-_STRONG_TEXT_BRAND_PATTERNS = _compile_brand_patterns(_STRONG_TEXT_BRAND_SPECS)
-_BRAND_EXACT_ALIAS_MAP: dict[str, str] = {
-    alias.lower(): canonical
-    for canonical, aliases in _CANONICAL_BRAND_SPECS
-    for alias in aliases
-}
-_MEDICAL_NEUSOFT_RE = re.compile(r"东软|(?<![A-Za-z0-9])Neusoft(?![A-Za-z0-9])", re.IGNORECASE)
-_FUJI_XEROX_EXCLUDE_RE = re.compile(r"富士(?:施乐|胶片商业创新)")
-_HAIKANG_PLACE_EXCLUDE_RE = re.compile(r"海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)")
+def _normalize_brand(raw: str, *, is_medical: bool = False) -> str:
+    return _canon.normalize_brand(raw, is_medical=is_medical)
 
 
-def _normalize_brand(raw: str) -> str:
-    cleaned = raw.strip()
-    if len(cleaned) >= 3 and cleaned.endswith("牌") and not cleaned.endswith("品牌") and cleaned != "壳牌":
-        cleaned = cleaned[:-1].strip()
-    if not cleaned:
-        return ""
-    canonical = _BRAND_EXACT_ALIAS_MAP.get(" ".join(cleaned.split()).lower())
-    return canonical if canonical is not None else cleaned
-
-
-def _matching_brands(
-    text: str,
-    patterns: tuple[tuple[str, re.Pattern[str]], ...] = _BRAND_ALIAS_PATTERNS,
-    *,
-    is_medical: bool = False,
-) -> list[str]:
-    if not text:
-        return []
-    matched: list[str] = []
-    fuji_masked_text: str | None = None
-    haikang_masked_text: str | None = None
-    for canonical, pattern in patterns:
-        hay = text
-        if canonical == "富士" and _FUJI_XEROX_EXCLUDE_RE.search(text):
-            if fuji_masked_text is None:
-                fuji_masked_text = _FUJI_XEROX_EXCLUDE_RE.sub(" ", text)
-            hay = fuji_masked_text
-        elif canonical == "海康威视" and _HAIKANG_PLACE_EXCLUDE_RE.search(text):
-            if haikang_masked_text is None:
-                haikang_masked_text = _HAIKANG_PLACE_EXCLUDE_RE.sub(" ", text)
-            hay = haikang_masked_text
-        if pattern.search(hay):
-            matched.append(canonical)
-    if is_medical and _MEDICAL_NEUSOFT_RE.search(text):
-        matched.append("东软医疗")
-    return matched
+def _matching_brands(text: str, *, is_medical: bool = False, strong_only: bool = False) -> list[str]:
+    return _canon.extract_brands_from_text(text, is_medical=is_medical, strong_only=strong_only)
 
 
 def _clean_sme_policy(value: str | None) -> str | None:
@@ -402,42 +175,20 @@ def _classify_sme_reserved(raw: str | None) -> bool | None:
     return None
 
 
-def _is_junk_brand(value: str | None) -> bool:
-    if not isinstance(value, str):
-        return True
-    cleaned = value.strip()
-    if not cleaned or cleaned in _JUNK_BRAND_VALUES or len(cleaned) > 40:
-        return True
-    if any(ch in cleaned for ch in ("。", "；")):
-        return True
-    if "需与" in cleaned and "相同" in cleaned:
-        return True
-    if any(noise in cleaned for noise in _JUNK_BRAND_NOISE):
-        return True
-    if _COMPANY_BRAND_SUFFIX_RE.search(cleaned):
-        return True
-    return False
+def _is_junk_brand(value: str | None, *, is_medical: bool = False) -> bool:
+    return _canon.is_junk_brand(value, is_medical=is_medical)
 
 
 def _is_pure_guard_notice(title: str) -> bool:
-    t = title or ""
-    return bool(_PURE_GUARD_ESCORT_TITLE_RE.search(t) and not _IT_WEAK_CURRENT_CUE_RE.search(t))
+    return _canon.is_pure_guard_notice(title)
 
 
 def _is_non_medical_equipment_notice(title: str) -> bool:
-    t = title or ""
-    if _UNCONDITIONAL_NON_MEDICAL_TITLE_RE.search(t):
-        return True
-    return bool(_NON_MEDICAL_EQUIPMENT_TITLE_RE.search(t) and not _CLINICAL_MEDICAL_CUE_RE.search(t))
+    return _canon.is_non_medical_equipment_notice(title)
 
 
 def _filter_blocked_categories(categories: list[str], title: str) -> list[str]:
-    out = categories
-    if _is_pure_guard_notice(title):
-        out = [c for c in out if c not in ("security_weak_current", "it_software")]
-    if _is_non_medical_equipment_notice(title):
-        out = [c for c in out if c != "medical_equipment"]
-    return out
+    return _canon.filter_blocked_categories(categories, title)
 
 
 def _is_suppressed_noise_max_price(mp: float | Decimal | None, budget: float | Decimal | None) -> bool:
@@ -557,87 +308,16 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
     return out
 
 
-SOURCE_FALLBACK_REGION: dict[str, str] = {
-    "anhui-ggzy-construction": "340000",
-    "anhui-government-procurement-spa": "340000",
-    "beijing-ccgp": "110000",
-    "beijing-ggzy": "110000",
-    "changzhou-ggzy": "320400",
-    "chongqing-ggzy-trade-014": "500000",
-    "fudan-cggg": "310000",
-    "guangxi-government-procurement": "450000",
-    "guizhou-government-procurement": "520000",
-    "hefei-ggzy-engineer": "340100",
-    "henan-ggzy-homepage-direct": "410000",
-    "henan-government-procurement-home": "410000",
-    "hubei-ggzy-construction": "420000",
-    "hubei-government-procurement-homepage": "420000",
-    "hunan-ggzy-construction": "430000",
-    "hunan-government-procurement": "430000",
-    "jiangsu-ggzy-construction": "320000",
-    "jiangxi-ggzy-announcements": "360000",
-    "js-218-206-153-6-trade": "320000",
-    "jsjyztb-web-list": "320623",
-    "luzhou-ggzy-tzgg": "510500",
-    "nanjing-ggzy": "320100",
-    "scbid-zbxx": "510000",
-    "shaanxi-ggzy-construction": "610000",
-    "shaanxi-government-procurement": "610000",
-    "shanghai-government-procurement": "310000",
-    "shanxi-government-procurement": "140000",
-    "shanxi-prec": "140000",
-    "shenzhen-ggzy": "440300",
-    "shijiazhuang-ggzy-construction": "130100",
-    "sichuan-ggzy-construction": "510000",
-    "suzhou-ggzy-trade": "320500",
-    "tibet-ggzy-construction": "540000",
-    "tibet-government-procurement-home": "540000",
-    "xinjiang-ggzy-construction": "650000",
-    "xinjiang-government-procurement-home": "650000",
-    "xuzhou-ggzy": "320300",
-    "ygcgfwpt-transaction": "361100",
-    "zhejiang-ggzy": "330000",
-    "zhejiang-government-procurement": "330000",
-}
+SOURCE_FALLBACK_REGION: dict[str, str] = dict(_canon.load_bundle()["regions"]["source_fallback_regions"])
 
 
 def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | None:
     """Resolve authoritative GB/T 2260 region code with single-province/city portal cross-check and fallback."""
-    fallback: str | None = None
-    if isinstance(source_id, str) and source_id.strip():
-        fallback = SOURCE_FALLBACK_REGION.get(source_id.strip())
-    else:
-        rights_tags = fact.get("rights_tags")
-        if isinstance(rights_tags, (list, tuple)):
-            pub_sources = [
-                tag[len("public:") :]
-                for tag in rights_tags
-                if isinstance(tag, str) and tag.startswith("public:") and len(tag) > len("public:")
-            ]
-            if len(pub_sources) == 1:
-                fallback = SOURCE_FALLBACK_REGION.get(pub_sources[0])
-
     location = fact.get("location")
-    code = ""
-    if isinstance(location, dict):
-        raw_code = location.get("code")
-        if isinstance(raw_code, str):
-            code = raw_code.strip()
-
-    if code:
-        if (
-            fallback
-            and len(code) == 6
-            and code.isascii()
-            and code.isdigit()
-            and len(fallback) == 6
-            and fallback.isascii()
-            and fallback.isdigit()
-            and code[:2] != fallback[:2]
-        ):
-            return fallback
-        return code
-    return fallback
+    raw_code = location.get("code") if isinstance(location, dict) else None
+    rights_tags = fact.get("rights_tags")
+    tags = tuple(rights_tags) if isinstance(rights_tags, (list, tuple)) else ()
+    return _canon.effective_region_code(raw_code, source_id=source_id, rights_tags=tags)
 
 
 def derive_fallback_project_stage(fact: dict) -> str:
@@ -739,123 +419,12 @@ def _safe_project_code(obj: object) -> str | None:
     return cleaned
 
 
-_JUNK_ORG_HEADERS = frozenset({
-    "名称", "单位名称", "机构名称", "企业名称", "公司名称",
-    "采购人", "采购人名称", "采购单位", "采购单位名称",
-    "招标人", "招标人名称", "招标单位", "招标单位名称",
-    "发包人", "发包人名称", "建设单位", "建设单位名称", "甲方", "甲方名称",
-    "代理机构", "代理机构名称", "采购代理机构", "采购代理机构名称", "招标代理机构",
-    "供应商", "供应商名称", "中标人", "中标人名称", "中标单位", "中标单位名称",
-    "中标供应商", "中标供应商名称", "成交供应商", "成交供应商名称", "成交人", "成交单位", "拟中标人",
-    "投标人", "投标人名称", "报价人", "报价人名称", "候选人", "候选人名称",
-    "中标价格", "中标金额", "成交金额", "投标报价", "中标价", "成交价", "大写中标价格", "中标总价",
-    "响应报价", "评审价", "投标总价",
-    "项目经理", "项目负责人", "工期", "工期（天）", "工期/交货期", "交货期", "质量标准",
-    "统一社会信用代码", "信用代码",
-    "包号", "包件号", "标段", "标段号", "标段名称", "分包号",
-    "项目名称", "物资名称", "货物名称", "设备名称", "产品名称", "标的名称", "服务名称",
-    "联系地址", "联系方式", "联系人", "地址", "供应商地址", "中标供应商地址", "成交供应商地址", "候选人地址", "投标人地址",
-    "电话", "邮编", "备注", "序号", "排名", "合计", "小计",
-    "预计需求金额", "预计需求金额（万元）", "预计需求金额(万元)", "预算金额",
-    "投标报价（元）", "投标报价(元)", "质量目标", "环保目标（如有）", "安全目标（如有）", "工期（日历天）", "详细评",
-    "工程总承包项目经理", "设计项目负责人", "施工项目负责人", "技术负责人", "施工员", "质量员", "材料员", "资料员", "安全员",
-    "职务", "岗位", "姓名", "职称", "专业", "执业资格", "证书编号", "注册编号", "资格证书", "拟派项目经理", "总监理工程师",
-    "包号", "包名称", "包件名称", "标包名称", "分包名称", "标段（包）名称",
-})
-_GLUED_ORG_CLAUSE_RE = re.compile(
-    r"\s+(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:招标|采购)?(?:项目名称|项目编号|项目概况|项目基本情况|联系方式|联系地址|联系方法)[：:].*$"
-)
-_ESEAL_PLACEHOLDER_RE = re.compile(r"&&&[^&\n]{1,40}&&&")
-_GLUED_PHONE_RE = re.compile(r"(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})")
-_ORG_ENTITY_ANCHOR_RE = re.compile(
-    r"(?:公司|集团|医院|局|委员会|中心|大学|学院|研究院|厂|学校|政府)(?:[（(][^（()）]{1,24}[）)])?[、，,]"
-)
-_JUNK_ORG_INVALID_RE = re.compile(
-    r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）<>＜＞]+$"
-    r"|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$"
-    r"|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$"
-    r"|^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$"
-    r"|综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外"
-    r"|^(?:投标报价|响应报价|质量目标|环保目标|安全目标|工期|投标人资质|投标人安全生产|工程总承包项目经理|设计项目负责人|施工项目负责人|技术负责人|施工员|质量员|材料员|资料员|安全员|职务|岗位|姓名|职称|专业|执业资格|证书编号|注册编号|资格证书|拟派项目经理|总监理工程师|中标供应商地址|成交供应商地址|候选人地址|投标人地址|详细评)(?:[（(].*[）)])?$"
-)
-_JUNK_ORG_CLAUSE_RE = re.compile(
-    r"^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)"
-    r"|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]"
-)
-_JUNK_ORG_PROSE_RE = re.compile(
-    r"[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标"
-    r"|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件"
-)
-_WINNER_SPLIT_RE = re.compile(
-    r"[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*"
-)
-_WINNER_PREFIX_RE = re.compile(
-    r"^\s*(?:【联合体】|\[联合体\]|联合体[：:]?\s*|[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]?\s*"
-)
-_WINNER_CREDIT_SUFFIX_RE = re.compile(
-    r"\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$"
-)
-_ORG_SUFFIX_SPLIT_RE = re.compile(r"(?:[、/／，,]+|\s*(?:和|与|及)\s*)")
-_ORG_DASH_SPLIT_RE = re.compile(r"[-—]+")
-_BID_FOR_PROJECT_SUFFIX_RE = re.compile(r"\s*对项目[A-Za-z0-9_-]+投标\s*$")
-_ORG_ROLE_SUFFIX_RE = re.compile(
-    r"\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$"
-)
-_ORG_ENTITY_END_RE = re.compile(
-    r"(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)"
-    r"(?:[（(][^（()）]{1,24}[）)])?$"
-)
-_EMPTY_PAREN_SUFFIX_RE = re.compile(r"\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$")
-_NO_CONSORTIUM_SUFFIX_RE = re.compile(r"\s*[（(]\s*无联合体\s*[）)]\s*$")
-_CJK_INNER_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])[ \t\u3000]+(?=[\u4e00-\u9fff])")
-_NON_ORG_LEGAL_FORM_SUFFIXES = frozenset({"有限合伙", "普通合伙", "特殊普通合伙", "独资企业"})
-
-
 def _normalize_org_text(text: str) -> str:
-    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(text))
-    cleaned = _NO_CONSORTIUM_SUFFIX_RE.sub("", cleaned).strip()
-    cleaned = _CJK_INNER_SPACE_RE.sub("", cleaned).strip()
-    return _trim_unbalanced_brackets(cleaned)
-
-
-def _strip_glued_org_tail(text: str) -> str:
-    cleaned = _ESEAL_PLACEHOLDER_RE.sub("", text)
-    cleaned = _GLUED_ORG_CLAUSE_RE.sub("", cleaned).strip()
-    if _GLUED_PHONE_RE.search(cleaned):
-        if m := _ORG_ENTITY_ANCHOR_RE.search(cleaned):
-            cleaned = cleaned[: m.end() - 1].rstrip()
-    return cleaned
-
-
-def _trim_unbalanced_brackets(text: str) -> str:
-    s = text.strip()
-    for open_ch, close_ch in (("<", ">"), ("＜", "＞")):
-        while s.startswith(open_ch) and s.endswith(close_ch) and len(s) >= 2:
-            s = s[1:-1].strip()
-    for open_ch, close_ch in (("【", "】"), ("（", "）"), ("(", ")")):
-        while s.endswith(close_ch) and s.count(close_ch) > s.count(open_ch):
-            s = s[: -len(close_ch)].strip()
-        while s.startswith(open_ch) and s.count(open_ch) > s.count(close_ch):
-            s = s[len(open_ch) :].strip()
-    return s.strip()
+    return _canon.clean_org_name(text)
 
 
 def _is_junk_org_name(name: str | None) -> bool:
-    if not isinstance(name, str):
-        return True
-    cleaned = _normalize_org_text(name)
-    if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
-        return True
-    if _JUNK_ORG_INVALID_RE.search(cleaned) or _JUNK_ORG_CLAUSE_RE.search(cleaned) or _JUNK_ORG_PROSE_RE.search(cleaned):
-        return True
-    compact = re.sub(r"[\s：:]+", "", cleaned)
-    if compact in _JUNK_ORG_HEADERS:
-        return True
-    if "\n" in cleaned or "\r" in cleaned:
-        return True
-    if len(cleaned) > 80 and not _ORG_ENTITY_END_RE.search(cleaned):
-        return True
-    return False
+    return _canon.is_junk_org(name)
 
 
 def _safe_org_name(org: object) -> str | None:
@@ -1126,14 +695,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             brand_val = _text_value(item.get("brand_required"))
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
         if brand_val:
-            is_med_here = "medical_equipment" in seen_categories
-            for part in _split_brands_safe(brand_val):
-                cleaned_brand = _normalize_brand(part)
-                if cleaned_brand and not _is_junk_brand(cleaned_brand):
-                    raw_brand_parts.append(cleaned_brand)
-                elif cleaned_brand and _COMPANY_BRAND_SUFFIX_RE.search(cleaned_brand):
-                    for parent in _matching_brands(part, _BRAND_ALIAS_PATTERNS, is_medical=is_med_here):
-                        raw_brand_parts.append(parent)
+            raw_brand_parts.extend(_split_brands_safe(brand_val))
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -1299,26 +861,35 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
     ]
-    is_medical = "medical_equipment" in seen_categories
+    is_medical = "medical_equipment" in categories
     if title_str:
-        for parent in _matching_brands(title_str, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+        for parent in _canon.extract_brands_from_text(title_str, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-    for cleaned_brand in raw_brand_parts:
-        _add_bounded_unique(brands, seen_brands, brands_bytes, cleaned_brand, max_item_bytes=512)
-        for parent in _matching_brands(cleaned_brand, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
-            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for part in raw_brand_parts:
+        cls = _canon.classify_brand(part, is_medical=is_medical)
+        if cls.tier == "A" and cls.canonical:
+            _add_bounded_unique(brands, seen_brands, brands_bytes, cls.canonical, max_item_bytes=512)
+        elif cls.tier == "C":
+            for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
+                _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+            cleaned_c = _canon.normalize_brand(part, is_medical=is_medical)
+            if cleaned_c:
+                _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, cleaned_c)
+        elif part.strip().endswith(("公司", "厂")):
+            for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
+                _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for iname in item_names:
-        for parent in _matching_brands(iname, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+        for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for kw_text in search_kw_values:
-        for parent in _matching_brands(kw_text, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+        for parent in _canon.extract_brands_from_text(kw_text, is_medical=is_medical, strong_only=False):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     brief_text = ""
     brief_obj = fact.get("decision_brief")
     if isinstance(brief_obj, dict) and isinstance(brief_obj.get("summary"), str):
         brief_text = brief_obj["summary"].strip()
     if brief_text:
-        for parent in _matching_brands(brief_text, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+        for parent in _canon.extract_brands_from_text(brief_text, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
 
     candidate_names: list[str] = []
@@ -1600,95 +1171,11 @@ def _add_unique(target: list[str], seen: set[str], value: object) -> None:
 
 
 def _clean_winner_name(name: str) -> str:
-    cleaned = _WINNER_PREFIX_RE.sub("", name.strip())
-    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
-    cleaned = _WINNER_PREFIX_RE.sub("", cleaned)
-    cleaned = _BID_FOR_PROJECT_SUFFIX_RE.sub("", cleaned)
-    cleaned = _WINNER_CREDIT_SUFFIX_RE.sub("", cleaned)
-    cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
-    cleaned = _EMPTY_PAREN_SUFFIX_RE.sub("", cleaned)
-    cleaned = _NO_CONSORTIUM_SUFFIX_RE.sub("", cleaned)
-    cleaned = _trim_unbalanced_brackets(_strip_glued_org_tail(cleaned))
-    if cleaned.endswith("联合体"):
-        cleaned = cleaned[: -len("联合体")].strip()
-    cleaned = _ORG_ROLE_SUFFIX_RE.sub("", cleaned)
-    cleaned = _EMPTY_PAREN_SUFFIX_RE.sub("", cleaned)
-    return _normalize_org_text(cleaned)
-
-
-def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
-    if len(cleaned) < 10 or not cleaned.endswith(("）", ")")):
-        return None
-    close_ch = cleaned[-1]
-    open_ch = "（" if close_ch == "）" else "("
-    depth = 0
-    open_idx = -1
-    for i in range(len(cleaned) - 1, -1, -1):
-        ch = cleaned[i]
-        if ch == close_ch:
-            depth += 1
-        elif ch == open_ch:
-            depth -= 1
-            if depth == 0:
-                open_idx = i
-                break
-    if open_idx <= 3:
-        return None
-    outer = _clean_winner_name(cleaned[:open_idx])
-    inner_raw = cleaned[open_idx + 1 : -1].strip()
-    if not outer or not inner_raw:
-        return None
-    if len(outer) < 4 or not _ORG_ENTITY_END_RE.search(outer) or _is_junk_org_name(outer):
-        return None
-    raw_inners = _ORG_SUFFIX_SPLIT_RE.split(inner_raw) if _ORG_SUFFIX_SPLIT_RE.search(inner_raw) else [inner_raw]
-    clean_inners = [_clean_winner_name(p) for p in raw_inners if p.strip()]
-    if not clean_inners:
-        return None
-    if any(
-        len(p) < 4
-        or p in _NON_ORG_LEGAL_FORM_SUFFIXES
-        or not _ORG_ENTITY_END_RE.search(p)
-        or _is_junk_org_name(p)
-        for p in clean_inners
-    ):
-        return None
-    if len(clean_inners) == 1 and clean_inners[0].endswith(("分公司", "办事处", "项目部")):
-        return None
-    return [outer, *clean_inners]
+    return _canon.clean_org_name(name)
 
 
 def _split_org_list(raw_name: object) -> list[str]:
-    if not isinstance(raw_name, str):
-        return []
-    out: list[str] = []
-    for part in _WINNER_SPLIT_RE.split(raw_name):
-        cleaned = _clean_winner_name(part)
-        if not cleaned:
-            continue
-        if paren_split := _split_parenthetical_consortium(cleaned):
-            out.extend(paren_split)
-            continue
-        if _ORG_SUFFIX_SPLIT_RE.search(cleaned):
-            sub_parts = _ORG_SUFFIX_SPLIT_RE.split(cleaned)
-            clean_subs = [_clean_winner_name(sp) for sp in sub_parts]
-            if len(clean_subs) > 1 and all(
-                len(sc) >= 4 and _ORG_ENTITY_END_RE.search(sc) and not _is_junk_org_name(sc)
-                for sc in clean_subs
-            ):
-                out.extend(clean_subs)
-                continue
-        if _ORG_DASH_SPLIT_RE.search(cleaned):
-            dash_parts = _ORG_DASH_SPLIT_RE.split(cleaned)
-            clean_dash = [_clean_winner_name(dp) for dp in dash_parts]
-            if len(clean_dash) > 1 and all(
-                len(sc) >= 4 and _ORG_ENTITY_END_RE.search(sc) and not _is_junk_org_name(sc)
-                for sc in clean_dash
-            ):
-                out.extend(clean_dash)
-                continue
-        if not _is_junk_org_name(cleaned):
-            out.append(cleaned)
-    return out
+    return _canon.split_consortium_orgs(raw_name)
 
 
 def _collect_org(org: object, names: list[str], seen_names: set[str], usccs: list[str], seen_usccs: set[str]) -> None:

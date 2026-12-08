@@ -7,6 +7,7 @@ from alembic import command
 from alembic.config import Config
 import psycopg
 import pytest
+from sqlalchemy import text
 
 from miaoqia.entity_graph import MIGRATIONS
 from miaoqia.entity_graph.application.canonical_aliases import (
@@ -84,6 +85,8 @@ def test_curated_alias_sync_and_brand_candidate_promotion_real_pg(pg_factory):
             assert synced_1 == synced_2 == len(expected_curated)
             zeiss = lookup_canonical_alias(conn, "brand", "卡尔蔡司")
             assert zeiss is not None and zeiss.canonical_name == "蔡司"
+            kylin = lookup_canonical_alias(conn, "brand", "麒麟")
+            assert kylin is not None and kylin.canonical_name == "麒麟"
             cscec3 = lookup_canonical_alias(conn, "org", "中建三局")
             assert cscec3 is not None and cscec3.canonical_name == "中国建筑第三工程局有限公司"
 
@@ -121,7 +124,8 @@ def test_curated_alias_sync_and_brand_candidate_promotion_real_pg(pg_factory):
             alias = lookup_canonical_alias(conn, "brand", "迈思特医疗")
             assert alias is not None and alias.canonical_name == "迈思特" and alias.origin == "promoted_candidate"
 
-            # Manual overrides must NOT be clobbered by subsequent curated syncs.
+            # Manual overrides (including custom non-active status) must NOT be clobbered by subsequent curated syncs,
+            # while a subsequent manual_override upsert CAN update status.
             upsert_canonical_aliases(
                 conn,
                 [
@@ -132,20 +136,72 @@ def test_curated_alias_sync_and_brand_candidate_promotion_real_pg(pg_factory):
                         canonical_key="custom_zeiss",
                         canonical_name="自定义蔡司",
                         origin="manual_override",
+                        status="deprecated",
                     )
                 ],
             )
             sync_curated_aliases(conn)
-            preserved = lookup_canonical_alias(conn, "brand", "卡尔蔡司")
-            assert preserved is not None
-            assert preserved.origin == "manual_override"
-            assert preserved.canonical_key == "custom_zeiss"
-            assert preserved.canonical_name == "自定义蔡司"
+            assert lookup_canonical_alias(conn, "brand", "卡尔蔡司") is None
+            raw_row = conn.execute(
+                text("SELECT origin, status, canonical_key, canonical_name FROM ent_canonical_aliases WHERE entity_kind = 'brand' AND alias_norm = '卡尔蔡司'")
+            ).mappings().one()
+            assert raw_row["origin"] == "manual_override"
+            assert raw_row["canonical_key"] == "custom_zeiss"
+            assert raw_row["canonical_name"] == "自定义蔡司"
+            assert raw_row["status"] == "deprecated"
+
+            upsert_canonical_aliases(
+                conn,
+                [
+                    CanonicalAlias(
+                        entity_kind="brand",
+                        alias_norm="卡尔蔡司",
+                        alias_raw="卡尔蔡司",
+                        canonical_key="custom_zeiss_v2",
+                        canonical_name="自定义蔡司2",
+                        origin="manual_override",
+                        status="active",
+                    )
+                ],
+            )
+            updated = lookup_canonical_alias(conn, "brand", "卡尔蔡司")
+            assert updated is not None
+            assert updated.origin == "manual_override"
+            assert updated.canonical_key == "custom_zeiss_v2"
+            assert updated.status == "active"
 
         # CHECK constraint rejects invalid status.
         with pytest.raises(psycopg.errors.CheckViolation), psycopg.connect(dsns["owner"]) as conn:
             conn.execute(
                 "INSERT INTO ent_brand_candidates (candidate_norm, sample_raw, status, first_seen_at, last_seen_at) VALUES ('bad', 'bad', 'invalid_status', now(), now())"
             )
+
+        # harvest_procurement_notice persists ONLY Tier C uncatalogued brand candidates.
+        from miaoqia.entity_graph.application.procurement_mentions import harvest_procurement_notice
+
+        with reqctx.use(reqctx.service("entity-graph")), ent_db.tx() as conn:
+            notice_id = ids.new("ntc")
+            fact = {
+                "id": notice_id,
+                "version": 1,
+                "notice_type": "tender",
+                "title": {"value": "某医院检验设备采购招标公告"},
+                "subject_categories": [{"category": {"code": "medical_equipment"}}],
+                "lots": [{
+                    "lot_key": "1",
+                    "items": [{
+                        "name": {"value": "全自动分析仪"},
+                        "brand_required": {"value": "Mindray、高密市、按附件要求、新锐科技牌未知品牌X"},
+                    }],
+                }],
+                "observed_at": t1.isoformat(),
+                "recorded_at": t1.isoformat(),
+            }
+            harvest_procurement_notice(conn, fact, source_id="anhui-government-procurement-spa")
+            pending_norms = {c.candidate_norm for c in list_pending_brand_candidates(conn, limit=50)}
+            assert "新锐科技未知品牌x" in pending_norms or "新锐科技牌未知品牌x" in pending_norms
+            assert "mindray" not in pending_norms and "迈瑞" not in pending_norms
+            assert "高密市" not in pending_norms
+            assert "按附件要求" not in pending_norms
     finally:
         ent_db.close()

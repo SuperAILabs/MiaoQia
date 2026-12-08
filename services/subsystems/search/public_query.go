@@ -215,14 +215,29 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if len(q.TitleKeywords) > 0 {
 		should := make([]any, 0, len(q.TitleKeywords))
 		for _, kw := range q.TitleKeywords {
-			should = append(should, map[string]any{"match_phrase": map[string]any{
-				"title": map[string]any{"query": kw},
+			aliases, _ := PositiveTextAliases(kw)
+			if len(aliases) <= 1 {
+				should = append(should, map[string]any{"match_phrase": map[string]any{
+					"title": map[string]any{"query": kw},
+				}})
+				continue
+			}
+			kwLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(kw)))
+			for _, alias := range aliases {
+				if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != kwLow && IsAmbiguousShortASCIIAlias(alias) {
+					continue
+				}
+				should = append(should, map[string]any{"match_phrase": map[string]any{
+					"title": map[string]any{"query": alias},
+				}})
+			}
+		}
+		if len(should) > 0 {
+			must = append(must, map[string]any{"bool": map[string]any{
+				"should":               should,
+				"minimum_should_match": 1,
 			}})
 		}
-		must = append(must, map[string]any{"bool": map[string]any{
-			"should":               should,
-			"minimum_should_match": 1,
-		}})
 	}
 	if q.Text != "" {
 		if root, err := ParseTextExpr(q.Text); err == nil && root != nil {
@@ -231,10 +246,29 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			}
 		}
 	}
+	if q.Buyer != "" {
+		buyerAliases := ExpandOrgFilterAliases(q.Buyer)
+		if len(buyerAliases) <= 1 {
+			must = append(must, map[string]any{"match": map[string]any{
+				"buyer": map[string]any{"query": q.Buyer, "operator": "and"},
+			}})
+		} else {
+			should := make([]any, 0, len(buyerAliases))
+			for _, ba := range buyerAliases {
+				should = append(should, map[string]any{"match": map[string]any{
+					"buyer": map[string]any{"query": ba, "operator": "and"},
+				}})
+			}
+			must = append(must, map[string]any{"bool": map[string]any{
+				"should":               should,
+				"minimum_should_match": 1,
+			}})
+		}
+	}
 	for _, field := range []struct{ name, value string }{
-		{"buyer", q.Buyer}, {"agency", q.Agency}, {"project_owner", q.ProjectOwner},
+		{"agency", q.Agency}, {"project_owner", q.ProjectOwner},
 		{"single_source_supplier", q.SingleSourceSupplier},
-		{"funding_source", q.FundingSource}, {"brands", q.Brand},
+		{"funding_source", q.FundingSource},
 		{"sme_policies", q.SMEPolicy},
 	} {
 		if field.value != "" {
@@ -242,6 +276,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 				field.name: map[string]any{"query": field.value, "operator": "and"},
 			}})
 		}
+	}
+	if q.Brand != "" {
+		must = append(must, buildBrandFilterClause(q.Brand))
 	}
 	if q.Requirement != "" {
 		// Align OpenSearch with authority's contiguous substring semantics (cjkTokensMatchAny)
@@ -251,11 +288,16 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		}
 	}
 	if q.Winner != "" {
+		winnerAliases := ExpandOrgFilterAliases(q.Winner)
+		should := make([]any, 0, len(winnerAliases)*2)
+		for _, wa := range winnerAliases {
+			should = append(should,
+				map[string]any{"match": map[string]any{"winners": map[string]any{"query": wa, "operator": "and"}}},
+				map[string]any{"match": map[string]any{"candidates": map[string]any{"query": wa, "operator": "and"}}},
+			)
+		}
 		must = append(must, map[string]any{"bool": map[string]any{
-			"should": []any{
-				map[string]any{"match": map[string]any{"winners": map[string]any{"query": q.Winner, "operator": "and"}}},
-				map[string]any{"match": map[string]any{"candidates": map[string]any{"query": q.Winner, "operator": "and"}}},
-			},
+			"should":               should,
 			"minimum_should_match": 1,
 		}})
 	}
@@ -266,7 +308,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	var mustNot []any
 	for _, kw := range q.ExcludeKeywords {
-		mustNot = append(mustNot, keywordMatchClause(kw))
+		mustNot = append(mustNot, keywordMatchClauseRaw(kw))
 	}
 	if len(q.ExcludeProjectStages) > 0 {
 		mustNot = append(mustNot, terms("project_stage", q.ExcludeProjectStages))
@@ -515,9 +557,43 @@ var keywordMatchFields = []string{
 	"buyer", "winners", "candidates", "scopes", "item_specs", "text",
 }
 
-// keywordMatchClause treats each keyword/phrase atomically (exact keyword subfields + phrase match)
-// so CJK bigram tokenization cannot cross-match unrelated substrings across words.
+// keywordMatchClause treats each positive keyword/phrase atomically with bidirectional brand/org
+// alias expansion so queries like "Mindray" or "中建三局" match canonicalized notices and vice versa.
 func keywordMatchClause(kw string) map[string]any {
+	aliases, isBrand := PositiveTextAliases(kw)
+	if len(aliases) <= 1 {
+		return keywordMatchClauseRaw(kw)
+	}
+	kwLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(kw)))
+	should := make([]any, 0, len(aliases)*2)
+	for _, alias := range aliases {
+		if isBrand {
+			should = append(should, termCaseInsensitiveBoost("brands.raw", alias, 3.0))
+		}
+		if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != kwLow && IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		should = append(should,
+			termCaseInsensitiveBoost("search_keywords.raw", alias, 3.5),
+			termCaseInsensitiveBoost("semantic_tags.raw", alias, 2.5),
+			map[string]any{"multi_match": map[string]any{
+				"query":       alias,
+				"fields":      keywordMatchFields,
+				"type":        "phrase",
+				"tie_breaker": 0.3,
+			}},
+		)
+	}
+	if len(strings.Fields(kw)) == 1 {
+		should = append(should, termCaseInsensitiveBoost("identifiers", kw, 4.0))
+	}
+	return map[string]any{"bool": map[string]any{
+		"should":               should,
+		"minimum_should_match": 1,
+	}}
+}
+
+func keywordMatchClauseRaw(kw string) map[string]any {
 	should := []any{
 		termCaseInsensitiveBoost("search_keywords.raw", kw, 3.5),
 		termCaseInsensitiveBoost("brands.raw", kw, 3.0),
@@ -531,6 +607,48 @@ func keywordMatchClause(kw string) map[string]any {
 	}
 	if len(strings.Fields(kw)) == 1 {
 		should = append(should, termCaseInsensitiveBoost("identifiers", kw, 4.0))
+	}
+	return map[string]any{"bool": map[string]any{
+		"should":               should,
+		"minimum_should_match": 1,
+	}}
+}
+
+func buildBrandFilterClause(raw string) map[string]any {
+	aliases := ExpandBrandAliases(raw, false)
+	seen := make(map[string]bool, len(aliases)+2)
+	terms := make([]string, 0, len(aliases)+2)
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		low := strings.ToLower(ToHalfwidthASCII(s))
+		if !seen[low] {
+			seen[low] = true
+			terms = append(terms, s)
+		}
+	}
+	add(raw)
+	add(ToHalfwidthASCII(raw))
+	for _, a := range aliases {
+		add(a)
+	}
+	rawLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(raw)))
+	allowItemSpecsFallback := !IsTierABrand(raw)
+	should := make([]any, 0, len(terms)*2)
+	for _, t := range terms {
+		should = append(should,
+			map[string]any{"match": map[string]any{"brands": map[string]any{"query": t, "operator": "and"}}},
+		)
+		if allowItemSpecsFallback && (strings.ToLower(ToHalfwidthASCII(t)) == rawLow || !IsAmbiguousShortASCIIAlias(t)) {
+			should = append(should,
+				map[string]any{"match_phrase": map[string]any{"item_specs": map[string]any{"query": t}}},
+			)
+		}
+	}
+	if len(should) == 1 {
+		return should[0].(map[string]any)
 	}
 	return map[string]any{"bool": map[string]any{
 		"should":               should,
@@ -1018,7 +1136,7 @@ func (s *publicSearcher) decode(encoded string) (publicPageToken, error) {
 	return token, err
 }
 
-func buildSingleTextClause(clause string) any {
+func buildSingleTextClauseRaw(clause string) any {
 	multiMatch := map[string]any{"multi_match": map[string]any{
 		"query":    clause,
 		"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "candidates", "decision_brief", "scopes", "item_specs", "text"},
@@ -1032,4 +1150,34 @@ func buildSingleTextClause(clause string) any {
 		}}
 	}
 	return multiMatch
+}
+
+func buildSingleTextClause(clause string) any {
+	aliases, isBrand := PositiveTextAliases(clause)
+	if len(aliases) <= 1 {
+		return buildSingleTextClauseRaw(clause)
+	}
+	clauseLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(clause)))
+	should := make([]any, 0, len(aliases)*2)
+	for _, alias := range aliases {
+		if isBrand {
+			should = append(should, termCaseInsensitive("brands.raw", alias))
+		}
+		if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != clauseLow && IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		should = append(should, map[string]any{"multi_match": map[string]any{
+			"query":    alias,
+			"fields":   textSearchFields,
+			"type":     "cross_fields",
+			"operator": "and",
+		}})
+	}
+	if fields := strings.Fields(clause); len(fields) == 1 {
+		should = append(should, termCaseInsensitive("identifiers", fields[0]))
+	}
+	return map[string]any{"bool": map[string]any{
+		"should":               should,
+		"minimum_should_match": 1,
+	}}
 }

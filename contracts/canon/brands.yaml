@@ -397,8 +397,8 @@ tier_a_brands:
     aliases: [科曼, 科曼医疗, Comen]
     strong_text_aliases: [科曼医疗, Comen]
   - canonical: 赛默飞
-    aliases: [赛默飞, 赛默飞世尔, "Thermo Fisher", ThermoFisher]
-    strong_text_aliases: [赛默飞, 赛默飞世尔, "Thermo Fisher", ThermoFisher]
+    aliases: [赛默飞, 赛默飞世尔, 英潍捷基, Invitrogen, "Thermo Fisher", ThermoFisher]
+    strong_text_aliases: [赛默飞, 赛默飞世尔, 英潍捷基, Invitrogen, "Thermo Fisher", ThermoFisher]
   - canonical: 安捷伦
     aliases: [安捷伦, Agilent]
     strong_text_aliases: [安捷伦, Agilent]
@@ -510,6 +510,18 @@ tier_a_brands:
   - canonical: 壳牌
     aliases: [壳牌, Shell]
     strong_text_aliases: [壳牌, Shell]
+  - canonical: 联塑
+    aliases: [联塑, 中国联塑, 联塑管道, LESSO]
+    strong_text_aliases: [联塑, 中国联塑, 联塑管道]
+  - canonical: 中财管道
+    aliases: [中财管道, 中财]
+    strong_text_aliases: [中财管道]
+  - canonical: 顾地
+    aliases: [顾地, 顾地科技]
+    strong_text_aliases: [顾地科技]
+  - canonical: 金牛管业
+    aliases: [金牛管业, 武汉金牛]
+    strong_text_aliases: [金牛管业]
 
 tier_b_noise:
   auto_include_regions: true

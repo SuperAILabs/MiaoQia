@@ -79,6 +79,8 @@ func initBrands(b *contractcanon.Bundle) {
 			}
 		}
 		brandTierAAliasesByCan[item.Canonical] = ordered
+		canFolded := strings.ToLower(strings.Join(strings.Fields(ToHalfwidthASCII(item.Canonical)), " "))
+		brandTierAExact[canFolded] = item.Canonical
 
 		for _, a := range item.Aliases {
 			folded := strings.ToLower(strings.Join(strings.Fields(ToHalfwidthASCII(a)), " "))

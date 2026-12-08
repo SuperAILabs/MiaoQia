@@ -78,6 +78,8 @@ def _compiled() -> _CompiledBrands:
                 seen_out.add(a)
                 ordered_unique.append(a)
         aliases_by_can[canonical] = tuple(ordered_unique)
+        can_folded = " ".join(to_halfwidth_ascii(canonical).split()).lower()
+        tier_a_exact[can_folded] = canonical
         for a in aliases:
             folded = " ".join(to_halfwidth_ascii(a).split()).lower()
             tier_a_exact[folded] = canonical

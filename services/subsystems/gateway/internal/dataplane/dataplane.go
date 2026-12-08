@@ -24,10 +24,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
+	"github.com/superailabs/miaoqia/services/kernel/canon"
+	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
@@ -651,16 +651,6 @@ func sumSameCurrencyMoney(items []map[string]any) (map[string]any, bool) {
 }
 
 var (
-	dpWinnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*`)
-	dpWinnerPrefixRe       = regexp.MustCompile(`^\s*(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]\s*`)
-	dpWinnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
-	dpOrgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／，,]+|\s*(?:和|与|及)\s*)`)
-	dpOrgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$`)
-	dpOrgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
-	dpEmptyParenSuffixRe   = regexp.MustCompile(`\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$`)
-	dpNonOrgLegalSuffixes  = map[string]bool{
-		"有限合伙": true, "普通合伙": true, "特殊普通合伙": true, "独资企业": true,
-	}
 	dpSMENegatedMarkers = []string{
 		"非专门面向", "不属于专门面向", "不专门面向", "不是专门面向", "未专门面向",
 		"非面向中小企业", "不面向中小企业", "是否专门面向中小企业：否", "是否专门面向中小企业:否",
@@ -683,114 +673,8 @@ var (
 	dpOEMAuthReqNegRe      = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
 )
 
-func dpCleanSplitOrgPart(raw string) string {
-	cleaned := dpWinnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
-	cleaned = dpWinnerCreditSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = dpOrgRoleSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = dpEmptyParenSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
-	cleaned = dpOrgRoleSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = dpEmptyParenSuffixRe.ReplaceAllString(cleaned, "")
-	return strings.TrimSpace(cleaned)
-}
-
-func dpSplitParentheticalConsortium(cleaned string) ([]string, bool) {
-	runes := []rune(cleaned)
-	n := len(runes)
-	if n < 10 {
-		return nil, false
-	}
-	closeCh := runes[n-1]
-	var openCh rune
-	switch closeCh {
-	case '）':
-		openCh = '（'
-	case ')':
-		openCh = '('
-	default:
-		return nil, false
-	}
-	depth := 0
-	openIdx := -1
-	for i := n - 1; i >= 0; i-- {
-		if runes[i] == closeCh {
-			depth++
-		} else if runes[i] == openCh {
-			depth--
-			if depth == 0 {
-				openIdx = i
-				break
-			}
-		}
-	}
-	if openIdx <= 3 {
-		return nil, false
-	}
-	outer := dpCleanSplitOrgPart(string(runes[:openIdx]))
-	innerRaw := strings.TrimSpace(string(runes[openIdx+1 : n-1]))
-	if outer == "" || innerRaw == "" || utf8.RuneCountInString(outer) < 4 || !dpOrgEntityEndRe.MatchString(outer) {
-		return nil, false
-	}
-	rawInners := []string{innerRaw}
-	if dpOrgSuffixSplitRe.MatchString(innerRaw) {
-		rawInners = dpOrgSuffixSplitRe.Split(innerRaw, -1)
-	}
-	var cleanInners []string
-	for _, ri := range rawInners {
-		if strings.TrimSpace(ri) == "" {
-			continue
-		}
-		p := dpCleanSplitOrgPart(ri)
-		if utf8.RuneCountInString(p) < 4 || dpNonOrgLegalSuffixes[p] || !dpOrgEntityEndRe.MatchString(p) {
-			return nil, false
-		}
-		cleanInners = append(cleanInners, p)
-	}
-	if len(cleanInners) == 0 {
-		return nil, false
-	}
-	if len(cleanInners) == 1 {
-		only := cleanInners[0]
-		if strings.HasSuffix(only, "分公司") || strings.HasSuffix(only, "办事处") || strings.HasSuffix(only, "项目部") {
-			return nil, false
-		}
-	}
-	out := make([]string, 0, 1+len(cleanInners))
-	out = append(out, outer)
-	return append(out, cleanInners...), true
-}
-
 func splitConsortiumOrgNames(raw string) []string {
-	var dst []string
-	for _, part := range dpWinnerSplitRe.Split(raw, -1) {
-		cleaned := dpCleanSplitOrgPart(part)
-		if cleaned == "" {
-			continue
-		}
-		if parenSubs, ok := dpSplitParentheticalConsortium(cleaned); ok {
-			dst = append(dst, parenSubs...)
-			continue
-		}
-		if dpOrgSuffixSplitRe.MatchString(cleaned) {
-			subParts := dpOrgSuffixSplitRe.Split(cleaned, -1)
-			var cleanSubs []string
-			allLookOrg := len(subParts) > 1
-			for _, sp := range subParts {
-				subClean := dpCleanSplitOrgPart(sp)
-				if utf8.RuneCountInString(subClean) < 4 || !dpOrgEntityEndRe.MatchString(subClean) {
-					allLookOrg = false
-					break
-				}
-				cleanSubs = append(cleanSubs, subClean)
-			}
-			if allLookOrg {
-				dst = append(dst, cleanSubs...)
-				continue
-			}
-		}
-		dst = append(dst, cleaned)
-	}
-	return dst
+	return canon.SplitConsortiumOrgs(raw)
 }
 
 func cloneBidderWithCleanedName(src map[string]any, cleanName string, stripOrgID bool) map[string]any {
@@ -825,7 +709,9 @@ func normalizeBidRow(entry map[string]any) (string, map[string]any, bool) {
 		}
 		splitNames := splitConsortiumOrgNames(mn)
 		if len(splitNames) == 0 {
-			splitNames = []string{dpCleanSplitOrgPart(mn)}
+			if c := canon.CleanOrgName(mn); c != "" {
+				splitNames = []string{c}
+			}
 		}
 		multi := len(splitNames) > 1
 		for _, sn := range splitNames {
@@ -845,7 +731,9 @@ func normalizeBidRow(entry map[string]any) (string, map[string]any, bool) {
 	if trimmed != "" {
 		names := splitConsortiumOrgNames(trimmed)
 		if len(names) == 0 {
-			names = []string{dpCleanSplitOrgPart(trimmed)}
+			if c := canon.CleanOrgName(trimmed); c != "" {
+				names = []string{c}
+			}
 		}
 		useMemberLead := false
 		if len(names) == 1 && len(memberItems) > 0 {

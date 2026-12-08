@@ -55,7 +55,7 @@ def _notice_base(*, notice_type: str, fact_id: str | None = None, version: int =
 
 
 def test_domain_normalization_and_profile_keys():
-    assert normalize_org_name("  联硕电脑（重庆）　有限公司 ") == "联硕电脑(重庆) 有限公司"
+    assert normalize_org_name("  联硕电脑（重庆）　有限公司 ") == "联硕电脑(重庆)有限公司"
     assert normalize_org_name("联硕电脑（重庆）有限公司") == "联硕电脑(重庆)有限公司"
     assert profile_key_for("联硕电脑（重庆）有限公司", USCC_A) == (f"uscc:{USCC_A}", "uscc")
     assert profile_key_for("联硕电脑（重庆）有限公司", None) == ("name:联硕电脑(重庆)有限公司", "name_only")

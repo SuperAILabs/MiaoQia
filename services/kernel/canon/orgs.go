@@ -13,6 +13,7 @@ const MaxOrgNameBytes = 1024
 
 var (
 	orgJunkHeaders          map[string]bool
+	orgBareGenericSuffixes  map[string]bool
 	orgNonOrgLegalSuffixes  map[string]bool
 	orgEsealRe              *regexp.Regexp
 	orgGluedClauseRe        *regexp.Regexp
@@ -30,6 +31,7 @@ var (
 	orgNoConsortiumSuffixRe *regexp.Regexp
 	orgBidForProjectRe      *regexp.Regexp
 	orgSuffixSplitRe        *regexp.Regexp
+	orgDashSplitRe          *regexp.Regexp
 	orgSpaceColonRe         = regexp.MustCompile(`[\s：:]+`)
 	orgAliasGroupsByKey     map[string][]string
 )
@@ -91,6 +93,10 @@ func initOrgs(b *contractcanon.Bundle) {
 	for _, h := range cfg.JunkHeaders {
 		orgJunkHeaders[h] = true
 	}
+	orgBareGenericSuffixes = make(map[string]bool, len(cfg.BareGenericSuffixes))
+	for _, s := range cfg.BareGenericSuffixes {
+		orgBareGenericSuffixes[s] = true
+	}
 	orgNonOrgLegalSuffixes = make(map[string]bool, len(cfg.NonOrgLegalFormSuffixes))
 	for _, s := range cfg.NonOrgLegalFormSuffixes {
 		orgNonOrgLegalSuffixes[s] = true
@@ -112,6 +118,7 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgNoConsortiumSuffixRe = regexp.MustCompile(p["no_consortium_suffix_pattern"])
 	orgBidForProjectRe = regexp.MustCompile(p["bid_for_project_suffix_pattern"])
 	orgSuffixSplitRe = regexp.MustCompile(p["org_suffix_split_pattern"])
+	orgDashSplitRe = regexp.MustCompile(p["org_dash_split_pattern"])
 
 	orgAliasGroupsByKey = make(map[string][]string, len(cfg.CanonicalOrgAliases)*3)
 	for _, entry := range cfg.CanonicalOrgAliases {
@@ -200,6 +207,14 @@ func IsJunkOrg(raw string) bool {
 	return isJunkOrgSurface(cleanOrgSurface(raw))
 }
 
+// IsBareGenericOrgSuffix returns true iff raw is a standalone generic org suffix (e.g. 人民医院).
+func IsBareGenericOrgSuffix(raw string) bool {
+	ensureInit()
+	cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(StripCJKInnerSpaces(raw), "【"), "】"))
+	compact := orgSpaceColonRe.ReplaceAllString(cleaned, "")
+	return orgBareGenericSuffixes[compact]
+}
+
 // CleanOrgName cleans and normalizes an organization name; returns "" if junk.
 func CleanOrgName(raw string) string {
 	ensureInit()
@@ -224,9 +239,14 @@ func OrgMatchKey(raw string) string {
 
 func splitCleanPart(raw string) string {
 	s := orgWinnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
+	s = trimUnbalancedBrackets(cleanOrgSurface(s))
+	s = orgWinnerPrefixRe.ReplaceAllString(s, "")
+	s = orgBidForProjectRe.ReplaceAllString(s, "")
 	s = orgCreditSuffixRe.ReplaceAllString(s, "")
 	s = orgRoleSuffixRe.ReplaceAllString(s, "")
 	s = orgEmptyParenSuffixRe.ReplaceAllString(s, "")
+	s = orgNoConsortiumSuffixRe.ReplaceAllString(s, "")
+	s = trimUnbalancedBrackets(cleanOrgSurface(s))
 	if strings.HasSuffix(s, "联合体") {
 		s = strings.TrimSpace(strings.TrimSuffix(s, "联合体"))
 	}
@@ -269,25 +289,40 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 	}
 	outer := splitCleanPart(string(runes[:openIdx]))
 	inner := strings.TrimSpace(string(runes[openIdx+1 : n-1]))
-	if orgNonOrgLegalSuffixes[inner] {
+	if outer == "" || inner == "" || orgNonOrgLegalSuffixes[inner] {
 		return nil, false
 	}
-	if outer == "" || isJunkOrgSurface(outer) {
+	if utf8.RuneCountInString(outer) < 4 || !orgEntityEndRe.MatchString(outer) || isJunkOrgSurface(outer) {
 		return nil, false
 	}
-	var innerParts []string
-	for _, seg := range orgWinnerSplitRe.Split(inner, -1) {
-		if cand := splitCleanPart(seg); cand != "" && !isJunkOrgSurface(cand) {
-			innerParts = append(innerParts, cand)
+	rawInners := []string{inner}
+	if orgSuffixSplitRe.MatchString(inner) {
+		rawInners = orgSuffixSplitRe.Split(inner, -1)
+	}
+	var cleanInners []string
+	for _, seg := range rawInners {
+		if strings.TrimSpace(seg) == "" {
+			continue
+		}
+		cand := splitCleanPart(seg)
+		if utf8.RuneCountInString(cand) < 4 || orgNonOrgLegalSuffixes[cand] || !orgEntityEndRe.MatchString(cand) || isJunkOrgSurface(cand) {
+			return nil, false
+		}
+		cleanInners = append(cleanInners, cand)
+	}
+	if len(cleanInners) == 0 {
+		return nil, false
+	}
+	if len(cleanInners) == 1 {
+		only := cleanInners[0]
+		if strings.HasSuffix(only, "分公司") || strings.HasSuffix(only, "办事处") || strings.HasSuffix(only, "项目部") {
+			return nil, false
 		}
 	}
-	if len(innerParts) < 2 && len(innerParts) == 1 && innerParts[0] == inner {
-		return nil, false
-	}
-	out := make([]string, 0, len(innerParts)+1)
-	seen := make(map[string]bool, len(innerParts)+1)
-	for _, cand := range append([]string{outer}, innerParts...) {
-		if cand != "" && !isJunkOrgSurface(cand) && !seen[cand] {
+	out := make([]string, 0, len(cleanInners)+1)
+	seen := make(map[string]bool, len(cleanInners)+1)
+	for _, cand := range append([]string{outer}, cleanInners...) {
+		if cand != "" && !seen[cand] {
 			seen[cand] = true
 			out = append(out, cand)
 		}
@@ -325,24 +360,55 @@ func SplitConsortiumOrgs(raw string) []string {
 			}
 			continue
 		}
-		subParts := orgSuffixSplitRe.Split(cleaned, -1)
-		validMulti := len(subParts) > 1
-		if validMulti {
+		if orgSuffixSplitRe.MatchString(cleaned) {
+			subParts := orgSuffixSplitRe.Split(cleaned, -1)
+			var cleanSubs []string
+			validMulti := true
+			nonEmpty := 0
 			for _, p := range subParts {
-				trimmed := strings.TrimSpace(p)
-				if trimmed == "" || isJunkOrgSurface(trimmed) || !orgEntityEndRe.MatchString(trimmed) {
+				if strings.TrimSpace(p) == "" {
+					continue
+				}
+				nonEmpty++
+				sc := splitCleanPart(p)
+				if utf8.RuneCountInString(sc) < 4 || !orgEntityEndRe.MatchString(sc) || isJunkOrgSurface(sc) {
 					validMulti = false
 					break
 				}
+				cleanSubs = append(cleanSubs, sc)
+			}
+			if validMulti && nonEmpty > 1 {
+				for _, sc := range cleanSubs {
+					add(sc)
+				}
+				continue
 			}
 		}
-		if validMulti {
-			for _, p := range subParts {
-				add(strings.TrimSpace(p))
+		if orgDashSplitRe.MatchString(cleaned) {
+			dashParts := orgDashSplitRe.Split(cleaned, -1)
+			var cleanDash []string
+			validDash := true
+			nonEmpty := 0
+			for _, p := range dashParts {
+				if strings.TrimSpace(p) == "" {
+					continue
+				}
+				nonEmpty++
+				sc := splitCleanPart(p)
+				if utf8.RuneCountInString(sc) < 4 || !orgEntityEndRe.MatchString(sc) || isJunkOrgSurface(sc) {
+					validDash = false
+					break
+				}
+				cleanDash = append(cleanDash, sc)
 			}
-		} else {
-			add(cleaned)
+			if validDash && nonEmpty > 1 {
+				for _, sc := range cleanDash {
+					add(sc)
+				}
+				continue
+			}
 		}
+		add(cleaned)
 	}
 	return out
 }

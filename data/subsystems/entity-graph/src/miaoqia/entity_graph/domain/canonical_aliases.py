@@ -92,12 +92,12 @@ def curated_canonical_aliases() -> list[CanonicalAlias]:
     for spec in bundle["brands"]["tier_a_brands"]:
         canonical = spec["canonical"]
         c_key = canonical.lower()
-        for alias in spec["aliases"]:
-            anorm = normalize_alias_key("brand", alias)
+        for surface in [canonical, *spec["aliases"]]:
+            anorm = normalize_alias_key("brand", surface)
             _add(CanonicalAlias(
                 entity_kind="brand",
                 alias_norm=anorm,
-                alias_raw=alias,
+                alias_raw=surface,
                 canonical_key=c_key,
                 canonical_name=canonical,
                 origin="curated_yaml",

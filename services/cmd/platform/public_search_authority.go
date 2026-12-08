@@ -17,6 +17,7 @@ import (
 
 	"github.com/superailabs/miaoqia/services/contracts"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
+	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/search"
@@ -687,67 +688,8 @@ func isSixDigits(s string) bool {
 	return true
 }
 
-var sourceFallbackRegion = map[string]string{
-	"anhui-ggzy-construction":               "340000",
-	"anhui-government-procurement-spa":      "340000",
-	"beijing-ccgp":                          "110000",
-	"beijing-ggzy":                          "110000",
-	"changzhou-ggzy":                        "320400",
-	"chongqing-ggzy-trade-014":              "500000",
-	"fudan-cggg":                            "310000",
-	"guangxi-government-procurement":        "450000",
-	"guizhou-government-procurement":        "520000",
-	"hefei-ggzy-engineer":                   "340100",
-	"henan-ggzy-homepage-direct":            "410000",
-	"henan-government-procurement-home":     "410000",
-	"hubei-ggzy-construction":               "420000",
-	"hubei-government-procurement-homepage": "420000",
-	"hunan-ggzy-construction":               "430000",
-	"hunan-government-procurement":          "430000",
-	"jiangsu-ggzy-construction":             "320000",
-	"jiangxi-ggzy-announcements":            "360000",
-	"js-218-206-153-6-trade":                "320000",
-	"jsjyztb-web-list":                      "320623",
-	"luzhou-ggzy-tzgg":                      "510500",
-	"nanjing-ggzy":                          "320100",
-	"scbid-zbxx":                            "510000",
-	"shaanxi-ggzy-construction":             "610000",
-	"shaanxi-government-procurement":        "610000",
-	"shanghai-government-procurement":       "310000",
-	"shanxi-government-procurement":         "140000",
-	"shanxi-prec":                           "140000",
-	"shenzhen-ggzy":                         "440300",
-	"shijiazhuang-ggzy-construction":        "130100",
-	"sichuan-ggzy-construction":             "510000",
-	"suzhou-ggzy-trade":                     "320500",
-	"tibet-ggzy-construction":               "540000",
-	"tibet-government-procurement-home":     "540000",
-	"xinjiang-ggzy-construction":            "650000",
-	"xinjiang-government-procurement-home":  "650000",
-	"xuzhou-ggzy":                           "320300",
-	"ygcgfwpt-transaction":                  "361100",
-	"zhejiang-ggzy":                         "330000",
-	"zhejiang-government-procurement":       "330000",
-}
-
 func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
-	var pubSources []string
-	for _, tag := range rightsTags {
-		if sid, ok := strings.CutPrefix(tag, "public:"); ok && sid != "" {
-			pubSources = append(pubSources, sid)
-		}
-	}
-	fallback := ""
-	if len(pubSources) == 1 {
-		fallback = sourceFallbackRegion[pubSources[0]]
-	}
-	if code := strings.TrimSpace(raw); code != "" {
-		if fallback != "" && isSixDigits(code) && isSixDigits(fallback) && code[:2] != fallback[:2] {
-			return fallback
-		}
-		return code
-	}
-	return fallback
+	return canon.EffectiveRegionCode(raw, "", rightsTags)
 }
 
 func (f publicFactFields) effectiveRegionCode() string {
@@ -774,11 +716,6 @@ var (
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
-	pureGuardEscortTitleRe     = regexp.MustCompile(`(?:保安(?:人员|力量)?|门卫|门岗|巡逻|护卫|特勤|秩序维护)(?:服务|外包|驻点|看护|执勤|项目|采购)?|保安看护|专案保安|保安执勤|校园保安|医院保安|安保外包|安保项目|安保人员|安保力量|校园安保|安全保卫|人防服务|治安巡防|值守服务|安检服务|安检人员|物业[（(]?(?:安保|保安|保洁)[）)]?服务|安保服务|武装押运|押运寄库|守押|押运|警服|制服|被装|劳务外包|劳保用品|后勤(?:保障|管理)?服务?|后勤外包|校园消防|消防外包|消控室(?:值守|运维|服务)?|消防设施(?:年度)?(?:检测|维保)|消防维保|消防器材|灭火器|微型消防站|防雷检测|物业服务|物业管理|保洁服务|保洁外包`)
-	itWeakCurrentCueRe         = regexp.MustCompile(`视频监控|安防监控|监控系统|摄像|门禁系统|门禁|道闸|安检仪|安检设备|安保设施|安防设施|弱电工程|弱电系统|弱电|信息系统|软件系统|软件采购|软件开发|智能化系统|智能化工程|信息化|服务器|交换机|网络设备|网络安全|等保|信创|大数据|云平台|安防设备|指挥中心|机房`)
-	nonMedicalEquipmentTitleRe      = regexp.MustCompile(`(?:工业|显微|纳米)\s*CT|无损检测|(?:工业|超导)\s*X\s*射线|X\s*射线(?:探伤|衍射|光电子|能谱|荧光|晶体)|同步辐射|激光平台|激光加工|激光切割|激光焊接|激光清洗|(?:金属|水质|烟气|尾气|气体).{0,4}分析仪|动物防疫|动物疫病|兽用|兽医|畜牧(?:防疫|局|站|场|中心)?|动物医院|宠物医院|动物诊疗|超声波?(?:水表|液位计|物位计|测厚|测距|热量表|燃气表|风速|雷达|清洗|流量|探伤|焊接|破碎|萃取)|机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?`)
-	unconditionalNonMedicalTitleRe = regexp.MustCompile(`机房屏蔽|屏蔽工程|射线防护(?:工程|改造|施工)?`)
-	clinicalMedicalCueRe           = regexp.MustCompile(`医疗|医用|临床|病理|放疗|放射科|影像科|体检`)
 	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检`)
 	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
 	epcTailServiceRe           = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
@@ -1106,308 +1043,27 @@ func (f publicFactFields) deriveAwardCNY() (float64, bool) {
 	return quantizeCNYRat(finalRat)
 }
 
-var junkOrgHeaders = map[string]bool{
-	"名称": true, "单位名称": true, "机构名称": true, "企业名称": true, "公司名称": true,
-	"采购人": true, "采购人名称": true, "采购单位": true, "采购单位名称": true,
-	"招标人": true, "招标人名称": true, "招标单位": true, "招标单位名称": true,
-	"发包人": true, "发包人名称": true, "建设单位": true, "建设单位名称": true, "甲方": true, "甲方名称": true,
-	"代理机构": true, "代理机构名称": true, "采购代理机构": true, "采购代理机构名称": true, "招标代理机构": true,
-	"供应商": true, "供应商名称": true, "中标人": true, "中标人名称": true, "中标单位": true, "中标单位名称": true,
-	"中标供应商": true, "中标供应商名称": true, "成交供应商": true, "成交供应商名称": true, "成交人": true, "成交单位": true, "拟中标人": true,
-	"投标人": true, "投标人名称": true, "报价人": true, "报价人名称": true, "候选人": true, "候选人名称": true,
-	"中标价格": true, "中标金额": true, "成交金额": true, "投标报价": true, "中标价": true, "成交价": true, "大写中标价格": true, "中标总价": true,
-	"响应报价": true, "评审价": true, "投标总价": true,
-	"项目经理": true, "项目负责人": true, "工期": true, "工期（天）": true, "工期/交货期": true, "交货期": true, "质量标准": true,
-	"统一社会信用代码": true, "信用代码": true,
-	"包号": true, "包件号": true, "标段": true, "标段号": true, "标段名称": true, "分包号": true,
-	"包名称": true, "包件名称": true, "标包名称": true, "分包名称": true, "标段（包）名称": true,
-	"项目名称": true, "物资名称": true, "货物名称": true, "设备名称": true, "产品名称": true, "标的名称": true, "服务名称": true,
-	"联系地址": true, "联系方式": true, "联系人": true, "地址": true, "供应商地址": true, "中标供应商地址": true, "成交供应商地址": true, "候选人地址": true, "投标人地址": true,
-	"电话": true, "邮编": true, "备注": true, "序号": true, "排名": true, "合计": true, "小计": true,
-	"预计需求金额": true, "预计需求金额（万元）": true, "预计需求金额(万元)": true, "预算金额": true,
-	"投标报价（元）": true, "投标报价(元)": true, "质量目标": true, "环保目标（如有）": true, "安全目标（如有）": true, "工期（日历天）": true, "详细评": true,
-	"工程总承包项目经理": true, "设计项目负责人": true, "施工项目负责人": true, "技术负责人": true, "施工员": true, "质量员": true, "材料员": true, "资料员": true, "安全员": true,
-	"职务": true, "岗位": true, "姓名": true, "职称": true, "专业": true, "执业资格": true, "证书编号": true, "注册编号": true, "资格证书": true, "拟派项目经理": true, "总监理工程师": true,
-}
-
-var (
-	gluedOrgClauseRe     = regexp.MustCompile(`\s+(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:招标|采购)?(?:项目名称|项目编号|项目概况|项目基本情况|联系方式|联系地址|联系方法)[：:].*$`)
-	esealPlaceholderRe   = regexp.MustCompile(`&&&[^&\n]{1,40}&&&`)
-	gluedPhoneRe         = regexp.MustCompile(`(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})`)
-	orgEntityAnchorRe    = regexp.MustCompile(`(?:公司|集团|医院|局|委员会|中心|大学|学院|研究院|厂|学校|政府)(?:[（(][^（()）]{1,24}[）)])?[、，,]`)
-	junkOrgInvalidRe     = regexp.MustCompile(`详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空【】\[\]()（）<>＜＞]+$|^第[一二三四五六七八九十\d]+(?:中标|成交)?候选人$|^(?:中标|成交)候选人$|^联合体(?:牵头人|牵头单位|牵头方|成员|成员单位|成员方|单位)?$|^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$|综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外|^(?:投标报价|响应报价|质量目标|环保目标|安全目标|工期|投标人资质|投标人安全生产|工程总承包项目经理|设计项目负责人|施工项目负责人|技术负责人|施工员|质量员|材料员|资料员|安全员|职务|岗位|姓名|职称|专业|执业资格|证书编号|注册编号|资格证书|拟派项目经理|总监理工程师|中标供应商地址|成交供应商地址|候选人地址|投标人地址|详细评)(?:[（(].*[）)])?$`)
-	junkOrgClauseRe      = regexp.MustCompile(`^\s*(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)|^(?:名\s*称|单\s*位|地\s*址|联\s*系|法定代表|项目编号|中标金额|成交金额|预计需求金额)\s*[：:]`)
-	junkOrgProseRe       = regexp.MustCompile(`[。；！？]|本项目|本次招标|本次采购|预计需求金额|须满足|不接受联合体|进行公开招标|具备.{0,6}(?:招标|采购)条件|请潜在投标人|潜在投标人|详见(?:招标|采购)文件`)
-	winnerSplitRe        = regexp.MustCompile(`[；;]+|(?:\s*[，,、]\s*|[（(])?(?:[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?)\s*[：:]\s*`)
-	winnerPrefixRe       = regexp.MustCompile(`^\s*(?:【联合体】|\[联合体\]|联合体[：:]?\s*|[（(]?(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*|单位)[）)]?|第[一二三四五六七八九十\d]+(?:中标|成交)?候选人|(?:中标|成交)?候选人|中标人|成交人)\s*[：:]?\s*`)
-	winnerCreditSuffixRe = regexp.MustCompile(`\s*[（(]\s*(?:统一社会信用代码|统一信用代码|社会信用代码|组织机构代码)\s*[：:]?\s*[0-9A-Za-z-]+\s*[）)]\s*$`)
-	orgSuffixSplitRe     = regexp.MustCompile(`(?:[、/／，,]+|\s*(?:和|与|及)\s*)`)
-	orgDashSplitRe       = regexp.MustCompile(`[-—]+`)
-	bidForProjectSuffix  = regexp.MustCompile(`\s*对项目[A-Za-z0-9_-]+投标\s*$`)
-	orgRoleSuffixRe      = regexp.MustCompile(`\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|牵头方|成员(?:单位|方|名称)?\s*[0-9一二三四五六七八九十]*)\s*[）)]\s*$`)
-	orgEntityEndRe       = regexp.MustCompile(`(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|部|队|站|馆|社|处|学校|中学|小学|委员会|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$`)
-	emptyParenSuffixRe   = regexp.MustCompile(`\s*[（(]\s*[/／、，,\-—]*\s*[）)]\s*$`)
-	noConsortiumSuffixRe = regexp.MustCompile(`\s*[（(]\s*无联合体\s*[）)]\s*$`)
-)
-
-var nonOrgLegalFormSuffixes = map[string]bool{
-	"有限合伙":   true,
-	"普通合伙":   true,
-	"特殊普通合伙": true,
-	"独资企业":   true,
-}
-
-func stripGluedOrgTail(s string) string {
-	cleaned := esealPlaceholderRe.ReplaceAllString(s, "")
-	cleaned = strings.TrimSpace(gluedOrgClauseRe.ReplaceAllString(cleaned, ""))
-	if gluedPhoneRe.MatchString(cleaned) {
-		if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
-			_, sepSize := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
-			cleaned = strings.TrimSpace(cleaned[:loc[1]-sepSize])
-		}
-	}
-	return cleaned
-}
-
-func trimUnbalancedBrackets(s string) string {
-	s = strings.TrimSpace(s)
-	for _, pair := range [][2]string{{"<", ">"}, {"＜", "＞"}} {
-		for strings.HasPrefix(s, pair[0]) && strings.HasSuffix(s, pair[1]) && len(s) >= len(pair[0])+len(pair[1]) {
-			s = strings.TrimSpace(s[len(pair[0]) : len(s)-len(pair[1])])
-		}
-	}
-	for _, pair := range [][2]rune{{'【', '】'}, {'（', '）'}, {'(', ')'}} {
-		openCh, closeCh := string(pair[0]), string(pair[1])
-		for strings.HasSuffix(s, closeCh) && strings.Count(s, closeCh) > strings.Count(s, openCh) {
-			s = strings.TrimSpace(strings.TrimSuffix(s, closeCh))
-		}
-		for strings.HasPrefix(s, openCh) && strings.Count(s, openCh) > strings.Count(s, closeCh) {
-			s = strings.TrimSpace(strings.TrimPrefix(s, openCh))
-		}
-	}
-	return strings.TrimSpace(s)
-}
-
-func collapseCJKSingleSpaces(s string) string {
-	runes := []rune(s)
-	out := make([]rune, 0, len(runes))
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == ' ' || r == '\t' || r == '\u3000' {
-			if len(out) > 0 && unicode.Is(unicode.Han, out[len(out)-1]) {
-				j := i + 1
-				for j < len(runes) && (runes[j] == ' ' || runes[j] == '\t' || runes[j] == '\u3000') {
-					j++
-				}
-				if j < len(runes) && unicode.Is(unicode.Han, runes[j]) {
-					i = j - 1
-					continue
-				}
-			}
-		}
-		out = append(out, r)
-	}
-	return string(out)
-}
-
 func normalizeOrgText(raw string) string {
-	cleaned := trimUnbalancedBrackets(stripGluedOrgTail(raw))
-	cleaned = strings.TrimSpace(noConsortiumSuffixRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(collapseCJKSingleSpaces(cleaned))
-	return trimUnbalancedBrackets(cleaned)
+	return canon.CleanOrgName(raw)
 }
 
 func isJunkOrgName(raw string) bool {
-	cleaned := normalizeOrgText(raw)
-	if cleaned == "" || len(cleaned) > 1024 || utf8.RuneCountInString(cleaned) < 2 {
-		return true
-	}
-	if junkOrgInvalidRe.MatchString(cleaned) || junkOrgClauseRe.MatchString(cleaned) || junkOrgProseRe.MatchString(cleaned) {
-		return true
-	}
-	if strings.ContainsAny(cleaned, "\r\n") {
-		return true
-	}
-	compact := strings.Map(func(r rune) rune {
-		if r == ' ' || r == '\t' || r == '　' || r == '：' || r == ':' {
-			return -1
-		}
-		return r
-	}, cleaned)
-	if junkOrgHeaders[compact] {
-		return true
-	}
-	if utf8.RuneCountInString(cleaned) > 80 && !orgEntityEndRe.MatchString(cleaned) {
-		return true
-	}
-	return false
+	return canon.IsJunkOrg(raw)
 }
 
 func safeOrgName(org *publicOrgField) string {
 	if org == nil {
 		return ""
 	}
-	cleaned := normalizeOrgText(org.NameRaw)
-	if isJunkOrgName(cleaned) {
-		return ""
-	}
-	return cleaned
-}
-
-func cleanSplitOrgPart(raw string) string {
-	cleaned := winnerPrefixRe.ReplaceAllString(strings.TrimSpace(raw), "")
-	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
-	cleaned = winnerPrefixRe.ReplaceAllString(cleaned, "")
-	cleaned = bidForProjectSuffix.ReplaceAllString(cleaned, "")
-	cleaned = winnerCreditSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = emptyParenSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = noConsortiumSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = trimUnbalancedBrackets(stripGluedOrgTail(cleaned))
-	// Strip stray wrapper words around consortium member delimiters like "... （"
-	cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, "联合体"))
-	cleaned = orgRoleSuffixRe.ReplaceAllString(cleaned, "")
-	cleaned = emptyParenSuffixRe.ReplaceAllString(cleaned, "")
-	return normalizeOrgText(cleaned)
-}
-
-func splitParentheticalConsortium(cleaned string) ([]string, bool) {
-	runes := []rune(cleaned)
-	n := len(runes)
-	if n < 10 {
-		return nil, false
-	}
-	closeCh := runes[n-1]
-	var openCh rune
-	switch closeCh {
-	case '）':
-		openCh = '（'
-	case ')':
-		openCh = '('
-	default:
-		return nil, false
-	}
-	depth := 0
-	openIdx := -1
-	for i := n - 1; i >= 0; i-- {
-		if runes[i] == closeCh {
-			depth++
-		} else if runes[i] == openCh {
-			depth--
-			if depth == 0 {
-				openIdx = i
-				break
-			}
-		}
-	}
-	if openIdx <= 3 {
-		return nil, false
-	}
-	outer := cleanSplitOrgPart(string(runes[:openIdx]))
-	innerRaw := strings.TrimSpace(string(runes[openIdx+1 : n-1]))
-	if outer == "" || innerRaw == "" {
-		return nil, false
-	}
-	if utf8.RuneCountInString(outer) < 4 || !orgEntityEndRe.MatchString(outer) || isJunkOrgName(outer) {
-		return nil, false
-	}
-	var rawInners []string
-	if orgSuffixSplitRe.MatchString(innerRaw) {
-		rawInners = orgSuffixSplitRe.Split(innerRaw, -1)
-	} else {
-		rawInners = []string{innerRaw}
-	}
-	var cleanInners []string
-	for _, ri := range rawInners {
-		if strings.TrimSpace(ri) == "" {
-			continue
-		}
-		p := cleanSplitOrgPart(ri)
-		if utf8.RuneCountInString(p) < 4 || nonOrgLegalFormSuffixes[p] || !orgEntityEndRe.MatchString(p) || isJunkOrgName(p) {
-			return nil, false
-		}
-		cleanInners = append(cleanInners, p)
-	}
-	if len(cleanInners) == 0 {
-		return nil, false
-	}
-	if len(cleanInners) == 1 {
-		only := cleanInners[0]
-		if strings.HasSuffix(only, "分公司") || strings.HasSuffix(only, "办事处") || strings.HasSuffix(only, "项目部") {
-			return nil, false
-		}
-	}
-	out := make([]string, 0, 1+len(cleanInners))
-	out = append(out, outer)
-	out = append(out, cleanInners...)
-	return out, true
+	return canon.CleanOrgName(org.NameRaw)
 }
 
 func appendSplitOrgNames(dst []string, raw string) []string {
-	for _, part := range winnerSplitRe.Split(raw, -1) {
-		cleaned := cleanSplitOrgPart(part)
-		if cleaned == "" {
-			continue
-		}
-		if parenSubs, ok := splitParentheticalConsortium(cleaned); ok {
-			dst = append(dst, parenSubs...)
-			continue
-		}
-		if orgSuffixSplitRe.MatchString(cleaned) {
-			subParts := orgSuffixSplitRe.Split(cleaned, -1)
-			var cleanSubs []string
-			allLookOrg := len(subParts) > 1
-			for _, sp := range subParts {
-				subClean := cleanSplitOrgPart(sp)
-				if utf8.RuneCountInString(subClean) < 4 || !orgEntityEndRe.MatchString(subClean) || isJunkOrgName(subClean) {
-					allLookOrg = false
-					break
-				}
-				cleanSubs = append(cleanSubs, subClean)
-			}
-			if allLookOrg {
-				dst = append(dst, cleanSubs...)
-				continue
-			}
-		}
-		if orgDashSplitRe.MatchString(cleaned) {
-			dashParts := orgDashSplitRe.Split(cleaned, -1)
-			var cleanDash []string
-			allLookOrg := len(dashParts) > 1
-			for _, dp := range dashParts {
-				subClean := cleanSplitOrgPart(dp)
-				if utf8.RuneCountInString(subClean) < 4 || !orgEntityEndRe.MatchString(subClean) || isJunkOrgName(subClean) {
-					allLookOrg = false
-					break
-				}
-				cleanDash = append(cleanDash, subClean)
-			}
-			if allLookOrg {
-				dst = append(dst, cleanDash...)
-				continue
-			}
-		}
-		if !isJunkOrgName(cleaned) {
-			dst = append(dst, cleaned)
-		}
-	}
-	return dst
+	return append(dst, canon.SplitConsortiumOrgs(raw)...)
 }
 
 func normalizeSearchText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch {
-		case r >= 0xFF01 && r <= 0xFF5E:
-			b.WriteRune(r - 0xFEE0)
-		case r == 0x3000:
-			b.WriteByte(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return strings.ToLower(b.String())
+	return strings.ToLower(canon.ToHalfwidthASCII(s))
 }
 
 func bidResultOrgNames(br publicBidResultFields) (names []string, usccs []string) {
@@ -1582,7 +1238,95 @@ func cjkTokensMatchAny(fields []string, query string) bool {
 	return true
 }
 
+func exactBrandSliceContains(brands []string, target string) bool {
+	targetLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(target)))
+	if targetLow == "" {
+		return false
+	}
+	for _, b := range brands {
+		if strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(b))) == targetLow {
+			return true
+		}
+	}
+	return false
+}
+
+func evalAuthorityTextExpr(node *search.TextExprNode, negated bool, baseFields, singleTokenExtraFields, brandFields []string) bool {
+	if node == nil {
+		return true
+	}
+	switch node.Op {
+	case "term":
+		fields := baseFields
+		if len(singleTokenExtraFields) > 0 {
+			fields = append(append([]string(nil), baseFields...), singleTokenExtraFields...)
+		}
+		if negated {
+			return tokensMatchAny(fields, node.Value)
+		}
+		valLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(node.Value)))
+		aliases, isBrand := search.PositiveTextAliases(node.Value)
+		for _, alias := range aliases {
+			if isBrand && exactBrandSliceContains(brandFields, alias) {
+				return true
+			}
+			isLiteral := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(alias))) == valLow
+			if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
+				continue
+			}
+			if tokensMatchAny(fields, alias) {
+				return true
+			}
+		}
+		return false
+	case "phrase":
+		if negated {
+			return phraseMatchesAny(baseFields, node.Value)
+		}
+		valLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(node.Value)))
+		aliases, isBrand := search.PositiveTextAliases(node.Value)
+		for _, alias := range aliases {
+			if isBrand && exactBrandSliceContains(brandFields, alias) {
+				return true
+			}
+			isLiteral := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(alias))) == valLow
+			if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
+				continue
+			}
+			if phraseMatchesAny(baseFields, alias) {
+				return true
+			}
+		}
+		return false
+	case "not":
+		if len(node.Children) == 0 {
+			return true
+		}
+		return !evalAuthorityTextExpr(node.Children[0], true, baseFields, singleTokenExtraFields, brandFields)
+	case "and":
+		for _, ch := range node.Children {
+			if !evalAuthorityTextExpr(ch, negated, baseFields, singleTokenExtraFields, brandFields) {
+				return false
+			}
+		}
+		return true
+	case "or":
+		for _, ch := range node.Children {
+			if evalAuthorityTextExpr(ch, negated, baseFields, singleTokenExtraFields, brandFields) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func textQueryMatches(baseFields, singleTokenExtraFields []string, raw string) bool {
+	return textQueryMatchesWithBrands(baseFields, singleTokenExtraFields, nil, raw)
+}
+
+func textQueryMatchesWithBrands(baseFields, singleTokenExtraFields, brandFields []string, raw string) bool {
 	root, err := search.ParseTextExpr(raw)
 	if err != nil {
 		return false
@@ -1590,25 +1334,7 @@ func textQueryMatches(baseFields, singleTokenExtraFields []string, raw string) b
 	if root == nil {
 		return true
 	}
-	var allFields []string
-	getAllFields := func() []string {
-		if allFields == nil {
-			allFields = make([]string, 0, len(baseFields)+len(singleTokenExtraFields))
-			allFields = append(allFields, baseFields...)
-			allFields = append(allFields, singleTokenExtraFields...)
-		}
-		return allFields
-	}
-	return search.EvalTextExpr(root, func(value string, isPhrase bool) bool {
-		fields := baseFields
-		if len(singleTokenExtraFields) > 0 {
-			fields = getAllFields()
-		}
-		if isPhrase {
-			return phraseMatchesAny(fields, value)
-		}
-		return tokensMatchAny(fields, value)
-	})
+	return evalAuthorityTextExpr(root, false, baseFields, singleTokenExtraFields, brandFields)
 }
 
 func tokensMatchAny(fields []string, query string) bool {
@@ -1655,11 +1381,48 @@ func phraseMatchesAny(fields []string, phrase string) bool {
 	return false
 }
 
+func matchExpandedPositiveKeyword(fields, brandFields []string, kw string) bool {
+	kwLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(kw)))
+	aliases, isBrand := search.PositiveTextAliases(kw)
+	for _, alias := range aliases {
+		if isBrand && exactBrandSliceContains(brandFields, alias) {
+			return true
+		}
+		isLiteral := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(alias))) == kwLow
+		if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		if phraseMatchesAny(fields, alias) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchExpandedTitleKeyword(titleFields []string, kw string) bool {
+	kwLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(kw)))
+	aliases, _ := search.PositiveTextAliases(kw)
+	for _, alias := range aliases {
+		isLiteral := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(alias))) == kwLow
+		if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
+			continue
+		}
+		if phraseMatchesAny(titleFields, alias) {
+			return true
+		}
+	}
+	return false
+}
+
 func keywordFiltersMatch(fields, titleFields []string, q searchapi.PublicQuery) bool {
+	return keywordFiltersMatchWithBrands(fields, titleFields, nil, q)
+}
+
+func keywordFiltersMatchWithBrands(fields, titleFields, brandFields []string, q searchapi.PublicQuery) bool {
 	if len(q.TitleKeywords) > 0 {
 		matched := false
 		for _, kw := range q.TitleKeywords {
-			if phraseMatchesAny(titleFields, kw) {
+			if matchExpandedTitleKeyword(titleFields, kw) {
 				matched = true
 				break
 			}
@@ -1671,7 +1434,7 @@ func keywordFiltersMatch(fields, titleFields []string, q searchapi.PublicQuery) 
 	if len(q.KeywordsAny) > 0 {
 		matched := false
 		for _, kw := range q.KeywordsAny {
-			if phraseMatchesAny(fields, kw) {
+			if matchExpandedPositiveKeyword(fields, brandFields, kw) {
 				matched = true
 				break
 			}
@@ -1681,7 +1444,7 @@ func keywordFiltersMatch(fields, titleFields []string, q searchapi.PublicQuery) 
 		}
 	}
 	for _, kw := range q.KeywordsAll {
-		if !phraseMatchesAny(fields, kw) {
+		if !matchExpandedPositiveKeyword(fields, brandFields, kw) {
 			return false
 		}
 	}
@@ -1888,14 +1651,11 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 }
 
 func isPureGuardNotice(title string) bool {
-	return pureGuardEscortTitleRe.MatchString(title) && !itWeakCurrentCueRe.MatchString(title)
+	return canon.IsPureGuardNotice(title, "")
 }
 
 func isNonMedicalEquipmentNotice(title string) bool {
-	if unconditionalNonMedicalTitleRe.MatchString(title) {
-		return true
-	}
-	return nonMedicalEquipmentTitleRe.MatchString(title) && !clinicalMedicalCueRe.MatchString(title)
+	return canon.IsNonMedicalEquipmentNotice(title)
 }
 
 func (f publicFactFields) hasCategory(code string) bool {
@@ -2075,270 +1835,12 @@ func (f publicFactFields) lotBoolFlag(getter func(publicLotFields) *bool) (bool,
 	return false, false
 }
 
-var junkBrands = map[string]bool{
-	"详见清单": true, "详见附件": true, "见附件": true, "见清单": true,
-	"国产品牌": true, "国产": true, "国产化": true, "国产设备": true, "进口品牌": true, "进口": true,
-	"同等档次": true, "同档次": true, "参考品牌": true, "指定品牌": true, "精密": true,
-	"按附件要求": true, "详见招标文件": true, "详见采购文件": true,
-	"品牌不限": true, "无品牌": true, "一线品牌": true, "知名品牌": true, "国标": true, "优质": true, "定制": true, "自产": true,
-	"无要求": true, "待定": true, "FibroScan": true, "Center": true,
-	"无": true, "暂无": true, "不限": true, "-": true, "/": true, "—": true,
-	"图书": true, "教材": true, "报刊": true, "期刊": true, "文献": true, "电子书": true,
-	"蔬菜": true, "水果": true, "粮食": true, "大米": true, "面粉": true, "食用油": true, "猪肉": true, "牛肉": true, "羊肉": true, "鸡肉": true, "鸡蛋": true, "牛奶": true, "鲜奶": true,
-	"苗木": true, "种子": true, "树苗": true, "化肥": true, "农药": true, "饲料": true, "宝萝1号": true,
-	"办公用品": true, "劳保用品": true, "耗材": true, "配件": true, "辅材": true, "设备": true, "仪器": true, "家具": true, "服装": true, "工作服": true, "校服": true, "制服": true,
-	"其他": true, "其它": true, "通用": true, "标准": true, "常规": true, "常规品牌": true, "详见参数": true, "详见技术参数": true, "详见规格": true,
-	"山西黑": true, "中国黑": true, "芝麻黑": true, "芝麻灰": true, "芝麻白": true, "黄锈石": true, "黄金麻": true,
-	"五莲红": true, "五莲花": true, "福鼎黑": true, "蒙古黑": true, "鲁灰": true, "青石": true, "花岗岩": true, "大理石": true,
-	"北京": true, "北京市": true, "上海": true, "上海市": true, "天津": true, "天津市": true, "重庆": true, "重庆市": true,
-	"深圳": true, "深圳市": true, "广州": true, "广州市": true, "成都": true, "成都市": true, "杭州": true, "杭州市": true,
-	"南京": true, "南京市": true, "苏州": true, "苏州市": true, "合肥": true, "合肥市": true, "长沙": true, "长沙市": true,
-	"武汉": true, "武汉市": true, "西安": true, "西安市": true, "青岛": true, "青岛市": true, "宁波": true, "宁波市": true,
-	"郑州": true, "郑州市": true, "济南": true, "济南市": true, "福州": true, "福州市": true, "厦门": true, "厦门市": true,
-	"沈阳": true, "沈阳市": true, "大连": true, "大连市": true, "哈尔滨": true, "哈尔滨市": true, "长春": true, "长春市": true,
-	"昆明": true, "昆明市": true, "贵阳": true, "贵阳市": true, "南宁": true, "南宁市": true, "海口": true, "海口市": true,
-	"兰州": true, "兰州市": true, "银川": true, "银川市": true, "西宁": true, "西宁市": true, "乌鲁木齐": true, "乌鲁木齐市": true,
-	"拉萨": true, "拉萨市": true, "呼和浩特": true, "呼和浩特市": true, "太原": true, "太原市": true, "石家庄": true, "石家庄市": true,
-	"南昌": true, "南昌市": true, "珠海": true, "东莞": true, "佛山": true, "无锡": true, "常州": true, "温州": true, "泉州": true,
-	"广东": true, "广东省": true, "江苏": true, "江苏省": true, "浙江": true, "浙江省": true, "安徽": true, "安徽省": true,
-	"湖南": true, "湖南省": true, "湖北": true, "湖北省": true, "四川": true, "四川省": true, "河南": true, "河南省": true,
-	"河北": true, "河北省": true, "山东": true, "山东省": true, "福建": true, "福建省": true, "江西": true, "江西省": true,
-	"陕西": true, "陕西省": true, "山西": true, "山西省": true, "辽宁": true, "辽宁省": true, "吉林": true, "吉林省": true,
-	"黑龙江": true, "黑龙江省": true, "云南": true, "云南省": true, "贵州": true, "贵州省": true, "广西": true, "海南": true,
-	"甘肃": true, "青海": true, "内蒙古": true, "宁夏": true, "新疆": true, "西藏": true,
-}
-
-type brandRuleSpec struct {
-	canonical string
-	aliases   []string
-}
-
-type canonicalBrandRule struct {
-	canonical string
-	re        *regexp.Regexp
-}
-
-func compileBrandRules(specs []brandRuleSpec) []canonicalBrandRule {
-	rules := make([]canonicalBrandRule, 0, len(specs))
-	for _, spec := range specs {
-		aliases := append([]string(nil), spec.aliases...)
-		sort.Slice(aliases, func(i, j int) bool { return len(aliases[i]) > len(aliases[j]) })
-		parts := make([]string, 0, len(aliases))
-		for _, a := range aliases {
-			isASCII := true
-			for i := 0; i < len(a); i++ {
-				if a[i] >= 128 {
-					isASCII = false
-					break
-				}
-			}
-			escaped := regexp.QuoteMeta(a)
-			if isASCII {
-				escaped = `(?:^|[^A-Za-z0-9])` + escaped + `(?:$|[^A-Za-z0-9])`
-			}
-			parts = append(parts, escaped)
-		}
-		rules = append(rules, canonicalBrandRule{
-			canonical: spec.canonical,
-			re:        regexp.MustCompile(`(?i)` + strings.Join(parts, `|`)),
-		})
-	}
-	return rules
-}
-
-var (
-	canonicalBrandSpecs = []brandRuleSpec{
-		{"华为", []string{"华为", "华为云", "华为海思", "Huawei", "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为"}},
-		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
-		{"联影", []string{"联影", "联影医疗", "上海联影", "UIH"}},
-		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
-		{"飞利浦", []string{"飞利浦", "飞利浦医疗", "Philips"}},
-		{"GE", []string{"GE", "GE医疗", "通用电气"}},
-		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
-		{"富士", []string{"富士", "富士胶片", "Fujifilm"}},
-		{"富士施乐", []string{"富士施乐", "Fuji Xerox", "富士胶片商业创新"}},
-		{"爱普生", []string{"爱普生", "Epson"}},
-		{"理光", []string{"理光", "Ricoh"}},
-		{"柯尼卡美能达", []string{"柯尼卡美能达", "Konica Minolta"}},
-		{"东软医疗", []string{"东软医疗", "东软医疗系统", "Neusoft Medical"}},
-		{"海康威视", []string{"海康威视", "海康", "Hikvision"}},
-		{"大华", []string{"大华", "大华股份", "Dahua"}},
-		{"新华三", []string{"新华三", "H3C", "紫光华智"}},
-		{"锐捷", []string{"锐捷", "锐捷网络", "Ruijie"}},
-		{"浪潮", []string{"浪潮", "Inspur"}},
-		{"曙光", []string{"曙光", "中科曙光", "Sugon"}},
-		{"超聚变", []string{"超聚变", "xFusion"}},
-		{"深信服", []string{"深信服", "Sangfor"}},
-		{"奇安信", []string{"奇安信"}},
-		{"启明星辰", []string{"启明星辰"}},
-		{"绿盟", []string{"绿盟", "绿盟科技"}},
-		{"天融信", []string{"天融信"}},
-		{"山石网科", []string{"山石网科"}},
-		{"迪普", []string{"迪普", "迪普科技"}},
-		{"安恒", []string{"安恒", "安恒信息"}},
-		{"联想", []string{"联想", "Lenovo", "联想智慧", "联想智慧科技", "联想开天", "联想至像"}},
-		{"奔图", []string{"奔图", "Pantum"}},
-		{"立思辰", []string{"立思辰", "LANXUM"}},
-		{"得实", []string{"得实", "DASCOM"}},
-		{"光电通", []string{"光电通", "TOEC"}},
-		{"戴尔", []string{"戴尔", "Dell"}},
-		{"惠普", []string{"惠普", "HP", "HPE"}},
-		{"思科", []string{"思科", "Cisco"}},
-		{"宇视", []string{"宇视", "宇视科技", "Uniview"}},
-		{"佳能", []string{"佳能", "Canon"}},
-		{"岛津", []string{"岛津", "Shimadzu"}},
-		{"罗氏", []string{"罗氏", "Roche"}},
-		{"雅培", []string{"雅培", "Abbott"}},
-		{"贝克曼", []string{"贝克曼", "贝克曼库尔特", "Beckman"}},
-		{"希森美康", []string{"希森美康", "Sysmex"}},
-		{"鱼跃", []string{"鱼跃", "Yuwell"}},
-		{"开立", []string{"开立", "开立医疗", "Sonoscape", "深圳开立", "开立生物"}},
-		{"理邦", []string{"理邦", "Edan"}},
-		{"威高", []string{"威高", "Weigao"}},
-		{"万东", []string{"万东", "万东医疗", "Wandong"}},
-		{"新华医疗", []string{"新华医疗", "Shinva"}},
-		{"美敦力", []string{"美敦力", "Medtronic"}},
-		{"史赛克", []string{"史赛克", "Stryker"}},
-		{"卡尔史托斯", []string{"卡尔史托斯", "Karl Storz", "KARLSTORZ", "Storz"}},
-		{"徕卡", []string{"徕卡", "Leica"}},
-		{"蔡司", []string{"蔡司", "Zeiss"}},
-		{"施耐德", []string{"施耐德", "Schneider"}},
-		{"伊顿", []string{"伊顿", "Eaton"}},
-		{"维谛", []string{"维谛", "Vertiv"}},
-		{"麒麟", []string{"银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS"}},
-		{"统信", []string{"统信", "统信软件", "UOS"}},
-		{"达梦", []string{"达梦", "达梦数据库"}},
-		{"人大金仓", []string{"人大金仓"}},
-		{"格力", []string{"格力", "GREE格力", "格力电器", "Gree"}},
-		{"美的", []string{"美的"}},
-		{"海尔", []string{"海尔"}},
-	}
-	canonicalBrandRules    = compileBrandRules(canonicalBrandSpecs)
-	canonicalBrandAliasMap = func() map[string]string {
-		m := make(map[string]string, 128)
-		for _, spec := range canonicalBrandSpecs {
-			for _, alias := range spec.aliases {
-				m[strings.ToLower(alias)] = spec.canonical
-			}
-		}
-		return m
-	}()
-	strongTextBrandRules = compileBrandRules([]brandRuleSpec{
-		{"华为", []string{"华为", "华为云", "华为海思", "Huawei"}},
-		{"迈瑞", []string{"迈瑞", "迈瑞医疗", "Mindray"}},
-		{"联影", []string{"联影", "联影医疗", "上海联影"}},
-		{"西门子", []string{"西门子", "西门子医疗", "Siemens"}},
-		{"飞利浦", []string{"飞利浦", "飞利浦医疗", "Philips"}},
-		{"GE", []string{"GE医疗"}},
-		{"奥林巴斯", []string{"奥林巴斯", "Olympus"}},
-		{"富士", []string{"富士胶片", "Fujifilm"}},
-		{"富士施乐", []string{"富士施乐", "Fuji Xerox", "富士胶片商业创新"}},
-		{"爱普生", []string{"爱普生", "Epson"}},
-		{"理光", []string{"理光", "Ricoh"}},
-		{"柯尼卡美能达", []string{"柯尼卡美能达", "Konica Minolta"}},
-		{"东软医疗", []string{"东软医疗", "东软医疗系统", "Neusoft Medical"}},
-		{"海康威视", []string{"海康威视", "Hikvision"}},
-		{"大华", []string{"大华股份", "Dahua"}},
-		{"新华三", []string{"新华三", "H3C", "紫光华智"}},
-		{"锐捷", []string{"锐捷网络", "Ruijie"}},
-		{"曙光", []string{"中科曙光", "Sugon"}},
-		{"超聚变", []string{"超聚变", "xFusion"}},
-		{"深信服", []string{"深信服", "Sangfor"}},
-		{"奇安信", []string{"奇安信"}},
-		{"启明星辰", []string{"启明星辰"}},
-		{"绿盟", []string{"绿盟科技"}},
-		{"天融信", []string{"天融信"}},
-		{"山石网科", []string{"山石网科"}},
-		{"迪普", []string{"迪普科技"}},
-		{"安恒", []string{"安恒信息"}},
-		{"希森美康", []string{"希森美康", "Sysmex"}},
-		{"贝克曼", []string{"贝克曼库尔特"}},
-		{"开立", []string{"开立医疗", "Sonoscape"}},
-		{"万东", []string{"万东医疗", "Wandong"}},
-		{"新华医疗", []string{"新华医疗", "Shinva"}},
-		{"美敦力", []string{"美敦力", "Medtronic"}},
-		{"史赛克", []string{"史赛克", "Stryker"}},
-		{"卡尔史托斯", []string{"卡尔史托斯", "Karl Storz", "KARLSTORZ"}},
-		{"施耐德", []string{"施耐德", "Schneider"}},
-		{"维谛", []string{"维谛", "Vertiv"}},
-		{"麒麟", []string{"银河麒麟", "麒麟软件", "麒麟系统", "麒麟操作系统", "KylinOS"}},
-		{"统信", []string{"统信软件", "UOS"}},
-		{"达梦", []string{"达梦数据库"}},
-		{"人大金仓", []string{"人大金仓"}},
-		{"格力", []string{"GREE格力", "格力电器"}},
-	})
-	medicalNeusoftRe      = regexp.MustCompile(`(?i)东软|(?:^|[^A-Za-z0-9])Neusoft(?:$|[^A-Za-z0-9])`)
-	fujiXeroxExcludeRe    = regexp.MustCompile(`富士(?:施乐|胶片商业创新)`)
-	haikangPlaceExcludeRe = regexp.MustCompile(`海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)`)
-	companyBrandSuffixRe  = regexp.MustCompile(`(?:有限责任公司|股份有限公司|有限公司|集团公司|总厂|制衣厂|服装厂|器材厂|制造厂|科技公司|贸易公司|商贸公司|工程公司)$`)
-)
-
 func normalizeBrand(raw string) string {
-	return search.NormalizeBrand(raw)
-}
-
-func appendMatchingBrands(dst []string, text string, rules []canonicalBrandRule, isMedical bool) []string {
-	if text == "" {
-		return dst
-	}
-	fujiMasked := ""
-	fujiChecked := false
-	haikangMasked := ""
-	haikangChecked := false
-	for _, rule := range rules {
-		hay := text
-		switch rule.canonical {
-		case "富士":
-			if !fujiChecked {
-				fujiChecked = true
-				if fujiXeroxExcludeRe.MatchString(text) {
-					fujiMasked = fujiXeroxExcludeRe.ReplaceAllString(text, " ")
-				}
-			}
-			if fujiMasked != "" {
-				hay = fujiMasked
-			}
-		case "海康威视":
-			if !haikangChecked {
-				haikangChecked = true
-				if haikangPlaceExcludeRe.MatchString(text) {
-					haikangMasked = haikangPlaceExcludeRe.ReplaceAllString(text, " ")
-				}
-			}
-			if haikangMasked != "" {
-				hay = haikangMasked
-			}
-		}
-		if rule.re.MatchString(hay) {
-			dst = append(dst, rule.canonical)
-		}
-	}
-	if isMedical && medicalNeusoftRe.MatchString(text) {
-		dst = append(dst, "东软医疗")
-	}
-	return dst
+	return canon.NormalizeBrand(raw)
 }
 
 func isJunkBrand(raw string) bool {
-	b := strings.TrimSpace(raw)
-	if b == "" || junkBrands[b] || utf8.RuneCountInString(b) > 40 {
-		return true
-	}
-	if strings.ContainsAny(b, "。；") {
-		return true
-	}
-	if strings.Contains(b, "需与") && strings.Contains(b, "相同") {
-		return true
-	}
-	for _, noise := range []string{"按附件", "提供授权", "注明品牌", "品牌要求", "详见招标", "详见采购"} {
-		if strings.Contains(b, noise) {
-			return true
-		}
-	}
-	if companyBrandSuffixRe.MatchString(b) {
-		return true
-	}
-	return false
+	return canon.IsJunkBrand(raw, false)
 }
 
 func splitBrandsSafe(raw string) []string {
@@ -2377,12 +1879,11 @@ func splitBrandsSafe(raw string) []string {
 
 func appendSplitBrands(dst []string, raw string, isMedical bool) []string {
 	for _, part := range splitBrandsSafe(raw) {
-		b := normalizeBrand(part)
-		if b != "" && !isJunkBrand(b) {
-			dst = append(dst, b)
-			dst = appendMatchingBrands(dst, b, canonicalBrandRules, isMedical)
-		} else if b != "" && companyBrandSuffixRe.MatchString(b) {
-			dst = appendMatchingBrands(dst, part, canonicalBrandRules, isMedical)
+		cls := canon.ClassifyBrand(part, isMedical)
+		if cls.Tier == "A" && cls.Canonical != "" {
+			dst = append(dst, cls.Canonical)
+		} else if cls.Tier == "C" || strings.HasSuffix(strings.TrimSpace(part), "公司") || strings.HasSuffix(strings.TrimSpace(part), "厂") {
+			dst = append(dst, canon.ExtractBrandsFromText(part, false, isMedical)...)
 		}
 	}
 	return dst
@@ -2392,7 +1893,7 @@ func (f publicFactFields) brands() []string {
 	var out []string
 	isMedical := f.hasCategory("medical_equipment")
 	if t := strings.TrimSpace(f.Title.Value); t != "" {
-		out = appendMatchingBrands(out, t, strongTextBrandRules, isMedical)
+		out = append(out, canon.ExtractBrandsFromText(t, true, isMedical)...)
 	}
 	for _, lot := range f.Lots {
 		for _, item := range lot.Items {
@@ -2400,7 +1901,7 @@ func (f publicFactFields) brands() []string {
 				out = appendSplitBrands(out, b, isMedical)
 			}
 			if n := strings.TrimSpace(item.Name.Value); n != "" {
-				out = appendMatchingBrands(out, n, strongTextBrandRules, isMedical)
+				out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
 			}
 		}
 		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners} {
@@ -2410,7 +1911,7 @@ func (f publicFactFields) brands() []string {
 						out = appendSplitBrands(out, b, isMedical)
 					}
 					if n := strings.TrimSpace(aitem.Name.Value); n != "" {
-						out = appendMatchingBrands(out, n, strongTextBrandRules, isMedical)
+						out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
 					}
 				}
 			}
@@ -2422,15 +1923,15 @@ func (f publicFactFields) brands() []string {
 				out = appendSplitBrands(out, b, isMedical)
 			}
 			if n := strings.TrimSpace(citem.Name.Value); n != "" {
-				out = appendMatchingBrands(out, n, strongTextBrandRules, isMedical)
+				out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
 			}
 		}
 	}
 	for _, kw := range f.searchKeywords() {
-		out = appendMatchingBrands(out, kw, canonicalBrandRules, isMedical)
+		out = append(out, canon.ExtractBrandsFromText(kw, false, isMedical)...)
 	}
 	if brief := f.decisionBriefSummary(); brief != "" {
-		out = appendMatchingBrands(out, brief, strongTextBrandRules, isMedical)
+		out = append(out, canon.ExtractBrandsFromText(brief, true, isMedical)...)
 	}
 	return uniqueCappedStrings(out, 32, 512)
 }
@@ -3072,7 +2573,15 @@ func orgNameMatches(org *publicOrgField, needle string) bool {
 		return true
 	}
 	name := safeOrgName(org)
-	return name != "" && tokensMatchAny([]string{name}, needle)
+	if name == "" {
+		return false
+	}
+	for _, alias := range search.ExpandOrgFilterAliases(needle) {
+		if tokensMatchAny([]string{name}, alias) {
+			return true
+		}
+	}
+	return false
 }
 
 func amountInRange(amount float64, ok bool, low, high *float64) bool {
@@ -3166,14 +2675,21 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		competitors := make([]string, 0, len(winnerNames)+len(cands))
 		competitors = append(competitors, winnerNames...)
 		competitors = append(competitors, cands...)
-		if !tokensMatchAny(competitors, q.Winner) {
+		winnerMatched := false
+		for _, alias := range search.ExpandOrgFilterAliases(q.Winner) {
+			if tokensMatchAny(competitors, alias) {
+				winnerMatched = true
+				break
+			}
+		}
+		if !winnerMatched {
 			return false
 		}
 	}
 	if q.FundingSource != "" && !tokensMatchAny([]string{f.FundingSource.Value}, q.FundingSource) {
 		return false
 	}
-	if q.Brand != "" && !tokensMatchAny(f.brands(), normalizeBrand(q.Brand)) {
+	if q.Brand != "" && !f.brandQueryMatches(q.Brand) {
 		return false
 	}
 	if q.Requirement != "" && !cjkTokensMatchAny(f.requirements(), q.Requirement) {
@@ -3236,11 +2752,92 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 			return false
 		}
 	}
+	fBrands := f.brands()
 	searchable := f.searchableTexts(ref.ID, winnerNames, winnerUSCCs)
-	if !keywordFiltersMatch(searchable, []string{f.Title.Value}, q) {
+	if !keywordFiltersMatchWithBrands(searchable, []string{f.Title.Value}, fBrands, q) {
 		return false
 	}
-	return q.Text == "" || textQueryMatches(searchable, nil, q.Text)
+	return q.Text == "" || textQueryMatchesWithBrands(searchable, nil, fBrands, q.Text)
+}
+
+func (f publicFactFields) tierCItemBrandStrings() []string {
+	isMedical := f.hasCategory("medical_equipment")
+	var out []string
+	collect := func(raw string) {
+		for _, part := range splitBrandsSafe(raw) {
+			if canon.ClassifyBrand(part, isMedical).Tier == "C" {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
+	for _, lot := range f.Lots {
+		for _, item := range lot.Items {
+			if b := strings.TrimSpace(item.BrandRequired.Value); b != "" {
+				collect(b)
+			}
+		}
+		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners} {
+			for _, br := range brList {
+				for _, aitem := range br.AwardedItems {
+					if b := strings.TrimSpace(aitem.Brand.Value); b != "" {
+						collect(b)
+					}
+				}
+			}
+		}
+	}
+	if f.Contract != nil {
+		for _, citem := range f.Contract.Items {
+			if b := strings.TrimSpace(citem.Brand.Value); b != "" {
+				collect(b)
+			}
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) brandQueryMatches(rawQuery string) bool {
+	trimmed := strings.TrimSpace(rawQuery)
+	if trimmed == "" {
+		return true
+	}
+	rawLow := strings.ToLower(canon.ToHalfwidthASCII(trimmed))
+	seen := make(map[string]bool, 8)
+	terms := make([]string, 0, 8)
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		low := strings.ToLower(canon.ToHalfwidthASCII(v))
+		if !seen[low] {
+			seen[low] = true
+			terms = append(terms, v)
+		}
+	}
+	add(trimmed)
+	add(canon.ToHalfwidthASCII(trimmed))
+	for _, a := range search.ExpandBrandAliases(trimmed, false) {
+		add(a)
+	}
+	fBrands := f.brands()
+	for _, t := range terms {
+		if tokensMatchAny(fBrands, t) {
+			return true
+		}
+	}
+	if !search.IsTierABrand(trimmed) {
+		itemBrands := f.tierCItemBrandStrings()
+		for _, t := range terms {
+			isLiteral := strings.ToLower(canon.ToHalfwidthASCII(t)) == rawLow
+			if (isLiteral || !search.IsAmbiguousShortASCIIAlias(t)) && phraseMatchesAny(itemBrands, t) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sanitizePublishedAt(pub *contracts.Instant, obs *time.Time) (time.Time, bool) {

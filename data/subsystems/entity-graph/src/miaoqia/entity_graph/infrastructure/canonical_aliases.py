@@ -56,7 +56,8 @@ def upsert_canonical_aliases(conn: Connection, aliases: list[CanonicalAlias]) ->
                 END,
                 confidence = EXCLUDED.confidence,
                 status = CASE
-                    WHEN ent_canonical_aliases.origin = 'manual_override' THEN ent_canonical_aliases.status
+                    WHEN ent_canonical_aliases.origin = 'manual_override' AND EXCLUDED.origin <> 'manual_override'
+                        THEN ent_canonical_aliases.status
                     ELSE EXCLUDED.status
                 END,
                 evidence_fact_id = COALESCE(EXCLUDED.evidence_fact_id, ent_canonical_aliases.evidence_fact_id),

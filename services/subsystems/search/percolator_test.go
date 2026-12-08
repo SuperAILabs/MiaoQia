@@ -458,4 +458,94 @@ func TestPercolatorWave4BProcStageAndConsortiumFilters(t *testing.T) {
 	if m, err := p.MatchWatches(ctx, okHit); err != nil || len(m) != 1 || m[0].TenantID != "tnt_it" {
 		t.Fatalf("expected non-excluded category unit to match, got %#v err=%v", m, err)
 	}
+
+	// Commit 2B: percolator bidirectional Brand & Org alias expansion and strict brand isolation.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:      "swt_01JA8ZXXXXXXXXXXXXXXXXXX2B",
+		Tenant:  "tnt_alias",
+		Cell:    "cell-01",
+		Brands:  []string{"Mindray"},
+		Buyers:  []string{"安医一附院"},
+		Winners: []string{"中建三局"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:     "swt_01JA8ZXXXXXXXXXXXXXXXXXXKY",
+		Tenant: "tnt_kylin",
+		Cell:   "cell-01",
+		Brands: []string{"麒麟"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	aliasHit := api.Fact{
+		Cell: "cell-01", FactID: "ntc_2b", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:   "tendering.bid_result",
+			Brands:     []string{"迈瑞"},
+			BuyerName:  "安徽医科大学第一附属医院",
+			WinnerName: "中国建筑第三工程局有限公司",
+			Title:      "麒麟水厂及麒麟复烤厂保洁服务",
+		}},
+	}
+	aliasMatches, err := p.MatchWatches(ctx, aliasHit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchedTenants := make([]string, 0, len(aliasMatches))
+	for _, m := range aliasMatches {
+		matchedTenants = append(matchedTenants, m.TenantID)
+	}
+	if len(matchedTenants) != 1 || matchedTenants[0] != "tnt_alias" {
+		t.Fatalf("expected only tnt_alias to match bidirectional aliases without 麒麟 false positive, got %#v", aliasMatches)
+	}
+
+	// ExcludeKeywords must NOT expand aliases ("Mindray" must not exclude Brands: ["迈瑞"]),
+	// and positive keyword alias expansion must match short ASCII alias ("GE") only in Brands, not in free text.
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:              "swt_01JA8ZXXXXXXXXXXXXXXXXXNE",
+		Tenant:          "tnt_noexpand",
+		Cell:            "cell-01",
+		KeywordsAny:     []string{"通用电气"},
+		ExcludeKeywords: []string{"Mindray"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hasTenant := func(matches []api.WatchMatch, tenant string) bool {
+		for _, m := range matches {
+			if m.TenantID == tenant {
+				return true
+			}
+		}
+		return false
+	}
+	noExpandBrandHit := api.Fact{
+		Cell: "cell-01", FactID: "ntc_2b_ne", Version: 1,
+		Units: []api.FactUnit{{
+			FactType: "tendering.bid_result",
+			Brands:   []string{"GE", "迈瑞"},
+			Title:    "某医院超声设备采购中标公告",
+		}},
+	}
+	neMatches, err := p.MatchWatches(ctx, noExpandBrandHit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasTenant(neMatches, "tnt_noexpand") {
+		t.Fatalf("expected KeywordsAny=通用电气 to match Brands=[GE] and ExcludeKeywords=[Mindray] NOT to expand to 迈瑞, got %#v", neMatches)
+	}
+	shortTextNoHit := api.Fact{
+		Cell: "cell-01", FactID: "ntc_2b_ge", Version: 1,
+		Units: []api.FactUnit{{
+			FactType: "tendering.bid_result",
+			Title:    "GE water filter cartridge maintenance service",
+		}},
+	}
+	geMatches, err := p.MatchWatches(ctx, shortTextNoHit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasTenant(geMatches, "tnt_noexpand") {
+		t.Fatalf("expected <=2-rune ASCII alias GE NOT to match unfielded Title text via KeywordsAny=通用电气, got %#v", geMatches)
+	}
 }

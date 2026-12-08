@@ -13,19 +13,16 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 
+from miaoqia.sdk import canon as _canon
+
 from .notice_projection import (
     MAX_CNY_AMOUNT,
-    _BRAND_ALIAS_PATTERNS,
     _LOT1_OR_UNIT_RAW_RE,
-    _STRONG_TEXT_BRAND_PATTERNS,
     _TOTAL_INVEST_RAW_RE,
     _cny_decimal,
     _instant_dt,
     _is_inverted_deadline,
-    _is_junk_brand,
     _is_suppressed_noise_max_price,
-    _matching_brands,
-    _normalize_brand,
     _raw_money_text,
     _safe_buyer_name,
     _split_brands_safe,
@@ -189,37 +186,36 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
 
     title_str = _text_value(fact.get("title")) or ""
     if title_str:
-        for parent in _matching_brands(title_str, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+        for parent in _canon.extract_brands_from_text(title_str, is_medical=is_medical, strong_only=True):
             add(parent)
 
     for item in lot.get("items") or []:
         if not isinstance(item, dict):
             continue
-        brand_val = _text_value(item.get("brand_required"))
-        if brand_val and not _is_junk_brand(brand_val):
+        brand_val = _text_value(item.get("brand_required")) or _text_value(item.get("brand"))
+        if brand_val:
             for part in _split_brands_safe(brand_val):
-                if _is_junk_brand(part):
-                    continue
-                cleaned_brand = _normalize_brand(part)
-                if not _is_junk_brand(cleaned_brand):
-                    add(cleaned_brand)
-                    for parent in _matching_brands(cleaned_brand, _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+                cls = _canon.classify_brand(part, is_medical=is_medical)
+                if cls.tier == "A" and cls.canonical:
+                    add(cls.canonical)
+                elif cls.tier == "C" or part.strip().endswith(("公司", "厂")):
+                    for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
                         add(parent)
         iname = _text_value(item.get("name"))
         if iname:
-            for parent in _matching_brands(iname, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+            for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
                 add(parent)
 
     for sk in fact.get("search_keywords") or []:
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip():
-            for parent in _matching_brands(sk["keyword"].strip(), _BRAND_ALIAS_PATTERNS, is_medical=is_medical):
+            for parent in _canon.extract_brands_from_text(sk["keyword"].strip(), is_medical=is_medical, strong_only=False):
                 add(parent)
 
     brief_summary = ""
     if isinstance(fact.get("decision_brief"), dict) and isinstance(fact["decision_brief"].get("summary"), str):
         brief_summary = fact["decision_brief"]["summary"].strip()
     if brief_summary:
-        for parent in _matching_brands(brief_summary, _STRONG_TEXT_BRAND_PATTERNS, is_medical=is_medical):
+        for parent in _canon.extract_brands_from_text(brief_summary, is_medical=is_medical, strong_only=True):
             add(parent)
 
     return brands
@@ -473,8 +469,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             if isinstance(item.get("name"), dict) and isinstance(item["name"].get("value"), str):
                 p_item["name"] = {"value": item["name"]["value"]}
             raw_brand = _text_value(item.get("brand_required"))
-            norm_brand = _normalize_brand(raw_brand) if raw_brand else ""
-            if norm_brand and not _is_junk_brand(norm_brand):
+            if raw_brand and not _canon.is_junk_brand(raw_brand, is_medical=is_medical):
                 p_item["brand_required"] = {"value": raw_brand}
             if isinstance(item.get("model_required"), dict) and isinstance(item["model_required"].get("value"), str):
                 p_item["model_required"] = {"value": item["model_required"]["value"]}
@@ -642,7 +637,11 @@ def _lifecycle_stage(fact: dict) -> str:
     return {"contract": "contracted", "termination": "terminated", "failure": "failed"}.get(nt, "")
 
 
-def _project_items_and_categories(raw_items: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+def _project_items_and_categories(
+    raw_items: list[dict],
+    *,
+    is_medical: bool = False,
+) -> tuple[list[dict], list[dict], list[str]]:
     projected_items: list[dict] = []
     industry_cats: list[dict] = []
     seen_pairs: set[tuple[str, str]] = set()
@@ -655,7 +654,7 @@ def _project_items_and_categories(raw_items: list[dict]) -> tuple[list[dict], li
         if isinstance(item.get("name"), dict) and isinstance(item["name"].get("value"), str):
             p_item["name"] = {"value": item["name"]["value"]}
         raw_brand = _text_value(item.get("brand_required")) or _text_value(item.get("brand"))
-        if raw_brand and not _is_junk_brand(raw_brand):
+        if raw_brand and not _canon.is_junk_brand(raw_brand, is_medical=is_medical):
             p_item["brand_required"] = {"value": raw_brand}
         if p_item:
             projected_items.append(p_item)
@@ -771,7 +770,7 @@ def notice_watch_units(fact: dict, project_context: dict | None = None) -> list[
     if summary_text:
         fields["summary"] = summary_text
 
-    projected_items, industry_cats, display_cats = _project_items_and_categories(raw_items)
+    projected_items, industry_cats, display_cats = _project_items_and_categories(raw_items, is_medical=is_medical)
     if projected_items:
         fields["items"] = projected_items
     if industry_cats:

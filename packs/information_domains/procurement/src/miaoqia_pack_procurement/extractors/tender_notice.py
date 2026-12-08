@@ -40,7 +40,6 @@ REQ_KINDS = [("营业范围", "qualification"), ("资质", "qualification"), ("�
 MOBILE = re.compile(r"1[3-9]\d{9}|0\d{2,3}-?\d{7,8}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
-INVALID_ORG = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|^[-—/\\无暂无空]+$")
 
 
 def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit: str | None = None) -> dict | None:
@@ -127,11 +126,7 @@ class TenderNoticeExtractor:
                     else:
                         s = None
                 s = clean_org_span(s)
-                if (
-                    s is not None
-                    and not INVALID_ORG.search(s.text.strip())
-                    and len(s.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
-                ):
+                if s is not None and len(s.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
                     chosen = s
                     break
             if chosen is not None:
