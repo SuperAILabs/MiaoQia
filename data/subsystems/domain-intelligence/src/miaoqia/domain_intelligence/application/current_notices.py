@@ -68,22 +68,37 @@ def upsert_proc_notice_current(
                 first_observed_at    = LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at),
                 published_at_source  = CASE
                     WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
+                         AND EXCLUDED.published_at >= '2010-01-01T00:00:00Z'::timestamptz
+                         AND EXCLUDED.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
                     THEN EXCLUDED.published_at_source
                     WHEN dom_proc_notices_current.published_at_source = 'portal_list'
+                         AND dom_proc_notices_current.published_at IS NOT NULL
+                         AND dom_proc_notices_current.published_at >= '2010-01-01T00:00:00Z'::timestamptz
+                         AND dom_proc_notices_current.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
                     THEN 'portal_list'
                     ELSE 'observed_fallback'
                 END,
                 published_at_estimated = CASE
                     WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
+                         AND EXCLUDED.published_at >= '2010-01-01T00:00:00Z'::timestamptz
+                         AND EXCLUDED.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
                     THEN false
                     WHEN dom_proc_notices_current.published_at_source = 'portal_list'
+                         AND dom_proc_notices_current.published_at IS NOT NULL
+                         AND dom_proc_notices_current.published_at >= '2010-01-01T00:00:00Z'::timestamptz
+                         AND dom_proc_notices_current.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
                     THEN false
                     ELSE true
                 END,
                 published_at         = CASE
                     WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
+                         AND EXCLUDED.published_at >= '2010-01-01T00:00:00Z'::timestamptz
+                         AND EXCLUDED.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
                     THEN EXCLUDED.published_at
                     WHEN dom_proc_notices_current.published_at_source = 'portal_list'
+                         AND dom_proc_notices_current.published_at IS NOT NULL
+                         AND dom_proc_notices_current.published_at >= '2010-01-01T00:00:00Z'::timestamptz
+                         AND dom_proc_notices_current.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
                     THEN dom_proc_notices_current.published_at
                     ELSE LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)
                 END,

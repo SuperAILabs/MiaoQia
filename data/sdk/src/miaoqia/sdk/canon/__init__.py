@@ -32,6 +32,8 @@ from .regions import (
     region_matches,
     region_matches_any,
     resolve_region,
+    resolve_region_from_uscc,
+    source_default_region,
     source_fallback_region,
 )
 from .taxonomy import (
@@ -91,6 +93,8 @@ __all__ = [
     "region_matches",
     "region_matches_any",
     "resolve_region",
+    "resolve_region_from_uscc",
+    "source_default_region",
     "source_fallback_region",
     "split_consortium_orgs",
     "strip_cjk_inner_spaces",

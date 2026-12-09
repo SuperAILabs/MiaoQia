@@ -267,9 +267,23 @@ def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | 
     """Resolve authoritative GB/T 2260 region code with single-province/city portal cross-check and fallback."""
     location = fact.get("location")
     raw_code = location.get("code") if isinstance(location, dict) else None
+    location_raw = location.get("name_raw") if isinstance(location, dict) else None
+    buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    owner = fact.get("project_owner") if isinstance(fact.get("project_owner"), dict) else {}
+    brief = fact.get("decision_brief") if isinstance(fact.get("decision_brief"), dict) else {}
     rights_tags = fact.get("rights_tags")
     tags = tuple(rights_tags) if isinstance(rights_tags, (list, tuple)) else ()
-    return _canon.effective_region_code(raw_code, source_id=source_id, rights_tags=tags)
+    return _canon.effective_region_code(
+        raw_code,
+        source_id=source_id,
+        rights_tags=tags,
+        location_raw=location_raw,
+        buyer_name=buyer.get("name_raw"),
+        buyer_uscc=buyer.get("uscc"),
+        project_owner_name=owner.get("name_raw"),
+        title=_text_value(fact.get("title")),
+        brief=brief.get("summary") if isinstance(brief.get("summary"), str) else None,
+    )
 
 
 def derive_fallback_project_stage(fact: dict) -> str:
@@ -342,21 +356,35 @@ def resolve_effective_published_at(
     2. portal_list -> list-page publication date at CST midnight (estimated=False)
     3. observed_fallback -> earliest acquisition observed timestamp (estimated=True)
     """
-    body_dt = sanitize_published_at(published_at_dt, observed_at)
+    # Tier 1 & Tier 2 validate upper-skew (+24h) against observed_at of the notice version
+    # (falling back to first_observed_at only when observed_at is absent), matching Go dataplane/authority.
+    obs_upper: datetime | None = None
+    if observed_at is not None and observed_at.tzinfo is not None:
+        obs_upper = observed_at
+    elif first_observed_at is not None and first_observed_at.tzinfo is not None:
+        obs_upper = first_observed_at
+
+    # Tier 3 fallback prefers earliest acquisition observation timestamp.
+    obs_fallback: datetime | None = None
+    if first_observed_at is not None and first_observed_at.tzinfo is not None and observed_at is not None and observed_at.tzinfo is not None:
+        obs_fallback = min(first_observed_at, observed_at)
+    elif first_observed_at is not None and first_observed_at.tzinfo is not None:
+        obs_fallback = first_observed_at
+    elif observed_at is not None and observed_at.tzinfo is not None:
+        obs_fallback = observed_at
+
+    body_dt = sanitize_published_at(published_at_dt, obs_upper)
     if body_dt is not None:
         return body_dt, "notice_body", False
 
     portal_date = _coerce_date(portal_published_on)
     if portal_date is not None:
         portal_dt = datetime(portal_date.year, portal_date.month, portal_date.day, tzinfo=_CHINA_TZ).astimezone(timezone.utc)
-        if sanitize_published_at(portal_dt, observed_at) is not None:
+        if sanitize_published_at(portal_dt, obs_upper) is not None:
             return portal_dt, "portal_list", False
 
-    if first_observed_at is not None and first_observed_at.tzinfo is not None:
-        if observed_at is None or observed_at.tzinfo is None or first_observed_at <= observed_at:
-            return first_observed_at, "observed_fallback", True
-    if observed_at is not None and observed_at.tzinfo is not None:
-        return observed_at, "observed_fallback", True
+    if obs_fallback is not None:
+        return obs_fallback, "observed_fallback", True
     return None, "observed_fallback", True
 
 

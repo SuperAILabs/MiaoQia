@@ -297,17 +297,20 @@ _WORKS_INFER_TITLE_RE = re.compile(
     r"|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
     r"|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设"
 )
+_AGENCY_ABOUT_PREFIX_RE = re.compile(
+    r"^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|代理)(?:有限)?(?:责任)?公司关于"
+)
 _PACKAGED_SOFTWARE_GOODS_RE = re.compile(
     r"(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化)",
     re.IGNORECASE,
 )
 _CUSTOM_SOFTWARE_DEV_RE = re.compile(
-    r"开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务"
+    r"开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合"
 )
 _SERVICES_INFER_TITLE_RE = re.compile(
     r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|无人机运维"
     r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|车辆租赁|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
-    r"|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心"
+    r"|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心|整合项目|系统整合"
 )
 _GOODS_INFER_TITLE_RE = re.compile(
     r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
@@ -324,7 +327,7 @@ _GOODS_SUBJECT_CATS = frozenset({
 
 def is_pure_ancillary_title(title: str) -> bool:
     """Return True if a procurement title represents pure ancillary/consulting/O&M/support services rather than construction works."""
-    t = title or ""
+    t = _AGENCY_ABOUT_PREFIX_RE.sub("", title or "")
     epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
     return bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
 
@@ -345,7 +348,7 @@ def normalize_procurement_category(
     )
     if cat == "works" and is_pure_eng_svc:
         return "services"
-    if cat == "services" and is_packaged_sw:
+    if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
     if cat in ("goods", "works", "services"):
         return cat
@@ -356,7 +359,7 @@ def normalize_procurement_category(
     if is_packaged_sw:
         return "goods"
     t_goods = t.replace("无服务器", "")
-    t_exc = re.sub(r"设计(?:研究)?院", "", t.replace("服务器", ""))
+    t_exc = re.sub(r"设计(?:研究)?院", "", _AGENCY_ABOUT_PREFIX_RE.sub("", t).replace("服务器", ""))
     goods_excluded = bool(_GOODS_EXCLUDE_RE.search(t_exc))
     if _GOODS_INFER_TITLE_RE.search(t_goods) and not goods_excluded:
         return "goods"

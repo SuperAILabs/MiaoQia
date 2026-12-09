@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -138,6 +139,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		`"arr":"winners.raw"`, `"arr":"brands.raw"`,
 		`"nested":{"path":"bid_entries"}`, `"term":{"bid_entries.rank":1}`, `"field":"bid_entries.bidder_name"`,
 		`"reverse_nested":{}`, `"field":"bid_entries.price_cny"`,
+		`"precision_threshold":100`,
 		`"doc[params.amt].size() == 0 ? 0.0 : doc[params.amt].value / Math.max(1, doc[params.arr].size())"`,
 		`"top_buyers":{"aggs":{"amount_sum":{"sum":{"field":"award_amount_cny"}}`,
 	} {
@@ -176,6 +178,27 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	for _, want := range []string{`"effective_amount_cny"`, `"calendar_interval":"month"`, `"order":{"project_count":"desc"}`, `"size":10`} {
 		if !strings.Contains(string(rawDefault), want) {
 			t.Fatalf("missing %s in default analytics request: %s", want, rawDefault)
+		}
+	}
+
+	// Verify count mode sets breadth_first and nested notice_count reverse_nested sort.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:  api.PublicQuery{Region: "340000"},
+		RankBy: api.PublicRankByCount,
+	})
+	if err != nil {
+		t.Fatalf("count Analyze failed: %v", err)
+	}
+	var rawCountBuf bytes.Buffer
+	enc := json.NewEncoder(&rawCountBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(lastReq); err != nil {
+		t.Fatalf("encode count request: %v", err)
+	}
+	rawCount := rawCountBuf.String()
+	for _, want := range []string{`"collect_mode":"breadth_first"`, `"order":{"notices>notice_count":"desc"}`, `"notice_count":{"value_count":{"field":"key"}}`} {
+		if !strings.Contains(rawCount, want) {
+			t.Fatalf("missing %s in count analytics request: %s", want, rawCount)
 		}
 	}
 }

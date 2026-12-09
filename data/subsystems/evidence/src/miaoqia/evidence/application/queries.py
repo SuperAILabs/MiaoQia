@@ -58,9 +58,10 @@ class Resolver:
             row = conn.execute(text("""SELECT r.id, r.snapshot_id, r.pipeline_version, r.locator, r.quote_hash,
                                                s.source_id, s.source_key, s.rights_tags, s.observed_at, s.document_ref,
                                                s.normalized_hash,
-                                               CASE WHEN g.snapshot_id IS NULL
-                                                    THEN COALESCE(lo.source_url, b.event->>'source_url')
-                                                    ELSE NULL END AS obs_source_url,
+                                               COALESCE(
+                                                   lo.source_url,
+                                                   CASE WHEN g.snapshot_id IS NULL THEN b.event->>'source_url' ELSE NULL END
+                                               ) AS obs_source_url,
                                                (g.snapshot_id IS NOT NULL) AS is_grouped
                                         FROM evd_evidence_refs r
                                         JOIN evd_snapshots s ON s.id = r.snapshot_id

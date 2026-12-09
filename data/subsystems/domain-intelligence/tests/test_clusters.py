@@ -931,3 +931,66 @@ def test_concurrent_tier3_cluster_no_duplicate_split(plane):
         assert c_rows[0]["member_count"] == 2
         mems = {r["fact_id"] for r in conn.execute(text("SELECT fact_id FROM dom_project_cluster_members")).mappings().all()}
         assert mems == {f1["id"], f2["id"]}
+
+
+def test_high_entropy_code_merges_across_noisy_text_region(plane):
+    """Tier-1 high-entropy code merges identical project despite noisy cross-province/cross-city regions."""
+    tender, award = _revisions(plane)
+    n1 = _clone_rev(
+        tender,
+        source_id="national-public-resources",
+        source_key="he-cross-prov-1",
+        title="收放式受油装置试验台招标公告",
+        project_code="0747-2660SCCZE505",
+        buyer_name="吉林航空维修有限责任公司",
+        buyer_uscc=None,
+        region_code="460000",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    n2 = _clone_rev(
+        award,
+        source_id="national-public-resources",
+        source_key="he-cross-prov-2",
+        title="收放式受油装置试验台变更公告",
+        project_code="0747-2660SCCZE505",
+        buyer_name="吉林航空维修有限责任公司",
+        buyer_uscc=None,
+        region_code="220000",
+        published_at="2026-10-05T08:00:00Z",
+    )
+    f1 = _materialize(plane, n1)[0]
+    f2 = _materialize(plane, n2)[0]
+
+    n3 = _clone_rev(
+        tender,
+        source_id="anhui-ggzy-construction",
+        source_key="he-cross-city-1",
+        title="铜陵至商城高速公路巢湖（沐集）至肥西（三河）段房建工程施工招标公告",
+        project_code="2026BFAGZ51397",
+        buyer_name="合肥交投合桐高速公路有限公司",
+        buyer_uscc=None,
+        region_code="340100",
+        published_at="2026-10-01T08:00:00Z",
+    )
+    n4 = _clone_rev(
+        award,
+        source_id="anhui-ggzy-construction",
+        source_key="he-cross-city-2",
+        title="铜陵至商城高速公路巢湖（沐集）至肥西（三河）段房建工程施工中标结果公示",
+        project_code="2026BFAGZ51397",
+        buyer_name=None,
+        buyer_uscc=None,
+        region_code="340700",
+        published_at="2026-10-15T08:00:00Z",
+    )
+    f3 = _materialize(plane, n3)[0]
+    f4 = _materialize(plane, n4)[0]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        mems = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert mems[f1["id"]] == mems[f2["id"]]
+        assert mems[f3["id"]] == mems[f4["id"]]
+        assert mems[f1["id"]] != mems[f3["id"]]

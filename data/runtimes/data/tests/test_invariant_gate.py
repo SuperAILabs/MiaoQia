@@ -376,6 +376,70 @@ def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
             "--markdown-out", str(md_out),
         ])
     assert rc == 0
+
+
+def test_inv03_v2_observed_at_valid_and_non_aggregator_null_region_fails(gate_dbs):
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv03-extra")):
+            now = datetime.now(timezone.utc)
+            v2_id = ids.new("ntc")
+            non_agg_id = ids.new("ntc")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                # 1) v2 notice with first_observed_at = now - 5d, observed_at = now, published_at = now -> PASSES INV-03
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'crccep-bidding-mat', 'kv2', 0, 2)",
+                    (v2_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 2, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:crccep-bidding-mat\"]'::jsonb, %s, %s)",
+                    (v2_id, "sha256:" + "a" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 2, 'crccep-bidding-mat', 'tender', 'goods', 'v2有效时间测试', '某中央企业', '100000', %s, %s, %s, %s, 'notice_body', false)",
+                    (v2_id, now, now, now, now - timedelta(days=5)),
+                )
+                c.commit()
+
+            r3_ok = check_inv03_temporal_and_regions(dom_db, excluded_sources=set())
+            assert r3_ok["status"] == "PASS", r3_ok
+            assert r3_ok["metrics"]["invalid_or_future_published_at_count"] == 0
+            assert r3_ok["metrics"]["non_aggregator_null_region_count"] == 0
+
+            # 2) Inject 1 non-aggregator row with NULL region_code -> FAILS even with max_null_region_ratio=0.90
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'knullreg', 0, 1)",
+                    (non_agg_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (non_agg_id, "sha256:" + "b" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '非聚合源空区划失败测试', '某单位', NULL, %s, %s, %s, %s, 'notice_body', false)",
+                    (non_agg_id, now, now, now, now),
+                )
+                c.commit()
+
+            r3_fail = check_inv03_temporal_and_regions(dom_db, excluded_sources=set(), max_null_region_ratio=0.90)
+            assert r3_fail["status"] == "FAIL"
+            assert r3_fail["metrics"]["non_aggregator_null_region_count"] == 1
+    finally:
+        dom_db.close()
     rep = json.loads(json_out.read_text(encoding="utf-8"))
     assert rep["verdict"] == "PASS"
     assert rep["peak_rss_mb"] > 0
@@ -550,6 +614,176 @@ def test_load_source_catalog_sets_defaults_active():
         assert sid not in staged, f"{sid} must not be classified as staged"
 
 
+def test_inv07_scopes_conflicts_to_active_generation_and_allows_page2_null_total_hits(gate_dbs, tmp_path):
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    admin = os.environ["MIAOQIA_TEST_PG"]
+    name = f"pubsea{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+    pub_owner = _admin_dsn(admin, f"{name}_owner", name)
+    try:
+        with psycopg.connect(pub_owner, autocommit=True) as sc:
+            for sql_path in sorted((REPO / "services/subsystems/search/publicmigrations").glob("*.sql")):
+                up_sql = sql_path.read_text(encoding="utf-8").split("-- +goose Down")[0]
+                sc.execute(up_sql)
+            # Active generation starts at offset 100; pre-100 conflict is historical.
+            sc.execute(
+                "INSERT INTO sea_public_generation(name, basis, applied_seq) VALUES (%s, %s::jsonb, 200)",
+                ("gen_new", json.dumps({"replay_start": {"public.domain": {"0": 100}}})),
+            )
+            sc.execute(
+                "INSERT INTO sea_public_delivery(topic, kafka_partition, kafka_offset, value_sha256, outcome) "
+                "VALUES ('public.domain', 0, 50, %s, 'conflict')",
+                (b"\x01" * 32,),
+            )
+
+        dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+        pub_db = kdb.Database(pub_owner, pool_size=1)
+        try:
+            replay_file = tmp_path / "replay-ok.json"
+            replay_file.write_text(json.dumps({"gaps": [], "replay_start": {"public.domain": {"0": 100}}}))
+
+            with reqctx.use(reqctx.service("test-inv07")):
+                with _MockServer(seeded["state"]) as srv:
+                    # 1) Historical conflict (< replay_start=100) must PASS.
+                    r_ok = check_inv07_parity_replay_and_smoke(
+                        dom_db,
+                        excluded_sources=set(),
+                        replay_status_json=replay_file,
+                        search_db=pub_db,
+                        opensearch_url=srv.url,
+                        gateway_url=srv.url,
+                        bearer="tok",
+                        cross_surface_samples=1,
+                    )
+                    assert r_ok["status"] == "PASS"
+                    assert r_ok["metrics"]["replay_conflicts"] == 0
+                    assert r_ok["metrics"]["historical_replay_conflicts"] == 1
+
+                # 2) In-window conflict (>= replay_start=100) must FAIL.
+                with psycopg.connect(pub_owner, autocommit=True) as sc:
+                    sc.execute(
+                        "INSERT INTO sea_public_delivery(topic, kafka_partition, kafka_offset, value_sha256, outcome) "
+                        "VALUES ('public.domain', 0, 120, %s, 'conflict')",
+                        (b"\x02" * 32,),
+                    )
+                with _MockServer(seeded["state"]) as srv:
+                    r_fail = check_inv07_parity_replay_and_smoke(
+                        dom_db,
+                        excluded_sources=set(),
+                        replay_status_json=replay_file,
+                        search_db=pub_db,
+                        opensearch_url=srv.url,
+                        gateway_url=srv.url,
+                        bearer="tok",
+                        cross_surface_samples=1,
+                    )
+                    assert r_fail["status"] == "FAIL"
+                    assert r_fail["metrics"]["replay_conflicts"] == 1
+        finally:
+            dom_db.close()
+            pub_db.close()
+    finally:
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+
+    # 3) Verify page-2 collapsed search omitting total_hits (None on cursor != None) passes while page-1 None fails.
+    class Page2Mock(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: ARG002
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/openapi.json":
+                raw = json.dumps({"paths": {"/v1/search": {}}}).encode()
+            elif self.path.startswith("/v1/notices/"):
+                raw = json.dumps({"notice_id": self.path.split("/")[-1], "version": 1}).encode()
+            else:
+                self.send_response(204)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(n).decode()) if n else {}
+            if self.path == "/v1/search/analytics":
+                out = {"total_notices": 1}
+            elif self.path == "/v1/search":
+                q = body.get("query") or {}
+                if q.get("sme_reserved") is False:
+                    out = {"total_hits": 1, "hits": [{"ref": {"id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
+                elif body.get("cursor"):
+                    out = {"total_hits": None, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {}}]}
+                elif body.get("page_size") == 50:
+                    out = {"total_hits": 1, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {}}], "next_cursor": "p2"}
+                else:
+                    out = {"total_hits": 1, "hits": []}
+            elif self.path == "/v1/search/watches":
+                out = {"id": "swt_1", "name": body["name"], "query": body["query"]}
+                raw = json.dumps(out).encode()
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            elif self.path.endswith("/_count"):
+                out = {"count": 1}
+            else:
+                out = {}
+            raw = json.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_PATCH(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(n).decode()) if n else {}
+            out = {"id": "swt_1", "query": {"regions": ["330000"], "keywords_any": ["CT"], **(body.get("query") or {})}}
+            raw = json.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_DELETE(self):  # noqa: N802
+            self.send_response(204)
+            self.end_headers()
+
+    srv2 = ThreadingHTTPServer(("127.0.0.1", 0), Page2Mock)
+    t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+    t2.start()
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        url2 = f"http://{srv2.server_address[0]}:{srv2.server_address[1]}"
+        with reqctx.use(reqctx.service("test-inv07-page2")):
+            r_p2 = check_inv07_parity_replay_and_smoke(
+                dom_db,
+                excluded_sources=set(),
+                opensearch_url=url2,
+                gateway_url=url2,
+                bearer="tok",
+                cross_surface_samples=60,
+            )
+        assert r_p2["status"] == "PASS", r_p2
+        assert r_p2["metrics"]["null_total_hits"] == 0
+    finally:
+        dom_db.close()
+        srv2.shutdown()
+        srv2.server_close()
+
+
 def test_build_ssl_context_and_public_search_dsn_cli(gate_dbs, tmp_path):
     assert build_ssl_context(None, None, None) is None
     seeded = _seed_clean_corpus(gate_dbs)
@@ -571,3 +805,67 @@ def test_build_ssl_context_and_public_search_dsn_cli(gate_dbs, tmp_path):
             "--strict-all",
         ])
     assert rc == 0
+
+
+def test_inv03_v2_observed_at_valid_and_non_aggregator_null_region_fails(gate_dbs):
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv03-extra")):
+            now = datetime.now(timezone.utc)
+            v2_id = ids.new("ntc")
+            non_agg_id = ids.new("ntc")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                # 1) v2 notice with first_observed_at = now - 5d, observed_at = now, published_at = now -> PASSES INV-03
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'crccep-bidding-mat', 'kv2', 0, 2)",
+                    (v2_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 2, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:crccep-bidding-mat\"]'::jsonb, %s, %s)",
+                    (v2_id, "sha256:" + "a" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 2, 'crccep-bidding-mat', 'tender', 'goods', 'v2有效时间测试', '某中央企业', '100000', %s, %s, %s, %s, 'notice_body', false)",
+                    (v2_id, now, now, now, now - timedelta(days=5)),
+                )
+                c.commit()
+
+            r3_ok = check_inv03_temporal_and_regions(dom_db, excluded_sources=set())
+            assert r3_ok["status"] == "PASS", r3_ok
+            assert r3_ok["metrics"]["invalid_or_future_published_at_count"] == 0
+            assert r3_ok["metrics"]["non_aggregator_null_region_count"] == 0
+
+            # 2) Inject 1 non-aggregator row with NULL region_code -> FAILS even with max_null_region_ratio=0.90
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'knullreg', 0, 1)",
+                    (non_agg_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (non_agg_id, "sha256:" + "b" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '非聚合源空区划失败测试', '某单位', NULL, %s, %s, %s, %s, 'notice_body', false)",
+                    (non_agg_id, now, now, now, now),
+                )
+                c.commit()
+
+            r3_fail = check_inv03_temporal_and_regions(dom_db, excluded_sources=set(), max_null_region_ratio=0.90)
+            assert r3_fail["status"] == "FAIL"
+            assert r3_fail["metrics"]["non_aggregator_null_region_count"] == 1
+    finally:
+        dom_db.close()

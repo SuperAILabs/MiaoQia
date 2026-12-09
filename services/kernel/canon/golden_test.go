@@ -248,3 +248,47 @@ func TestGoldenSuiteParity(t *testing.T) {
 		}
 	}
 }
+
+func TestRegionHintsAndSourceDefaults(t *testing.T) {
+	if got := SourceDefaultRegion("bfjsjt-tender"); got != "650000" {
+		t.Fatalf("SourceDefaultRegion(bfjsjt-tender) = %q, want 650000", got)
+	}
+	if got := SourceDefaultRegion("crccep-bidding-mat"); got != "100000" {
+		t.Fatalf("SourceDefaultRegion(crccep-bidding-mat) = %q, want 100000", got)
+	}
+	if got := SourceDefaultRegion("national-public-resources"); got != "" {
+		t.Fatalf("SourceDefaultRegion(national-public-resources) = %q, want empty", got)
+	}
+	if got := ResolveRegionFromUSCC("91410800MA40TEST1X"); got != "410800" {
+		t.Fatalf("ResolveRegionFromUSCC = %q, want 410800", got)
+	}
+	// Multi-region portal resolves specific local county from title.
+	gotCounty := EffectiveRegionCodeWithHints("", "", []string{"public:national-public-resources"}, RegionHints{
+		Title: "中国电信股份有限公司沭阳分公司ICT项目",
+	})
+	if gotCounty != "321322" {
+		t.Fatalf("EffectiveRegionCodeWithHints county = %q, want 321322", gotCounty)
+	}
+	// Dedicated central SOE portal falls back to 100000 when no local hint is present.
+	gotDefault := EffectiveRegionCodeWithHints("", "", []string{"public:crccep-bidding-mat"}, RegionHints{
+		Title: "国家电投集团能源科学技术研究院招标公告",
+	})
+	if gotDefault != "100000" {
+		t.Fatalf("EffectiveRegionCodeWithHints central = %q, want 100000", gotDefault)
+	}
+	// Generic "全国集采" in title without buyer/location stays empty on ccgp.
+	if got := EffectiveRegionCodeWithHints("", "", []string{"public:ccgp"}, RegionHints{
+		Title: "无区划全国集采项目",
+	}); got != "" {
+		t.Fatalf("expected unlocalized title without buyer/location to stay empty, got %q", got)
+	}
+	// Central SOE HQ ignores Beijing HQ USCC prefix and lands on 100000 instead of hardcoding 110000.
+	gotCentralSOE := EffectiveRegionCodeWithHints("", "", []string{"public:national-public-resources"}, RegionHints{
+		BuyerName: "中国建筑集团有限公司",
+		BuyerUSCC: "91110000100001001X",
+		Title:     "集团统采项目",
+	})
+	if gotCentralSOE != "100000" {
+		t.Fatalf("EffectiveRegionCodeWithHints central SOE = %q, want 100000", gotCentralSOE)
+	}
+}

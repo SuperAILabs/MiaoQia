@@ -554,6 +554,7 @@ cities:
   哈密: '650500'
   昌吉回族自治州: '652300'
   昌吉州: '652300'
+  昌吉: '652300'
   博尔塔拉蒙古自治州: '652700'
   博州: '652700'
   巴音郭楞蒙古自治州: '652800'
@@ -1328,6 +1329,23 @@ counties:
   黟县: '341023'
   祁门县: '341024'
   黄山区: '341003'
+  莱阳市: '370682'
+  莱阳: '370682'
+  福清市: '350181'
+  福清: '350181'
+  綦江区: '500110'
+  綦江: '500110'
+  永川区: '500118'
+  永川: '500118'
+  宝应县: '321023'
+  宝应: '321023'
+  泗阳县: '321323'
+  泗阳: '321323'
+  沭阳县: '321322'
+  沭阳: '321322'
+  昌吉市: '652301'
+  雄安新区: '130600'
+  雄安: '130600'
 filter_only_aliases:
   庐阳区: '340103'
   肥东: '340122'
@@ -1384,6 +1402,15 @@ code_labels_override:
 source_fallback_overrides:
   fudan-cggg: '310000'
   jsjyztb-web-list: '320623'
+source_default_regions:
+  bfjsjt-tender: '650000'
+  ccgp-central-public-tenders: '100000'
+  china-tender-soe: '100000'
+  chnenergy-bidding: '100000'
+  cncecyc-ywgg1gc: '100000'
+  cotenders-news: '100000'
+  crccep-bidding-mat: '100000'
+  csg-bidding: '100000'
 location_labels:
 - 项目地点
 - 建设地点

@@ -32,6 +32,7 @@ type RegionsBundle struct {
 	NameToCode              map[string]string   `json:"name_to_code"`
 	CodeToName              map[string]string   `json:"code_to_name"`
 	SourceFallbackRegions   map[string]string   `json:"source_fallback_regions"`
+	SourceDefaultRegions    map[string]string   `json:"source_default_regions"`
 	LocationLabels          []string            `json:"location_labels"`
 	AdminUnitSuffixes       []string            `json:"admin_unit_suffixes"`
 	AdminPrefixBoundary     []string            `json:"admin_prefix_boundary"`

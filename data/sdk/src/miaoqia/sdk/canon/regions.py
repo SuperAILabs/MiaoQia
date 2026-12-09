@@ -18,6 +18,7 @@ class _CompiledRegions:
     name_to_code: dict[str, str]
     code_to_name: dict[str, str]
     source_fallback: dict[str, str]
+    source_default_regions: dict[str, str]
     admin_unit_suffixes: tuple[str, ...]
     admin_prefix_boundary: frozenset[str]
     county_re: re.Pattern[str]
@@ -59,6 +60,7 @@ def _compiled() -> _CompiledRegions:
         name_to_code=dict(reg["name_to_code"]),
         code_to_name=dict(reg["code_to_name"]),
         source_fallback=dict(reg["source_fallback_regions"]),
+        source_default_regions=dict(reg.get("source_default_regions") or {}),
         admin_unit_suffixes=tuple(reg["admin_unit_suffixes"]),
         admin_prefix_boundary=frozenset(reg["admin_prefix_boundary"]),
         county_re=re.compile(_alt_pattern(counties)),
@@ -270,25 +272,81 @@ def source_fallback_region(source_id: str | None) -> str | None:
     return _compiled().source_fallback.get(source_id.strip())
 
 
+def source_default_region(source_id: str | None) -> str | None:
+    if not isinstance(source_id, str) or not source_id.strip():
+        return None
+    return _compiled().source_default_regions.get(source_id.strip())
+
+
+def resolve_region_from_uscc(uscc: str | None) -> str | None:
+    """Resolve GB/T 2260 region code from positions 3..8 of a valid 18-char Chinese USCC."""
+    if not isinstance(uscc, str):
+        return None
+    cleaned = uscc.strip().upper()
+    if len(cleaned) != 18:
+        return None
+    code6 = cleaned[2:8]
+    if not is_six_digits(code6):
+        return None
+    c = _compiled()
+    if code6 in c.code_to_name:
+        return code6
+    pref = code6[:4] + "00"
+    if pref in c.code_to_name:
+        return pref
+    prov = code6[:2] + "0000"
+    if prov in c.code_to_name:
+        return prov
+    return None
+
+
 def effective_region_code(
     raw_code: str | None,
     *,
     source_id: str | None = None,
     rights_tags: tuple[str, ...] | list[str] = (),
+    location_raw: str | None = None,
+    buyer_name: str | None = None,
+    buyer_uscc: str | None = None,
+    project_owner_name: str | None = None,
+    title: str | None = None,
+    brief: str | None = None,
 ) -> str | None:
-    """Resolve authoritative GB/T 2260 region code with single-province/city portal cross-check."""
-    fallback = source_fallback_region(source_id)
-    if fallback is None and rights_tags:
+    """Resolve authoritative GB/T 2260 region code with single-portal cross-check, text/USCC hints, and central defaults."""
+    sole_source = source_id.strip() if isinstance(source_id, str) and source_id.strip() else ""
+    if not sole_source and rights_tags:
         pub_sources = [
             tag[len("public:"):]
             for tag in rights_tags
             if isinstance(tag, str) and tag.startswith("public:") and len(tag) > len("public:")
         ]
         if len(pub_sources) == 1:
-            fallback = source_fallback_region(pub_sources[0])
+            sole_source = pub_sources[0]
+    fallback = source_fallback_region(sole_source)
     code = raw_code.strip() if isinstance(raw_code, str) else ""
     if code:
         if fallback and is_six_digits(code) and is_six_digits(fallback) and code[:2] != fallback[:2]:
             return fallback
         return code
-    return fallback
+    if fallback:
+        return fallback
+    central_hit: str | None = None
+    for idx, candidate_text in enumerate((location_raw, buyer_name, project_owner_name, title, brief)):
+        if not isinstance(candidate_text, str) or not candidate_text.strip():
+            continue
+        resolved = resolve_region(candidate_text)
+        if resolved == "100000":
+            # Only trust "100000" from structured location/buyer/owner fields, not generic free-text titles.
+            if idx < 3 and central_hit is None:
+                central_hit = "100000"
+        elif resolved:
+            return resolved
+    if central_hit is None and (is_central_soe_hq(buyer_name or "") or is_central_soe_hq(project_owner_name or "")):
+        central_hit = "100000"
+    if buyer_uscc and not is_central_soe_hq(buyer_name or ""):
+        uscc_code = resolve_region_from_uscc(buyer_uscc)
+        if uscc_code:
+            return uscc_code
+    if central_hit:
+        return central_hit
+    return source_default_region(sole_source)

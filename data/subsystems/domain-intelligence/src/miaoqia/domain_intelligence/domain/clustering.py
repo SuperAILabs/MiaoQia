@@ -182,7 +182,7 @@ def build_canonical_key_record(
         norm_b = normalize_buyer_equiv_name(buyer.get("name_raw"))
         buyer_equiv_key = ("name:" + norm_b) if norm_b else None
 
-    region_code = effective_region_code(fact)
+    region_code = effective_region_code(fact, source_id=source_id)
     province_prefix = region_code[:2] if region_code and len(region_code) >= 2 and region_code != "000000" else ""
 
     core_title = normalize_core_title(title_val)
@@ -319,11 +319,20 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     t_code = target.get("code_norm")
     c_code = candidate.get("code_norm")
     if t_code and c_code and target.get("code_high_entropy") and candidate.get("code_high_entropy") and t_code == c_code:
-        if (pub_days is None or pub_days <= 365.0) and region_compatible(
+        same_reg = region_compatible(
             target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True
+        )
+        same_prov = bool(
+            target.get("province_prefix")
+            and target.get("province_prefix") == candidate.get("province_prefix")
+        )
+        same_real_buyer = bool(t_buyer and c_buyer and _buyers_compatible(t_buyer, c_buyer))
+        if (pub_days is None or pub_days <= 365.0) and (
+            (same_reg and (_buyers_compatible(t_buyer, c_buyer) or title_dice >= 0.35))
+            or (same_real_buyer and title_dice >= 0.50)
+            or (same_prov and _buyers_compatible(t_buyer, c_buyer) and title_dice >= 0.65)
         ):
-            if _buyers_compatible(target.get("buyer_equiv_key"), candidate.get("buyer_equiv_key")) or title_dice >= 0.35:
-                return (1, "high_entropy_code", 0.98)
+            return (1, "high_entropy_code", 0.98)
 
     # Tier 2: (buyer_equiv_key, code_norm or code_base_norm)
     if (

@@ -630,3 +630,88 @@ def test_queries_notice_temporals_roundtrip_real_pg(pg_factory):
         assert "first_observed_at" in single
     finally:
         dom_db.close()
+
+
+def test_upsert_validates_v2_published_at_against_observed_at_and_clamps_future(pg_factory):
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dsns["owner"])
+    try:
+        fact_v1 = _sample_award_fact()
+        fact_v1["id"] = ids.new("ntc")
+        fact_v1["version"] = 1
+        fact_v1["published_at"] = {"value": "2026-12-01T08:00:00Z", "precision": "second", **_prov()}
+        fact_v1["observed_at"] = "2026-12-01T08:55:00Z"
+        fact_v1["recorded_at"] = "2026-12-01T08:55:00Z"
+
+        # (a) Valid v2 where published_at (Dec 5) <= observed_at (Dec 5) even though first_observed_at is Dec 1.
+        fact_v2_valid = copy.deepcopy(fact_v1)
+        fact_v2_valid["version"] = 2
+        fact_v2_valid["snapshot_ref"] = ids.new("snp")
+        fact_v2_valid["revision_ref"] = ids.new("exr")
+        fact_v2_valid["published_at"] = {"value": "2026-12-05T00:00:00Z", "precision": "second", **_prov()}
+        fact_v2_valid["observed_at"] = "2026-12-05T08:00:00Z"
+        fact_v2_valid["recorded_at"] = "2026-12-05T08:00:00Z"
+
+        # (b) Future v3 where published_at (Dec 8) > observed_at (Dec 5) + 24h -> clamps to first_observed_at (Dec 1).
+        fact_v3_future = copy.deepcopy(fact_v1)
+        fact_v3_future["version"] = 3
+        fact_v3_future["snapshot_ref"] = ids.new("snp")
+        fact_v3_future["revision_ref"] = ids.new("exr")
+        fact_v3_future["published_at"] = {"value": "2026-12-08T00:00:00Z", "precision": "day", **_prov()}
+        fact_v3_future["observed_at"] = "2026-12-05T08:00:00Z"
+        fact_v3_future["recorded_at"] = "2026-12-05T08:00:00Z"
+
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                    VALUES (:id, 'INF-PROC', 'tendering.notice', 'crccep-bidding-mat', :sk, 0, 1)
+                """),
+                {"id": fact_v1["id"], "sk": f"notice:{fact_v1['id']}"},
+            )
+            for fobj, vh in ((fact_v1, "sha256:" + "1" * 64), (fact_v2_valid, "sha256:" + "2" * 64), (fact_v3_future, "sha256:" + "3" * 64)):
+                conn.execute(
+                    text("""
+                        INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags, observed_at, recorded_at)
+                        VALUES (:id, :ver, CAST(:c AS jsonb), :vh, :s, :r, '1.3.0', '["/title"]'::jsonb, '["public:crccep-bidding-mat"]'::jsonb, :obs, :rec)
+                    """),
+                    {
+                        "id": fobj["id"],
+                        "ver": fobj["version"],
+                        "c": json.dumps(fobj),
+                        "vh": vh,
+                        "s": fobj["snapshot_ref"],
+                        "r": fobj["revision_ref"],
+                        "obs": fobj["observed_at"],
+                        "rec": fobj["recorded_at"],
+                    },
+                )
+            upsert_proc_notice_current(conn, fact_v1, source_id="crccep-bidding-mat")
+            upsert_proc_notice_current(conn, fact_v2_valid, source_id="crccep-bidding-mat")
+            row_v2 = conn.execute(
+                text("""
+                    SELECT published_at, published_at_source, published_at_estimated, first_observed_at
+                    FROM dom_proc_notices_current WHERE fact_id = :fid
+                """),
+                {"fid": fact_v1["id"]},
+            ).mappings().one()
+            assert row_v2["first_observed_at"] == datetime(2026, 12, 1, 8, 55, tzinfo=timezone.utc)
+            assert row_v2["published_at"] == datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc)
+            assert row_v2["published_at_source"] == "notice_body"
+            assert row_v2["published_at_estimated"] is False
+
+            upsert_proc_notice_current(conn, fact_v3_future, source_id="crccep-bidding-mat")
+            row_v3 = conn.execute(
+                text("""
+                    SELECT published_at, published_at_source, published_at_estimated, first_observed_at
+                    FROM dom_proc_notices_current WHERE fact_id = :fid
+                """),
+                {"fid": fact_v1["id"]},
+            ).mappings().one()
+        assert row_v3["first_observed_at"] == datetime(2026, 12, 1, 8, 55, tzinfo=timezone.utc)
+        assert row_v3["published_at"] == row_v3["first_observed_at"]
+        assert row_v3["published_at_source"] == "observed_fallback"
+        assert row_v3["published_at_estimated"] is True
+    finally:
+        dom_db.close()

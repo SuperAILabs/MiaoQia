@@ -19,6 +19,7 @@ var (
 	regCities           map[string]string
 	regCounties         map[string]string
 	regSourceFallback   map[string]string
+	regSourceDefault    map[string]string
 	regAdminSuffixes    []string
 	regPrefixBoundary   map[rune]bool
 	regCountyRe         *regexp.Regexp
@@ -58,6 +59,7 @@ func initRegions(b *contractcanon.Bundle) {
 	regCodeToName = r.CodeToName
 	regMacro = r.MacroRegions
 	regSourceFallback = r.SourceFallbackRegions
+	regSourceDefault = r.SourceDefaultRegions
 	regAdminSuffixes = r.AdminUnitSuffixes
 
 	regExtractCodes = make(map[string]string, len(r.Provinces)+len(r.Cities)+len(r.Counties))
@@ -422,13 +424,52 @@ func SourceFallbackRegion(sourceID string) string {
 	return regSourceFallback[strings.TrimSpace(sourceID)]
 }
 
-// EffectiveRegionCode resolves the authoritative GB/T 2260 region code with single-portal cross-check.
-func EffectiveRegionCode(rawCode, sourceID string, rightsTags []string) string {
+// SourceDefaultRegion returns the soft default region code for central/multi-region portals when no local region is found.
+func SourceDefaultRegion(sourceID string) string {
 	ensureInit()
-	fallback := ""
-	if strings.TrimSpace(sourceID) != "" {
-		fallback = SourceFallbackRegion(sourceID)
-	} else {
+	return regSourceDefault[strings.TrimSpace(sourceID)]
+}
+
+// ResolveRegionFromUSCC resolves a GB/T 2260 region code from positions 3..8 of a valid 18-char Chinese USCC.
+func ResolveRegionFromUSCC(uscc string) string {
+	ensureInit()
+	cleaned := strings.ToUpper(strings.TrimSpace(uscc))
+	if len(cleaned) != 18 {
+		return ""
+	}
+	code6 := cleaned[2:8]
+	if !IsSixDigits(code6) {
+		return ""
+	}
+	if _, ok := regCodeToName[code6]; ok {
+		return code6
+	}
+	pref := code6[:4] + "00"
+	if _, ok := regCodeToName[pref]; ok {
+		return pref
+	}
+	prov := code6[:2] + "0000"
+	if _, ok := regCodeToName[prov]; ok {
+		return prov
+	}
+	return ""
+}
+
+// RegionHints carries optional document text/USCC hints used when raw location code is missing on multi-region portals.
+type RegionHints struct {
+	LocationRaw      string
+	BuyerName        string
+	BuyerUSCC        string
+	ProjectOwnerName string
+	Title            string
+	Brief            string
+}
+
+// EffectiveRegionCodeWithHints resolves the authoritative GB/T 2260 region code with single-portal cross-check, text/USCC hints, and central defaults.
+func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string, hints RegionHints) string {
+	ensureInit()
+	soleSource := strings.TrimSpace(sourceID)
+	if soleSource == "" {
 		var pubSources []string
 		for _, tag := range rightsTags {
 			if sid, ok := strings.CutPrefix(tag, "public:"); ok && sid != "" {
@@ -436,14 +477,49 @@ func EffectiveRegionCode(rawCode, sourceID string, rightsTags []string) string {
 			}
 		}
 		if len(pubSources) == 1 {
-			fallback = SourceFallbackRegion(pubSources[0])
+			soleSource = pubSources[0]
 		}
 	}
+	fallback := SourceFallbackRegion(soleSource)
 	if code := strings.TrimSpace(rawCode); code != "" {
 		if fallback != "" && IsSixDigits(code) && IsSixDigits(fallback) && code[:2] != fallback[:2] {
 			return fallback
 		}
 		return code
 	}
-	return fallback
+	if fallback != "" {
+		return fallback
+	}
+	centralHit := ""
+	for idx, candidate := range []string{hints.LocationRaw, hints.BuyerName, hints.ProjectOwnerName, hints.Title, hints.Brief} {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		resolved := ResolveRegion(candidate)
+		if resolved == "100000" {
+			// Only trust "100000" from structured location/buyer/owner fields, not generic free-text titles.
+			if idx < 3 && centralHit == "" {
+				centralHit = "100000"
+			}
+		} else if resolved != "" {
+			return resolved
+		}
+	}
+	if centralHit == "" && (IsCentralSOEHQ(hints.BuyerName) || IsCentralSOEHQ(hints.ProjectOwnerName)) {
+		centralHit = "100000"
+	}
+	if hints.BuyerUSCC != "" && !IsCentralSOEHQ(hints.BuyerName) {
+		if usccCode := ResolveRegionFromUSCC(hints.BuyerUSCC); usccCode != "" {
+			return usccCode
+		}
+	}
+	if centralHit != "" {
+		return centralHit
+	}
+	return SourceDefaultRegion(soleSource)
+}
+
+// EffectiveRegionCode resolves the authoritative GB/T 2260 region code with single-portal cross-check.
+func EffectiveRegionCode(rawCode, sourceID string, rightsTags []string) string {
+	return EffectiveRegionCodeWithHints(rawCode, sourceID, rightsTags, RegionHints{})
 }

@@ -180,3 +180,54 @@ def test_normalize_procurement_category_blocks_agency_works_leakage_and_classifi
     assert normalize_procurement_category("services", "某市财政局WPS办公软件及OFD版式软件采购项目") == "goods"
     assert normalize_procurement_category(None, "某省政务局正版操作系统与WPS软件许可采购") == "goods"
     assert normalize_procurement_category(None, "某医院OA办公软件定制开发与运维服务项目") == "services"
+    # Agency prefix must not pollute packaged software or platform integration classification, and must be idempotent
+    t_sw = "浙江致信招标代理有限公司关于浙江中医药大学软件正版化升级服务中标(成交)结果公告"
+    t_int = "浙江求是招标代理有限公司关于浙江省公安厅（本级）浙江公安浙警智治操作系统--超级搜图整合项目中标结果公告"
+    assert normalize_procurement_category(None, t_sw) == "goods"
+    assert normalize_procurement_category("services", t_sw) == "goods"
+    assert normalize_procurement_category(None, t_int) == "services"
+    assert normalize_procurement_category("services", t_int) == "services"
+    assert normalize_procurement_category(None, "XX建设工程咨询有限公司关于某局WPS办公软件采购项目") == "goods"
+    assert normalize_procurement_category(None, "XX建设工程咨询有限公司关于某园区物业管理服务项目") == "services"
+    assert normalize_procurement_category(None, "XX建设工程咨询有限公司关于某医院彩超医疗设备采购项目") == "goods"
+    assert normalize_procurement_category(None, "浙江省交通规划设计研究院彩超医疗设备采购") == "goods"
+    for raw_cat in (None, "goods", "works", "services"):
+        for title in (t_sw, t_int, "某局正版WPS软件采购项目", "XX建设工程咨询有限公司关于无人机运维服务采购"):
+            once = normalize_procurement_category(raw_cat, title)
+            twice = normalize_procurement_category(once, title)
+            assert once == twice, (raw_cat, title, once, twice)
+
+
+def test_regions_counties_defaults_uscc_and_junk_org():
+    from miaoqia.sdk.canon import resolve_region_from_uscc, source_default_region
+
+    for name, want in (
+        ("国电投莱阳核能有限公司", "370682"),
+        ("福清核电5、6号机组项目", "350181"),
+        ("綦江智能弱电工程项目", "500110"),
+        ("永川分公司2026年度项目", "500118"),
+        ("中电鸿信宝应智能化升级", "321023"),
+        ("中国电信股份有限公司泗阳分公司", "321323"),
+        ("中国电信股份有限公司沭阳分公司", "321322"),
+        ("中国电信昌吉分公司", "652300"),
+        ("中车数智科技(雄安)有限公司", "130600"),
+    ):
+        assert resolve_region(name) == want, name
+
+    assert source_default_region("bfjsjt-tender") == "650000"
+    assert source_default_region("crccep-bidding-mat") == "100000"
+    assert source_default_region("national-public-resources") is None
+    assert resolve_region_from_uscc("91410800MA40TEST1X") == "410800"
+    assert (
+        effective_region_code(
+            None,
+            source_id="national-public-resources",
+            buyer_name="中国建筑集团有限公司",
+            buyer_uscc="91110000100001001X",
+            title="集团统采项目",
+        )
+        == "100000"
+    )
+    assert effective_region_code(None, rights_tags=["public:ccgp"], title="无区划全国集采项目") is None
+    assert is_junk_org("保证投标人的资格条件满足招标文件的有关要求") is True
+    assert clean_org_name("保证投标人的资格条件满足招标文件的有关要求") == ""

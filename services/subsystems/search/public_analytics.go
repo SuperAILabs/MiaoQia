@@ -148,6 +148,8 @@ func analyticsTermsAgg(field string, size int, include, exclude string, rankBy a
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"project_count": "desc"}
 		termsSpec["shard_size"] = max(size*4, 100)
+	default:
+		termsSpec["collect_mode"] = "breadth_first"
 	}
 	return map[string]any{
 		"terms": termsSpec,
@@ -240,7 +242,7 @@ func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[str
 		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
 		termsSpec["shard_size"] = max(size*4, 100)
 	default:
-		termsSpec["order"] = map[string]string{"notices>_count": "desc"}
+		termsSpec["order"] = map[string]string{"notices>notice_count": "desc"}
 		termsSpec["shard_size"] = max(size*4, 100)
 	}
 	return map[string]any{
@@ -255,7 +257,8 @@ func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[str
 							"notices": map[string]any{
 								"reverse_nested": map[string]any{},
 								"aggs": map[string]any{
-									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+									"notice_count":  map[string]any{"value_count": map[string]any{"field": "key"}},
+									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
 								},
 							},
 							"total_price": map[string]any{
@@ -324,7 +327,7 @@ func equalSplitSubAggs(amountOSField, arrayField string) map[string]any {
 				},
 			},
 		},
-		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
 	}
 }
 
@@ -397,7 +400,7 @@ type rawAnalyticsScope struct {
 func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string, allowedSources ...[]string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
 	subAggs := map[string]any{
 		"amount_sum":    map[string]any{"sum": map[string]any{"field": amountOSField}},
-		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
 	}
 	dedupAggs := map[string]any{
 		"amount_stats":       map[string]any{"stats": map[string]any{"field": amountOSField}},

@@ -143,9 +143,22 @@ def backfill_temporal_and_urls(
                             new_first_obs = acq_first_obs
                             dom_first_obs_updated += 1
 
-                        portal_dt = _portal_instant(meta["published_on"], drow["observed_at"])
+                        obs_upper = drow["observed_at"] or new_first_obs
+                        obs_fallback = (
+                            min(new_first_obs, drow["observed_at"])
+                            if (new_first_obs is not None and drow["observed_at"] is not None)
+                            else (new_first_obs or drow["observed_at"])
+                        )
+                        portal_dt = _portal_instant(meta["published_on"], obs_upper)
+                        existing_pub = drow["published_at"]
+                        existing_pub_invalid = (
+                            existing_pub is None
+                            or existing_pub < _MIN_VALID_PUBLISHED_AT
+                            or (obs_upper is not None and existing_pub > obs_upper + timedelta(hours=24))
+                        )
                         should_upgrade_portal = (
-                            drow["published_at_source"] == "observed_fallback" and portal_dt is not None
+                            portal_dt is not None
+                            and (drow["published_at_source"] == "observed_fallback" or existing_pub_invalid)
                         )
                         if should_upgrade_portal:
                             dom_upgraded_portal += 1
@@ -166,6 +179,19 @@ def backfill_temporal_and_urls(
                                 """,
                                 {"fact_id": drow["fact_id"], "first_obs": new_first_obs, "pub_at": portal_dt},
                             )
+                        elif existing_pub_invalid and obs_fallback is not None:
+                            dc.execute(
+                                """
+                                UPDATE dom_proc_notices_current
+                                SET
+                                    first_observed_at = %(first_obs)s,
+                                    published_at = %(obs_ceil)s,
+                                    published_at_source = 'observed_fallback',
+                                    published_at_estimated = true
+                                WHERE fact_id = %(fact_id)s
+                                """,
+                                {"fact_id": drow["fact_id"], "first_obs": new_first_obs, "obs_ceil": obs_fallback},
+                            )
                         elif new_first_obs != drow["first_observed_at"]:
                             dc.execute(
                                 """
@@ -173,12 +199,12 @@ def backfill_temporal_and_urls(
                                 SET
                                     first_observed_at = %(first_obs)s,
                                     published_at = CASE
-                                        WHEN published_at_source = 'observed_fallback' THEN %(first_obs)s
+                                        WHEN published_at_source = 'observed_fallback' THEN %(obs_fallback)s
                                         ELSE published_at
                                     END
                                 WHERE fact_id = %(fact_id)s
                                 """,
-                                {"fact_id": drow["fact_id"], "first_obs": new_first_obs},
+                                {"fact_id": drow["fact_id"], "first_obs": new_first_obs, "obs_fallback": obs_fallback},
                             )
                     if not dry_run:
                         dom_conn.commit()

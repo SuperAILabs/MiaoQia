@@ -2844,6 +2844,40 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if got := normalizeProcurementCategory("", "无服务器架构计算平台", nil); got != "" {
 		t.Fatalf("expected 无服务器架构计算平台 -> empty, got %q", got)
 	}
+	// Agency prefix + packaged software + platform integration parity
+	if got := normalizeProcurementCategory("services", "浙江致信招标代理有限公司关于浙江中医药大学软件正版化升级服务中标(成交)结果公告", nil); got != "goods" {
+		t.Fatalf("expected packaged software upgrade -> goods, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "浙江致信招标代理有限公司关于浙江中医药大学软件正版化升级服务中标(成交)结果公告", nil); got != "goods" {
+		t.Fatalf("expected missing-cat packaged software upgrade -> goods, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "浙江求是招标代理有限公司关于浙江省公安厅（本级）浙江公安浙警智治操作系统--超级搜图整合项目中标结果公告", nil); got != "services" {
+		t.Fatalf("expected integration project -> services, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "XX建设工程咨询有限公司关于某局WPS办公软件采购项目", nil); got != "goods" {
+		t.Fatalf("expected agency+WPS -> goods, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "XX建设工程咨询有限公司关于某园区物业管理服务项目", nil); got != "services" {
+		t.Fatalf("expected agency+property service -> services, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "XX建设工程咨询有限公司关于某医院彩超医疗设备采购项目", nil); got != "goods" {
+		t.Fatalf("expected agency+medical device -> goods, got %q", got)
+	}
+	if got := normalizeProcurementCategory("", "浙江省交通规划设计研究院彩超医疗设备采购", nil); got != "goods" {
+		t.Fatalf("expected design institute+medical device -> goods, got %q", got)
+	}
+	if got := (publicFactFields{
+		RightsTags: []string{"public:crccep-bidding-mat"},
+		Title:      contracts.Text{Value: "某集团2026年第63批招标招标公告"},
+	}).effectiveRegionCode(); got != "100000" {
+		t.Fatalf("expected central SOE portal default -> 100000, got %q", got)
+	}
+	if got := (publicFactFields{
+		RightsTags: []string{"public:national-public-resources"},
+		Title:      contracts.Text{Value: "福清核电5、6号机组设备日常维护外委项目中标候选人公示"},
+	}).effectiveRegionCode(); got != "350181" {
+		t.Fatalf("expected 福清 hint -> 350181, got %q", got)
+	}
 
 	// Commit 2B: Tier A/B/C brand isolation & bidirectional Brand/Org alias matching in Authority.
 	var tierFact publicFactFields

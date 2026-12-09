@@ -150,6 +150,9 @@ def compile_canon_bundle(repo: Repo) -> dict:
         "name_to_code": dict(sorted(name_to_code.items())),
         "code_to_name": code_to_name,
         "source_fallback_regions": source_fallback_regions,
+        "source_default_regions": {
+            str(k): str(v) for k, v in sorted((regions_doc.get("source_default_regions") or {}).items())
+        },
         "location_labels": [str(x) for x in (regions_doc.get("location_labels") or ())],
         "admin_unit_suffixes": [str(x) for x in (regions_doc.get("admin_unit_suffixes") or ())],
         "admin_prefix_boundary": [str(x) for x in (regions_doc.get("admin_prefix_boundary") or ())],

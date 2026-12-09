@@ -385,3 +385,41 @@ def test_grouped_semantic_changes_create_snapshots_and_conflicting_group_is_reje
     assert rows(database, OBSERVATIONS) == bindings
     assert rows(database, SNAPSHOTS) == snapshots
     assert rows(database, OUTBOX) == outbox
+
+
+def test_grouped_resolves_live_observation_source_url(grouped):
+    from sqlalchemy import text as sql_text
+
+    database, ingest, store, handler = grouped
+    event = _event(store, handler)
+    deliver(database, ingest, event)
+
+    ((snapshot, _ref, _sha, _mt),) = rows(database, SNAPSHOTS)
+    ((_rev_snap, facts),) = rows(database, "SELECT snapshot_id, facts FROM evd_extraction_revisions")
+    ev_id = facts[0]["title"]["prov"]["evidence_ref"]
+    expected_url = f"https://www.hnsggzy.com/tradeApi/constructionNotice/getBySectionId?sectionId={SECTION}"
+
+    ctx = replace(reqctx.service("test"), purpose="object_page")
+    with reqctx.use(ctx), database.tx() as conn:
+        conn.execute(
+            sql_text("""
+                INSERT INTO evd_live_observations
+                    (source_id, notice_key, version, stream_key, source_url)
+                VALUES (:sid, :nk, 1, :sk, :url)
+                ON CONFLICT (source_id, notice_key) DO UPDATE SET
+                    source_url = EXCLUDED.source_url
+            """),
+            {
+                "sid": handler.source_id,
+                "nk": TARGET["id"],
+                "sk": f"notice:{TARGET['id']}",
+                "url": expected_url,
+            },
+        )
+
+    reader = resolver(database, store, display=lambda tags, purpose: "full_text")
+    with reqctx.use(ctx):
+        resolved = reader.resolve(ev_id)
+        assert resolved is not None
+        assert resolved.source_url == expected_url
+        assert reader.snapshot(snapshot) is None

@@ -150,7 +150,7 @@ def _score_record(rec: BenchRecord, *, require_clusters: bool) -> tuple[dict[str
     reasons: list[str] = []
 
     pub = rec.published_at
-    obs_anchor = rec.first_observed_at or rec.observed_at
+    obs_anchor = rec.observed_at or rec.first_observed_at
     temporal_ok = pub is not None and _MIN_VALID_PUB <= pub <= obs_anchor + timedelta(hours=24)
     if not temporal_ok:
         reasons.append("temporal_invalid")

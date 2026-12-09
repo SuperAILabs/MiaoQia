@@ -720,7 +720,22 @@ func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
 }
 
 func (f publicFactFields) effectiveRegionCode() string {
-	return effectiveRegionCodeFromRaw(f.Region.Code, f.RightsTags)
+	var hints canon.RegionHints
+	if f.Region.NameRaw != nil {
+		hints.LocationRaw = *f.Region.NameRaw
+	}
+	if f.Buyer != nil {
+		hints.BuyerName = f.Buyer.NameRaw
+		hints.BuyerUSCC = f.Buyer.USCC
+	}
+	if f.ProjectOwner != nil {
+		hints.ProjectOwnerName = f.ProjectOwner.NameRaw
+	}
+	hints.Title = f.Title.Value
+	if f.DecisionBrief != nil {
+		hints.Brief = f.DecisionBrief.Summary
+	}
+	return canon.EffectiveRegionCodeWithHints(f.Region.Code, "", f.RightsTags, hints)
 }
 
 func regionMatches(factCode, queryCode string) bool {
@@ -743,7 +758,12 @@ var (
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
-	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检`)
+	agencyAboutPrefixRe        = regexp.MustCompile(`^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|代理)(?:有限)?(?:责任)?公司关于`)
+	constructionAgencyRe       = regexp.MustCompile(`建设工程(?:咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)`)
+	designInstituteRe          = regexp.MustCompile(`设计(?:研究)?院`)
+	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检`)
+	packagedSoftwareGoodsRe    = regexp.MustCompile(`(?i)(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化)`)
+	customSoftwareDevRe        = regexp.MustCompile(`开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合`)
 	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工`)
 	epcTailServiceRe           = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
 	jointWorksSupRe            = regexp.MustCompile(`施工[及、与]监理`)
@@ -754,7 +774,7 @@ var (
 	multiLotAmountRe           = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
 	multiLotUnitRateAfterRe    = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
 	worksInferTitleRe          = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设`)
-	servicesInferTitleRe       = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心`)
+	servicesInferTitleRe       = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|无人机运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|车辆租赁|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心|整合项目|系统整合`)
 	goodsInferTitleRe          = regexp.MustCompile(`医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备|服务器|超融合|交换机|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料`)
 	goodsExcludeRe             = regexp.MustCompile(`施工|工程|维保|维修|保养|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
 	smallFacilityTitleRe       = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
@@ -945,12 +965,17 @@ func parseCNYRatForField(m *publicMoneyField, allowMultiLot bool) (*big.Rat, boo
 	return r, true
 }
 
+func isPureAncillaryTitle(title string) bool {
+	stripped := agencyAboutPrefixRe.ReplaceAllString(title, "")
+	epcTailSvc := epcTailServiceRe.MatchString(stripped) && !jointWorksSupRe.MatchString(stripped)
+	return pureEngServiceTitleRe.MatchString(stripped) && (!worksConstructionExempt.MatchString(stripped) || epcTailSvc)
+}
+
 func isImplausibleServiceBudgetRat(r *big.Rat, title string, maxPrice *big.Rat) bool {
 	if r == nil || r.Cmp(serviceBudgetOutlierRat) < 0 {
 		return false
 	}
-	epcTailSvc := epcTailServiceRe.MatchString(title) && !jointWorksSupRe.MatchString(title)
-	if !pureEngServiceTitleRe.MatchString(title) || (worksConstructionExempt.MatchString(title) && !epcTailSvc) {
+	if !isPureAncillaryTitle(title) {
 		return false
 	}
 	if maxPrice != nil && maxPrice.Sign() > 0 {
@@ -1514,8 +1539,7 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	if !ok || b.Cmp(thousandCNYRat) < 0 {
 		return 0, false
 	}
-	epcTailSvc := epcTailServiceRe.MatchString(f.Title.Value) && !jointWorksSupRe.MatchString(f.Title.Value)
-	pureAncillary := pureEngServiceTitleRe.MatchString(f.Title.Value) && (!worksConstructionExempt.MatchString(f.Title.Value) || epcTailSvc)
+	pureAncillary := isPureAncillaryTitle(f.Title.Value)
 	if f.Budget != nil && len(f.Lots) == 1 && f.Lots[0].Budget != nil {
 		if lb, lbOK := parseCNYRatForField(f.Lots[0].Budget, true); lbOK && lb.Cmp(tenThousandCNYRat) >= 0 {
 			if (pureAncillary && b.Cmp(new(big.Rat).Mul(lb, twoRat)) >= 0) || b.Cmp(new(big.Rat).Mul(lb, tenRat)) >= 0 {
@@ -1609,12 +1633,22 @@ var goodsSubjectCategories = map[string]bool{
 	"vehicles_fuel":        true,
 }
 
+func matchesWorksInferTitle(title string) bool {
+	return worksInferTitleRe.MatchString(constructionAgencyRe.ReplaceAllString(title, ""))
+}
+
 func normalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
 	cat := strings.TrimSpace(rawCat)
-	epcTailSvc := epcTailServiceRe.MatchString(title) && !jointWorksSupRe.MatchString(title)
-	pureEngSvc := pureEngServiceTitleRe.MatchString(title) && (!worksConstructionExempt.MatchString(title) || epcTailSvc)
+	pureEngSvc := isPureAncillaryTitle(title)
+	worksInfer := matchesWorksInferTitle(title)
+	isPackagedSW := packagedSoftwareGoodsRe.MatchString(title) &&
+		!customSoftwareDevRe.MatchString(title) &&
+		!worksInfer
 	if cat == "works" && pureEngSvc {
 		return "services"
+	}
+	if cat == "services" && isPackagedSW && !pureEngSvc {
+		return "goods"
 	}
 	if cat == "goods" || cat == "works" || cat == "services" {
 		return cat
@@ -1622,11 +1656,14 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if pureEngSvc {
 		return "services"
 	}
-	if worksInferTitleRe.MatchString(title) {
+	if worksInfer {
 		return "works"
 	}
+	if isPackagedSW {
+		return "goods"
+	}
 	titleGoods := strings.ReplaceAll(title, "无服务器", "")
-	titleExc := strings.ReplaceAll(title, "服务器", "")
+	titleExc := designInstituteRe.ReplaceAllString(strings.ReplaceAll(agencyAboutPrefixRe.ReplaceAllString(title, ""), "服务器", ""), "")
 	goodsExcluded := goodsExcludeRe.MatchString(titleExc)
 	if goodsInferTitleRe.MatchString(titleGoods) && !goodsExcluded {
 		return "goods"
