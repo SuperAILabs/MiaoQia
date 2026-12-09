@@ -30,10 +30,16 @@ ON CONFLICT (fact_id, fact_version, role, field_path, name_raw) DO NOTHING
 """)
 
 _RECOMPUTE_USCC_PROFILE_SQL = text("""
-WITH latest_versions AS (
-    SELECT fact_id, max(fact_version) AS fact_version
-    FROM ent_public_org_mentions
-    GROUP BY fact_id
+WITH candidate_facts AS MATERIALIZED (
+    SELECT DISTINCT m.fact_id
+    FROM ent_public_org_mentions m
+    WHERE m.uscc = :uscc
+),
+latest_versions AS (
+    SELECT m.fact_id, max(m.fact_version) AS fact_version
+    FROM ent_public_org_mentions m
+    JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+    GROUP BY m.fact_id
 ),
 scoped AS (
     SELECT m.name_raw, m.name_norm, m.role, m.observed_at, m.recorded_at, m.fact_id, m.fact_version
@@ -91,10 +97,16 @@ RETURNING 1
 """)
 
 _RECOMPUTE_NAME_PROFILE_SQL = text("""
-WITH latest_versions AS (
-    SELECT fact_id, max(fact_version) AS fact_version
-    FROM ent_public_org_mentions
-    GROUP BY fact_id
+WITH candidate_facts AS MATERIALIZED (
+    SELECT DISTINCT m.fact_id
+    FROM ent_public_org_mentions m
+    WHERE m.uscc IS NULL AND m.name_norm = :name_norm
+),
+latest_versions AS (
+    SELECT m.fact_id, max(m.fact_version) AS fact_version
+    FROM ent_public_org_mentions m
+    JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+    GROUP BY m.fact_id
 ),
 scoped AS (
     SELECT m.name_raw, m.name_norm, m.role, m.observed_at, m.recorded_at, m.fact_id, m.fact_version
