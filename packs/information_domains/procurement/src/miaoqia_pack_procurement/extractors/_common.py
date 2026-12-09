@@ -118,6 +118,99 @@ def is_junk_org_name(name: str) -> bool:
     return is_junk_org(name) or is_bare_generic_org_suffix(name)
 
 
+BUYER_HEADER_NOISE = frozenset({
+    "合同签订时间", "合同签署时间", "签订时间", "签约时间",
+    "合同金额", "履约期限", "合同名称", "项目名称", "业绩名称",
+    "人员类别", "主要人员", "招标人名称", "采购人名称",
+})
+_HORIZONTAL_TABLE_HEADER_RE = re.compile(
+    r"^(?:序号|项目名称|招标人|采购人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|名称)$"
+)
+_CELL_META_LINE_RE = re.compile(
+    r"^\s*(?:(?:统一社会)?信用代码|法定代表人|项目负责人|项目经理|联系人|联系?电话|手机|地址|邮编|邮箱|账号|开户行|投标报价|中标价|报价|金额|工期|质量)\s*[：:]"
+)
+_CONSORTIUM_LINE_PREFIX_RE = re.compile(
+    r"^\s*(?:\d+[、.．]\s*|[（(]?\s*)?(?:联合体\s*(?:牵头人|牵头单位|主办方|成员(?:单位)?[一二三四五六七八九十\d]*)|牵头人|牵头单位|主办方|成员(?:单位)?[一二三四五六七八九十\d]*)\s*(?:（[^）]{1,12}）|\([^)]{1,12}\))?\s*(?:名称)?\s*[：:]\s*"
+)
+_CONSORTIUM_LINE_SUFFIX_RE = re.compile(
+    r"\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位)?[一二三四五六七八九十\d]*)\s*[）)]\s*$"
+)
+
+
+def is_buyer_header_noise(name: str) -> bool:
+    return re.sub(r"\s+", "", name).rstrip("：:") in BUYER_HEADER_NOISE
+
+
+def iter_labeled(
+    doc: Document,
+    labels: list[str],
+    *,
+    skip_horizontal_table_headers: bool = False,
+):
+    """Yield candidate labeled Span objects in document order (inline -> KV tables -> block pairs)."""
+    alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+    sep = r"\s*[：:]\s*"
+    inline = re.compile(rf"(?:^|[\s　，,；;。）)】\].、0-9\u2460-\u2473])(?:{alt}){sep}")
+    for u in doc.units():
+        for m in inline.finditer(u.text):
+            start = m.end()
+            end = len(u.text)
+            nxt = re.search(r"[\s　，,；;。]\s*[一-龥（）()A-Za-z]{2,12}" + sep, u.text[start:])
+            if nxt:
+                end = start + nxt.start()
+            nl = u.text.find("\n", start)
+            if 0 <= nl < end:
+                end = nl
+            while start < end and u.text[start] in " \t　":
+                start += 1
+            while end > start and u.text[end - 1] in " \t　。；;，,":
+                end -= 1
+            if end > start:
+                yield u.span(start, end)
+    exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
+    exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+    for b in doc.blocks:
+        if b["kind"] != "table":
+            continue
+        grid = doc.table_grid(b["index"])
+        for r, row in enumerate(grid):
+            row_header_hits = (
+                sum(
+                    1
+                    for cell in row
+                    if cell is not None and _HORIZONTAL_TABLE_HEADER_RE.match(re.sub(r"\s+", "", cell.text))
+                )
+                if skip_horizontal_table_headers and r == 0 and len(row) >= 3
+                else 0
+            )
+            for c, cell in enumerate(row):
+                if cell is None or cell.col != c or not exact.match(cell.text):
+                    continue
+                c2 = c + 1
+                while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
+                    c2 += 1
+                if c2 < len(row) and row[c2] is not None:
+                    adj_clean = re.sub(r"\s+", "", row[c2].text)
+                    if skip_horizontal_table_headers and r == 0 and len(row) >= 3 and (
+                        row_header_hits >= 2 or _HORIZONTAL_TABLE_HEADER_RE.match(adj_clean)
+                    ):
+                        continue
+                    yield row[c2]
+    for idx in range(len(doc.blocks) - 1):
+        cur = doc.blocks[idx]
+        nxt_b = doc.blocks[idx + 1]
+        if cur["kind"] == "table" or nxt_b["kind"] == "table":
+            continue
+        if not exact_colon.match(cur.get("text", "")):
+            continue
+        cand = doc.block_span(nxt_b["index"])
+        if not cand.text or "\n" in cand.text:
+            continue
+        if re.match(r"^\s*[一-龥（）()A-Za-z]{2,12}\s*[：:]\s*$", cand.text):
+            continue
+        yield cand
+
+
 UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])")
 
 
@@ -234,6 +327,58 @@ def clean_org_span(span: Span | None) -> Span | None:
     return span
 
 
+def clean_org_spans_from_cell(span: Span | None, *, max_bytes: int = MAX_ORG_NAME_BYTES) -> list[Span]:
+    """Extract one or more verbatim org Spans from a table cell, handling multi-line consortiums safely."""
+    if span is None:
+        return []
+    raw = span.text
+    if "\n" not in raw and not _CONSORTIUM_LINE_PREFIX_RE.match(raw):
+        single = clean_org_span(span)
+        if single is not None and not is_buyer_header_noise(single.text) and len(single.text.strip().encode("utf-8")) <= max_bytes:
+            return [single]
+        return []
+    if span.block_end is not None:
+        return []
+    out: list[Span] = []
+    seen: set[str] = set()
+    offset = 0
+    for raw_line in raw.splitlines(keepends=True):
+        line_len = len(raw_line)
+        line = raw_line.rstrip("\r\n")
+        if line.strip() and not _CELL_META_LINE_RE.match(line):
+            sub_start = 0
+            sub_end = len(line)
+            if (pm := _CONSORTIUM_LINE_PREFIX_RE.match(line)):
+                sub_start = pm.end()
+            if (sm := _CONSORTIUM_LINE_SUFFIX_RE.search(line[sub_start:])):
+                sub_end = sub_start + sm.start()
+            while sub_start < sub_end and line[sub_start] in " \t\u3000":
+                sub_start += 1
+            while sub_end > sub_start and line[sub_end - 1] in " \t\u3000；;，,":
+                sub_end -= 1
+            if sub_end > sub_start:
+                sub_span = Span(
+                    text=raw[offset + sub_start : offset + sub_end],
+                    block=span.block,
+                    char_start=span.char_start + offset + sub_start,
+                    char_end=span.char_start + offset + sub_end,
+                    row=span.row,
+                    col=span.col,
+                )
+                cleaned = clean_org_span(sub_span)
+                if (
+                    cleaned is not None
+                    and not is_buyer_header_noise(cleaned.text)
+                    and len(cleaned.text.strip().encode("utf-8")) <= max_bytes
+                ):
+                    key = cleaned.text.strip()
+                    if key not in seen:
+                        seen.add(key)
+                        out.append(cleaned)
+        offset += line_len
+    return out
+
+
 def first_non_table_line(doc: Document) -> Span | None:
     """首个非空非表格块的首行 Span（用于无 H1-H3 标题的段落型公告）。"""
     for b in doc.blocks[:3]:
@@ -325,11 +470,12 @@ def section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
 
 
 def extract_buyer(doc: Document) -> Span | None:
-    found = clean_org_span(doc.find_labeled(BUYER_LABELS))
-    if found is not None:
-        return found
+    for raw_cand in iter_labeled(doc, BUYER_LABELS, skip_horizontal_table_headers=True):
+        found = clean_org_span(raw_cand)
+        if found is not None and not is_buyer_header_noise(found.text) and len(found.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+            return found
     sec = section_org(doc, r"采购人信息|招标人信息", r"代理机构信息|项目联系方式|联系方法")
-    if sec is not None:
+    if sec is not None and not is_buyer_header_noise(sec.text):
         return sec
     return extract_narrative_buyer(doc)
 

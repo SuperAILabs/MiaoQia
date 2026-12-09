@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.13"
+    assert ex.version == "0.2.14"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.13"
+    assert ex.version == "0.2.14"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1295,3 +1295,101 @@ def test_commit3a_extractor_project_code_and_buyer_symmetry():
     assert not validate_extraction(n_doc, n_res.facts, n_ctx.evidence)
     assert n_res.facts[0]["project_code"]["value"] == "GC-2026.09"
     assert n_res.facts[0]["buyer"]["name_raw"] == "安徽某交通投资集团有限公司"
+
+
+def test_wave13b_consortium_cell_header_noise_vertical_kv_and_personnel_skip():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+
+    rex = ResultNoticeExtractor()
+
+    # 1. Multi-line consortium Rank-1 cell (霍邱至金寨 shape): splits into verbatim Spans without orphan ev_
+    hq_html = (
+        "<h1>S245霍邱至金寨（界岭）公路工程中标候选人公示</h1>"
+        "<p>招标人：六安市交通运输局</p>"
+        "<table>"
+        "<tr><th>名次</th><th>第一名</th><th>第二名</th></tr>"
+        "<tr><th>中标候选人名称</th>"
+        "<td>联合体牵头人：中铁四局集团有限公司\n联合体成员单位一：安徽省公路桥梁工程有限公司</td>"
+        "<td>中交第二航务工程局有限公司</td></tr>"
+        "<tr><th>投标报价（元）</th><td>7980000000.00</td><td>8010000000.00</td></tr>"
+        "</table>"
+    )
+    hq_doc = Document(prod_html(hq_html, "snp_" + "a" * 26))
+    hq_ctx = ExtractionContext(hq_doc, f"{rex.id}@{rex.version}")
+    hq_res = rex.extract(hq_doc, hq_ctx)
+    assert not validate_extraction(hq_doc, hq_res.facts, hq_ctx.evidence)
+    assert set(hq_ctx.evidence) == {ref for _, ref in evidence_links(hq_res.facts)}
+    brs = hq_res.facts[0]["lots"][0]["bid_results"]
+    rank1 = [b for b in brs if b["rank"] == 1]
+    assert [b["bidder"]["name_raw"] for b in rank1] == [
+        "中铁四局集团有限公司",
+        "安徽省公路桥梁工程有限公司",
+    ]
+    assert "price" in rank1[0] and "price" not in rank1[1]
+
+    # 2. Horizontal performance table header | 招标人 | 合同签订时间 | skipped so real T64 buyer wins (封丘县 shape)
+    fq_html = (
+        "<h1>封丘县城西污水处理厂项目中标候选人公示</h1>"
+        "<table>"
+        "<tr><th>序号</th><th>项目名称</th><th>招标人</th><th>合同签订时间</th><th>合同金额</th></tr>"
+        "<tr><td>1</td><td>类似工程</td><td>示例单位A</td><td>2024-01-01</td><td>1000万元</td></tr>"
+        "</table>"
+        "<table><tr><th>招标人</th><td>封丘县住房建设和城市管理局（异议受理单位）</td></tr></table>"
+        "<table>"
+        "<tr><th>中标候选人名称</th><th>投标报价（万元）</th></tr>"
+        "<tr><td>河南某建工集团有限公司</td><td>5200.00</td></tr>"
+        "</table>"
+    )
+    fq_doc = Document(prod_html(fq_html, "snp_" + "b" * 26))
+    fq_ctx = ExtractionContext(fq_doc, f"{rex.id}@{rex.version}")
+    fq_res = rex.extract(fq_doc, fq_ctx)
+    assert not validate_extraction(fq_doc, fq_res.facts, fq_ctx.evidence)
+    assert fq_res.facts[0]["buyer"]["name_raw"].startswith("封丘县住房建设和城市管理局")
+
+    # 3. Anhui vertical-merged col0="中标候选人" with sub-labels in col1 (郑蒲港 shape)
+    zpg_html = (
+        "<h1>郑蒲港新区污水处理厂二期工程中标候选人公示</h1>"
+        "<p>招标人：马鞍山郑蒲港新区建设投资有限公司</p>"
+        "<table>"
+        "<tr><td rowspan='3'>中标候选人</td><td>名称</td><td>安徽水安建设集团股份有限公司</td><td>中铁十局集团有限公司</td></tr>"
+        "<tr><td>投标价（元）/费率（%）</td><td>123456789.00</td><td>125000000.00</td></tr>"
+        "<tr><td>企业业绩</td><td>某污水处理厂业绩</td><td>某市政业绩</td></tr>"
+        "</table>"
+    )
+    zpg_doc = Document(prod_html(zpg_html, "snp_" + "c" * 26))
+    zpg_ctx = ExtractionContext(zpg_doc, f"{rex.id}@{rex.version}")
+    zpg_res = rex.extract(zpg_doc, zpg_ctx)
+    assert not validate_extraction(zpg_doc, zpg_res.facts, zpg_ctx.evidence)
+    zpg_brs = zpg_res.facts[0]["lots"][0]["bid_results"]
+    assert [b["bidder"]["name_raw"] for b in zpg_brs] == [
+        "安徽水安建设集团股份有限公司",
+        "中铁十局集团有限公司",
+    ]
+    assert zpg_brs[0]["price"]["value"] == "123456789"
+
+    # 4. Henan personnel table | 中标候选人名称 | 人员类别 | 姓名 | 职务 | must NOT preempt real candidates (宁陵县 shape)
+    nl_html = (
+        "<h1>宁陵县高标准农田建设项目中标候选人公示</h1>"
+        "<p>招标人：宁陵县农业农村局</p>"
+        "<table>"
+        "<tr><th>中标候选人名称</th><th>人员类别</th><th>姓名</th><th>职务</th></tr>"
+        "<tr><td>河南甲建设有限公司</td><td>项目经理</td><td>张三</td><td>工程师</td></tr>"
+        "</table>"
+        "<table>"
+        "<tr><th>名次</th><th>中标候选人名称</th><th>投标报价（元）</th></tr>"
+        "<tr><td>第一名</td><td>河南甲建设有限公司</td><td>45000000</td></tr>"
+        "<tr><td>第二名</td><td>河南乙建设有限公司</td><td>45200000</td></tr>"
+        "</table>"
+    )
+    nl_doc = Document(prod_html(nl_html, "snp_" + "d" * 26))
+    nl_ctx = ExtractionContext(nl_doc, f"{rex.id}@{rex.version}")
+    nl_res = rex.extract(nl_doc, nl_ctx)
+    assert not validate_extraction(nl_doc, nl_res.facts, nl_ctx.evidence)
+    assert [b["bidder"]["name_raw"] for b in nl_res.facts[0]["lots"][0]["bid_results"]] == [
+        "河南甲建设有限公司",
+        "河南乙建设有限公司",
+    ]
+    assert nl_res.facts[0]["lots"][0]["bid_results"][0]["price"]["value"] == "45000000"

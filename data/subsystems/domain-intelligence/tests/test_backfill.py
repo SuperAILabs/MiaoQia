@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.0.0"
+    assert projects.RULE == "procurement-project@1.1.0"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.0.0"
+    assert first["rule"] == "procurement-project@1.1.0"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -328,3 +328,70 @@ def test_wave6_refresh_projects_falls_back_when_selected_lacks_project_code_or_b
     assert proj_after["version"] == 2
     assert proj_after["project_code"]["value"] == "W6-STALE-001"
     assert proj_after["location"]["code"] == "340100"
+
+
+def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane):
+    """Wave 13B: Tier-2a resolve_same_source_cluster_siblings links pending siblings deterministically under RULE 1.1.0."""
+    from miaoqia.domain_intelligence.application.backfill import relink_pending_notices
+    from miaoqia.domain_intelligence.application.clusters import cluster_notice
+    from miaoqia.kernel import ids
+    from test_projects import _materialize, _revisions
+
+    tender, award = _revisions(plane)
+    prov = tender.facts[0]["title"]["prov"]
+
+    # 1. Same-source award sibling missing project_code arrives first (no project exists yet -> pending_project_code).
+    a_f = copy.deepcopy(list(award.facts))
+    a_f[0].pop("project_code", None)
+    a_f[0].pop("notice_code", None)
+    a_f[0]["title"]["value"] = "S245霍邱至金寨公路工程施工中标结果公告"
+    a_f[0]["buyer"]["name_raw"] = "六安市交通运输局"
+    rev_a = dataclasses.replace(
+        award, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="hq-award-1", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(a_f),
+    )
+    a_fact = _materialize(plane, rev_a)[0]
+
+    # 2. Candidate notice arrives later with code + buyer -> confirmed project_id.
+    c_f = copy.deepcopy(list(tender.facts))
+    c_f[0]["notice_type"] = "candidate"
+    c_f[0]["title"]["value"] = "S245霍邱至金寨公路工程施工中标候选人公示"
+    c_f[0]["project_code"]["value"] = "E341500001005058"
+    c_f[0]["buyer"]["name_raw"] = "六安市交通运输局"
+    rev_c = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="hq-cand-1", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(c_f),
+    )
+    c_fact = _materialize(plane, rev_c)[0]
+
+    aid = a_fact["id"]
+    (proj_before,) = _projects(plane)
+    assert proj_before["stage"] == "candidate_published"
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        # Simulate pre-1.1.0 unlinked resolution row so relink must bump on RULE 1.1.0
+        conn.execute(text("""
+            INSERT INTO dom_notice_link_resolutions (notice_id, notice_version, rule_version, project_id, status, reason)
+            VALUES (:n, 1, 'procurement-project@1.0.0', NULL, 'pending_project_code', '{}'::jsonb)
+        """), {"n": aid})
+        out_c = cluster_notice(conn, c_fact, source_id="anhui-ggzy-construction", project_id=proj_before["id"])
+        out_a = cluster_notice(conn, a_fact, source_id="anhui-ggzy-construction", project_id=None)
+        assert out_c["cluster_id"] == out_a["cluster_id"]
+
+    reader = types.SimpleNamespace(
+        revision=lambda ref: {rev_c.id: rev_c, rev_a.id: rev_a}.get(ref) or plane[3].extractions.revision(ref)
+    )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        summary = relink_pending_notices(plane[1], reader, batch_size=10)
+
+    assert summary["rule"] == "procurement-project@1.1.0"
+    assert summary["confirmed"] >= 1
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        st, pid, reason = conn.execute(text("""
+            SELECT status, project_id, reason FROM dom_notice_link_resolutions
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.1.0'
+        """), {"n": aid}).one()
+        assert st == "confirmed" and pid == proj_before["id"]
+        assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"
+    (proj_after,) = _projects(plane)
+    assert proj_after["stage"] == "awarded"

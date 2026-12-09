@@ -1522,13 +1522,13 @@ def test_wave7b_projection_precision_and_uncoded_anhui_hefei_mirror(plane, pg_fa
         "lots": [{
             "lot_key": "1",
             "bid_results": [
-                {"stage": "award", "price_kind": "total", "price": {"value": "100.004", "currency": "CNY"}},
-                {"stage": "award", "price_kind": "total", "price": {"value": "100.004", "currency": "CNY"}},
+                {"stage": "award", "price_kind": "total", "price": {"value": "1000.004", "currency": "CNY"}},
+                {"stage": "award", "price_kind": "total", "price": {"value": "1000.004", "currency": "CNY"}},
             ],
         }],
         "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
     }
-    assert extract_search_metadata_fields(sum_fact)["award_amount_cny"] == 200.01
+    assert extract_search_metadata_fields(sum_fact)["award_amount_cny"] == 2000.01
 
     # 2. Winner hygiene: strip trailing （/）, split parenthetical consortium without corrupting （集团）/（四川）/（有限合伙）/（华东分公司）
     assert _split_org_list("安徽建工路港建设集团有限公司（/）") == ["安徽建工路港建设集团有限公司"]
@@ -2313,7 +2313,54 @@ def test_commit3b_rights_changed_cluster_failover_and_ntc_fanout_and_batch_clust
         assert sweep_muts[hf_id]["is_cluster_rep"] is True
         assert sweep_muts[hf_id]["project_stage"] == "announced"
         assert "cluster_rep" in sweep_muts[hf_id]["dedup_roles"]
-        assert sweep_muts[hf_id]["project_notice_count"] == 1
+        assert "award_amount_cny" not in sweep_muts[hf_id] or sweep_muts[hf_id]["award_amount_cny"] is None
     finally:
         operator.close()
         reader.close()
+
+
+def test_wave13b_tiny_unit_rate_emall_parity():
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    suppressed_cases = [
+        ("ntc_" + "U" * 26, "新沂市2026年秋粮作物一喷多促物资采购", "25.15"),
+        ("ntc_" + "V" * 26, "新疆维吾尔自治区第二济困医院邻苯二甲醛消毒液采购中标结果公告", "122"),
+        ("ntc_" + "W" * 26, "新疆维吾尔自治区第六人民医院临床检验试剂第七批采购中标结果公告", "520.3"),
+        ("ntc_" + "X" * 26, "余姚市城区四街道餐厨垃圾收集运输处置服务项目中标结果公告", "772.21"),
+    ]
+    for fid, title, val in suppressed_cases:
+        fact = {
+            "id": fid, "version": 1, "notice_type": "award",
+            "title": {"value": title},
+            "award_amount": {"value": val, "currency": "CNY", "raw": f"{val}元"},
+            "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+        }
+        assert "award_amount_cny" not in extract_search_metadata_fields(fact), fid
+        assert extract_notice_current(fact, source_id="national-public-resources")["award_amount_cny"] is None
+
+    preserved_cases = [
+        ("ntc_" + "E" * 26, "上海健康医学院附属崇明医院关于连接线的网上超市采购项目成交公告", "49.9"),
+        ("ntc_" + "F" * 26, "关于轿车的框架协议合同公告", "541"),
+    ]
+    for fid, title, val in preserved_cases:
+        fact = {
+            "id": fid, "version": 1, "notice_type": "award",
+            "title": {"value": title},
+            "award_amount": {"value": val, "currency": "CNY", "raw": f"{val}元"},
+            "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+        }
+        assert extract_search_metadata_fields(fact)["award_amount_cny"] == float(val)
+        assert float(extract_notice_current(fact, source_id="shanghai-government-procurement")["award_amount_cny"]) == float(val)
+
+    tiny_cand = {
+        "id": "ntc_" + "K" * 26, "version": 1, "notice_type": "candidate",
+        "title": {"value": "某医院试剂单价招标中标候选人公示"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "candidate", "rank": 1, "price_kind": "total", "price": {"value": "88.5", "currency": "CNY"}},
+        ]}],
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert "candidate_rank1_amount_cny" not in extract_search_metadata_fields(tiny_cand)

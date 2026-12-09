@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -713,18 +714,18 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 		t.Fatal("organization mutation with procurement metadata was accepted")
 	}
 
-	// Verify exact sum-before-round (100.004 + 100.004 = 200.01), cumulative 50_000_000_000 (500亿) cap, >=100亿 wanyuan typo guard, and result_details_pending suppression.
+	// Verify exact sum-before-round (1000.004 + 1000.004 = 2000.01), cumulative 50_000_000_000 (500亿) cap, >=100亿 wanyuan typo guard, and result_details_pending suppression.
 	sumBeforeRound := publicFactFields{
 		NoticeType: "award",
 		Lots: []publicLotFields{{
 			BidResults: []publicBidResultFields{
-				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "100.004", Currency: "CNY"}},
-				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "100.004", Currency: "CNY"}},
+				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "1000.004", Currency: "CNY"}},
+				{Stage: "award", PriceKind: "total", Price: &publicMoneyField{Value: "1000.004", Currency: "CNY"}},
 			},
 		}},
 	}
-	if amt, ok := sumBeforeRound.deriveAwardCNY(); !ok || amt != 200.01 {
-		t.Fatalf("sum-before-round mismatch: got (%v, %v), want (200.01, true)", amt, ok)
+	if amt, ok := sumBeforeRound.deriveAwardCNY(); !ok || amt != 2000.01 {
+		t.Fatalf("sum-before-round mismatch: got (%v, %v), want (2000.01, true)", amt, ok)
 	}
 	sumBeforeRound.ResultDetailsPending = true
 	if _, ok := sumBeforeRound.deriveAwardCNY(); ok {
@@ -3065,5 +3066,52 @@ func TestCommit3BPublicSearchClusterDecodeAndAuthority(t *testing.T) {
 		NoticeCluster: &dataapi.FactNoticeCluster{ClusterStage: "tendering"},
 	}).effectiveProjectStage(); got != "awarded" {
 		t.Fatalf("expected effectiveProjectStage not to downgrade award -> %q", got)
+	}
+}
+
+func TestWave13TinyUnitRateAndEmallParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	suppressed := []struct {
+		title string
+		val   string
+	}{
+		{"新沂市2026年秋粮作物一喷多促物资采购", "25.15"},
+		{"新疆维吾尔自治区第二济困医院邻苯二甲醛消毒液采购中标结果公告", "122"},
+		{"新疆维吾尔自治区第六人民医院临床检验试剂第七批采购中标结果公告", "520.3"},
+		{"余姚市城区四街道餐厨垃圾收集运输处置服务项目中标结果公告", "772.21"},
+	}
+	for _, tc := range suppressed {
+		var f publicFactFields
+		raw := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"award","title":{"value":%q},"award_amount":{"value":%q,"currency":"CNY","raw":%q}}`,
+			testPublicNotice, tc.title, tc.val, tc.val+"元")
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			t.Fatal(err)
+		}
+		h := buildNoticeHit(ref, f)
+		if h.Summary.AwardAmountCNY != nil || h.Summary.EffectiveAmountCNY != nil {
+			t.Fatalf("expected non-emall sub-1000 unit-rate suppressed for %q (%s), got award=%v eff=%v",
+				tc.title, tc.val, h.Summary.AwardAmountCNY, h.Summary.EffectiveAmountCNY)
+		}
+	}
+
+	preserved := []struct {
+		title string
+		val   string
+		want  float64
+	}{
+		{"上海健康医学院附属崇明医院关于连接线的网上超市采购项目成交公告", "49.9", 49.9},
+		{"关于轿车的框架协议合同公告", "541", 541.0},
+	}
+	for _, tc := range preserved {
+		var f publicFactFields
+		raw := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"award","title":{"value":%q},"award_amount":{"value":%q,"currency":"CNY","raw":%q}}`,
+			testPublicNotice, tc.title, tc.val, tc.val+"元")
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			t.Fatal(err)
+		}
+		h := buildNoticeHit(ref, f)
+		if h.Summary.AwardAmountCNY == nil || *h.Summary.AwardAmountCNY != tc.want {
+			t.Fatalf("expected emall sub-1000 order %q=%v preserved, got %v", tc.title, tc.want, h.Summary.AwardAmountCNY)
+		}
 	}
 }

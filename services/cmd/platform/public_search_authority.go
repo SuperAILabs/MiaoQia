@@ -755,6 +755,7 @@ var (
 	fiveRat                    = big.NewRat(5, 1)
 	tenRat                     = big.NewRat(10, 1)
 	wanyuanTypoPattern         = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
+	emallSmallOrderRe          = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采云|直购|竞价超市|定点直购|协议供货|框架协议合同|零星(?:采购|维修|购置)`)
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
@@ -994,6 +995,13 @@ func isImplausibleSmallFacilityAmountRat(r *big.Rat, title string) bool {
 	return smallFacilityTitleRe.MatchString(title) && !majorInfraExemptRe.MatchString(title)
 }
 
+func isImplausibleTinyUnitRateRat(r *big.Rat, title string) bool {
+	if r == nil || r.Sign() <= 0 || r.Cmp(thousandCNYRat) >= 0 {
+		return false
+	}
+	return !emallSmallOrderRe.MatchString(title)
+}
+
 // quantizeCNYRat mirrors Python Decimal.quantize(Decimal("0.01")) (ROUND_HALF_EVEN)
 // and enforces 0 <= value <= 50_000_000_000 on the final summed amount with zero int64 overflow.
 func quantizeCNYRat(r *big.Rat) (float64, bool) {
@@ -1089,7 +1097,7 @@ func (f publicFactFields) deriveAwardCNY() (float64, bool) {
 	default:
 		return 0, false
 	}
-	if finalRat.Sign() <= 0 || isImplausibleSmallFacilityAmountRat(finalRat, f.Title.Value) {
+	if finalRat.Sign() <= 0 || isImplausibleSmallFacilityAmountRat(finalRat, f.Title.Value) || isImplausibleTinyUnitRateRat(finalRat, f.Title.Value) {
 		return 0, false
 	}
 	return quantizeCNYRat(finalRat)
@@ -1576,7 +1584,7 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 
 func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
 	mpRat, ok := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
-	if !ok || isImplausibleSmallFacilityAmountRat(mpRat, f.Title.Value) {
+	if !ok || isImplausibleSmallFacilityAmountRat(mpRat, f.Title.Value) || isImplausibleTinyUnitRateRat(mpRat, f.Title.Value) {
 		return 0, false
 	}
 	mp, ok := quantizeCNYRat(mpRat)

@@ -48,7 +48,7 @@ from ..domain.notice_projection import (
 from .clusters import resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.0.0"
+RULE = "procurement-project@1.1.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -277,12 +277,16 @@ def _member_norm_proc_cat(m: dict) -> str | None:
 
 _SUBPROJECT_SUFFIX_RE = re.compile(
     r"(?:公开|邀请)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|中标候选人|成交候选人|中标结果|成交结果|"
+    r"中标信息|成交信息|候选人信息|"
     r"招标|采购|询比|磋商|谈判|询价|更正|变更|澄清|补遗|答疑|中标|成交|结果|合同|终止|废标|流标|验收)"
-    r"(?:结果)?(?:公告|公示|通知)?$"
+    r"(?:结果)?(?:公告|公示|通知|信息)?$"
 )
 _SUBPROJECT_SPLIT_RE = re.compile(r"(?<=[\u4e00-\u9fff）)])\s*(?:--+|—+|-|：)\s*(?=[\u4e00-\u9fff（(])")
 _SUBPROJECT_NOISE_STEM_RE = re.compile(
     r"^(?:第?[一二三四五六七八九十0-9]+(?:次|期|标[包段])|二次|三次|重招|重新招标|更正|变更|澄清|补遗|答疑|延期|暂停|终止|废标|流标|补充|说明|附件)"
+)
+_GENERIC_PROC_STEM_RE = re.compile(
+    r"^(?:(?:公开|邀请)?(?:招标|采购|竞争性磋商|竞争性谈判|询价|询比)|(?:工程|设计采购施工|施工)?总承包|结果)$"
 )
 _REBID_STEM_TAG_RE = re.compile(
     r"(?:\s*[（(]\s*(?:第?[一二三四五六七八九十\d]+次|二次|三次|重招|重新招标|重新采购)\s*[）)])+$"
@@ -298,25 +302,30 @@ def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
         title = ((m.get("title") or {}).get("value") or "").strip() if isinstance(m.get("title"), dict) else ""
         if not title:
             continue
-        work = title
-        for _ in range(2):
-            nxt = _SUBPROJECT_SUFFIX_RE.sub("", work).strip()
-            if not nxt or nxt == work:
-                break
-            work = nxt
-        parts = _SUBPROJECT_SPLIT_RE.split(work, maxsplit=1)
+        parts = _SUBPROJECT_SPLIT_RE.split(title, maxsplit=1)
         if len(parts) != 2:
             continue
         prefix = parts[0].strip()
-        stem = _REBID_STEM_TAG_RE.sub("", parts[1].strip()).strip()
-        if len(prefix) < 6 or len(stem) < 4 or _SUBPROJECT_NOISE_STEM_RE.match(stem):
+        work = re.sub(r"(?:--+|—+|-)\s*" + re.escape(prefix) + r"$", "", parts[1].strip()).strip()
+        for _ in range(2):
+            nxt = _SUBPROJECT_SUFFIX_RE.sub("", work).strip()
+            if nxt == work:
+                break
+            work = nxt
+        stem = _REBID_STEM_TAG_RE.sub("", work).strip()
+        if (
+            len(prefix) < 6
+            or len(stem) < 4
+            or _SUBPROJECT_NOISE_STEM_RE.match(stem)
+            or _GENERIC_PROC_STEM_RE.match(stem)
+        ):
             continue
         by_prefix.setdefault(prefix, []).append((m["id"], stem))
     out: dict[str, str] = {}
     for items in by_prefix.values():
         if len({stem for _, stem in items}) >= 2:
             for mid, stem in items:
-                out[mid] = f"sub:{stem[:24]}"
+                out[mid] = f"sub:{stem[:40]}"
     return out
 
 
@@ -815,7 +824,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         sub_stems = _extract_subproject_stems(round_members)
         if sub_stems:
             for mid, stem_disc in sub_stems.items():
-                single_lot_discs.setdefault(mid, stem_disc)
+                single_lot_discs[mid] = stem_disc
             split_by_title = len(set(single_lot_discs.values())) >= 2
 
     shared_member_budgets: set[str] = set()
@@ -1669,6 +1678,54 @@ def _is_project_compatible_for_stitch(
     return True
 
 
+def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict) -> list[str]:
+    """Return distinct confirmed project_ids from same-source sibling notices in the same cluster."""
+    if not conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one():
+        return []
+    has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+    res_clause = (
+        ""
+        if not has_res
+        else """,
+                    (
+                        SELECT nlr.project_id
+                        FROM dom_notice_link_resolutions nlr
+                        WHERE nlr.notice_id = m2.fact_id
+                          AND nlr.status = 'confirmed'
+                          AND nlr.project_id IS NOT NULL
+                        ORDER BY nlr.recorded_at DESC
+                        LIMIT 1
+                    )"""
+    )
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT DISTINCT COALESCE(
+                cur.project_id,
+                (
+                    SELECT nl.project_id
+                    FROM dom_notice_links nl
+                    WHERE nl.notice_id = m2.fact_id
+                      AND nl.status = 'confirmed'
+                      AND nl.project_id IS NOT NULL
+                    ORDER BY nl.notice_version DESC
+                    LIMIT 1
+                ){res_clause}
+            ) AS project_id
+            FROM dom_project_cluster_members m1
+            JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m2.fact_id
+            WHERE m1.fact_id = :fid
+              AND m2.fact_id <> :fid
+              AND m2.source_id = :sid
+            LIMIT 16
+            """
+        ),
+        {"fid": notice["id"], "sid": source_id},
+    ).scalars().all()
+    return [pid for pid in rows if pid]
+
+
 def _resolve_fallback_project_id(
     conn,
     source_id: str,
@@ -1707,6 +1764,11 @@ def _resolve_fallback_project_id(
             ) and _no_conflicting_uscc(conn, pid, notice):
                 valid.append(pid)
         return valid[0] if len(valid) == 1 else None
+
+    # Tier 2a: Same-source cluster sibling deterministically linked to a unique compatible project_id
+    if (cluster_pids := resolve_same_source_cluster_siblings(conn, source_id, notice)):
+        if (pid := _pick_unique(cluster_pids, max_days=365.0)) is not None:
+            return pid, "attribute_match", 0.95, "tier2_same_source_cluster_sibling"
 
     # Tier 2: Missing buyer + exact or normalized high-entropy project_code within same source
     if status == "pending_buyer":

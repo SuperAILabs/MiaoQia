@@ -783,7 +783,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.0.0"
+    assert projects.RULE == "procurement-project@1.1.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -1474,5 +1474,62 @@ def test_commit2b_legacy_fullwidth_project_key_reused_without_duplicate(plane, m
     with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
         key_rows = conn.execute(text("SELECT count(*) FROM dom_project_keys")).scalar_one()
         assert key_rows == 1
+
+
+def test_wave13b_gz_water_four_lot_split_and_single_lot_guard(plane):
+    """Wave 13B: uniform phase:1 prefix does not block sub_stems 4-lot EPC split, while 1-lot generic stems stay unsplit."""
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def mk_award(ch: str, title: str, amt: str, winner: str) -> dict:
+        return {
+            "id": "ntc_" + (ch * 26)[:26],
+            "version": 1,
+            "notice_type": "award",
+            "title": {"value": title, "prov": prov},
+            "buyer": {"name_raw": "广州市水务投资集团有限公司", "prov": prov},
+            "project_code": {"value": "GZ-EW-2026-01", "prov": prov},
+            "published_at": {"value": "2026-11-10T09:00:00Z", "precision": "second", "prov": prov},
+            "observed_at": "2026-11-10T09:00:00Z",
+            "award_amount": {"value": amt, "currency": "CNY", "prov": prov},
+            "lots": [{
+                "lot_key": "1",
+                "award_amount": {"value": amt, "currency": "CNY", "prov": prov},
+                "bid_results": [{
+                    "id": "bdr_" + (ch * 26)[:26],
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": amt, "currency": "CNY", "prov": prov},
+                    "bidder": {"id": "org_" + (ch * 26)[:26], "name_raw": winner, "prov": prov},
+                }],
+            }],
+        }
+
+    gz_members = [
+        mk_award("1", "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC中标结果公告-广州市中心城区东部水环境治理优化布局一期工程", "1800000000", "中建某局A"),
+        mk_award("2", "广州市中心城区东部水环境治理优化布局一期工程——配套转输系统（广州大道——科韵路区间）EPC中标结果公告", "2100000000", "中铁某局B"),
+        mk_award("3", "广州市中心城区东部水环境治理优化布局一期工程——配套转输系统（东圃——化龙区间）EPC中标结果公告", "2300000000", "中交某局C"),
+        mk_award("4", "广州市中心城区东部水环境治理优化布局一期工程——北侧厂区EPC中标信息-广州市中心城区东部水环境治理优化布局一期工程", "1500000000", "广东建工D"),
+        mk_award("5", "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC", "1800000000", "中建某局A"),
+    ]
+    body = projects._build_project_body(gz_members, "pp_" + "G" * 26)
+    assert len(body["lots"]) == 4
+    lot_names = sorted(l["name"]["value"] for l in body["lots"])
+    assert len(lot_names) == 4
+    assert any("南侧厂区EPC" in n for n in lot_names)
+    assert any("北侧厂区EPC" in n for n in lot_names)
+    assert any("广州大道" in n for n in lot_names)
+    assert any("东圃" in n for n in lot_names)
+
+    # Single-lot guard: tender/award with generic stems after '-' must NOT over-split
+    s1 = mk_award("A", "某市政管网工程一期-公开招标公告", "5000000", "甲公司")
+    s1["notice_type"] = "tender"
+    s1["lots"][0]["name"] = {"value": "某市政管网工程一期", "prov": prov}
+    s2 = mk_award("B", "某市政管网工程一期-工程总承包中标结果公告", "4900000", "乙公司")
+    s2["lots"][0]["name"] = {"value": "某市政管网工程一期", "prov": prov}
+    assert projects._extract_subproject_stems([s1, s2]) == {}
+    body_single = projects._build_project_body([s1, s2], "pp_" + "H" * 26)
+    assert len(body_single["lots"]) == 1
 
 

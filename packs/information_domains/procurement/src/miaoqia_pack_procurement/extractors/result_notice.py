@@ -23,10 +23,13 @@ from ._common import (
     MAX_ORG_NAME_BYTES,
     attach_title_subject_categories,
     clean_org_span,
+    clean_org_spans_from_cell,
     extract_buyer,
     extract_project_code,
     extract_published_at,
+    is_buyer_header_noise,
     is_unit_rate_price,
+    iter_labeled,
 )
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
@@ -111,7 +114,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.13"
+    version = "0.2.14"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -275,13 +278,13 @@ class ResultNoticeExtractor:
     def _buyer(self, doc: Document) -> Span | None:
         """招标人/采购人：优先复用 _common.extract_buyer（覆盖采购人/招标人小节、表格KV与叙述正文），失败再走宽容正则。"""
         common_buyer = clean_org_span(extract_buyer(doc))
-        if common_buyer is not None and _within_org_bytes(common_buyer):
+        if common_buyer is not None and not is_buyer_header_noise(common_buyer.text) and _within_org_bytes(common_buyer):
             return common_buyer
         label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|采\s*购\s*人|建\s*设\s*单\s*位)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
         for u in doc.units():
             if (m := label.search(u.text)):
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
-                if cand is not None and _within_org_bytes(cand):
+                if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
                     return cand
         section = False
         for b in doc.blocks:
@@ -294,7 +297,7 @@ class ResultNoticeExtractor:
             if section:
                 if (m := re.match(r"^\s*(?:单位)?名\s*称[：:]\s*(\S.{2,60}?)\s*$", text)):
                     cand = clean_org_span(TextUnit(text, b["index"]).span(m.start(1), m.end(1)))
-                    if cand is not None and _within_org_bytes(cand):
+                    if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
                         return cand
                 if re.search(r"代理机构信息|项目联系方式", text):
                     break
@@ -303,14 +306,15 @@ class ResultNoticeExtractor:
             m = re.search(r"采购人信息\s+名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
-                if cand is not None and _within_org_bytes(cand):
+                if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
                     return cand
-        found = clean_org_span(doc.find_labeled([
+        for raw_cand in iter_labeled(doc, [
             "招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位",
             "发包人", "建设单位", "建设单位名称", "公示单位",
-        ]))
-        if found is not None and _within_org_bytes(found):
-            return found
+        ], skip_horizontal_table_headers=True):
+            found = clean_org_span(raw_cand)
+            if found is not None and not is_buyer_header_noise(found.text) and _within_org_bytes(found):
+                return found
         return None
 
     @staticmethod
@@ -369,13 +373,16 @@ class ResultNoticeExtractor:
         val_text = price_span.text.strip()
         if self._PERCENT_OR_RATE_RE.search(val_text):
             return
-        if self._PERCENT_OR_RATE_RE.search(header) and not any(u in val_text for u in ("元", "万元", "亿元")):
+        dual_rate_header = bool(self._PERCENT_OR_RATE_RE.search(header) and not any(u in val_text for u in ("元", "万元", "亿元")))
+        if dual_rate_header and default_unit not in ("元", "万元", "亿元"):
             return
         if "/" in header and is_unit_rate_price(val_text):
             return
         clean_header = re.sub(r"[/／]\s*[%％]", "", header)
         is_unit = is_unit_rate_price(val_text, header=clean_header)
         if (money := self._money(ctx, price_span, default_unit=default_unit)) is not None:
+            if dual_rate_header and Decimal(money["value"]) < Decimal(1000):
+                return
             result["price"] = money
             result["price_kind"] = "unit" if is_unit else "total"
             result["price_kind_prov"] = money["prov"]
@@ -521,52 +528,55 @@ class ResultNoticeExtractor:
             if price_col is not None:
                 hdr_unit = "亿元" if "亿元" in cur_header[price_col] else ("万元" if "万元" in cur_header[price_col] else ("元" if "元" in cur_header[price_col] else None))
             for r, row in data_rows:
-                name = clean_org_span(row[name_col])
-                if (
-                    name is None
-                    or name.row != r
-                    or name.col != name_col
-                    or PENDING.search(name.text)
-                    or PLACEHOLDER_ORG.fullmatch(name.text)
-                    or _is_header_noise_org(name.text)
-                    or not _within_org_bytes(name)
-                ):
+                raw_name_cell = row[name_col]
+                if raw_name_cell is None or raw_name_cell.row != r or raw_name_cell.col != name_col:
+                    continue
+                org_spans = [
+                    s
+                    for s in clean_org_spans_from_cell(raw_name_cell, max_bytes=MAX_ORG_NAME_BYTES)
+                    if not PENDING.search(s.text)
+                    and not PLACEHOLDER_ORG.fullmatch(s.text)
+                    and not _is_header_noise_org(s.text)
+                ]
+                if not org_spans:
                     continue
                 key = _lot_key(row[lot_col].text) if lot_col is not None and row[lot_col] else "1"
                 lot = lots.setdefault(key, {"lot_key": key})
                 results = lot.setdefault("bid_results", [])
-                result = self._result(ctx, key, "award", name, len(results))
-                result.update(result_kind="contract_award", is_winner=True)
-                if uscc_col is not None and (u := row[uscc_col]) and re.fullmatch(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}", u.text):
-                    result["bidder"]["uscc"] = u.text
-                    result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
-                if addr_col is not None and (a := row[addr_col]):
-                    result["bidder"]["address"] = ctx.text(a)
+                for org_idx, name in enumerate(org_spans):
+                    result = self._result(ctx, key, "award", name, len(results))
+                    result.update(result_kind="contract_award", is_winner=True)
+                    if len(org_spans) == 1:
+                        if uscc_col is not None and (u := row[uscc_col]) and re.fullmatch(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}", u.text):
+                            result["bidder"]["uscc"] = u.text
+                            result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
+                        if addr_col is not None and (a := row[addr_col]):
+                            result["bidder"]["address"] = ctx.text(a)
 
-                if price_col is None:
-                    results.append(result)
-                    continue
+                    if price_col is None or org_idx > 0:
+                        results.append(result)
+                        continue
 
-                uc_txt = row[unit_col].text.strip() if (unit_col is not None and unit_col < len(row) and row[unit_col] is not None) else ""
-                is_pct_unit = bool(uc_txt and ("%" in uc_txt or "％" in uc_txt or uc_txt == "折"))
-                strict_unit = uc_txt if uc_txt in _STRICT_CNY_UNITS else None
-                if is_pct_unit or (uc_txt and strict_unit is None):
-                    non_rate_lots.add(key)
-                elif (p := row[price_col]):
-                    is_unit = is_unit_rate_price(p.text, header=cur_header[price_col])
-                    eff_unit = strict_unit if strict_unit is not None else (None if continuation else hdr_unit)
-                    if (money := self._money(ctx, p, default_unit=eff_unit)):
-                        result["price"] = money
-                        result["price_kind"] = "unit" if is_unit else "total"
-                        result["price_kind_prov"] = money["prov"]
+                    uc_txt = row[unit_col].text.strip() if (unit_col is not None and unit_col < len(row) and row[unit_col] is not None) else ""
+                    is_pct_unit = bool(uc_txt and ("%" in uc_txt or "％" in uc_txt or uc_txt == "折"))
+                    strict_unit = uc_txt if uc_txt in _STRICT_CNY_UNITS else None
+                    if is_pct_unit or (uc_txt and strict_unit is None):
                         non_rate_lots.add(key)
-                    elif re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", p.text.strip()):
-                        rate_spans.setdefault(key, []).append(p)
+                    elif (p := row[price_col]):
+                        is_unit = is_unit_rate_price(p.text, header=cur_header[price_col])
+                        eff_unit = strict_unit if strict_unit is not None else (None if continuation else hdr_unit)
+                        if (money := self._money(ctx, p, default_unit=eff_unit)):
+                            result["price"] = money
+                            result["price_kind"] = "unit" if is_unit else "total"
+                            result["price_kind_prov"] = money["prov"]
+                            non_rate_lots.add(key)
+                        elif re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", p.text.strip()):
+                            rate_spans.setdefault(key, []).append(p)
+                        else:
+                            non_rate_lots.add(key)
                     else:
                         non_rate_lots.add(key)
-                else:
-                    non_rate_lots.add(key)
-                results.append(result)
+                    results.append(result)
             for key, spans in rate_spans.items():
                 if key in non_rate_lots or not spans:
                     continue
@@ -638,20 +648,24 @@ class ResultNoticeExtractor:
                             warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
                             pending_result = None
                             continue
-                        val_clean = clean_org_span(val)
-                        if (
-                            val_clean is None
-                            or PLACEHOLDER_ORG.fullmatch(val.text)
-                            or _is_header_noise_org(val_clean.text)
-                            or not _within_org_bytes(val_clean)
-                        ):
+                        org_spans = [
+                            s
+                            for s in clean_org_spans_from_cell(val, max_bytes=MAX_ORG_NAME_BYTES)
+                            if not PLACEHOLDER_ORG.fullmatch(s.text) and not _is_header_noise_org(s.text)
+                        ]
+                        if not org_spans:
                             pending_result = None
                             continue
                         lot = lots.setdefault("1", {"lot_key": "1"})
                         results = lot.setdefault("bid_results", [])
-                        pending_result = self._result(ctx, "1", "award", val_clean, len(results))
-                        pending_result.update(result_kind="contract_award", is_winner=True)
-                        results.append(pending_result)
+                        first_res: dict | None = None
+                        for val_clean in org_spans:
+                            res_entry = self._result(ctx, "1", "award", val_clean, len(results))
+                            res_entry.update(result_kind="contract_award", is_winner=True)
+                            results.append(res_entry)
+                            if first_res is None:
+                                first_res = res_entry
+                        pending_result = first_res
                     elif (pm := KV_AWARD_PRICE.fullmatch(label)):
                         needs_winner_price = pending_result is not None and "price" not in pending_result
                         needs_award_amount = bool(fact.get("result_details_pending")) and "award_amount" not in fact
@@ -754,49 +768,106 @@ class ResultNoticeExtractor:
             unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
             if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
                 continue
-            label = {(row[0].text.replace(" ", "") if row[0] else ""): r for r, row in enumerate(grid)}
-            name_row = next(
-                (
-                    r for k, r in label.items()
-                    if "评分项" not in k
-                    and "评审情况" not in k
-                    and ("候选人名称" in k or k in ("中标候选人", "成交候选人", "候选人", "投标人名称"))
-                ),
-                None,
+            col0_counts: dict[str, int] = {}
+            for row in grid:
+                k0 = row[0].text.replace(" ", "") if row[0] else ""
+                if k0:
+                    col0_counts[k0] = col0_counts.get(k0, 0) + 1
+            has_col1_sublabels = any(
+                len(row) >= 3
+                and row[0] is not None
+                and col0_counts.get(row[0].text.replace(" ", ""), 0) >= 2
+                and row[1] is not None
+                and _clean_kv_label(row[1].text) in _CANDIDATE_SUB_LABELS
+                for row in grid
             )
+            start_col = 2 if has_col1_sublabels else 1
+            if has_col1_sublabels:
+                name_row = next(
+                    (
+                        r for r, row in enumerate(grid)
+                        if len(row) >= 3
+                        and row[0] is not None
+                        and row[1] is not None
+                        and "评分项" not in row[0].text.replace(" ", "")
+                        and "评审情况" not in row[0].text.replace(" ", "")
+                        and ("候选人" in row[0].text.replace(" ", "") or "投标人" in row[0].text.replace(" ", ""))
+                        and _clean_kv_label(row[1].text) in _CANDIDATE_SUB_LABELS
+                    ),
+                    None,
+                )
+                rank_row = next(
+                    (
+                        r for r, row in enumerate(grid)
+                        if (row[0] is not None and row[0].text.replace(" ", "") in ("名次", "排名", "排序"))
+                        or (len(row) >= 2 and row[1] is not None and _clean_kv_label(row[1].text) in ("名次", "排名", "排序"))
+                    ),
+                    None,
+                )
+                price_row = next(
+                    (
+                        r for r, row in enumerate(grid)
+                        if (row[0] is not None and any(t in row[0].text.replace(" ", "") for t in ("报价", "投标价", "响应价")))
+                        or (len(row) >= 2 and row[1] is not None and any(t in _clean_kv_label(row[1].text) for t in ("报价", "投标价", "响应价")))
+                    ),
+                    None,
+                )
+            else:
+                label = {(row[0].text.replace(" ", "") if row[0] else ""): r for r, row in enumerate(grid)}
+                name_row = next(
+                    (
+                        r for k, r in label.items()
+                        if "评分项" not in k
+                        and "评审情况" not in k
+                        and ("候选人名称" in k or k in ("中标候选人", "成交候选人", "候选人", "投标人名称"))
+                    ),
+                    None,
+                )
+                rank_row = next((r for k, r in label.items() if k in ("名次", "排名", "排序")), None)
+                price_row = next((r for k, r in label.items() if any(t in k for t in ("报价", "投标价", "响应价"))), None)
             if name_row is None:
                 continue
             row_next_label = label_text(grid[name_row + 1][0]) if name_row + 1 < len(grid) and grid[name_row + 1] else ""
-            if not _TRANSPOSED_CANDIDATE_ROW_RE.search(row_next_label) and any(
+            if not has_col1_sublabels and not _TRANSPOSED_CANDIDATE_ROW_RE.search(row_next_label) and any(
                 c is not None and (
                     any(kw in c.text for kw in (
                         "代码", "报价", "名次", "排名", "工期", "质量", "项目负责人",
                         "得分", "评审", "标段", "信用", "备注", "否决", "理由", "条款", "专家", "评分",
+                        "人员类别", "姓名", "职务", "职称", "专业", "资格", "证书", "注册", "业绩", "合同", "签订时间", "主要人员",
                     ))
                     or _is_rank_header(c.text)
                     or _is_candidate_price_header(c.text)
                 )
-                for c in grid[name_row][1:]
+                for c in grid[name_row][start_col:]
             ):
                 continue
-            rank_row = next((r for k, r in label.items() if k in ("名次", "排名", "排序")), None)
-            price_row = next((r for k, r in label.items() if "报价" in k), None)
-            price_hdr = label_text(grid[price_row][0]) if price_row is not None else ""
+            price_hdr = ""
+            if price_row is not None:
+                if has_col1_sublabels and len(grid[price_row]) >= 2 and grid[price_row][1] is not None:
+                    price_hdr = label_text(grid[price_row][1]) or label_text(grid[price_row][0])
+                else:
+                    price_hdr = label_text(grid[price_row][0])
             unit = "亿元" if "亿元" in price_hdr else ("万元" if "万元" in price_hdr else ("元" if "元" in price_hdr else None))
             results = []
-            for c in range(1, len(grid[name_row])):
-                name = clean_org_span(grid[name_row][c])
-                if name is None or name.col != c or _is_header_noise_org(name.text) or not _within_org_bytes(name):          # 合并单元格覆盖的位置不是新的候选人
+            slot_rank = 0
+            for c in range(start_col, len(grid[name_row])):
+                raw_cell = grid[name_row][c]
+                if raw_cell is None or raw_cell.col != c:
                     continue
-                rank = len(results) + 1
+                org_spans = [s for s in clean_org_spans_from_cell(raw_cell, max_bytes=MAX_ORG_NAME_BYTES) if not _is_header_noise_org(s.text)]
+                if not org_spans:
+                    continue
+                slot_rank += 1
+                rank = slot_rank
                 if rank_row is not None and grid[rank_row][c] is not None:
                     raw = grid[rank_row][c].text.replace("第", "").replace("名", "").strip()
                     rank = _parse_rank(raw, rank)
-                result = self._result(ctx, "1", "candidate", name, len(results))
-                result["rank"] = rank
-                if price_row is not None and (p := grid[price_row][c]) is not None:
-                    self._attach_candidate_price(ctx, result, p, default_unit=unit, header=price_hdr)
-                results.append(result)
+                for org_idx, name in enumerate(org_spans):
+                    result = self._result(ctx, "1", "candidate", name, len(results))
+                    result["rank"] = rank
+                    if org_idx == 0 and price_row is not None and (p := grid[price_row][c]) is not None:
+                        self._attach_candidate_price(ctx, result, p, default_unit=unit, header=price_hdr)
+                    results.append(result)
             if results:
                 return [{"lot_key": "1", "bid_results": results}]
         if (row_lots := self._candidate_row_tables(doc, ctx)):
@@ -817,6 +888,11 @@ class ResultNoticeExtractor:
             if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
                 continue
             header = [s.text if s else "" for s in grid[0]]
+            if (
+                any("人员类别" in h or "业绩名称" in h or "合同签订时间" in h for h in header)
+                or (any("姓名" in h for h in header) and any("职务" in h or "岗位" in h for h in header))
+            ):
+                continue
             name_col = next((i for i, h in enumerate(header) if _is_candidate_name_header(h)), None)
             if name_col is None:
                 continue
@@ -835,31 +911,35 @@ class ResultNoticeExtractor:
                 ph = header[price_col]
                 unit = "亿元" if "亿元" in ph else ("万元" if "万元" in ph else ("元" if "元" in ph else None))
             results: list[dict] = []
+            row_rank = 0
             for r, row in enumerate(grid[1:], start=1):
-                name = clean_org_span(row[name_col])
-                if (
-                    name is None
-                    or name.row != r
-                    or name.col != name_col
-                    or PENDING.search(name.text)
-                    or PLACEHOLDER_ORG.fullmatch(name.text)
-                    or not _within_org_bytes(name)
-                ):
+                raw_cell = row[name_col]
+                if raw_cell is None or raw_cell.row != r or raw_cell.col != name_col:
                     continue
-                if _is_candidate_name_header(name.text) or _is_header_noise_org(name.text):
+                org_spans = [
+                    s
+                    for s in clean_org_spans_from_cell(raw_cell, max_bytes=MAX_ORG_NAME_BYTES)
+                    if not PENDING.search(s.text)
+                    and not PLACEHOLDER_ORG.fullmatch(s.text)
+                    and not _is_candidate_name_header(s.text)
+                    and not _is_header_noise_org(s.text)
+                ]
+                if not org_spans:
                     continue
-                rank = len(results) + 1
+                row_rank += 1
+                rank = row_rank
                 if rank_col is not None and row[rank_col] is not None:
                     raw_r = row[rank_col].text.replace("第", "").replace("名", "").strip()
                     rank = _parse_rank(raw_r, rank)
-                result = self._result(ctx, "1", "candidate", name, len(results))
-                result["rank"] = rank
-                if uscc_col is not None and (u := row[uscc_col]) and USCC_EXACT.fullmatch(u.text):
-                    result["bidder"]["uscc"] = u.text
-                    result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
-                if price_col is not None and (p := row[price_col]) is not None:
-                    self._attach_candidate_price(ctx, result, p, default_unit=unit, header=header[price_col])
-                results.append(result)
+                for org_idx, name in enumerate(org_spans):
+                    result = self._result(ctx, "1", "candidate", name, len(results))
+                    result["rank"] = rank
+                    if len(org_spans) == 1 and uscc_col is not None and (u := row[uscc_col]) and USCC_EXACT.fullmatch(u.text):
+                        result["bidder"]["uscc"] = u.text
+                        result["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
+                    if org_idx == 0 and price_col is not None and (p := row[price_col]) is not None:
+                        self._attach_candidate_price(ctx, result, p, default_unit=unit, header=header[price_col])
+                    results.append(result)
             if results:
                 return [{"lot_key": "1", "bid_results": results}]
         return []
@@ -883,22 +963,27 @@ class ResultNoticeExtractor:
                         val = _next_row_value(row, c, cell)
                         if val is not None and _clean_kv_label(val.text) in _CANDIDATE_SUB_LABELS:
                             val = _next_row_value(row, val.col, val)
-                        val_clean = clean_org_span(val) if val is not None else None
-                        if (
-                            val_clean is None
-                            or PENDING.search(val.text)
-                            or PLACEHOLDER_ORG.fullmatch(val.text)
-                            or _is_header_noise_org(val_clean.text)
-                            or not _within_org_bytes(val_clean)
-                        ):
+                        org_spans = [
+                            s
+                            for s in clean_org_spans_from_cell(val, max_bytes=MAX_ORG_NAME_BYTES)
+                            if not PENDING.search(s.text)
+                            and not PLACEHOLDER_ORG.fullmatch(s.text)
+                            and not _is_header_noise_org(s.text)
+                        ]
+                        if not org_spans:
                             pending_result = None
                             continue
                         raw_r = cm.group(1) or cm.group(2) or ""
-                        rank = _parse_rank(raw_r, len(results) + 1)
-                        result = self._result(ctx, "1", "candidate", val_clean, len(results))
-                        result["rank"] = rank
-                        results.append(result)
-                        pending_result = result
+                        slot_rank = len({r["rank"] for r in results}) + 1
+                        rank = _parse_rank(raw_r, slot_rank)
+                        first_res: dict | None = None
+                        for val_clean in org_spans:
+                            res_entry = self._result(ctx, "1", "candidate", val_clean, len(results))
+                            res_entry["rank"] = rank
+                            results.append(res_entry)
+                            if first_res is None:
+                                first_res = res_entry
+                        pending_result = first_res
                     elif pending_result is not None and "price" not in pending_result and (pm := KV_CANDIDATE_PRICE.fullmatch(label)):
                         val = _next_row_value(row, c, cell)
                         if val is None:
@@ -964,6 +1049,7 @@ _COLUMN_HEADER_WORDS = (
     "采购内容", "项目名称", "标段", "包号", "包件", "地址", "信用代码",
     "数量", "单价", "备注", "品牌", "规格", "型号", "名称", "金额", "价格", "报价",
     "项目经理", "项目负责人", "工期", "交货期", "质量",
+    "人员类别", "姓名", "职务", "业绩名称", "合同签订时间",
 )
 _HENAN_UNIT_HEADERS = frozenset({"单位", "金额单位", "币种/单位"})
 _STRICT_CNY_UNITS = frozenset({"元", "万元", "亿元"})
@@ -988,6 +1074,8 @@ _HEADER_NOISE_ORG_NAMES = frozenset({
     "投标报价（元）", "投标报价(元)", "质量目标", "环保目标（如有）", "安全目标（如有）", "工期（日历天）", "详细评",
     "工程总承包项目经理", "设计项目负责人", "施工项目负责人", "技术负责人", "施工员", "质量员", "材料员", "资料员", "安全员",
     "职务", "岗位", "姓名", "职称", "专业", "执业资格", "证书编号", "注册编号", "资格证书", "拟派项目经理", "总监理工程师",
+    "合同签订时间", "合同签署时间", "签订时间", "签约时间", "合同金额", "履约期限", "合同名称", "项目名称",
+    "业绩名称", "人员类别", "主要人员", "招标人名称", "采购人名称",
 })
 _TRANSPOSED_CANDIDATE_ROW_RE = re.compile(
     r"投标报价|响应报价|报价|质量目标|工期|安全目标|环保目标|项目经理|项目负责人|资质证书|安全生产许可证|施工员|质量员|材料员|资料员|安全员|详细评|职务|岗位|职称|执业资格|证书编号|注册编号|资格证书|拟派项目经理|总监理工程师"

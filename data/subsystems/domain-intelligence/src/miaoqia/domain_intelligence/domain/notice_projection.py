@@ -48,6 +48,9 @@ _MAJOR_INFRA_EXEMPT_RE = re.compile(
     r"城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包"
 )
 _TINY_UNIT_RATE_TITLE_RE = re.compile(r"推土机|挖掘机|装载机|机械|地块平整|土地平整|高标准农田|土方|工程|施工|租[赁用]|清运|养护|维修")
+_EMALL_SMALL_ORDER_RE = re.compile(
+    r"网上超市|电子卖场|政采云超市|徽采云|直购|竞价超市|定点直购|协议供货|框架协议合同|零星(?:采购|维修|购置)"
+)
 _OEM_AUTH_REQ_POS_RE = re.compile(
     r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函"
 )
@@ -492,8 +495,8 @@ def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bo
 
 
 def _is_implausible_tiny_unit_rate(val: Decimal | None, title: str) -> bool:
-    """Suppress sub-1000 CNY per-hour/unit-rate machinery or earthwork prices misclassified as total award/max_price."""
-    return bool(val is not None and val < Decimal(1000) and _TINY_UNIT_RATE_TITLE_RE.search(title or ""))
+    """Suppress non-e-mall sub-1000 CNY per-unit prices misclassified as total award/max_price/rank-1 bids."""
+    return bool(val is not None and Decimal(0) < val < Decimal(1000) and not _EMALL_SMALL_ORDER_RE.search(title or ""))
 
 
 def _derive_budget_cny(fact: dict) -> Decimal | None:

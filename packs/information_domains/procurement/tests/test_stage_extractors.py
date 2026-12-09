@@ -618,5 +618,48 @@ def test_wave6_epc_supervision_shortlist_tender_sichuan_amt_multilot_and_amend_p
     # 8. Deterministic amendment.changes[] populated with valid amd_ IDs and provenance
     chg_paths = {c["field_path"] for c in amt_res.facts[0]["amendment"]["changes"]}
     assert chg_paths == {"/budget", "/max_price"}
+
+    # 9. Wave 13B: postpone patterns run first (last valid match wins) and skip 原/原公告/首次 labels
+    amd_pp = _doc(
+        "<h1>某医院设备采购更正公告</h1>"
+        "<p>采购人：合肥市第一人民医院</p>"
+        "<table><tr><th>原公告投标截止时间</th><td>2026年11月30日 09:00</td></tr></table>"
+        "<p>一、更正事项：首次公告投标截止时间：2026年11月30日09时00分。</p>"
+        "<p>现将投标文件递交截止时间延期至2026年12月10日 09:30，开标时间延期至2026年12月10日 09:30。</p>"
+        "<p>补充通知：投标文件递交截止时间进一步延期至2026年12月15日 14:00，开标时间调整为2026年12月15日 14:00。</p>"
+    )
+    pp_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_pp)
+    pp_ddls = {d["type"]: d["at"]["value"] for d in pp_res.facts[0]["lots"][0]["deadlines"]}
+    assert pp_ddls["bid_submission"] == "2026-12-15T06:00:00Z"
+    assert pp_ddls["bid_opening"] == "2026-12-15T06:00:00Z"
+
+    amd_orig_guard = _doc(
+        "<h1>某系统变更公告</h1>"
+        "<p>采购人：合肥市水务局</p>"
+        "<p>原投标截止时间：2026年11月20日 09:00</p>"
+        "<p>更正后投标截止时间：2026年12月18日 10:00</p>"
+    )
+    og_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_orig_guard)
+    og_ddls = {d["type"]: d["at"]["value"] for d in og_res.facts[0]["lots"][0]["deadlines"]}
+    assert og_ddls["bid_submission"] == "2026-12-18T02:00:00Z"
+
+    # Place names ending in 原 (平原县) and explicit 更正后 after 原公告 context must NOT be skipped
+    amd_place = _doc(
+        "<h1>平原县某校舍改造更正公告</h1>"
+        "<p>采购人：平原县教育局</p>"
+        "<p>本项目平原县项目 投标截止时间：2026年12月18日 10:00</p>"
+    )
+    pl_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_place)
+    pl_ddls = {d["type"]: d["at"]["value"] for d in pl_res.facts[0]["lots"][0]["deadlines"]}
+    assert pl_ddls["bid_submission"] == "2026-12-18T02:00:00Z"
+
+    amd_after_orig = _doc(
+        "<h1>某项目更正公告</h1>"
+        "<p>采购人：太原市教育局</p>"
+        "<p>原公告信息如下，现更正后投标截止时间：2026年12月18日 10:00</p>"
+    )
+    ao_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_after_orig)
+    ao_ddls = {d["type"]: d["at"]["value"] for d in ao_res.facts[0]["lots"][0]["deadlines"]}
+    assert ao_ddls["bid_submission"] == "2026-12-18T02:00:00Z"
     assert all(c["id"].startswith("amd_") for c in amt_res.facts[0]["amendment"]["changes"])
     assert any(c["field_path"] == "/lots/0/deadlines/0/at" for c in af_res.facts[0]["amendment"]["changes"])

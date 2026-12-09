@@ -91,7 +91,7 @@ _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦�
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.4"
+    version = "0.1.5"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -215,9 +215,86 @@ class AmendmentNoticeExtractor:
         return None
 
     @staticmethod
-    def _deadlines(doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
+    def _find_amended_labeled_deadline(doc: Document, labels: list[str]) -> Span | None:
+        alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+        sep = r"\s*[：:]\s*"
+        orig_guard = re.compile(r"(?:原公告|首次|更正前|变更前|延期前|(?<![一-龥])原)")
+        explicit_amended = ("更正后", "变更后", "延期后")
+        inline = re.compile(rf"(?:^|[\s　，,；;。）)】\].、0-9\u2460-\u2473现])({alt}){sep}")
+        for u in doc.units():
+            for m in inline.finditer(u.text):
+                matched_label = m.group(1)
+                prefix_ctx = u.text[max(0, m.start() - 12) : m.start(1)]
+                if not matched_label.startswith(explicit_amended) and orig_guard.search(prefix_ctx):
+                    continue
+                start = m.end()
+                end = len(u.text)
+                nxt = re.search(r"[\s　，,；;。]\s*[一-龥（）()A-Za-z]{2,12}" + sep, u.text[start:])
+                if nxt:
+                    end = start + nxt.start()
+                nl = u.text.find("\n", start)
+                if 0 <= nl < end:
+                    end = nl
+                while start < end and u.text[start] in " \t　":
+                    start += 1
+                while end > start and u.text[end - 1] in " \t　。；;，,":
+                    end -= 1
+                if end > start:
+                    span = u.span(start, end)
+                    if not PLACEHOLDER_TEXT.fullmatch(span.text.strip()):
+                        return span
+        exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
+        exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            grid = doc.table_grid(b["index"])
+            for row in grid:
+                for c, cell in enumerate(row):
+                    if cell is None or cell.col != c or orig_guard.search(cell.text) or not exact.match(cell.text):
+                        continue
+                    c2 = c + 1
+                    while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
+                        c2 += 1
+                    if c2 < len(row) and row[c2] is not None and not PLACEHOLDER_TEXT.fullmatch(row[c2].text.strip()):
+                        return row[c2]
+        for idx in range(len(doc.blocks) - 1):
+            cur = doc.blocks[idx]
+            nxt_b = doc.blocks[idx + 1]
+            if cur["kind"] == "table" or nxt_b["kind"] == "table":
+                continue
+            cur_text = cur.get("text", "")
+            if orig_guard.search(cur_text) or not exact_colon.match(cur_text):
+                continue
+            cand = doc.block_span(nxt_b["index"])
+            if cand.text and "\n" not in cand.text and not PLACEHOLDER_TEXT.fullmatch(cand.text.strip()):
+                return cand
+        return None
+
+    @classmethod
+    def _deadlines(cls, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
         out: list[dict] = []
         found_types: set[str] = set()
+        for typ, pat in _POSTPONE_DEADLINE_PATTERNS:
+            last_t: str | None = None
+            for b in doc.blocks:
+                if b["kind"] == "table":
+                    continue
+                text = b.get("text", "")
+                if ATTACHMENT_LINE.match(text):
+                    break
+                unit = TextUnit(text, b["index"])
+                for m in pat.finditer(text):
+                    sub_raw = m.group(1)
+                    ltrim = len(sub_raw) - len(sub_raw.lstrip())
+                    rtrim = len(sub_raw.rstrip())
+                    if rtrim > ltrim:
+                        sub_span = unit.span(m.start(1) + ltrim, m.start(1) + rtrim)
+                        if (t := ctx.instant(sub_span, pick_last=True)) is not None:
+                            last_t = t
+            if last_t is not None:
+                out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": last_t})
+                found_types.add(typ)
         for typ, labels in (
             (
                 "bid_submission",
@@ -230,30 +307,12 @@ class AmendmentNoticeExtractor:
             ("bid_opening", ["更正后开标时间", "变更后开标时间", "开标时间", "开启时间"]),
             ("doc_obtain_end", ["更正后招标文件获取截止时间", "招标文件获取截止时间", "招标文件售卖截止时间"]),
         ):
-            s = doc.find_labeled(labels)
+            if typ in found_types:
+                continue
+            s = cls._find_amended_labeled_deadline(doc, labels)
             if s and (t := ctx.instant(s, pick_last=True)):
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
                 found_types.add(typ)
-        for typ, pat in _POSTPONE_DEADLINE_PATTERNS:
-            if typ in found_types:
-                continue
-            for b in doc.blocks:
-                if b["kind"] == "table":
-                    continue
-                text = b.get("text", "")
-                if ATTACHMENT_LINE.match(text):
-                    break
-                if m := pat.search(text):
-                    unit = TextUnit(text, b["index"])
-                    sub_raw = m.group(1)
-                    ltrim = len(sub_raw) - len(sub_raw.lstrip())
-                    rtrim = len(sub_raw.rstrip())
-                    if rtrim > ltrim:
-                        sub_span = unit.span(m.start(1) + ltrim, m.start(1) + rtrim)
-                        if (t := ctx.instant(sub_span, pick_last=True)) is not None:
-                            out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
-                            found_types.add(typ)
-                            break
         return out
 
     @staticmethod
