@@ -14,6 +14,44 @@ from miaoqia.entity_graph.api.procurement_mentions import harvest_procurement_no
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
 
+from .quality_common import is_junk_procurement_org
+
+
+def purge_junk_org_data(ent_database: db.Database, *, dry_run: bool = False) -> dict[str, object]:
+    """Delete historical junk org mentions/profiles matching is_junk_procurement_org."""
+    purged_mentions = 0
+    purged_profiles = 0
+    with ent_database.tx() as ent_conn:
+        prof_rows = ent_conn.execute(
+            text("SELECT profile_key, display_name FROM ent_public_org_profiles")
+        ).all()
+        junk_pkeys = [pk for pk, dn in prof_rows if is_junk_procurement_org(dn)]
+        mention_names = ent_conn.execute(
+            text("SELECT DISTINCT name_raw FROM ent_public_org_mentions")
+        ).scalars().all()
+        junk_names = [nr for nr in mention_names if is_junk_procurement_org(nr)]
+        if junk_names:
+            purged_mentions = int(
+                ent_conn.execute(
+                    text("DELETE FROM ent_public_org_mentions WHERE name_raw = ANY(:names)"),
+                    {"names": junk_names},
+                ).rowcount or 0
+            )
+        if junk_pkeys:
+            purged_profiles = int(
+                ent_conn.execute(
+                    text("DELETE FROM ent_public_org_profiles WHERE profile_key = ANY(:pkeys)"),
+                    {"pkeys": junk_pkeys},
+                ).rowcount or 0
+            )
+        if dry_run:
+            ent_conn.rollback()
+    return {
+        "purged_mentions": purged_mentions,
+        "purged_profiles": purged_profiles,
+        "dry_run": dry_run,
+    }
+
 
 def backfill_org_profiles(
     dom_database: db.Database,
@@ -23,6 +61,7 @@ def backfill_org_profiles(
     limit: int = 0,
     after: str = "",
     dry_run: bool = False,
+    only_missing: bool = False,
 ) -> dict[str, object]:
     if not 1 <= batch_size <= 500:
         raise ValueError("batch_size must be in 1..500")
@@ -38,34 +77,89 @@ def backfill_org_profiles(
         take = batch_size if limit == 0 else min(batch_size, limit - scanned)
         if take <= 0:
             break
-        with dom_database.tx() as dom_conn:
-            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
-            rows = dom_conn.execute(
-                text("""
-                    SELECT f.id, f.source_id, dv.content
-                    FROM dom_facts f
-                    JOIN dom_fact_versions dv
-                      ON dv.fact_id = f.id AND dv.version = f.current_version
-                    WHERE f.info_domain = 'INF-PROC'
-                      AND f.object_type = 'tendering.notice'
-                      AND f.id > :after
-                      AND dv.content->>'classification' = 'public'
-                      AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
-                    ORDER BY f.id ASC
-                    LIMIT :limit
-                """),
-                {"after": cursor, "limit": take},
-            ).all()
+        if only_missing:
+            with dom_database.tx() as dom_conn:
+                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                id_rows = dom_conn.execute(
+                    text("""
+                        SELECT f.id, f.current_version
+                        FROM dom_facts f
+                        WHERE f.info_domain = 'INF-PROC'
+                          AND f.object_type = 'tendering.notice'
+                          AND f.id > :after
+                        ORDER BY f.id ASC
+                        LIMIT :limit
+                    """),
+                    {"after": cursor, "limit": take},
+                ).all()
+            if not id_rows:
+                break
+            cursor = id_rows[-1][0]
+            scanned += len(id_rows)
+            all_fids = [fid for fid, _ver in id_rows]
+            with ent_database.tx() as ent_conn:
+                ent_conn.execute(text("SET TRANSACTION READ ONLY"))
+                present_pairs = {
+                    (r[0], int(r[1]))
+                    for r in ent_conn.execute(
+                        text("""
+                            SELECT DISTINCT fact_id, fact_version
+                            FROM ent_public_org_mentions
+                            WHERE fact_id = ANY(:fids)
+                        """),
+                        {"fids": all_fids},
+                    ).all()
+                }
+            missing_fids = [fid for fid, ver in id_rows if (fid, int(ver)) not in present_pairs]
+            batch_items: list[tuple[str, str, dict]] = []
+            if missing_fids:
+                with dom_database.tx() as dom_conn:
+                    dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                    crows = dom_conn.execute(
+                        text("""
+                            SELECT f.id, f.source_id, dv.content
+                            FROM dom_facts f
+                            JOIN dom_fact_versions dv
+                              ON dv.fact_id = f.id AND dv.version = f.current_version
+                            WHERE f.id = ANY(:fids)
+                              AND dv.content->>'classification' = 'public'
+                              AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                            ORDER BY f.id ASC
+                        """),
+                        {"fids": missing_fids},
+                    ).all()
+                for fid, source_id, content in crows:
+                    if isinstance(content, dict) and isinstance(source_id, str) and source_id:
+                        batch_items.append((fid, source_id, content))
+        else:
+            with dom_database.tx() as dom_conn:
+                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                rows = dom_conn.execute(
+                    text("""
+                        SELECT f.id, f.source_id, dv.content
+                        FROM dom_facts f
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = f.id AND dv.version = f.current_version
+                        WHERE f.info_domain = 'INF-PROC'
+                          AND f.object_type = 'tendering.notice'
+                          AND f.id > :after
+                          AND dv.content->>'classification' = 'public'
+                          AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                        ORDER BY f.id ASC
+                        LIMIT :limit
+                    """),
+                    {"after": cursor, "limit": take},
+                ).all()
 
-        if not rows:
-            break
+            if not rows:
+                break
 
-        batch_items: list[tuple[str, str, dict]] = []
-        for fid, source_id, content in rows:
-            cursor = fid
-            scanned += 1
-            if isinstance(content, dict) and isinstance(source_id, str) and source_id:
-                batch_items.append((fid, source_id, content))
+            batch_items = []
+            for fid, source_id, content in rows:
+                cursor = fid
+                scanned += 1
+                if isinstance(content, dict) and isinstance(source_id, str) and source_id:
+                    batch_items.append((fid, source_id, content))
 
         if not batch_items:
             continue
@@ -102,10 +196,25 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="Max notices to scan (0 = all)")
     parser.add_argument("--after", default="", help="Resume keyset after ntc_ id")
     parser.add_argument("--dry-run", action="store_true", help="Roll back ent writes and emit summary")
+    parser.add_argument("--purge-junk", action="store_true", help="Purge historical junk org mentions/profiles and exit")
+    parser.add_argument("--only-missing", action="store_true", help="Only harvest notices missing current version in ent")
     args = parser.parse_args(argv)
 
-    dom_dsn = os.environ.get(env_key(DOM_NAME, "DB_DSN"))
     ent_dsn = os.environ.get(env_key(ENT_NAME, "DB_DSN"))
+    if args.purge_junk:
+        if not ent_dsn:
+            print("未配置 MIAOQIA_ENTITY_GRAPH_DB_DSN", file=sys.stderr)
+            return 2
+        ent_db = db.Database(ent_dsn)
+        try:
+            with reqctx.use(reqctx.service("org-profile-backfill")):
+                summary = purge_junk_org_data(ent_db, dry_run=args.dry_run)
+            print(json.dumps(summary, ensure_ascii=False))
+            return 0
+        finally:
+            ent_db.close()
+
+    dom_dsn = os.environ.get(env_key(DOM_NAME, "DB_DSN"))
     if not dom_dsn or not ent_dsn:
         print("未配置 MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN 或 MIAOQIA_ENTITY_GRAPH_DB_DSN", file=sys.stderr)
         return 2
@@ -121,6 +230,7 @@ def main(argv=None) -> int:
                 limit=args.limit,
                 after=args.after,
                 dry_run=args.dry_run,
+                only_missing=args.only_missing,
             )
         print(json.dumps(summary, ensure_ascii=False))
         return 0

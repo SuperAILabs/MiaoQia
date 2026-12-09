@@ -15,7 +15,7 @@ from sqlalchemy import text
 from miaoqia import domain_intelligence, entity_graph
 from miaoqia.entity_graph.api.procurement_mentions import ORG_ID_RE
 from miaoqia.kernel import db, ids, reqctx
-from miaoqia.runtime_data.org_backfill import backfill_org_profiles
+from miaoqia.runtime_data.org_backfill import backfill_org_profiles, purge_junk_org_data
 
 
 def _admin_dsn(admin: str, user: str, dbname: str) -> str:
@@ -135,10 +135,67 @@ def test_backfill_org_profiles_dry_run_execute_and_idempotency(dom_ent_dbs):
             assert run2["total_profiles"] == 2
             assert run2["total_mentions"] == 2
 
+            # Seed one junk org mention/profile plus a second missing public notice, test --purge-junk & --only-missing.
+            with ent_db.tx() as econn:
+                econn.execute(
+                    text("""
+                        INSERT INTO ent_public_org_mentions(
+                            fact_id, fact_version, source_id, role, name_raw, name_norm,
+                            uscc, evidence_ref, field_path, observed_at, recorded_at
+                        ) VALUES (
+                            :fid, 1, :src, 'candidate', '第二中标候选人', '第二中标候选人',
+                            NULL, :ev, '/lots/0/candidates/0', :obs, :obs
+                        )
+                    """),
+                    {"fid": f_public, "src": src_id, "ev": ids.new("ev"), "obs": obs},
+                )
+                econn.execute(
+                    text("""
+                        INSERT INTO ent_public_org_profiles(
+                            profile_key, identity_basis, display_name, name_norm, uscc,
+                            mention_count, award_count, buyer_count, first_seen_at, last_seen_at, public_org_id
+                        ) VALUES (
+                            'name:第二中标候选人', 'name_only', '第二中标候选人', '第二中标候选人', NULL,
+                            1, 0, 0, :obs, :obs, :oid
+                        )
+                    """),
+                    {"obs": obs, "oid": ids.new("org")},
+                )
+            purged = purge_junk_org_data(ent_db, dry_run=False)
+            assert purged["purged_mentions"] == 1
+            assert purged["purged_profiles"] == 1
+
+            f_missing = ids.new("ntc")
+            missing_content = {
+                "id": f_missing,
+                "version": 1,
+                "classification": "public",
+                "notice_type": "tender",
+                "observed_at": "2026-11-21T05:00:00Z",
+                "recorded_at": "2026-11-21T05:05:00Z",
+                "buyer": {"name_raw": "浙江省肿瘤医院", "prov": {"evidence_ref": ids.new("ev")}},
+            }
+            with psycopg.connect(dom_dsn) as conn:
+                conn.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                    (f_missing, src_id, f"notice:{f_missing}"),
+                )
+                conn.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                    (f_missing, json.dumps(missing_content, ensure_ascii=False), "sha256:" + "b" * 64, ids.new("snp"), ids.new("exr"), json.dumps([f"public:{src_id}"]), obs, obs),
+                )
+                conn.commit()
+            delta = backfill_org_profiles(dom_db, ent_db, batch_size=10, dry_run=False, only_missing=True)
+            assert delta["errors"] == 0
+            assert delta["mentions_written"] == 1
+            assert delta["total_profiles"] == 3
+
         with reqctx.use(reqctx.service("org-backfill-verify")), ent_db.tx() as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             rows = conn.execute(text("SELECT display_name, public_org_id FROM ent_public_org_profiles")).all()
-            assert {r[0] for r in rows} == {"杭州市生态环境局", "聚光科技(杭州)股份有限公司"}
+            assert {r[0] for r in rows} == {"杭州市生态环境局", "聚光科技(杭州)股份有限公司", "浙江省肿瘤医院"}
             for _, oid in rows:
                 assert ORG_ID_RE.fullmatch(oid)
     finally:

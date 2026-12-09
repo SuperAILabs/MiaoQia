@@ -14,6 +14,8 @@ from miaoqia.sdk.canon import (
     classify_brand,
     extract_brands_from_text,
     filter_blocked_categories,
+    is_bare_generic_org_suffix,
+    is_junk_org,
     strip_cjk_inner_spaces,
     to_halfwidth_ascii,
 )
@@ -263,6 +265,8 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             return
         name_norm = normalize_org_name(name_raw)
         if not name_norm or len(name_norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+            return
+        if is_junk_org(name_raw) or is_bare_generic_org_suffix(name_raw):
             return
         prov = org.get("prov")
         if not isinstance(prov, dict):

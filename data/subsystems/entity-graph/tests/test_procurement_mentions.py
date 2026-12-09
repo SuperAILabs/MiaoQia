@@ -844,3 +844,23 @@ def test_superseded_notice_version_later_count_and_like_escaping(ent_db):
         # P2-5: wildcard characters %, _, \ in query must NOT match "保留中标公司" or "纠偏前中标公司".
         assert [p.display_name for p, _ in reader.lookup_profiles(query="100%_", limit=10)] == ["100%_真实机构\\名称"]
         assert reader.lookup_profiles(query="____", limit=10) == []
+
+
+def test_extract_procurement_org_mentions_filters_junk_strings():
+    fact = _notice_base(notice_type="award", version=1)
+    fact["buyer"] = _org("名称")
+    fact["agency"] = _org("杭州真实采购代理有限公司")
+    fact["lots"] = [{
+        "lot_key": "1",
+        "candidates": [
+            {"rank": 1, "bidder": _org("第一中标候选人")},
+            {"rank": 2, "bidder": _org("第二中标候选人")},
+        ],
+        "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org("职务")},
+            {"stage": "award", "is_winner": True, "bidder": _org("联合体成员单位")},
+            {"stage": "award", "is_winner": True, "bidder": _org("迈瑞医疗国际有限公司")},
+        ],
+    }]
+    mentions = extract_procurement_org_mentions(fact, source_id="official-ccgp")
+    assert {m.name_raw for m in mentions} == {"杭州真实采购代理有限公司", "迈瑞医疗国际有限公司"}
