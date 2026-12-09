@@ -118,6 +118,9 @@ def test_core_title_buyer_token_dice_and_region_compatibility():
     assert extract_subproject_or_lot_token(None, "某项目一标段招标公告") == "seg:1"
     assert extract_subproject_or_lot_token(None, "某项目二标段中标公告") == "seg:2"
     assert normalize_buyer_equiv_name("安徽省交通运输厅（本级）") == "安徽省交通运输厅"
+    assert normalize_buyer_equiv_name("保证投标人的资格条件满足招标文件的有关要求") is None
+    assert normalize_buyer_equiv_name("详见招标文件") is None
+    assert normalize_buyer_equiv_name("详见附件") is None
     assert region_compatible("320100", "320000") is True
     assert region_compatible("320100", "440100") is False
     assert region_compatible("100000", "320100", allow_central_cross_province=False) is False

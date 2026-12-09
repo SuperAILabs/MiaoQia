@@ -994,3 +994,19 @@ def test_high_entropy_code_merges_across_noisy_text_region(plane):
         assert mems[f1["id"]] == mems[f2["id"]]
         assert mems[f3["id"]] == mems[f4["id"]]
         assert mems[f1["id"]] != mems[f3["id"]]
+
+    from miaoqia.domain_intelligence.domain.clustering import build_canonical_key_record
+
+    junk_key = build_canonical_key_record(
+        {
+            "id": "ntc_" + "J" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "光水水务（聊城莘县）有限公司物业服务招标公告"},
+            "project_code": {"value": "GDSWGC-GZ-2026-0383"},
+            "buyer": {"name_raw": "保证投标人的资格条件满足招标文件的有关要求"},
+            "observed_at": "2026-10-01T08:00:00Z",
+        },
+        source_id="national-public-resources",
+    )
+    assert junk_key["buyer_equiv_key"] is None

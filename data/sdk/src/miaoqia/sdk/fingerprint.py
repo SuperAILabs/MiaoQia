@@ -375,10 +375,14 @@ def normalize_buyer_equiv_name(raw: str | None) -> str | None:
     work = _BUYER_AMP_NOISE_RE.sub("", work).strip()
     cleaned = _canon.clean_org_name(work)
     if not cleaned:
+        if _canon.is_junk_org(work):
+            return None
         cleaned = " ".join(work.split())
     cleaned = _BUYER_SUFFIX_RE.sub("", cleaned).strip()
     cleaned = _canon.strip_cjk_inner_spaces(" ".join(_canon.to_halfwidth_ascii(cleaned).split()))
-    return cleaned or None
+    if not cleaned or _canon.is_junk_org(cleaned):
+        return None
+    return cleaned
 
 
 def region_compatible(r1: str | None, r2: str | None, *, allow_central_cross_province: bool = False) -> bool:
