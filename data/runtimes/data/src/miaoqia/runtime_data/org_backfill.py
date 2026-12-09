@@ -262,40 +262,21 @@ def backfill_org_profiles(
 
     if rebuild and not dry_run and (target_fids is not None or (limit == 0 and not after)):
         with ent_database.tx() as ent_conn:
-            if target_fids is not None:
-                pruned_stale_mentions = int(
-                    ent_conn.execute(
-                        text("""
-                            DELETE FROM ent_public_org_mentions m
-                            USING (
-                                SELECT fact_id, max(fact_version) AS max_ver
-                                FROM ent_public_org_mentions
-                                WHERE fact_id = ANY(:fids)
-                                GROUP BY fact_id
-                            ) lv
-                            WHERE m.fact_id = lv.fact_id
-                              AND m.fact_version < lv.max_ver
-                        """),
-                        {"fids": target_fids},
-                    ).rowcount
-                    or 0
-                )
-            else:
-                pruned_stale_mentions = int(
-                    ent_conn.execute(
-                        text("""
-                            DELETE FROM ent_public_org_mentions m
-                            USING (
-                                SELECT fact_id, max(fact_version) AS max_ver
-                                FROM ent_public_org_mentions
-                                GROUP BY fact_id
-                            ) lv
-                            WHERE m.fact_id = lv.fact_id
-                              AND m.fact_version < lv.max_ver
-                        """)
-                    ).rowcount
-                    or 0
-                )
+            pruned_stale_mentions = int(
+                ent_conn.execute(
+                    text("""
+                        DELETE FROM ent_public_org_mentions m
+                        USING (
+                            SELECT fact_id, max(fact_version) AS max_ver
+                            FROM ent_public_org_mentions
+                            GROUP BY fact_id
+                        ) lv
+                        WHERE m.fact_id = lv.fact_id
+                          AND m.fact_version < lv.max_ver
+                    """)
+                ).rowcount
+                or 0
+            )
             purged_orphans = int(
                 ent_conn.execute(
                     text("""

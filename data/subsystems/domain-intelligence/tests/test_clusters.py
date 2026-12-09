@@ -1215,3 +1215,53 @@ def test_wave13e_split_conflicting_clusters_and_project_id_guard(plane):
         res_26 = cluster_notice(conn, f26, source_id="chnenergy-bidding", project_id=shared_pid)
         assert res_26["cluster_id"] == c_after[f26["id"]]
         assert res_26["cluster_id"] != c_after[f25["id"]]
+
+        # Wave 13F: whole-project parent tender (subproject_token=None) + lot 1 + lot 2 awards stay together,
+        # whereas orphan lot1+lot2 without parent or distinct XM007/XM008 subprojects split.
+        multi_parent = _clone_rev(
+            tender,
+            source_id="anhui-ggzy-construction",
+            source_key="multi-parent",
+            title="某高标准农田建设项目监理招标公告",
+            project_code="E341523001005081",
+            buyer_name="舒城县重点工程建设管理处",
+            buyer_uscc=None,
+            region_code="341500",
+            published_at="2026-11-01T08:00:00Z",
+        )
+        lot1 = _clone_rev(
+            tender,
+            source_id="anhui-ggzy-construction",
+            source_key="multi-lot-1",
+            notice_type="award",
+            title="某高标准农田建设项目监理一标段中标结果公示",
+            project_code="E341523001005081",
+            buyer_name="舒城县重点工程建设管理处",
+            buyer_uscc=None,
+            region_code="341500",
+            published_at="2026-11-10T08:00:00Z",
+        )
+        lot2 = _clone_rev(
+            tender,
+            source_id="anhui-ggzy-construction",
+            source_key="multi-lot-2",
+            notice_type="award",
+            title="某高标准农田建设项目监理二标段中标结果公示",
+            project_code="E341523001005081",
+            buyer_name="舒城县重点工程建设管理处",
+            buyer_uscc=None,
+            region_code="341500",
+            published_at="2026-11-10T08:00:00Z",
+        )
+    fm_p = _materialize(plane, multi_parent)[0]
+    fm_1 = _materialize(plane, lot1)[0]
+    fm_2 = _materialize(plane, lot2)[0]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        mc_map = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert mc_map[fm_p["id"]] == mc_map[fm_1["id"]] == mc_map[fm_2["id"]]
+    with reqctx.use(reqctx.service("test")):
+        res_keep = split_conflicting_clusters(plane[1], dry_run=True)
+        assert res_keep["conflicting_clusters_found"] == 0

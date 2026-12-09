@@ -950,6 +950,31 @@ def _collect_cluster_summary(conn: Connection, *, top_n: int = 20) -> dict:
     }
 
 
+def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_parent: bool) -> bool:
+    if a.get("scope") != b.get("scope"):
+        return True
+    b1 = a.get("buyer_equiv_key")
+    b2 = b.get("buyer_equiv_key")
+    if isinstance(b1, str) and isinstance(b2, str) and b1.startswith("uscc:") and b2.startswith("uscc:") and b1 != b2:
+        return True
+    s1 = _extract_sequence_batch_token(a.get("core_title_norm"))
+    s2 = _extract_sequence_batch_token(b.get("core_title_norm"))
+    same_he = bool(
+        a.get("code_high_entropy")
+        and b.get("code_high_entropy")
+        and a.get("code_norm")
+        and a.get("code_norm") == b.get("code_norm")
+    )
+    if s1 and s2 and s1 != s2 and not same_he:
+        return True
+    sub1 = a.get("subproject_token")
+    sub2 = b.get("subproject_token")
+    if sub1 and sub2 and sub1 != sub2:
+        if sub1.startswith("XM") or sub2.startswith("XM") or not has_whole_project_parent:
+            return True
+    return False
+
+
 def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
     rows = conn.execute(
         text("""
@@ -969,10 +994,13 @@ def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
     for cid, members in by_cid.items():
         if len(members) < 2:
             continue
+        has_whole_project_parent = any(m.get("subproject_token") is None for m in members)
         has_conflict = False
         for i in range(len(members)):
             for j in range(i + 1, len(members)):
-                if has_hard_cluster_conflict(members[i], members[j]):
+                if _pair_is_cluster_split_conflict(
+                    members[i], members[j], has_whole_project_parent=has_whole_project_parent
+                ):
                     has_conflict = True
                     break
             if has_conflict:
