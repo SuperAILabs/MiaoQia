@@ -549,3 +549,51 @@ func TestPercolatorWave4BProcStageAndConsortiumFilters(t *testing.T) {
 		t.Fatalf("expected <=2-rune ASCII alias GE NOT to match unfielded Title text via KeywordsAny=通用电气, got %#v", geMatches)
 	}
 }
+
+func TestPercolatorWave13CQueryTextAndStagesEvaluation(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:        "swt_01W13CXXXXXXXXXXXXXXXXX1",
+		Tenant:    "tnt_w13",
+		Cell:      "cell-01",
+		QueryText: `(超声 OR MRI) AND -维保`,
+		Stages:    []string{"announced", "candidate_published"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hitFact := api.Fact{
+		Cell: "cell-01", FactID: "ntc_w13_hit", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:     "tendering.lot_opportunity",
+			NoticeType:   "tender",
+			Title:        "某三甲医院彩超（超声）采购招标公告",
+			ProjectStage: "announced",
+		}},
+	}
+	if matches, err := p.MatchWatches(ctx, hitFact); err != nil || len(matches) != 1 || matches[0].WatchID != "swt_01W13CXXXXXXXXXXXXXXXXX1" {
+		t.Fatalf("expected query_text + stages watch to match, got %#v err=%v", matches, err)
+	}
+
+	negatedFact := hitFact
+	negatedFact.Units = []api.FactUnit{{
+		FactType:     "tendering.lot_opportunity",
+		Title:        "某医院超声设备维保服务招标公告",
+		ProjectStage: "announced",
+	}}
+	if m, _ := p.MatchWatches(ctx, negatedFact); len(m) != 0 {
+		t.Fatalf("expected -维保 in query_text to exclude unit, got %#v", m)
+	}
+
+	wrongStage := hitFact
+	wrongStage.Units = []api.FactUnit{{
+		FactType:     "tendering.lot_opportunity",
+		Title:        "某三甲医院超声采购中标公告",
+		ProjectStage: "awarded",
+	}}
+	if m, _ := p.MatchWatches(ctx, wrongStage); len(m) != 0 {
+		t.Fatalf("expected awarded stage to miss announced/candidate_published stages filter, got %#v", m)
+	}
+}

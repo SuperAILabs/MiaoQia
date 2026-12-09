@@ -2364,3 +2364,17 @@ def test_wave13b_tiny_unit_rate_emall_parity():
         "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
     }
     assert "candidate_rank1_amount_cny" not in extract_search_metadata_fields(tiny_cand)
+
+    # Wave 13C: candidate_rank1_amount_cny falls back into effective_amount_cny when budget/max_price/award absent
+    cand_fallback = {
+        "id": "ntc_" + "L" * 26, "version": 1, "notice_type": "candidate",
+        "title": {"value": "某大桥施工总承包中标候选人公示"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "candidate", "rank": 1, "price_kind": "total", "price": {"value": "7980000000", "currency": "CNY"}},
+            {"stage": "candidate", "rank": 2, "price_kind": "total", "price": {"value": "8010000000", "currency": "CNY"}},
+        ]}],
+        "observed_at": "2026-12-01T00:00:00Z", "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    cf_meta = extract_search_metadata_fields(cand_fallback)
+    assert cf_meta["candidate_rank1_amount_cny"] == 7980000000.0
+    assert cf_meta["effective_amount_cny"] == 7980000000.0

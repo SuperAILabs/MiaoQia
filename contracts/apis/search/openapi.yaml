@@ -495,6 +495,9 @@ components:
         authorization_required: {type: boolean}
         procurement_categories: *queryStringList
         exclude_project_stages: *queryStringList
+        stages: *queryStringList
+        stage: *queryString
+        query_text: {type: string, maxLength: 256}
         consortium_allowed: {type: boolean}
         sme_reserved: {type: boolean}
         exclude_sme_reserved: {type: boolean}

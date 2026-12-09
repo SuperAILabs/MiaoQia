@@ -947,15 +947,25 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             or (norm_proc_cat == "works" and budget_val > max_price_val * 1.15)
         )
     )
-    effective_val = (
-        max_price_val if prefer_max_price else (budget_val if budget_val is not None else (max_price_val if max_price_val is not None else award_val))
-    )
-    if effective_val is not None:
-        out["effective_amount_cny"] = effective_val
-
     cand_rank1_val = _quantize_cny(derive_candidate_rank1_amount_cny(fact))
     if cand_rank1_val is not None:
         out["candidate_rank1_amount_cny"] = cand_rank1_val
+
+    effective_val = (
+        max_price_val
+        if prefer_max_price
+        else (
+            budget_val
+            if budget_val is not None
+            else (
+                max_price_val
+                if max_price_val is not None
+                else (award_val if award_val is not None else cand_rank1_val)
+            )
+        )
+    )
+    if effective_val is not None:
+        out["effective_amount_cny"] = effective_val
     rank1_cands = derive_rank1_candidates(fact)
     if rank1_cands:
         safe_rank1 = _fit_list(rank1_cands, max_items=16, max_field_bytes=1024, max_item_bytes=MAX_BUYER_NAME_BYTES)

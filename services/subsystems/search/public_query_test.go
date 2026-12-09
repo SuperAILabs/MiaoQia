@@ -593,7 +593,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		`"term":{"authorization_required":true}`,
 		`"effective_amount_cny":{"gte":100000,"lte":9000000}`,
 		`"doc_obtain_end_at":{"gte":"2026-12-01T00:00:00Z","lt":"2026-12-20T00:00:00Z"}`,
-		`"type":"cross_fields"`,
+		`"type":"phrase"`,
 		`"lot_names^2"`,
 		`"item_names^2"`,
 		`"brands^2"`,

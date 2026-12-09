@@ -422,4 +422,41 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 	if d, _ := probTop["detail"].(string); strings.Contains(d, "query 可用字段") {
 		t.Fatalf("did not expect watch query hint for top-level unknown field, got %q", d)
 	}
+
+	// Wave 13C: query_text + stages + stage HTTP roundtrip & invalid syntax / conflict rejection
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name": "Wave13C表达式阶段订阅",
+		"query": map[string]any{
+			"query_text": `(超声 OR 监护) AND -维修`,
+			"stages":     []string{"announced", "中标候选人"},
+			"stage":      "awarded",
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for Wave13C watch, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w13 searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &w13); err != nil {
+		t.Fatal(err)
+	}
+	qt, okQt := w13.Query.QueryText.Get()
+	if !okQt || qt != "(超声 OR 监护) AND -维修" || len(w13.Query.Stages) != 3 {
+		t.Fatalf("unexpected Wave13C watch query: %+v", w13.Query)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "非法表达式",
+		"query": map[string]any{"query_text": "(超声 AND"},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid query_text syntax, got %d", rec.Code)
+	}
+
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "未知字段提示",
+		"query": map[string]any{"keywords": []string{"超声"}},
+	})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "query_text") {
+		t.Fatalf("expected 400 with hint for unknown keywords field, got %d body=%s", rec.Code, rec.Body.String())
+	}
 }

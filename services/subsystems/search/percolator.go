@@ -69,6 +69,13 @@ func normalizeWatchQuery(query api.WatchQuery) (api.WatchQuery, error) {
 	query.Winners = cleanStringSlice(query.Winners)
 	query.ProcurementCategories = cleanStringSlice(query.ProcurementCategories)
 	query.ExcludeProjectStages = cleanStringSlice(query.ExcludeProjectStages)
+	query.Stages = cleanStringSlice(query.Stages)
+	query.QueryText = strings.TrimSpace(query.QueryText)
+	if query.QueryText != "" {
+		if _, err := ParseTextExpr(query.QueryText); err != nil {
+			return api.WatchQuery{}, errors.New("search：订阅 query_text 语法无效: " + err.Error())
+		}
+	}
 	query.Methods = cleanStringSlice(query.Methods)
 	query.Tags = cleanStringSlice(query.Tags)
 	if query.MinAmountCNY != nil {
@@ -179,6 +186,10 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 		if err != nil {
 			return err
 		}
+		rawStages, err := marshalStringArrayJSON(normalized.Stages)
+		if err != nil {
+			return err
+		}
 		rawExcludeCategories, err := marshalStringArrayJSON(normalized.ExcludeCategories)
 		if err != nil {
 			return err
@@ -201,12 +212,12 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-	sme_reserved, exclude_sme_reserved, updated_at
+	sme_reserved, exclude_sme_reserved, query_text, stages, updated_at
 ) VALUES (
 	$1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb,
 	$8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
 	$13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb,
-	$20, $21, $22, $23, $24, $25, now()
+	$20, $21, $22, $23, $24, $25, $26, $27::jsonb, now()
 ) ON CONFLICT (id) DO UPDATE SET
 	tenant_id = EXCLUDED.tenant_id,
 	cell = EXCLUDED.cell,
@@ -232,12 +243,14 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	consortium_allowed = EXCLUDED.consortium_allowed,
 	sme_reserved = EXCLUDED.sme_reserved,
 	exclude_sme_reserved = EXCLUDED.exclude_sme_reserved,
+	query_text = EXCLUDED.query_text,
+	stages = EXCLUDED.stages,
 	updated_at = now()`,
 				normalized.ID, normalized.Tenant, normalized.Cell, rawTypes, rawRegions, rawCategories, rawExcludeCategories,
 				rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords,
 				rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages, rawMethods, rawTags,
 				normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired, normalized.ConsortiumAllowed,
-				normalized.SMEReserved, normalized.ExcludeSMEReserved)
+				normalized.SMEReserved, normalized.ExcludeSMEReserved, normalized.QueryText, rawStages)
 			return err
 		})
 	}
@@ -408,13 +421,13 @@ SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE 
 	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-	sme_reserved, exclude_sme_reserved
+	sme_reserved, exclude_sme_reserved, query_text, stages
 FROM (
 	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
 		notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 		brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-		sme_reserved, exclude_sme_reserved
+		sme_reserved, exclude_sme_reserved, query_text, stages
 	FROM sea_watch_queries
 	WHERE ` + whereClause + `
 	UNION ALL
@@ -422,7 +435,7 @@ FROM (
 		notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 		brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-		sme_reserved, exclude_sme_reserved
+		sme_reserved, exclude_sme_reserved, query_text, stages
 	FROM sea_saved_watches
 	WHERE status = 'active' AND ` + whereClause + `
 ) w`
@@ -653,14 +666,14 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
-	var rawProcCats, rawExcludeStages, rawMethods, rawTags []byte
+	var rawProcCats, rawExcludeStages, rawStages, rawMethods, rawTags []byte
 	if err := rows.Scan(
 		kind,
 		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
 		&rawNoticeTypes, &rawKeywordsAny, &rawKeywordsAll, &rawExcludeKeywords, &rawTitleKeywords,
 		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages, &rawMethods, &rawTags,
 		&query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired, &query.ConsortiumAllowed,
-		&query.SMEReserved, &query.ExcludeSMEReserved,
+		&query.SMEReserved, &query.ExcludeSMEReserved, &query.QueryText, &rawStages,
 	); err != nil {
 		return api.WatchQuery{}, err
 	}
@@ -682,6 +695,7 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 		{rawWinners, &query.Winners},
 		{rawProcCats, &query.ProcurementCategories},
 		{rawExcludeStages, &query.ExcludeProjectStages},
+		{rawStages, &query.Stages},
 		{rawMethods, &query.Methods},
 		{rawTags, &query.Tags},
 	} {
@@ -808,6 +822,15 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 			}
 		}
 	}
+	if query.QueryText != "" {
+		node, err := ParseTextExpr(query.QueryText)
+		if err != nil {
+			return false
+		}
+		if node != nil && !evalWatchTextExpr(node, getCorpus(), unitBrands(unit)) {
+			return false
+		}
+	}
 	if len(query.TitleKeywords) > 0 {
 		title := unitTitle(unit)
 		if title == "" {
@@ -878,6 +901,12 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 	if len(query.ExcludeProjectStages) > 0 {
 		stage := unitProjectStage(unit)
 		if stage != "" && anyEqualFold(query.ExcludeProjectStages, stage) {
+			return false
+		}
+	}
+	if len(query.Stages) > 0 {
+		stage := unitProjectStage(unit)
+		if stage == "" || !anyEqualFold(query.Stages, stage) {
 			return false
 		}
 	}
@@ -985,6 +1014,37 @@ func isShortASCIIAlnumTerm(term string) bool {
 		}
 	}
 	return true
+}
+
+func evalWatchTextExpr(node *TextExprNode, corpus, brands []string) bool {
+	if node == nil {
+		return true
+	}
+	switch node.Op {
+	case "term", "phrase":
+		return matchExpandedTextTerm(corpus, brands, node.Value)
+	case "and":
+		for _, ch := range node.Children {
+			if !evalWatchTextExpr(ch, corpus, brands) {
+				return false
+			}
+		}
+		return true
+	case "or":
+		for _, ch := range node.Children {
+			if evalWatchTextExpr(ch, corpus, brands) {
+				return true
+			}
+		}
+		return false
+	case "not":
+		if len(node.Children) == 0 {
+			return true
+		}
+		return !evalWatchTextExpr(node.Children[0], corpus, brands)
+	default:
+		return false
+	}
 }
 
 func matchExpandedTextTerm(corpus, brands []string, term string) bool {

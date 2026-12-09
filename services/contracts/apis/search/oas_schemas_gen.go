@@ -4888,6 +4888,9 @@ type SavedSearchWatchQuery struct {
 	AuthorizationRequired OptBool   `json:"authorization_required"`
 	ProcurementCategories []string  `json:"procurement_categories"`
 	ExcludeProjectStages  []string  `json:"exclude_project_stages"`
+	Stages                []string  `json:"stages"`
+	Stage                 OptString `json:"stage"`
+	QueryText             OptString `json:"query_text"`
 	ConsortiumAllowed     OptBool   `json:"consortium_allowed"`
 	SmeReserved           OptBool   `json:"sme_reserved"`
 	ExcludeSmeReserved    OptBool   `json:"exclude_sme_reserved"`
@@ -4983,6 +4986,21 @@ func (s *SavedSearchWatchQuery) GetProcurementCategories() []string {
 // GetExcludeProjectStages returns the value of ExcludeProjectStages.
 func (s *SavedSearchWatchQuery) GetExcludeProjectStages() []string {
 	return s.ExcludeProjectStages
+}
+
+// GetStages returns the value of Stages.
+func (s *SavedSearchWatchQuery) GetStages() []string {
+	return s.Stages
+}
+
+// GetStage returns the value of Stage.
+func (s *SavedSearchWatchQuery) GetStage() OptString {
+	return s.Stage
+}
+
+// GetQueryText returns the value of QueryText.
+func (s *SavedSearchWatchQuery) GetQueryText() OptString {
+	return s.QueryText
 }
 
 // GetConsortiumAllowed returns the value of ConsortiumAllowed.
@@ -5138,6 +5156,21 @@ func (s *SavedSearchWatchQuery) SetProcurementCategories(val []string) {
 // SetExcludeProjectStages sets the value of ExcludeProjectStages.
 func (s *SavedSearchWatchQuery) SetExcludeProjectStages(val []string) {
 	s.ExcludeProjectStages = val
+}
+
+// SetStages sets the value of Stages.
+func (s *SavedSearchWatchQuery) SetStages(val []string) {
+	s.Stages = val
+}
+
+// SetStage sets the value of Stage.
+func (s *SavedSearchWatchQuery) SetStage(val OptString) {
+	s.Stage = val
+}
+
+// SetQueryText sets the value of QueryText.
+func (s *SavedSearchWatchQuery) SetQueryText(val OptString) {
+	s.QueryText = val
 }
 
 // SetConsortiumAllowed sets the value of ConsortiumAllowed.

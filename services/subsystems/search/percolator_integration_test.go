@@ -676,4 +676,38 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	}); err != nil || len(m) != 2 {
 		t.Fatalf("expected 2 matches (saved + obj, got w=%s) for non-excluded category, got %#v err=%v", w9aSaved.ID, m, err)
 	}
+
+	// Wave 13C PG-backed SavedSearchWatch + Objective query_text & stages roundtrip
+	w13Saved, err := watchSvc.Create(userCtxA, createWatchInput{
+		Name: "PG表达式阶段订阅",
+		Query: savedWatchQuery{
+			QueryText: `(超声 OR MRI) AND -维修`,
+			Stages:    []string{"announced", "candidate_published"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w13Obj := api.WatchQuery{
+		ID:        "obj_01JA8ZXXXXXXXXXXXXXXXXXX13",
+		Tenant:    queryB.Tenant,
+		Cell:      "cell-01",
+		QueryText: `(超声 OR MRI)`,
+		Stages:    []string{"awarded"},
+	}
+	if err := recovered.Register(percolatorContext(queryB.Tenant, "svc:detection", "service"), w13Obj); err != nil {
+		t.Fatal(err)
+	}
+	reloaded13 := newPercolator(handle)
+	if m, err := reloaded13.MatchWatches(percolatorContext(queryA.Tenant, "svc:detection", "service"), api.Fact{
+		Cell: "cell-01", FactID: "ntc_01JA8ZXXXXXXXXXXXXXXXXXXE6", Version: 1,
+		Units: []api.FactUnit{{
+			FactType:     "tendering.lot_opportunity",
+			Categories:   []string{"medical_equipment"},
+			Title:        "某医院彩超（超声）采购招标公告",
+			ProjectStage: "announced",
+		}},
+	}); err != nil || len(m) != 1 || m[0].WatchID != w13Saved.ID {
+		t.Fatalf("expected only w13Saved match via PG migration 00008, got %#v err=%v", m, err)
+	}
 }

@@ -3114,4 +3114,21 @@ func TestWave13TinyUnitRateAndEmallParity(t *testing.T) {
 			t.Fatalf("expected emall sub-1000 order %q=%v preserved, got %v", tc.title, tc.want, h.Summary.AwardAmountCNY)
 		}
 	}
+
+	// Wave 13C: candidate_rank1_amount_cny -> effective_amount_cny fallback parity + unknown-field 400 hints
+	var cf publicFactFields
+	cfRaw := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"candidate","title":{"value":"某大桥施工总承包中标候选人公示"},"lots":[{"lot_key":"1","bid_results":[{"stage":"candidate","rank":1,"price_kind":"total","price":{"value":"7980000000","currency":"CNY"}},{"stage":"candidate","rank":2,"price_kind":"total","price":{"value":"8010000000","currency":"CNY"}}]}]}`, testPublicNotice)
+	if err := json.Unmarshal([]byte(cfRaw), &cf); err != nil {
+		t.Fatal(err)
+	}
+	ch := buildNoticeHit(ref, cf)
+	if ch.Summary.EffectiveAmountCNY == nil || *ch.Summary.EffectiveAmountCNY != 7980000000.0 {
+		t.Fatalf("expected effective_amount_cny=7980000000 fallback from rank1 bid, got %v", ch.Summary.EffectiveAmountCNY)
+	}
+	if hint := formatDecodeJSONError(errors.New(`json: unknown field "keywords"`)); !strings.Contains(hint, "query.text") {
+		t.Fatalf("expected query.text hint for keywords, got %q", hint)
+	}
+	if hint := formatDecodeJSONError(errors.New(`json: unknown field "province"`)); !strings.Contains(hint, "query.region") {
+		t.Fatalf("expected query.region hint for province, got %q", hint)
+	}
 }

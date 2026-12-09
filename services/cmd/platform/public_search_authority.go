@@ -1629,7 +1629,71 @@ func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
 	if hasMP {
 		return mp, true
 	}
-	return f.deriveAwardCNY()
+	if aw, ok := f.deriveAwardCNY(); ok {
+		return aw, true
+	}
+	return f.deriveCandidateRank1AmountCNY()
+}
+
+func (f publicFactFields) deriveCandidateRank1AmountCNY() (float64, bool) {
+	if f.NoticeType != "candidate" || f.ResultDetailsPending {
+		return 0, false
+	}
+	total := new(big.Rat)
+	lotsCount := 0
+	for _, lot := range f.Lots {
+		type rankedEntry struct {
+			rank int
+			br   publicBidResultFields
+		}
+		var cands []rankedEntry
+		for idx, br := range lot.BidResults {
+			if br.Stage != "candidate" {
+				continue
+			}
+			effRank := idx + 1
+			if br.Rank != nil && *br.Rank > 0 {
+				effRank = *br.Rank
+			}
+			cands = append(cands, rankedEntry{rank: effRank, br: br})
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		minRank := cands[0].rank
+		for _, c := range cands[1:] {
+			if c.rank < minRank {
+				minRank = c.rank
+			}
+		}
+		if minRank != 1 {
+			continue
+		}
+		var lotRank1 *big.Rat
+		for _, c := range cands {
+			if c.rank != 1 || c.br.PriceKind != "total" || c.br.Price == nil {
+				continue
+			}
+			r, ok := parseCNYRat(c.br.Price)
+			if !ok || r.Sign() <= 0 {
+				continue
+			}
+			if isImplausibleSmallFacilityAmountRat(r, f.Title.Value) || isImplausibleTinyUnitRateRat(r, f.Title.Value) {
+				continue
+			}
+			lotRank1 = r
+			break
+		}
+		if lotRank1 == nil {
+			return 0, false
+		}
+		total.Add(total, lotRank1)
+		lotsCount++
+	}
+	if lotsCount == 0 || total.Sign() <= 0 || total.Cmp(maxAuthorityCNYRat) > 0 {
+		return 0, false
+	}
+	return quantizeCNYRat(total)
 }
 
 var goodsSubjectCategories = map[string]bool{

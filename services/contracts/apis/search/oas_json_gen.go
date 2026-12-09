@@ -8295,6 +8295,28 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Stages != nil {
+			e.FieldStart("stages")
+			e.ArrStart()
+			for _, elem := range s.Stages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Stage.Set {
+			e.FieldStart("stage")
+			s.Stage.Encode(e)
+		}
+	}
+	{
+		if s.QueryText.Set {
+			e.FieldStart("query_text")
+			s.QueryText.Encode(e)
+		}
+	}
+	{
 		if s.ConsortiumAllowed.Set {
 			e.FieldStart("consortium_allowed")
 			s.ConsortiumAllowed.Encode(e)
@@ -8398,7 +8420,7 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSavedSearchWatchQuery = [31]string{
+var jsonFieldsNameOfSavedSearchWatchQuery = [34]string{
 	0:  "fact_types",
 	1:  "regions",
 	2:  "categories",
@@ -8415,21 +8437,24 @@ var jsonFieldsNameOfSavedSearchWatchQuery = [31]string{
 	13: "authorization_required",
 	14: "procurement_categories",
 	15: "exclude_project_stages",
-	16: "consortium_allowed",
-	17: "sme_reserved",
-	18: "exclude_sme_reserved",
-	19: "title_keywords",
-	20: "methods",
-	21: "tags",
-	22: "region",
-	23: "category",
-	24: "notice_type",
-	25: "procurement_category",
-	26: "brand",
-	27: "buyer",
-	28: "winner",
-	29: "method",
-	30: "tag",
+	16: "stages",
+	17: "stage",
+	18: "query_text",
+	19: "consortium_allowed",
+	20: "sme_reserved",
+	21: "exclude_sme_reserved",
+	22: "title_keywords",
+	23: "methods",
+	24: "tags",
+	25: "region",
+	26: "category",
+	27: "notice_type",
+	28: "procurement_category",
+	29: "brand",
+	30: "buyer",
+	31: "winner",
+	32: "method",
+	33: "tag",
 }
 
 // Decode decodes SavedSearchWatchQuery from json.
@@ -8716,6 +8741,45 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"exclude_project_stages\"")
+			}
+		case "stages":
+			if err := func() error {
+				s.Stages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Stages = append(s.Stages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"stages\"")
+			}
+		case "stage":
+			if err := func() error {
+				s.Stage.Reset()
+				if err := s.Stage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"stage\"")
+			}
+		case "query_text":
+			if err := func() error {
+				s.QueryText.Reset()
+				if err := s.QueryText.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"query_text\"")
 			}
 		case "consortium_allowed":
 			if err := func() error {

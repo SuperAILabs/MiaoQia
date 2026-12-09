@@ -2351,6 +2351,10 @@
             "maxLength": 512,
             "type": "string"
           },
+          "query_text": {
+            "maxLength": 256,
+            "type": "string"
+          },
           "region": {
             "maxLength": 512,
             "type": "string"
@@ -2366,6 +2370,19 @@
           },
           "sme_reserved": {
             "type": "boolean"
+          },
+          "stage": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
           },
           "tag": {
             "maxLength": 512,

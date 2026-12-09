@@ -176,6 +176,7 @@ class _MockServer:
                     else:
                         self._send(200, {
                             "total_hits": s.get("search_total_hits", 1),
+                            "facets": s.get("search_facets", {"regions": []}),
                             "hits": s["search_hits"],
                         })
                 elif self.path == "/v1/search/watches":
@@ -381,8 +382,64 @@ def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
     assert rep["peak_rss_mb"] > 0
     assert rep["failed_invariants"] == []
     assert rep["skipped_invariants"] == []
-    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 7
+    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 8
     assert "PASS" in md_out.read_text(encoding="utf-8")
+
+
+def test_wave13c_inv04_slice_dedup_latency_and_inv08_regional_balance(gate_dbs):
+    from miaoqia.kernel import reqctx
+    from miaoqia.runtime_data.invariant_gate import (
+        check_inv04_canon_and_org_dossiers,
+        check_inv08_regional_balance,
+    )
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    ent_db = db.Database(gate_dbs["ent"], pool_size=1)
+    try:
+        # 1. INV-04 catches consortium string inside ent_public_org_profiles
+        with psycopg.connect(gate_dbs["ent"]) as ec:
+            ec.execute(
+                "INSERT INTO ent_public_org_profiles(profile_key, identity_basis, public_org_id, display_name, name_norm, mention_count, first_seen_at, last_seen_at) "
+                "VALUES ('name:坏联合体', 'name_only', %s, '联合体牵头人：甲公司\n联合体成员：乙公司', '坏联合体', 1, now(), now())",
+                (ids.new("org"),),
+            )
+            ec.commit()
+        with reqctx.use(reqctx.service("test")):
+            r4_bad = check_inv04_canon_and_org_dossiers(dom_db, ent_db, excluded_sources=set())
+            assert r4_bad["status"] == "FAIL" and r4_bad["metrics"]["consortium_org_profiles_count"] == 1
+
+            # 2. INV-08 fails when one province exceeds max_province_award_share with >= min_awards_for_share_gate
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                for idx in range(25):
+                    fid = ids.new("ntc")
+                    reg = "340100" if idx < 10 else f"{11 + (idx % 10)}0100"
+                    c.execute(
+                        "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                        "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+                        (fid, f"k8_{idx}"),
+                    )
+                    c.execute(
+                        "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                        "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, now(), now())",
+                        (fid, f"sha256:{idx:064x}", seeded["snp_id"], ids.new("exr")),
+                    )
+                    c.execute(
+                        "INSERT INTO dom_proc_notices_current("
+                        "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                        "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                        ") VALUES (%s, 1, 'shenzhen-ggzy', 'award', 'goods', '分布测试', '某单位', %s, now(), now(), now(), now(), 'notice_body', false)",
+                        (fid, reg),
+                    )
+                c.commit()
+            r8_bad = check_inv08_regional_balance(dom_db, excluded_sources=set(), max_province_award_share=0.18)
+            assert r8_bad["status"] == "FAIL"
+            assert r8_bad["metrics"]["top_raw_province"] == "34"
+            r8_relaxed = check_inv08_regional_balance(dom_db, excluded_sources=set(), max_province_award_share=0.50)
+            assert r8_relaxed["status"] == "PASS"
+    finally:
+        dom_db.close()
+        ent_db.close()
 
 
 def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):

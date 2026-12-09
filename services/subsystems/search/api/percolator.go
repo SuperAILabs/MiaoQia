@@ -69,6 +69,8 @@ type WatchQuery struct {
 	AuthorizationRequired *bool    `json:"authorization_required,omitempty"`
 	ProcurementCategories []string `json:"procurement_categories,omitempty"`
 	ExcludeProjectStages  []string `json:"exclude_project_stages,omitempty"`
+	Stages                []string `json:"stages,omitempty"`
+	QueryText             string   `json:"query_text,omitempty"`
 	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
 	SMEReserved           *bool    `json:"sme_reserved,omitempty"`
 	ExcludeSMEReserved    *bool    `json:"exclude_sme_reserved,omitempty"`

@@ -65,6 +65,8 @@ type savedWatchQuery struct {
 	AuthorizationRequired *bool    `json:"authorization_required,omitempty"`
 	ProcurementCategories []string `json:"procurement_categories,omitempty"`
 	ExcludeProjectStages  []string `json:"exclude_project_stages,omitempty"`
+	Stages                []string `json:"stages,omitempty"`
+	QueryText             string   `json:"query_text,omitempty"`
 	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
 	SMEReserved           *bool    `json:"sme_reserved,omitempty"`
 	ExcludeSMEReserved    *bool    `json:"exclude_sme_reserved,omitempty"`
@@ -113,6 +115,12 @@ func mergeSavedWatchQueryPatch(cur, patch savedWatchQuery, mask watchQueryPatchM
 	pickSlice("winners", &out.Winners, patch.Winners)
 	pickSlice("procurement_categories", &out.ProcurementCategories, patch.ProcurementCategories)
 	pickSlice("exclude_project_stages", &out.ExcludeProjectStages, patch.ExcludeProjectStages)
+	pickSlice("stages", &out.Stages, patch.Stages)
+	if mask.Cleared["query_text"] {
+		out.QueryText = ""
+	} else if mask.Present["query_text"] {
+		out.QueryText = patch.QueryText
+	}
 	pickSlice("methods", &out.Methods, patch.Methods)
 	pickSlice("tags", &out.Tags, patch.Tags)
 
@@ -435,6 +443,53 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.ExcludeProjectStages, err = normalizeEnumFilterList("exclude_project_stages", q.ExcludeProjectStages, validExcludeProjectStages); err != nil {
 		return savedWatchQuery{}, err
 	}
+	if q.Stages, err = normalizeFilterList("stages", q.Stages); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.Stages = MapSliceAliases(q.Stages, ProjectStageAliases)
+	if q.Stages, err = normalizeEnumFilterList("stages", q.Stages, validExcludeProjectStages); err != nil {
+		return savedWatchQuery{}, err
+	}
+	if len(q.Stages) > 0 && len(q.ExcludeProjectStages) > 0 {
+		allExcluded := true
+		for _, st := range q.Stages {
+			excluded := false
+			for _, ex := range q.ExcludeProjectStages {
+				if strings.EqualFold(st, ex) {
+					excluded = true
+					break
+				}
+			}
+			if !excluded {
+				allExcluded = false
+				break
+			}
+		}
+		if allExcluded {
+			return savedWatchQuery{}, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_filter",
+				Detail: "stages 与 exclude_project_stages 阶段全部冲突",
+			}
+		}
+	}
+	q.QueryText = strings.TrimSpace(q.QueryText)
+	if utf8.RuneCountInString(q.QueryText) > 256 {
+		return savedWatchQuery{}, &watchError{
+			Status: http.StatusBadRequest,
+			Code:   "invalid_watch_filter",
+			Detail: "query_text 最多允许 256 个字符",
+		}
+	}
+	if q.QueryText != "" {
+		if _, exprErr := ParseTextExpr(q.QueryText); exprErr != nil {
+			return savedWatchQuery{}, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_filter",
+				Detail: "query_text 语法无效: " + exprErr.Error(),
+			}
+		}
+	}
 	if q.Methods, err = normalizeFilterList("methods", q.Methods); err != nil {
 		return savedWatchQuery{}, err
 	}
@@ -497,6 +552,8 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 		len(q.Buyers) > 0 ||
 		len(q.Winners) > 0 ||
 		len(q.ProcurementCategories) > 0 ||
+		len(q.Stages) > 0 ||
+		q.QueryText != "" ||
 		len(q.Methods) > 0 ||
 		len(q.Tags) > 0 ||
 		q.MinAmountCNY != nil ||
@@ -544,7 +601,7 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
-	var rawProcCats, rawExcludeStages, rawMethods, rawTags []byte
+	var rawProcCats, rawExcludeStages, rawStages, rawMethods, rawTags []byte
 	if err := scanner.Scan(
 		&w.ID, &w.Name, &w.Description, &w.Status,
 		&rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
@@ -553,6 +610,7 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		&rawMethods, &rawTags,
 		&w.Query.MinAmountCNY, &w.Query.MaxAmountCNY, &w.Query.AuthorizationRequired, &w.Query.ConsortiumAllowed,
 		&w.Query.SMEReserved, &w.Query.ExcludeSMEReserved,
+		&w.Query.QueryText, &rawStages,
 		&w.CreatedBy, &w.CreatedAt, &w.UpdatedAt,
 	); err != nil {
 		return savedWatch{}, err
@@ -575,6 +633,7 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		{rawWinners, &w.Query.Winners},
 		{rawProcCats, &w.Query.ProcurementCategories},
 		{rawExcludeStages, &w.Query.ExcludeProjectStages},
+		{rawStages, &w.Query.Stages},
 		{rawMethods, &w.Query.Methods},
 		{rawTags, &w.Query.Tags},
 	} {
@@ -597,6 +656,7 @@ const savedWatchSelectCols = `id, name, description, status,
 	methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	sme_reserved, exclude_sme_reserved,
+	query_text, stages,
 	created_by, created_at, updated_at`
 
 func (s *savedWatchService) tx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -685,6 +745,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	rawWinners, _ := marshalStringArrayJSON(query.Winners)
 	rawProcCats, _ := marshalStringArrayJSON(query.ProcurementCategories)
 	rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
+	rawStages, _ := marshalStringArrayJSON(query.Stages)
 	rawMethods, _ := marshalStringArrayJSON(query.Methods)
 	rawTags, _ := marshalStringArrayJSON(query.Tags)
 
@@ -714,6 +775,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	sme_reserved, exclude_sme_reserved,
+	query_text, stages,
 	created_at, updated_at
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, 'active',
@@ -723,7 +785,8 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	$21::jsonb, $22::jsonb,
 	$23, $24, $25, $26,
 	$27, $28,
-	$29, $29
+	$29, $30::jsonb,
+	$31, $31
 ) RETURNING `+savedWatchSelectCols,
 			id, rc.Tenant, rc.Cell, rc.Principal.ID, name, desc,
 			rawTypes, rawRegions, rawCategories, rawExcludeCategories,
@@ -732,6 +795,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 			rawMethods, rawTags,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			query.SMEReserved, query.ExcludeSMEReserved,
+			query.QueryText, rawStages,
 			now)
 		w, err := scanSavedWatchRow(row)
 		if err != nil {
@@ -840,6 +904,7 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		rawWinners, _ := marshalStringArrayJSON(query.Winners)
 		rawProcCats, _ := marshalStringArrayJSON(query.ProcurementCategories)
 		rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
+		rawStages, _ := marshalStringArrayJSON(query.Stages)
 		rawMethods, _ := marshalStringArrayJSON(query.Methods)
 		rawTags, _ := marshalStringArrayJSON(query.Tags)
 
@@ -870,7 +935,9 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 	consortium_allowed = $25,
 	sme_reserved = $26,
 	exclude_sme_reserved = $27,
-	updated_at = $28
+	query_text = $28,
+	stages = $29::jsonb,
+	updated_at = $30
 WHERE tenant_id = $1 AND id = $2
 RETURNING `+savedWatchSelectCols,
 			rc.Tenant, watchID, name, desc, status,
@@ -880,6 +947,7 @@ RETURNING `+savedWatchSelectCols,
 			rawMethods, rawTags,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			query.SMEReserved, query.ExcludeSMEReserved,
+			query.QueryText, rawStages,
 			now)
 		w, err := scanSavedWatchRow(uRow)
 		if err != nil {

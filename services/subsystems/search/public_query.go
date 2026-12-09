@@ -1167,10 +1167,9 @@ func (s *publicSearcher) decode(encoded string) (publicPageToken, error) {
 
 func buildSingleTextClauseRaw(clause string) any {
 	multiMatch := map[string]any{"multi_match": map[string]any{
-		"query":    clause,
-		"fields":   []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "candidates", "decision_brief", "scopes", "item_specs", "text"},
-		"type":     "cross_fields",
-		"operator": "and",
+		"query":  clause,
+		"fields": []string{"title^3", "lot_names^2", "item_names^2", "brands^2", "search_keywords^2", "semantic_tags^2", "flexible_attributes^1.5", "requirements^1.5", "buyer", "winners", "candidates", "decision_brief", "scopes", "item_specs", "text"},
+		"type":   "phrase",
 	}}
 	if fields := strings.Fields(clause); len(fields) == 1 {
 		return map[string]any{"bool": map[string]any{
@@ -1196,10 +1195,9 @@ func buildSingleTextClause(clause string) any {
 			continue
 		}
 		should = append(should, map[string]any{"multi_match": map[string]any{
-			"query":    alias,
-			"fields":   textSearchFields,
-			"type":     "cross_fields",
-			"operator": "and",
+			"query":  alias,
+			"fields": textSearchFields,
+			"type":   "phrase",
 		}})
 	}
 	if fields := strings.Fields(clause); len(fields) == 1 {

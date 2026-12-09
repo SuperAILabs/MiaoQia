@@ -13,13 +13,14 @@ import json
 from pathlib import Path
 import ssl
 import sys
+import time
 from typing import Any
 
 import yaml
 from sqlalchemy import text
 
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import normalize_procurement_category
+from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category
 
 from .quality_common import (
     build_ssl_context,
@@ -455,8 +456,9 @@ def check_inv04_canon_and_org_dossiers(
     opensearch_index: str = "mq-public-procurement",
     opensearch_ssl: ssl.SSLContext | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
+    max_org_lookup_ms: float = 500.0,
 ) -> dict[str, Any]:
-    """INV-04 (P0/P1): Top-500 buyer/winner/candidate/brand hygiene + org_* lookup & dossier health."""
+    """INV-04 (P0/P1): Top-500 & 5-slice Top-30 buyer/winner/candidate/brand hygiene + org_* lookup latency/dedup & s03 health."""
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     params = {**filt_params, "top_n": top_n}
     with dom_db.tx() as conn:
@@ -493,6 +495,7 @@ def check_inv04_canon_and_org_dossiers(
 
     top_candidates: list[str] = []
     null_public_org_id = 0
+    consortium_org_profiles = 0
     bad_org_profiles: list[str] = []
     if ent_db is not None:
         ent_filt_sql, ent_filt_params = _active_source_filter(excluded_sources, alias="m")
@@ -523,6 +526,15 @@ def check_inv04_canon_and_org_dossiers(
                 null_public_org_id = int(
                     ent_conn.execute(
                         text("SELECT count(*) FROM ent_public_org_profiles WHERE public_org_id IS NULL")
+                    ).scalar_one()
+                )
+                consortium_org_profiles = int(
+                    ent_conn.execute(
+                        text("""
+                            SELECT count(*) FROM ent_public_org_profiles
+                            WHERE display_name ~ '(联合体|牵头人|成员单位)'
+                               OR position(E'\n' in display_name) > 0
+                        """)
                     ).scalar_one()
                 )
                 top_profiles = [
@@ -597,18 +609,28 @@ def check_inv04_canon_and_org_dossiers(
     brand_hygiene = check_brand_list_hygiene(brand_list)
 
     gw_org_checks = 0
+    max_lookup_ms = 0.0
     if gateway_url and bearer:
         headers = {"Authorization": f"Bearer {bearer}"}
-        st_an, an_body = http_json(
-            "POST",
-            f"{gateway_url.rstrip('/')}/v1/search/analytics",
-            payload={"query": {"kind": "notice"}, "top_n": 30},
-            headers=headers,
-            ssl_context=gateway_ssl,
+        analytics_slices = (
+            ("global", {}),
+            ("slice_candidate", {"notice_type": "candidate"}),
+            ("slice_award", {"notice_type": "award"}),
+            ("slice_security_weak_current", {"category": "security_weak_current"}),
+            ("slice_medical_equipment", {"category": "medical_equipment"}),
+            ("slice_works", {"procurement_category": "works"}),
         )
-        if st_an != 200 or not isinstance(an_body, dict):
-            gw_errors.append(f"/v1/search/analytics HTTP {st_an}")
-        else:
+        for slice_name, extra_q in analytics_slices:
+            st_an, an_body = http_json(
+                "POST",
+                f"{gateway_url.rstrip('/')}/v1/search/analytics",
+                payload={"query": {"kind": "notice", **extra_q}, "top_n": 30},
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st_an != 200 or not isinstance(an_body, dict):
+                gw_errors.append(f"/v1/search/analytics[{slice_name}] HTTP {st_an}")
+                continue
             for key_name, checker in (
                 ("top_buyers", check_org_list_hygiene),
                 ("top_winners", check_org_list_hygiene),
@@ -617,33 +639,60 @@ def check_inv04_canon_and_org_dossiers(
                 vals = [b.get("value", "") for b in (an_body.get(key_name) or ()) if isinstance(b, dict)]
                 bad = checker(vals)
                 if bad:
-                    gw_errors.append(f"analytics.{key_name} junk: {bad[:5]}")
+                    gw_errors.append(f"analytics[{slice_name}].{key_name} junk: {bad[:5]}")
             brand_vals = [b.get("value", "") for b in (an_body.get("top_brands") or ()) if isinstance(b, dict)]
             bh = check_brand_list_hygiene(brand_vals)
             if bh["junk_brands"] or bh["alias_splits"] or bh["unnormalized_aliases"]:
-                gw_errors.append(f"analytics.top_brands hygiene violation: {bh}")
+                gw_errors.append(f"analytics[{slice_name}].top_brands hygiene violation: {bh}")
 
-        # Verify org_* lookup & dossier endpoints (0 x 503, 200/404 only)
+        st_s03, s03_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={
+                "group_by": "project",
+                "query": {"kind": "notice", "text": "运维", "procurement_category": "services"},
+                "page_size": 5,
+            },
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
+        if st_s03 != 200 or not isinstance(s03_body, dict) or s03_body.get("total_hits") is None or s03_body.get("facets") is None:
+            gw_errors.append(f"s03_it_om_services search failed or returned null total_hits/facets: status={st_s03}")
+
+        # Verify org_* lookup & dossier endpoints (0 x 503, 200/404 only, zero duplicate norm names, < max_org_lookup_ms)
         from urllib.parse import quote
         probe_terms = ["华为"]
         if top_winners:
             probe_terms.append(top_winners[0][:12])
         org_ids: list[str] = []
         for term in probe_terms:
+            t0 = time.monotonic()
             st_lk, lk_body = http_json(
                 "GET",
                 f"{gateway_url.rstrip('/')}/v1/organizations/lookup?q={quote(term)}&limit=5",
                 headers=headers,
                 ssl_context=gateway_ssl,
             )
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            if elapsed_ms > max_lookup_ms:
+                max_lookup_ms = elapsed_ms
             gw_org_checks += 1
             if st_lk != 200 or not isinstance(lk_body, dict):
                 gw_errors.append(f"organizations/lookup?q={term} HTTP {st_lk}")
                 continue
+            if elapsed_ms > max_org_lookup_ms:
+                gw_errors.append(f"organizations/lookup?q={term} latency {elapsed_ms:.1f}ms > {max_org_lookup_ms:.1f}ms")
+            seen_norm_names: set[str] = set()
             for item in lk_body.get("items") or ():
                 oid = item.get("org_id")
                 if isinstance(oid, str) and oid.startswith("org_") and oid not in org_ids:
                     org_ids.append(oid)
+                nm = item.get("name")
+                if isinstance(nm, str) and nm.strip():
+                    norm_nm = (clean_org_name(nm) or nm.strip()).lower()
+                    if norm_nm in seen_norm_names:
+                        gw_errors.append(f"organizations/lookup?q={term} duplicate normalized profile: {norm_nm}")
+                    seen_norm_names.add(norm_nm)
         for oid in org_ids[:5]:
             st_obj, obj_body = http_json(
                 "GET",
@@ -680,6 +729,7 @@ def check_inv04_canon_and_org_dossiers(
         and not bad_candidates
         and not bad_org_profiles
         and null_public_org_id == 0
+        and consortium_org_profiles == 0
         and not brand_hygiene["junk_brands"]
         and not brand_hygiene["alias_splits"]
         and not brand_hygiene["unnormalized_aliases"]
@@ -698,7 +748,9 @@ def check_inv04_canon_and_org_dossiers(
             "bad_winners_count": len(bad_winners),
             "bad_candidates_count": len(bad_candidates),
             "bad_org_profiles_count": len(bad_org_profiles),
+            "consortium_org_profiles_count": consortium_org_profiles,
             "null_public_org_id_count": null_public_org_id,
+            "max_lookup_ms": round(max_lookup_ms, 2),
             "junk_brands_count": len(brand_hygiene["junk_brands"]),
             "brand_alias_splits_count": len(brand_hygiene["alias_splits"]),
             "unnormalized_brand_aliases_count": len(brand_hygiene["unnormalized_aliases"]),
@@ -1246,6 +1298,98 @@ def check_inv07_parity_replay_and_smoke(
     }
 
 
+def check_inv08_regional_balance(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    max_province_award_share: float = 0.18,
+    min_awards_for_share_gate: int = 20,
+) -> dict[str, Any]:
+    """INV-08 (P1): Max single-province share of non-content-dup awards (raw & stage-deduped) must stay <= threshold."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        has_clusters = _safe_table_exists(conn, "public.dom_project_cluster_members")
+        if has_clusters:
+            rows = conn.execute(
+                text(f"""
+                    SELECT
+                        COALESCE(NULLIF(LEFT(c.region_code, 2), ''), 'unknown') AS prov,
+                        count(*) AS raw_cnt,
+                        count(DISTINCT COALESCE(m.cluster_id, c.project_id, c.fact_id)) AS stage_dedup_cnt
+                    FROM dom_proc_notices_current c
+                    LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
+                    WHERE {filt_sql}
+                      AND c.notice_type = 'award'
+                      AND NOT COALESCE(m.is_content_dup, false)
+                    GROUP BY 1
+                    ORDER BY raw_cnt DESC, prov ASC
+                """),
+                filt_params,
+            ).all()
+        else:
+            rows = conn.execute(
+                text(f"""
+                    SELECT
+                        COALESCE(NULLIF(LEFT(c.region_code, 2), ''), 'unknown') AS prov,
+                        count(*) AS raw_cnt,
+                        count(DISTINCT COALESCE(c.project_id, c.fact_id)) AS stage_dedup_cnt
+                    FROM dom_proc_notices_current c
+                    WHERE {filt_sql}
+                      AND c.notice_type = 'award'
+                    GROUP BY 1
+                    ORDER BY raw_cnt DESC, prov ASC
+                """),
+                filt_params,
+            ).all()
+
+    raw_total = sum(int(r[1]) for r in rows)
+    dedup_total = sum(int(r[2]) for r in rows)
+    top_raw_prov = str(rows[0][0]) if rows else ""
+    top_raw_cnt = int(rows[0][1]) if rows else 0
+    max_raw_share = round(top_raw_cnt / raw_total, 4) if raw_total > 0 else 0.0
+
+    dedup_sorted = sorted(rows, key=lambda r: (-int(r[2]), str(r[0])))
+    top_dedup_prov = str(dedup_sorted[0][0]) if dedup_sorted else ""
+    top_dedup_cnt = int(dedup_sorted[0][2]) if dedup_sorted else 0
+    max_dedup_share = round(top_dedup_cnt / dedup_total, 4) if dedup_total > 0 else 0.0
+
+    gated = raw_total >= min_awards_for_share_gate
+    failures: list[str] = []
+    if gated and max_raw_share > max_province_award_share:
+        failures.append(f"raw province {top_raw_prov} award share {max_raw_share:.4f} > {max_province_award_share:.4f}")
+    if gated and max_dedup_share > max_province_award_share:
+        failures.append(f"stage-dedup province {top_dedup_prov} award share {max_dedup_share:.4f} > {max_province_award_share:.4f}")
+
+    return {
+        "id": "INV-08",
+        "severity": "P1",
+        "status": "FAIL" if failures else "PASS",
+        "metrics": {
+            "raw_awards": raw_total,
+            "stage_dedup_awards": dedup_total,
+            "top_raw_province": top_raw_prov,
+            "max_raw_province_share": max_raw_share,
+            "top_stage_dedup_province": top_dedup_prov,
+            "max_stage_dedup_province_share": max_dedup_share,
+            "gated": gated,
+        },
+        "samples": {
+            "top_provinces": [
+                {
+                    "province": str(r[0]),
+                    "raw_awards": int(r[1]),
+                    "raw_share": round(int(r[1]) / raw_total, 4) if raw_total else 0.0,
+                    "stage_dedup_awards": int(r[2]),
+                    "stage_dedup_share": round(int(r[2]) / dedup_total, 4) if dedup_total else 0.0,
+                }
+                for r in rows[:10]
+            ],
+            "failures": failures,
+        },
+    }
+
+
 def run_invariant_gate(
     *,
     dom_dsn: str,
@@ -1268,10 +1412,11 @@ def run_invariant_gate(
     top_n_hygiene: int = 500,
     max_null_region_ratio: float = 0.05,
     max_parity_drift: int = 0,
+    max_province_award_share: float = 0.18,
     require_clusters: bool = False,
     strict_all: bool = False,
 ) -> dict[str, Any]:
-    """Run INV-01..INV-07 and return a structured scorecard dict."""
+    """Run INV-01..INV-08 and return a structured scorecard dict."""
     dom_db = open_pg_database(dom_dsn)
     evd_db = open_pg_database(evd_dsn)
     ent_db = open_pg_database(ent_dsn) if ent_dsn else None
@@ -1343,6 +1488,11 @@ def run_invariant_gate(
                     opensearch_ssl=opensearch_ssl,
                     gateway_ssl=gateway_ssl,
                 ),
+                check_inv08_regional_balance(
+                    dom_db,
+                    excluded_sources=excluded,
+                    max_province_award_share=max_province_award_share,
+                ),
             ]
     finally:
         for d in (dom_db, evd_db, ent_db, acq_db, search_db, public_search_db):
@@ -1409,6 +1559,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--top-n-hygiene", type=int, default=500)
     ap.add_argument("--max-null-region-ratio", type=float, default=0.05)
     ap.add_argument("--max-parity-drift", type=int, default=0)
+    ap.add_argument("--max-province-award-share", type=float, default=0.18)
     ap.add_argument("--require-clusters", action="store_true")
     ap.add_argument("--strict-all", action="store_true")
     ap.add_argument("--json-out", type=Path)
@@ -1442,6 +1593,7 @@ def main(argv: list[str] | None = None) -> int:
             top_n_hygiene=args.top_n_hygiene,
             max_null_region_ratio=args.max_null_region_ratio,
             max_parity_drift=args.max_parity_drift,
+            max_province_award_share=args.max_province_award_share,
             require_clusters=args.require_clusters,
             strict_all=args.strict_all,
         )

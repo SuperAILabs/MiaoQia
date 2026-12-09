@@ -56,7 +56,7 @@ func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
 		}
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
 		if err := decodeStrictJSON(body, &input); err != nil {
-			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "请求 JSON 无效: "+err.Error())
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", formatDecodeJSONError(err))
 			return
 		}
 		if input.Query == nil {
@@ -124,7 +124,7 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 		}
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
 		if err := decodeStrictJSON(body, &input); err != nil {
-			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "请求 JSON 无效: "+err.Error())
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", formatDecodeJSONError(err))
 			return
 		}
 		if input.Query == nil {
@@ -178,6 +178,28 @@ func writePlatformProblemDetail(w http.ResponseWriter, status int, code, detail 
 		body["detail"] = detail
 	}
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func formatDecodeJSONError(err error) string {
+	msg := err.Error()
+	const prefix = `json: unknown field "`
+	if idx := strings.Index(msg, prefix); idx >= 0 {
+		rest := msg[idx+len(prefix):]
+		if end := strings.IndexByte(rest, '"'); end >= 0 {
+			field := rest[:end]
+			switch field {
+			case "keywords", "keyword", "q":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：请使用 query.text 检索关键词）", msg)
+			case "province":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：请使用 query.region 或 query.regions 传入行政区划代码或省份名称）", msg)
+			case "stages", "stage":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：公共检索请使用 query.project_stage 或 query.project_stages，如 announced/awarded）", msg)
+			case "notice_types":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：单数/数组公告类型请按 OpenAPI 使用 query.notice_type 或 query.notice_types）", msg)
+			}
+		}
+	}
+	return "请求 JSON 无效: " + msg
 }
 
 func decodeStrictJSON(body io.Reader, target any) error {

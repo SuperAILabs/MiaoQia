@@ -45,11 +45,18 @@ func sanitizeWatchProtocolDetail(status int, err error) string {
 			}
 		}
 		cause = strings.TrimPrefix(cause, "callback: ")
-		msg = "invalid watch query: " + cause + "；query 可用字段：fact_types, regions, categories, exclude_categories, notice_types, procurement_categories, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, buyers, winners, methods, tags, min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
+		hint := ""
+		switch {
+		case strings.Contains(cause, `"keywords"`) || strings.Contains(cause, `"keyword"`):
+			hint = "（提示：请使用 keywords_any / query_text）"
+		case strings.Contains(cause, `"province"`):
+			hint = "（提示：请使用 region 或 regions）"
+		}
+		msg = "invalid watch query: " + cause + hint + "；query 可用字段：fact_types, regions, region, categories, category, exclude_categories, notice_types, notice_type, procurement_categories, procurement_category, query_text, stages, stage, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, brand, buyers, buyer, winners, winner, methods, method, tags, tag, min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
 	}
 	runes := []rune(msg)
-	if len(runes) > 480 {
-		return string(runes[:477]) + "..."
+	if len(runes) > 768 {
+		return string(runes[:765]) + "..."
 	}
 	return msg
 }
@@ -132,6 +139,7 @@ var knownWatchQueryFields = map[string]bool{
 	"brands": true, "brand": true, "buyers": true, "buyer": true, "winners": true, "winner": true,
 	"min_amount_cny": true, "max_amount_cny": true, "authorization_required": true,
 	"procurement_categories": true, "procurement_category": true, "exclude_project_stages": true,
+	"stages": true, "stage": true, "query_text": true,
 	"consortium_allowed": true, "sme_reserved": true, "exclude_sme_reserved": true,
 	"methods": true, "method": true, "tags": true, "tag": true,
 }
@@ -156,6 +164,8 @@ func watchPatchCanonicalField(key string) string {
 		return "methods"
 	case "tag":
 		return "tags"
+	case "stage":
+		return "stages"
 	default:
 		return key
 	}
@@ -243,6 +253,8 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 		Winners:               mergeWatchSliceAndSingle(q.Winners, q.Winner),
 		ProcurementCategories: mergeWatchSliceAndSingle(q.ProcurementCategories, q.ProcurementCategory),
 		ExcludeProjectStages:  q.ExcludeProjectStages,
+		Stages:                mergeWatchSliceAndSingle(q.Stages, q.Stage),
+		QueryText:             q.QueryText.Or(""),
 		Methods:               mergeWatchSliceAndSingle(q.Methods, q.Method),
 		Tags:                  mergeWatchSliceAndSingle(q.Tags, q.Tag),
 	}
@@ -283,8 +295,12 @@ func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 		Winners:               q.Winners,
 		ProcurementCategories: q.ProcurementCategories,
 		ExcludeProjectStages:  q.ExcludeProjectStages,
+		Stages:                q.Stages,
 		Methods:               q.Methods,
 		Tags:                  q.Tags,
+	}
+	if q.QueryText != "" {
+		out.QueryText = searchcontract.NewOptString(q.QueryText)
 	}
 	if q.MinAmountCNY != nil {
 		out.MinAmountCny = searchcontract.NewOptInt64(*q.MinAmountCNY)
