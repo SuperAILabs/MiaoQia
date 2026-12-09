@@ -2001,7 +2001,17 @@ func (f publicFactFields) brands() []string {
 	if brief := f.decisionBriefSummary(); brief != "" {
 		out = append(out, canon.ExtractBrandsFromText(brief, true, isMedical)...)
 	}
-	return uniqueCappedStrings(out, 32, 512)
+	deduped := uniqueCappedStrings(out, 32, 512)
+	if !isMedical && slices.Contains(deduped, "富士施乐") && slices.Contains(deduped, "富士") {
+		filtered := make([]string, 0, len(deduped)-1)
+		for _, b := range deduped {
+			if b != "富士" {
+				filtered = append(filtered, b)
+			}
+		}
+		return filtered
+	}
+	return deduped
 }
 
 func (f publicFactFields) requirements() []string {

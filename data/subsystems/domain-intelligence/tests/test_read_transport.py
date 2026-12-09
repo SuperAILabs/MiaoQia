@@ -684,3 +684,136 @@ def test_org_dossier_and_lookup_routes_fail_closed_and_polish_fixes():
         pending = get_dossier({"org_id": linked_id, "basis": basis, "section": "summary"}, 10.0)
         with pytest.raises(PermissionError):
             pending.before_send(9.0)
+
+
+def test_org_lookup_and_dossier_unambiguous_consolidation_and_fail_closed():
+    """Unambiguous USCC+name pairs merge cleanly via 1 batched admit, yet NEVER leak revoked USCCs."""
+    t0 = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)
+    uscc_val = "91440101123456789K"
+    shared = "中通服咨询设计研究院有限公司"
+    u_id = "org_01JCCCCCCCCCCCCCCCCCCCCC01"
+    n_id = "org_01JCCCCCCCCCCCCCCCCCCCCC02"
+
+    p_u = _FakeOrgProfile(
+        profile_key=f"uscc:{uscc_val}",
+        identity_basis="uscc",
+        display_name=shared,
+        name_norm=shared,
+        uscc=uscc_val,
+        source_coverage="public_procurement_notice",
+        mention_count=10,
+        award_count=8,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id=u_id,
+    )
+    p_n = _FakeOrgProfile(
+        profile_key=f"name:{shared}",
+        identity_basis="name_only",
+        display_name=shared,
+        name_norm=shared,
+        uscc=None,
+        source_coverage="public_procurement_notice",
+        mention_count=3,
+        award_count=2,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id=n_id,
+    )
+    n_u = "ntc_01JCCCCCCCCCCCCCCCCCCC01"
+    n_n = "ntc_01JCCCCCCCCCCCCCCCCCCC02"
+    ev = "ev_01JCCCCCCCCCCCCCCCCCCC01"
+
+    class _SiblingReader(_FakeOrgProfiles):
+        def get_profile_with_sibling(self, org_id, *, deadline=None):
+            prof = self.get_profile_by_id(org_id, deadline=deadline)
+            if prof is None:
+                return None, None, set(), set()
+            sib = p_n if prof.profile_key == p_u.profile_key else p_u
+            return prof, sib, set(self._sources[prof.profile_key]), set(self._sources[sib.profile_key])
+
+        def lookup_profiles_with_siblings(self, *, query=None, name=None, uscc=None, limit=20, deadline=None):
+            base = self.lookup_profiles(query=query, name=name, uscc=uscc, limit=limit, deadline=deadline)
+            sibs = {
+                p_u.profile_key: (p_n, set(self._sources[p_n.profile_key])),
+                p_n.profile_key: (p_u, set(self._sources[p_u.profile_key])),
+            }
+            return base, sibs
+
+        def profile_mentions(self, profile, *, allowed_sources, roles=None, recorded_cutoff=None, limit=200, include_name_only=False, deadline=None):
+            ms = list(self._mentions.get(profile.profile_key, []))
+            if include_name_only and profile.profile_key == p_u.profile_key:
+                ms = ms + list(self._mentions.get(p_n.profile_key, []))
+            ms = [m for m in ms if m.source_id in allowed_sources]
+            if roles:
+                ms = [m for m in ms if m.role in roles]
+            return ms[:limit], 0
+
+    reader = _SiblingReader(
+        [p_u, p_n],
+        {p_u.profile_key: {"src-u"}, p_n.profile_key: {"src-n1", "src-n2"}},
+        {
+            p_u.profile_key: [_FakeOrgMention(n_u, 1, "src-u", "winner", shared, shared, uscc_val, ev, "/lots/0/bid_results/0/bidder", t0, t0)],
+            p_n.profile_key: [_FakeOrgMention(n_n, 1, "src-n1", "winner", shared, shared, None, ev, "/lots/0/bid_results/0/bidder", t0, t0)],
+        },
+        {},
+    )
+    facts_obj = _OrgFacts({
+        n_u: {"source_id": "src-u", "recorded_at": t0, "dto": {"title": "USCC中标", "notice_type": "award"}},
+        n_n: {"source_id": "src-n1", "recorded_at": t0, "dto": {"title": "无USCC中标", "notice_type": "award"}},
+    })
+
+    admit_calls = []
+    denied = set()
+
+    def admit(op, inputs, deadline):
+        admit_calls.append((op, [i["source_id"] for i in inputs]))
+        for i in inputs:
+            if i["source_id"] in denied:
+                raise PermissionError(f"denied {i['source_id']}")
+        return lambda rem: None
+
+    handlers = routes(
+        facts_obj,
+        Evidence(),
+        admit=admit,
+        evidence_groups=lambda ref, deadline: INPUTS,
+        org_profiles=reader,
+    )
+    lookup_orgs = handlers["/internal/v1/data/lookup-organizations"][1]
+    get_dossier = handlers["/internal/v1/data/get-organization-dossier"][1]
+    basis = {"view": "current", "recorded_cutoff": None}
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        # 1. Batch admit merges 3 sources in ONE call (plus initial empty check = 2 calls total) and merges to 1 card!
+        admit_calls.clear()
+        look = lookup_orgs({"query": "中通服", "limit": 10}, 10.0)
+        look.before_send(9.0)
+        assert len(admit_calls) == 2 and sorted(admit_calls[1][1]) == ["src-n1", "src-n2", "src-u"]
+        assert len(look.payload["items"]) == 1
+        assert look.payload["items"][0]["org_id"] == u_id
+        assert look.payload["items"][0]["uscc"] == uscc_val
+        assert look.payload["items"][0]["mention_count"] == 13
+        assert look.payload["items"][0]["award_count"] == 10
+
+        # 2. Querying old name_only ID n_id promotes cleanly to u_id and includes both mentions!
+        hist = get_dossier({"org_id": n_id, "basis": basis, "section": "won_history"}, 10.0)
+        assert hist.payload["org_id"] == u_id
+        assert hist.payload["requested_org_id"] == n_id
+        assert {it["notice_id"] for it in hist.payload["history_items"]} == {n_u, n_n}
+
+        # 3. Fail-closed check: if src-u is revoked, USCC MUST NOT leak via lookup or n_id dossier!
+        denied.add("src-u")
+        look_revoked = lookup_orgs({"query": "中通服", "limit": 10}, 10.0)
+        assert len(look_revoked.payload["items"]) == 1
+        assert look_revoked.payload["items"][0]["org_id"] == n_id
+        assert "uscc" not in look_revoked.payload["items"][0]
+        assert get_dossier({"org_id": u_id, "basis": basis, "section": "summary"}, 10.0).payload is None
+        hist_revoked = get_dossier({"org_id": n_id, "basis": basis, "section": "won_history"}, 10.0)
+        assert hist_revoked.payload["org_id"] == n_id
+        assert "uscc" not in hist_revoked.payload
+        assert [it["notice_id"] for it in hist_revoked.payload["history_items"]] == [n_n]

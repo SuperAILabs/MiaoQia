@@ -62,6 +62,7 @@ def backfill_org_profiles(
     after: str = "",
     dry_run: bool = False,
     only_missing: bool = False,
+    rebuild: bool = False,
 ) -> dict[str, object]:
     if not 1 <= batch_size <= 500:
         raise ValueError("batch_size must be in 1..500")
@@ -71,6 +72,7 @@ def backfill_org_profiles(
     cursor = after
     scanned = 0
     mentions_written = 0
+    purged_orphans = 0
     errors = 0
 
     while True:
@@ -167,12 +169,33 @@ def backfill_org_profiles(
         try:
             with ent_database.tx() as ent_conn:
                 for _fid, source_id, content in batch_items:
-                    harvested = harvest_procurement_notice(ent_conn, content, source_id=source_id)
+                    harvested = harvest_procurement_notice(
+                        ent_conn,
+                        content,
+                        source_id=source_id,
+                        replace_version=rebuild,
+                    )
                     mentions_written += len(harvested)
                 if dry_run:
                     ent_conn.rollback()
         except Exception:
             errors += len(batch_items)
+
+    if rebuild and not dry_run and limit == 0 and not after:
+        with ent_database.tx() as ent_conn:
+            purged_orphans = int(
+                ent_conn.execute(
+                    text("""
+                        DELETE FROM ent_public_org_profiles p
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM ent_public_org_mentions m
+                            WHERE (p.uscc IS NOT NULL AND m.uscc = p.uscc)
+                               OR (p.uscc IS NULL AND m.uscc IS NULL AND m.name_norm = p.name_norm)
+                        )
+                    """)
+                ).rowcount
+                or 0
+            )
 
     with ent_database.tx() as ent_conn:
         ent_conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -182,11 +205,13 @@ def backfill_org_profiles(
     return {
         "scanned": scanned,
         "mentions_written": mentions_written,
+        "purged_orphans": purged_orphans,
         "errors": errors,
         "last_id": cursor,
         "total_profiles": total_profiles,
         "total_mentions": total_mentions,
         "dry_run": dry_run,
+        "rebuild": rebuild,
     }
 
 
@@ -198,6 +223,7 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Roll back ent writes and emit summary")
     parser.add_argument("--purge-junk", action="store_true", help="Purge historical junk org mentions/profiles and exit")
     parser.add_argument("--only-missing", action="store_true", help="Only harvest notices missing current version in ent")
+    parser.add_argument("--rebuild", action="store_true", help="Replace existing mentions per fact_version and sweep orphaned profiles")
     args = parser.parse_args(argv)
 
     ent_dsn = os.environ.get(env_key(ENT_NAME, "DB_DSN"))
@@ -231,6 +257,7 @@ def main(argv=None) -> int:
                 after=args.after,
                 dry_run=args.dry_run,
                 only_missing=args.only_missing,
+                rebuild=args.rebuild,
             )
         print(json.dumps(summary, ensure_ascii=False))
         return 0

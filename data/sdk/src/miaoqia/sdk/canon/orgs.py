@@ -58,10 +58,14 @@ class _CompiledOrgs:
     junk_headers: frozenset[str]
     non_org_legal_suffixes: frozenset[str]
     eseal_re: re.Pattern[str]
+    glued_meta_tail_re: re.Pattern[str]
     glued_clause_re: re.Pattern[str]
     glued_phone_re: re.Pattern[str]
     entity_anchor_re: re.Pattern[str]
     invalid_re: re.Pattern[str]
+    real_org_suffix_re: re.Pattern[str]
+    field_label_suffix_re: re.Pattern[str]
+    person_contact_re: re.Pattern[str]
     clause_re: re.Pattern[str]
     prose_re: re.Pattern[str]
     entity_end_re: re.Pattern[str]
@@ -108,10 +112,14 @@ def _compiled() -> _CompiledOrgs:
         junk_headers=frozenset(cfg["junk_headers"]),
         non_org_legal_suffixes=frozenset(cfg["non_org_legal_form_suffixes"]),
         eseal_re=_c("eseal_placeholder_pattern"),
+        glued_meta_tail_re=_c("glued_meta_tail_pattern"),
         glued_clause_re=_c("glued_clause_pattern"),
         glued_phone_re=_c("glued_phone_pattern"),
         entity_anchor_re=_c("entity_anchor_pattern"),
         invalid_re=_c("invalid_pattern"),
+        real_org_suffix_re=_c("real_org_suffix_pattern"),
+        field_label_suffix_re=_c("field_label_suffix_pattern"),
+        person_contact_re=_c("person_contact_pattern"),
         clause_re=_c("clause_pattern"),
         prose_re=_c("prose_pattern"),
         entity_end_re=_c("entity_end_pattern"),
@@ -146,6 +154,7 @@ def _trim_unbalanced_brackets(text: str) -> str:
 def _clean_org_surface(raw: str) -> str:
     c = _compiled()
     cleaned = c.eseal_re.sub("", raw)
+    cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
     cleaned = _trim_unbalanced_brackets(cleaned)
     cleaned = c.glued_clause_re.sub("", cleaned).strip()
     if c.glued_phone_re.search(cleaned):
@@ -169,8 +178,12 @@ def is_junk_org(raw: str | None) -> bool:
         return True
     if c.invalid_re.search(cleaned) or c.clause_re.search(cleaned) or c.prose_re.search(cleaned):
         return True
+    if c.person_contact_re.fullmatch(cleaned):
+        return True
     compact = re.sub(r"[\s：:]+", "", cleaned)
     if compact in c.junk_headers or compact in c.non_org_legal_suffixes:
+        return True
+    if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):
         return True
     if len(cleaned) > 80 and not c.entity_end_re.search(cleaned):
         return True

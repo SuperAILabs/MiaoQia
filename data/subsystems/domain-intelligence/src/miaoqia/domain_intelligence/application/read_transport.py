@@ -578,6 +578,26 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             raise Problem(503)
         return (read_res, admitted_groups), source_confirmation
 
+    def _admit_sources_batched(operation: str, candidate_sources: set[str], deadline) -> tuple[dict[str, bool], list]:
+        if not candidate_sources:
+            return {}, []
+        ordered = sorted(candidate_sources)
+        try:
+            c_fn = admit(operation, [{"source_id": sid, "tags": [f"public:{sid}"]} for sid in ordered], deadline)
+            return {sid: True for sid in ordered}, [c_fn]
+        except PermissionError:
+            admit_map: dict[str, bool] = {}
+            fns = []
+            for sid in ordered:
+                try:
+                    c_fn = admit(operation, [{"source_id": sid, "tags": [f"public:{sid}"]}], deadline)
+                except PermissionError:
+                    admit_map[sid] = False
+                    continue
+                admit_map[sid] = True
+                fns.append(c_fn)
+            return admit_map, fns
+
     def get_organization_dossier(body, deadline):
         if not isinstance(body, dict) or not {"org_id", "basis"} <= set(body) <= {
             "org_id", "basis", "section", "limit", "approved_sources",
@@ -600,7 +620,15 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         if reg_confirm is not None:
             confirmations.append(reg_confirm)
 
-        profile = org_profiles.get_profile_by_id(org_id, deadline=deadline) if org_profiles is not None else None
+        sibling_profile = None
+        profile_sources_raw: set[str] = set()
+        sibling_sources_raw: set[str] = set()
+        if org_profiles is not None and hasattr(org_profiles, "get_profile_with_sibling"):
+            profile, sibling_profile, profile_sources_raw, sibling_sources_raw = org_profiles.get_profile_with_sibling(
+                org_id, deadline=deadline,
+            )
+        else:
+            profile = org_profiles.get_profile_by_id(org_id, deadline=deadline) if org_profiles is not None else None
         if reg_info is None and profile is not None and profile.linked_org_id and profile.linked_org_id != org_id:
             try:
                 reg_info, reg_confirm = _confirmed_registry_org(profile.linked_org_id, cutoff, deadline)
@@ -615,22 +643,47 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
             return PreparedResponse(None, _confirm_missing)
 
-        admitted_sources: set[str] = set()
-        raw_sources: set[str] = set()
-        if profile is not None:
-            raw_sources = org_profiles.profile_sources(profile, deadline=deadline)
-            candidate_sources = (raw_sources & requested_approved) if requested_approved is not None else raw_sources
-            for sid in sorted(candidate_sources):
-                try:
-                    c_fn = admit(
-                        _GET_ORGANIZATION_DOSSIER,
-                        [{"source_id": sid, "tags": [f"public:{sid}"]}],
-                        deadline,
-                    )
-                except PermissionError:
-                    continue
-                confirmations.append(c_fn)
-                admitted_sources.add(sid)
+        if profile is not None and not profile_sources_raw and not sibling_sources_raw:
+            profile_sources_raw = org_profiles.profile_sources(profile, deadline=deadline)
+
+        # Normalize sibling orientation so an unambiguous name_only target promotes ONLY if its USCC sibling has >=1 admitted/registered source.
+        uscc_sib = sibling_profile if (profile is not None and profile.uscc is None and sibling_profile is not None and sibling_profile.uscc is not None) else None
+        if uscc_sib is not None and reg_info is None and uscc_sib.linked_org_id:
+            try:
+                sib_reg_info, sib_reg_confirm = _confirmed_registry_org(uscc_sib.linked_org_id, cutoff, deadline)
+            except Problem:
+                sib_reg_info, sib_reg_confirm = None, None
+        else:
+            sib_reg_info, sib_reg_confirm = None, None
+
+        combined_raw = profile_sources_raw | sibling_sources_raw
+        candidate_all = (combined_raw & requested_approved) if requested_approved is not None else combined_raw
+        admit_cache, batch_confirms = _admit_sources_batched(_GET_ORGANIZATION_DOSSIER, candidate_all, deadline)
+        confirmations.extend(batch_confirms)
+
+        admitted_profile_sources = {s for s in profile_sources_raw if admit_cache.get(s) is True}
+        admitted_sibling_sources = {s for s in sibling_sources_raw if admit_cache.get(s) is True}
+
+        include_name_only_sibling = False
+        consolidated_name_profile = None
+        if profile is not None and uscc_sib is not None:
+            if admitted_sibling_sources or sib_reg_info is not None:
+                consolidated_name_profile = profile
+                profile = uscc_sib
+                if sib_reg_info is not None and reg_info is None:
+                    reg_info = sib_reg_info
+                    if sib_reg_confirm is not None:
+                        confirmations.append(sib_reg_confirm)
+                profile_sources_raw, sibling_sources_raw = sibling_sources_raw, profile_sources_raw
+                admitted_profile_sources, admitted_sibling_sources = admitted_sibling_sources, admitted_profile_sources
+                include_name_only_sibling = True
+        elif profile is not None and profile.uscc is not None and sibling_profile is not None and sibling_profile.uscc is None:
+            if admitted_profile_sources or reg_info is not None:
+                consolidated_name_profile = sibling_profile
+                include_name_only_sibling = True
+
+        admitted_sources = (admitted_profile_sources | admitted_sibling_sources) if include_name_only_sibling else admitted_profile_sources
+        raw_sources = (profile_sources_raw | sibling_sources_raw) if include_name_only_sibling else profile_sources_raw
 
         def confirm_all(remaining_deadline):
             for fn in confirmations:
@@ -660,14 +713,16 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         fact_map: dict[str, dict] = {}
         if profile is not None and admitted_sources:
             try:
-                mentions, later_count = org_profiles.profile_mentions(
-                    profile,
-                    allowed_sources=frozenset(admitted_sources),
-                    roles=roles_filter,
-                    recorded_cutoff=cutoff,
-                    limit=fetch_limit,
-                    deadline=deadline,
-                )
+                mention_kwargs = {
+                    "allowed_sources": frozenset(admitted_sources),
+                    "roles": roles_filter,
+                    "recorded_cutoff": cutoff,
+                    "limit": fetch_limit,
+                    "deadline": deadline,
+                }
+                if include_name_only_sibling:
+                    mention_kwargs["include_name_only"] = True
+                mentions, later_count = org_profiles.profile_mentions(profile, **mention_kwargs)
             except (ValueError, TypeError):
                 raise Problem(503) from None
             if mentions:
@@ -840,12 +895,29 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 and cutoff is None
                 and len(verified_mentions) == len(mentions)
             )
-            mention_count = profile.mention_count if all_sources_admitted else len(verified_mentions)
-            award_count = profile.award_count if all_sources_admitted else len(role_facts.get("winner", set()))
-            buyer_count = profile.buyer_count if all_sources_admitted else len(role_facts.get("buyer", set()))
-            if profile is not None and all_sources_admitted:
-                min_obs = profile.first_seen_at
-                max_obs = profile.last_seen_at
+            if consolidated_name_profile is not None:
+                mention_count = (
+                    (profile.mention_count + consolidated_name_profile.mention_count)
+                    if all_sources_admitted else len(verified_mentions)
+                )
+                award_count = (
+                    (profile.award_count + consolidated_name_profile.award_count)
+                    if all_sources_admitted else len(role_facts.get("winner", set()))
+                )
+                buyer_count = (
+                    (profile.buyer_count + consolidated_name_profile.buyer_count)
+                    if all_sources_admitted else len(role_facts.get("buyer", set()))
+                )
+                if all_sources_admitted:
+                    min_obs = min(profile.first_seen_at, consolidated_name_profile.first_seen_at)
+                    max_obs = max(profile.last_seen_at, consolidated_name_profile.last_seen_at)
+            else:
+                mention_count = profile.mention_count if all_sources_admitted else len(verified_mentions)
+                award_count = profile.award_count if all_sources_admitted else len(role_facts.get("winner", set()))
+                buyer_count = profile.buyer_count if all_sources_admitted else len(role_facts.get("buyer", set()))
+                if profile is not None and all_sources_admitted:
+                    min_obs = profile.first_seen_at
+                    max_obs = profile.last_seen_at
 
             stats_obj: dict = {
                 "mention_count": int(mention_count),
@@ -887,41 +959,72 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         requested_approved = _parse_approved_sources(body)
 
         confirmations = [admit(_LOOKUP_ORGANIZATIONS, [], deadline)]
-        candidates = org_profiles.lookup_profiles(
-            query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
-        )
-        admit_cache: dict[str, bool] = {}
+        siblings_by_pkey = {}
+        if hasattr(org_profiles, "lookup_profiles_with_siblings"):
+            candidates, siblings_by_pkey = org_profiles.lookup_profiles_with_siblings(
+                query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
+            )
+        else:
+            candidates = org_profiles.lookup_profiles(
+                query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
+            )
         all_sources: set[str] = set()
         for _, srcs in candidates:
             all_sources |= srcs
+        for _, sib_srcs in siblings_by_pkey.values():
+            all_sources |= sib_srcs
         if requested_approved is not None:
             all_sources &= requested_approved
-        for sid in sorted(all_sources):
-            try:
-                c_fn = admit(_LOOKUP_ORGANIZATIONS, [{"source_id": sid, "tags": [f"public:{sid}"]}], deadline)
-            except PermissionError:
-                admit_cache[sid] = False
-                continue
-            confirmations.append(c_fn)
-            admit_cache[sid] = True
+        admit_cache, batch_confirms = _admit_sources_batched(_LOOKUP_ORGANIZATIONS, all_sources, deadline)
+        confirmations.extend(batch_confirms)
 
         items: list[dict] = []
         seen_org_ids: set[str] = set()
+        suppressed_name_keys: set[str] = set()
         for profile, srcs in candidates:
-            eff_sources = {s for s in srcs if admit_cache.get(s) is True}
+            if profile.profile_key in suppressed_name_keys:
+                continue
+            sib_entry = siblings_by_pkey.get(profile.profile_key)
+            sib_profile = None
+            sib_srcs: set[str] = set()
+            include_sib = False
+            if sib_entry is not None:
+                sib_profile, sib_srcs = sib_entry
+                sib_eff_sources = {s for s in sib_srcs if admit_cache.get(s) is True}
+                self_eff_sources = {s for s in srcs if admit_cache.get(s) is True}
+                if profile.uscc is None and sib_profile.uscc is not None:
+                    # Only promote name_only -> USCC if the USCC sibling itself has >=1 admitted source!
+                    if sib_eff_sources:
+                        profile, srcs, sib_profile, sib_srcs = sib_profile, sib_srcs, profile, srcs
+                        include_sib = True
+                        suppressed_name_keys.add(sib_profile.profile_key)
+                elif profile.uscc is not None and sib_profile.uscc is None:
+                    if self_eff_sources:
+                        include_sib = True
+                        suppressed_name_keys.add(sib_profile.profile_key)
+
+            raw_union = (srcs | sib_srcs) if include_sib else srcs
+            eff_sources = {s for s in raw_union if admit_cache.get(s) is True}
             if not eff_sources:
                 continue
             cid = profile.canonical_org_id
             if cid in seen_org_ids:
                 continue
             seen_org_ids.add(cid)
-            if eff_sources == srcs:
-                m_cnt, a_cnt, b_cnt = int(profile.mention_count), int(profile.award_count), int(profile.buyer_count)
-                last_dt = profile.last_seen_at
+            if eff_sources == raw_union:
+                if include_sib and sib_profile is not None:
+                    m_cnt = int(profile.mention_count) + int(sib_profile.mention_count)
+                    a_cnt = int(profile.award_count) + int(sib_profile.award_count)
+                    b_cnt = int(profile.buyer_count) + int(sib_profile.buyer_count)
+                    last_dt = max(profile.last_seen_at, sib_profile.last_seen_at)
+                else:
+                    m_cnt, a_cnt, b_cnt = int(profile.mention_count), int(profile.award_count), int(profile.buyer_count)
+                    last_dt = profile.last_seen_at
             else:
-                filtered_mentions, _ = org_profiles.profile_mentions(
-                    profile, allowed_sources=frozenset(eff_sources), limit=200, deadline=deadline,
-                )
+                pm_kwargs = {"allowed_sources": frozenset(eff_sources), "limit": 200, "deadline": deadline}
+                if include_sib:
+                    pm_kwargs["include_name_only"] = True
+                filtered_mentions, _ = org_profiles.profile_mentions(profile, **pm_kwargs)
                 if not filtered_mentions:
                     continue
                 m_cnt = len(filtered_mentions)

@@ -848,6 +848,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if brief_text:
         for parent in _canon.extract_brands_from_text(brief_text, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    if not is_medical and "富士施乐" in brands and "富士" in brands:
+        brands = [b for b in brands if b != "富士"]
 
     candidate_names: list[str] = []
     seen_candidate_names: set[str] = set()

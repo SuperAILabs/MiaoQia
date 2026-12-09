@@ -1798,6 +1798,18 @@ def test_wave10a_losing_bidder_hygiene_brands_categories_and_spaced_money():
     assert meta["procurement_category"] == "services" and curr["procurement_category"] == "services"
     assert meta["brands"] == ["富士施乐", "爱普生"]
 
+    # Non-medical toner notice mentioning both 富士施乐 and 富士胶片 suppresses standalone 富士.
+    toner_fact = {
+        "id": "ntc_" + "T" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某委关于硒鼓的网上超市采购项目成交公告"},
+        "search_keywords": [{"keyword": "富士施乐"}, {"keyword": "富士胶片"}, {"keyword": "惠普"}],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(toner_fact)["brands"] == ["富士施乐", "惠普"]
+
     # Non-medical ultrasonic water meter title drops medical_equipment
     meter_fact = {
         "id": "ntc_" + "Y" * 26,

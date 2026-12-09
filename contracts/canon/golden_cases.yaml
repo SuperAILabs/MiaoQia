@@ -209,6 +209,16 @@ org_clean:
   - {id: oc_040, op: split_consortium, raw: "安徽建工路港建设集团有限公司（/）", expected: ["安徽建工路港建设集团有限公司"]}
   - {id: oc_041, op: split_consortium, raw: "中铁四局集团有限公司-中铁建工集团有限公司", expected: ["中铁四局集团有限公司", "中铁建工集团有限公司"]}
   - {id: oc_042, op: split_consortium, raw: "中鑫华筑（四川）建设有限公司", expected: ["中鑫华筑(四川)建设有限公司"]}
+  - {id: oc_043, raw: "合同签订时间", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_044, raw: "人员类别", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_045, raw: "企业业绩", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_046, raw: "杜工", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_047, raw: "其他：/", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_048, raw: "职业资格证书或职称证书名称", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_049, raw: "东华软件股份公司（社会信用代码", exp_clean: "东华软件股份公司", exp_key: "东华软件股份公司", exp_junk: false}
+  - {id: oc_050, raw: "山西省公路局吕梁分局(电话", exp_clean: "山西省公路局吕梁分局", exp_key: "山西省公路局吕梁分局", exp_junk: false}
+  - {id: oc_051, op: expand_aliases, raw: "广东电网公司", exp_contains: ["广东电网有限责任公司", "广东电网公司"]}
+  - {id: oc_052, op: expand_aliases, raw: "中国建筑一局(集团)有限公司", exp_contains: ["中国建筑第一工程局有限公司", "中建一局"]}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

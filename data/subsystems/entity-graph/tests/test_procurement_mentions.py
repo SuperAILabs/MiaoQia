@@ -864,3 +864,87 @@ def test_extract_procurement_org_mentions_filters_junk_strings():
     }]
     mentions = extract_procurement_org_mentions(fact, source_id="official-ccgp")
     assert {m.name_raw for m in mentions} == {"杭州真实采购代理有限公司", "迈瑞医疗国际有限公司"}
+
+
+def test_consortium_splitting_and_unambiguous_sibling_reader(ent_db):
+    database, _ = ent_db
+    shared_name = "中通服咨询设计研究院有限公司"
+    homonym_name = "同名多企科技股份有限公司"
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        # 1. Consortium winner splits into clean org profiles without assigning single USCC to all members.
+        f_cons = _notice_base(notice_type="award", observed_at="2026-12-01T01:00:00Z")
+        f_cons["buyer"] = _org("合同签订时间")  # table header junk must be ignored
+        f_cons["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": _org("牵头人：润建股份有限公司（成员：河南华兴勘测设计有限公司）", uscc=USCC_A),
+            }],
+        }]
+        m_cons = harvest_procurement_notice(conn, f_cons, source_id="src-1")
+        assert [(m.name_raw, m.uscc) for m in m_cons] == [
+            ("润建股份有限公司", None),
+            ("河南华兴勘测设计有限公司", None),
+        ]
+
+        # 2. Unambiguous name_norm (1 USCC + 1 name_only) surfaces as sibling pair.
+        f_u = _notice_base(notice_type="award", observed_at="2026-12-02T01:00:00Z")
+        f_u["lots"] = [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org(shared_name, uscc=USCC_A)},
+        ]}]
+        harvest_procurement_notice(conn, f_u, source_id="src-u")
+
+        f_n = _notice_base(notice_type="award", observed_at="2026-12-03T01:00:00Z")
+        f_n["lots"] = [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": _org(shared_name)},
+        ]}]
+        harvest_procurement_notice(conn, f_n, source_id="src-n")
+
+        # 3. Ambiguous homonym (2 distinct USCCs sharing homonym_name) must NOT unify with name_only!
+        uscc_c = "91440300MA5D99999K"
+        for uid, src in ((uscc_c, "src-h1"), (USCC_B, "src-h2"), (None, "src-h3")):
+            fh = _notice_base(notice_type="award", observed_at="2026-12-04T01:00:00Z")
+            fh["lots"] = [{"lot_key": "1", "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": _org(homonym_name, uscc=uid)},
+            ]}]
+            harvest_procurement_notice(conn, fh, source_id=src)
+
+        # 4. replace_version=True removes legacy stale mention rows on re-harvest.
+        conn.execute(
+            text("""
+                INSERT INTO ent_public_org_mentions (
+                    fact_id, fact_version, source_id, role, name_raw, name_norm, uscc,
+                    evidence_ref, field_path, observed_at, recorded_at, source_coverage
+                ) VALUES (
+                    :fid, 1, 'src-1', 'buyer', '旧未拆分联合体甲、旧乙', '旧未拆分联合体甲、旧乙', NULL,
+                    :ev, '/buyer', now(), now(), 'public_procurement_notice'
+                )
+            """),
+            {"fid": f_cons["id"], "ev": ids.new("ev")},
+        )
+        harvest_procurement_notice(conn, f_cons, source_id="src-1", replace_version=True)
+        leftovers = conn.execute(
+            text("SELECT name_raw FROM ent_public_org_mentions WHERE fact_id = :fid"),
+            {"fid": f_cons["id"]},
+        ).scalars().all()
+        assert "旧未拆分联合体甲、旧乙" not in leftovers
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+        cands, sibs = reader.lookup_profiles_with_siblings(query="中通服", limit=10)
+        u_key = f"uscc:{USCC_A}"
+        n_key = f"name:{shared_name}"
+        assert u_key in sibs and sibs[u_key][0].profile_key == n_key and sibs[u_key][1] == {"src-n"}
+        assert n_key in sibs and sibs[n_key][0].profile_key == u_key and sibs[n_key][1] == {"src-u"}
+
+        u_prof = next(p for p, _ in cands if p.profile_key == u_key)
+        assert reader.profile_sources(u_prof, include_name_only=True) == {"src-u", "src-n"}
+        merged_m, _ = reader.profile_mentions(u_prof, allowed_sources=frozenset({"src-u", "src-n"}), include_name_only=True)
+        assert len(merged_m) == 2
+
+        # Homonym name_only must have NO unambiguous sibling!
+        h_cands, h_sibs = reader.lookup_profiles_with_siblings(query=homonym_name, limit=10)
+        assert f"name:{homonym_name}" not in h_sibs
+        assert len(h_cands) >= 3

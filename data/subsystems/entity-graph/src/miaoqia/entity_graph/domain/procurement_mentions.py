@@ -12,10 +12,12 @@ from typing import Literal
 
 from miaoqia.sdk.canon import (
     classify_brand,
+    clean_org_name,
     extract_brands_from_text,
     filter_blocked_categories,
     is_bare_generic_org_suffix,
     is_junk_org,
+    split_consortium_orgs,
     strip_cjk_inner_spaces,
     to_halfwidth_ascii,
 )
@@ -263,11 +265,6 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             return
         if len(name_raw.encode("utf-8")) > MAX_ORG_NAME_BYTES:
             return
-        name_norm = normalize_org_name(name_raw)
-        if not name_norm or len(name_norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
-            return
-        if is_junk_org(name_raw) or is_bare_generic_org_suffix(name_raw):
-            return
         prov = org.get("prov")
         if not isinstance(prov, dict):
             return
@@ -275,29 +272,41 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
         if not isinstance(evidence_ref, str) or not EV_ID_RE.fullmatch(evidence_ref):
             return
 
-        raw_uscc = org.get("uscc")
-        uscc = raw_uscc if isinstance(raw_uscc, str) and USCC_RE.fullmatch(raw_uscc) else None
-
-        pk = (fact_id, fact_version, role, field_path, name_raw)
-        if pk in seen_keys:
+        parts = split_consortium_orgs(name_raw)
+        if not parts:
             return
-        seen_keys.add(pk)
-        mentions.append(
-            PublicOrgMention(
-                fact_id=fact_id,
-                fact_version=fact_version,
-                source_id=source_id,
-                role=role,
-                name_raw=name_raw,
-                name_norm=name_norm,
-                uscc=uscc,
-                evidence_ref=evidence_ref,
-                field_path=field_path,
-                observed_at=observed_at,
-                recorded_at=recorded_at,
-                source_coverage=SOURCE_COVERAGE,
+        raw_uscc = org.get("uscc")
+        single_uscc = raw_uscc if len(parts) == 1 and isinstance(raw_uscc, str) and USCC_RE.fullmatch(raw_uscc) else None
+
+        for part in parts:
+            cleaned_part = clean_org_name(part)
+            if not cleaned_part or is_junk_org(cleaned_part) or is_bare_generic_org_suffix(cleaned_part):
+                continue
+            if len(cleaned_part.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+                continue
+            name_norm = normalize_org_name(cleaned_part)
+            if not name_norm or len(name_norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+                continue
+            pk = (fact_id, fact_version, role, field_path, cleaned_part)
+            if pk in seen_keys:
+                continue
+            seen_keys.add(pk)
+            mentions.append(
+                PublicOrgMention(
+                    fact_id=fact_id,
+                    fact_version=fact_version,
+                    source_id=source_id,
+                    role=role,
+                    name_raw=cleaned_part,
+                    name_norm=name_norm,
+                    uscc=single_uscc,
+                    evidence_ref=evidence_ref,
+                    field_path=field_path,
+                    observed_at=observed_at,
+                    recorded_at=recorded_at,
+                    source_coverage=SOURCE_COVERAGE,
+                )
             )
-        )
 
     _collect(fact.get("buyer"), "buyer", "/buyer")
     _collect(fact.get("agency"), "agency", "/agency")

@@ -2632,6 +2632,18 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if !slices.Equal(hit.Summary.Brands, []string{"富士施乐", "爱普生"}) {
 		t.Fatalf("expected unified brands [富士施乐 爱普生], got %v", hit.Summary.Brands)
 	}
+
+	var tonerFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],
+		"notice_type":"award","title":{"value":"某委关于硒鼓的网上超市采购项目成交公告"},
+		"search_keywords":[{"keyword":"富士施乐"},{"keyword":"富士胶片"},{"keyword":"惠普"}]
+	}`), &tonerFact); err != nil {
+		t.Fatal(err)
+	}
+	if thit := buildNoticeHit(ref, tonerFact); thit.Summary == nil || !slices.Equal(thit.Summary.Brands, []string{"富士施乐", "惠普"}) {
+		t.Fatalf("expected 富士 suppressed when co-occurring with 富士施乐 on non-medical notice, got %v", thit.Summary)
+	}
 	if hit.Summary.Categories == nil || !slices.Equal(hit.Summary.Categories, []string{"it_software"}) {
 		t.Fatalf("expected it_software kept, got %v", hit.Summary.Categories)
 	}

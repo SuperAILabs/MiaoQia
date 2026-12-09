@@ -158,16 +158,22 @@ DELETE FROM ent_public_org_profiles WHERE profile_key = :profile_key
 """)
 
 
-def upsert_procurement_mentions(conn: Connection, mentions: list[PublicOrgMention]) -> None:
+def upsert_procurement_mentions(
+    conn: Connection,
+    mentions: list[PublicOrgMention],
+    *,
+    replace_fact_versions: tuple[tuple[str, int], ...] = (),
+) -> None:
     """Idempotently persist mentions and recompute affected profiles from latest fact versions."""
-    if not mentions:
+    if not mentions and not replace_fact_versions:
         return
 
     affected: dict[str, tuple[str, str | None, str]] = {}
+    fact_ids = sorted({m.fact_id for m in mentions} | {fid for fid, _ in replace_fact_versions})
 
     # Collect profiles referenced by prior versions of the same fact_id(s) so removed/replaced orgs
     # are accurately recomputed or deleted when a newer fact_version supersedes them.
-    for fact_id in sorted({m.fact_id for m in mentions}):
+    for fact_id in fact_ids:
         prev_rows = conn.execute(
             text("SELECT DISTINCT uscc, name_norm FROM ent_public_org_mentions WHERE fact_id = :fact_id"),
             {"fact_id": fact_id},
@@ -177,6 +183,12 @@ def upsert_procurement_mentions(conn: Connection, mentions: list[PublicOrgMentio
                 affected[f"uscc:{row.uscc}"] = ("uscc", row.uscc, row.name_norm)
             else:
                 affected[f"name:{row.name_norm}"] = ("name_only", None, row.name_norm)
+
+    for fact_id, fact_version in sorted(set(replace_fact_versions)):
+        conn.execute(
+            text("DELETE FROM ent_public_org_mentions WHERE fact_id = :fact_id AND fact_version = :fact_version"),
+            {"fact_id": fact_id, "fact_version": fact_version},
+        )
 
     for m in mentions:
         conn.execute(
@@ -365,14 +377,43 @@ def lookup_profiles(
     return [_row_to_profile(r) for r in rows]
 
 
-def _profile_scope_clause(uscc: str | None, alias: str = "m") -> str:
-    return f"{alias}.uscc = :uscc" if uscc is not None else f"{alias}.uscc IS NULL AND {alias}.name_norm = :name_norm"
+def get_profiles_by_name_norms(conn: Connection, name_norms: tuple[str, ...]) -> list[PublicOrgProfile]:
+    """Batch-fetch profiles by exact name_norm using the ent_public_org_profiles_name_norm index."""
+    clean_norms = tuple(dict.fromkeys(n for n in name_norms if n))
+    if not clean_norms:
+        return []
+    rows = conn.execute(
+        text("""
+            SELECT profile_key, identity_basis, display_name, name_norm, uscc,
+                   source_coverage, mention_count, award_count, buyer_count,
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+            FROM ent_public_org_profiles
+            WHERE name_norm = ANY(:name_norms)
+            ORDER BY (uscc IS NOT NULL) DESC, (award_count + buyer_count) DESC, mention_count DESC, profile_key ASC
+        """),
+        {"name_norms": list(clean_norms)},
+    ).all()
+    return [_row_to_profile(r) for r in rows]
 
 
-def list_profile_sources(conn: Connection, *, uscc: str | None, name_norm: str | None) -> set[str]:
+def _profile_scope_clause(uscc: str | None, alias: str = "m", *, include_name_only: bool = False) -> str:
+    if uscc is not None:
+        if include_name_only:
+            return f"({alias}.uscc = :uscc OR ({alias}.uscc IS NULL AND {alias}.name_norm = :name_norm))"
+        return f"{alias}.uscc = :uscc"
+    return f"{alias}.uscc IS NULL AND {alias}.name_norm = :name_norm"
+
+
+def list_profile_sources(
+    conn: Connection,
+    *,
+    uscc: str | None,
+    name_norm: str | None,
+    include_name_only: bool = False,
+) -> set[str]:
     if uscc is None and not name_norm:
         return set()
-    scope_sql = _profile_scope_clause(uscc, "m")
+    scope_sql = _profile_scope_clause(uscc, "m", include_name_only=bool(include_name_only and name_norm))
     rows = conn.execute(
         text(f"""
             WITH candidate_facts AS MATERIALIZED (
@@ -445,12 +486,14 @@ def list_profile_mentions(
     roles: tuple[str, ...] | None = None,
     recorded_cutoff: datetime | None = None,
     limit: int = 200,
+    include_name_only: bool = False,
 ) -> tuple[list[PublicOrgMention], int]:
     """List rights-filtered latest-version mentions for a profile, plus later_count when cutoff is set."""
     if not allowed_sources or (uscc is None and not name_norm):
         return [], 0
-    scope_sql = _profile_scope_clause(uscc, "m")
-    earlier_scope_sql = _profile_scope_clause(uscc, "earlier")
+    inc_name = bool(include_name_only and name_norm)
+    scope_sql = _profile_scope_clause(uscc, "m", include_name_only=inc_name)
+    earlier_scope_sql = _profile_scope_clause(uscc, "earlier", include_name_only=inc_name)
     role_list = list(roles) if roles else []
     params = {
         "uscc": uscc,

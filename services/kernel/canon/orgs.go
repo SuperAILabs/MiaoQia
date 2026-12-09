@@ -16,10 +16,14 @@ var (
 	orgBareGenericSuffixes  map[string]bool
 	orgNonOrgLegalSuffixes  map[string]bool
 	orgEsealRe              *regexp.Regexp
+	orgGluedMetaTailRe      *regexp.Regexp
 	orgGluedClauseRe        *regexp.Regexp
 	orgGluedPhoneRe         *regexp.Regexp
 	orgEntityAnchorRe       *regexp.Regexp
 	orgInvalidRe            *regexp.Regexp
+	orgRealOrgSuffixRe      *regexp.Regexp
+	orgFieldLabelSuffixRe   *regexp.Regexp
+	orgPersonContactRe      *regexp.Regexp
 	orgClauseRe             *regexp.Regexp
 	orgProseRe              *regexp.Regexp
 	orgEntityEndRe          *regexp.Regexp
@@ -103,10 +107,14 @@ func initOrgs(b *contractcanon.Bundle) {
 	}
 	p := cfg.Patterns
 	orgEsealRe = regexp.MustCompile(p["eseal_placeholder_pattern"])
+	orgGluedMetaTailRe = regexp.MustCompile(p["glued_meta_tail_pattern"])
 	orgGluedClauseRe = regexp.MustCompile(p["glued_clause_pattern"])
 	orgGluedPhoneRe = regexp.MustCompile(p["glued_phone_pattern"])
 	orgEntityAnchorRe = regexp.MustCompile(p["entity_anchor_pattern"])
 	orgInvalidRe = regexp.MustCompile(p["invalid_pattern"])
+	orgRealOrgSuffixRe = regexp.MustCompile(p["real_org_suffix_pattern"])
+	orgFieldLabelSuffixRe = regexp.MustCompile(p["field_label_suffix_pattern"])
+	orgPersonContactRe = regexp.MustCompile(p["person_contact_pattern"])
 	orgClauseRe = regexp.MustCompile(p["clause_pattern"])
 	orgProseRe = regexp.MustCompile(p["prose_pattern"])
 	orgEntityEndRe = regexp.MustCompile(p["entity_end_pattern"])
@@ -161,6 +169,7 @@ func trimUnbalancedBrackets(text string) string {
 
 func cleanOrgSurface(raw string) string {
 	cleaned := orgEsealRe.ReplaceAllString(raw, "")
+	cleaned = strings.TrimSpace(orgGluedMetaTailRe.ReplaceAllString(cleaned, ""))
 	cleaned = trimUnbalancedBrackets(cleaned)
 	cleaned = strings.TrimSpace(orgGluedClauseRe.ReplaceAllString(cleaned, ""))
 	if orgGluedPhoneRe.MatchString(cleaned) {
@@ -188,11 +197,18 @@ func isJunkOrgSurface(cleaned string) bool {
 	if orgInvalidRe.MatchString(cleaned) || orgClauseRe.MatchString(cleaned) || orgProseRe.MatchString(cleaned) {
 		return true
 	}
+	if orgPersonContactRe.MatchString(cleaned) {
+		return true
+	}
 	compact := orgSpaceColonRe.ReplaceAllString(cleaned, "")
 	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] {
 		return true
 	}
-	if utf8.RuneCountInString(cleaned) > 80 && !orgEntityEndRe.MatchString(cleaned) {
+	runeCount := utf8.RuneCountInString(cleaned)
+	if runeCount <= 16 && !orgRealOrgSuffixRe.MatchString(cleaned) && orgFieldLabelSuffixRe.MatchString(cleaned) {
+		return true
+	}
+	if runeCount > 80 && !orgEntityEndRe.MatchString(cleaned) {
 		return true
 	}
 	return false
