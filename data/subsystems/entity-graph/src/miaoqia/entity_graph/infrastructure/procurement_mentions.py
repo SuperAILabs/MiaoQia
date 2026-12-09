@@ -186,7 +186,7 @@ def upsert_procurement_mentions(
 
     for fact_id, fact_version in sorted(set(replace_fact_versions)):
         conn.execute(
-            text("DELETE FROM ent_public_org_mentions WHERE fact_id = :fact_id AND fact_version = :fact_version"),
+            text("DELETE FROM ent_public_org_mentions WHERE fact_id = :fact_id AND fact_version <= :fact_version"),
             {"fact_id": fact_id, "fact_version": fact_version},
         )
 

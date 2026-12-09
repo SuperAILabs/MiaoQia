@@ -59,6 +59,7 @@ class _CompiledOrgs:
     non_org_legal_suffixes: frozenset[str]
     eseal_re: re.Pattern[str]
     glued_meta_tail_re: re.Pattern[str]
+    glued_unspaced_meta_tail_re: re.Pattern[str]
     glued_clause_re: re.Pattern[str]
     glued_phone_re: re.Pattern[str]
     entity_anchor_re: re.Pattern[str]
@@ -76,6 +77,7 @@ class _CompiledOrgs:
     empty_paren_suffix_re: re.Pattern[str]
     no_consortium_suffix_re: re.Pattern[str]
     bid_for_project_suffix_re: re.Pattern[str]
+    org_punct_split_re: re.Pattern[str]
     org_suffix_split_re: re.Pattern[str]
     org_dash_split_re: re.Pattern[str]
     bare_generic_suffixes: frozenset[str]
@@ -113,6 +115,7 @@ def _compiled() -> _CompiledOrgs:
         non_org_legal_suffixes=frozenset(cfg["non_org_legal_form_suffixes"]),
         eseal_re=_c("eseal_placeholder_pattern"),
         glued_meta_tail_re=_c("glued_meta_tail_pattern"),
+        glued_unspaced_meta_tail_re=_c("glued_unspaced_meta_tail_pattern"),
         glued_clause_re=_c("glued_clause_pattern"),
         glued_phone_re=_c("glued_phone_pattern"),
         entity_anchor_re=_c("entity_anchor_pattern"),
@@ -130,6 +133,7 @@ def _compiled() -> _CompiledOrgs:
         empty_paren_suffix_re=_c("empty_paren_suffix_pattern"),
         no_consortium_suffix_re=_c("no_consortium_suffix_pattern"),
         bid_for_project_suffix_re=_c("bid_for_project_suffix_pattern"),
+        org_punct_split_re=_c("org_punct_split_pattern"),
         org_suffix_split_re=_c("org_suffix_split_pattern"),
         org_dash_split_re=_c("org_dash_split_pattern"),
         bare_generic_suffixes=frozenset(cfg.get("bare_generic_suffixes") or ()),
@@ -157,6 +161,7 @@ def _clean_org_surface(raw: str) -> str:
     cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
     cleaned = _trim_unbalanced_brackets(cleaned)
     cleaned = c.glued_clause_re.sub("", cleaned).strip()
+    cleaned = c.glued_unspaced_meta_tail_re.sub(r"\1", cleaned).strip()
     if c.glued_phone_re.search(cleaned):
         if m := c.entity_anchor_re.search(cleaned):
             cleaned = cleaned[: m.end() - 1].rstrip()
@@ -226,8 +231,10 @@ def _split_clean_part(raw: str) -> str:
     s = c.empty_paren_suffix_re.sub("", s)
     s = c.no_consortium_suffix_re.sub("", s)
     s = _trim_unbalanced_brackets(_clean_org_surface(s))
-    if s.endswith("联合体"):
-        s = s[:-3].strip()
+    for tail in ("联合体单位", "联合体成员", "联合体方", "联合体"):
+        if s.endswith(tail):
+            s = s[: -len(tail)].strip()
+            break
     s = c.role_suffix_re.sub("", s)
     s = c.empty_paren_suffix_re.sub("", s)
     return _clean_org_surface(s)
@@ -303,26 +310,21 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
             for p in nested:
                 _add(p)
             continue
-        if c.org_suffix_split_re.search(cleaned):
-            sub_parts = c.org_suffix_split_re.split(cleaned)
-            clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
-            if len(clean_subs) > 1 and all(
-                len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
-                for sc in clean_subs
-            ):
-                for sc in clean_subs:
-                    _add(sc)
-                continue
-        if c.org_dash_split_re.search(cleaned):
-            dash_parts = c.org_dash_split_re.split(cleaned)
-            clean_dash = [_split_clean_part(dp) for dp in dash_parts if dp.strip()]
-            if len(clean_dash) > 1 and all(
-                len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
-                for sc in clean_dash
-            ):
-                for sc in clean_dash:
-                    _add(sc)
-                continue
+        matched_split = False
+        for split_re in (c.org_punct_split_re, c.org_suffix_split_re, c.org_dash_split_re):
+            if split_re.search(cleaned):
+                sub_parts = split_re.split(cleaned)
+                clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
+                if len(clean_subs) > 1 and all(
+                    len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
+                    for sc in clean_subs
+                ):
+                    for sc in clean_subs:
+                        _add(sc)
+                    matched_split = True
+                    break
+        if matched_split:
+            continue
         _add(cleaned)
     return out
 

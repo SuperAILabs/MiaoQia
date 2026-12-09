@@ -1010,3 +1010,65 @@ def test_high_entropy_code_merges_across_noisy_text_region(plane):
         source_id="national-public-resources",
     )
     assert junk_key["buyer_equiv_key"] is None
+
+    # Wave 13D: sequence/batch rounds (第22次 vs 第23次, 第81批 vs 第73批) stay separate while same-round tender+termination merge and parenthesized (第二次) re-tender merges.
+    from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
+
+    seq_22 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "A" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "煤制油公司2026年第22次洗油竞价采购项目招标公告"},
+            "buyer": {"name_raw": "中国神华煤制油化工有限公司"},
+            "observed_at": "2026-11-01T08:00:00Z",
+        },
+        source_id="chnenergy-bidding",
+    )
+    seq_23 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "B" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "煤制油公司2026年第23次洗油竞价采购项目招标公告"},
+            "buyer": {"name_raw": "中国神华煤制油化工有限公司"},
+            "observed_at": "2026-11-02T08:00:00Z",
+        },
+        source_id="chnenergy-bidding",
+    )
+    seq_22_term = build_canonical_key_record(
+        {
+            "id": "ntc_" + "C" * 26,
+            "version": 1,
+            "notice_type": "termination",
+            "title": {"value": "煤制油公司2026年第22次洗油竞价采购终止公告"},
+            "buyer": {"name_raw": "中国神华煤制油化工有限公司"},
+            "observed_at": "2026-11-05T08:00:00Z",
+        },
+        source_id="chnenergy-bidding",
+    )
+    retender_1 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "D" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "某市智慧政务云扩容采购项目招标公告"},
+            "buyer": {"name_raw": "某市大数据管理局"},
+            "observed_at": "2026-11-01T08:00:00Z",
+        },
+        source_id="national-public-resources",
+    )
+    retender_2 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "E" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "某市智慧政务云扩容采购项目（第二次）招标公告"},
+            "buyer": {"name_raw": "某市大数据管理局"},
+            "observed_at": "2026-11-10T08:00:00Z",
+        },
+        source_id="national-public-resources",
+    )
+    assert evaluate_cluster_match(seq_22, seq_23) is None
+    assert evaluate_cluster_match(seq_22, seq_22_term) is not None
+    assert evaluate_cluster_match(retender_1, retender_2) is not None

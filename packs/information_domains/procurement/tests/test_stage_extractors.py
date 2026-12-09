@@ -661,5 +661,19 @@ def test_wave6_epc_supervision_shortlist_tender_sichuan_amt_multilot_and_amend_p
     ao_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_after_orig)
     ao_ddls = {d["type"]: d["at"]["value"] for d in ao_res.facts[0]["lots"][0]["deadlines"]}
     assert ao_ddls["bid_submission"] == "2026-12-18T02:00:00Z"
+
+    # Wave 13D: comma-separated deadline clauses & 获取招标文件截止时间 without trailing 时间 before comma
+    amd_szcg = _doc(
+        "<h1>关于南方科技大学AI计算中心服务器及配套集成项目采购的更正公告</h1>"
+        "<p>原公告的采购项目编号：SZCG2026001523</p>"
+        "<p>本项目获取招标文件截止时间、投标截止时间、开标时间更正为2026年12月15日8:30（北京时间），"
+        "提问截止时间更正为2026年12月10日00:00（北京时间），澄清公布截止时间更正为2026年12月12日00:00（北京时间）。</p>"
+        "<p>更正日期：2026年12月08日</p>"
+    )
+    szcg_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_szcg)
+    szcg_ddls = {d["type"]: (d["at"]["value"], d["at"].get("precision")) for d in szcg_res.facts[0]["lots"][0]["deadlines"]}
+    assert szcg_ddls["doc_obtain_end"] == ("2026-12-15T00:30:00Z", "minute")
+    assert szcg_ddls["bid_submission"] == ("2026-12-15T00:30:00Z", "minute")
+    assert szcg_ddls["bid_opening"] == ("2026-12-15T00:30:00Z", "minute")
     assert all(c["id"].startswith("amd_") for c in amt_res.facts[0]["amendment"]["changes"])
     assert any(c["field_path"] == "/lots/0/deadlines/0/at" for c in af_res.facts[0]["amendment"]["changes"])

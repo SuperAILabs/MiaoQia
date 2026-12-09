@@ -15,9 +15,10 @@ var (
 	orgJunkHeaders          map[string]bool
 	orgBareGenericSuffixes  map[string]bool
 	orgNonOrgLegalSuffixes  map[string]bool
-	orgEsealRe              *regexp.Regexp
-	orgGluedMetaTailRe      *regexp.Regexp
-	orgGluedClauseRe        *regexp.Regexp
+	orgEsealRe                *regexp.Regexp
+	orgGluedMetaTailRe        *regexp.Regexp
+	orgGluedUnspacedMetaTailRe *regexp.Regexp
+	orgGluedClauseRe          *regexp.Regexp
 	orgGluedPhoneRe         *regexp.Regexp
 	orgEntityAnchorRe       *regexp.Regexp
 	orgInvalidRe            *regexp.Regexp
@@ -34,6 +35,7 @@ var (
 	orgEmptyParenSuffixRe   *regexp.Regexp
 	orgNoConsortiumSuffixRe *regexp.Regexp
 	orgBidForProjectRe      *regexp.Regexp
+	orgPunctSplitRe         *regexp.Regexp
 	orgSuffixSplitRe        *regexp.Regexp
 	orgDashSplitRe          *regexp.Regexp
 	orgSpaceColonRe         = regexp.MustCompile(`[\s：:]+`)
@@ -108,6 +110,7 @@ func initOrgs(b *contractcanon.Bundle) {
 	p := cfg.Patterns
 	orgEsealRe = regexp.MustCompile(p["eseal_placeholder_pattern"])
 	orgGluedMetaTailRe = regexp.MustCompile(p["glued_meta_tail_pattern"])
+	orgGluedUnspacedMetaTailRe = regexp.MustCompile(p["glued_unspaced_meta_tail_pattern"])
 	orgGluedClauseRe = regexp.MustCompile(p["glued_clause_pattern"])
 	orgGluedPhoneRe = regexp.MustCompile(p["glued_phone_pattern"])
 	orgEntityAnchorRe = regexp.MustCompile(p["entity_anchor_pattern"])
@@ -125,6 +128,7 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgEmptyParenSuffixRe = regexp.MustCompile(p["empty_paren_suffix_pattern"])
 	orgNoConsortiumSuffixRe = regexp.MustCompile(p["no_consortium_suffix_pattern"])
 	orgBidForProjectRe = regexp.MustCompile(p["bid_for_project_suffix_pattern"])
+	orgPunctSplitRe = regexp.MustCompile(p["org_punct_split_pattern"])
 	orgSuffixSplitRe = regexp.MustCompile(p["org_suffix_split_pattern"])
 	orgDashSplitRe = regexp.MustCompile(p["org_dash_split_pattern"])
 
@@ -172,6 +176,7 @@ func cleanOrgSurface(raw string) string {
 	cleaned = strings.TrimSpace(orgGluedMetaTailRe.ReplaceAllString(cleaned, ""))
 	cleaned = trimUnbalancedBrackets(cleaned)
 	cleaned = strings.TrimSpace(orgGluedClauseRe.ReplaceAllString(cleaned, ""))
+	cleaned = strings.TrimSpace(orgGluedUnspacedMetaTailRe.ReplaceAllString(cleaned, "$1"))
 	if orgGluedPhoneRe.MatchString(cleaned) {
 		if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
 			_, w := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
@@ -263,8 +268,11 @@ func splitCleanPart(raw string) string {
 	s = orgEmptyParenSuffixRe.ReplaceAllString(s, "")
 	s = orgNoConsortiumSuffixRe.ReplaceAllString(s, "")
 	s = trimUnbalancedBrackets(cleanOrgSurface(s))
-	if strings.HasSuffix(s, "联合体") {
-		s = strings.TrimSpace(strings.TrimSuffix(s, "联合体"))
+	for _, tail := range []string{"联合体单位", "联合体成员", "联合体方", "联合体"} {
+		if strings.HasSuffix(s, tail) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, tail))
+			break
+		}
 	}
 	s = orgRoleSuffixRe.ReplaceAllString(s, "")
 	s = orgEmptyParenSuffixRe.ReplaceAllString(s, "")
@@ -376,8 +384,12 @@ func SplitConsortiumOrgs(raw string) []string {
 			}
 			continue
 		}
-		if orgSuffixSplitRe.MatchString(cleaned) {
-			subParts := orgSuffixSplitRe.Split(cleaned, -1)
+		matchedSplit := false
+		for _, splitRe := range []*regexp.Regexp{orgPunctSplitRe, orgSuffixSplitRe, orgDashSplitRe} {
+			if !splitRe.MatchString(cleaned) {
+				continue
+			}
+			subParts := splitRe.Split(cleaned, -1)
 			var cleanSubs []string
 			validMulti := true
 			nonEmpty := 0
@@ -397,32 +409,12 @@ func SplitConsortiumOrgs(raw string) []string {
 				for _, sc := range cleanSubs {
 					add(sc)
 				}
-				continue
+				matchedSplit = true
+				break
 			}
 		}
-		if orgDashSplitRe.MatchString(cleaned) {
-			dashParts := orgDashSplitRe.Split(cleaned, -1)
-			var cleanDash []string
-			validDash := true
-			nonEmpty := 0
-			for _, p := range dashParts {
-				if strings.TrimSpace(p) == "" {
-					continue
-				}
-				nonEmpty++
-				sc := splitCleanPart(p)
-				if utf8.RuneCountInString(sc) < 4 || !orgEntityEndRe.MatchString(sc) || isJunkOrgSurface(sc) {
-					validDash = false
-					break
-				}
-				cleanDash = append(cleanDash, sc)
-			}
-			if validDash && nonEmpty > 1 {
-				for _, sc := range cleanDash {
-					add(sc)
-				}
-				continue
-			}
+		if matchedSplit {
+			continue
 		}
 		add(cleaned)
 	}

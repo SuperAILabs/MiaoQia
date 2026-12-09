@@ -58,21 +58,21 @@ _POSTPONE_DEADLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "bid_submission",
         re.compile(
             r"(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间|截标时间|递交截止时间)"
-            r"[^。\n]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;]{8,40})"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
     (
         "bid_opening",
         re.compile(
             r"(?:开标时间|开启时间|评审时间)"
-            r"[^。\n]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;]{8,40})"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
     (
         "doc_obtain_end",
         re.compile(
-            r"(?:招标文件|采购文件|磋商文件|谈判文件)(?:获取|下载|发售|售卖)(?:截止)?时间"
-            r"[^。\n]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;]{8,40})"
+            r"(?:(?:招标文件|采购文件|磋商文件|谈判文件)(?:获取|下载|发售|售卖)(?:截止)?时间|获取(?:招标|采购|磋商|谈判)文件(?:截止)?时间)"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
 )
@@ -91,7 +91,7 @@ _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦�
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.5"
+    version = "0.1.6"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -290,7 +290,8 @@ class AmendmentNoticeExtractor:
                     rtrim = len(sub_raw.rstrip())
                     if rtrim > ltrim:
                         sub_span = unit.span(m.start(1) + ltrim, m.start(1) + rtrim)
-                        if (t := ctx.instant(sub_span, pick_last=True)) is not None:
+                        use_last = any(tok in sub_span.text for tok in ("至", "~", "～", "到"))
+                        if (t := ctx.instant(sub_span, pick_last=use_last)) is not None:
                             last_t = t
             if last_t is not None:
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": last_t})

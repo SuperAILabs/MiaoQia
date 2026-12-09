@@ -80,6 +80,17 @@ _PROJECT_STAGE_RANK = {
     "accepted": 7,
 }
 _ORIG_REF_CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,}[A-Za-z0-9\-_/\.]{3,}[A-Za-z0-9])")
+_SEQUENCE_BATCH_RE = re.compile(r"第([0-9]+|[一二三四五六七八九十百]+)(次|批)")
+
+
+def _extract_sequence_batch_token(core_title: str | None) -> str | None:
+    """Extract unparenthesized round/batch sequence tokens (e.g. 第22次, 第81批) from normalized stem."""
+    if not core_title:
+        return None
+    matches = _SEQUENCE_BATCH_RE.findall(core_title)
+    if not matches:
+        return None
+    return "|".join(f"{num}{unit}" for num, unit in matches)
 
 
 def source_tier_for(source_id: str) -> int:
@@ -290,6 +301,10 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     t_sub = target.get("subproject_token")
     c_sub = candidate.get("subproject_token")
     if t_sub and c_sub and t_sub != c_sub:
+        return None
+    t_seq = _extract_sequence_batch_token(target.get("core_title_norm"))
+    c_seq = _extract_sequence_batch_token(candidate.get("core_title_norm"))
+    if t_seq and c_seq and t_seq != c_seq:
         return None
     t_buyer = target.get("buyer_equiv_key")
     c_buyer = candidate.get("buyer_equiv_key")

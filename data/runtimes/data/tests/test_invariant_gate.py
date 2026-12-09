@@ -482,6 +482,21 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                 assert any("won_history HTTP 404" in e for e in r4_sec["samples"]["gateway_errors"])
                 seeded["state"]["org_section_status"] = 200
 
+                # INV-04: tight max_ent_lookup_ms triggers FAIL if ent SQL exceeds budget, while healthy threshold passes
+                r4_ent_slow = check_inv04_canon_and_org_dossiers(
+                    dom_db, ent_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok", opensearch_url=srv.url,
+                    max_ent_lookup_ms=0.0001, max_org_lookup_ms=1500.0,
+                )
+                assert r4_ent_slow["status"] == "FAIL"
+                assert "max_ent_lookup_ms" in r4_ent_slow["metrics"]
+                assert any("ent lookup" in e for e in r4_ent_slow["samples"]["gateway_errors"])
+                r4_ok = check_inv04_canon_and_org_dossiers(
+                    dom_db, ent_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok", opensearch_url=srv.url,
+                    max_ent_lookup_ms=200.0, max_org_lookup_ms=1500.0,
+                )
+                assert r4_ok["status"] == "PASS"
+                assert r4_ok["metrics"]["max_ent_lookup_ms"] < 200.0
+
                 # INV-06: leaked staged source in OpenSearch fails
                 seeded["state"]["leaked_sources"] = {"zhejiang-ggzy": 12}
                 r6 = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, opensearch_url=srv.url)

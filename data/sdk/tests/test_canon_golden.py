@@ -275,3 +275,54 @@ def test_regions_counties_defaults_uscc_and_junk_org():
     assert effective_region_code(None, rights_tags=["public:ccgp"], title="无区划全国集采项目") is None
     assert is_junk_org("保证投标人的资格条件满足招标文件的有关要求") is True
     assert clean_org_name("保证投标人的资格条件满足招标文件的有关要求") == ""
+
+    # Wave 13D: residual consortium junk tags, role labels, glued unspaced metadata tails, and joint org splits
+    for junk in ("【联合体牵头人】", "【联合体成员】", "/(非联合体)", "拉萨市项目负责人"):
+        assert is_junk_org(junk) is True, junk
+        assert clean_org_name(junk) == "", junk
+
+    for raw, want in (
+        ("上海东航招标咨询有限公司地址:上海市虹桥机场空港三路180号", "上海东航招标咨询有限公司"),
+        ("公诚管理咨询有限公司招标代理机构地址:广州市天河区...", "公诚管理咨询有限公司"),
+        ("中国华能集团有限公司北京睿采数动科技分公司地址:北京市昌平区联系人:王女士电话:400-010-1086", "中国华能集团有限公司北京睿采数动科技分公司"),
+    ):
+        assert clean_org_name(raw) == want, raw
+
+    assert split_consortium_orgs("天长市住房和城乡建设局、天长市重点工程建设管理处") == [
+        "天长市住房和城乡建设局",
+        "天长市重点工程建设管理处",
+    ]
+    assert split_consortium_orgs("庐江县柯坦镇人民政府、庐江县美江建设有限公司") == [
+        "庐江县柯坦镇人民政府",
+        "庐江县美江建设有限公司",
+    ]
+    assert split_consortium_orgs("合肥市重点工程建设管理局、某实验室、安徽建工三建集团有限公司") == [
+        "合肥市重点工程建设管理局",
+        "某实验室",
+        "安徽建工三建集团有限公司",
+    ]
+    assert split_consortium_orgs("歙县新溪口乡人民政府、歙县新溪口乡塔坑村集体经济组织") == [
+        "歙县新溪口乡人民政府",
+        "歙县新溪口乡塔坑村集体经济组织",
+    ]
+
+    for raw, want in (
+        ("安庆市水利水电规划设计院有限公司(联合体)", "安庆市水利水电规划设计院有限公司"),
+        ("遵义医康医药有限公司 ,联合体: 无", "遵义医康医药有限公司"),
+    ):
+        assert clean_org_name(raw) == want, raw
+    assert split_consortium_orgs("投标联合体:中移系统集成有限公司") == ["中移系统集成有限公司"]
+    assert split_consortium_orgs("【联合体牵头人】湖北顺安") == ["湖北顺安"]
+    assert split_consortium_orgs("中色科技股份有限公司(联合体牵头人)中国有色金属工业昆明勘察设计研究院有限公司") == [
+        "中色科技股份有限公司",
+        "中国有色金属工业昆明勘察设计研究院有限公司",
+    ]
+    assert split_consortium_orgs("河北建设集团股份有限公司和中冀轩辕建设科技有限公司联合体单位") == [
+        "河北建设集团股份有限公司",
+        "中冀轩辕建设科技有限公司",
+    ]
+    assert split_consortium_orgs("陆丰市市政建设工程公司/广东省建筑设计研究院集团股份有限公司/中国二冶集团有限公司<联合体>") == [
+        "陆丰市市政建设工程公司",
+        "广东省建筑设计研究院集团股份有限公司",
+        "中国二冶集团有限公司",
+    ]

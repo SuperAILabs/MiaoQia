@@ -72,8 +72,10 @@ def backfill_org_profiles(
     cursor = after
     scanned = 0
     mentions_written = 0
+    pruned_stale_mentions = 0
     purged_orphans = 0
     errors = 0
+    error_samples: list[dict[str, str]] = []
 
     while True:
         take = batch_size if limit == 0 else min(batch_size, limit - scanned)
@@ -167,6 +169,7 @@ def backfill_org_profiles(
             continue
 
         try:
+            batch_written = 0
             with ent_database.tx() as ent_conn:
                 for _fid, source_id, content in batch_items:
                     harvested = harvest_procurement_notice(
@@ -175,14 +178,54 @@ def backfill_org_profiles(
                         source_id=source_id,
                         replace_version=rebuild,
                     )
-                    mentions_written += len(harvested)
+                    batch_written += len(harvested)
                 if dry_run:
                     ent_conn.rollback()
+            mentions_written += batch_written
         except Exception:
-            errors += len(batch_items)
+            for fid, source_id, content in batch_items:
+                last_exc: Exception | None = None
+                for _attempt in range(2):
+                    try:
+                        with ent_database.tx() as ent_conn:
+                            harvested = harvest_procurement_notice(
+                                ent_conn,
+                                content,
+                                source_id=source_id,
+                                replace_version=rebuild,
+                            )
+                            if dry_run:
+                                ent_conn.rollback()
+                        mentions_written += len(harvested)
+                        last_exc = None
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        last_exc = exc
+                if last_exc is not None:
+                    errors += 1
+                    if len(error_samples) < 20:
+                        error_samples.append({
+                            "fact_id": fid,
+                            "error": f"{type(last_exc).__name__}: {str(last_exc)[:200]}",
+                        })
 
     if rebuild and not dry_run and limit == 0 and not after:
         with ent_database.tx() as ent_conn:
+            pruned_stale_mentions = int(
+                ent_conn.execute(
+                    text("""
+                        DELETE FROM ent_public_org_mentions m
+                        USING (
+                            SELECT fact_id, max(fact_version) AS max_ver
+                            FROM ent_public_org_mentions
+                            GROUP BY fact_id
+                        ) lv
+                        WHERE m.fact_id = lv.fact_id
+                          AND m.fact_version < lv.max_ver
+                    """)
+                ).rowcount
+                or 0
+            )
             purged_orphans = int(
                 ent_conn.execute(
                     text("""
@@ -205,8 +248,10 @@ def backfill_org_profiles(
     return {
         "scanned": scanned,
         "mentions_written": mentions_written,
+        "pruned_stale_mentions": pruned_stale_mentions,
         "purged_orphans": purged_orphans,
         "errors": errors,
+        "error_samples": error_samples,
         "last_id": cursor,
         "total_profiles": total_profiles,
         "total_mentions": total_mentions,
@@ -260,7 +305,7 @@ def main(argv=None) -> int:
                 rebuild=args.rebuild,
             )
         print(json.dumps(summary, ensure_ascii=False))
-        return 0
+        return 1 if int(summary.get("errors") or 0) > 0 else 0
     finally:
         dom_db.close()
         ent_db.close()

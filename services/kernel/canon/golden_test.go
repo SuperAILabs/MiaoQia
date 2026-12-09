@@ -292,3 +292,52 @@ func TestRegionHintsAndSourceDefaults(t *testing.T) {
 		t.Fatalf("EffectiveRegionCodeWithHints central SOE = %q, want 100000", gotCentralSOE)
 	}
 }
+
+func TestWave13DResidualOrgCleanAndSplitParity(t *testing.T) {
+	for _, junk := range []string{"【联合体牵头人】", "【联合体成员】", "/(非联合体)", "拉萨市项目负责人"} {
+		if !IsJunkOrg(junk) {
+			t.Errorf("IsJunkOrg(%q) = false, want true", junk)
+		}
+		if got := CleanOrgName(junk); got != "" {
+			t.Errorf("CleanOrgName(%q) = %q, want empty", junk, got)
+		}
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{"上海东航招标咨询有限公司地址:上海市虹桥机场空港三路180号", "上海东航招标咨询有限公司"},
+		{"公诚管理咨询有限公司招标代理机构地址:广州市天河区...", "公诚管理咨询有限公司"},
+		{"中国华能集团有限公司北京睿采数动科技分公司地址:北京市昌平区联系人:王女士电话:400-010-1086", "中国华能集团有限公司北京睿采数动科技分公司"},
+	} {
+		if got := CleanOrgName(tc.raw); got != tc.want {
+			t.Errorf("CleanOrgName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	if got := SplitConsortiumOrgs("天长市住房和城乡建设局、天长市重点工程建设管理处"); !slices.Equal(got, []string{"天长市住房和城乡建设局", "天长市重点工程建设管理处"}) {
+		t.Errorf("SplitConsortiumOrgs(天长) = %v", got)
+	}
+	if got := SplitConsortiumOrgs("庐江县柯坦镇人民政府、庐江县美江建设有限公司"); !slices.Equal(got, []string{"庐江县柯坦镇人民政府", "庐江县美江建设有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(庐江) = %v", got)
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{"安庆市水利水电规划设计院有限公司(联合体)", "安庆市水利水电规划设计院有限公司"},
+		{"遵义医康医药有限公司 ,联合体: 无", "遵义医康医药有限公司"},
+	} {
+		if got := CleanOrgName(tc.raw); got != tc.want {
+			t.Errorf("CleanOrgName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	if got := SplitConsortiumOrgs("投标联合体:中移系统集成有限公司"); !slices.Equal(got, []string{"中移系统集成有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(投标联合体) = %v", got)
+	}
+	if got := SplitConsortiumOrgs("【联合体牵头人】湖北顺安"); !slices.Equal(got, []string{"湖北顺安"}) {
+		t.Errorf("SplitConsortiumOrgs(湖北顺安) = %v", got)
+	}
+	if got := SplitConsortiumOrgs("中色科技股份有限公司(联合体牵头人)中国有色金属工业昆明勘察设计研究院有限公司"); !slices.Equal(got, []string{"中色科技股份有限公司", "中国有色金属工业昆明勘察设计研究院有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(中色) = %v", got)
+	}
+	if got := SplitConsortiumOrgs("河北建设集团股份有限公司和中冀轩辕建设科技有限公司联合体单位"); !slices.Equal(got, []string{"河北建设集团股份有限公司", "中冀轩辕建设科技有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(河北建设) = %v", got)
+	}
+	if got := SplitConsortiumOrgs("陆丰市市政建设工程公司/广东省建筑设计研究院集团股份有限公司/中国二冶集团有限公司<联合体>"); !slices.Equal(got, []string{"陆丰市市政建设工程公司", "广东省建筑设计研究院集团股份有限公司", "中国二冶集团有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(陆丰) = %v", got)
+	}
+}

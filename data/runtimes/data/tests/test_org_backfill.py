@@ -198,6 +198,96 @@ def test_backfill_org_profiles_dry_run_execute_and_idempotency(dom_ent_dbs):
             assert {r[0] for r in rows} == {"杭州市生态环境局", "聚光科技(杭州)股份有限公司", "浙江省肿瘤医院"}
             for _, oid in rows:
                 assert ORG_ID_RE.fullmatch(oid)
+
+        # Wave 13D: --rebuild prunes legacy fact_version<current rows + orphaned profiles,
+        # and isolates a single bad notice inside a batch while reporting error_samples and exit 1.
+        f_orphan = ids.new("ntc")
+        with reqctx.use(reqctx.service("org-backfill-seed-stale")), ent_db.tx() as econn:
+            econn.execute(
+                text("""
+                    INSERT INTO ent_public_org_mentions(
+                        fact_id, fact_version, source_id, role, name_raw, name_norm,
+                        uscc, evidence_ref, field_path, observed_at, recorded_at
+                    ) VALUES
+                    (:fid, 1, :src, 'buyer', '历史残留旧版本机构', '历史残留旧版本机构', NULL, :ev1, '/buyer', :obs, :obs),
+                    (:fid, 2, :src, 'buyer', '杭州市生态环境局', '杭州市生态环境局', NULL, :ev2, '/buyer', :obs, :obs)
+                """),
+                {"fid": f_orphan, "src": src_id, "ev1": ids.new("ev"), "ev2": ids.new("ev"), "obs": obs},
+            )
+            econn.execute(
+                text("""
+                    INSERT INTO ent_public_org_profiles(
+                        profile_key, identity_basis, display_name, name_norm, uscc,
+                        mention_count, award_count, buyer_count, first_seen_at, last_seen_at, public_org_id
+                    ) VALUES (
+                        'name:历史残留旧版本机构', 'name_only', '历史残留旧版本机构', '历史残留旧版本机构', NULL,
+                        1, 0, 1, :obs, :obs, :oid
+                    )
+                """),
+                {"obs": obs, "oid": ids.new("org")},
+            )
+
+        with reqctx.use(reqctx.service("org-backfill-rebuild")):
+            reb = backfill_org_profiles(dom_db, ent_db, batch_size=10, rebuild=True)
+            assert reb["errors"] == 0
+            assert reb["pruned_stale_mentions"] >= 1
+            assert reb["purged_orphans"] >= 1
+
+        f_bad = ids.new("ntc")
+        f_good_after = ids.new("ntc")
+        good_after_content = {
+            "id": f_good_after,
+            "version": 1,
+            "classification": "public",
+            "notice_type": "tender",
+            "observed_at": "2026-11-22T05:00:00Z",
+            "recorded_at": "2026-11-22T05:05:00Z",
+            "buyer": {"name_raw": "隔离批次验证单位有限公司", "prov": {"evidence_ref": ids.new("ev")}},
+        }
+        with psycopg.connect(dom_dsn) as conn:
+            for fid, payload in ((f_bad, {"id": f_bad, "version": 1, "classification": "public"}), (f_good_after, good_after_content)):
+                conn.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                    (fid, src_id, f"notice:{fid}"),
+                )
+                conn.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                    (fid, json.dumps(payload, ensure_ascii=False), "sha256:" + "c" * 64, ids.new("snp"), ids.new("exr"), json.dumps([f"public:{src_id}"]), obs, obs),
+                )
+            conn.commit()
+
+        from miaoqia.runtime_data import org_backfill as org_backfill_mod
+
+        with reqctx.use(reqctx.service("org-backfill-bad")):
+            bad_res = backfill_org_profiles(dom_db, ent_db, batch_size=10, rebuild=False)
+            assert bad_res["errors"] == 1
+            assert len(bad_res["error_samples"]) == 1
+            assert bad_res["error_samples"][0]["fact_id"] == f_bad
+
+        with reqctx.use(reqctx.service("org-backfill-bad-cli")):
+            prev_dom = os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN")
+            prev_ent = os.environ.get("MIAOQIA_ENTITY_GRAPH_DB_DSN")
+            os.environ["MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN"] = dom_dsn
+            os.environ["MIAOQIA_ENTITY_GRAPH_DB_DSN"] = ent_dsn
+            try:
+                assert org_backfill_mod.main(["--batch-size", "10"]) == 1
+            finally:
+                if prev_dom is None:
+                    os.environ.pop("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN", None)
+                else:
+                    os.environ["MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN"] = prev_dom
+                if prev_ent is None:
+                    os.environ.pop("MIAOQIA_ENTITY_GRAPH_DB_DSN", None)
+                else:
+                    os.environ["MIAOQIA_ENTITY_GRAPH_DB_DSN"] = prev_ent
+
+        with reqctx.use(reqctx.service("org-backfill-verify2")), ent_db.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            names = set(conn.execute(text("SELECT display_name FROM ent_public_org_profiles")).scalars().all())
+            assert "隔离批次验证单位有限公司" in names
+            assert "历史残留旧版本机构" not in names
     finally:
         dom_db.close()
         ent_db.close()

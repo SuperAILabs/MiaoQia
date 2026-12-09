@@ -911,25 +911,34 @@ def test_consortium_splitting_and_unambiguous_sibling_reader(ent_db):
             ]}]
             harvest_procurement_notice(conn, fh, source_id=src)
 
-        # 4. replace_version=True removes legacy stale mention rows on re-harvest.
+        # 4. replace_version=True on v2 removes legacy stale v1 mention rows & orphaned profiles.
+        f_ver = _notice_base(notice_type="tender", observed_at="2026-12-04T02:00:00Z")
+        f_ver["version"] = 2
+        f_ver["buyer"] = {"name_raw": "新采购人有限公司", "prov": {"evidence_ref": ids.new("ev")}}
         conn.execute(
             text("""
                 INSERT INTO ent_public_org_mentions (
                     fact_id, fact_version, source_id, role, name_raw, name_norm, uscc,
                     evidence_ref, field_path, observed_at, recorded_at, source_coverage
                 ) VALUES (
-                    :fid, 1, 'src-1', 'buyer', '旧未拆分联合体甲、旧乙', '旧未拆分联合体甲、旧乙', NULL,
+                    :fid, 1, 'src-1', 'buyer', '旧版本僵尸单位', '旧版本僵尸单位', NULL,
                     :ev, '/buyer', now(), now(), 'public_procurement_notice'
                 )
             """),
-            {"fid": f_cons["id"], "ev": ids.new("ev")},
+            {"fid": f_ver["id"], "ev": ids.new("ev")},
         )
-        harvest_procurement_notice(conn, f_cons, source_id="src-1", replace_version=True)
+        harvest_procurement_notice(conn, f_ver, source_id="src-1", replace_version=True)
         leftovers = conn.execute(
             text("SELECT name_raw FROM ent_public_org_mentions WHERE fact_id = :fid"),
-            {"fid": f_cons["id"]},
+            {"fid": f_ver["id"]},
         ).scalars().all()
-        assert "旧未拆分联合体甲、旧乙" not in leftovers
+        assert leftovers == ["新采购人有限公司"]
+        assert "旧版本僵尸单位" not in leftovers
+        assert conn.execute(
+            text("SELECT count(*) FROM ent_public_org_profiles WHERE name_norm = '旧版本僵尸单位'")
+        ).scalar_one() == 0
+
+        harvest_procurement_notice(conn, f_cons, source_id="src-1", replace_version=True)
 
     reader = OrganizationProfileReader(database)
     with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
