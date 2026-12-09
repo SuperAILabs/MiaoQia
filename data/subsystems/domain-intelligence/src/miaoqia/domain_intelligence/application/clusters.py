@@ -12,9 +12,11 @@ from miaoqia.kernel import ids
 from miaoqia.sdk.fingerprint import normalize_buyer_equiv_name, region_compatible, simhash_hamming
 
 from ..domain.clustering import (
+    _extract_sequence_batch_token,
     build_canonical_key_record,
     elect_cluster_representatives,
     evaluate_cluster_match,
+    has_hard_cluster_conflict,
 )
 
 log = logging.getLogger("miaoqia.domain_intelligence.clusters")
@@ -351,7 +353,12 @@ def cluster_notice(
     matched: list[tuple[dict, tuple[int, str, float]]] = []
     for cand in candidates:
         ev = evaluate_cluster_match(rec, cand)
-        if project_id and cand.get("project_id") == project_id and rec["scope"] == cand.get("scope"):
+        if (
+            project_id
+            and cand.get("project_id") == project_id
+            and rec["scope"] == cand.get("scope")
+            and not has_hard_cluster_conflict(rec, cand)
+        ):
             if ev is None or ev[0] > 2:
                 ev = (2, "same_project_id", 1.0)
         if ev is not None:
@@ -516,24 +523,67 @@ def cluster_notice(
 
     all_cids_cand = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
     cluster_usccs: dict[str, set[str]] = {}
+    cluster_seqs: dict[str, set[str]] = {}
+    cluster_he_codes: dict[str, set[str]] = {}
     if all_cids_cand:
         for r in conn.execute(
             text("""
-                SELECT DISTINCT m.cluster_id, k.buyer_equiv_key
+                SELECT m.cluster_id, k.fact_id, k.buyer_equiv_key, k.core_title_norm, k.code_norm, k.code_high_entropy
                 FROM dom_project_cluster_members m
                 JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                 WHERE m.cluster_id = ANY(:cids)
-                  AND k.buyer_equiv_key LIKE 'uscc:%'
             """),
             {"cids": all_cids_cand},
         ).mappings().all():
-            cluster_usccs.setdefault(r["cluster_id"], set()).add(r["buyer_equiv_key"])
+            if r["fact_id"] == fact_id:
+                continue
+            cid = r["cluster_id"]
+            bq_m = r["buyer_equiv_key"]
+            if isinstance(bq_m, str) and bq_m.startswith("uscc:"):
+                cluster_usccs.setdefault(cid, set()).add(bq_m)
+            if seq_m := _extract_sequence_batch_token(r["core_title_norm"]):
+                cluster_seqs.setdefault(cid, set()).add(seq_m)
+            if r["code_high_entropy"] and r["code_norm"]:
+                cluster_he_codes.setdefault(cid, set()).add(r["code_norm"])
 
     bq = rec.get("buyer_equiv_key")
     rec_uscc = bq if isinstance(bq, str) and bq.startswith("uscc:") else None
+    rec_seq = _extract_sequence_batch_token(rec.get("core_title_norm"))
+    rec_he_code = rec.get("code_norm") if rec.get("code_high_entropy") and rec.get("code_norm") else None
     if by_cluster and rec_uscc is not None:
         for bad_cid in [cid for cid in by_cluster if (us := cluster_usccs.get(cid)) and any(u != rec_uscc for u in us)]:
             by_cluster.pop(bad_cid, None)
+    if by_cluster and rec_seq is not None:
+        for bad_cid in [
+            cid
+            for cid in by_cluster
+            if (sqs := cluster_seqs.get(cid))
+            and any(s != rec_seq for s in sqs)
+            and not (rec_he_code and rec_he_code in cluster_he_codes.get(cid, set()))
+        ]:
+            by_cluster.pop(bad_cid, None)
+
+    detached_from_self: str | None = None
+    if existing_self and existing_self not in by_cluster:
+        self_uscc_bad = bool(
+            rec_uscc is not None
+            and (us := cluster_usccs.get(existing_self))
+            and any(u != rec_uscc for u in us)
+        )
+        self_seq_bad = bool(
+            rec_seq is not None
+            and (sqs := cluster_seqs.get(existing_self))
+            and any(s != rec_seq for s in sqs)
+            and not (rec_he_code and rec_he_code in cluster_he_codes.get(existing_self, set()))
+        )
+        if self_uscc_bad or self_seq_bad:
+            detached_from_self = existing_self
+            conn.execute(
+                text("DELETE FROM dom_project_cluster_members WHERE fact_id = :fid AND cluster_id = :cid"),
+                {"fid": fact_id, "cid": existing_self},
+            )
+            _recompute_or_delete_cluster(conn, existing_self)
+            existing_self = None
 
     all_cids_cand = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
     cluster_rows = (
@@ -684,6 +734,12 @@ def cluster_notice(
     target_usccs = set(cluster_usccs.get(target_cid, ()))
     if rec_uscc:
         target_usccs.add(rec_uscc)
+    target_seqs = set(cluster_seqs.get(target_cid, ()))
+    if rec_seq:
+        target_seqs.add(rec_seq)
+    target_he_codes = set(cluster_he_codes.get(target_cid, ()))
+    if rec_he_code:
+        target_he_codes.add(rec_he_code)
     merged_away: set[str] = set()
     blocked_existing_self = False
 
@@ -695,6 +751,17 @@ def cluster_notice(
             continue
         other_usccs = cluster_usccs.get(other_cid, set())
         if target_usccs and other_usccs and len(target_usccs | other_usccs) > 1:
+            if other_cid == existing_self:
+                blocked_existing_self = True
+            continue
+        other_seqs = cluster_seqs.get(other_cid, set())
+        other_he_codes = cluster_he_codes.get(other_cid, set())
+        if (
+            target_seqs
+            and other_seqs
+            and len(target_seqs | other_seqs) > 1
+            and not (target_he_codes & other_he_codes)
+        ):
             if other_cid == existing_self:
                 blocked_existing_self = True
             continue
@@ -727,6 +794,8 @@ def cluster_notice(
         running_count = combined_count
         target_has_he = pair_he
         target_usccs |= other_usccs
+        target_seqs |= other_seqs
+        target_he_codes |= other_he_codes
         _log_cluster_event(
             conn,
             event_type="clusters_merged",
@@ -881,6 +950,95 @@ def _collect_cluster_summary(conn: Connection, *, top_n: int = 20) -> dict:
     }
 
 
+def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
+    rows = conn.execute(
+        text("""
+            SELECT m.cluster_id, k.fact_id, k.scope, k.subproject_token,
+                   k.core_title_norm, k.code_norm, k.code_high_entropy, k.buyer_equiv_key
+            FROM dom_project_cluster_members m
+            JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id
+            JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+            WHERE c.member_count > 1
+            ORDER BY m.cluster_id COLLATE "C" ASC, k.fact_id COLLATE "C" ASC
+        """)
+    ).mappings().all()
+    by_cid: dict[str, list[dict]] = {}
+    for r in rows:
+        by_cid.setdefault(r["cluster_id"], []).append(dict(r))
+    conflicting: list[str] = []
+    for cid, members in by_cid.items():
+        if len(members) < 2:
+            continue
+        has_conflict = False
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                if has_hard_cluster_conflict(members[i], members[j]):
+                    has_conflict = True
+                    break
+            if has_conflict:
+                break
+        if has_conflict:
+            conflicting.append(cid)
+    return conflicting
+
+
+def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
+    """Detect and re-cluster existing multi-member clusters with hard sequence/subproject/scope/USCC conflicts."""
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        conflicting_cids = _find_conflicting_cluster_ids(conn)
+
+    clusters_split = 0
+    notices_reclustered = 0
+    if not dry_run:
+        for cid in conflicting_cids:
+            with database.tx() as conn:
+                _advisory_lock_keys(conn, "pcl:", [cid])
+                member_rows = conn.execute(
+                    text("""
+                        SELECT f.id, f.source_id, v.content,
+                               cur.project_id, cur.published_at, cur.published_at_source
+                        FROM dom_project_cluster_members m
+                        JOIN dom_facts f ON f.id = m.fact_id
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = f.id
+                        WHERE m.cluster_id = :cid
+                        ORDER BY cur.published_at ASC NULLS LAST, f.id COLLATE "C" ASC
+                    """),
+                    {"cid": cid},
+                ).all()
+                if not member_rows:
+                    continue
+                conn.execute(text("DELETE FROM dom_project_cluster_members WHERE cluster_id = :cid"), {"cid": cid})
+                conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cid})
+                for r in member_rows:
+                    cluster_notice(
+                        conn,
+                        r.content,
+                        source_id=r.source_id,
+                        project_id=r.project_id,
+                        effective_pub_at=r.published_at,
+                        published_at_source=r.published_at_source or "observed_fallback",
+                    )
+                    notices_reclustered += 1
+                clusters_split += 1
+
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        remaining = _find_conflicting_cluster_ids(conn)
+        summary = _collect_cluster_summary(conn, top_n=20)
+
+    return {
+        "dry_run": dry_run,
+        "conflicting_clusters_found": len(conflicting_cids),
+        "conflicting_cluster_ids": conflicting_cids[:20],
+        "clusters_split": clusters_split,
+        "notices_reclustered": notices_reclustered,
+        "remaining_conflicting_clusters": len(remaining),
+        **summary,
+    }
+
+
 def backfill_clusters(
     database,
     *,
@@ -987,5 +1145,6 @@ __all__ = [
     "backfill_clusters",
     "cluster_notice",
     "resolve_buyer_uscc",
+    "split_conflicting_clusters",
     "upsert_buyer_alias",
 ]

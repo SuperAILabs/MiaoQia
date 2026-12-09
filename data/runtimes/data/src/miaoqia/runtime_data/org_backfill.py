@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 
 from sqlalchemy import text
@@ -53,6 +54,9 @@ def purge_junk_org_data(ent_database: db.Database, *, dry_run: bool = False) -> 
     }
 
 
+_NT_ID_RE = re.compile(r"^ntc_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
 def backfill_org_profiles(
     dom_database: db.Database,
     ent_database: db.Database,
@@ -63,11 +67,29 @@ def backfill_org_profiles(
     dry_run: bool = False,
     only_missing: bool = False,
     rebuild: bool = False,
+    fact_ids: list[str] | None = None,
 ) -> dict[str, object]:
     if not 1 <= batch_size <= 500:
         raise ValueError("batch_size must be in 1..500")
     if limit < 0:
         raise ValueError("limit must be >= 0")
+
+    target_fids: list[str] | None = None
+    if fact_ids is not None:
+        cleaned_fids: list[str] = []
+        seen_fids: set[str] = set()
+        for raw_fid in fact_ids:
+            fid = raw_fid.strip()
+            if not fid:
+                continue
+            if not _NT_ID_RE.fullmatch(fid):
+                raise ValueError(f"invalid ntc_ id in fact_ids: {fid!r}")
+            if fid not in seen_fids:
+                seen_fids.add(fid)
+                cleaned_fids.append(fid)
+        if not cleaned_fids:
+            raise ValueError("fact_ids must contain at least one valid ntc_ id")
+        target_fids = cleaned_fids
 
     cursor = after
     scanned = 0
@@ -76,12 +98,41 @@ def backfill_org_profiles(
     purged_orphans = 0
     errors = 0
     error_samples: list[dict[str, str]] = []
+    target_idx = 0
 
     while True:
         take = batch_size if limit == 0 else min(batch_size, limit - scanned)
         if take <= 0:
             break
-        if only_missing:
+        if target_fids is not None:
+            chunk = target_fids[target_idx : target_idx + take]
+            if not chunk:
+                break
+            target_idx += len(chunk)
+            with dom_database.tx() as dom_conn:
+                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                rows = dom_conn.execute(
+                    text("""
+                        SELECT f.id, f.source_id, dv.content
+                        FROM dom_facts f
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = f.id AND dv.version = f.current_version
+                        WHERE f.id = ANY(:fids)
+                          AND f.info_domain = 'INF-PROC'
+                          AND f.object_type = 'tendering.notice'
+                          AND dv.content->>'classification' = 'public'
+                          AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                        ORDER BY f.id ASC
+                    """),
+                    {"fids": chunk},
+                ).all()
+            scanned += len(rows)
+            batch_items: list[tuple[str, str, dict]] = []
+            for fid, source_id, content in rows:
+                cursor = fid
+                if isinstance(content, dict) and isinstance(source_id, str) and source_id:
+                    batch_items.append((fid, source_id, content))
+        elif only_missing:
             with dom_database.tx() as dom_conn:
                 dom_conn.execute(text("SET TRANSACTION READ ONLY"))
                 id_rows = dom_conn.execute(
@@ -209,23 +260,42 @@ def backfill_org_profiles(
                             "error": f"{type(last_exc).__name__}: {str(last_exc)[:200]}",
                         })
 
-    if rebuild and not dry_run and limit == 0 and not after:
+    if rebuild and not dry_run and (target_fids is not None or (limit == 0 and not after)):
         with ent_database.tx() as ent_conn:
-            pruned_stale_mentions = int(
-                ent_conn.execute(
-                    text("""
-                        DELETE FROM ent_public_org_mentions m
-                        USING (
-                            SELECT fact_id, max(fact_version) AS max_ver
-                            FROM ent_public_org_mentions
-                            GROUP BY fact_id
-                        ) lv
-                        WHERE m.fact_id = lv.fact_id
-                          AND m.fact_version < lv.max_ver
-                    """)
-                ).rowcount
-                or 0
-            )
+            if target_fids is not None:
+                pruned_stale_mentions = int(
+                    ent_conn.execute(
+                        text("""
+                            DELETE FROM ent_public_org_mentions m
+                            USING (
+                                SELECT fact_id, max(fact_version) AS max_ver
+                                FROM ent_public_org_mentions
+                                WHERE fact_id = ANY(:fids)
+                                GROUP BY fact_id
+                            ) lv
+                            WHERE m.fact_id = lv.fact_id
+                              AND m.fact_version < lv.max_ver
+                        """),
+                        {"fids": target_fids},
+                    ).rowcount
+                    or 0
+                )
+            else:
+                pruned_stale_mentions = int(
+                    ent_conn.execute(
+                        text("""
+                            DELETE FROM ent_public_org_mentions m
+                            USING (
+                                SELECT fact_id, max(fact_version) AS max_ver
+                                FROM ent_public_org_mentions
+                                GROUP BY fact_id
+                            ) lv
+                            WHERE m.fact_id = lv.fact_id
+                              AND m.fact_version < lv.max_ver
+                        """)
+                    ).rowcount
+                    or 0
+                )
             purged_orphans = int(
                 ent_conn.execute(
                     text("""
@@ -269,6 +339,7 @@ def main(argv=None) -> int:
     parser.add_argument("--purge-junk", action="store_true", help="Purge historical junk org mentions/profiles and exit")
     parser.add_argument("--only-missing", action="store_true", help="Only harvest notices missing current version in ent")
     parser.add_argument("--rebuild", action="store_true", help="Replace existing mentions per fact_version and sweep orphaned profiles")
+    parser.add_argument("--fact-ids", default="", help="Comma-separated ntc_ IDs for targeted backfill/rebuild")
     args = parser.parse_args(argv)
 
     ent_dsn = os.environ.get(env_key(ENT_NAME, "DB_DSN"))
@@ -290,6 +361,8 @@ def main(argv=None) -> int:
         print("未配置 MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN 或 MIAOQIA_ENTITY_GRAPH_DB_DSN", file=sys.stderr)
         return 2
 
+    parsed_fact_ids = [s.strip() for s in args.fact_ids.split(",") if s.strip()] if args.fact_ids.strip() else None
+
     dom_db = db.Database(dom_dsn)
     ent_db = db.Database(ent_dsn)
     try:
@@ -303,6 +376,7 @@ def main(argv=None) -> int:
                 dry_run=args.dry_run,
                 only_missing=args.only_missing,
                 rebuild=args.rebuild,
+                fact_ids=parsed_fact_ids,
             )
         print(json.dumps(summary, ensure_ascii=False))
         return 1 if int(summary.get("errors") or 0) > 0 else 0

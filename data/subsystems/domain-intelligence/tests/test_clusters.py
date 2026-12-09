@@ -1072,3 +1072,146 @@ def test_high_entropy_code_merges_across_noisy_text_region(plane):
     assert evaluate_cluster_match(seq_22, seq_23) is None
     assert evaluate_cluster_match(seq_22, seq_22_term) is not None
     assert evaluate_cluster_match(retender_1, retender_2) is not None
+
+    # Wave 13E: re-publicizing (中标候选人公示第1次 vs 第2次) and same-batch rebid (第88批 ... 第二次招标) merge,
+    # while distinct yearly/commodity sequences (2026年第2次洗油竞价 vs 2026年第3次洗油竞价) stay separate.
+    repub_1 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "F" * 26,
+            "version": 1,
+            "notice_type": "candidate",
+            "project_code": {"value": "E3203010380000127013001"},
+            "title": {"value": "中国矿业大学运动场工程中标候选人公示第1次"},
+            "buyer": {"name_raw": "中国矿业大学"},
+            "observed_at": "2026-11-01T08:00:00Z",
+        },
+        source_id="jiangsu-ggzy-construction",
+    )
+    repub_2 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "G" * 26,
+            "version": 1,
+            "notice_type": "candidate",
+            "project_code": {"value": "E3203010380000127013001"},
+            "title": {"value": "中国矿业大学运动场工程中标候选人公示第2次第2次公示"},
+            "buyer": {"name_raw": "中国矿业大学"},
+            "observed_at": "2026-11-02T08:00:00Z",
+        },
+        source_id="jiangsu-ggzy-construction",
+    )
+    assert evaluate_cluster_match(repub_1, repub_2) is not None
+
+    batch88_1 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "H" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "国家电投集团内蒙古能源有限公司二〇二六年第88批集中招标（总包配送）招标公告（七）"},
+            "buyer": {"name_raw": "国家电投集团内蒙古能源有限公司"},
+            "observed_at": "2026-11-01T08:00:00Z",
+        },
+        source_id="china-tender-soe",
+    )
+    batch88_2 = build_canonical_key_record(
+        {
+            "id": "ntc_" + "K" * 26,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "国家电投集团内蒙古能源有限公司二〇二六年第88批集中招标（总包配送）第二次招标公告（三）（二次）"},
+            "buyer": {"name_raw": "国家电投集团内蒙古能源有限公司"},
+            "observed_at": "2026-11-05T08:00:00Z",
+        },
+        source_id="china-tender-soe",
+    )
+    assert evaluate_cluster_match(batch88_1, batch88_2) is not None
+
+
+def test_wave13e_split_conflicting_clusters_and_project_id_guard(plane):
+    from miaoqia.domain_intelligence.application.clusters import cluster_notice, split_conflicting_clusters
+
+    tender, _ = _revisions(plane)
+    n25 = _clone_rev(
+        tender,
+        source_id="chnenergy-bidding",
+        source_key="seq-25-tender",
+        title="煤制油公司2026年第25次洗油竞价采购项目招标公告",
+        project_code="CSIEZC260300203",
+        buyer_name="中国神华煤制油化工有限公司",
+        buyer_uscc=None,
+        region_code="150600",
+        published_at="2026-11-01T08:00:00Z",
+    )
+    t25 = _clone_rev(
+        tender,
+        source_id="chnenergy-bidding",
+        source_key="seq-25-term",
+        notice_type="termination",
+        title="煤制油公司2026年第25次洗油竞价采购终止公告",
+        project_code="CSIEZC260300203",
+        buyer_name="中国神华煤制油化工有限公司",
+        buyer_uscc=None,
+        region_code="150600",
+        published_at="2026-11-03T08:00:00Z",
+        drop_lots=True,
+    )
+    n26 = _clone_rev(
+        tender,
+        source_id="chnenergy-bidding",
+        source_key="seq-26-tender",
+        title="煤制油公司2026年第26次洗油竞价采购项目招标公告",
+        project_code="CSIEZC260300204",
+        buyer_name="中国神华煤制油化工有限公司",
+        buyer_uscc=None,
+        region_code="150600",
+        published_at="2026-11-04T08:00:00Z",
+    )
+    f25 = _materialize(plane, n25)[0]
+    ft25 = _materialize(plane, t25)[0]
+    f26 = _materialize(plane, n26)[0]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_map = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert c_map[f25["id"]] == c_map[ft25["id"]]
+        assert c_map[f26["id"]] != c_map[f25["id"]]
+        c25 = c_map[f25["id"]]
+        c26 = c_map[f26["id"]]
+
+        # Seed a legacy mixed cluster (simulating pre-13E historical state + shared project_id)
+        shared_pid = "pp_" + "S" * 26
+        conn.execute(
+            text("UPDATE dom_project_cluster_members SET cluster_id = :c25 WHERE fact_id = :f26"),
+            {"c25": c25, "f26": f26["id"]},
+        )
+        conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :c26"), {"c26": c26})
+        conn.execute(text("UPDATE dom_project_clusters SET member_count = 3 WHERE cluster_id = :c25"), {"c25": c25})
+        conn.execute(
+            text("UPDATE dom_notice_canonical_keys SET project_id = :pid WHERE fact_id = ANY(:fids)"),
+            {"pid": shared_pid, "fids": [f25["id"], ft25["id"], f26["id"]]},
+        )
+
+    with reqctx.use(reqctx.service("test")):
+        dry = split_conflicting_clusters(plane[1], dry_run=True)
+        assert dry["conflicting_clusters_found"] == 1
+        assert dry["clusters_split"] == 0
+        assert dry["remaining_conflicting_clusters"] == 1
+
+        res = split_conflicting_clusters(plane[1], dry_run=False)
+        assert res["conflicting_clusters_found"] == 1
+        assert res["clusters_split"] == 1
+        assert res["notices_reclustered"] == 3
+        assert res["remaining_conflicting_clusters"] == 0
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c_after = {
+            r["fact_id"]: r["cluster_id"]
+            for r in conn.execute(text("SELECT fact_id, cluster_id FROM dom_project_cluster_members")).mappings().all()
+        }
+        assert c_after[f25["id"]] == c_after[ft25["id"]]
+        assert c_after[f26["id"]] != c_after[f25["id"]]
+        # Re-running cluster_notice with shared project_id still refuses to merge 第26次 back into 第25次
+        res_26 = cluster_notice(conn, f26, source_id="chnenergy-bidding", project_id=shared_pid)
+        assert res_26["cluster_id"] == c_after[f26["id"]]
+        assert res_26["cluster_id"] != c_after[f25["id"]]

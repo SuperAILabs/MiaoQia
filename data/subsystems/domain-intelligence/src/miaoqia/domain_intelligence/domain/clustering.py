@@ -81,16 +81,28 @@ _PROJECT_STAGE_RANK = {
 }
 _ORIG_REF_CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,}[A-Za-z0-9\-_/\.]{3,}[A-Za-z0-9])")
 _SEQUENCE_BATCH_RE = re.compile(r"第([0-9]+|[一二三四五六七八九十百]+)(次|批)")
+_REBID_SEQ_NUMS = frozenset({"1", "2", "3", "4", "5", "一", "二", "三", "四", "五"})
+_REBID_AFTER_RE = re.compile(r"^(?:公开)?(?:招标|采购|公示|公告|询价|磋商|谈判|比选|第[1-5一二三四五]次)")
 
 
 def _extract_sequence_batch_token(core_title: str | None) -> str | None:
-    """Extract unparenthesized round/batch sequence tokens (e.g. 第22次, 第81批) from normalized stem."""
+    """Extract distinguishing round/batch sequence tokens (e.g. 22次, 73批), ignoring rebid suffixes."""
     if not core_title:
         return None
-    matches = _SEQUENCE_BATCH_RE.findall(core_title)
-    if not matches:
-        return None
-    return "|".join(f"{num}{unit}" for num, unit in matches)
+    tokens: list[str] = []
+    for m in _SEQUENCE_BATCH_RE.finditer(core_title):
+        num, unit = m.group(1), m.group(2)
+        if unit == "次" and num in _REBID_SEQ_NUMS:
+            before = core_title[: m.start()]
+            after = core_title[m.end() :]
+            if not before.endswith(("年", "年度")) and (
+                before.endswith(("公示", "公告"))
+                or after == ""
+                or _REBID_AFTER_RE.match(after) is not None
+            ):
+                continue
+        tokens.append(f"{num}{unit}")
+    return "|".join(tokens) if tokens else None
 
 
 def source_tier_for(source_id: str) -> int:
@@ -267,6 +279,43 @@ def _buyers_compatible(b1: str | None, b2: str | None) -> bool:
     return False
 
 
+def _same_exact_he_code(target: dict, candidate: dict) -> bool:
+    t_code = target.get("code_norm")
+    c_code = candidate.get("code_norm")
+    return bool(
+        t_code
+        and c_code
+        and t_code == c_code
+        and target.get("code_high_entropy")
+        and candidate.get("code_high_entropy")
+    )
+
+
+def has_hard_cluster_conflict(target: dict, candidate: dict) -> bool:
+    """Return True when two canonical key records have incompatible scope, subproject, sequence round, or USCC."""
+    if target.get("scope") != candidate.get("scope"):
+        return True
+    t_sub = target.get("subproject_token")
+    c_sub = candidate.get("subproject_token")
+    if t_sub and c_sub and t_sub != c_sub:
+        return True
+    t_seq = _extract_sequence_batch_token(target.get("core_title_norm"))
+    c_seq = _extract_sequence_batch_token(candidate.get("core_title_norm"))
+    if t_seq and c_seq and t_seq != c_seq and not _same_exact_he_code(target, candidate):
+        return True
+    t_buyer = target.get("buyer_equiv_key")
+    c_buyer = candidate.get("buyer_equiv_key")
+    if (
+        isinstance(t_buyer, str)
+        and isinstance(c_buyer, str)
+        and t_buyer.startswith("uscc:")
+        and c_buyer.startswith("uscc:")
+        and t_buyer != c_buyer
+    ):
+        return True
+    return False
+
+
 def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, float] | None:
     """Evaluate 4-tier clustering compatibility between two canonical key records.
 
@@ -295,27 +344,13 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             rule = "same_source_body_sha256" if target["source_id"] == candidate["source_id"] else "cross_source_body_sha256"
             return (0, rule, 1.0)
 
-    # Hard scope & subproject conflict isolation for Tiers 0-near / 1 / 2 / 3 / 4
-    if target.get("scope") != candidate.get("scope"):
+    # Hard scope, subproject, round sequence & USCC conflict isolation for Tiers 0-near / 1 / 2 / 3 / 4
+    if has_hard_cluster_conflict(target, candidate):
         return None
     t_sub = target.get("subproject_token")
     c_sub = candidate.get("subproject_token")
-    if t_sub and c_sub and t_sub != c_sub:
-        return None
-    t_seq = _extract_sequence_batch_token(target.get("core_title_norm"))
-    c_seq = _extract_sequence_batch_token(candidate.get("core_title_norm"))
-    if t_seq and c_seq and t_seq != c_seq:
-        return None
     t_buyer = target.get("buyer_equiv_key")
     c_buyer = candidate.get("buyer_equiv_key")
-    if (
-        isinstance(t_buyer, str)
-        and isinstance(c_buyer, str)
-        and t_buyer.startswith("uscc:")
-        and c_buyer.startswith("uscc:")
-        and t_buyer != c_buyer
-    ):
-        return None
 
     title_dice = dice_3gram(target.get("core_title_norm") or "", candidate.get("core_title_norm") or "")
 
@@ -575,6 +610,7 @@ __all__ = [
     "completeness_score_for",
     "elect_cluster_representatives",
     "evaluate_cluster_match",
+    "has_hard_cluster_conflict",
     "project_stage_rank",
     "source_tier_for",
     "stage_bucket_for",

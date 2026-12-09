@@ -26,7 +26,7 @@ from miaoqia.sdk.fingerprint import (
 )
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
-from ..domain.clustering import _extract_orig_ref_hints
+from ..domain.clustering import _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.notice_projection import (
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
@@ -1662,6 +1662,14 @@ def _is_project_compatible_for_stitch(
     prev_sub = extract_subproject_or_lot_token(prev_code, prev_title)
     if prev_sub and notice_sub and prev_sub != notice_sub:
         return False
+    prev_seq = _extract_sequence_batch_token(normalize_core_title(prev_title))
+    new_seq = _extract_sequence_batch_token(normalize_core_title(((notice.get("title") or {}).get("value") or "").strip()))
+    if prev_seq and new_seq and prev_seq != new_seq:
+        p_norm, _, _, p_he = normalize_project_code(prev_code)
+        n_raw = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
+        n_norm, _, _, n_he = normalize_project_code(n_raw)
+        if not (p_he and n_he and p_norm and p_norm == n_norm):
+            return False
     prev_buyer = prev.get("buyer") if isinstance(prev.get("buyer"), dict) else {}
     new_buyer = notice.get("buyer") if isinstance(notice.get("buyer"), dict) else {}
     prev_uscc = (prev_buyer.get("uscc") or "").strip()

@@ -7,7 +7,7 @@ import os
 import sys
 
 from miaoqia.domain_intelligence.api import NAME
-from miaoqia.domain_intelligence.application.clusters import backfill_clusters
+from miaoqia.domain_intelligence.application.clusters import backfill_clusters, split_conflicting_clusters
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
 
@@ -18,6 +18,11 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="Max notices to scan (0 = all)")
     parser.add_argument("--after", default="", help="Resume keyset after ntc_ id")
     parser.add_argument("--dry-run", action="store_true", help="Simulate in rolled-back transaction and emit Top-20 clusters")
+    parser.add_argument(
+        "--split-conflicts",
+        action="store_true",
+        help="Detect and re-cluster multi-member clusters with sequence/subproject/scope/USCC conflicts",
+    )
     args = parser.parse_args(argv)
 
     dom_dsn = os.environ.get(env_key(NAME, "DB_DSN"))
@@ -28,13 +33,16 @@ def main(argv=None) -> int:
     database = db.Database(dom_dsn)
     try:
         with reqctx.use(reqctx.service(NAME)):
-            summary = backfill_clusters(
-                database,
-                batch_size=args.batch_size,
-                limit=args.limit,
-                after=args.after,
-                dry_run=args.dry_run,
-            )
+            if args.split_conflicts:
+                summary = split_conflicting_clusters(database, dry_run=args.dry_run)
+            else:
+                summary = backfill_clusters(
+                    database,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    after=args.after,
+                    dry_run=args.dry_run,
+                )
         print(json.dumps(summary, ensure_ascii=False))
         return 0
     finally:

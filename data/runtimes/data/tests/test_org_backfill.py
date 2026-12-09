@@ -288,6 +288,64 @@ def test_backfill_org_profiles_dry_run_execute_and_idempotency(dom_ent_dbs):
             names = set(conn.execute(text("SELECT display_name FROM ent_public_org_profiles")).scalars().all())
             assert "隔离批次验证单位有限公司" in names
             assert "历史残留旧版本机构" not in names
+
+        # Wave 13E: targeted --fact-ids --rebuild re-harvests specific notices and purges their orphaned stale profiles
+        f_tgt = ids.new("ntc")
+        tgt_content = {
+            "id": f_tgt,
+            "version": 1,
+            "classification": "public",
+            "notice_type": "tender",
+            "observed_at": "2026-11-22T06:00:00Z",
+            "recorded_at": "2026-11-22T06:05:00Z",
+            "buyer": {"name_raw": "定向重建采购局", "prov": {"evidence_ref": ids.new("ev")}},
+        }
+        with psycopg.connect(dom_dsn) as conn:
+            conn.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (f_tgt, src_id, f"notice:{f_tgt}"),
+            )
+            conn.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (f_tgt, json.dumps(tgt_content, ensure_ascii=False), "sha256:" + "d" * 64, ids.new("snp"), ids.new("exr"), json.dumps([f"public:{src_id}"]), obs, obs),
+            )
+            conn.commit()
+        with reqctx.use(reqctx.service("org-backfill-seed-target-orphan")), ent_db.tx() as econn:
+            econn.execute(
+                text("""
+                    INSERT INTO ent_public_org_mentions(
+                        fact_id, fact_version, source_id, role, name_raw, name_norm,
+                        uscc, evidence_ref, field_path, observed_at, recorded_at
+                    ) VALUES (
+                        :fid, 1, :src, 'buyer', '定向待清理脏名 5 地址:测试路1号', '定向待清理脏名 5 地址:测试路1号',
+                        NULL, :ev, '/buyer', :obs, :obs
+                    )
+                """),
+                {"fid": f_tgt, "src": src_id, "ev": ids.new("ev"), "obs": obs},
+            )
+            econn.execute(
+                text("""
+                    INSERT INTO ent_public_org_profiles(
+                        profile_key, identity_basis, display_name, name_norm, uscc,
+                        mention_count, award_count, buyer_count, first_seen_at, last_seen_at, public_org_id
+                    ) VALUES (
+                        'name:定向待清理脏名 5 地址:测试路1号', 'name_only', '定向待清理脏名 5 地址:测试路1号', '定向待清理脏名 5 地址:测试路1号', NULL,
+                        1, 0, 1, :obs, :obs, :oid
+                    )
+                """),
+                {"obs": obs, "oid": ids.new("org")},
+            )
+        with reqctx.use(reqctx.service("org-backfill-target-rebuild")):
+            tgt_res = backfill_org_profiles(dom_db, ent_db, batch_size=10, rebuild=True, fact_ids=[f_tgt])
+            assert tgt_res["errors"] == 0
+            assert tgt_res["scanned"] == 1
+        with reqctx.use(reqctx.service("org-backfill-verify3")), ent_db.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            names3 = set(conn.execute(text("SELECT display_name FROM ent_public_org_profiles")).scalars().all())
+            assert "定向重建采购局" in names3
+            assert "定向待清理脏名 5 地址:测试路1号" not in names3
     finally:
         dom_db.close()
         ent_db.close()
