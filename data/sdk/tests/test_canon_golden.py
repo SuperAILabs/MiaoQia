@@ -220,6 +220,21 @@ def test_normalize_procurement_category_blocks_agency_works_leakage_and_classifi
         ("烟台市牟平区王格庄镇下费格庄村水利设施改造及村庄美化工程竞争性磋商公告", "works"),
     ):
         assert normalize_procurement_category(None, title) == expected, title
+    # Design-build stays works while pure-design (without construction) normalizes to services
+    design_build = "中国化学国际工程智能装备制造基地项目西泽塘地块（一期）地基处理专项设计及施工工程采购招标公告"
+    pure_design = "天门山污水处理厂三期配套管网改造工程设计中标结果公告"
+    assert normalize_procurement_category("works", design_build) == "works"
+    assert normalize_procurement_category(None, design_build) == "works"
+    assert normalize_procurement_category("works", pure_design) == "services"
+    assert normalize_procurement_category(None, pure_design) == "services"
+    for neg_svc in (
+        "某项目初步设计及施工图设计招标公告",
+        "某项目方案设计及施工图设计",
+        "某项目设计及施工图审查服务",
+        "某市政施工工程监理招标公告",
+    ):
+        assert normalize_procurement_category(None, neg_svc) == "services", neg_svc
+        assert normalize_procurement_category("works", neg_svc) == "services", neg_svc
     for raw_cat in (None, "goods", "works", "services"):
         for title in (t_sw, t_int, "某局正版WPS软件采购项目", "XX建设工程咨询有限公司关于无人机运维服务采购"):
             once = normalize_procurement_category(raw_cat, title)

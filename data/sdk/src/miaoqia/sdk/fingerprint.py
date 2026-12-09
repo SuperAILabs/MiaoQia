@@ -21,7 +21,7 @@ _JUNK_PROJECT_CODES = frozenset({
 _PROJECT_CODE_CORE_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff]")
 
 WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
-    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|勘察设计施工|采购施工"
+    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工"
 )
 EPC_TAIL_SERVICE_RE = re.compile(
     r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"

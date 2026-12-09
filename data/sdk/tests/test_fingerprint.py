@@ -89,6 +89,10 @@ def test_scope_classification_isolates_ancillary_from_main_works():
     assert classify_project_scope("某医院门诊楼工程造价咨询及跟踪审计招标公告") == "ancillary:cost_audit"
     assert classify_project_scope("某园区勘察设计服务采购公告") == "ancillary:design"
     assert classify_project_scope("某高速公路机电工程施工及监理招标公告") == "main"
+    assert classify_project_scope("中国化学国际工程智能装备制造基地项目西泽塘地块（一期）地基处理专项设计及施工工程采购招标公告") == "main"
+    assert classify_project_scope("某项目初步设计及施工图设计招标公告") == "ancillary:design"
+    assert classify_project_scope("某项目设计及施工图审查服务") == "ancillary:design"
+    assert classify_project_scope("某市政施工工程监理招标公告") == "ancillary:supervision"
 
 
 def test_project_code_normalization_preserves_subprojects_and_strips_lots():

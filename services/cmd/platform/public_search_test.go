@@ -2895,9 +2895,27 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 		{"烟台卫生健康职业学院信息中心便携录播系统项目（政府采购货物+专门面向中小企业）招标公告", "goods"},
 		{"烟台市蓬莱区大数据服务中心电子政务云平台服务单一来源采购公示", "services"},
 		{"烟台市牟平区王格庄镇下费格庄村水利设施改造及村庄美化工程竞争性磋商公告", "works"},
+		{"中国化学国际工程智能装备制造基地项目西泽塘地块（一期）地基处理专项设计及施工工程采购招标公告", "works"},
+		{"天门山污水处理厂三期配套管网改造工程设计中标结果公告", "services"},
+		{"某项目初步设计及施工图设计招标公告", "services"},
+		{"某项目设计及施工图审查服务", "services"},
+		{"某市政施工工程监理招标公告", "services"},
 	} {
 		if got := normalizeProcurementCategory("", tc.title, nil); got != tc.want {
 			t.Fatalf("Phase 5C normalizeProcurementCategory(%q) = %q, want %q", tc.title, got, tc.want)
+		}
+	}
+	if got := normalizeProcurementCategory("works", "中国化学国际工程智能装备制造基地项目西泽塘地块（一期）地基处理专项设计及施工工程采购招标公告", nil); got != "works" {
+		t.Fatalf("expected design-build works -> works, got %q", got)
+	}
+	for _, negTitle := range []string{
+		"天门山污水处理厂三期配套管网改造工程设计中标结果公告",
+		"某项目初步设计及施工图设计招标公告",
+		"某项目设计及施工图审查服务",
+		"某市政施工工程监理招标公告",
+	} {
+		if got := normalizeProcurementCategory("works", negTitle, nil); got != "services" {
+			t.Fatalf("expected %q works -> services, got %q", negTitle, got)
 		}
 	}
 	if got := (publicFactFields{
