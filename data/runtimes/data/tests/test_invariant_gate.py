@@ -376,70 +376,6 @@ def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
             "--markdown-out", str(md_out),
         ])
     assert rc == 0
-
-
-def test_inv03_v2_observed_at_valid_and_non_aggregator_null_region_fails(gate_dbs):
-    from miaoqia.kernel import db as kdb
-
-    seeded = _seed_clean_corpus(gate_dbs)
-    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
-    try:
-        with reqctx.use(reqctx.service("test-inv03-extra")):
-            now = datetime.now(timezone.utc)
-            v2_id = ids.new("ntc")
-            non_agg_id = ids.new("ntc")
-            with psycopg.connect(gate_dbs["dom"]) as c:
-                # 1) v2 notice with first_observed_at = now - 5d, observed_at = now, published_at = now -> PASSES INV-03
-                c.execute(
-                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
-                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'crccep-bidding-mat', 'kv2', 0, 2)",
-                    (v2_id,),
-                )
-                c.execute(
-                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
-                    "VALUES (%s, 2, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:crccep-bidding-mat\"]'::jsonb, %s, %s)",
-                    (v2_id, "sha256:" + "a" * 64, seeded["snp_id"], ids.new("exr"), now, now),
-                )
-                c.execute(
-                    "INSERT INTO dom_proc_notices_current("
-                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
-                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
-                    ") VALUES (%s, 2, 'crccep-bidding-mat', 'tender', 'goods', 'v2有效时间测试', '某中央企业', '100000', %s, %s, %s, %s, 'notice_body', false)",
-                    (v2_id, now, now, now, now - timedelta(days=5)),
-                )
-                c.commit()
-
-            r3_ok = check_inv03_temporal_and_regions(dom_db, excluded_sources=set())
-            assert r3_ok["status"] == "PASS", r3_ok
-            assert r3_ok["metrics"]["invalid_or_future_published_at_count"] == 0
-            assert r3_ok["metrics"]["non_aggregator_null_region_count"] == 0
-
-            # 2) Inject 1 non-aggregator row with NULL region_code -> FAILS even with max_null_region_ratio=0.90
-            with psycopg.connect(gate_dbs["dom"]) as c:
-                c.execute(
-                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
-                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'knullreg', 0, 1)",
-                    (non_agg_id,),
-                )
-                c.execute(
-                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
-                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
-                    (non_agg_id, "sha256:" + "b" * 64, seeded["snp_id"], ids.new("exr"), now, now),
-                )
-                c.execute(
-                    "INSERT INTO dom_proc_notices_current("
-                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
-                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
-                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '非聚合源空区划失败测试', '某单位', NULL, %s, %s, %s, %s, 'notice_body', false)",
-                    (non_agg_id, now, now, now, now),
-                )
-                c.commit()
-
-            r3_fail = check_inv03_temporal_and_regions(dom_db, excluded_sources=set(), max_null_region_ratio=0.90)
-            assert r3_fail["status"] == "FAIL"
-            assert r3_fail["metrics"]["non_aggregator_null_region_count"] == 1
-    finally:
-        dom_db.close()
     rep = json.loads(json_out.read_text(encoding="utf-8"))
     assert rep["verdict"] == "PASS"
     assert rep["peak_rss_mb"] > 0
@@ -867,5 +803,162 @@ def test_inv03_v2_observed_at_valid_and_non_aggregator_null_region_fails(gate_db
             r3_fail = check_inv03_temporal_and_regions(dom_db, excluded_sources=set(), max_null_region_ratio=0.90)
             assert r3_fail["status"] == "FAIL"
             assert r3_fail["metrics"]["non_aggregator_null_region_count"] == 1
+    finally:
+        dom_db.close()
+
+
+def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promoted_survivors(gate_dbs):
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv07-dup")):
+            now = datetime.now(timezone.utc)
+            dup1_id = ids.new("ntc")
+            promo_cluster_id = ids.new("pcl")
+            promo_a = ids.new("ntc")
+            promo_b = ids.new("ntc")
+
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                # 1) Add 1 active duplicate to the seeded cluster (total 2 in cluster: 1 non-dup, 1 dup -> 1 suppressed).
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kdup1', 0, 1)",
+                    (dup1_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (dup1_id, "sha256:" + "c" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'award', 'goods', '深圳市医疗器械采购中标公告', '深圳市人民医院', '440305', %s, %s, %s, %s, 'notice_body', false)",
+                    (dup1_id, now, now, now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
+                    "VALUES (%s, %s, 'shenzhen-ggzy', 1, 'exact_body_sha256', 1.0, true)",
+                    (seeded["pcl_id"], dup1_id),
+                )
+
+                # 2) Separate cluster where BOTH active rows have is_content_dup=true -> 1 survivor promoted, 1 suppressed.
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kpa', 0, 1), "
+                    "       (%s, 'INF-PROC', 'tendering.notice', 'nanjing-ggzy', 'kpb', 0, 1)",
+                    (promo_a, promo_b),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s), "
+                    "       (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:nanjing-ggzy\"]'::jsonb, %s, %s)",
+                    (promo_a, "sha256:" + "d" * 64, seeded["snp_id"], ids.new("exr"), now, now,
+                     promo_b, "sha256:" + "e" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '跨源重复招标A', '深圳市人民医院', '440305', %s, %s, %s, %s, 'notice_body', false), "
+                    "         (%s, 1, 'nanjing-ggzy', 'tender', 'goods', '跨源重复招标B', '南京市第一医院', '320100', %s, %s, %s, %s, 'notice_body', false)",
+                    (promo_a, now, now, now, now, promo_b, now, now, now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, '44|goods|promo', 'goods', '44', false, 2, %s)",
+                    (promo_cluster_id, promo_a),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
+                    "VALUES (%s, %s, 'shenzhen-ggzy', 1, 'simhash_near_dup', 0.99, true), "
+                    "       (%s, %s, 'nanjing-ggzy', 1, 'simhash_near_dup', 0.99, true)",
+                    (promo_cluster_id, promo_a, promo_cluster_id, promo_b),
+                )
+                c.commit()
+
+            # Total active = 4 (seeded + dup1 + promo_a + promo_b); effective content dups = 2; deduped = 2.
+            class DupParityMock(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):  # noqa: ARG002
+                    return
+
+                def do_GET(self):  # noqa: N802
+                    if self.path == "/openapi.json":
+                        raw = json.dumps({"paths": {"/v1/search": {}}}).encode()
+                    elif self.path.startswith("/v1/notices/"):
+                        nid = self.path.split("/")[-1]
+                        raw = json.dumps({"notice_id": nid, "version": 1}).encode()
+                    else:
+                        raw = json.dumps({"object_id": "ok", "evidence_id": "ok", "source": {"url": "https://example.gov.cn"}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_POST(self):  # noqa: N802
+                    n = int(self.headers.get("Content-Length") or "0")
+                    _ = json.loads(self.rfile.read(n).decode()) if n else {}
+                    if self.path == "/v1/search/analytics":
+                        out = {"total_notices": analytics_total}
+                    elif self.path == "/v1/search":
+                        out = {"total_hits": 2, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
+                    elif self.path == "/v1/search/watches":
+                        raw = json.dumps({"id": "swt_dup", "query": {}}).encode()
+                        self.send_response(201)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    elif self.path.endswith("/_count"):
+                        out = {"count": 4}
+                    else:
+                        out = {}
+                    raw = json.dumps(out).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_PATCH(self):  # noqa: N802
+                    raw = json.dumps({"id": "swt_dup", "query": {"regions": ["330000"], "keywords_any": ["CT"], "min_amount_cny": 100000}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def do_DELETE(self):  # noqa: N802
+                    self.send_response(204)
+                    self.end_headers()
+
+            analytics_total = 2
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), DupParityMock)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+                r_ok = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
+                )
+                assert r_ok["status"] == "PASS", r_ok
+                assert r_ok["metrics"]["pg_active_notices"] == 4
+                assert r_ok["metrics"]["pg_effective_content_dups"] == 2
+                assert r_ok["metrics"]["pg_deduped_notices"] == 2
+
+                analytics_total = 4
+                r_bad_raw = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
+                )
+                assert r_bad_raw["status"] == "FAIL"
+                assert any("PG deduped (2) != Gateway analytics (4)" in f for f in r_bad_raw["failures"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
     finally:
         dom_db.close()

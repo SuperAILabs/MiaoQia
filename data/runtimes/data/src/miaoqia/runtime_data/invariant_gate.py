@@ -944,6 +944,32 @@ def check_inv07_parity_replay_and_smoke(
                 filt_params,
             ).scalar_one()
         )
+        pg_effective_content_dups = 0
+        if _safe_table_exists(conn, "public.dom_project_cluster_members"):
+            # Mirror Commit 3B elect_cluster_representatives: per (cluster_id, notice_type),
+            # if at least one active member is non-dup, all active is_content_dup=true members
+            # are suppressed; if every active member is marked is_content_dup=true (canonical sibling
+            # excluded/staged), 1 survivor is promoted so only (dup_cnt - 1) remain suppressed.
+            pg_effective_content_dups = int(
+                conn.execute(
+                    text(f"""
+                        SELECT COALESCE(SUM(
+                            CASE WHEN has_non_dup THEN dup_cnt ELSE GREATEST(dup_cnt - 1, 0) END
+                        ), 0)
+                        FROM (
+                            SELECT m.cluster_id, c.notice_type,
+                                   bool_or(NOT m.is_content_dup) AS has_non_dup,
+                                   count(*) FILTER (WHERE m.is_content_dup) AS dup_cnt
+                            FROM dom_proc_notices_current c
+                            JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
+                            WHERE {filt_sql}
+                            GROUP BY m.cluster_id, c.notice_type
+                        ) g
+                    """),
+                    filt_params,
+                ).scalar_one()
+            )
+    pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     failures: list[str] = []
     os_active_count: int | None = None
@@ -1035,8 +1061,8 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"/v1/search/analytics HTTP {st_an}")
         else:
             gw_active_count = int(an_body.get("total_notices") or 0)
-            if abs(gw_active_count - pg_active_count) > max_parity_drift:
-                failures.append(f"PG ({pg_active_count}) != Gateway analytics ({gw_active_count})")
+            if abs(gw_active_count - pg_deduped_count) > max_parity_drift:
+                failures.append(f"PG deduped ({pg_deduped_count}) != Gateway analytics ({gw_active_count})")
 
         # 1) Cross-surface consistency on up to cross_surface_samples hits (0 total_hits: null)
         cursor_tok: str | None = None
@@ -1206,6 +1232,8 @@ def check_inv07_parity_replay_and_smoke(
         "status": "PASS" if not failures else "FAIL",
         "metrics": {
             "pg_active_notices": pg_active_count,
+            "pg_effective_content_dups": pg_effective_content_dups,
+            "pg_deduped_notices": pg_deduped_count,
             "opensearch_active_notices": os_active_count,
             "gateway_active_notices": gw_active_count,
             "replay_conflicts": replay_conflicts,
