@@ -307,6 +307,7 @@ class Queries:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
             has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+            has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
             res_expr = (
                 "(SELECT r.project_id FROM dom_notice_link_resolutions r "
                 "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
@@ -317,6 +318,19 @@ class Queries:
                 "(SELECT c.project_id FROM dom_proc_notices_current c "
                 "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL LIMIT 1)"
                 if has_curr else "CAST(NULL AS text)"
+            )
+            sibling_pp_expr = (
+                "(SELECT c2.project_id "
+                "FROM dom_project_cluster_members m1 "
+                "JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id "
+                "JOIN dom_proc_notices_current c1 ON c1.fact_id = m1.fact_id "
+                "JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id "
+                "WHERE m1.fact_id = t.notice_id "
+                "  AND c2.project_id IS NOT NULL "
+                "  AND c2.source_id = c1.source_id "
+                "ORDER BY c2.project_id ASC "
+                "LIMIT 1)"
+                if (has_clusters and has_curr) else "CAST(NULL AS text)"
             )
             rows = conn.execute(
                 text(f"""
@@ -331,7 +345,8 @@ class Queries:
                                    (SELECT l.project_id FROM dom_notice_links l
                                     WHERE l.notice_id = t.notice_id AND l.notice_version = t.notice_version
                                       AND l.status = 'confirmed' LIMIT 1),
-                                   {curr_expr}
+                                   {curr_expr},
+                                   {sibling_pp_expr}
                                ) AS project_id
                         FROM targets t
                     )

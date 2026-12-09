@@ -200,3 +200,23 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.soe_and_north_html:nanjing_ggzy_html
+  - source_id: guangzhou-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:guangzhou_ggzy_html
+  - source_id: yantai-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:yantai_ggzy_html
+  - source_id: zhangzhou-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:zhangzhou_ggzy_html
+  - source_id: sanming-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:sanming_ggzy_html
+  - source_id: wuhan-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:wuhan_ggzy_html

@@ -8,28 +8,38 @@ from typing import Literal
 from miaoqia.sdk import Document
 from miaoqia.sdk.document import Span
 
-EDITION = r"(?:[(（](?:第\S{1,3}次|二次|三次|重新招标|重招)[)）]|\[\d{4}\])?"
+EDITION = r"(?:[(（](?:第\S{1,3}次|二次|三次|重新招标|重招|预采购(?:项目)?|(?:采购包|包|标段)[A-Za-z0-9、,，-]+|[A-Za-z0-9]+包|[一二三四五六七八九十\d]+)[)）]|\[\d{4}\]|【(?:电子标|电子化|重新招标|二次|三次|预采购)】)*"
 TRAILING_CODE = r"(?:[(（]?[A-Z0-9][A-Z0-9_-]{5,30}[)）]?)?"
-TENDER_MARK = re.compile(r"^(招标公告|采购公告|招标采购公告|公开招标公告)$")
-TENDER_METHOD = r"(?:公开招标|邀请招标|竞争性磋商|竞争性谈判|询比采购|询比|比选|竞价|遴选|磋商|谈判|询价|招标|采购)"
-TENDER_SUFFIX = rf"{TENDER_METHOD}公告|(?:招标)?邀请书|(?:集采|采购|招标|询价)\S{{0,24}}任务(?:去报名)?"
+TENDER_MARK = re.compile(r"^(招标公告|施工招标公告|采购公告|招标采购公告|公开招标公告)$")
+TENDER_METHOD = r"(?:公开招标|邀请招标|竞争性磋商|竞争性谈判|单一来源|询比采购|询比|比选|竞价|遴选|磋商|谈判|询价|征集|招标|采购)"
+TENDER_SUFFIX = (
+    rf"{TENDER_METHOD}(?:[(（][^）)\n]{{1,40}}[)）])?公告"
+    rf"|单一来源(?:采购)?(?:公告|公示)"
+    rf"|(?:招标)?邀请书"
+    rf"|(?:集采|采购|招标|询价)\S{{0,24}}任务(?:去报名)?"
+)
 FULL_TENDER_TITLE = re.compile(rf"\S{{4,}}(?:{TENDER_SUFFIX})\s*{EDITION}\s*{TRAILING_CODE}$")
 NOT_TENDER = re.compile(
     rf"(?:更正|变更|澄清|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同|结果|中标|成交|候选(?:人|供应商))"
-    rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|邀请书)"
+    rf"(?:开标|评审|评标|结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函|纪要)"
     r"|入围(?:结果)?(?:公告|公示|通知)"
     r"|采购意向|招标计划(?:公开|公告|公示)?"
 )
 RESULT_MARK = r"中标|成交|入围"
 RESULT_SUFFIX = r"(?:结果)?(?:公告|公示)"
 CANDIDATE = re.compile(r"(?:候选人|候选供应商)(?:结果)?(?:公示|公告)")
+_QUAL_OR_AUDIT_RESULT = re.compile(r"(?:资格(?:预审|后审|审查)|核查|抽查|比对|检查)结果(?:公告|公示)")
 PRIMARY_RESULT = re.compile(
     rf"(?:(?P<candidate>{CANDIDATE.pattern})|(?P<framework>入围){RESULT_SUFFIX}"
-    rf"|(?:{RESULT_MARK}){RESULT_SUFFIX}|中标[(（]成交[)）]{RESULT_SUFFIX}|采购(?:的)?结果公告){EDITION}{TRAILING_CODE}$"
+    rf"|(?:{RESULT_MARK}){RESULT_SUFFIX}|(?:中标|成交)信息|中标[(（]成交[)）]{RESULT_SUFFIX}|采购(?:的)?结果公告){EDITION}{TRAILING_CODE}$"
+)
+_GENERIC_AWARD_RESULT_SUFFIX = re.compile(
+    rf"(?:\S{{4,}}结果(?:公告|公示){EDITION}{TRAILING_CODE}|^结果公告[（(][^）)]{{4,}}[）)]{EDITION}{TRAILING_CODE})$"
 )
 AMENDMENT_TITLE = re.compile(
-    rf"(?:更正|变更|澄清|补充|补遗|答疑|延期|修改)(?:[(（](?:更正|变更|澄清|补充|补遗|答疑)[)）])?"
-    rf"(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函){EDITION}{TRAILING_CODE}$"
+    rf"(?:(?:更正|变更|澄清|补充|补遗|答疑|延期|修改)(?:[(（](?:更正|变更|澄清|补充|补遗|答疑)[)）])?"
+    rf"(?:开标|评审|评标|结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函|纪要){EDITION}"
+    rf"|(?:公告|公示)[(（](?:更正|变更|澄清|补充|补遗|答疑|延期)[)）]){TRAILING_CODE}$"
 )
 TERMINATION_TITLE = re.compile(
     rf"(?:终止|中止|废标|流标|失败|取消|暂停)(?:[(（](?:终止|废标|流标|失败)[)）])?"
@@ -89,6 +99,8 @@ def classify_title_text(raw_title: str) -> TitleKind | None:
             return "candidate"
         if match["framework"]:
             return "framework"
+        return "award"
+    if not _QUAL_OR_AUDIT_RESULT.search(title) and _GENERIC_AWARD_RESULT_SUFFIX.search(title):
         return "award"
     return None
 

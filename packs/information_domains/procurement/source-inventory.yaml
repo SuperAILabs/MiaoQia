@@ -496,3 +496,43 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: guangzhou-ggzy
+  name: 广州公共资源交易中心
+  base_url: https://ywtb.gzggzy.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: yantai-ggzy
+  name: 烟台市公共资源交易网
+  base_url: https://ggzyjy.yantai.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: zhangzhou-ggzy
+  name: 漳州市工程项目交易中心
+  base_url: https://gcjyzx.zhangzhou.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: sanming-ggzy
+  name: 三明市公共资源交易网
+  base_url: https://smggzy.sm.gov.cn/smwz/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: wuhan-ggzy
+  name: 武汉市公共资源交易电子服务系统
+  base_url: https://ggzyfw.wuhan.gov.cn/whggzy/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0

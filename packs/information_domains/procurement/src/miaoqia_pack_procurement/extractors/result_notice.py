@@ -30,10 +30,10 @@ from ._common import (
 )
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
-RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|{CANDIDATE.pattern}|采购的结果公告")
+RESULT_TITLE = re.compile(rf"(?:{RESULT_MARK})[^\n]{{0,12}}{RESULT_SUFFIX}|(?:中标|成交)信息|{CANDIDATE.pattern}|\S{{4,}}结果(?:公告|公示)|采购的结果公告")
 RESULT_KINDS = ("award", "candidate", "framework")
 NOT_RESULT = re.compile(
-    r"(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同)(?:结果)?(?:公告|公示|通知|函)"
+    r"(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同|资格(?:预审|后审|审查))(?:结果)?(?:公告|公示|通知|函)"
     r"|(?:中标|成交|结果|候选人|候选供应商|入围)(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|取消)(?:公告|公示|通知|函)?"
     r"|入围(?:公开)?(?:招标|采购|遴选|比选|磋商|谈判|询价|询比)公告"
     r"|采购意向|招标计划(?:公开|公告|公示)?"
@@ -45,7 +45,7 @@ BODY_CANDIDATE_DECL = re.compile(r"现将(?:中标|成交)?候选(?:人|供应�
 BODY_ATTACHMENT_LINE = re.compile(r"^\s*(?:历史)?附件[：:]")
 BODY_RESULT_EXPLICIT = re.compile(r"(?:中标|成交)结果(?:公告|公示)")
 BODY_RESULT_SECTION = re.compile(
-    r"^\s*(?:[二三四]、\s*(?:中标|成交)情况|(?:五|六)、\s*(?:中标|成交)公告发布的媒介)[：:]?\s*$"
+    r"^\s*(?:[二三四]、\s*(?:(?:中标|成交)情况|采购结果)|(?:五|六)、\s*(?:中标|成交)公告发布的媒介)[：:]?\s*$"
 )
 BODY_PROJECT_NAME = re.compile(r"^\s*(?:\d+[、.．]\s*)?(?:采购)?项目名称[：:]\s*(.+?)\s*$")
 UI_BANNER_LINE = re.compile(

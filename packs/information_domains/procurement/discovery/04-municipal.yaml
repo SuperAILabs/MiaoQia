@@ -239,12 +239,12 @@ portals:
     verticals: [construction_epc, gov_procurement, pharma_consumables, it_security]
     primary_domain: ywtb.gzggzy.cn
     alt_domains: [www.gzggzy.cn]
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ywtb.gzggzy.cn/", list_url: "https://ywtb.gzggzy.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "ES API 200 OK (needs site-specific cnum)", cn_vps_result: "notice_column 200 & ES API 200 (records=[] with cnum=001)", detail_verified: false, blocker_reason: "needs_correct_cnum_param", recheck_after: null }
-    priority: P1
-    notes: "Epoint ES API 返回 200 OK，需从 JS 提取真实 cnum 参数（含工程/政采/药品 018003005）。"
+    status: active
+    linked_source_id: guangzhou-ggzy
+    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ywtb.gzggzy.cn/", list_url: "https://ywtb.gzggzy.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://ywtb.gzggzy.cn{linkurl}", sample_detail_url: "https://ywtb.gzggzy.cn/jyfw/002002/002002001/002002001003/20261208/66bea6bf-6724-4142-a159-95eb62220ff8.html" } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: "ES API 200 OK", cn_vps_result: "STRICT TLS HTTP 200; mq-source-admit ADMIT n=50 (works-tenders + gov-procurement; dropped low-yield works-candidates/works-awards)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "已通过 CN VPS 50 样本实采准入（ADMIT）：n=50, pcat=90.0%, buyer=98.0%, budget=78.57%, 0 validation/orphan/nav/header/null-pub errors（gov-procurement 二级抽检 10/10 ADMIT pcat=100% buyer=100% budget=80%），涵盖工程招标与广州市政采。"
 
   - portal_id: city-xian-ggzy
     name: 西安市公共资源交易中心
@@ -284,12 +284,12 @@ portals:
     verticals: [construction_epc, gov_procurement, general_goods_services]
     primary_domain: ggzy.qingdao.gov.cn
     alt_domains: []
-    status: partial_needs_1step
+    status: deferred_access_review
     linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.qingdao.gov.cn/webTransaction/HomePage", list_url: "https://ggzy.qingdao.gov.cn/webTransaction/NoticeList", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "Nuxt SSR HTTP 200 (236KB NoticeList)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_nuxt_detail_route_and_vps_check", recheck_after: null }
+    tech: { engine_family: custom_html, access_mode: auth_or_challenge_gated, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.qingdao.gov.cn/webTransaction/HomePage", list_url: "https://ggzy.qingdao.gov.cn/webTransaction/NoticeList", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: "Nuxt SSR HTTP 200 (236KB NoticeList)", cn_vps_result: "HTTP 200 Nuxt shell with captcha/tac/js/tac.min.js + CA/aes.js", detail_verified: false, blocker_reason: "tac_captcha_and_aes_js_gated", recheck_after: "2027-02-01" }
     priority: P2
-    notes: "Nuxt 服务端直出 HTML，待测详情路径与 CN-VPS 连通性。"
+    notes: "实测包含 TAC 行为验证码与前端 AES 脚本门控，按 AGENTS.md §4 归入 deferred_access_review，严禁绕过。"
 
   - portal_id: city-fuzhou-ggzy
     name: 福州市公共资源交易电子公共服务平台
@@ -326,15 +326,60 @@ portals:
     tier: L3_municipal
     track: ggzy
     region: { province_code: "420000", province_name: 湖北省, city_name: 武汉市, economic_zone: central_china }
-    verticals: [construction_epc]
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
     primary_domain: ggzyfw.wuhan.gov.cn
     alt_domains: [ggzyjy.wuhan.gov.cn]
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: jeecms_jhtml, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyfw.wuhan.gov.cn/whggzy/", list_url: "https://ggzyfw.wuhan.gov.cn/whggzy/gczb/index.jhtml", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "new domain ggzyfw.wuhan.gov.cn 200 (dynamic list); old ggzyjy.wuhan.gov.cn RST", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_dynamic_list_api", recheck_after: null }
-    priority: P3
-    notes: "旧域名 ggzyjy 已关停，新域名通畅；武汉工程数据目前主要通过湖北省级采集覆盖。"
+    status: active
+    linked_source_id: wuhan-ggzy
+    tech: { engine_family: jeecms_jhtml, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyfw.wuhan.gov.cn/whggzy/", list_url: "https://ggzyfw.wuhan.gov.cn/whggzy/jygkcgzs/index.jhtml", list_method: GET, detail_url_pattern: "https://ggzyfw.wuhan.gov.cn/whggzy/{channel}/{id}.jhtml", sample_detail_url: "https://ggzyfw.wuhan.gov.cn/whggzy/jygkzbgg/1049255.jhtml" } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: "new domain ggzyfw.wuhan.gov.cn 200", cn_vps_result: "STRICT TLS HTTP 200; mq-source-admit ADMIT n=50 (gp-tenders + gp-awards; dropped failing works-tenders/untested gp-amendments)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "已通过 CN VPS 50 样本实采准入（ADMIT）：n=50, pcat=86.0%, buyer=100.0%, budget=100.0%, 0 validation/orphan/nav/header/null-pub errors（gp-awards 二级抽检 10/10 ADMIT pcat=90% buyer=100% win=100% priced=70%），补齐此前 420100 政采缺口。"
+
+  - portal_id: city-yantai-ggzy
+    name: 烟台市公共资源交易网
+    tier: L3_municipal
+    track: ggzy
+    region: { province_code: "370000", province_name: 山东省, city_name: 烟台市, economic_zone: jing_jin_ji }
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
+    primary_domain: ggzyjy.yantai.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: yantai-ggzy
+    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjy.yantai.gov.cn/", list_url: "https://ggzyjy.yantai.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://ggzyjy.yantai.gov.cn{linkurl}", sample_detail_url: "https://ggzyjy.yantai.gov.cn/jyxx/003002/003002004/20261209/1fc0b61a-3e2b-41e8-842c-2044705ac967.html" } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: null, cn_vps_result: "STRICT TLS HTTP 200; mq-source-admit ADMIT n=50 (Epoint ES cnum=001 gp-tenders 003002002 + gp-awards 003002004)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "已通过 CN VPS 50 样本实采准入（ADMIT）：n=50, pcat=100.0%, buyer=92.0%, budget=94.0%, 0 validation/orphan/nav/header/null-pub errors（gp-awards 抽检 n=10 pcat=100% buyer=90% win=80% val_err=0），填补山东省(370000)政采供给空白。"
+
+  - portal_id: city-zhangzhou-ggzy
+    name: 漳州市工程项目交易中心
+    tier: L3_municipal
+    track: ggzy
+    region: { province_code: "350000", province_name: 福建省, city_name: 漳州市, economic_zone: south_coastal }
+    verticals: [construction_epc, transport_water]
+    primary_domain: gcjyzx.zhangzhou.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: zhangzhou-ggzy
+    tech: { engine_family: epoint_es, access_mode: http_json, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://gcjyzx.zhangzhou.gov.cn/", list_url: "https://gcjyzx.zhangzhou.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://gcjyzx.zhangzhou.gov.cn{linkurl}", sample_detail_url: "https://gcjyzx.zhangzhou.gov.cn/gcxx/001001/001001001/20261208/e1180afc-30c8-4cc5-893c-4eab7c3f97e1.html" } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: null, cn_vps_result: "STRICT TLS HTTP 200; mq-source-admit ADMIT n=50 (works-tenders 001001001 since 2026-11-01; dropped low-yield candidates/awards)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "已通过 CN VPS 50 样本实采准入（ADMIT）：n=50, pcat=88.0%, buyer=100.0%, budget=62.0%, 0 validation/orphan/nav/header/null-pub errors，填补福建省(350000)工程建设直接采招空白。"
+
+  - portal_id: city-sanming-ggzy
+    name: 三明市公共资源交易网
+    tier: L3_municipal
+    track: ggzy
+    region: { province_code: "350000", province_name: 福建省, city_name: 三明市, economic_zone: south_coastal }
+    verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
+    primary_domain: smggzy.sm.gov.cn
+    alt_domains: []
+    status: active
+    linked_source_id: sanming-ggzy
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://smggzy.sm.gov.cn/smwz/", list_url: "https://smggzy.sm.gov.cn/smwz/jyxx/022002/022002001/", list_method: GET, detail_url_pattern: "https://smggzy.sm.gov.cn/smwz/InfoDetail/?InfoID={id}&CategoryNum={cat}", sample_detail_url: "https://smggzy.sm.gov.cn/smwz/InfoDetail/?InfoID=cfb3c64a-5d51-4c1e-a2c1-463f99ab9454&CategoryNum=022002001" } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: null, cn_vps_result: "STRICT TLS HTTP 200; mq-source-admit ADMIT n=50 (gp-tenders 022002001; dropped missing-buyer gp-awards & untested works channels)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P0
+    notes: "已通过 CN VPS 50 样本实采准入（ADMIT）：n=50, pcat=92.0%, buyer=98.0%, budget=95.74%, 0 validation/orphan/nav/header/null-pub errors，补齐福建省(350000)政采供给空白。"
 
   - portal_id: city-nanchang-ggzy
     name: 南昌市公共资源交易中心

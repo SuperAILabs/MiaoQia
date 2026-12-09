@@ -1,7 +1,7 @@
 """Unit and real-PostgreSQL tests for mq-source-admit (50-sample New-Source Admission Gate)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import io
 import json
@@ -235,6 +235,75 @@ def test_source_admit_from_live_handles_blocked_and_invalid_list(monkeypatch, ki
     out = json.loads(capsys.readouterr().out)
     assert rc == expected_rc, out
     assert out["decision"] == expected_decision
+
+
+def test_source_admit_from_live_preserves_since_until_for_windowed(monkeypatch, capsys):
+    seen_windows: list[Window] = []
+
+    class _WindowedHandler:
+        channels = ("tender",)
+        windowed = True
+
+        def list_request(self, ch, win, page):
+            seen_windows.append(win)
+            return FetchRequest(method="GET", url="https://example.invalid/list")
+
+        def parse_list(self, ch, resp):
+            raise SourceBlocked("http_403_waf")
+
+    class _FakeTransport:
+        def send(self, *args, **kwargs):
+            return type("Resp", (), {"status": 200, "body": b"", "media_type": "text/html", "url": "https://example.invalid/list"})()
+
+    declared = DeclaredSource(
+        source_id="win-test",
+        handler_ref="m:C",
+        handler=_WindowedHandler(),
+        access=AccessContract(min_interval_seconds=1, throttle_backoff_seconds=2, max_attempts=1, timeout_seconds=5),
+    )
+    entry = CatalogSource(
+        source_id="win-test",
+        readiness="ready",
+        access_mode="http_json",
+        declaration=declared,
+        admission="staged",
+    )
+    monkeypatch.setattr(source_admit.acq_sources, "for_validation", lambda packs, sid: (entry, declared))
+    monkeypatch.setattr(source_admit, "UrllibTransport", _FakeTransport)
+    rc = cli_main([
+        "--source", "win-test",
+        "--from-live",
+        "--packs", str(PACKS_DIR),
+        "--since", "2026-11-15",
+        "--until", "2026-12-09",
+        "--min-samples", "5",
+    ])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["decision"] == "DEFER_ACCESS_REVIEW"
+    assert seen_windows == [Window(date(2026, 11, 15), date(2026, 12, 9))]
+
+
+def test_source_admit_reports_no_applicable_extractor():
+    sample = source_admit.SampleInput(
+        sample_id="non-proc-1",
+        source_id="anhui-ggzy-construction",
+        source_key="non-proc-1",
+        media_type="text/html",
+        raw=b"<html><body><h1>\xe4\xb8\x8e\xe6\x8b\x9b\xe9\x87\x87\xe6\x97\xa0\xe5\x85\xb3\xe7\x9a\x84\xe6\x99\xae\xe9\x80\x9a\xe5\x85\xac\xe5\x91\x8a</h1><p>\xe6\xad\xa3\xe6\x96\x87\xe5\x86\x85\xe5\xae\xb9</p></body></html>",
+        observed_at=datetime(2026, 12, 9, tzinfo=timezone.utc),
+        source_url="https://example.invalid/notice/1",
+        published_on=date(2026, 12, 9),
+    )
+    report = source_admit.evaluate_admission(
+        "anhui-ggzy-construction",
+        [sample],
+        packs_dir=PACKS_DIR,
+        min_samples=1,
+    )
+    assert report["decision"] == "REJECT"
+    assert report["metrics"]["validation_error_count"] == 1
+    assert "validation_error_count=1" in report["failed_gates"]
+    assert any(d.get("issue") == "no_applicable_extractor" for d in report["diagnostics"])
 
 
 def _admin_dsn(admin: str, user: str, dbname: str) -> str:

@@ -320,6 +320,81 @@ def test_queries_project_links_batch_real_pg_and_provenance_guards(plane, monkey
         }
 
 
+def test_queries_project_links_batch_same_source_cluster_sibling_fallback(plane, monkeypatch):
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.domain_intelligence.application import current_notices
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import ids
+    from test_facts import CORPUS
+
+    def ingest_pub(sample, source_id, source_key):
+        art = dataclasses.replace(
+            corpus_artifact(CORPUS / sample),
+            source_id=source_id,
+            source_key=source_key,
+            rights_tags=("public:" + source_id,),
+        )
+        with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+            res = plane[2].ingest(conn, art)
+        return plane[3].extractions.revision(res.revisions[0])
+
+    src_a = "official-qzygjy"
+    src_b = "anhui-ggzy-construction"
+    rev_tender = ingest_pub("official-building-tender-20261026", src_a, "sib-tender-a")
+    rev_award_same = ingest_pub("official-building-award-20261026", src_a, "sib-award-a")
+    rev_award_other = ingest_pub("official-building-award-20261026", src_b, "sib-award-b")
+
+    monkeypatch.setitem(projects.NAMESPACES, src_a, f"{src_a}:buyer-project-code")
+    tender_facts = copy.deepcopy(list(rev_tender.facts))
+    tender_facts[0]["project_code"]["value"] = "SIB-PP-01"
+    _materialize(plane, dataclasses.replace(rev_tender, facts=tuple(tender_facts)))
+
+    # Materialize awards without NAMESPACES so neither creates a direct confirmed dom_notice_links link.
+    monkeypatch.delitem(projects.NAMESPACES, src_a, raising=False)
+    monkeypatch.delitem(projects.NAMESPACES, src_b, raising=False)
+    award_same_facts = copy.deepcopy(list(rev_award_same.facts))
+    award_same_facts[0].pop("project_code", None)
+    _materialize(plane, dataclasses.replace(rev_award_same, facts=tuple(award_same_facts)))
+
+    award_other_facts = copy.deepcopy(list(rev_award_other.facts))
+    award_other_facts[0].pop("project_code", None)
+    _materialize(plane, dataclasses.replace(rev_award_other, facts=tuple(award_other_facts)))
+
+    all_ntcs = [f for f in _facts(plane[1]) if f["id"].startswith("ntc_")]
+    f_tender = [f for f in all_ntcs if f["notice_type"] == "tender"][0]
+    f_award_same = [f for f in all_ntcs if f["notice_type"] == "award" and ("public:" + src_a) in f["rights_tags"]][0]
+    f_award_other = [f for f in all_ntcs if f["notice_type"] == "award" and ("public:" + src_b) in f["rights_tags"]][0]
+    (proj_a,) = _projects(plane)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        for fact in (f_tender, f_award_same, f_award_other):
+            current_notices.upsert_proc_notice_current(conn, fact, source_id=fact["rights_tags"][0].split(":", 1)[1])
+        cid = ids.new("pcl")
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_clusters(cluster_id, scope, province_prefix, member_count, cluster_stage) "
+                "VALUES (:cid, 'construction', '33', 3, 'awarded')"
+            ),
+            {"cid": cid},
+        )
+        for fact, sid in ((f_tender, src_a), (f_award_same, src_a), (f_award_other, src_b)):
+            conn.execute(
+                text(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                    "VALUES (:cid, :fid, :sid, 1, 'test', 0.95) "
+                    "ON CONFLICT (fact_id) DO UPDATE SET cluster_id = EXCLUDED.cluster_id, source_id = EXCLUDED.source_id"
+                ),
+                {"cid": cid, "fid": fact["id"], "sid": sid},
+            )
+
+    query = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        links = query.project_links_batch([f_award_same, f_award_other])
+    assert f_award_same["id"] in links
+    assert links[f_award_same["id"]]["project_id"] == proj_a["id"]
+    assert f_award_other["id"] not in links
+
+
 def test_identity_rejects_oversized_buyer_and_project_code_safely(plane):
     from miaoqia.kernel import ids
 

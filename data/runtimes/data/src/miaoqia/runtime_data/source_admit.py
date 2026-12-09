@@ -388,7 +388,7 @@ def _load_samples_from_live(
     for ch in channels:
         if len(samples) >= limit:
             break
-        cur_win = Window(end_d, end_d) if handler.windowed else window
+        cur_win = window
         for page in range(1, max_pages + 1):
             if len(samples) >= limit:
                 break
@@ -540,7 +540,7 @@ def evaluate_admission(
                 if len(diagnostics) < 20:
                     diagnostics.append({"sample_id": smp.sample_id, "issue": f"nav_title:{first_txt!r}"})
 
-        applicable = pipeline._applicable(doc, art)
+        applicable = list(pipeline._applicable(doc, art))
         if not applicable:
             validation_errors += 1
             if len(diagnostics) < 20:

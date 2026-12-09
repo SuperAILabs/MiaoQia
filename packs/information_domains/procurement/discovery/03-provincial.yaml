@@ -505,12 +505,12 @@ portals:
     verticals: [construction_epc, gov_procurement, medical_equipment, it_security]
     primary_domain: ggzyjyzx.shandong.gov.cn
     alt_domains: []
-    status: partial_needs_1step
+    status: deferred_access_review
     linked_source_id: null
-    tech: { engine_family: hanweb_cms, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjyzx.shandong.gov.cn/", list_url: "https://ggzyjyzx.shandong.gov.cn/module/web/jpage/dataproxy.jsp", list_method: GET, detail_url_pattern: "https://ggzyjyzx.shandong.gov.cn/art/YYYY/M/D/art_{col}_{id}.html", sample_detail_url: "https://ggzyjyzx.shandong.gov.cn/art/2026/12/3/art_209500_11605987.html" } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 Hanweb /col/ + /art/...html (672 chars verified)", cn_vps_result: "timeout_on_home_root (-1)", detail_verified: false, blocker_reason: "cn_vps_timeout_and_needs_tender_colid", recheck_after: null }
+    tech: { engine_family: hanweb_cms, access_mode: auth_or_challenge_gated, channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjyzx.shandong.gov.cn/", list_url: "https://ggzyjyzx.shandong.gov.cn/module/web/jpage/dataproxy.jsp", list_method: GET, detail_url_pattern: "https://ggzyjyzx.shandong.gov.cn/art/YYYY/M/D/art_{col}_{id}.html", sample_detail_url: "https://ggzyjyzx.shandong.gov.cn/art/2026/12/3/art_209500_11605987.html" } }
+    probes: { last_probed_at: "2026-12-09", local_mac_result: "HTTP 200 Hanweb /col/ + /art/...html (672 chars verified)", cn_vps_result: "IPv4 TCP timeout (10s) on CN-VPS; IPv6 Network is unreachable", detail_verified: false, blocker_reason: "cn_vps_ipv4_tcp_timeout", recheck_after: "2027-01-15" }
     priority: P2
-    notes: "本地直通 Hanweb，但 CN-VPS 对首页超时；待复核 dataproxy.jsp 在 VPS 连通性。"
+    notes: "CN-VPS 实测 IPv4 连接超时 (10s) 且 IPv6 不可达，按 AGENTS.md §4 归入 deferred_access_review 定期复核；山东流量优先由烟台市平台(yantai-ggzy)接入。"
 
   - portal_id: prov-shandong-ccgp
     name: 中国山东政府采购网

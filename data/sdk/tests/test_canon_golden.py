@@ -191,6 +191,35 @@ def test_normalize_procurement_category_blocks_agency_works_leakage_and_classifi
     assert normalize_procurement_category(None, "XX建设工程咨询有限公司关于某园区物业管理服务项目") == "services"
     assert normalize_procurement_category(None, "XX建设工程咨询有限公司关于某医院彩超医疗设备采购项目") == "goods"
     assert normalize_procurement_category(None, "浙江省交通规划设计研究院彩超医疗设备采购") == "goods"
+    # Phase 5C symmetric taxonomy parity (no works leakage on supervision/design, no packaged SW leak)
+    for title, expected in (
+        ("漳州市长泰区排水防涝能力提升工程", "works"),
+        ("三明市东乾路片区雨污分流改造项目", "works"),
+        ("三明市东乾路片区雨污分流改造工程监理", "services"),
+        ("烟台市牟平区中医医院眼底广角相机采购公开招标公告", "goods"),
+        ("栖霞市林业局森林灭火网络蓄水罐项目采购成交公告", "goods"),
+        ("湖北省无人机运营维护服务项目", "services"),
+        ("三明市农用地土壤重金属污染溯源项目", "services"),
+        ("武汉市儿童福利院2027年儿童奶粉米粉和儿童零食采购项目", "goods"),
+        ("2027-2028年度三明市长期护理保险经办服务公开招标公告", "services"),
+        ("某某部门安保设备采购项目", "goods"),
+        ("三明市检验检测中心食品设备更新项目（质谱类）", "goods"),
+        ("武汉儿童医院武汉市托育综合服务中心玩教具采购项目", "goods"),
+        ("平和县老旧小区配套基础设施改造项目施工图设计", "services"),
+        ("平和县老旧小区配套基础设施改造项目（二期提升）", "works"),
+        ("武汉市水务局水务项目竣工财务决算审核公开招标公告", "services"),
+        ("托育综合服务中心物业服务项目", "services"),
+        ("南沙分输站与黄阁门站互联互通工程项目工程设计中标候选人公示", "services"),
+        ("烟台市蓬莱中医医院信创数据库采购项目招标公告", "goods"),
+        ("烟台市标准计量检验检测中心市场监管重点领域食品检验检测设备更新项目", "goods"),
+        ("尤溪县总医院（含中医医院）免陪照护服务公开招标招标公告", "services"),
+        ("2027年工会会员福利采购项目（FCZ2026-5031）采购公告", "goods"),
+        ("烟台市蓬莱人民医院血管造影X射线系统（DSA）及血管内超声诊断系统采购中标结果公告", "goods"),
+        ("烟台卫生健康职业学院信息中心便携录播系统项目（政府采购货物+专门面向中小企业）招标公告", "goods"),
+        ("烟台市蓬莱区大数据服务中心电子政务云平台服务单一来源采购公示", "services"),
+        ("烟台市牟平区王格庄镇下费格庄村水利设施改造及村庄美化工程竞争性磋商公告", "works"),
+    ):
+        assert normalize_procurement_category(None, title) == expected, title
     for raw_cat in (None, "goods", "works", "services"):
         for title in (t_sw, t_int, "某局正版WPS软件采购项目", "XX建设工程咨询有限公司关于无人机运维服务采购"):
             once = normalize_procurement_category(raw_cat, title)

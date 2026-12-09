@@ -25,8 +25,8 @@ from ._common import (
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
-BUDGET_LABELS = ["预算总金额", "预算金额", "采购预算", "项目预算", "项目概算", "工程概算", "估算价", "项目估算价", "预计采购金额"]
-MAX_PRICE_LABELS = ["最高限价", "招标控制价", "最高投标限价", "最高报价限价", "控制价"]
+BUDGET_LABELS = ["预算总金额", "预算金额", "采购预算", "项目预算", "项目概算", "工程概算", "估算价", "项目估算价", "预计采购金额", "概算总投资", "预算审核价"]
+MAX_PRICE_LABELS = ["最高限价", "招标控制价", "最高投标限价", "最高报价限价", "控制价", "最高控制价"]
 PUBLISHED_LABELS = ["公告时间", "发布时间", "发布日期", "公示时间", "公告日期", "公告发布时间", "信息时间"]
 BRACKETED_CODE = re.compile(
     rf"[（(]\s*(?:{'|'.join(NOTICE_CODE_LABELS)})\s*[：:]\s*([A-Za-z0-9][A-Za-z0-9_./-]*)\s*[）)]"
@@ -208,6 +208,15 @@ class TenderNoticeExtractor:
         if mark is None:
             title = self._full_title(doc)
             return doc.block_span(title["index"]) if title else None
+        if mark > 0 and doc.blocks[0]["kind"] == "heading":
+            head_txt = (doc.blocks[0].get("text") or "").strip()
+            if (
+                len(head_txt) >= 4
+                and not TENDER_MARK.match(head_txt)
+                and not SECTION.match(head_txt)
+                and not re.match(r"^(?:[一二三四五六七八九十]+[、.．]|(?:信息发布|交易信息|招标信息|项目概况)$)", head_txt)
+            ):
+                return doc.block_span(0)
         end = mark
         for b in doc.blocks[mark + 1: mark + 4]:
             text = b.get("text", "")

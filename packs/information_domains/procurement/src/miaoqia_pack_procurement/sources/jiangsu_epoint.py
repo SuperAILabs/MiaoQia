@@ -12,12 +12,14 @@ from miaoqia.acquisition.api.handlers import (
 )
 from miaoqia.sdk.source_html import HtmlElement, serialize
 
+from ..extractors.notice_title import classify_title_text
 from .ccgp_http import (
     checked_html, official_url, require_official, response_html, visible_text,
 )
 from .regional_works import _date, _json_object, _json_response, _json_rows
 
-_NOTICE_ID = r"[0-9A-Za-z_-]{8,64}"
+_NOTICE_ID = r"[0-9A-Za-z_-]{4,80}"
+_PUB_TIME_RE = re.compile(r"发布时间\s*[：:]?\s*(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)")
 
 
 def _clean_epoint_title(raw: object) -> str:
@@ -46,7 +48,17 @@ class _JiangsuEpointBase:
     date_fields: tuple[str, ...] = ("infodate", "webdate", "showdate")
     body_class_tokens: tuple[str, ...] = ("ewb-trade-right", "ewb-trade-main")
     strip_extra_xpaths: tuple[str, ...] = ()
+    always_prepend_heading: bool = False
     channel_categories: dict[str, str] = {}
+    channel_extra_conditions: dict[str, tuple[dict[str, object], ...]] = {}
+    heading_xpaths: tuple[str, ...] = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-main ')]"
+        "//*[self::h1 or self::h2 or self::h3 or contains(concat(' ', normalize-space(@class), ' '), ' ewb-article-tt ') or contains(concat(' ', normalize-space(@class), ' '), ' article-title ')]",
+    )
+    info_xpaths: tuple[str, ...] = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') "
+        "or contains(concat(' ', normalize-space(@class), ' '), ' info-sources ')]",
+    )
 
     @property
     def channels(self) -> tuple[str, ...]:
@@ -84,6 +96,7 @@ class _JiangsuEpointBase:
             "terminal": "",
             "condition": [
                 {"fieldName": "categorynum", "isLike": True, "likeType": 2, "equal": code},
+                *self.channel_extra_conditions.get(channel, ()),
             ],
             "time": [
                 {
@@ -142,6 +155,11 @@ class _JiangsuEpointBase:
         if address.path != self.list_path or address.query or address.fragment:
             raise ValueError(f"response outside {self.source_id} listing route")
         body = _json_response(response, accept_html_label=True)
+        if body.get("result") is None and isinstance(body.get("content"), str):
+            try:
+                body = _json_object(json.loads(body["content"]))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid wrapped JSON content in {self.source_id} response") from exc
         result = _json_object(body.get("result"))
         total = result.get("totalcount")
         rows = _json_rows(result.get("records"))
@@ -189,25 +207,48 @@ class _JiangsuEpointBase:
             parent = unwanted.getparent()
             if parent is not None:
                 parent.remove(unwanted)
-        if not body.xpath(".//h1|.//h2|.//h3"):
-            headings = doc.xpath(
-                "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-main ')]"
-                "//*[self::h1 or self::h2 or self::h3 or contains(concat(' ', normalize-space(@class), ' '), ' ewb-article-tt ') or contains(concat(' ', normalize-space(@class), ' '), ' article-title ')]"
-            )
-            heading = next((visible_text(h).strip() for h in headings if visible_text(h).strip()), "")
+        if cls.always_prepend_heading or not body.xpath(".//h1|.//h2|.//h3"):
+            heading = ""
+            for xp in cls.heading_xpaths:
+                headings = doc.xpath(xp)
+                heading = next((visible_text(h).strip() for h in headings if visible_text(h).strip()), "")
+                if heading:
+                    break
             if heading:
+                if cls.always_prepend_heading:
+                    norm_head = "".join(heading.split())
+                    strip_marker = classify_title_text(heading) is not None
+                    for hnode in list(body.xpath(".//h1|.//h2|.//h3")):
+                        htxt = "".join(visible_text(hnode).split())
+                        if htxt and (
+                            htxt == norm_head
+                            or norm_head.endswith(htxt)
+                            or (
+                                strip_marker
+                                and htxt in ("公开招标公告", "竞争性磋商公告", "竞争性谈判公告", "询价公告", "招标公告", "采购公告", "成交公告", "中标公告", "更正公告", "变更公告", "废标公告", "中标候选人公示")
+                            )
+                        ):
+                            hp = hnode.getparent()
+                            if hp is not None:
+                                hp.remove(hnode)
                 body_parts_prefix.append(f"<h1>{escape(heading)}</h1>")
 
-        info_nodes = doc.xpath(
-            "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') "
-            "or contains(concat(' ', normalize-space(@class), ' '), ' info-sources ')]"
-        )
-        for info in info_nodes:
-            if not body.xpath(".//*[self::div or self::p][contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-info ') or contains(concat(' ', normalize-space(@class), ' '), ' info-sources ')]"):
-                info_text = visible_text(info).strip()
-                info_text = re.sub(r"【\s*(?:我要打印|关闭)\s*】", "", info_text).strip()
-                if info_text:
-                    body_parts_suffix.append(f"<p>{escape(info_text)}</p>")
+        body_text = visible_text(body)
+        if "发布时间" not in body_text:
+            for xp in cls.info_xpaths:
+                for info in doc.xpath(xp):
+                    if body in info.iterancestors():
+                        continue
+                    info_text = visible_text(info).strip()
+                    info_text = re.sub(r"【\s*(?:我要打印|关闭)\s*】", "", info_text).strip()
+                    if not info_text:
+                        continue
+                    if (m := _PUB_TIME_RE.search(info_text)):
+                        body_parts_suffix.append(f"<p>发布时间：{escape(m.group(1))}</p>")
+                    else:
+                        body_parts_suffix.append(f"<p>{escape(info_text)}</p>")
+                    break
+                if body_parts_suffix:
                     break
 
         return f"<html><body>{''.join(body_parts_prefix)}{serialize(body, with_tail=False)}{''.join(body_parts_suffix)}</body></html>"
@@ -274,6 +315,119 @@ class ZhejiangGgzy(_JiangsuEpointBase):
     }
 
 
+class GuangzhouGgzy(_JiangsuEpointBase):
+    """广州公共资源交易中心 / 广州交易集团（Epoint ES 检索与正文）。"""
+
+    source_id = "guangzhou-ggzy"
+    origin = "https://ywtb.gzggzy.cn"
+    cnum = "002"
+    page_size = 15
+    detail_prefix = "/jyfw"
+    time_field = "webdate"
+    sort_field = "webdate"
+    date_fields = ("webdate", "infodate", "showdate")
+    body_class_tokens = ("article-info", "content")
+    always_prepend_heading = True
+    strip_extra_xpaths = (
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' article-file ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' countdown-wrap ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' progress ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' font ')]",
+    )
+    heading_xpaths = (
+        "//*[contains(concat(' ', normalize-space(@class), ' '), ' article-title ')]",
+        "//*[contains(concat(' ', normalize-space(@class), ' '), ' progress-head-title ')]",
+        "//h1",
+        "//h2",
+    )
+    info_xpaths = (
+        "//*[contains(concat(' ', normalize-space(@class), ' '), ' article-sources ')]",
+    )
+    channel_categories = {
+        "works-tenders": "002001001",
+        "gov-procurement": "002002001003",
+    }
+    channel_extra_conditions = {
+        "works-tenders": (
+            {"fieldName": "jsgcggfl", "equal": "01", "notEqual": None, "equalList": None, "notEqualList": None, "isLike": True, "likeType": 2},
+        ),
+    }
+
+
+class YantaiGgzy(_JiangsuEpointBase):
+    """烟台市公共资源交易网（Epoint ES 检索与正文；已验证政府采购采购/结果公告频道）。"""
+
+    source_id = "yantai-ggzy"
+    origin = "https://ggzyjy.yantai.gov.cn"
+    cnum = "001"
+    page_size = 15
+    detail_prefix = "/jyxx"
+    time_field = "webdate"
+    sort_field = "webdate"
+    date_fields = ("webdate", "infodate", "showdate")
+    body_class_tokens = ("txt-content", "com-detail-content")
+    always_prepend_heading = True
+    strip_extra_xpaths = (
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' stage ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' result-notice ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' progress ')]",
+    )
+    heading_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' com-detail-content ')]//h2",
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' com-detail-content ')]//h1",
+        "//h1",
+        "//h2",
+    )
+    info_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' sub-title ')]",
+        "//*[self::div or self::p][contains(.,'发布时间') and string-length(normalize-space(.)) < 220]",
+    )
+    channel_categories = {
+        "gp-tenders": "003002002",
+        "gp-awards": "003002004",
+    }
+
+
+class ZhangzhouGgzy(_JiangsuEpointBase):
+    """漳州市工程项目交易中心（Epoint ES 检索与正文）。"""
+
+    source_id = "zhangzhou-ggzy"
+    origin = "https://gcjyzx.zhangzhou.gov.cn"
+    cnum = "001"
+    page_size = 15
+    detail_prefix = "/gcxx"
+    time_field = "webdate"
+    sort_field = "webdate"
+    date_fields = ("webdate", "infodate", "showdate")
+    body_class_tokens = ("content-main", "content")
+    always_prepend_heading = True
+    strip_extra_xpaths = (
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' link ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' chain ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' progress ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' link-info ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' article-fj ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' attachment-list ')]",
+        ".//div[contains(concat(' ', normalize-space(@class), ' '), ' font ')]",
+    )
+    heading_xpaths = (
+        "//*[self::h1 or self::h2 or self::h3 or self::div or self::p][contains(concat(' ', normalize-space(@class), ' '), ' title ') and (contains(.,'公告') or contains(.,'公示')) and not(contains(.,'区块链'))]",
+        "//*[self::h1 or self::h2 or self::h3 or self::div or self::p][contains(concat(' ', normalize-space(@class), ' '), ' title ') and not(contains(.,'区块链')) and string-length(normalize-space(.)) > 6]",
+        "//h2[(contains(.,'公告') or contains(.,'公示')) and not(contains(.,'发布公告')) and not(normalize-space(.)='招标公告') and not(normalize-space(.)='中标结果公示') and not(normalize-space(.)='中标候选人公示') and string-length(normalize-space(.)) > 8]",
+        "//h1",
+        "//h3[not(contains(.,'区块链')) and string-length(normalize-space(.)) > 6]",
+    )
+    info_xpaths = (
+        "//*[self::div or self::p][contains(.,'发布时间') and string-length(normalize-space(.)) < 220]",
+    )
+    channel_categories = {
+        "works-tenders": "001001001",
+    }
+
+
 jiangsu_ggzy_html = JiangsuGgzy().to_html
 changzhou_ggzy_html = ChangzhouGgzy().to_html
 zhejiang_ggzy_html = ZhejiangGgzy().to_html
+guangzhou_ggzy_html = GuangzhouGgzy().to_html
+yantai_ggzy_html = YantaiGgzy().to_html
+zhangzhou_ggzy_html = ZhangzhouGgzy().to_html

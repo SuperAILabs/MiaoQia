@@ -260,3 +260,28 @@ sources:
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:NanjingGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+  - source_id: guangzhou-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.jiangsu_epoint:GuangzhouGgzy
+    access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 3}
+  - source_id: yantai-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.jiangsu_epoint:YantaiGgzy
+    access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 3}
+  - source_id: zhangzhou-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ZhangzhouGgzy
+    access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 3}
+  - source_id: sanming-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.soe_and_north_html:SanmingGgzy
+    access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 3}
+  - source_id: wuhan-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.soe_and_north_html:WuhanGgzy
+    access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 3}

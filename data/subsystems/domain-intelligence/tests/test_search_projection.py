@@ -1188,9 +1188,14 @@ def test_wave4a_effective_region_fallback_and_go_python_parity():
     assert "canon.EffectiveRegionCode(" in go_src
     assert "var sourceFallbackRegion = map[" not in go_src
     assert SOURCE_FALLBACK_REGION == load_bundle()["regions"]["source_fallback_regions"]
-    assert len(SOURCE_FALLBACK_REGION) == 40
+    assert len(SOURCE_FALLBACK_REGION) == 45
     assert effective_region_code({"rights_tags": ["public:fudan-cggg"]}) == "310000"
     assert effective_region_code({"rights_tags": ["public:nanjing-ggzy"]}) == "320100"
+    assert effective_region_code({"rights_tags": ["public:guangzhou-ggzy"]}) == "440100"
+    assert effective_region_code({"rights_tags": ["public:yantai-ggzy"]}) == "370600"
+    assert effective_region_code({"rights_tags": ["public:zhangzhou-ggzy"]}) == "350600"
+    assert effective_region_code({"rights_tags": ["public:sanming-ggzy"]}) == "350400"
+    assert effective_region_code({"rights_tags": ["public:wuhan-ggzy"]}) == "420100"
     for nat in (
         "national-public-resources", "ccgp-central-public-tenders", "bfjsjt-tender",
         "crccep-bidding-mat", "m2-bid-list", "cncecyc-ywgg1gc", "cotenders-news",
