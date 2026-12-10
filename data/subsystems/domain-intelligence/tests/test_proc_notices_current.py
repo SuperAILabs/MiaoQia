@@ -765,3 +765,110 @@ def test_wave14c_migration_0009_persists_brands_column(pg_factory):
         assert isinstance(brands, list) and "迈瑞" in brands
     finally:
         dom_db.close()
+
+
+def test_wave15h_repair_fact_money_fields_and_queries_roundtrip(pg_factory):
+    from miaoqia.acquisition.api import SourceInput
+    from miaoqia.domain_intelligence.api import Basis
+    from miaoqia.domain_intelligence.application import requirements
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.domain.notice_projection import repair_fact_money_fields
+    from miaoqia.evidence.api.provenance import Closure
+    from miaoqia.sdk.derivation import fingerprint
+
+    # Pure helper: repairs all 6 malformed-zero forms while keeping genuine 0 fee untouched.
+    sample = {
+        "document_fee": {"value": "0", "currency": "CNY", "raw": "本招标文件售价为人民币0元/包件，平台使用费人民币400元/包件。"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "budget": {"value": "0", "currency": "CNY", "raw": "33060000\n.00元"},
+                "bid_results": [
+                    {"id": "bdr_1", "price": {"value": "0", "currency": "CNY", "raw": "925047800 .00元"}},
+                    {"id": "bdr_2", "price": {"value": "0", "currency": "CNY", "raw": "210000. 00 元"}},
+                    {"id": "bdr_3", "price": {"value": "0", "currency": "CNY", "raw": "53000.0\n0元"}},
+                    {"id": "bdr_4", "price": {"value": "0", "currency": "CNY", "raw": "472796.00.00元"}},
+                    {"id": "bdr_5", "price": {"value": "0", "currency": "CNY", "raw": "1260000.00.00元"}},
+                ],
+            }
+        ],
+    }
+    repaired = repair_fact_money_fields(sample)
+    assert repaired["document_fee"]["value"] == "0"
+    assert repaired["lots"][0]["budget"]["value"] == "33060000"
+    assert [r["price"]["value"] for r in repaired["lots"][0]["bid_results"]] == [
+        "925047800", "210000", "53000", "472796", "1260000",
+    ]
+    assert sample["lots"][0]["bid_results"][0]["price"]["value"] == "0"
+
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dsns["owner"])
+    try:
+        fact = _sample_award_fact(award_amount=None)
+        fact["notice_type"] = "candidate"
+        fact["id"] = ids.new("ntc")
+        fact["version"] = 1
+        fact["lots"] = [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "id": ids.new("bdr"),
+                        "stage": "candidate",
+                        "rank": 1,
+                        "bidder": {"name_raw": "测试联合体有限公司", "prov": _prov()},
+                        "price": {"value": "0", "currency": "CNY", "raw": "925047800 .00元", "prov": _prov()},
+                        "price_kind": "total",
+                    }
+                ],
+            }
+        ]
+        vh = fingerprint(fact)
+        closure = Closure(sources=(SourceInput("src-test", ("public:src-test",)),))
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, current_version, source_id, source_key, ordinal)
+                    VALUES (:id, 'INF-PROC', 'tendering.notice', 1, 'src-test', 'k-w15h-1', 1)
+                """),
+                {"id": fact["id"]},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags, observed_at, recorded_at)
+                    VALUES (:id, 1, CAST(:c AS jsonb), :vh, :s, :r, '1.3.0', '["/id"]'::jsonb, '["public:src-test"]'::jsonb, :obs, :rec)
+                """),
+                {
+                    "id": fact["id"], "c": json.dumps(fact), "vh": vh,
+                    "s": fact["snapshot_ref"], "r": fact["revision_ref"],
+                    "obs": fact["observed_at"], "rec": fact["recorded_at"],
+                },
+            )
+            requirements.put(conn, fact, closure)
+            upsert_proc_notice_current(conn, fact, source_id="src-test")
+            cand_cny = conn.execute(
+                text("SELECT candidate_rank1_amount_cny FROM dom_proc_notices_current WHERE fact_id = :fid"),
+                {"fid": fact["id"]},
+            ).scalar_one()
+        assert cand_cny == Decimal("925047800")
+
+        prov_stub = type(
+            "_Prov",
+            (),
+            {"resolve": staticmethod(lambda closure, deadline=None: (SourceInput("src-test", ("public:src-test",)),))},
+        )()
+        reader = Queries(
+            dom_db,
+            authorize=lambda groups, purpose: purpose == "interactive",
+            provenance=prov_stub,
+        )
+        with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "t1", "cell1", "interactive")):
+            got = reader.get_fact(fact["id"], Basis("current"))
+            assert got is not None
+            assert got.fact["lots"][0]["bid_results"][0]["price"]["value"] == "925047800"
+            batch = reader.prepare_read_batch([(fact["id"], 1)])
+            assert len(batch) == 1
+            assert batch[0][0]["lots"][0]["bid_results"][0]["price"]["value"] == "925047800"
+    finally:
+        dom_db.close()

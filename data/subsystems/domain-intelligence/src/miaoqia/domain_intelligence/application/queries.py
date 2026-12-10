@@ -23,6 +23,7 @@ from ..domain.notice_projection import (
     extract_search_metadata_fields,
     has_junk_project_code,
     is_junk_project_code,
+    repair_fact_money_fields,
     resolve_effective_published_at,
     sanitize_published_at,
 )
@@ -105,7 +106,7 @@ class Queries:
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             fact = self._select_fact(conn, fact_id, basis, version, deadline=deadline)
-            return FactRead(basis, fact) if fact is not None else None
+            return FactRead(basis, repair_fact_money_fields(fact)) if fact is not None else None
 
     def related_project_candidates(
         self,
@@ -466,7 +467,7 @@ class Queries:
                     raise ProvenanceIntegrityError("nonempty read has no source proof")
                 groups = [source.dto() for source in resolved]
                 resolved_by_closure[cache_key] = groups
-            out.append((fact, groups))
+            out.append((repair_fact_money_fields(fact), groups))
         return out
 
     def project_links_batch(self, items: list[dict], *, deadline=None) -> dict[str, dict]:

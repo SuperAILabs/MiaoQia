@@ -423,3 +423,19 @@ def test_regions_counties_defaults_uscc_and_junk_org():
         for part in parts:
             assert clean_org_name(part) == part
             assert split_consortium_orgs(part) == [part]
+
+    # Wave 15H: consortium role prefixes (联合体协办方/联合体方) and bare consortium labels (联合体施工/设计)
+    assert clean_org_name("联合体协办方:滁州市虹信工程监理有限公司") == "滁州市虹信工程监理有限公司"
+    assert split_consortium_orgs("联合体协办方:滁州市虹信工程监理有限公司") == ["滁州市虹信工程监理有限公司"]
+    assert clean_org_name("联合体方:福建省工大规划设计院有限公司") == "福建省工大规划设计院有限公司"
+    assert split_consortium_orgs("联合体方:福建省工大规划设计院有限公司") == ["福建省工大规划设计院有限公司"]
+    for bare_role in ("联合体施工", "联合体设计"):
+        assert is_junk_org(bare_role) is True
+        assert clean_org_name(bare_role) == ""
+        assert split_consortium_orgs(bare_role) == []
+    for legit_dept in (
+        "中国铁建投资集团有限公司广西鱼宜高速公路联合体工程总承包部",
+        "中铁十一局集团电务工程有限公司联合体沪昆铁路贵阳至昆明(成都局管段)改造工程项目经理部",
+    ):
+        assert clean_org_name(legit_dept) == legit_dept
+        assert split_consortium_orgs(legit_dept) == [legit_dept]

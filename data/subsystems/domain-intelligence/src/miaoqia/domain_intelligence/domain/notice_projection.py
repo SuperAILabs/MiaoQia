@@ -1079,7 +1079,57 @@ def _raw_money_text(obj: object) -> str:
     return str(obj.get("raw") or "") if isinstance(obj, dict) else ""
 
 
-_SPACED_DECIMAL_RE = re.compile(r"(?<=\d)\s*\.\s*(?=\d)")
+_MALFORMED_ZERO_DECIMAL_RE = re.compile(
+    r"(?<=\d)(?:\s+\.\s*(?=\d)|\.\s+(?=\d)|\.\d\r?\n[ \t]*(?=\d)|\.00\.00(?=\s*(?:亿元|万元|元|\(|（|$)))"
+)
+
+
+def _fmt_cny(v: Decimal) -> str:
+    s = format(v.normalize(), "f")
+    return s.rstrip("0").rstrip(".") or "0" if "." in s else s
+
+
+def repair_spaced_decimal_money(m: dict | None) -> dict | None:
+    """Repair malformed-zero CNY money dicts whose parsed value fell back to 0 (e.g. '925047800 .00元')."""
+    if not isinstance(m, dict) or m.get("currency") != "CNY" or not isinstance(m.get("raw"), str):
+        return m
+    try:
+        cur_val = Decimal(str(m.get("value")))
+    except (InvalidOperation, TypeError):
+        return m
+    if cur_val != Decimal(0) or not _MALFORMED_ZERO_DECIMAL_RE.search(m["raw"]):
+        return m
+    repaired = _cny_decimal(m)
+    if repaired is not None and repaired > Decimal(0):
+        return {**m, "value": _fmt_cny(repaired)}
+    return m
+
+
+def repair_fact_money_fields(obj: object) -> object:
+    """Copy-on-write repair of malformed-zero CNY money dicts anywhere inside a fact payload."""
+    if isinstance(obj, dict):
+        if "value" in obj and "currency" in obj and "raw" in obj:
+            repaired_leaf = repair_spaced_decimal_money(obj)
+            if repaired_leaf is not None and repaired_leaf is not obj:
+                return repaired_leaf
+        updated: dict | None = None
+        for k, v in obj.items():
+            nv = repair_fact_money_fields(v)
+            if nv is not v:
+                if updated is None:
+                    updated = dict(obj)
+                updated[k] = nv
+        return updated if updated is not None else obj
+    if isinstance(obj, list):
+        updated_list: list | None = None
+        for idx, item in enumerate(obj):
+            ni = repair_fact_money_fields(item)
+            if ni is not item:
+                if updated_list is None:
+                    updated_list = list(obj)
+                updated_list[idx] = ni
+        return updated_list if updated_list is not None else obj
+    return obj
 
 
 def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | None:
@@ -1099,7 +1149,7 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
             val = Decimal(raw.strip())
         except InvalidOperation:
             return None
-    if val == Decimal(0) and isinstance(raw_text, str) and _SPACED_DECIMAL_RE.search(raw_text):
+    if val == Decimal(0) and isinstance(raw_text, str) and _MALFORMED_ZERO_DECIMAL_RE.search(raw_text):
         from miaoqia.sdk.zh import parse_money
         repaired = parse_money(raw_text)
         if repaired is not None and repaired[1] == "CNY":

@@ -597,7 +597,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		`"lot_names^2"`,
 		`"item_names^2"`,
 		`"brands^2"`,
-		`"brands":{"operator":"and","query":"迈瑞"}`,
+		`"brands.raw":{"case_insensitive":true,"value":"迈瑞"}`,
 		`"match_phrase":{"requirements":"医疗器械经营许可证"}`,
 		`"sme_policies":{"operator":"and","query":"中小企业"}`,
 		`"term":{"semantic_tags.raw":"三甲医院"}`,
@@ -1515,8 +1515,8 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawBrandExp := string(dslBrandExp)
-	if !strings.Contains(rawBrandExp, `"query":"迈瑞"`) || !strings.Contains(rawBrandExp, `"query":"Mindray"`) {
-		t.Fatalf("expected Mindray brand query to expand canonically to 迈瑞, got %s", rawBrandExp)
+	if !strings.Contains(rawBrandExp, `"brands.raw":{"case_insensitive":true,"value":"迈瑞"}`) || !strings.Contains(rawBrandExp, `"brands.raw":{"case_insensitive":true,"value":"Mindray"}`) {
+		t.Fatalf("expected Mindray brand query to expand canonically to exact brands.raw clauses, got %s", rawBrandExp)
 	}
 	dslKylinBrand, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicNotice, Brand: "麒麟"}, false, nil))
 	if err != nil {
@@ -1586,6 +1586,22 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	}
 	if strings.Contains(string(dslNotOnly), `"迈瑞"`) {
 		t.Fatalf("expected NOT Mindray never to expand 迈瑞 anywhere in DSL, got %s", dslNotOnly)
+	}
+
+	// Wave 15H: Tier-A brand filter uses exact keyword matching on brands.raw to block CJK bigram collisions (大金 vs 人大金仓, 富士 vs 富士施乐).
+	for _, brand := range []string{"大金", "富士"} {
+		dslExact, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Kind: api.PublicNotice, Brand: brand}, false, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawExact := string(dslExact)
+		wantTerm := `"brands.raw":{"case_insensitive":true,"value":"` + brand + `"}`
+		if !strings.Contains(rawExact, wantTerm) {
+			t.Fatalf("expected %s brand query to include %s, got %s", brand, wantTerm, rawExact)
+		}
+		if strings.Contains(rawExact, `"match":{"brands":`) || strings.Contains(rawExact, `"item_specs"`) {
+			t.Fatalf("expected Tier-A brand query %s not to use analyzed brands or item_specs fallback, got %s", brand, rawExact)
+		}
 	}
 }
 

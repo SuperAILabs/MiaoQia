@@ -596,4 +596,15 @@ func TestPercolatorWave13CQueryTextAndStagesEvaluation(t *testing.T) {
 	if m, _ := p.MatchWatches(ctx, wrongStage); len(m) != 0 {
 		t.Fatalf("expected awarded stage to miss announced/candidate_published stages filter, got %#v", m)
 	}
+
+	// Wave 15H: Tier-A brand filter in percolator must use exact fold matching (no CJK substring collisions).
+	if matchExpandedBrandFilter([]string{"达梦", "人大金仓"}, "大金") {
+		t.Fatalf("expected 大金 not to substring-match 人大金仓")
+	}
+	if matchExpandedBrandFilter([]string{"富士施乐"}, "富士") {
+		t.Fatalf("expected 富士 not to substring-match 富士施乐")
+	}
+	if !matchExpandedBrandFilter([]string{"大金"}, "Daikin") {
+		t.Fatalf("expected Daikin alias to match exact 大金")
+	}
 }

@@ -45,6 +45,7 @@ from ..domain.notice_projection import (
     effective_region_code,
     has_junk_project_code,
     is_junk_project_code,
+    repair_spaced_decimal_money as _repair_spaced_decimal_money,
     sanitize_published_at,
 )
 from .clusters import resolve_buyer_uscc, upsert_buyer_alias
@@ -398,22 +399,6 @@ def _is_inflated_notice_budget_vs_lot(m: dict) -> bool:
     if _is_pure_ancillary_title(title) and nb >= lb * Decimal("2"):
         return True
     return nb >= lb * Decimal("10")
-
-
-def _repair_spaced_decimal_money(m: dict | None) -> dict | None:
-    """Repair spaced-decimal CNY money dicts whose parsed value fell back to 0 (e.g. '925047800 .00元')."""
-    if not isinstance(m, dict) or m.get("currency") != "CNY" or not isinstance(m.get("raw"), str):
-        return m
-    try:
-        cur_val = Decimal(str(m.get("value")))
-    except (InvalidOperation, TypeError):
-        return m
-    if cur_val != Decimal(0):
-        return m
-    repaired = _cny_decimal(m)
-    if repaired is not None and repaired > Decimal(0):
-        return {**m, "value": _format_decimal_str(repaired)}
-    return m
 
 
 def _valid_member_pub_dt(m: dict) -> datetime | None:

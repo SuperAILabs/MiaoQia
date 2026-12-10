@@ -666,9 +666,7 @@ func buildBrandFilterClause(raw string) map[string]any {
 	allowItemSpecsFallback := !IsTierABrand(raw)
 	should := make([]any, 0, len(terms)*2)
 	for _, t := range terms {
-		should = append(should,
-			map[string]any{"match": map[string]any{"brands": map[string]any{"query": t, "operator": "and"}}},
-		)
+		should = append(should, termCaseInsensitive("brands.raw", t))
 		if allowItemSpecsFallback && (strings.ToLower(ToHalfwidthASCII(t)) == rawLow || !IsAmbiguousShortASCIIAlias(t)) {
 			should = append(should,
 				map[string]any{"match_phrase": map[string]any{"item_specs": map[string]any{"query": t}}},

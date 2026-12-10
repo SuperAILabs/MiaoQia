@@ -992,8 +992,9 @@ func anyCategoryMatch(rules, values []string) bool {
 }
 
 func anyEqualFold(candidates []string, target string) bool {
+	targetNorm := strings.TrimSpace(ToHalfwidthASCII(target))
 	for _, c := range candidates {
-		if strings.EqualFold(strings.TrimSpace(c), target) {
+		if strings.EqualFold(strings.TrimSpace(ToHalfwidthASCII(c)), targetNorm) {
 			return true
 		}
 	}
@@ -1102,6 +1103,14 @@ func matchExpandedBrandFilter(brands []string, want string) bool {
 	add(ToHalfwidthASCII(trimmed))
 	for _, a := range ExpandBrandAliases(trimmed, false) {
 		add(a)
+	}
+	if IsTierABrand(trimmed) {
+		for _, t := range terms {
+			if anyEqualFold(brands, t) {
+				return true
+			}
+		}
+		return false
 	}
 	return anyTermMatchesSlice(brands, terms)
 }

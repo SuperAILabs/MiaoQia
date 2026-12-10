@@ -438,4 +438,31 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 			}
 		}
 	}
+
+	// Wave 15H: consortium role prefixes (联合体协办方/联合体方) and bare consortium labels (联合体施工/设计)
+	if got := CleanOrgName("联合体协办方:滁州市虹信工程监理有限公司"); got != "滁州市虹信工程监理有限公司" {
+		t.Errorf("CleanOrgName(联合体协办方) = %q", got)
+	}
+	if got := SplitConsortiumOrgs("联合体协办方:滁州市虹信工程监理有限公司"); !slices.Equal(got, []string{"滁州市虹信工程监理有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(联合体协办方) = %v", got)
+	}
+	if got := CleanOrgName("联合体方:福建省工大规划设计院有限公司"); got != "福建省工大规划设计院有限公司" {
+		t.Errorf("CleanOrgName(联合体方) = %q", got)
+	}
+	if got := SplitConsortiumOrgs("联合体方:福建省工大规划设计院有限公司"); !slices.Equal(got, []string{"福建省工大规划设计院有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(联合体方) = %v", got)
+	}
+	for _, bare := range []string{"联合体施工", "联合体设计"} {
+		if !IsJunkOrg(bare) || CleanOrgName(bare) != "" || len(SplitConsortiumOrgs(bare)) != 0 {
+			t.Errorf("expected bare consortium role %q rejected", bare)
+		}
+	}
+	for _, legit := range []string{
+		"中国铁建投资集团有限公司广西鱼宜高速公路联合体工程总承包部",
+		"中铁十一局集团电务工程有限公司联合体沪昆铁路贵阳至昆明(成都局管段)改造工程项目经理部",
+	} {
+		if CleanOrgName(legit) != legit || !slices.Equal(SplitConsortiumOrgs(legit), []string{legit}) {
+			t.Errorf("legitimate consortium project dept altered: %q -> %q", legit, CleanOrgName(legit))
+		}
+	}
 }
