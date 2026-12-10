@@ -37,7 +37,8 @@ const (
 	publicSearchOwner    = "sea_public_owner"
 	publicSearchPrefix   = "MIAOQIA_PUBLIC_SEARCH_"
 
-	publicProjectorBinding = "search.PublicProjector"
+	publicProjectorBinding    = "search.PublicProjector"
+	publicSearchWarmupBinding = "search.PublicWarmup"
 )
 
 var publicGeneration = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -179,6 +180,7 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	env.Bindings.Provide(identityapi.SessionBinding, resolver)
 	env.Bindings.Provide(searchapi.PublicSearchBinding, searcher)
 	env.Bindings.Provide(searchapi.PublicAnalyticsBinding, analyzer)
+	env.Bindings.Provide(publicSearchWarmupBinding, index.Warmup)
 	return nil
 }
 
@@ -200,7 +202,15 @@ func publicSearchIndex(config func(string) string) (*search.PublicOpenSearch, er
 	if err != nil {
 		return nil, fmt.Errorf("public search OpenSearch credentials: %w", err)
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}, Timeout: 5 * time.Second}
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig:     tlsConfig,
+			MaxIdleConns:        32,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     90 * time.Second,
+		},
+		Timeout: 5 * time.Second,
+	}
 	return search.NewPublicOpenSearch(endpoint, config("NAMESPACE"), client)
 }
 

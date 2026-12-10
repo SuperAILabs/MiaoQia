@@ -35,7 +35,7 @@ func sanitizeProtocolErrorDetail(r *http.Request, err error) string {
 	case strings.Contains(msg, "section") && strings.Contains(path, "/v1/objects/org_"):
 		msg += "；organization 可用分区：registration, people, won_history, supplied_brands, procured_history, statistics, credit"
 	case strings.Contains(msg, "section"):
-		msg += "；procurement_project 可用分区：summary, lots, parent_projects, notice_timeline"
+		msg += "；procurement_project 可用分区：summary, lots, bid_schedule, eligibility, parent_projects, notice_timeline"
 	}
 	runes := []rune(msg)
 	if len(runes) > 360 {
@@ -134,7 +134,11 @@ func (s *Server) GetNoticeDetail(ctx context.Context, p gw.GetNoticeDetailParams
 }
 
 func (s *Server) LookupOrganizations(ctx context.Context, p gw.LookupOrganizationsParams) (*gw.OrganizationLookupResponse, error) {
-	out, err := s.Service.LookupOrganizations(ctx, p.Q.Or(""), p.Name.Or(""), p.Uscc.Or(""), p.Limit.Or(10))
+	q := p.Q.Or("")
+	if strings.TrimSpace(q) == "" {
+		q = p.Query.Or("")
+	}
+	out, err := s.Service.LookupOrganizations(ctx, q, p.Name.Or(""), p.Uscc.Or(""), p.Limit.Or(10))
 	if err != nil {
 		return nil, err
 	}

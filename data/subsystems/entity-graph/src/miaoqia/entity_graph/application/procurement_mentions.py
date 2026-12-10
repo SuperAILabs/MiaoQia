@@ -7,7 +7,7 @@ from sqlalchemy import Connection
 
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import expand_org_aliases
+from miaoqia.sdk.canon import classify_brand, expand_org_aliases
 
 from .canonical_aliases import record_unverified_brand_candidates
 from ..domain.canonical_aliases import normalize_alias_key
@@ -220,6 +220,59 @@ class OrganizationProfileReader:
                 out.append(alias)
         return out[:24]
 
+    @staticmethod
+    def _usable_contains_term(term: str) -> bool:
+        if len(term) < 2:
+            return False
+        if term.isascii() and len(term) <= 2:
+            return False
+        return True
+
+    @classmethod
+    def _expand_lookup_terms(cls, conn, surface: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Collect normalized exact aliases and <=6 safe contains patterns across canon org/brand maps and DB."""
+        exact_set: dict[str, None] = {}
+        contains_list: list[str] = []
+        contains_seen: set[str] = set()
+
+        def _add(raw: str | None) -> None:
+            if not isinstance(raw, str):
+                return
+            cleaned = raw.strip()
+            if not cleaned:
+                return
+            nv = normalize_org_name(cleaned)
+            if not nv or len(nv.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+                return
+            exact_set[nv] = None
+            if cls._usable_contains_term(nv) and nv not in contains_seen and len(contains_list) < 6:
+                contains_seen.add(nv)
+                contains_list.append(nv)
+
+        def _add_with_org_aliases(raw: str) -> None:
+            _add(raw)
+            for expanded in expand_org_aliases(raw):
+                _add(expanded)
+
+        _add_with_org_aliases(surface)
+        canon_brands: list[str] = []
+        for is_med in (True, False):
+            bcls = classify_brand(surface, is_medical=is_med)
+            if bcls.tier == "A" and bcls.canonical and bcls.canonical not in canon_brands:
+                canon_brands.append(bcls.canonical)
+                _add_with_org_aliases(bcls.canonical)
+
+        seen_alias_keys: set[str] = set()
+        for key_src in (surface, *canon_brands):
+            ak = normalize_alias_key("org", key_src)
+            if not ak or ak in seen_alias_keys:
+                continue
+            seen_alias_keys.add(ak)
+            for db_alias in store.list_org_aliases(conn, name_norm=ak):
+                _add(db_alias)
+
+        return tuple(exact_set.keys()), tuple(contains_list)
+
     def lookup_profiles(
         self,
         *,
@@ -236,32 +289,16 @@ class OrganizationProfileReader:
         if clean_uscc is None and not surface:
             return []
 
-        exact_set: dict[str, None] = {}
-        contains_norm: str | None = None
-        if surface and (clean_uscc is None or surface.upper() != clean_uscc):
-            norm_surface = normalize_org_name(surface)
-            if norm_surface and len(norm_surface.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                contains_norm = norm_surface
-                exact_set[norm_surface] = None
-            for expanded in expand_org_aliases(surface):
-                ne = normalize_org_name(expanded)
-                if ne and len(ne.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                    exact_set[ne] = None
-
+        use_surface = bool(surface and (clean_uscc is None or surface.upper() != clean_uscc))
         fetch_limit = max(limit * 3, 30)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            if contains_norm is not None:
-                alias_key = normalize_alias_key("org", surface)
-                for db_alias in store.list_org_aliases(conn, name_norm=alias_key):
-                    na = normalize_org_name(db_alias)
-                    if na and len(na.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                        exact_set[na] = None
+            exact_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), ())
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
-                exact_names=tuple(exact_set.keys()),
-                contains_query=contains_norm,
+                exact_names=exact_names,
+                contains_queries=contains_queries,
                 limit=fetch_limit,
             )
             if not profiles:
@@ -286,32 +323,16 @@ class OrganizationProfileReader:
         if clean_uscc is None and not surface:
             return [], {}
 
-        exact_set: dict[str, None] = {}
-        contains_norm: str | None = None
-        if surface and (clean_uscc is None or surface.upper() != clean_uscc):
-            norm_surface = normalize_org_name(surface)
-            if norm_surface and len(norm_surface.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                contains_norm = norm_surface
-                exact_set[norm_surface] = None
-            for expanded in expand_org_aliases(surface):
-                ne = normalize_org_name(expanded)
-                if ne and len(ne.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                    exact_set[ne] = None
-
+        use_surface = bool(surface and (clean_uscc is None or surface.upper() != clean_uscc))
         fetch_limit = max(limit * 3, 40)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            if contains_norm is not None:
-                alias_key = normalize_alias_key("org", surface)
-                for db_alias in store.list_org_aliases(conn, name_norm=alias_key):
-                    na = normalize_org_name(db_alias)
-                    if na and len(na.encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                        exact_set[na] = None
+            exact_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), ())
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
-                exact_names=tuple(exact_set.keys()),
-                contains_query=contains_norm,
+                exact_names=exact_names,
+                contains_queries=contains_queries,
                 limit=fetch_limit,
             )
             if not profiles:

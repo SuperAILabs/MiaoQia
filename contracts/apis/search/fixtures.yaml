@@ -108,6 +108,11 @@ fixtures:
   - name: 金额不能为负
     valid: false
     patch: [{op: add, path: /query/min_budget_cny, value: -1}]
+  - name: 允许省略page_size并按默认分页返回
+    valid: true
+    patch:
+    - op: remove
+      path: /page_size
   - name: 页大小越界
     valid: false
     patch: [{op: replace, path: /page_size, value: 51}]
@@ -266,6 +271,9 @@ fixtures:
   - name: 头部返回数量不能超过 30
     valid: false
     patch: [{op: add, path: /top_n, value: 31}]
+  - name: 金额字段支持cny后缀别名
+    valid: true
+    patch: [{op: add, path: /amount_field, value: effective_amount_cny}]
   - name: 不支持的金额聚合字段
     valid: false
     patch: [{op: add, path: /amount_field, value: invalid_field}]
@@ -432,6 +440,27 @@ fixtures:
     - op: add
       path: /region
       value: '330000'
+  - name: 订阅过滤支持检索字段别名与口径
+    valid: true
+    patch:
+    - op: add
+      path: /text
+      value: 彩超
+    - op: add
+      path: /project_stages
+      value: [announced, amended]
+    - op: add
+      path: /kind
+      value: notice
+    - op: add
+      path: /domain
+      value: INF-PROC
+    - op: add
+      path: /min_budget_cny
+      value: 100000
+    - op: add
+      path: /max_budget_cny
+      value: 2000000
   - name: 订阅过滤金额超限被拒绝
     valid: false
     patch: [{op: replace, path: /max_amount_cny, value: 50000000001}]
@@ -450,6 +479,18 @@ fixtures:
   cases:
   - name: 创建检索订阅请求合法
     valid: true
+  - name: 创建检索订阅支持enabled与排序分组字段
+    valid: true
+    patch:
+    - op: add
+      path: /enabled
+      value: false
+    - op: add
+      path: /sort
+      value: published_desc
+    - op: add
+      path: /group_by
+      value: project
   - name: 订阅名称不能为空
     valid: false
     patch: [{op: replace, path: /name, value: ''}]
@@ -466,6 +507,17 @@ fixtures:
   cases:
   - name: 暂停或重命名订阅请求合法
     valid: true
+  - name: 更新订阅支持enabled开关与排序字段
+    valid: true
+    patch:
+    - op: remove
+      path: /status
+    - op: add
+      path: /enabled
+      value: true
+    - op: add
+      path: /sort
+      value: deadline_asc
   - name: 无效订阅状态被拒绝
     valid: false
     patch: [{op: replace, path: /status, value: deleted}]

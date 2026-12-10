@@ -37,16 +37,16 @@ func NewPublicAnalyzer(index *PublicOpenSearch, authority api.PublicAuthority) (
 }
 
 func normalizeAnalyticsAmountField(field api.PublicAmountField) (api.PublicAmountField, string, bool) {
-	switch api.PublicAmountField(strings.ToLower(strings.TrimSpace(string(field)))) {
-	case "", api.PublicAmountEffective:
+	switch strings.ToLower(strings.TrimSpace(string(field))) {
+	case "", string(api.PublicAmountEffective), "effective_amount_cny":
 		return api.PublicAmountEffective, "effective_amount_cny", true
-	case api.PublicAmountBudget:
+	case string(api.PublicAmountBudget), "budget_cny":
 		return api.PublicAmountBudget, "budget_cny", true
-	case api.PublicAmountMaxPrice:
+	case string(api.PublicAmountMaxPrice), "max_price_cny":
 		return api.PublicAmountMaxPrice, "max_price_cny", true
-	case api.PublicAmountAward:
+	case string(api.PublicAmountAward), "award_amount_cny":
 		return api.PublicAmountAward, "award_amount_cny", true
-	case api.PublicAmountCandidateBid:
+	case string(api.PublicAmountCandidateBid), "candidate_rank1_amount_cny":
 		return api.PublicAmountCandidateBid, "candidate_rank1_amount_cny", true
 	default:
 		return "", "", false

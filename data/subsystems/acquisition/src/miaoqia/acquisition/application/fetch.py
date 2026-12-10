@@ -848,7 +848,9 @@ class Fetcher:
                 except ValueError as exc:
                     raise ObjectConflict(artifact_ref) from exc
                 if verified != response.body:
+                    del verified
                     raise ObjectConflict(artifact_ref)
+                del verified
         except (OSError, ObjectConflict) as exc:
             if self.spool is not None or durable:
                 raise _ArchiveDeferred("archive_object_conflict" if isinstance(exc, ObjectConflict)
@@ -972,9 +974,13 @@ class Fetcher:
             raise
         finally:
             run.attachment = None
-        self._archive_attachments(src, channel, ref, body, receipt, version, attached, staged, captures, run)
-        for capture in captures:
-            self._forget_capture(capture)
+        try:
+            self._archive_attachments(src, channel, ref, body, receipt, version, attached, staged, captures, run)
+        finally:
+            for capture in captures:
+                self._forget_capture(capture)
+            captures.clear()
+            staged.clear()
 
     def _download_attachment(self, src, ref, part, run, body_attempt_id) -> tuple[dict, _Receipt] | _Failure:
         if part.request is None:

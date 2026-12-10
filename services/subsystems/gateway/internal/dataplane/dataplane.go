@@ -38,6 +38,11 @@ type Reader interface {
 	GetFact(ctx context.Context, factID string, basis dataread.Basis, version *int, out any) error
 }
 
+// RelatedFactReader 是支持按 include_related=true 附带返回跨范围关联项目清单的可选扩展读取接口（*dataread.Client 实现）。
+type RelatedFactReader interface {
+	GetFactWithRelated(ctx context.Context, factID string, basis dataread.Basis, version *int, out any) error
+}
+
 // EvidenceReader 是 data-api 证据解析客户端端口（*dataread.Client 实现）。
 type EvidenceReader interface {
 	ReadEvidence(ctx context.Context, request dataapi.EvidenceRequest) (*dataapi.EvidenceRead, error)
@@ -256,10 +261,25 @@ type wireNoticeTemporal struct {
 	FirstObservedAt      string `json:"first_observed_at,omitempty"`
 }
 
+type wireRelatedProject struct {
+	ProjectID        string   `json:"project_id"`
+	RelationType     string   `json:"relation_type"`
+	Scope            string   `json:"scope"`
+	Title            string   `json:"title"`
+	Stage            string   `json:"stage"`
+	ProjectCode      string   `json:"project_code,omitempty"`
+	BuyerName        string   `json:"buyer_name,omitempty"`
+	BudgetCNY        *float64 `json:"budget_cny,omitempty"`
+	AwardAmountCNY   *float64 `json:"award_amount_cny,omitempty"`
+	FirstPublishedAt string   `json:"first_published_at,omitempty"`
+	EvidenceRef      string   `json:"evidence_ref,omitempty"`
+}
+
 type factRead struct {
-	Basis          wireBasis           `json:"basis"`
-	Fact           json.RawMessage     `json:"fact"`
-	NoticeTemporal *wireNoticeTemporal `json:"notice_temporal,omitempty"`
+	Basis           wireBasis            `json:"basis"`
+	Fact            json.RawMessage      `json:"fact"`
+	NoticeTemporal  *wireNoticeTemporal  `json:"notice_temporal,omitempty"`
+	RelatedProjects []wireRelatedProject `json:"related_projects,omitempty"`
 }
 
 type factMeta struct {
@@ -280,6 +300,7 @@ type fact struct {
 	raw      map[string]any
 	at       time.Time
 	temporal *wireNoticeTemporal
+	related  []wireRelatedProject
 }
 
 // 读取失败（不是“不存在”）：调用方对象页 503、分区 unavailable。
@@ -335,9 +356,8 @@ func pinned(b api.Basis, id string) (*int, error) {
 	return nil, nil
 }
 
-// read 读取一个事实并核对：响应口径与请求一致、事实标识与所问一致、版本与固定版本一致、记录时间不晚于记录截止时点。
-// 不存在（或按口径不可见）时返回 api.ErrNotFound。
-func (p PublicData) read(ctx context.Context, id string, basis dataread.Basis, version *int) (*fact, error) {
+// readFact 读取一个事实（可选附带关联项目）并核对：响应口径、事实标识、固定版本与记录截止时点。
+func (p PublicData) readFact(ctx context.Context, id string, basis dataread.Basis, version *int, includeRelated bool) (*fact, error) {
 	if p.Data == nil {
 		return nil, api.ErrNotWired
 	}
@@ -345,7 +365,17 @@ func (p PublicData) read(ctx context.Context, id string, basis dataread.Basis, v
 		return nil, err
 	}
 	var res *factRead
-	if err := p.Data.GetFact(ctx, id, basis, version, &res); err != nil {
+	var err error
+	if includeRelated {
+		if relReader, ok := p.Data.(RelatedFactReader); ok {
+			err = relReader.GetFactWithRelated(ctx, id, basis, version, &res)
+		} else {
+			err = p.Data.GetFact(ctx, id, basis, version, &res)
+		}
+	} else {
+		err = p.Data.GetFact(ctx, id, basis, version, &res)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if res == nil || len(res.Fact) == 0 || string(res.Fact) == "null" {
@@ -372,10 +402,16 @@ func (p PublicData) read(ctx context.Context, id string, basis dataread.Basis, v
 	if basis.RecordedCutoff != nil && at.After(*basis.RecordedCutoff) {
 		return nil, fmt.Errorf("%w：记录时间晚于记录截止时点", errInvalid)
 	}
-	return &fact{meta: meta, raw: raw, at: at, temporal: res.NoticeTemporal}, nil
+	return &fact{meta: meta, raw: raw, at: at, temporal: res.NoticeTemporal, related: res.RelatedProjects}, nil
 }
 
-func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact, error) {
+// read 读取一个事实并核对：响应口径与请求一致、事实标识与所问一致、版本与固定版本一致、记录时间不晚于记录截止时点。
+// 不存在（或按口径不可见）时返回 api.ErrNotFound。
+func (p PublicData) read(ctx context.Context, id string, basis dataread.Basis, version *int) (*fact, error) {
+	return p.readFact(ctx, id, basis, version, false)
+}
+
+func (p PublicData) projectFact(ctx context.Context, id string, b api.Basis, includeRelated bool) (*fact, error) {
 	if !ppID.MatchString(id) {
 		if strings.HasPrefix(id, "prj_") {
 			return nil, api.ErrNotWired // prj_ 投资项目实体图谱尚未接入
@@ -390,7 +426,7 @@ func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact,
 	if err != nil {
 		return nil, err
 	}
-	f, err := p.read(ctx, id, basis, version)
+	f, err := p.readFact(ctx, id, basis, version, includeRelated)
 	if err != nil {
 		return nil, err
 	}
@@ -398,6 +434,14 @@ func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact,
 		return nil, fmt.Errorf("%w：信息领域", errInvalid)
 	}
 	return f, nil
+}
+
+func (p PublicData) project(ctx context.Context, id string, b api.Basis) (*fact, error) {
+	return p.projectFact(ctx, id, b, false)
+}
+
+func (p PublicData) projectWithRelated(ctx context.Context, id string, b api.Basis) (*fact, error) {
+	return p.projectFact(ctx, id, b, true)
 }
 
 // Resolve 实现 api.PublicData。
@@ -562,7 +606,71 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	}
 	out := &api.SectionData{Basis: req.Basis, TimeAxis: "recorded", Items: []map[string]any{}}
 	if req.Section == "parent_projects" {
-		out.Status, out.ReasonCode = "not_connected", "entity_graph_not_connected"
+		f, err := p.projectWithRelated(ctx, req.Object.ID, req.Basis)
+		if err != nil {
+			return nil, err
+		}
+		out.AsOf = f.at
+		if len(f.related) == 0 {
+			out.Status, out.ReasonCode = "empty", "no_related_projects"
+			return out, nil
+		}
+		sortedRel := slices.Clone(f.related)
+		relRank := func(rt string) int {
+			switch rt {
+			case "parent_main":
+				return 0
+			case "child_ancillary":
+				return 1
+			case "sibling_scope":
+				return 2
+			case "same_approval_code":
+				return 3
+			default:
+				return 4
+			}
+		}
+		sort.SliceStable(sortedRel, func(i, j int) bool {
+			ri, rj := relRank(sortedRel[i].RelationType), relRank(sortedRel[j].RelationType)
+			if ri != rj {
+				return ri < rj
+			}
+			return sortedRel[i].ProjectID < sortedRel[j].ProjectID
+		})
+		all := make([]map[string]any, 0, len(sortedRel))
+		for _, r := range sortedRel {
+			entry := map[string]any{
+				"project_id":    r.ProjectID,
+				"relation_type": r.RelationType,
+				"scope":         r.Scope,
+				"title":         r.Title,
+				"stage":         r.Stage,
+			}
+			if r.ProjectCode != "" {
+				entry["project_code"] = r.ProjectCode
+			}
+			if r.BuyerName != "" {
+				entry["buyer_name"] = r.BuyerName
+			}
+			if r.BudgetCNY != nil {
+				entry["budget_cny"] = *r.BudgetCNY
+			}
+			if r.AwardAmountCNY != nil {
+				entry["award_amount_cny"] = *r.AwardAmountCNY
+			}
+			if r.FirstPublishedAt != "" {
+				entry["first_published_at"] = r.FirstPublishedAt
+			}
+			if r.EvidenceRef != "" {
+				entry["evidence_ref"] = r.EvidenceRef
+			}
+			all = append(all, entry)
+		}
+		items, next, err := page(all, req.Cursor, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		out.Status, out.Items, out.NextCursor = "ok", items, next
 		return out, nil
 	}
 	f, err := p.project(ctx, req.Object.ID, req.Basis)
@@ -576,12 +684,45 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		item := pick(f.raw, summaryFields)
 		item["id"], item["version"] = f.meta.ID, f.meta.Version
 		enrichSummaryFromLots(item, f.raw["lots"])
+		members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
+		if memErr != nil {
+			return nil, memErr
+		}
 		if shouldEnrichSummaryFromNoticeRefs(f.raw, item) {
-			if err := p.enrichSummaryFromNoticeRefs(ctx, req.Basis, f, item); err != nil {
+			if err := enrichSummaryFromNoticeRefsWithMembers(item, members); err != nil {
 				return nil, err
 			}
 		}
+		if brief := extractDecisionBrief(f, members); len(brief) > 0 {
+			item["decision_brief"] = brief
+		}
+		if sched := extractBidSchedule(f, members); len(sched) > 0 {
+			item["bid_schedule"] = sched
+		}
+		if elig := extractEligibility(f, members); len(elig) > 0 {
+			item["eligibility"] = elig
+		}
 		all = []map[string]any{item}
+	case "bid_schedule":
+		members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
+		if memErr != nil {
+			return nil, memErr
+		}
+		all = extractBidSchedule(f, members)
+		if len(all) == 0 {
+			out.Status, out.ReasonCode = "empty", "no_bid_schedule"
+			return out, nil
+		}
+	case "eligibility":
+		members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
+		if memErr != nil {
+			return nil, memErr
+		}
+		all = extractEligibility(f, members)
+		if len(all) == 0 {
+			out.Status, out.ReasonCode = "empty", "no_eligibility_requirements"
+			return out, nil
+		}
 	case "lots":
 		lots, _ := f.raw["lots"].([]any)
 		for _, l := range lots {
@@ -1230,15 +1371,48 @@ func shouldEnrichSummaryFromNoticeRefs(raw map[string]any, item map[string]any) 
 	}
 }
 
-func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis, f *fact, item map[string]any) error {
+func (p PublicData) readProjectMembersIfPresent(ctx context.Context, b api.Basis, f *fact) ([]*fact, error) {
+	if f == nil {
+		return nil, nil
+	}
+	rawRefs, hasRefs := f.raw["notice_refs"]
+	if !hasRefs || rawRefs == nil {
+		return nil, nil
+	}
 	refs, err := refsOf(f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	basis, err := toWire(b)
 	if err != nil {
+		return nil, err
+	}
+	members := make([]*fact, 0, len(refs))
+	for _, r := range refs {
+		n, err := p.read(ctx, r.ID, basis, &r.Version)
+		if err != nil {
+			if errors.Is(err, api.ErrNotFound) {
+				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+			}
+			return nil, err
+		}
+		if n.meta.InfoDomain != procDomain {
+			return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
+		}
+		members = append(members, n)
+	}
+	return members, nil
+}
+
+func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis, f *fact, item map[string]any) error {
+	members, err := p.readProjectMembersIfPresent(ctx, b, f)
+	if err != nil {
 		return err
 	}
+	return enrichSummaryFromNoticeRefsWithMembers(item, members)
+}
+
+func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact) error {
 	var winners []any
 	winnerIdxByName := map[string]int{}
 	seenWinIDs := map[string]bool{}
@@ -1265,18 +1439,8 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 		return strings.TrimSpace(cur) + "|" + trimmedVal
 	}
 
-	for i := len(refs) - 1; i >= 0; i-- {
-		r := refs[i]
-		n, err := p.read(ctx, r.ID, basis, &r.Version)
-		if err != nil {
-			if errors.Is(err, api.ErrNotFound) {
-				return fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
-			}
-			return err
-		}
-		if n.meta.InfoDomain != procDomain {
-			return fmt.Errorf("%w：公告信息领域", errInvalid)
-		}
+	for i := len(members) - 1; i >= 0; i-- {
+		n := members[i]
 		if _, hasMP := item["max_price"]; !hasMP {
 			if mp, ok := n.raw["max_price"].(map[string]any); ok {
 				item["max_price"] = mp
@@ -1427,6 +1591,417 @@ func (p PublicData) enrichSummaryFromNoticeRefs(ctx context.Context, b api.Basis
 	return nil
 }
 
+func extractDecisionBrief(f *fact, members []*fact) map[string]any {
+	out := map[string]any{}
+	pickBrief := func(raw map[string]any, noticeID string) bool {
+		db, ok := raw["decision_brief"].(map[string]any)
+		if !ok {
+			return false
+		}
+		sum, _ := db["summary"].(string)
+		if strings.TrimSpace(sum) == "" {
+			return false
+		}
+		out["summary"] = strings.TrimSpace(sum)
+		if prov, ok := db["prov"]; ok && prov != nil {
+			out["prov"] = prov
+		}
+		if noticeID != "" {
+			out["source_notice_id"] = noticeID
+		}
+		return true
+	}
+	if !pickBrief(f.raw, "") {
+		// Prefer latest amendment/tender decision_brief, then any member notice.
+		for _, wantType := range []string{"amendment", "tender", ""} {
+			matched := false
+			for i := len(members) - 1; i >= 0; i-- {
+				m := members[i]
+				if m == nil {
+					continue
+				}
+				nt, _ := m.raw["notice_type"].(string)
+				if wantType != "" && nt != wantType {
+					continue
+				}
+				if pickBrief(m.raw, m.meta.ID) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+	}
+	if fs, ok := f.raw["funding_source"].(map[string]any); ok {
+		out["funding_source"] = fs
+	} else {
+		for i := len(members) - 1; i >= 0; i-- {
+			if members[i] == nil {
+				continue
+			}
+			if fs, ok := members[i].raw["funding_source"].(map[string]any); ok {
+				out["funding_source"] = fs
+				break
+			}
+		}
+	}
+	if am, ok := f.raw["amendment"].(map[string]any); ok {
+		out["amendment"] = am
+	} else {
+		for i := len(members) - 1; i >= 0; i-- {
+			if members[i] == nil {
+				continue
+			}
+			if am, ok := members[i].raw["amendment"].(map[string]any); ok {
+				out["amendment"] = am
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func extractBidSchedule(f *fact, members []*fact) []map[string]any {
+	type schedRow struct {
+		item   map[string]any
+		atTime time.Time
+		hasAt  bool
+		key    string
+	}
+	rows := map[string]schedRow{}
+	addDeadline := func(ddlMap map[string]any, lotKey, lotName, noticeID, noticeType string, conds map[string]any) {
+		dtype, _ := ddlMap["type"].(string)
+		dtype = strings.TrimSpace(dtype)
+		if dtype == "" {
+			return
+		}
+		atObj := ddlMap["at"]
+		if atObj == nil {
+			return
+		}
+		atTime, okTime := parseGatewayInstant(atObj)
+		if !okTime {
+			if str, ok := atObj.(string); ok {
+				if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(str)); err == nil {
+					atTime, okTime = parsed.UTC(), true
+				}
+			}
+		}
+		atKey := fmt.Sprint(atObj)
+		if mAt, ok := atObj.(map[string]any); ok {
+			if v, ok := mAt["value"].(string); ok {
+				atKey = strings.TrimSpace(v)
+			}
+		} else if sAt, ok := atObj.(string); ok {
+			atKey = strings.TrimSpace(sAt)
+		}
+		dedupeKey := dtype + "|" + atKey + "|" + lotKey
+		item := map[string]any{
+			"type": dtype,
+			"at":   atObj,
+		}
+		if lotKey != "" {
+			item["lot_key"] = lotKey
+		}
+		if lotName != "" {
+			item["lot_name"] = lotName
+		}
+		if noticeID != "" {
+			item["notice_id"] = noticeID
+		}
+		if noticeType != "" {
+			item["notice_type"] = noticeType
+		}
+		if conds != nil {
+			switch dtype {
+			case "doc_sale_start", "doc_sale_end":
+				if da, ok := conds["document_access"].(map[string]any); ok {
+					item["document_access"] = da
+				}
+			case "bid_submission":
+				if sp, ok := conds["submission_place"].(map[string]any); ok {
+					item["submission_place"] = sp
+				}
+			case "bid_opening":
+				if op, ok := conds["opening_place"].(map[string]any); ok {
+					item["opening_place"] = op
+				}
+			}
+		}
+		if existing, exists := rows[dedupeKey]; exists {
+			if _, hasNID := existing.item["notice_id"]; !hasNID && noticeID != "" {
+				existing.item["notice_id"] = noticeID
+			}
+			if _, hasNT := existing.item["notice_type"]; !hasNT && noticeType != "" {
+				existing.item["notice_type"] = noticeType
+			}
+			if _, hasLN := existing.item["lot_name"]; !hasLN && lotName != "" {
+				existing.item["lot_name"] = lotName
+			}
+			for _, k := range []string{"document_access", "submission_place", "opening_place"} {
+				if _, ok := existing.item[k]; !ok {
+					if v, ok2 := item[k]; ok2 {
+						existing.item[k] = v
+					}
+				}
+			}
+			return
+		}
+		rows[dedupeKey] = schedRow{item: item, atTime: atTime, hasAt: okTime, key: dedupeKey}
+	}
+	collectFromRaw := func(raw map[string]any, noticeID, noticeType string) {
+		if raw == nil {
+			return
+		}
+		topConds, _ := raw["conditions"].(map[string]any)
+		if topDDLs, ok := raw["deadlines"].([]any); ok {
+			for _, dr := range topDDLs {
+				if dm, ok := dr.(map[string]any); ok {
+					addDeadline(dm, "", "", noticeID, noticeType, topConds)
+				}
+			}
+		}
+		lots, _ := raw["lots"].([]any)
+		for _, lr := range lots {
+			lot, ok := lr.(map[string]any)
+			if !ok {
+				continue
+			}
+			lk, _ := lot["lot_key"].(string)
+			ln := ""
+			if nm, ok := lot["name"].(map[string]any); ok {
+				ln, _ = nm["value"].(string)
+			}
+			lConds, _ := lot["conditions"].(map[string]any)
+			if lConds == nil {
+				lConds = topConds
+			}
+			ddls, _ := lot["deadlines"].([]any)
+			for _, dr := range ddls {
+				if dm, ok := dr.(map[string]any); ok {
+					addDeadline(dm, lk, strings.TrimSpace(ln), noticeID, noticeType, lConds)
+				}
+			}
+		}
+	}
+	collectFromRaw(f.raw, "", "")
+	for _, m := range members {
+		if m == nil {
+			continue
+		}
+		nt, _ := m.raw["notice_type"].(string)
+		collectFromRaw(m.raw, m.meta.ID, nt)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	list := make([]schedRow, 0, len(rows))
+	for _, r := range rows {
+		list = append(list, r)
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].hasAt != list[j].hasAt {
+			return list[i].hasAt
+		}
+		if list[i].hasAt && !list[i].atTime.Equal(list[j].atTime) {
+			return list[i].atTime.Before(list[j].atTime)
+		}
+		return list[i].key < list[j].key
+	})
+	out := make([]map[string]any, 0, len(list))
+	for _, r := range list {
+		out = append(out, r.item)
+	}
+	return out
+}
+
+func extractEligibility(f *fact, members []*fact) []map[string]any {
+	byLot := map[string]map[string]any{}
+	lotOrder := []string{}
+	ensureLot := func(lotKey, lotName string) map[string]any {
+		key := lotKey
+		if key == "" {
+			key = "1"
+		}
+		entry, ok := byLot[key]
+		if !ok {
+			entry = map[string]any{"lot_key": key}
+			byLot[key] = entry
+			lotOrder = append(lotOrder, key)
+		}
+		if lotName != "" {
+			if _, hasName := entry["lot_name"]; !hasName {
+				entry["lot_name"] = lotName
+			}
+		}
+		return entry
+	}
+	absorbLot := func(lot map[string]any) {
+		lk, _ := lot["lot_key"].(string)
+		ln := ""
+		if nm, ok := lot["name"].(map[string]any); ok {
+			ln, _ = nm["value"].(string)
+		}
+		hasSignal := false
+		reqs, _ := lot["requirements"].([]any)
+		if len(reqs) > 0 {
+			hasSignal = true
+		}
+		if _, ok := lot["consortium_allowed"].(bool); ok {
+			hasSignal = true
+		}
+		if _, ok := lot["authorization_required"].(bool); ok {
+			hasSignal = true
+		}
+		if _, ok := lot["bid_bond"].(map[string]any); ok {
+			hasSignal = true
+		}
+		if _, ok := lot["document_fee"].(map[string]any); ok {
+			hasSignal = true
+		}
+		if _, ok := lot["bond_guarantee_accepted"].(bool); ok {
+			hasSignal = true
+		}
+		if _, ok := lot["evaluation_method"]; ok {
+			hasSignal = true
+		}
+		conds, _ := lot["conditions"].(map[string]any)
+		if conds != nil {
+			for _, ck := range []string{"sme_policy", "consortium_terms", "imported_products", "agent_participation"} {
+				if _, ok := conds[ck]; ok {
+					hasSignal = true
+					break
+				}
+			}
+		}
+		if !hasSignal {
+			return
+		}
+		entry := ensureLot(lk, strings.TrimSpace(ln))
+		if len(reqs) > 0 {
+			existingReqs, _ := entry["requirements"].([]any)
+			seenText := map[string]bool{}
+			for _, er := range existingReqs {
+				if rm, ok := er.(map[string]any); ok {
+					if tx, ok := rm["text"].(map[string]any); ok {
+						if tv, _ := tx["value"].(string); tv != "" {
+							seenText[tv] = true
+						}
+					}
+				}
+			}
+			for _, rr := range reqs {
+				if rm, ok := rr.(map[string]any); ok {
+					tv := ""
+					if tx, ok := rm["text"].(map[string]any); ok {
+						tv, _ = tx["value"].(string)
+					}
+					if tv != "" && seenText[tv] {
+						continue
+					}
+					if tv != "" {
+						seenText[tv] = true
+					}
+					existingReqs = append(existingReqs, rm)
+				}
+			}
+			if len(existingReqs) > 0 {
+				entry["requirements"] = existingReqs
+			}
+		}
+		if v, ok := lot["consortium_allowed"].(bool); ok {
+			if _, exists := entry["consortium_allowed"]; !exists {
+				entry["consortium_allowed"] = v
+			}
+		}
+		if v, ok := lot["authorization_required"].(bool); ok {
+			if _, exists := entry["authorization_required"]; !exists {
+				entry["authorization_required"] = v
+			}
+		} else if authReq, ok := dpLotAuthRequired(lot); ok {
+			if _, exists := entry["authorization_required"]; !exists {
+				entry["authorization_required"] = authReq
+			}
+		}
+		if v, ok := lot["bid_bond"].(map[string]any); ok {
+			if _, exists := entry["bid_bond"]; !exists {
+				entry["bid_bond"] = v
+			}
+		}
+		if v, ok := lot["document_fee"].(map[string]any); ok {
+			if _, exists := entry["document_fee"]; !exists {
+				entry["document_fee"] = v
+			}
+		}
+		if v, ok := lot["bond_guarantee_accepted"].(bool); ok {
+			if _, exists := entry["bond_guarantee_accepted"]; !exists {
+				entry["bond_guarantee_accepted"] = v
+			}
+		}
+		if v, ok := lot["evaluation_method"]; ok && v != nil {
+			if _, exists := entry["evaluation_method"]; !exists {
+				entry["evaluation_method"] = v
+			}
+		}
+		if conds != nil {
+			if pol, ok := conds["sme_policy"].(map[string]any); ok {
+				if rawPol, _ := pol["value"].(string); strings.TrimSpace(rawPol) != "" {
+					if cleaned := dpCleanSMEPolicy(rawPol); cleaned != "" {
+						if _, exists := entry["sme_policy"]; !exists {
+							entry["sme_policy"] = cleaned
+						}
+					}
+					if smeRes, ok := dpClassifySMEReserved(rawPol); ok {
+						if _, exists := entry["sme_reserved"]; !exists {
+							entry["sme_reserved"] = smeRes
+						}
+					}
+				}
+			}
+			for _, ck := range []string{"consortium_terms", "imported_products", "agent_participation"} {
+				if v, ok := conds[ck]; ok && v != nil {
+					if _, exists := entry[ck]; !exists {
+						entry[ck] = v
+					}
+				}
+			}
+		}
+	}
+	if lots, ok := f.raw["lots"].([]any); ok {
+		for _, lr := range lots {
+			if lm, ok := lr.(map[string]any); ok {
+				absorbLot(lm)
+			}
+		}
+	}
+	for i := len(members) - 1; i >= 0; i-- {
+		if members[i] == nil {
+			continue
+		}
+		if lots, ok := members[i].raw["lots"].([]any); ok {
+			for _, lr := range lots {
+				if lm, ok := lr.(map[string]any); ok {
+					absorbLot(lm)
+				}
+			}
+		}
+	}
+	if len(lotOrder) == 0 {
+		return nil
+	}
+	sort.Strings(lotOrder)
+	out := make([]map[string]any, 0, len(lotOrder))
+	for _, k := range lotOrder {
+		out = append(out, byLot[k])
+	}
+	return out
+}
+
 func refsOf(f *fact) ([]noticeRef, error) {
 	raw, ok := f.raw["notice_refs"]
 	if !ok {
@@ -1564,15 +2139,20 @@ func (p PublicData) resolveOrganization(ctx context.Context, id string, b api.Ba
 }
 
 func (p PublicData) LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, error) {
+	items, _, err := p.LookupOrganizationsDetailed(ctx, query, name, uscc, limit)
+	return items, err
+}
+
+func (p PublicData) LookupOrganizationsDetailed(ctx context.Context, query, name, uscc string, limit int) ([]api.OrganizationLookupItem, []api.BrandLookupMatch, error) {
 	if p.Data == nil {
-		return nil, api.ErrNotWired
+		return nil, nil, api.ErrNotWired
 	}
 	if err := requireUser(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reader, ok := p.Data.(dataread.OrganizationDossierReader)
 	if !ok {
-		return nil, api.ErrNotWired
+		return nil, nil, api.ErrNotWired
 	}
 	req := dataapi.OrganizationLookupRequest{}
 	if q := strings.TrimSpace(query); q != "" {
@@ -1590,9 +2170,9 @@ func (p PublicData) LookupOrganizations(ctx context.Context, query, name, uscc s
 	res, err := reader.LookupOrganizations(ctx, req)
 	if err != nil {
 		if isRouteNotWired(err) {
-			return nil, api.ErrNotWired
+			return nil, nil, api.ErrNotWired
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]api.OrganizationLookupItem, 0, len(res.Items))
 	for _, it := range res.Items {
@@ -1612,7 +2192,31 @@ func (p PublicData) LookupOrganizations(ctx context.Context, query, name, uscc s
 		}
 		out = append(out, entry)
 	}
-	return out, nil
+	var brands []api.BrandLookupMatch
+	if len(res.BrandMatches) > 0 {
+		brands = make([]api.BrandLookupMatch, 0, len(res.BrandMatches))
+		for _, bm := range res.BrandMatches {
+			entry := api.BrandLookupMatch{
+				Brand:       bm.Brand,
+				NoticeCount: bm.NoticeCount,
+			}
+			if ma, ok := bm.MatchedAlias.Get(); ok && strings.TrimSpace(ma) != "" {
+				entry.MatchedAlias = strings.TrimSpace(ma)
+			}
+			if lat, ok := bm.LatestAt.Get(); ok {
+				utc := lat.UTC()
+				entry.LatestAt = &utc
+			}
+			if sid, ok := bm.SampleNoticeID.Get(); ok && strings.TrimSpace(sid) != "" {
+				entry.SampleNoticeID = strings.TrimSpace(sid)
+			}
+			if len(bm.Categories) > 0 {
+				entry.Categories = slices.Clone(bm.Categories)
+			}
+			brands = append(brands, entry)
+		}
+	}
+	return out, brands, nil
 }
 
 func orgHistoryItemToMap(it dataapi.OrganizationHistoryItem) map[string]any {

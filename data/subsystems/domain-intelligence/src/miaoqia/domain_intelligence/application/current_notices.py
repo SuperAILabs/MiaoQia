@@ -31,13 +31,13 @@ def upsert_proc_notice_current(
             INSERT INTO dom_proc_notices_current (
                 fact_id, current_version, source_id, notice_type, trading_system, method,
                 procurement_category, title, project_code, project_id, project_stage, buyer_name, buyer_uscc,
-                winner_names, winner_usccs, categories, region_code, budget_cny, award_amount_cny,
+                winner_names, winner_usccs, categories, brands, region_code, budget_cny, award_amount_cny,
                 candidate_rank1_amount_cny, published_at, published_at_source, published_at_estimated,
                 first_observed_at, bid_submission_at, observed_at, recorded_at
             ) VALUES (
                 :fact_id, :current_version, :source_id, :notice_type, :trading_system, :method,
                 :procurement_category, :title, :project_code, :project_id, :project_stage, :buyer_name, :buyer_uscc,
-                :winner_names, :winner_usccs, :categories, :region_code, :budget_cny, :award_amount_cny,
+                :winner_names, :winner_usccs, :categories, :brands, :region_code, :budget_cny, :award_amount_cny,
                 :candidate_rank1_amount_cny, :published_at, :published_at_source, :published_at_estimated,
                 :first_observed_at, :bid_submission_at, :observed_at, :recorded_at
             )
@@ -61,6 +61,7 @@ def upsert_proc_notice_current(
                 winner_names         = EXCLUDED.winner_names,
                 winner_usccs         = EXCLUDED.winner_usccs,
                 categories           = EXCLUDED.categories,
+                brands               = EXCLUDED.brands,
                 region_code          = EXCLUDED.region_code,
                 budget_cny           = EXCLUDED.budget_cny,
                 award_amount_cny     = EXCLUDED.award_amount_cny,

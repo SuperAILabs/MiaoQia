@@ -3268,6 +3268,229 @@ func (s *BidResultPageItemsItemSubject) UnmarshalJSON(data []byte) error {
 }
 
 // Encode implements json.Marshaler.
+func (s *BrandLookupMatch) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *BrandLookupMatch) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("brand")
+		e.Str(s.Brand)
+	}
+	{
+		if s.MatchedAlias.Set {
+			e.FieldStart("matched_alias")
+			s.MatchedAlias.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("notice_count")
+		e.Int64(s.NoticeCount)
+	}
+	{
+		if s.LatestAt.Set {
+			e.FieldStart("latest_at")
+			s.LatestAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.SampleNoticeID.Set {
+			e.FieldStart("sample_notice_id")
+			s.SampleNoticeID.Encode(e)
+		}
+	}
+	{
+		if s.Categories != nil {
+			e.FieldStart("categories")
+			e.ArrStart()
+			for _, elem := range s.Categories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		e.FieldStart("rights_tags")
+		e.ArrStart()
+		for _, elem := range s.RightsTags {
+			e.Str(elem)
+		}
+		e.ArrEnd()
+	}
+}
+
+var jsonFieldsNameOfBrandLookupMatch = [7]string{
+	0: "brand",
+	1: "matched_alias",
+	2: "notice_count",
+	3: "latest_at",
+	4: "sample_notice_id",
+	5: "categories",
+	6: "rights_tags",
+}
+
+// Decode decodes BrandLookupMatch from json.
+func (s *BrandLookupMatch) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode BrandLookupMatch to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "brand":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.Brand = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "matched_alias":
+			if err := func() error {
+				s.MatchedAlias.Reset()
+				if err := s.MatchedAlias.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"matched_alias\"")
+			}
+		case "notice_count":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int64()
+				s.NoticeCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "latest_at":
+			if err := func() error {
+				s.LatestAt.Reset()
+				if err := s.LatestAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_at\"")
+			}
+		case "sample_notice_id":
+			if err := func() error {
+				s.SampleNoticeID.Reset()
+				if err := s.SampleNoticeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sample_notice_id\"")
+			}
+		case "categories":
+			if err := func() error {
+				s.Categories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "rights_tags":
+			requiredBitSet[0] |= 1 << 6
+			if err := func() error {
+				s.RightsTags = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.RightsTags = append(s.RightsTags, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rights_tags\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode BrandLookupMatch")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b01000101,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfBrandLookupMatch) {
+					name = jsonFieldsNameOfBrandLookupMatch[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *BrandLookupMatch) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *BrandLookupMatch) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *EvidenceRead) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -5925,12 +6148,23 @@ func (s *FactRead) encodeFields(e *jx.Encoder) {
 			s.NoticeTemporal.Encode(e)
 		}
 	}
+	{
+		if s.RelatedProjects != nil {
+			e.FieldStart("related_projects")
+			e.ArrStart()
+			for _, elem := range s.RelatedProjects {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfFactRead = [3]string{
+var jsonFieldsNameOfFactRead = [4]string{
 	0: "basis",
 	1: "fact",
 	2: "notice_temporal",
+	3: "related_projects",
 }
 
 // Decode decodes FactRead from json.
@@ -5971,6 +6205,23 @@ func (s *FactRead) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_temporal\"")
+			}
+		case "related_projects":
+			if err := func() error {
+				s.RelatedProjects = make([]RelatedProjectItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem RelatedProjectItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.RelatedProjects = append(s.RelatedProjects, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"related_projects\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -6049,12 +6300,19 @@ func (s *FactRequest) encodeFields(e *jx.Encoder) {
 		e.FieldStart("version")
 		s.Version.Encode(e)
 	}
+	{
+		if s.IncludeRelated.Set {
+			e.FieldStart("include_related")
+			s.IncludeRelated.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfFactRequest = [3]string{
+var jsonFieldsNameOfFactRequest = [4]string{
 	0: "fact_id",
 	1: "basis",
 	2: "version",
+	3: "include_related",
 }
 
 // Decode decodes FactRequest from json.
@@ -6097,6 +6355,16 @@ func (s *FactRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"version\"")
+			}
+		case "include_related":
+			if err := func() error {
+				s.IncludeRelated.Reset()
+				if err := s.IncludeRelated.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"include_related\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -11092,10 +11360,21 @@ func (s *OrganizationLookupRead) encodeFields(e *jx.Encoder) {
 		}
 		e.ArrEnd()
 	}
+	{
+		if s.BrandMatches != nil {
+			e.FieldStart("brand_matches")
+			e.ArrStart()
+			for _, elem := range s.BrandMatches {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfOrganizationLookupRead = [1]string{
+var jsonFieldsNameOfOrganizationLookupRead = [2]string{
 	0: "items",
+	1: "brand_matches",
 }
 
 // Decode decodes OrganizationLookupRead from json.
@@ -11124,6 +11403,23 @@ func (s *OrganizationLookupRead) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"items\"")
+			}
+		case "brand_matches":
+			if err := func() error {
+				s.BrandMatches = make([]BrandLookupMatch, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem BrandLookupMatch
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.BrandMatches = append(s.BrandMatches, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand_matches\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -12707,6 +13003,344 @@ func (s *QueryFactsRequest) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *QueryFactsRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *RelatedProjectItem) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *RelatedProjectItem) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("project_id")
+		e.Str(s.ProjectID)
+	}
+	{
+		e.FieldStart("relation_type")
+		s.RelationType.Encode(e)
+	}
+	{
+		e.FieldStart("scope")
+		e.Str(s.Scope)
+	}
+	{
+		e.FieldStart("title")
+		e.Str(s.Title)
+	}
+	{
+		e.FieldStart("stage")
+		e.Str(s.Stage)
+	}
+	{
+		if s.ProjectCode.Set {
+			e.FieldStart("project_code")
+			s.ProjectCode.Encode(e)
+		}
+	}
+	{
+		if s.BuyerName.Set {
+			e.FieldStart("buyer_name")
+			s.BuyerName.Encode(e)
+		}
+	}
+	{
+		if s.BudgetCny.Set {
+			e.FieldStart("budget_cny")
+			s.BudgetCny.Encode(e)
+		}
+	}
+	{
+		if s.AwardAmountCny.Set {
+			e.FieldStart("award_amount_cny")
+			s.AwardAmountCny.Encode(e)
+		}
+	}
+	{
+		if s.FirstPublishedAt.Set {
+			e.FieldStart("first_published_at")
+			s.FirstPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.EvidenceRef.Set {
+			e.FieldStart("evidence_ref")
+			s.EvidenceRef.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("rights_tags")
+		e.ArrStart()
+		for _, elem := range s.RightsTags {
+			e.Str(elem)
+		}
+		e.ArrEnd()
+	}
+}
+
+var jsonFieldsNameOfRelatedProjectItem = [12]string{
+	0:  "project_id",
+	1:  "relation_type",
+	2:  "scope",
+	3:  "title",
+	4:  "stage",
+	5:  "project_code",
+	6:  "buyer_name",
+	7:  "budget_cny",
+	8:  "award_amount_cny",
+	9:  "first_published_at",
+	10: "evidence_ref",
+	11: "rights_tags",
+}
+
+// Decode decodes RelatedProjectItem from json.
+func (s *RelatedProjectItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode RelatedProjectItem to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "project_id":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.ProjectID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_id\"")
+			}
+		case "relation_type":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.RelationType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"relation_type\"")
+			}
+		case "scope":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.Scope = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"scope\"")
+			}
+		case "title":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Str()
+				s.Title = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"title\"")
+			}
+		case "stage":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Str()
+				s.Stage = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"stage\"")
+			}
+		case "project_code":
+			if err := func() error {
+				s.ProjectCode.Reset()
+				if err := s.ProjectCode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_code\"")
+			}
+		case "buyer_name":
+			if err := func() error {
+				s.BuyerName.Reset()
+				if err := s.BuyerName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyer_name\"")
+			}
+		case "budget_cny":
+			if err := func() error {
+				s.BudgetCny.Reset()
+				if err := s.BudgetCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"budget_cny\"")
+			}
+		case "award_amount_cny":
+			if err := func() error {
+				s.AwardAmountCny.Reset()
+				if err := s.AwardAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"award_amount_cny\"")
+			}
+		case "first_published_at":
+			if err := func() error {
+				s.FirstPublishedAt.Reset()
+				if err := s.FirstPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"first_published_at\"")
+			}
+		case "evidence_ref":
+			if err := func() error {
+				s.EvidenceRef.Reset()
+				if err := s.EvidenceRef.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evidence_ref\"")
+			}
+		case "rights_tags":
+			requiredBitSet[1] |= 1 << 3
+			if err := func() error {
+				s.RightsTags = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.RightsTags = append(s.RightsTags, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rights_tags\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode RelatedProjectItem")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b00011111,
+		0b00001000,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfRelatedProjectItem) {
+					name = jsonFieldsNameOfRelatedProjectItem[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *RelatedProjectItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *RelatedProjectItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes RelatedProjectItemRelationType as json.
+func (s RelatedProjectItemRelationType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes RelatedProjectItemRelationType from json.
+func (s *RelatedProjectItemRelationType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode RelatedProjectItemRelationType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch RelatedProjectItemRelationType(v) {
+	case RelatedProjectItemRelationTypeParentMain:
+		*s = RelatedProjectItemRelationTypeParentMain
+	case RelatedProjectItemRelationTypeChildAncillary:
+		*s = RelatedProjectItemRelationTypeChildAncillary
+	case RelatedProjectItemRelationTypeSiblingScope:
+		*s = RelatedProjectItemRelationTypeSiblingScope
+	case RelatedProjectItemRelationTypeSameApprovalCode:
+		*s = RelatedProjectItemRelationTypeSameApprovalCode
+	default:
+		*s = RelatedProjectItemRelationType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s RelatedProjectItemRelationType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *RelatedProjectItemRelationType) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

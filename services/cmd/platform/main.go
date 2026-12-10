@@ -560,6 +560,19 @@ func serveAPI(ctx context.Context, log *slog.Logger, loaded []runtime.Module, en
 		}()
 		log.Info("监听", "addr", s.Addr)
 	}
+	for _, env := range envs {
+		if warmup, ok := runtime.Lookup[func(context.Context) error](env.Bindings, publicSearchWarmupBinding); ok {
+			go func(w func(context.Context) error) {
+				wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if err := w(wctx); err != nil {
+					log.Warn("OpenSearch 预热未就绪", "error", err)
+				} else {
+					log.Info("OpenSearch 预热完成")
+				}
+			}(warmup)
+		}
+	}
 	select {
 	case <-ctx.Done():
 	case err := <-errc:

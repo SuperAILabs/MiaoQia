@@ -119,7 +119,9 @@ services:
     env_file:
       - <<: *role-env
         path: ${MQ_DATA_PLANE_ENV_DIR:-./env}/acq-fetcher.env
-    environment: *spool-env
+    environment:
+      <<: *spool-env
+      MALLOC_ARENA_MAX: "2"
     volumes:
       - <<: *role-files
         source: ${MQ_DATA_PLANE_FILES_DIR:-./files}/acq-fetcher

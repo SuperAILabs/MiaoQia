@@ -33,15 +33,43 @@ func (s *CreateSavedSearchWatchRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Status.Set {
+			e.FieldStart("status")
+			s.Status.Encode(e)
+		}
+	}
+	{
+		if s.Enabled.Set {
+			e.FieldStart("enabled")
+			s.Enabled.Encode(e)
+		}
+	}
+	{
+		if s.Sort.Set {
+			e.FieldStart("sort")
+			s.Sort.Encode(e)
+		}
+	}
+	{
+		if s.GroupBy.Set {
+			e.FieldStart("group_by")
+			s.GroupBy.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("query")
 		s.Query.Encode(e)
 	}
 }
 
-var jsonFieldsNameOfCreateSavedSearchWatchRequest = [3]string{
+var jsonFieldsNameOfCreateSavedSearchWatchRequest = [7]string{
 	0: "name",
 	1: "description",
-	2: "query",
+	2: "status",
+	3: "enabled",
+	4: "sort",
+	5: "group_by",
+	6: "query",
 }
 
 // Decode decodes CreateSavedSearchWatchRequest from json.
@@ -75,8 +103,48 @@ func (s *CreateSavedSearchWatchRequest) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"description\"")
 			}
+		case "status":
+			if err := func() error {
+				s.Status.Reset()
+				if err := s.Status.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"status\"")
+			}
+		case "enabled":
+			if err := func() error {
+				s.Enabled.Reset()
+				if err := s.Enabled.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"enabled\"")
+			}
+		case "sort":
+			if err := func() error {
+				s.Sort.Reset()
+				if err := s.Sort.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sort\"")
+			}
+		case "group_by":
+			if err := func() error {
+				s.GroupBy.Reset()
+				if err := s.GroupBy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"group_by\"")
+			}
 		case "query":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
 				if err := s.Query.Decode(d); err != nil {
 					return err
@@ -95,7 +163,7 @@ func (s *CreateSavedSearchWatchRequest) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000101,
+		0b01000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -141,6 +209,98 @@ func (s *CreateSavedSearchWatchRequest) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes CreateSavedSearchWatchRequestGroupBy as json.
+func (s CreateSavedSearchWatchRequestGroupBy) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes CreateSavedSearchWatchRequestGroupBy from json.
+func (s *CreateSavedSearchWatchRequestGroupBy) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CreateSavedSearchWatchRequestGroupBy to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch CreateSavedSearchWatchRequestGroupBy(v) {
+	case CreateSavedSearchWatchRequestGroupByProject:
+		*s = CreateSavedSearchWatchRequestGroupByProject
+	case CreateSavedSearchWatchRequestGroupByNone:
+		*s = CreateSavedSearchWatchRequestGroupByNone
+	default:
+		*s = CreateSavedSearchWatchRequestGroupBy(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s CreateSavedSearchWatchRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CreateSavedSearchWatchRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CreateSavedSearchWatchRequestSort as json.
+func (s CreateSavedSearchWatchRequestSort) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes CreateSavedSearchWatchRequestSort from json.
+func (s *CreateSavedSearchWatchRequestSort) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CreateSavedSearchWatchRequestSort to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch CreateSavedSearchWatchRequestSort(v) {
+	case CreateSavedSearchWatchRequestSortRelevance:
+		*s = CreateSavedSearchWatchRequestSortRelevance
+	case CreateSavedSearchWatchRequestSortOpportunity:
+		*s = CreateSavedSearchWatchRequestSortOpportunity
+	case CreateSavedSearchWatchRequestSortResearch:
+		*s = CreateSavedSearchWatchRequestSortResearch
+	case CreateSavedSearchWatchRequestSortUrgent:
+		*s = CreateSavedSearchWatchRequestSortUrgent
+	case CreateSavedSearchWatchRequestSortHighValue:
+		*s = CreateSavedSearchWatchRequestSortHighValue
+	case CreateSavedSearchWatchRequestSortPublishedDesc:
+		*s = CreateSavedSearchWatchRequestSortPublishedDesc
+	case CreateSavedSearchWatchRequestSortBudgetDesc:
+		*s = CreateSavedSearchWatchRequestSortBudgetDesc
+	case CreateSavedSearchWatchRequestSortDeadlineAsc:
+		*s = CreateSavedSearchWatchRequestSortDeadlineAsc
+	default:
+		*s = CreateSavedSearchWatchRequestSort(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s CreateSavedSearchWatchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CreateSavedSearchWatchRequestSort) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes bool as json.
 func (o OptBool) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -172,6 +332,72 @@ func (s OptBool) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptBool) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CreateSavedSearchWatchRequestGroupBy as json.
+func (o OptCreateSavedSearchWatchRequestGroupBy) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes CreateSavedSearchWatchRequestGroupBy from json.
+func (o *OptCreateSavedSearchWatchRequestGroupBy) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptCreateSavedSearchWatchRequestGroupBy to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptCreateSavedSearchWatchRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptCreateSavedSearchWatchRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CreateSavedSearchWatchRequestSort as json.
+func (o OptCreateSavedSearchWatchRequestSort) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes CreateSavedSearchWatchRequestSort from json.
+func (o *OptCreateSavedSearchWatchRequestSort) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptCreateSavedSearchWatchRequestSort to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptCreateSavedSearchWatchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptCreateSavedSearchWatchRequestSort) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -811,6 +1037,39 @@ func (s *OptSavedSearchWatchQuery) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes SavedSearchWatchQueryKind as json.
+func (o OptSavedSearchWatchQueryKind) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes SavedSearchWatchQueryKind from json.
+func (o *OptSavedSearchWatchQueryKind) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptSavedSearchWatchQueryKind to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptSavedSearchWatchQueryKind) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptSavedSearchWatchQueryKind) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes SavedSearchWatchStatus as json.
 func (o OptSavedSearchWatchStatus) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -875,6 +1134,72 @@ func (s OptString) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptString) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes UpdateSavedSearchWatchRequestGroupBy as json.
+func (o OptUpdateSavedSearchWatchRequestGroupBy) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes UpdateSavedSearchWatchRequestGroupBy from json.
+func (o *OptUpdateSavedSearchWatchRequestGroupBy) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptUpdateSavedSearchWatchRequestGroupBy to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptUpdateSavedSearchWatchRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptUpdateSavedSearchWatchRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes UpdateSavedSearchWatchRequestSort as json.
+func (o OptUpdateSavedSearchWatchRequestSort) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes UpdateSavedSearchWatchRequestSort from json.
+func (o *OptUpdateSavedSearchWatchRequestSort) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptUpdateSavedSearchWatchRequestSort to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptUpdateSavedSearchWatchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptUpdateSavedSearchWatchRequestSort) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -1645,6 +1970,16 @@ func (s *PublicAnalyticsRequestAmountField) Decode(d *jx.Decoder) error {
 		*s = PublicAnalyticsRequestAmountFieldAward
 	case PublicAnalyticsRequestAmountFieldCandidateBid:
 		*s = PublicAnalyticsRequestAmountFieldCandidateBid
+	case PublicAnalyticsRequestAmountFieldEffectiveAmountCny:
+		*s = PublicAnalyticsRequestAmountFieldEffectiveAmountCny
+	case PublicAnalyticsRequestAmountFieldBudgetCny:
+		*s = PublicAnalyticsRequestAmountFieldBudgetCny
+	case PublicAnalyticsRequestAmountFieldMaxPriceCny:
+		*s = PublicAnalyticsRequestAmountFieldMaxPriceCny
+	case PublicAnalyticsRequestAmountFieldAwardAmountCny:
+		*s = PublicAnalyticsRequestAmountFieldAwardAmountCny
+	case PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny:
+		*s = PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny
 	default:
 		*s = PublicAnalyticsRequestAmountField(v)
 	}
@@ -5914,8 +6249,10 @@ func (s *PublicSearchRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
-		e.FieldStart("page_size")
-		e.Int(s.PageSize)
+		if s.PageSize.Set {
+			e.FieldStart("page_size")
+			s.PageSize.Encode(e)
+		}
 	}
 	{
 		if s.Cursor.Set {
@@ -5939,6 +6276,7 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 		return errors.New("invalid: unable to decode PublicSearchRequest to nil")
 	}
 	var requiredBitSet [1]uint8
+	s.setDefaults()
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -5973,11 +6311,9 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"group_by\"")
 			}
 		case "page_size":
-			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
-				v, err := d.Int()
-				s.PageSize = int(v)
-				if err != nil {
+				s.PageSize.Reset()
+				if err := s.PageSize.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -6004,7 +6340,7 @@ func (s *PublicSearchRequest) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00001001,
+		0b00000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -8311,9 +8647,55 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ProjectStages != nil {
+			e.FieldStart("project_stages")
+			e.ArrStart()
+			for _, elem := range s.ProjectStages {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ProjectStage.Set {
+			e.FieldStart("project_stage")
+			s.ProjectStage.Encode(e)
+		}
+	}
+	{
 		if s.QueryText.Set {
 			e.FieldStart("query_text")
 			s.QueryText.Encode(e)
+		}
+	}
+	{
+		if s.Text.Set {
+			e.FieldStart("text")
+			s.Text.Encode(e)
+		}
+	}
+	{
+		if s.Kind.Set {
+			e.FieldStart("kind")
+			s.Kind.Encode(e)
+		}
+	}
+	{
+		if s.Domain.Set {
+			e.FieldStart("domain")
+			s.Domain.Encode(e)
+		}
+	}
+	{
+		if s.MinBudgetCny.Set {
+			e.FieldStart("min_budget_cny")
+			s.MinBudgetCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxBudgetCny.Set {
+			e.FieldStart("max_budget_cny")
+			s.MaxBudgetCny.Encode(e)
 		}
 	}
 	{
@@ -8420,7 +8802,7 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSavedSearchWatchQuery = [34]string{
+var jsonFieldsNameOfSavedSearchWatchQuery = [41]string{
 	0:  "fact_types",
 	1:  "regions",
 	2:  "categories",
@@ -8439,22 +8821,29 @@ var jsonFieldsNameOfSavedSearchWatchQuery = [34]string{
 	15: "exclude_project_stages",
 	16: "stages",
 	17: "stage",
-	18: "query_text",
-	19: "consortium_allowed",
-	20: "sme_reserved",
-	21: "exclude_sme_reserved",
-	22: "title_keywords",
-	23: "methods",
-	24: "tags",
-	25: "region",
-	26: "category",
-	27: "notice_type",
-	28: "procurement_category",
-	29: "brand",
-	30: "buyer",
-	31: "winner",
-	32: "method",
-	33: "tag",
+	18: "project_stages",
+	19: "project_stage",
+	20: "query_text",
+	21: "text",
+	22: "kind",
+	23: "domain",
+	24: "min_budget_cny",
+	25: "max_budget_cny",
+	26: "consortium_allowed",
+	27: "sme_reserved",
+	28: "exclude_sme_reserved",
+	29: "title_keywords",
+	30: "methods",
+	31: "tags",
+	32: "region",
+	33: "category",
+	34: "notice_type",
+	35: "procurement_category",
+	36: "brand",
+	37: "buyer",
+	38: "winner",
+	39: "method",
+	40: "tag",
 }
 
 // Decode decodes SavedSearchWatchQuery from json.
@@ -8771,6 +9160,35 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"stage\"")
 			}
+		case "project_stages":
+			if err := func() error {
+				s.ProjectStages = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ProjectStages = append(s.ProjectStages, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stages\"")
+			}
+		case "project_stage":
+			if err := func() error {
+				s.ProjectStage.Reset()
+				if err := s.ProjectStage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
 		case "query_text":
 			if err := func() error {
 				s.QueryText.Reset()
@@ -8780,6 +9198,56 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"query_text\"")
+			}
+		case "text":
+			if err := func() error {
+				s.Text.Reset()
+				if err := s.Text.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"text\"")
+			}
+		case "kind":
+			if err := func() error {
+				s.Kind.Reset()
+				if err := s.Kind.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"kind\"")
+			}
+		case "domain":
+			if err := func() error {
+				s.Domain.Reset()
+				if err := s.Domain.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"domain\"")
+			}
+		case "min_budget_cny":
+			if err := func() error {
+				s.MinBudgetCny.Reset()
+				if err := s.MinBudgetCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_budget_cny\"")
+			}
+		case "max_budget_cny":
+			if err := func() error {
+				s.MaxBudgetCny.Reset()
+				if err := s.MaxBudgetCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_budget_cny\"")
 			}
 		case "consortium_allowed":
 			if err := func() error {
@@ -8982,6 +9450,50 @@ func (s *SavedSearchWatchQuery) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes SavedSearchWatchQueryKind as json.
+func (s SavedSearchWatchQueryKind) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes SavedSearchWatchQueryKind from json.
+func (s *SavedSearchWatchQueryKind) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SavedSearchWatchQueryKind to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch SavedSearchWatchQueryKind(v) {
+	case SavedSearchWatchQueryKindNotice:
+		*s = SavedSearchWatchQueryKindNotice
+	case SavedSearchWatchQueryKindChunk:
+		*s = SavedSearchWatchQueryKindChunk
+	case SavedSearchWatchQueryKindFact:
+		*s = SavedSearchWatchQueryKindFact
+	case SavedSearchWatchQueryKindEntity:
+		*s = SavedSearchWatchQueryKindEntity
+	default:
+		*s = SavedSearchWatchQueryKind(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SavedSearchWatchQueryKind) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SavedSearchWatchQueryKind) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes SavedSearchWatchStatus as json.
 func (s SavedSearchWatchStatus) Encode(e *jx.Encoder) {
 	e.Str(string(s))
@@ -9050,6 +9562,24 @@ func (s *UpdateSavedSearchWatchRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Enabled.Set {
+			e.FieldStart("enabled")
+			s.Enabled.Encode(e)
+		}
+	}
+	{
+		if s.Sort.Set {
+			e.FieldStart("sort")
+			s.Sort.Encode(e)
+		}
+	}
+	{
+		if s.GroupBy.Set {
+			e.FieldStart("group_by")
+			s.GroupBy.Encode(e)
+		}
+	}
+	{
 		if s.Query.Set {
 			e.FieldStart("query")
 			s.Query.Encode(e)
@@ -9057,11 +9587,14 @@ func (s *UpdateSavedSearchWatchRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfUpdateSavedSearchWatchRequest = [4]string{
+var jsonFieldsNameOfUpdateSavedSearchWatchRequest = [7]string{
 	0: "name",
 	1: "description",
 	2: "status",
-	3: "query",
+	3: "enabled",
+	4: "sort",
+	5: "group_by",
+	6: "query",
 }
 
 // Decode decodes UpdateSavedSearchWatchRequest from json.
@@ -9102,6 +9635,36 @@ func (s *UpdateSavedSearchWatchRequest) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"status\"")
 			}
+		case "enabled":
+			if err := func() error {
+				s.Enabled.Reset()
+				if err := s.Enabled.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"enabled\"")
+			}
+		case "sort":
+			if err := func() error {
+				s.Sort.Reset()
+				if err := s.Sort.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sort\"")
+			}
+		case "group_by":
+			if err := func() error {
+				s.GroupBy.Reset()
+				if err := s.GroupBy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"group_by\"")
+			}
 		case "query":
 			if err := func() error {
 				s.Query.Reset()
@@ -9132,6 +9695,98 @@ func (s *UpdateSavedSearchWatchRequest) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *UpdateSavedSearchWatchRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes UpdateSavedSearchWatchRequestGroupBy as json.
+func (s UpdateSavedSearchWatchRequestGroupBy) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes UpdateSavedSearchWatchRequestGroupBy from json.
+func (s *UpdateSavedSearchWatchRequestGroupBy) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode UpdateSavedSearchWatchRequestGroupBy to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch UpdateSavedSearchWatchRequestGroupBy(v) {
+	case UpdateSavedSearchWatchRequestGroupByProject:
+		*s = UpdateSavedSearchWatchRequestGroupByProject
+	case UpdateSavedSearchWatchRequestGroupByNone:
+		*s = UpdateSavedSearchWatchRequestGroupByNone
+	default:
+		*s = UpdateSavedSearchWatchRequestGroupBy(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s UpdateSavedSearchWatchRequestGroupBy) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *UpdateSavedSearchWatchRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes UpdateSavedSearchWatchRequestSort as json.
+func (s UpdateSavedSearchWatchRequestSort) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes UpdateSavedSearchWatchRequestSort from json.
+func (s *UpdateSavedSearchWatchRequestSort) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode UpdateSavedSearchWatchRequestSort to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch UpdateSavedSearchWatchRequestSort(v) {
+	case UpdateSavedSearchWatchRequestSortRelevance:
+		*s = UpdateSavedSearchWatchRequestSortRelevance
+	case UpdateSavedSearchWatchRequestSortOpportunity:
+		*s = UpdateSavedSearchWatchRequestSortOpportunity
+	case UpdateSavedSearchWatchRequestSortResearch:
+		*s = UpdateSavedSearchWatchRequestSortResearch
+	case UpdateSavedSearchWatchRequestSortUrgent:
+		*s = UpdateSavedSearchWatchRequestSortUrgent
+	case UpdateSavedSearchWatchRequestSortHighValue:
+		*s = UpdateSavedSearchWatchRequestSortHighValue
+	case UpdateSavedSearchWatchRequestSortPublishedDesc:
+		*s = UpdateSavedSearchWatchRequestSortPublishedDesc
+	case UpdateSavedSearchWatchRequestSortBudgetDesc:
+		*s = UpdateSavedSearchWatchRequestSortBudgetDesc
+	case UpdateSavedSearchWatchRequestSortDeadlineAsc:
+		*s = UpdateSavedSearchWatchRequestSortDeadlineAsc
+	default:
+		*s = UpdateSavedSearchWatchRequestSort(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s UpdateSavedSearchWatchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *UpdateSavedSearchWatchRequestSort) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

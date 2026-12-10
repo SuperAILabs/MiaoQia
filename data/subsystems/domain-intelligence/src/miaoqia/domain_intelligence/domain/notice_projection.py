@@ -1407,6 +1407,9 @@ def extract_notice_current(
     if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
         raw_proc_cat = next(iter(lot_proc_categories))
     norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title, categories)
+    search_meta = extract_search_metadata_fields(fact)
+    raw_brands = search_meta.get("brands") or []
+    brands_clean = list(dict.fromkeys(b.strip()[:128] for b in raw_brands if isinstance(b, str) and b.strip()))[:16]
 
     return {
         "fact_id": fact["id"],
@@ -1425,6 +1428,7 @@ def extract_notice_current(
         "winner_names": winner_names,
         "winner_usccs": winner_usccs,
         "categories": categories,
+        "brands": brands_clean,
         "region_code": effective_region_code(fact, source_id=source_id),
         "budget_cny": _derive_budget_cny(fact),
         "award_amount_cny": _derive_award_amount_cny(fact),

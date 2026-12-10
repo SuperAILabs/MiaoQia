@@ -459,4 +459,82 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "query_text") {
 		t.Fatalf("expected 400 with hint for unknown keywords field, got %d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// Wave 14C: Preset-parity aliases (text, project_stages, kind, domain, min_budget_cny, sort, group_by, enabled)
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":     "Wave14C预设同源订阅",
+		"enabled":  false,
+		"sort":     "published_desc",
+		"group_by": "project",
+		"query": map[string]any{
+			"kind":           "notice",
+			"domain":         "INF-PROC",
+			"text":           "彩超",
+			"project_stages": []string{"announced", "amended"},
+			"min_budget_cny": 100000,
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for Wave14C watch aliases, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w14 searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &w14); err != nil {
+		t.Fatal(err)
+	}
+	if w14.Status != searchcontract.SavedSearchWatchStatusPaused {
+		t.Fatalf("expected paused from enabled=false, got %s", w14.Status)
+	}
+	if w14.Query.QueryText.Or("") != "彩超" || len(w14.Query.Stages) != 2 || w14.Query.MinAmountCny.Or(0) != 100000 {
+		t.Fatalf("unexpected Wave14C canonicalized query: %+v", w14.Query)
+	}
+
+	// PATCH enabled: true -> active, plus text=null clear and sort/group_by acceptance
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+w14.ID, map[string]any{
+		"enabled": true,
+		"sort":    "deadline_asc",
+		"query": map[string]any{
+			"text": nil,
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on PATCH enabled=true, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var w14Upd searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &w14Upd); err != nil {
+		t.Fatal(err)
+	}
+	if w14Upd.Status != searchcontract.SavedSearchWatchStatusActive || w14Upd.Query.QueryText.Set {
+		t.Fatalf("unexpected Wave14C patched watch: %+v", w14Upd)
+	}
+
+	// Conflict between status and enabled must fail closed 400
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+w14.ID, map[string]any{
+		"status":  "paused",
+		"enabled": true,
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on status/enabled conflict, got %d", rec.Code)
+	}
+
+	// Unsupported domain="INF-ORG" and kind="entity" must fail closed 400 (never silently dropped)
+	for name, badQuery := range map[string]map[string]any{
+		"inf_org_domain": {"domain": "INF-ORG", "query_text": "迈瑞"},
+		"entity_kind":    {"kind": "entity", "query_text": "迈瑞"},
+		"chunk_kind":     {"kind": "chunk", "query_text": "迈瑞"},
+		"fact_kind":      {"kind": "fact", "query_text": "迈瑞"},
+	} {
+		rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+			"name":  "拒绝_" + name,
+			"query": badQuery,
+		})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_watch_query") {
+			t.Fatalf("expected 400 invalid_watch_query for %s on POST, got %d body=%s", name, rec.Code, rec.Body.String())
+		}
+		rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+w14.ID, map[string]any{
+			"query": badQuery,
+		})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_watch_query") {
+			t.Fatalf("expected 400 invalid_watch_query for %s on PATCH, got %d body=%s", name, rec.Code, rec.Body.String())
+		}
+	}
 }

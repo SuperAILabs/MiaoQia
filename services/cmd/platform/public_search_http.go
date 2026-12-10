@@ -119,7 +119,7 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 			Query    *searchapi.PublicQuery  `json:"query"`
 			Sort     searchapi.PublicSort    `json:"sort"`
 			GroupBy  searchapi.PublicGroupBy `json:"group_by"`
-			PageSize int                     `json:"page_size"`
+			PageSize *int                    `json:"page_size"`
 			Cursor   string                  `json:"cursor"`
 		}
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
@@ -135,8 +135,12 @@ func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
 			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
 			return
 		}
+		pageSize := 20
+		if input.PageSize != nil {
+			pageSize = *input.PageSize
+		}
 		req, conflictDetail := normalizePublicSearchRequest(searchapi.PublicSearchRequest{
-			Query: *input.Query, Sort: input.Sort, GroupBy: input.GroupBy, PageSize: input.PageSize, Cursor: input.Cursor,
+			Query: *input.Query, Sort: input.Sort, GroupBy: input.GroupBy, PageSize: pageSize, Cursor: input.Cursor,
 		})
 		if detail := validatePublicSearchRequestDetail(req); detail != "" {
 			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", detail)

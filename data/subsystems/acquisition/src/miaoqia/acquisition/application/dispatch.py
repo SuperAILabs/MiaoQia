@@ -1,7 +1,10 @@
 """Connect the durable plan ledger to the scheduler and fixed fetcher workers."""
 from __future__ import annotations
 
+import ctypes
+import gc
 import logging
+import sys
 import time
 from datetime import datetime
 
@@ -14,6 +17,16 @@ from . import plans, sources
 from .fetch import Fetcher, RunReport
 
 log = logging.getLogger(__name__)
+
+
+def _release_worker_memory() -> None:
+    """Release cyclical objects and encourage glibc arena trimming after a source cycle."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def planner_job(database: db.Database, declared: dict[str, sources.DeclaredSource]) -> scheduler.Job:
@@ -59,9 +72,11 @@ def workers(fetcher: Fetcher, declared: dict[str, sources.DeclaredSource], *, br
                     result = dispatch_once(fetcher, declared, fingerprints, mode="backfill", prefer_recovery=True)
                 if result is None:
                     stop.wait(2)
-                elif result.blocked or result.failed or result.gaps:
-                    log.warning("collection source=%s run=%s failed=%d blocked=%s gaps=%d",
-                                result.source_id, result.run_id, result.failed, result.blocked, len(result.gaps))
+                else:
+                    if result.blocked or result.failed or result.gaps:
+                        log.warning("collection source=%s run=%s failed=%d blocked=%s gaps=%d",
+                                    result.source_id, result.run_id, result.failed, result.blocked, len(result.gaps))
+                    _release_worker_memory()
 
         return Worker(name=f"{NAME}.{name}", run=run)
 

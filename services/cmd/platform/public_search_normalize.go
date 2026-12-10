@@ -160,16 +160,30 @@ func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.
 	return req, conflictDetail
 }
 
+func normalizePublicAnalyticsAmountAlias(raw searchapi.PublicAmountField) searchapi.PublicAmountField {
+	switch strings.ToLower(strings.TrimSpace(string(raw))) {
+	case "", string(searchapi.PublicAmountEffective), "effective_amount_cny":
+		return searchapi.PublicAmountEffective
+	case string(searchapi.PublicAmountBudget), "budget_cny":
+		return searchapi.PublicAmountBudget
+	case string(searchapi.PublicAmountMaxPrice), "max_price_cny":
+		return searchapi.PublicAmountMaxPrice
+	case string(searchapi.PublicAmountAward), "award_amount_cny":
+		return searchapi.PublicAmountAward
+	case string(searchapi.PublicAmountCandidateBid), "candidate_rank1_amount_cny":
+		return searchapi.PublicAmountCandidateBid
+	default:
+		return searchapi.PublicAmountField(strings.ToLower(strings.TrimSpace(string(raw))))
+	}
+}
+
 func normalizePublicAnalyticsRequest(req searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsRequest, string) {
 	q, conflictDetail := normalizePublicQuery(req.Query)
 	if q.Kind == "" {
 		q.Kind = searchapi.PublicNotice
 	}
 	req.Query = q
-	req.AmountField = searchapi.PublicAmountField(strings.ToLower(strings.TrimSpace(string(req.AmountField))))
-	if req.AmountField == "" {
-		req.AmountField = searchapi.PublicAmountEffective
-	}
+	req.AmountField = normalizePublicAnalyticsAmountAlias(req.AmountField)
 	req.Interval = searchapi.PublicAnalyticsInterval(strings.ToLower(strings.TrimSpace(string(req.Interval))))
 	if req.Interval == "" {
 		req.Interval = searchapi.PublicIntervalMonth

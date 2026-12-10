@@ -829,6 +829,10 @@ func (s *Server) handleLookupOrganizationsRequest(args [0]string, argsEscaped bo
 					In:   "query",
 				}: params.Q,
 				{
+					Name: "query",
+					In:   "query",
+				}: params.Query,
+				{
 					Name: "name",
 					In:   "query",
 				}: params.Name,

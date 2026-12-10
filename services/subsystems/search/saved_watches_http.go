@@ -52,7 +52,7 @@ func sanitizeWatchProtocolDetail(status int, err error) string {
 		case strings.Contains(cause, `"province"`):
 			hint = "（提示：请使用 region 或 regions）"
 		}
-		msg = "invalid watch query: " + cause + hint + "；query 可用字段：fact_types, regions, region, categories, category, exclude_categories, notice_types, notice_type, procurement_categories, procurement_category, query_text, stages, stage, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, brand, buyers, buyer, winners, winner, methods, method, tags, tag, min_amount_cny, max_amount_cny, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
+		msg = "invalid watch query: " + cause + hint + "；query 可用字段：fact_types, regions, region, categories, category, exclude_categories, notice_types, notice_type, procurement_categories, procurement_category, query_text, text, kind, domain, stages, stage, project_stages, project_stage, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, brand, buyers, buyer, winners, winner, methods, method, tags, tag, min_amount_cny, max_amount_cny, min_budget_cny, max_budget_cny, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
 	}
 	runes := []rune(msg)
 	if len(runes) > 768 {
@@ -137,9 +137,11 @@ var knownWatchQueryFields = map[string]bool{
 	"notice_types": true, "notice_type": true,
 	"keywords_any": true, "keywords_all": true, "exclude_keywords": true, "title_keywords": true,
 	"brands": true, "brand": true, "buyers": true, "buyer": true, "winners": true, "winner": true,
-	"min_amount_cny": true, "max_amount_cny": true, "authorization_required": true,
+	"min_amount_cny": true, "max_amount_cny": true, "min_budget_cny": true, "max_budget_cny": true,
+	"authorization_required": true,
 	"procurement_categories": true, "procurement_category": true, "exclude_project_stages": true,
-	"stages": true, "stage": true, "query_text": true,
+	"stages": true, "stage": true, "project_stages": true, "project_stage": true,
+	"query_text": true, "text": true, "kind": true, "domain": true,
 	"consortium_allowed": true, "sme_reserved": true, "exclude_sme_reserved": true,
 	"methods": true, "method": true, "tags": true, "tag": true,
 }
@@ -164,8 +166,14 @@ func watchPatchCanonicalField(key string) string {
 		return "methods"
 	case "tag":
 		return "tags"
-	case "stage":
+	case "stage", "project_stage", "project_stages":
 		return "stages"
+	case "text":
+		return "query_text"
+	case "min_budget_cny":
+		return "min_amount_cny"
+	case "max_budget_cny":
+		return "max_amount_cny"
 	default:
 		return key
 	}
@@ -237,7 +245,49 @@ func prepareWatchPatchRequest(r *http.Request) (*http.Request, error) {
 	return r.WithContext(withWatchQueryPatchMask(r.Context(), mask)), nil
 }
 
-func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
+func queryFromContract(q searchcontract.SavedSearchWatchQuery) (savedWatchQuery, error) {
+	if dom, okDom := q.Domain.Get(); okDom {
+		trimmed := strings.ToUpper(strings.TrimSpace(dom))
+		if trimmed != "" && trimmed != "INF-PROC" {
+			return savedWatchQuery{}, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_query",
+				Detail: "保存的订阅当前仅支持 domain=INF-PROC，不支持 INF-ORG 或其他领域",
+			}
+		}
+	}
+	if kindVal, okKind := q.Kind.Get(); okKind {
+		trimmed := strings.ToLower(strings.TrimSpace(string(kindVal)))
+		if trimmed != "" && trimmed != "notice" {
+			return savedWatchQuery{}, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_query",
+				Detail: "保存的订阅当前仅支持 kind=notice，不支持 entity/chunk/fact",
+			}
+		}
+	}
+	qt, hasQT := q.QueryText.Get()
+	txt, hasTxt := q.Text.Get()
+	if hasQT && hasTxt && strings.TrimSpace(qt) != strings.TrimSpace(txt) {
+		return savedWatchQuery{}, &watchError{
+			Status: http.StatusBadRequest,
+			Code:   "invalid_watch_query",
+			Detail: "query_text 与 text 取值冲突",
+		}
+	}
+	queryText := qt
+	if !hasQT && hasTxt {
+		queryText = txt
+	}
+	stages := mergeWatchSliceAndSingle(q.Stages, q.Stage)
+	stages = mergeWatchSliceAndSingle(stages, q.ProjectStage)
+	if len(q.ProjectStages) > 0 {
+		combined := make([]string, 0, len(stages)+len(q.ProjectStages))
+		combined = append(combined, stages...)
+		combined = append(combined, q.ProjectStages...)
+		stages = combined
+	}
+
 	out := savedWatchQuery{
 		FactTypes:             q.FactTypes,
 		Regions:               mergeWatchSliceAndSingle(q.Regions, q.Region),
@@ -253,16 +303,26 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 		Winners:               mergeWatchSliceAndSingle(q.Winners, q.Winner),
 		ProcurementCategories: mergeWatchSliceAndSingle(q.ProcurementCategories, q.ProcurementCategory),
 		ExcludeProjectStages:  q.ExcludeProjectStages,
-		Stages:                mergeWatchSliceAndSingle(q.Stages, q.Stage),
-		QueryText:             q.QueryText.Or(""),
+		Stages:                stages,
+		QueryText:             queryText,
 		Methods:               mergeWatchSliceAndSingle(q.Methods, q.Method),
 		Tags:                  mergeWatchSliceAndSingle(q.Tags, q.Tag),
 	}
 	if v, ok := q.MinAmountCny.Get(); ok {
+		if vb, okB := q.MinBudgetCny.Get(); okB && v != vb {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_query", Detail: "min_amount_cny 与 min_budget_cny 取值冲突"}
+		}
 		out.MinAmountCNY = &v
+	} else if vb, okB := q.MinBudgetCny.Get(); okB {
+		out.MinAmountCNY = &vb
 	}
 	if v, ok := q.MaxAmountCny.Get(); ok {
+		if vb, okB := q.MaxBudgetCny.Get(); okB && v != vb {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_query", Detail: "max_amount_cny 与 max_budget_cny 取值冲突"}
+		}
 		out.MaxAmountCNY = &v
+	} else if vb, okB := q.MaxBudgetCny.Get(); okB {
+		out.MaxAmountCNY = &vb
 	}
 	if v, ok := q.AuthorizationRequired.Get(); ok {
 		out.AuthorizationRequired = &v
@@ -276,7 +336,33 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) savedWatchQuery {
 	if v, ok := q.ExcludeSmeReserved.Get(); ok {
 		out.ExcludeSMEReserved = &v
 	}
-	return out
+	return out, nil
+}
+
+func resolveWatchStatusAlias(statusOpt searchcontract.OptSavedSearchWatchStatus, enabledOpt searchcontract.OptBool) (*string, error) {
+	st, hasSt := statusOpt.Get()
+	en, hasEn := enabledOpt.Get()
+	if hasSt && hasEn {
+		if (st == searchcontract.SavedSearchWatchStatusActive) != en {
+			return nil, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_status",
+				Detail: "status 与 enabled 取值冲突",
+			}
+		}
+	}
+	if hasSt {
+		val := string(st)
+		return &val, nil
+	}
+	if hasEn {
+		val := "paused"
+		if en {
+			val = "active"
+		}
+		return &val, nil
+	}
+	return nil, nil
 }
 
 func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
@@ -396,10 +482,23 @@ func (s *watchServer) ListSavedSearchWatches(ctx context.Context, p searchcontra
 }
 
 func (s *watchServer) CreateSavedSearchWatch(ctx context.Context, req *searchcontract.CreateSavedSearchWatchRequest) (*searchcontract.SavedSearchWatch, error) {
+	q, err := queryFromContract(req.Query)
+	if err != nil {
+		return nil, err
+	}
+	stPtr, err := resolveWatchStatusAlias(req.Status, req.Enabled)
+	if err != nil {
+		return nil, err
+	}
+	initialStatus := ""
+	if stPtr != nil {
+		initialStatus = *stPtr
+	}
 	created, err := s.svc.Create(ctx, createWatchInput{
 		Name:        req.Name,
 		Description: req.Description.Or(""),
-		Query:       queryFromContract(req.Query),
+		Status:      initialStatus,
+		Query:       q,
 	})
 	if err != nil {
 		return nil, err
@@ -425,12 +524,18 @@ func (s *watchServer) UpdateSavedSearchWatch(ctx context.Context, req *searchcon
 	if v, ok := req.Description.Get(); ok {
 		in.Description = &v
 	}
-	if v, ok := req.Status.Get(); ok {
-		st := string(v)
-		in.Status = &st
+	stPtr, err := resolveWatchStatusAlias(req.Status, req.Enabled)
+	if err != nil {
+		return nil, err
+	}
+	if stPtr != nil {
+		in.Status = stPtr
 	}
 	if v, ok := req.Query.Get(); ok {
-		q := queryFromContract(v)
+		q, err := queryFromContract(v)
+		if err != nil {
+			return nil, err
+		}
 		in.Query = &q
 	}
 	updated, err := s.svc.Update(ctx, p.WatchID, in)

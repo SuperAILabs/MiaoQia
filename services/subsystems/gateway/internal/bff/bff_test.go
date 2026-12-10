@@ -523,10 +523,14 @@ func TestOrganizationDossierSectionsLookupAndHints(t *testing.T) {
 		t.Fatalf("expected 404 section_not_found, got %d %s", code, c)
 	}
 
-	// LookupOrganizations happy path + 400 + 403 + 503
+	// LookupOrganizations happy path + ?query alias + brand_matches + 400 + 403 + 503
 	lookRes, err := srv.LookupOrganizations(user, gw.LookupOrganizationsParams{Q: gw.NewOptString("华为")})
 	if err != nil || len(lookRes.Items) != 1 || lookRes.Items[0].OrgID != orgID {
 		t.Fatalf("LookupOrganizations failed: %+v err=%v", lookRes, err)
+	}
+	lookQueryRes, err := srv.LookupOrganizations(user, gw.LookupOrganizationsParams{Query: gw.NewOptString("华为")})
+	if err != nil || len(lookQueryRes.Items) != 1 || lookQueryRes.Items[0].OrgID != orgID {
+		t.Fatalf("LookupOrganizations(?query=) alias failed: %+v err=%v", lookQueryRes, err)
 	}
 	if code, c := status(t, func() error { _, err := srv.LookupOrganizations(user, gw.LookupOrganizationsParams{}); return err }()); code != 400 || c != "invalid_request" {
 		t.Fatalf("expected 400 invalid_request for empty lookup, got %d %s", code, c)

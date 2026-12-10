@@ -715,3 +715,53 @@ def test_upsert_validates_v2_published_at_against_observed_at_and_clamps_future(
         assert row_v3["published_at_estimated"] is True
     finally:
         dom_db.close()
+
+
+def test_wave14c_migration_0009_persists_brands_column(pg_factory):
+    """Wave 14C Step 4: migration 0009 adds dom_proc_notices_current.brands (GIN) and populates canonical brands."""
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dsns["owner"])
+    try:
+        fact = _sample_award_fact()
+        fact["id"] = ids.new("ntc")
+        fact["version"] = 1
+        fact["title"] = {"value": "某医院64排螺旋CT及超声设备采购中标公告", **_prov()}
+        fact["lots"][0]["items"] = [
+            {
+                "id": ids.new("itm"),
+                "name": {"value": "彩色多普勒超声诊断仪", **_prov()},
+                "brand_required": {"value": "迈瑞", **_prov()},
+            }
+        ]
+        with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                    VALUES (:id, 'INF-PROC', 'tendering.notice', 'crccep-bidding-mat', :sk, 0, 1)
+                """),
+                {"id": fact["id"], "sk": f"notice:{fact['id']}"},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags, observed_at, recorded_at)
+                    VALUES (:id, 1, CAST(:c AS jsonb), :vh, :s, :r, '1.3.0', '["/title"]'::jsonb, '["public:crccep-bidding-mat"]'::jsonb, :obs, :rec)
+                """),
+                {
+                    "id": fact["id"],
+                    "c": json.dumps(fact),
+                    "vh": "sha256:" + "9" * 64,
+                    "s": fact["snapshot_ref"],
+                    "r": fact["revision_ref"],
+                    "obs": fact["observed_at"],
+                    "rec": fact["recorded_at"],
+                },
+            )
+            upsert_proc_notice_current(conn, fact, source_id="crccep-bidding-mat")
+            brands = conn.execute(
+                text("SELECT brands FROM dom_proc_notices_current WHERE fact_id = :fid"),
+                {"fid": fact["id"]},
+            ).scalar_one()
+        assert isinstance(brands, list) and "迈瑞" in brands
+    finally:
+        dom_db.close()

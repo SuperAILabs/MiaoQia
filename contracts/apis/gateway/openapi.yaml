@@ -229,6 +229,13 @@ paths:
           type: string
           minLength: 1
           maxLength: 256
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
       - name: name
         in: query
         required: false
@@ -519,13 +526,16 @@ components:
     SectionName:
       type: string
       description: >-
-        采购项目：summary 概要、lots 标包与中标结果、parent_projects 所属项目、notice_timeline 公告时间线；项目：summary、
+        采购项目：summary 概要、lots 标包与中标结果、bid_schedule 投标日程与递交条件、eligibility 资格与评审条件、
+        parent_projects 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、
         procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织：
         registration 登记信息、people 主要人员与出资人（只读文本）、won_history 作为中标方、supplied_brands 供过的品牌与归属、
         procured_history 作为采购人、statistics 汇总统计与画像、credit 信用（INF-CRED）
       enum:
       - summary
       - lots
+      - bid_schedule
+      - eligibility
       - parent_projects
       - notice_timeline
       - procurement_projects
@@ -970,6 +980,36 @@ components:
         last_seen_at:
           type: string
           format: date-time
+    BrandLookupMatch:
+      type: object
+      additionalProperties: false
+      required: [brand, notice_count]
+      properties:
+        brand:
+          type: string
+          minLength: 1
+          maxLength: 128
+        matched_alias:
+          type: string
+          minLength: 1
+          maxLength: 128
+        notice_count:
+          type: integer
+          format: int64
+          minimum: 1
+        latest_at:
+          type: string
+          format: date-time
+        sample_notice_id:
+          type: string
+          pattern: ^ntc_[0-9A-HJKMNP-TV-Z]{26}$
+        categories:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
     OrganizationLookupResponse:
       type: object
       additionalProperties: false
@@ -980,3 +1020,8 @@ components:
           maxItems: 50
           items:
             $ref: '#/components/schemas/OrganizationLookupItem'
+        brand_matches:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/BrandLookupMatch'

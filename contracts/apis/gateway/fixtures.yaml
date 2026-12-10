@@ -169,6 +169,12 @@ fixtures:
 - schema: SectionName
   base: won_history
   cases:
+  - name: 采购项目新增投标日程与资格条件分区
+    valid: true
+    instance: bid_schedule
+  - name: 采购项目资格条件分区合法
+    valid: true
+    instance: eligibility
   - name: 不提供研究报告分区
     valid: false
     instance: research
@@ -190,6 +196,8 @@ fixtures:
     sections:
     - summary
     - lots
+    - bid_schedule
+    - eligibility
     - parent_projects
     - notice_timeline
     meter:
@@ -485,6 +493,25 @@ fixtures:
   - name: 组织条目拒绝负计数
     valid: false
     patch: [{op: replace, path: /mention_count, value: -1}]
+- schema: BrandLookupMatch
+  base:
+    brand: 迈瑞
+    matched_alias: Mindray
+    notice_count: 12
+    latest_at: '2026-11-20T00:00:00Z'
+    sample_notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    categories: [medical_equipment]
+  cases:
+  - name: 品牌匹配条目允许仅返回必填字段
+    valid: true
+    patch:
+    - {op: remove, path: /matched_alias}
+    - {op: remove, path: /latest_at}
+    - {op: remove, path: /sample_notice_id}
+    - {op: remove, path: /categories}
+  - name: 品牌匹配计数必须为正
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: 0}]
 - schema: OrganizationLookupResponse
   base:
     items:
@@ -498,6 +525,15 @@ fixtures:
       buyer_count: 5
       last_seen_at: '2026-11-20T00:00:00Z'
   cases:
+  - name: 组织检索支持附带品牌直达命中
+    valid: true
+    patch:
+    - op: add
+      path: /brand_matches
+      value:
+      - brand: 迈瑞
+        matched_alias: Mindray
+        notice_count: 12
   - name: 组织检索空列表有效
     valid: true
     patch:

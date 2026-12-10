@@ -462,8 +462,14 @@ func TestSections(t *testing.T) {
 	if len(n.Items) != 2 || n.LaterCount == nil || *n.LaterCount != 1 {
 		t.Fatalf("%+v", n)
 	}
-	if pp := section(t, p, ctx, "parent_projects", current, "", 20); pp.Status != "not_connected" || len(pp.Items) != 0 {
-		t.Fatalf("所属项目未接入时应为 not_connected：%+v", pp)
+	if pp := section(t, p, ctx, "parent_projects", current, "", 20); pp.Status != "empty" || pp.ReasonCode != "no_related_projects" || len(pp.Items) != 0 {
+		t.Fatalf("无关联项目时应为 empty/no_related_projects：%+v", pp)
+	}
+	if bs := section(t, p, ctx, "bid_schedule", current, "", 20); bs.Status != "empty" || bs.ReasonCode != "no_bid_schedule" || len(bs.Items) != 0 {
+		t.Fatalf("无日程节点时应为 empty/no_bid_schedule：%+v", bs)
+	}
+	if el := section(t, p, ctx, "eligibility", current, "", 20); el.Status != "empty" || el.ReasonCode != "no_eligibility_requirements" || len(el.Items) != 0 {
+		t.Fatalf("无资格要求时应为 empty/no_eligibility_requirements：%+v", el)
 	}
 
 	// 任一条公告被来源权利拒绝时整个时间线不可用，不跳过
@@ -1453,5 +1459,165 @@ func TestOrganizationDossierResolveSectionsAndLookup(t *testing.T) {
 	emptyItems, err := p.LookupOrganizations(ctx, "empty", "", "", 10)
 	if err != nil || len(emptyItems) != 0 {
 		t.Fatalf("empty lookup failed: %+v err=%v", emptyItems, err)
+	}
+}
+
+func TestWave14CParentProjectsBidScheduleEligibilityAndSummarySinglePass(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	obj := api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"}
+	t10 := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	t11 := time.Date(2026, 11, 5, 9, 30, 0, 0, time.UTC)
+	t12 := time.Date(2026, 11, 10, 14, 0, 0, 0, time.UTC)
+
+	f.versions[ntc1] = []map[string]any{{
+		"id": ntc1, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"notice_type": "tender", "title": text("某三甲医院影像设备采购招标公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"funding_source": map[string]any{"value": "财政资金", "prov": map[string]any{"evidence_ref": "ev_x"}},
+		"decision_brief": map[string]any{"summary": "财政资金采购高端CT，支持保函", "prov": map[string]any{"evidence_ref": "ev_x"}},
+		"lots": []any{map[string]any{
+			"lot_key":                 "1",
+			"name":                    map[string]any{"value": "CT设备标包"},
+			"consortium_allowed":      false,
+			"bond_guarantee_accepted": true,
+			"bid_bond":                map[string]any{"value": "100000", "currency": "CNY"},
+			"evaluation_method":       "comprehensive_score",
+			"conditions": map[string]any{
+				"document_access":  map[string]any{"value": "四川省政府采购网线上获取"},
+				"submission_place": map[string]any{"value": "成都市开标一室"},
+				"opening_place":    map[string]any{"value": "成都市开标一室"},
+				"sme_policy":       map[string]any{"value": "☑专门面向中小企业采购"},
+				"imported_products": map[string]any{"value": "允许采购进口产品"},
+			},
+			"requirements": []any{
+				map[string]any{"kind": "qualification", "text": map[string]any{"value": "医疗器械经营许可证"}},
+				map[string]any{"kind": "authorization", "text": map[string]any{"value": "需提供原厂专项授权函"}},
+			},
+			"deadlines": []any{
+				map[string]any{"type": "bid_opening", "at": map[string]any{"value": t12.Format(time.RFC3339)}},
+				map[string]any{"type": "doc_sale_start", "at": map[string]any{"value": t10.Format(time.RFC3339)}},
+			},
+		}},
+	}}
+	f.versions[ntc2] = []map[string]any{{
+		"id": ntc2, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"notice_type": "amendment", "title": text("某三甲医院影像设备采购更正公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"amendment": map[string]any{"reason": "开标时间顺延"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"deadlines": []any{
+				map[string]any{"type": "bid_submission", "at": map[string]any{"value": t11.Format(time.RFC3339)}},
+			},
+		}},
+	}}
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 2, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"rights_tags": []any{"public:sichuan-ggzy"}, "snapshot_ref": "snp_x", "revision_ref": "exr_x", "classification": "public",
+		"stage": "announced", "title": text("某三甲医院影像设备采购"), "notice_refs": []any{
+			map[string]any{"id": ntc1, "version": 1},
+			map[string]any{"id": ntc2, "version": 1},
+		},
+		"lots": []any{},
+	}}
+
+	// 1. summary single-pass: each notice member fetched ONCE, plus brief/schedule/eligibility embedded.
+	callsBefore := f.callCount()
+	sum, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || sum.Status != "ok" || len(sum.Items) != 1 {
+		t.Fatalf("summary failed: %+v err=%v", sum, err)
+	}
+	if delta := f.callCount() - callsBefore; delta != 3 {
+		t.Fatalf("expected 3 get-fact calls (1 pp + 2 notices, single pass), got %d", delta)
+	}
+	sItem := sum.Items[0]
+	if db, ok := sItem["decision_brief"].(map[string]any); !ok || db["summary"] == nil || db["funding_source"] == nil || db["amendment"] == nil {
+		t.Fatalf("expected embedded decision_brief with funding_source & amendment, got %+v", sItem["decision_brief"])
+	}
+	if _, ok := sItem["bid_schedule"].([]map[string]any); !ok {
+		t.Fatalf("expected embedded bid_schedule, got %+v", sItem["bid_schedule"])
+	}
+	if _, ok := sItem["eligibility"].([]map[string]any); !ok {
+		t.Fatalf("expected embedded eligibility, got %+v", sItem["eligibility"])
+	}
+
+	// 2. bid_schedule section sorted chronologically with condition places attached.
+	sched, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "bid_schedule", Basis: current, Limit: 20})
+	if err != nil || sched.Status != "ok" || len(sched.Items) != 3 {
+		t.Fatalf("bid_schedule failed: %+v err=%v", sched, err)
+	}
+	if sched.Items[0]["type"] != "doc_sale_start" || sched.Items[1]["type"] != "bid_submission" || sched.Items[2]["type"] != "bid_opening" {
+		t.Fatalf("unexpected chronological order: %+v", sched.Items)
+	}
+	if sched.Items[0]["document_access"] == nil || sched.Items[2]["opening_place"] == nil {
+		t.Fatalf("expected condition places on milestones: %+v", sched.Items)
+	}
+
+	// 3. eligibility section extracts qualifications, sme_reserved, authorization_required, imported_products.
+	elig, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "eligibility", Basis: current, Limit: 20})
+	if err != nil || elig.Status != "ok" || len(elig.Items) != 1 {
+		t.Fatalf("eligibility failed: %+v err=%v", elig, err)
+	}
+	e0 := elig.Items[0]
+	if e0["sme_reserved"] != true || e0["authorization_required"] != true || e0["consortium_allowed"] != false || e0["imported_products"] == nil {
+		t.Fatalf("unexpected eligibility item: %+v", e0)
+	}
+
+	// 4. Fail-closed when a member notice is denied for bid_schedule / eligibility / summary.
+	f.deny[ntc2] = "tnt_a"
+	for _, sName := range []string{"summary", "bid_schedule", "eligibility"} {
+		if _, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: sName, Basis: current, Limit: 20}); err == nil {
+			t.Fatalf("expected %s to fail closed when member notice denied", sName)
+		}
+	}
+	delete(f.deny, ntc2)
+
+	// 5. parent_projects sends include_related=true, sorts deterministically, and omits rights_tags.
+	f.tamper = func(body map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp || body["include_related"] != true {
+			return
+		}
+		resp["related_projects"] = []any{
+			map[string]any{
+				"project_id": "pp_01JZZZZZZZZZZZZZZZZZZZZZZZ", "relation_type": "child_ancillary", "scope": "ancillary:supervision",
+				"title": "监理项目", "stage": "announced", "rights_tags": []any{"public:sichuan-ggzy"},
+			},
+			map[string]any{
+				"project_id": "pp_01JAAAAAAAAAAAAAAAAAAAAAA9", "relation_type": "parent_main", "scope": "main",
+				"title": "主工程项目", "stage": "awarded", "project_code": "PRJ-01", "rights_tags": []any{"public:sichuan-ggzy"},
+			},
+		}
+	}
+	relSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "parent_projects", Basis: current, Limit: 20})
+	if err != nil || relSec.Status != "ok" || len(relSec.Items) != 2 {
+		t.Fatalf("parent_projects failed: %+v err=%v", relSec, err)
+	}
+	if relSec.Items[0]["relation_type"] != "parent_main" || relSec.Items[1]["relation_type"] != "child_ancillary" {
+		t.Fatalf("unexpected parent_projects order: %+v", relSec.Items)
+	}
+	for _, it := range relSec.Items {
+		if _, leaked := it["rights_tags"]; leaked {
+			t.Fatalf("parent_projects leaked rights_tags: %+v", it)
+		}
+	}
+
+	// 6. LookupOrganizationsDetailed returns brand_matches without leaking rights_tags.
+	f.orgEnabled = true
+	f.orgLookup = func(body map[string]any) (int, any) {
+		return 200, map[string]any{
+			"items": []any{},
+			"brand_matches": []any{map[string]any{
+				"brand":            "迈瑞",
+				"matched_alias":    "迈瑞医疗",
+				"notice_count":     int64(4),
+				"sample_notice_id": ntc1,
+				"categories":       []string{"CAT-MED"},
+				"rights_tags":      []string{"public:sichuan-ggzy"},
+			}},
+		}
+	}
+	itemsOut, brandsOut, err := p.LookupOrganizationsDetailed(ctx, "迈瑞医疗", "", "", 10)
+	if err != nil || len(itemsOut) != 0 || len(brandsOut) != 1 || brandsOut[0].Brand != "迈瑞" || brandsOut[0].MatchedAlias != "迈瑞医疗" || brandsOut[0].NoticeCount != 4 {
+		t.Fatalf("LookupOrganizationsDetailed failed: items=%+v brands=%+v err=%v", itemsOut, brandsOut, err)
 	}
 }

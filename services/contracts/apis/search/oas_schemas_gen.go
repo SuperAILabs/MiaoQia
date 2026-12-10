@@ -40,9 +40,13 @@ func (s *Bearer) SetRoles(val []string) {
 
 // Ref: #/components/schemas/CreateSavedSearchWatchRequest
 type CreateSavedSearchWatchRequest struct {
-	Name        string                `json:"name"`
-	Description OptString             `json:"description"`
-	Query       SavedSearchWatchQuery `json:"query"`
+	Name        string                                  `json:"name"`
+	Description OptString                               `json:"description"`
+	Status      OptSavedSearchWatchStatus               `json:"status"`
+	Enabled     OptBool                                 `json:"enabled"`
+	Sort        OptCreateSavedSearchWatchRequestSort    `json:"sort"`
+	GroupBy     OptCreateSavedSearchWatchRequestGroupBy `json:"group_by"`
+	Query       SavedSearchWatchQuery                   `json:"query"`
 }
 
 // GetName returns the value of Name.
@@ -53,6 +57,26 @@ func (s *CreateSavedSearchWatchRequest) GetName() string {
 // GetDescription returns the value of Description.
 func (s *CreateSavedSearchWatchRequest) GetDescription() OptString {
 	return s.Description
+}
+
+// GetStatus returns the value of Status.
+func (s *CreateSavedSearchWatchRequest) GetStatus() OptSavedSearchWatchStatus {
+	return s.Status
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *CreateSavedSearchWatchRequest) GetEnabled() OptBool {
+	return s.Enabled
+}
+
+// GetSort returns the value of Sort.
+func (s *CreateSavedSearchWatchRequest) GetSort() OptCreateSavedSearchWatchRequestSort {
+	return s.Sort
+}
+
+// GetGroupBy returns the value of GroupBy.
+func (s *CreateSavedSearchWatchRequest) GetGroupBy() OptCreateSavedSearchWatchRequestGroupBy {
+	return s.GroupBy
 }
 
 // GetQuery returns the value of Query.
@@ -70,9 +94,153 @@ func (s *CreateSavedSearchWatchRequest) SetDescription(val OptString) {
 	s.Description = val
 }
 
+// SetStatus sets the value of Status.
+func (s *CreateSavedSearchWatchRequest) SetStatus(val OptSavedSearchWatchStatus) {
+	s.Status = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *CreateSavedSearchWatchRequest) SetEnabled(val OptBool) {
+	s.Enabled = val
+}
+
+// SetSort sets the value of Sort.
+func (s *CreateSavedSearchWatchRequest) SetSort(val OptCreateSavedSearchWatchRequestSort) {
+	s.Sort = val
+}
+
+// SetGroupBy sets the value of GroupBy.
+func (s *CreateSavedSearchWatchRequest) SetGroupBy(val OptCreateSavedSearchWatchRequestGroupBy) {
+	s.GroupBy = val
+}
+
 // SetQuery sets the value of Query.
 func (s *CreateSavedSearchWatchRequest) SetQuery(val SavedSearchWatchQuery) {
 	s.Query = val
+}
+
+type CreateSavedSearchWatchRequestGroupBy string
+
+const (
+	CreateSavedSearchWatchRequestGroupByProject CreateSavedSearchWatchRequestGroupBy = "project"
+	CreateSavedSearchWatchRequestGroupByNone    CreateSavedSearchWatchRequestGroupBy = "none"
+)
+
+// AllValues returns all CreateSavedSearchWatchRequestGroupBy values.
+func (CreateSavedSearchWatchRequestGroupBy) AllValues() []CreateSavedSearchWatchRequestGroupBy {
+	return []CreateSavedSearchWatchRequestGroupBy{
+		CreateSavedSearchWatchRequestGroupByProject,
+		CreateSavedSearchWatchRequestGroupByNone,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreateSavedSearchWatchRequestGroupBy) MarshalText() ([]byte, error) {
+	switch s {
+	case CreateSavedSearchWatchRequestGroupByProject:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestGroupByNone:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreateSavedSearchWatchRequestGroupBy) UnmarshalText(data []byte) error {
+	switch CreateSavedSearchWatchRequestGroupBy(data) {
+	case CreateSavedSearchWatchRequestGroupByProject:
+		*s = CreateSavedSearchWatchRequestGroupByProject
+		return nil
+	case CreateSavedSearchWatchRequestGroupByNone:
+		*s = CreateSavedSearchWatchRequestGroupByNone
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type CreateSavedSearchWatchRequestSort string
+
+const (
+	CreateSavedSearchWatchRequestSortRelevance     CreateSavedSearchWatchRequestSort = "relevance"
+	CreateSavedSearchWatchRequestSortOpportunity   CreateSavedSearchWatchRequestSort = "opportunity"
+	CreateSavedSearchWatchRequestSortResearch      CreateSavedSearchWatchRequestSort = "research"
+	CreateSavedSearchWatchRequestSortUrgent        CreateSavedSearchWatchRequestSort = "urgent"
+	CreateSavedSearchWatchRequestSortHighValue     CreateSavedSearchWatchRequestSort = "high_value"
+	CreateSavedSearchWatchRequestSortPublishedDesc CreateSavedSearchWatchRequestSort = "published_desc"
+	CreateSavedSearchWatchRequestSortBudgetDesc    CreateSavedSearchWatchRequestSort = "budget_desc"
+	CreateSavedSearchWatchRequestSortDeadlineAsc   CreateSavedSearchWatchRequestSort = "deadline_asc"
+)
+
+// AllValues returns all CreateSavedSearchWatchRequestSort values.
+func (CreateSavedSearchWatchRequestSort) AllValues() []CreateSavedSearchWatchRequestSort {
+	return []CreateSavedSearchWatchRequestSort{
+		CreateSavedSearchWatchRequestSortRelevance,
+		CreateSavedSearchWatchRequestSortOpportunity,
+		CreateSavedSearchWatchRequestSortResearch,
+		CreateSavedSearchWatchRequestSortUrgent,
+		CreateSavedSearchWatchRequestSortHighValue,
+		CreateSavedSearchWatchRequestSortPublishedDesc,
+		CreateSavedSearchWatchRequestSortBudgetDesc,
+		CreateSavedSearchWatchRequestSortDeadlineAsc,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreateSavedSearchWatchRequestSort) MarshalText() ([]byte, error) {
+	switch s {
+	case CreateSavedSearchWatchRequestSortRelevance:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortOpportunity:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortResearch:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortUrgent:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortHighValue:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortPublishedDesc:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortBudgetDesc:
+		return []byte(s), nil
+	case CreateSavedSearchWatchRequestSortDeadlineAsc:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreateSavedSearchWatchRequestSort) UnmarshalText(data []byte) error {
+	switch CreateSavedSearchWatchRequestSort(data) {
+	case CreateSavedSearchWatchRequestSortRelevance:
+		*s = CreateSavedSearchWatchRequestSortRelevance
+		return nil
+	case CreateSavedSearchWatchRequestSortOpportunity:
+		*s = CreateSavedSearchWatchRequestSortOpportunity
+		return nil
+	case CreateSavedSearchWatchRequestSortResearch:
+		*s = CreateSavedSearchWatchRequestSortResearch
+		return nil
+	case CreateSavedSearchWatchRequestSortUrgent:
+		*s = CreateSavedSearchWatchRequestSortUrgent
+		return nil
+	case CreateSavedSearchWatchRequestSortHighValue:
+		*s = CreateSavedSearchWatchRequestSortHighValue
+		return nil
+	case CreateSavedSearchWatchRequestSortPublishedDesc:
+		*s = CreateSavedSearchWatchRequestSortPublishedDesc
+		return nil
+	case CreateSavedSearchWatchRequestSortBudgetDesc:
+		*s = CreateSavedSearchWatchRequestSortBudgetDesc
+		return nil
+	case CreateSavedSearchWatchRequestSortDeadlineAsc:
+		*s = CreateSavedSearchWatchRequestSortDeadlineAsc
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // DeleteSavedSearchWatchNoContent is response for DeleteSavedSearchWatch operation.
@@ -118,6 +286,98 @@ func (o OptBool) Get() (v bool, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptBool) Or(d bool) bool {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCreateSavedSearchWatchRequestGroupBy returns new OptCreateSavedSearchWatchRequestGroupBy with value set to v.
+func NewOptCreateSavedSearchWatchRequestGroupBy(v CreateSavedSearchWatchRequestGroupBy) OptCreateSavedSearchWatchRequestGroupBy {
+	return OptCreateSavedSearchWatchRequestGroupBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreateSavedSearchWatchRequestGroupBy is optional CreateSavedSearchWatchRequestGroupBy.
+type OptCreateSavedSearchWatchRequestGroupBy struct {
+	Value CreateSavedSearchWatchRequestGroupBy
+	Set   bool
+}
+
+// IsSet returns true if OptCreateSavedSearchWatchRequestGroupBy was set.
+func (o OptCreateSavedSearchWatchRequestGroupBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreateSavedSearchWatchRequestGroupBy) Reset() {
+	var v CreateSavedSearchWatchRequestGroupBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreateSavedSearchWatchRequestGroupBy) SetTo(v CreateSavedSearchWatchRequestGroupBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreateSavedSearchWatchRequestGroupBy) Get() (v CreateSavedSearchWatchRequestGroupBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreateSavedSearchWatchRequestGroupBy) Or(d CreateSavedSearchWatchRequestGroupBy) CreateSavedSearchWatchRequestGroupBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCreateSavedSearchWatchRequestSort returns new OptCreateSavedSearchWatchRequestSort with value set to v.
+func NewOptCreateSavedSearchWatchRequestSort(v CreateSavedSearchWatchRequestSort) OptCreateSavedSearchWatchRequestSort {
+	return OptCreateSavedSearchWatchRequestSort{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreateSavedSearchWatchRequestSort is optional CreateSavedSearchWatchRequestSort.
+type OptCreateSavedSearchWatchRequestSort struct {
+	Value CreateSavedSearchWatchRequestSort
+	Set   bool
+}
+
+// IsSet returns true if OptCreateSavedSearchWatchRequestSort was set.
+func (o OptCreateSavedSearchWatchRequestSort) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreateSavedSearchWatchRequestSort) Reset() {
+	var v CreateSavedSearchWatchRequestSort
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreateSavedSearchWatchRequestSort) SetTo(v CreateSavedSearchWatchRequestSort) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreateSavedSearchWatchRequestSort) Get() (v CreateSavedSearchWatchRequestSort, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreateSavedSearchWatchRequestSort) Or(d CreateSavedSearchWatchRequestSort) CreateSavedSearchWatchRequestSort {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -998,6 +1258,52 @@ func (o OptSavedSearchWatchQuery) Or(d SavedSearchWatchQuery) SavedSearchWatchQu
 	return d
 }
 
+// NewOptSavedSearchWatchQueryKind returns new OptSavedSearchWatchQueryKind with value set to v.
+func NewOptSavedSearchWatchQueryKind(v SavedSearchWatchQueryKind) OptSavedSearchWatchQueryKind {
+	return OptSavedSearchWatchQueryKind{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSavedSearchWatchQueryKind is optional SavedSearchWatchQueryKind.
+type OptSavedSearchWatchQueryKind struct {
+	Value SavedSearchWatchQueryKind
+	Set   bool
+}
+
+// IsSet returns true if OptSavedSearchWatchQueryKind was set.
+func (o OptSavedSearchWatchQueryKind) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSavedSearchWatchQueryKind) Reset() {
+	var v SavedSearchWatchQueryKind
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSavedSearchWatchQueryKind) SetTo(v SavedSearchWatchQueryKind) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSavedSearchWatchQueryKind) Get() (v SavedSearchWatchQueryKind, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSavedSearchWatchQueryKind) Or(d SavedSearchWatchQueryKind) SavedSearchWatchQueryKind {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptSavedSearchWatchStatus returns new OptSavedSearchWatchStatus with value set to v.
 func NewOptSavedSearchWatchStatus(v SavedSearchWatchStatus) OptSavedSearchWatchStatus {
 	return OptSavedSearchWatchStatus{
@@ -1084,6 +1390,98 @@ func (o OptString) Get() (v string, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptString) Or(d string) string {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptUpdateSavedSearchWatchRequestGroupBy returns new OptUpdateSavedSearchWatchRequestGroupBy with value set to v.
+func NewOptUpdateSavedSearchWatchRequestGroupBy(v UpdateSavedSearchWatchRequestGroupBy) OptUpdateSavedSearchWatchRequestGroupBy {
+	return OptUpdateSavedSearchWatchRequestGroupBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptUpdateSavedSearchWatchRequestGroupBy is optional UpdateSavedSearchWatchRequestGroupBy.
+type OptUpdateSavedSearchWatchRequestGroupBy struct {
+	Value UpdateSavedSearchWatchRequestGroupBy
+	Set   bool
+}
+
+// IsSet returns true if OptUpdateSavedSearchWatchRequestGroupBy was set.
+func (o OptUpdateSavedSearchWatchRequestGroupBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptUpdateSavedSearchWatchRequestGroupBy) Reset() {
+	var v UpdateSavedSearchWatchRequestGroupBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptUpdateSavedSearchWatchRequestGroupBy) SetTo(v UpdateSavedSearchWatchRequestGroupBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptUpdateSavedSearchWatchRequestGroupBy) Get() (v UpdateSavedSearchWatchRequestGroupBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptUpdateSavedSearchWatchRequestGroupBy) Or(d UpdateSavedSearchWatchRequestGroupBy) UpdateSavedSearchWatchRequestGroupBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptUpdateSavedSearchWatchRequestSort returns new OptUpdateSavedSearchWatchRequestSort with value set to v.
+func NewOptUpdateSavedSearchWatchRequestSort(v UpdateSavedSearchWatchRequestSort) OptUpdateSavedSearchWatchRequestSort {
+	return OptUpdateSavedSearchWatchRequestSort{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptUpdateSavedSearchWatchRequestSort is optional UpdateSavedSearchWatchRequestSort.
+type OptUpdateSavedSearchWatchRequestSort struct {
+	Value UpdateSavedSearchWatchRequestSort
+	Set   bool
+}
+
+// IsSet returns true if OptUpdateSavedSearchWatchRequestSort was set.
+func (o OptUpdateSavedSearchWatchRequestSort) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptUpdateSavedSearchWatchRequestSort) Reset() {
+	var v UpdateSavedSearchWatchRequestSort
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptUpdateSavedSearchWatchRequestSort) SetTo(v UpdateSavedSearchWatchRequestSort) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptUpdateSavedSearchWatchRequestSort) Get() (v UpdateSavedSearchWatchRequestSort, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptUpdateSavedSearchWatchRequestSort) Or(d UpdateSavedSearchWatchRequestSort) UpdateSavedSearchWatchRequestSort {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -1418,11 +1816,16 @@ func (s *PublicAnalyticsRequest) SetTopN(val OptInt) {
 type PublicAnalyticsRequestAmountField string
 
 const (
-	PublicAnalyticsRequestAmountFieldEffective    PublicAnalyticsRequestAmountField = "effective"
-	PublicAnalyticsRequestAmountFieldBudget       PublicAnalyticsRequestAmountField = "budget"
-	PublicAnalyticsRequestAmountFieldMaxPrice     PublicAnalyticsRequestAmountField = "max_price"
-	PublicAnalyticsRequestAmountFieldAward        PublicAnalyticsRequestAmountField = "award"
-	PublicAnalyticsRequestAmountFieldCandidateBid PublicAnalyticsRequestAmountField = "candidate_bid"
+	PublicAnalyticsRequestAmountFieldEffective               PublicAnalyticsRequestAmountField = "effective"
+	PublicAnalyticsRequestAmountFieldBudget                  PublicAnalyticsRequestAmountField = "budget"
+	PublicAnalyticsRequestAmountFieldMaxPrice                PublicAnalyticsRequestAmountField = "max_price"
+	PublicAnalyticsRequestAmountFieldAward                   PublicAnalyticsRequestAmountField = "award"
+	PublicAnalyticsRequestAmountFieldCandidateBid            PublicAnalyticsRequestAmountField = "candidate_bid"
+	PublicAnalyticsRequestAmountFieldEffectiveAmountCny      PublicAnalyticsRequestAmountField = "effective_amount_cny"
+	PublicAnalyticsRequestAmountFieldBudgetCny               PublicAnalyticsRequestAmountField = "budget_cny"
+	PublicAnalyticsRequestAmountFieldMaxPriceCny             PublicAnalyticsRequestAmountField = "max_price_cny"
+	PublicAnalyticsRequestAmountFieldAwardAmountCny          PublicAnalyticsRequestAmountField = "award_amount_cny"
+	PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny PublicAnalyticsRequestAmountField = "candidate_rank1_amount_cny"
 )
 
 // AllValues returns all PublicAnalyticsRequestAmountField values.
@@ -1433,6 +1836,11 @@ func (PublicAnalyticsRequestAmountField) AllValues() []PublicAnalyticsRequestAmo
 		PublicAnalyticsRequestAmountFieldMaxPrice,
 		PublicAnalyticsRequestAmountFieldAward,
 		PublicAnalyticsRequestAmountFieldCandidateBid,
+		PublicAnalyticsRequestAmountFieldEffectiveAmountCny,
+		PublicAnalyticsRequestAmountFieldBudgetCny,
+		PublicAnalyticsRequestAmountFieldMaxPriceCny,
+		PublicAnalyticsRequestAmountFieldAwardAmountCny,
+		PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny,
 	}
 }
 
@@ -1448,6 +1856,16 @@ func (s PublicAnalyticsRequestAmountField) MarshalText() ([]byte, error) {
 	case PublicAnalyticsRequestAmountFieldAward:
 		return []byte(s), nil
 	case PublicAnalyticsRequestAmountFieldCandidateBid:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldEffectiveAmountCny:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldBudgetCny:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldMaxPriceCny:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldAwardAmountCny:
+		return []byte(s), nil
+	case PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -1471,6 +1889,21 @@ func (s *PublicAnalyticsRequestAmountField) UnmarshalText(data []byte) error {
 		return nil
 	case PublicAnalyticsRequestAmountFieldCandidateBid:
 		*s = PublicAnalyticsRequestAmountFieldCandidateBid
+		return nil
+	case PublicAnalyticsRequestAmountFieldEffectiveAmountCny:
+		*s = PublicAnalyticsRequestAmountFieldEffectiveAmountCny
+		return nil
+	case PublicAnalyticsRequestAmountFieldBudgetCny:
+		*s = PublicAnalyticsRequestAmountFieldBudgetCny
+		return nil
+	case PublicAnalyticsRequestAmountFieldMaxPriceCny:
+		*s = PublicAnalyticsRequestAmountFieldMaxPriceCny
+		return nil
+	case PublicAnalyticsRequestAmountFieldAwardAmountCny:
+		*s = PublicAnalyticsRequestAmountFieldAwardAmountCny
+		return nil
+	case PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny:
+		*s = PublicAnalyticsRequestAmountFieldCandidateRank1AmountCny
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -3717,7 +4150,7 @@ type PublicSearchRequest struct {
 	Query    PublicSearchRequestQuery      `json:"query"`
 	Sort     OptPublicSearchRequestSort    `json:"sort"`
 	GroupBy  OptPublicSearchRequestGroupBy `json:"group_by"`
-	PageSize int                           `json:"page_size"`
+	PageSize OptInt                        `json:"page_size"`
 	Cursor   OptString                     `json:"cursor"`
 }
 
@@ -3737,7 +4170,7 @@ func (s *PublicSearchRequest) GetGroupBy() OptPublicSearchRequestGroupBy {
 }
 
 // GetPageSize returns the value of PageSize.
-func (s *PublicSearchRequest) GetPageSize() int {
+func (s *PublicSearchRequest) GetPageSize() OptInt {
 	return s.PageSize
 }
 
@@ -3762,7 +4195,7 @@ func (s *PublicSearchRequest) SetGroupBy(val OptPublicSearchRequestGroupBy) {
 }
 
 // SetPageSize sets the value of PageSize.
-func (s *PublicSearchRequest) SetPageSize(val int) {
+func (s *PublicSearchRequest) SetPageSize(val OptInt) {
 	s.PageSize = val
 }
 
@@ -4872,40 +5305,47 @@ func (s *SavedSearchWatchList) SetWatches(val []SavedSearchWatch) {
 // 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。.
 // Ref: #/components/schemas/SavedSearchWatchQuery
 type SavedSearchWatchQuery struct {
-	FactTypes             []string  `json:"fact_types"`
-	Regions               []string  `json:"regions"`
-	Categories            []string  `json:"categories"`
-	ExcludeCategories     []string  `json:"exclude_categories"`
-	NoticeTypes           []string  `json:"notice_types"`
-	KeywordsAny           []string  `json:"keywords_any"`
-	KeywordsAll           []string  `json:"keywords_all"`
-	ExcludeKeywords       []string  `json:"exclude_keywords"`
-	Brands                []string  `json:"brands"`
-	Buyers                []string  `json:"buyers"`
-	Winners               []string  `json:"winners"`
-	MinAmountCny          OptInt64  `json:"min_amount_cny"`
-	MaxAmountCny          OptInt64  `json:"max_amount_cny"`
-	AuthorizationRequired OptBool   `json:"authorization_required"`
-	ProcurementCategories []string  `json:"procurement_categories"`
-	ExcludeProjectStages  []string  `json:"exclude_project_stages"`
-	Stages                []string  `json:"stages"`
-	Stage                 OptString `json:"stage"`
-	QueryText             OptString `json:"query_text"`
-	ConsortiumAllowed     OptBool   `json:"consortium_allowed"`
-	SmeReserved           OptBool   `json:"sme_reserved"`
-	ExcludeSmeReserved    OptBool   `json:"exclude_sme_reserved"`
-	TitleKeywords         []string  `json:"title_keywords"`
-	Methods               []string  `json:"methods"`
-	Tags                  []string  `json:"tags"`
-	Region                OptString `json:"region"`
-	Category              OptString `json:"category"`
-	NoticeType            OptString `json:"notice_type"`
-	ProcurementCategory   OptString `json:"procurement_category"`
-	Brand                 OptString `json:"brand"`
-	Buyer                 OptString `json:"buyer"`
-	Winner                OptString `json:"winner"`
-	Method                OptString `json:"method"`
-	Tag                   OptString `json:"tag"`
+	FactTypes             []string                     `json:"fact_types"`
+	Regions               []string                     `json:"regions"`
+	Categories            []string                     `json:"categories"`
+	ExcludeCategories     []string                     `json:"exclude_categories"`
+	NoticeTypes           []string                     `json:"notice_types"`
+	KeywordsAny           []string                     `json:"keywords_any"`
+	KeywordsAll           []string                     `json:"keywords_all"`
+	ExcludeKeywords       []string                     `json:"exclude_keywords"`
+	Brands                []string                     `json:"brands"`
+	Buyers                []string                     `json:"buyers"`
+	Winners               []string                     `json:"winners"`
+	MinAmountCny          OptInt64                     `json:"min_amount_cny"`
+	MaxAmountCny          OptInt64                     `json:"max_amount_cny"`
+	AuthorizationRequired OptBool                      `json:"authorization_required"`
+	ProcurementCategories []string                     `json:"procurement_categories"`
+	ExcludeProjectStages  []string                     `json:"exclude_project_stages"`
+	Stages                []string                     `json:"stages"`
+	Stage                 OptString                    `json:"stage"`
+	ProjectStages         []string                     `json:"project_stages"`
+	ProjectStage          OptString                    `json:"project_stage"`
+	QueryText             OptString                    `json:"query_text"`
+	Text                  OptString                    `json:"text"`
+	Kind                  OptSavedSearchWatchQueryKind `json:"kind"`
+	Domain                OptString                    `json:"domain"`
+	MinBudgetCny          OptInt64                     `json:"min_budget_cny"`
+	MaxBudgetCny          OptInt64                     `json:"max_budget_cny"`
+	ConsortiumAllowed     OptBool                      `json:"consortium_allowed"`
+	SmeReserved           OptBool                      `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool                      `json:"exclude_sme_reserved"`
+	TitleKeywords         []string                     `json:"title_keywords"`
+	Methods               []string                     `json:"methods"`
+	Tags                  []string                     `json:"tags"`
+	Region                OptString                    `json:"region"`
+	Category              OptString                    `json:"category"`
+	NoticeType            OptString                    `json:"notice_type"`
+	ProcurementCategory   OptString                    `json:"procurement_category"`
+	Brand                 OptString                    `json:"brand"`
+	Buyer                 OptString                    `json:"buyer"`
+	Winner                OptString                    `json:"winner"`
+	Method                OptString                    `json:"method"`
+	Tag                   OptString                    `json:"tag"`
 }
 
 // GetFactTypes returns the value of FactTypes.
@@ -4998,9 +5438,44 @@ func (s *SavedSearchWatchQuery) GetStage() OptString {
 	return s.Stage
 }
 
+// GetProjectStages returns the value of ProjectStages.
+func (s *SavedSearchWatchQuery) GetProjectStages() []string {
+	return s.ProjectStages
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *SavedSearchWatchQuery) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
 // GetQueryText returns the value of QueryText.
 func (s *SavedSearchWatchQuery) GetQueryText() OptString {
 	return s.QueryText
+}
+
+// GetText returns the value of Text.
+func (s *SavedSearchWatchQuery) GetText() OptString {
+	return s.Text
+}
+
+// GetKind returns the value of Kind.
+func (s *SavedSearchWatchQuery) GetKind() OptSavedSearchWatchQueryKind {
+	return s.Kind
+}
+
+// GetDomain returns the value of Domain.
+func (s *SavedSearchWatchQuery) GetDomain() OptString {
+	return s.Domain
+}
+
+// GetMinBudgetCny returns the value of MinBudgetCny.
+func (s *SavedSearchWatchQuery) GetMinBudgetCny() OptInt64 {
+	return s.MinBudgetCny
+}
+
+// GetMaxBudgetCny returns the value of MaxBudgetCny.
+func (s *SavedSearchWatchQuery) GetMaxBudgetCny() OptInt64 {
+	return s.MaxBudgetCny
 }
 
 // GetConsortiumAllowed returns the value of ConsortiumAllowed.
@@ -5168,9 +5643,44 @@ func (s *SavedSearchWatchQuery) SetStage(val OptString) {
 	s.Stage = val
 }
 
+// SetProjectStages sets the value of ProjectStages.
+func (s *SavedSearchWatchQuery) SetProjectStages(val []string) {
+	s.ProjectStages = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *SavedSearchWatchQuery) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
 // SetQueryText sets the value of QueryText.
 func (s *SavedSearchWatchQuery) SetQueryText(val OptString) {
 	s.QueryText = val
+}
+
+// SetText sets the value of Text.
+func (s *SavedSearchWatchQuery) SetText(val OptString) {
+	s.Text = val
+}
+
+// SetKind sets the value of Kind.
+func (s *SavedSearchWatchQuery) SetKind(val OptSavedSearchWatchQueryKind) {
+	s.Kind = val
+}
+
+// SetDomain sets the value of Domain.
+func (s *SavedSearchWatchQuery) SetDomain(val OptString) {
+	s.Domain = val
+}
+
+// SetMinBudgetCny sets the value of MinBudgetCny.
+func (s *SavedSearchWatchQuery) SetMinBudgetCny(val OptInt64) {
+	s.MinBudgetCny = val
+}
+
+// SetMaxBudgetCny sets the value of MaxBudgetCny.
+func (s *SavedSearchWatchQuery) SetMaxBudgetCny(val OptInt64) {
+	s.MaxBudgetCny = val
 }
 
 // SetConsortiumAllowed sets the value of ConsortiumAllowed.
@@ -5248,6 +5758,61 @@ func (s *SavedSearchWatchQuery) SetTag(val OptString) {
 	s.Tag = val
 }
 
+type SavedSearchWatchQueryKind string
+
+const (
+	SavedSearchWatchQueryKindNotice SavedSearchWatchQueryKind = "notice"
+	SavedSearchWatchQueryKindChunk  SavedSearchWatchQueryKind = "chunk"
+	SavedSearchWatchQueryKindFact   SavedSearchWatchQueryKind = "fact"
+	SavedSearchWatchQueryKindEntity SavedSearchWatchQueryKind = "entity"
+)
+
+// AllValues returns all SavedSearchWatchQueryKind values.
+func (SavedSearchWatchQueryKind) AllValues() []SavedSearchWatchQueryKind {
+	return []SavedSearchWatchQueryKind{
+		SavedSearchWatchQueryKindNotice,
+		SavedSearchWatchQueryKindChunk,
+		SavedSearchWatchQueryKindFact,
+		SavedSearchWatchQueryKindEntity,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SavedSearchWatchQueryKind) MarshalText() ([]byte, error) {
+	switch s {
+	case SavedSearchWatchQueryKindNotice:
+		return []byte(s), nil
+	case SavedSearchWatchQueryKindChunk:
+		return []byte(s), nil
+	case SavedSearchWatchQueryKindFact:
+		return []byte(s), nil
+	case SavedSearchWatchQueryKindEntity:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SavedSearchWatchQueryKind) UnmarshalText(data []byte) error {
+	switch SavedSearchWatchQueryKind(data) {
+	case SavedSearchWatchQueryKindNotice:
+		*s = SavedSearchWatchQueryKindNotice
+		return nil
+	case SavedSearchWatchQueryKindChunk:
+		*s = SavedSearchWatchQueryKindChunk
+		return nil
+	case SavedSearchWatchQueryKindFact:
+		*s = SavedSearchWatchQueryKindFact
+		return nil
+	case SavedSearchWatchQueryKindEntity:
+		*s = SavedSearchWatchQueryKindEntity
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/SavedSearchWatchStatus
 type SavedSearchWatchStatus string
 
@@ -5292,10 +5857,13 @@ func (s *SavedSearchWatchStatus) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/UpdateSavedSearchWatchRequest
 type UpdateSavedSearchWatchRequest struct {
-	Name        OptString                 `json:"name"`
-	Description OptString                 `json:"description"`
-	Status      OptSavedSearchWatchStatus `json:"status"`
-	Query       OptSavedSearchWatchQuery  `json:"query"`
+	Name        OptString                               `json:"name"`
+	Description OptString                               `json:"description"`
+	Status      OptSavedSearchWatchStatus               `json:"status"`
+	Enabled     OptBool                                 `json:"enabled"`
+	Sort        OptUpdateSavedSearchWatchRequestSort    `json:"sort"`
+	GroupBy     OptUpdateSavedSearchWatchRequestGroupBy `json:"group_by"`
+	Query       OptSavedSearchWatchQuery                `json:"query"`
 }
 
 // GetName returns the value of Name.
@@ -5311,6 +5879,21 @@ func (s *UpdateSavedSearchWatchRequest) GetDescription() OptString {
 // GetStatus returns the value of Status.
 func (s *UpdateSavedSearchWatchRequest) GetStatus() OptSavedSearchWatchStatus {
 	return s.Status
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *UpdateSavedSearchWatchRequest) GetEnabled() OptBool {
+	return s.Enabled
+}
+
+// GetSort returns the value of Sort.
+func (s *UpdateSavedSearchWatchRequest) GetSort() OptUpdateSavedSearchWatchRequestSort {
+	return s.Sort
+}
+
+// GetGroupBy returns the value of GroupBy.
+func (s *UpdateSavedSearchWatchRequest) GetGroupBy() OptUpdateSavedSearchWatchRequestGroupBy {
+	return s.GroupBy
 }
 
 // GetQuery returns the value of Query.
@@ -5333,7 +5916,146 @@ func (s *UpdateSavedSearchWatchRequest) SetStatus(val OptSavedSearchWatchStatus)
 	s.Status = val
 }
 
+// SetEnabled sets the value of Enabled.
+func (s *UpdateSavedSearchWatchRequest) SetEnabled(val OptBool) {
+	s.Enabled = val
+}
+
+// SetSort sets the value of Sort.
+func (s *UpdateSavedSearchWatchRequest) SetSort(val OptUpdateSavedSearchWatchRequestSort) {
+	s.Sort = val
+}
+
+// SetGroupBy sets the value of GroupBy.
+func (s *UpdateSavedSearchWatchRequest) SetGroupBy(val OptUpdateSavedSearchWatchRequestGroupBy) {
+	s.GroupBy = val
+}
+
 // SetQuery sets the value of Query.
 func (s *UpdateSavedSearchWatchRequest) SetQuery(val OptSavedSearchWatchQuery) {
 	s.Query = val
+}
+
+type UpdateSavedSearchWatchRequestGroupBy string
+
+const (
+	UpdateSavedSearchWatchRequestGroupByProject UpdateSavedSearchWatchRequestGroupBy = "project"
+	UpdateSavedSearchWatchRequestGroupByNone    UpdateSavedSearchWatchRequestGroupBy = "none"
+)
+
+// AllValues returns all UpdateSavedSearchWatchRequestGroupBy values.
+func (UpdateSavedSearchWatchRequestGroupBy) AllValues() []UpdateSavedSearchWatchRequestGroupBy {
+	return []UpdateSavedSearchWatchRequestGroupBy{
+		UpdateSavedSearchWatchRequestGroupByProject,
+		UpdateSavedSearchWatchRequestGroupByNone,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s UpdateSavedSearchWatchRequestGroupBy) MarshalText() ([]byte, error) {
+	switch s {
+	case UpdateSavedSearchWatchRequestGroupByProject:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestGroupByNone:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *UpdateSavedSearchWatchRequestGroupBy) UnmarshalText(data []byte) error {
+	switch UpdateSavedSearchWatchRequestGroupBy(data) {
+	case UpdateSavedSearchWatchRequestGroupByProject:
+		*s = UpdateSavedSearchWatchRequestGroupByProject
+		return nil
+	case UpdateSavedSearchWatchRequestGroupByNone:
+		*s = UpdateSavedSearchWatchRequestGroupByNone
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type UpdateSavedSearchWatchRequestSort string
+
+const (
+	UpdateSavedSearchWatchRequestSortRelevance     UpdateSavedSearchWatchRequestSort = "relevance"
+	UpdateSavedSearchWatchRequestSortOpportunity   UpdateSavedSearchWatchRequestSort = "opportunity"
+	UpdateSavedSearchWatchRequestSortResearch      UpdateSavedSearchWatchRequestSort = "research"
+	UpdateSavedSearchWatchRequestSortUrgent        UpdateSavedSearchWatchRequestSort = "urgent"
+	UpdateSavedSearchWatchRequestSortHighValue     UpdateSavedSearchWatchRequestSort = "high_value"
+	UpdateSavedSearchWatchRequestSortPublishedDesc UpdateSavedSearchWatchRequestSort = "published_desc"
+	UpdateSavedSearchWatchRequestSortBudgetDesc    UpdateSavedSearchWatchRequestSort = "budget_desc"
+	UpdateSavedSearchWatchRequestSortDeadlineAsc   UpdateSavedSearchWatchRequestSort = "deadline_asc"
+)
+
+// AllValues returns all UpdateSavedSearchWatchRequestSort values.
+func (UpdateSavedSearchWatchRequestSort) AllValues() []UpdateSavedSearchWatchRequestSort {
+	return []UpdateSavedSearchWatchRequestSort{
+		UpdateSavedSearchWatchRequestSortRelevance,
+		UpdateSavedSearchWatchRequestSortOpportunity,
+		UpdateSavedSearchWatchRequestSortResearch,
+		UpdateSavedSearchWatchRequestSortUrgent,
+		UpdateSavedSearchWatchRequestSortHighValue,
+		UpdateSavedSearchWatchRequestSortPublishedDesc,
+		UpdateSavedSearchWatchRequestSortBudgetDesc,
+		UpdateSavedSearchWatchRequestSortDeadlineAsc,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s UpdateSavedSearchWatchRequestSort) MarshalText() ([]byte, error) {
+	switch s {
+	case UpdateSavedSearchWatchRequestSortRelevance:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortOpportunity:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortResearch:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortUrgent:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortHighValue:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortPublishedDesc:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortBudgetDesc:
+		return []byte(s), nil
+	case UpdateSavedSearchWatchRequestSortDeadlineAsc:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *UpdateSavedSearchWatchRequestSort) UnmarshalText(data []byte) error {
+	switch UpdateSavedSearchWatchRequestSort(data) {
+	case UpdateSavedSearchWatchRequestSortRelevance:
+		*s = UpdateSavedSearchWatchRequestSortRelevance
+		return nil
+	case UpdateSavedSearchWatchRequestSortOpportunity:
+		*s = UpdateSavedSearchWatchRequestSortOpportunity
+		return nil
+	case UpdateSavedSearchWatchRequestSortResearch:
+		*s = UpdateSavedSearchWatchRequestSortResearch
+		return nil
+	case UpdateSavedSearchWatchRequestSortUrgent:
+		*s = UpdateSavedSearchWatchRequestSortUrgent
+		return nil
+	case UpdateSavedSearchWatchRequestSortHighValue:
+		*s = UpdateSavedSearchWatchRequestSortHighValue
+		return nil
+	case UpdateSavedSearchWatchRequestSortPublishedDesc:
+		*s = UpdateSavedSearchWatchRequestSortPublishedDesc
+		return nil
+	case UpdateSavedSearchWatchRequestSortBudgetDesc:
+		*s = UpdateSavedSearchWatchRequestSortBudgetDesc
+		return nil
+	case UpdateSavedSearchWatchRequestSortDeadlineAsc:
+		*s = UpdateSavedSearchWatchRequestSortDeadlineAsc
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }

@@ -25,11 +25,63 @@
         ],
         "type": "object"
       },
+      "BrandLookupMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "brand": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "latest_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "matched_alias": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "notice_count": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sample_notice_id": {
+            "pattern": "^ntc_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "brand",
+          "notice_count"
+        ],
+        "type": "object"
+      },
       "CreateSavedSearchWatchRequest": {
         "additionalProperties": false,
         "properties": {
           "description": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "group_by": {
+            "enum": [
+              "project",
+              "none"
+            ],
             "type": "string"
           },
           "name": {
@@ -39,6 +91,22 @@
           },
           "query": {
             "$ref": "#/components/schemas/SavedSearchWatchQuery"
+          },
+          "sort": {
+            "enum": [
+              "relevance",
+              "opportunity",
+              "research",
+              "urgent",
+              "high_value",
+              "published_desc",
+              "budget_desc",
+              "deadline_asc"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SavedSearchWatchStatus"
           }
         },
         "required": [
@@ -555,6 +623,13 @@
       "OrganizationLookupResponse": {
         "additionalProperties": false,
         "properties": {
+          "brand_matches": {
+            "items": {
+              "$ref": "#/components/schemas/BrandLookupMatch"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/OrganizationLookupItem"
@@ -732,7 +807,12 @@
               "budget",
               "max_price",
               "award",
-              "candidate_bid"
+              "candidate_bid",
+              "effective_amount_cny",
+              "budget_cny",
+              "max_price_cny",
+              "award_amount_cny",
+              "candidate_rank1_amount_cny"
             ],
             "type": "string"
           },
@@ -1699,6 +1779,7 @@
             "type": "string"
           },
           "page_size": {
+            "default": 20,
             "maximum": 50,
             "minimum": 1,
             "type": "integer"
@@ -2033,8 +2114,7 @@
           }
         },
         "required": [
-          "query",
-          "page_size"
+          "query"
         ],
         "type": "object"
       },
@@ -2243,6 +2323,10 @@
           "consortium_allowed": {
             "type": "boolean"
           },
+          "domain": {
+            "maxLength": 512,
+            "type": "string"
+          },
           "exclude_categories": {
             "items": {
               "maxLength": 512,
@@ -2300,7 +2384,22 @@
             "maxItems": 32,
             "type": "array"
           },
+          "kind": {
+            "enum": [
+              "notice",
+              "chunk",
+              "fact",
+              "entity"
+            ],
+            "type": "string"
+          },
           "max_amount_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_budget_cny": {
             "format": "int64",
             "maximum": 50000000000,
             "minimum": 0,
@@ -2320,6 +2419,12 @@
             "type": "array"
           },
           "min_amount_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_budget_cny": {
             "format": "int64",
             "maximum": 50000000000,
             "minimum": 0,
@@ -2350,6 +2455,19 @@
           "procurement_category": {
             "maxLength": 512,
             "type": "string"
+          },
+          "project_stage": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "project_stages": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
           },
           "query_text": {
             "maxLength": 256,
@@ -2396,6 +2514,10 @@
             },
             "maxItems": 32,
             "type": "array"
+          },
+          "text": {
+            "maxLength": 256,
+            "type": "string"
           },
           "title_keywords": {
             "items": {
@@ -2778,10 +2900,12 @@
         "type": "string"
       },
       "SectionName": {
-        "description": "采购项目：summary 概要、lots 标包与中标结果、parent_projects 所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： registration 登记信息、people 主要人员与出资人（只读文本）、won_history 作为中标方、supplied_brands 供过的品牌与归属、 procured_history 作为采购人、statistics 汇总统计与画像、credit 信用（INF-CRED）",
+        "description": "采购项目：summary 概要、lots 标包与中标结果、bid_schedule 投标日程与递交条件、eligibility 资格与评审条件、 parent_projects 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： registration 登记信息、people 主要人员与出资人（只读文本）、won_history 作为中标方、supplied_brands 供过的品牌与归属、 procured_history 作为采购人、statistics 汇总统计与画像、credit 信用（INF-CRED）",
         "enum": [
           "summary",
           "lots",
+          "bid_schedule",
+          "eligibility",
           "parent_projects",
           "notice_timeline",
           "procurement_projects",
@@ -2876,6 +3000,16 @@
             "maxLength": 512,
             "type": "string"
           },
+          "enabled": {
+            "type": "boolean"
+          },
+          "group_by": {
+            "enum": [
+              "project",
+              "none"
+            ],
+            "type": "string"
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,
@@ -2883,6 +3017,19 @@
           },
           "query": {
             "$ref": "#/components/schemas/SavedSearchWatchQuery"
+          },
+          "sort": {
+            "enum": [
+              "relevance",
+              "opportunity",
+              "research",
+              "urgent",
+              "high_value",
+              "published_desc",
+              "budget_desc",
+              "deadline_asc"
+            ],
+            "type": "string"
           },
           "status": {
             "$ref": "#/components/schemas/SavedSearchWatchStatus"
@@ -3231,6 +3378,16 @@
           {
             "in": "query",
             "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "query",
             "required": false,
             "schema": {
               "maxLength": 256,

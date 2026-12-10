@@ -49,7 +49,7 @@ var writer = outbox.Writer{Subsystem: api.Name, Namespace: "gateway", Zone: reqc
 
 // 各对象类型的分区（契约 SectionName）。
 var sections = map[string][]string{
-	"procurement_project": {"summary", "lots", "parent_projects", "notice_timeline"},
+	"procurement_project": {"summary", "lots", "bid_schedule", "eligibility", "parent_projects", "notice_timeline"},
 	"project":             {"summary", "procurement_projects", "project_timeline", "investment"},
 	"organization":        {"registration", "people", "won_history", "supplied_brands", "procured_history", "statistics", "credit"},
 }
@@ -58,7 +58,7 @@ var sections = map[string][]string{
 // 还原（求值单位的事实版本、组织的实体版本），快照已过保存期时历史不可用，不改用记录截止时点的查询冒充求值所用的输入。
 var (
 	noHistory        = []string{"statistics"}
-	snapshotSections = []string{"summary", "lots", "registration", "people"}
+	snapshotSections = []string{"summary", "lots", "bid_schedule", "eligibility", "registration", "people"}
 	typeByPrefix     = map[string]string{"pp": "procurement_project", "prj": "project", "org": "organization"}
 )
 
@@ -533,7 +533,8 @@ func (s *Service) GetNotice(ctx context.Context, noticeID, viewName, key string)
 
 // OrganizationLookupResult 是经鉴权与权益覆盖校验后的公开组织检索响应。
 type OrganizationLookupResult struct {
-	Items []api.OrganizationLookupItem `json:"items"`
+	Items        []api.OrganizationLookupItem `json:"items"`
+	BrandMatches []api.BrandLookupMatch       `json:"brand_matches,omitempty"`
 }
 
 // LookupOrganizations 按名称、别名或统一社会信用代码检索公共组织主体，便于跳转 /v1/objects/{orgID}。
@@ -567,11 +568,15 @@ func (s *Service) LookupOrganizations(ctx context.Context, query, name, uscc str
 	if s.Public == nil {
 		return nil, failure(503, "public_data_unavailable")
 	}
-	lookup, ok := s.Public.(api.OrganizationLookup)
-	if !ok {
+	var items []api.OrganizationLookupItem
+	var brands []api.BrandLookupMatch
+	if detailed, ok := s.Public.(api.OrganizationLookupWithBrands); ok {
+		items, brands, err = detailed.LookupOrganizationsDetailed(ctx, qTrim, nTrim, uTrim, limit)
+	} else if lookup, ok := s.Public.(api.OrganizationLookup); ok {
+		items, err = lookup.LookupOrganizations(ctx, qTrim, nTrim, uTrim, limit)
+	} else {
 		return nil, failure(503, "public_data_unavailable")
 	}
-	items, err := lookup.LookupOrganizations(ctx, qTrim, nTrim, uTrim, limit)
 	if err != nil {
 		if !errors.Is(err, api.ErrNotWired) {
 			s.logger().WarnContext(ctx, "组织检索失败", "error", err)
@@ -581,7 +586,7 @@ func (s *Service) LookupOrganizations(ctx context.Context, query, name, uscc str
 	if items == nil {
 		items = []api.OrganizationLookupItem{}
 	}
-	return &OrganizationLookupResult{Items: items}, nil
+	return &OrganizationLookupResult{Items: items, BrandMatches: brands}, nil
 }
 
 // sectionCursor 是分区的分页位置：偏移（执行翻页深度上限）与数据平面的游标，绑定租户、查看者、对象、分区、口径与筛选。

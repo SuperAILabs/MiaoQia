@@ -171,6 +171,7 @@ type savedWatch struct {
 type createWatchInput struct {
 	Name        string
 	Description string
+	Status      string
 	Query       savedWatchQuery
 }
 
@@ -730,6 +731,13 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	if err != nil {
 		return savedWatch{}, err
 	}
+	status := "active"
+	if strings.TrimSpace(in.Status) != "" {
+		status, err = validateWatchStatus(in.Status)
+		if err != nil {
+			return savedWatch{}, err
+		}
+	}
 
 	rawTypes, _ := marshalStringArrayJSON(query.FactTypes)
 	rawRegions, _ := marshalStringArrayJSON(query.Regions)
@@ -778,7 +786,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	query_text, stages,
 	created_at, updated_at
 ) VALUES (
-	$1, $2, $3, $4, $5, $6, 'active',
+	$1, $2, $3, $4, $5, $6, $32,
 	$7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
 	$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
 	$16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb, $20::jsonb,
@@ -796,7 +804,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			query.SMEReserved, query.ExcludeSMEReserved,
 			query.QueryText, rawStages,
-			now)
+			now, status)
 		w, err := scanSavedWatchRow(row)
 		if err != nil {
 			return err

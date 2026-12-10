@@ -136,7 +136,10 @@ def _bounded(value, minimum, maximum):
 
 
 def _fact_request(body):
-    body = closed(body, {"fact_id", "basis", "version"})
+    if not isinstance(body, dict) or not {"fact_id", "basis", "version"} <= set(body) <= {"fact_id", "basis", "version", "include_related"}:
+        raise ValueError("invalid object")
+    if "include_related" in body and type(body["include_related"]) is not bool:
+        raise ValueError("invalid include_related")
     version = body["version"]
     return (_identifier(body["fact_id"], _FACT_ID), _basis(body["basis"]),
             None if version is None else _bounded(version, 1, _MAX_INT64))
@@ -248,6 +251,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
     def get_fact(body, deadline):
         fact_id, basis, version = _fact_request(body)
+        include_related = bool(body.get("include_related", False))
 
         def _dto(value):
             if value is None:
@@ -268,10 +272,93 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     payload["notice_temporal"] = nt
             return payload
 
-        return prepare_fact("data.get_fact",
-                            lambda query: query.get_fact(fact_id, basis, version=version, deadline=deadline),
-                            _dto,
-                            deadline)
+        resp = prepare_fact(
+            "data.get_fact",
+            lambda query: query.get_fact(fact_id, basis, version=version, deadline=deadline),
+            _dto,
+            deadline,
+        )
+        if not include_related or resp.payload is None or not fact_id.startswith("pp_") or not hasattr(facts, "related_project_candidates"):
+            return resp
+        try:
+            raw_cands = facts.related_project_candidates(resp.payload["fact"], basis, deadline=deadline)
+        except (ValueError, TypeError):
+            raise Problem(503) from None
+        if not raw_cands:
+            return resp
+        cand_sources = {
+            g["source_id"]
+            for _, _, cand_groups in raw_cands
+            for g in cand_groups
+            if isinstance(g, dict) and g.get("source_id") and g.get("tags") == [f"public:{g['source_id']}"]
+        }
+        admit_map, rel_confirms = _admit_sources_batched("data.get_fact", cand_sources, deadline) if cand_sources else ({}, [])
+        related_items: list[dict] = []
+        for cfact, rel_type, cand_groups in raw_cands:
+            c_sids: list[str] = []
+            pure_public = True
+            for g in cand_groups:
+                if not isinstance(g, dict) or not g.get("source_id") or g.get("tags") != [f"public:{g['source_id']}"]:
+                    pure_public = False
+                    break
+                c_sids.append(g["source_id"])
+            if not pure_public or not c_sids or not all(admit_map.get(s) for s in c_sids):
+                continue
+            title_obj = cfact.get("title") if isinstance(cfact.get("title"), dict) else {}
+            title_val = (title_obj.get("value") or "").strip()[:512] if isinstance(title_obj.get("value"), str) else ""
+            if not title_val:
+                continue
+            item: dict = {
+                "project_id": cfact["id"],
+                "relation_type": rel_type,
+                "scope": cfact.get("_scope") or "main",
+                "title": title_val,
+                "stage": str(cfact.get("stage") or "announced"),
+                "rights_tags": sorted({f"public:{s}" for s in c_sids}),
+            }
+            if isinstance(cfact.get("project_code"), dict) and isinstance(cfact["project_code"].get("value"), str):
+                pc = cfact["project_code"]["value"].strip()[:160]
+                if pc:
+                    item["project_code"] = pc
+            if isinstance(cfact.get("buyer"), dict) and isinstance(cfact["buyer"].get("name_raw"), str):
+                bn = cfact["buyer"]["name_raw"].strip()[:512]
+                if bn:
+                    item["buyer_name"] = bn
+            if isinstance(cfact.get("budget"), dict) and cfact["budget"].get("currency") == "CNY":
+                try:
+                    bval = float(cfact["budget"]["value"])
+                    if bval >= 0:
+                        item["budget_cny"] = bval
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if isinstance(cfact.get("award_amount"), dict) and cfact["award_amount"].get("currency") == "CNY":
+                try:
+                    aval = float(cfact["award_amount"]["value"])
+                    if aval >= 0:
+                        item["award_amount_cny"] = aval
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if isinstance(cfact.get("first_published_at"), dict) and isinstance(cfact["first_published_at"].get("value"), str):
+                fp = cfact["first_published_at"]["value"].strip()
+                if _INSTANT.fullmatch(fp):
+                    item["first_published_at"] = fp
+            if isinstance(title_obj.get("prov"), dict) and isinstance(title_obj["prov"].get("evidence_ref"), str):
+                ev_ref = title_obj["prov"]["evidence_ref"]
+                if _EVIDENCE_ID.fullmatch(ev_ref):
+                    item["evidence_ref"] = ev_ref
+            related_items.append(item)
+        if related_items:
+            resp.payload["related_projects"] = related_items
+        if rel_confirms:
+            primary_confirm = resp.before_send
+
+            def _confirm_all(final_deadline):
+                primary_confirm(final_deadline)
+                for fn in rel_confirms:
+                    fn(final_deadline)
+
+            return PreparedResponse(resp.payload, _confirm_all)
+        return resp
 
     def get_facts_batch(body, deadline):
         if not isinstance(body, dict) or not {"basis", "items"} <= set(body) <= {"basis", "items", "approved_sources"}:
@@ -1092,11 +1179,86 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             if len(items) >= limit:
                 break
 
+        brand_matches: list[dict] = []
+        search_terms = [t.strip() for t in (query_val, name_val) if isinstance(t, str) and t.strip()]
+        if search_terms and hasattr(facts, "brand_matches_summary"):
+            raw_brand_rows = facts.brand_matches_summary(search_terms, limit=5, deadline=deadline)
+            missing_sources = {
+                r["source_id"]
+                for r in raw_brand_rows
+                if isinstance(r.get("source_id"), str)
+                and r["source_id"]
+                and (requested_approved is None or r["source_id"] in requested_approved)
+                and r["source_id"] not in admit_cache
+            }
+            if missing_sources:
+                extra_admit, extra_confirms = _admit_sources_batched(_LOOKUP_ORGANIZATIONS, missing_sources, deadline)
+                admit_cache.update(extra_admit)
+                confirmations.extend(extra_confirms)
+
+            grouped_brands: dict[str, dict] = {}
+            for r in raw_brand_rows:
+                sid = r.get("source_id")
+                if not isinstance(sid, str) or (requested_approved is not None and sid not in requested_approved):
+                    continue
+                if admit_cache.get(sid) is not True:
+                    continue
+                brand_key = r["brand"]
+                grp = grouped_brands.setdefault(
+                    brand_key,
+                    {
+                        "brand": brand_key,
+                        "matched_alias": r.get("matched_alias"),
+                        "notice_count": 0,
+                        "latest_at": None,
+                        "sample_notice_id": None,
+                        "categories": [],
+                        "_seen_cats": set(),
+                        "_sources": set(),
+                    },
+                )
+                grp["notice_count"] += int(r.get("notice_count") or 0)
+                grp["_sources"].add(sid)
+                if not grp["matched_alias"] and r.get("matched_alias"):
+                    grp["matched_alias"] = r["matched_alias"]
+                lat = r.get("latest_at")
+                if isinstance(lat, datetime) and (grp["latest_at"] is None or lat > grp["latest_at"]):
+                    grp["latest_at"] = lat
+                    if isinstance(r.get("sample_notice_id"), str) and _NOTICE_ID.fullmatch(r["sample_notice_id"]):
+                        grp["sample_notice_id"] = r["sample_notice_id"]
+                elif grp["sample_notice_id"] is None and isinstance(r.get("sample_notice_id"), str) and _NOTICE_ID.fullmatch(r["sample_notice_id"]):
+                    grp["sample_notice_id"] = r["sample_notice_id"]
+                for c_code in r.get("categories") or ():
+                    if isinstance(c_code, str) and c_code and c_code not in grp["_seen_cats"] and len(grp["categories"]) < 32:
+                        grp["_seen_cats"].add(c_code)
+                        grp["categories"].append(c_code)
+
+            for grp in sorted(grouped_brands.values(), key=lambda g: (-g["notice_count"], g["brand"]))[:5]:
+                if grp["notice_count"] < 1 or not grp["_sources"]:
+                    continue
+                b_item: dict = {
+                    "brand": grp["brand"],
+                    "notice_count": grp["notice_count"],
+                    "rights_tags": sorted(f"public:{s}" for s in sorted(grp["_sources"])),
+                }
+                if isinstance(grp.get("matched_alias"), str) and grp["matched_alias"].strip():
+                    b_item["matched_alias"] = grp["matched_alias"].strip()[:128]
+                if l_iso := _isoformat_utc(grp["latest_at"]):
+                    b_item["latest_at"] = l_iso
+                if grp["sample_notice_id"]:
+                    b_item["sample_notice_id"] = grp["sample_notice_id"]
+                if grp["categories"]:
+                    b_item["categories"] = grp["categories"]
+                brand_matches.append(b_item)
+
         def confirm_all(remaining_deadline):
             for fn in confirmations:
                 fn(remaining_deadline)
 
-        return PreparedResponse({"items": items}, confirm_all)
+        payload_out: dict = {"items": items}
+        if brand_matches:
+            payload_out["brand_matches"] = brand_matches
+        return PreparedResponse(payload_out, confirm_all)
 
     result = {
         "/internal/v1/data/get-fact": ("data.get_fact", get_fact),

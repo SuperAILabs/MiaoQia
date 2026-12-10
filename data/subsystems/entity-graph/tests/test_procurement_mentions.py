@@ -1024,3 +1024,42 @@ def test_wave14a_manufacturer_role_realtime_replace_and_out_of_order_guard(ent_d
         ).scalars().all()
         assert versions_after == [2]
         assert get_public_org_profile(conn, name="安徽旧中标医疗有限公司") is None
+
+
+def test_wave14c_multi_alias_brand_lookup_and_short_ascii_skip(ent_db):
+    """Wave 14C Step 4: lookup_profiles expands OEM/brand aliases via canon & DB, while skipping <=2 ASCII contains."""
+    database, _ = ent_db
+    ge_name = "通用电气医疗系统贸易发展(上海)有限公司"
+    mindray_name = "深圳迈瑞生物医疗电子股份有限公司"
+    uih_name = "上海联影医疗科技股份有限公司"
+    noise_ascii = "中科GEOM测试有限公司"
+
+    for idx, org_name in enumerate((ge_name, mindray_name, uih_name, noise_ascii), start=1):
+        fid = ids.new("ntc")
+        f = _notice_base(notice_type="award", fact_id=fid, version=1, observed_at=f"2026-12-08T0{idx}:00:00Z")
+        f["buyer"] = _org("成都市第三人民医院")
+        f["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org(org_name)}],
+        }]
+        with reqctx.use(WRITER), database.tx() as conn:
+            harvest_procurement_notice(conn, f, source_id="sichuan-ggzy-construction", replace_version=True)
+
+    reader = OrganizationProfileReader(database)
+    assert reader._usable_contains_term("ge") is False
+    assert reader._usable_contains_term("ge医疗") is True
+    assert reader._usable_contains_term("迈瑞") is True
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+        ge_cands, _ = reader.lookup_profiles_with_siblings(query="GE医疗", limit=10)
+        assert any(p.display_name == ge_name for p, _ in ge_cands)
+
+        mr_cands = reader.lookup_profiles(query="迈瑞", limit=10)
+        assert any(p.display_name == mindray_name for p, _ in mr_cands)
+
+        ui_cands = reader.lookup_profiles(query="联影", limit=10)
+        assert any(p.display_name == uih_name for p, _ in ui_cands)
+
+        # Pure 2-char ASCII "GE" must NOT use slow %ge% substring wildcard to pull "中科GEOM测试有限公司"
+        short_cands = reader.lookup_profiles(query="GE", limit=10)
+        assert not any(p.display_name == noise_ascii for p, _ in short_cands)

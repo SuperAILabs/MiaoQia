@@ -19,7 +19,7 @@ fixtures:
   cases:
   - name: 固定版本
     valid: true
-    instance: {fact_id: pp_mock, basis: *known, version: 2}
+    instance: {fact_id: pp_mock, basis: *known, version: 2, include_related: true}
   - name: 禁止来源断言
     valid: false
     patch: [{op: add, path: /inputs, value: []}]
@@ -105,12 +105,49 @@ fixtures:
   - name: 拒绝额外字段
     valid: false
     patch: [{op: add, path: /extra, value: 1}]
+- schema: RelatedProjectItem
+  base:
+    project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX2
+    relation_type: child_ancillary
+    scope: ancillary:supervision
+    title: 某市政管网改造项目监理招标
+    stage: announced
+    project_code: HF-2026-001
+    buyer_name: 某市住建局
+    budget_cny: 1200000
+    first_published_at: '2026-11-18T00:00:00Z'
+    evidence_ref: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    rights_tags: ['public:anhui-open']
+  cases:
+  - name: 关联项目仅包含必填字段合法
+    valid: true
+    patch:
+    - {op: remove, path: /project_code}
+    - {op: remove, path: /buyer_name}
+    - {op: remove, path: /budget_cny}
+    - {op: remove, path: /first_published_at}
+    - {op: remove, path: /evidence_ref}
+  - name: 关联项目类型必须有效
+    valid: false
+    patch: [{op: replace, path: /relation_type, value: unrelated}]
 - schema: FactRead
   base: {basis: *current, fact: *fact}
   cases:
   - name: 无可返回事实
     valid: true
     instance: null
+  - name: 附带关联项目列表
+    valid: true
+    patch:
+    - op: add
+      path: /related_projects
+      value:
+      - project_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX2
+        relation_type: parent_main
+        scope: main
+        title: 某市政管网改造项目施工总承包
+        stage: awarded
+        rights_tags: ['public:anhui-open']
   - name: 附带列表页发布时间元数据
     valid: true
     patch:
@@ -593,6 +630,19 @@ fixtures:
   - name: 组织检索项拒绝非法前缀
     valid: false
     patch: [{op: replace, path: /org_id, value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1}]
+- schema: BrandLookupMatch
+  base:
+    brand: 迈瑞
+    matched_alias: Mindray
+    notice_count: 12
+    latest_at: '2026-11-20T00:00:00Z'
+    sample_notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    categories: [medical_equipment]
+    rights_tags: ['public:anhui-open']
+  cases:
+  - name: 品牌命中计数须大于0
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: 0}]
 - schema: OrganizationLookupRead
   base:
     items:
@@ -605,6 +655,16 @@ fixtures:
       buyer_count: 0
       rights_tags: ['public:anhui-open']
   cases:
+  - name: 组织检索附带品牌命中
+    valid: true
+    patch:
+    - op: add
+      path: /brand_matches
+      value:
+      - brand: 迈瑞
+        matched_alias: Mindray
+        notice_count: 12
+        rights_tags: ['public:anhui-open']
   - name: 组织检索空列表有效
     valid: true
     patch: [{op: replace, path: /items, value: []}]

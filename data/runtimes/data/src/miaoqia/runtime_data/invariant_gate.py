@@ -457,7 +457,7 @@ def check_inv04_canon_and_org_dossiers(
     opensearch_index: str = "mq-public-procurement",
     opensearch_ssl: ssl.SSLContext | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
-    max_org_lookup_ms: float = 1500.0,
+    max_org_lookup_ms: float = 500.0,
     max_ent_lookup_ms: float = 200.0,
 ) -> dict[str, Any]:
     """INV-04 (P0/P1): Top-500 & 5-slice Top-30 buyer/winner/candidate/brand hygiene + org_* lookup latency/dedup & s03 health."""
@@ -1500,7 +1500,7 @@ def run_invariant_gate(
     max_null_region_ratio: float = 0.05,
     max_parity_drift: int = 0,
     max_province_award_share: float = 0.18,
-    max_org_lookup_ms: float = 1500.0,
+    max_org_lookup_ms: float = 500.0,
     max_ent_lookup_ms: float = 200.0,
     require_clusters: bool = False,
     strict_all: bool = False,
@@ -1651,7 +1651,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-null-region-ratio", type=float, default=0.05)
     ap.add_argument("--max-parity-drift", type=int, default=0)
     ap.add_argument("--max-province-award-share", type=float, default=0.18)
-    ap.add_argument("--max-org-lookup-ms", type=float, default=1500.0)
+    ap.add_argument("--max-org-lookup-ms", type=float, default=500.0)
     ap.add_argument("--max-ent-lookup-ms", type=float, default=200.0)
     ap.add_argument("--require-clusters", action="store_true")
     ap.add_argument("--strict-all", action="store_true")

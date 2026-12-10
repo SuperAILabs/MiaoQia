@@ -195,7 +195,7 @@ components:
     PublicSearchRequest:
       type: object
       additionalProperties: false
-      required: [query, page_size]
+      required: [query]
       properties:
         query: &publicQuery
           type: object
@@ -261,9 +261,9 @@ components:
             project_stage: *queryString
             project_stages: *queryStringList
             exclude_project_stages: *queryStringList
-        sort: {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
-        group_by: {type: string, enum: [project, none]}
-        page_size: {type: integer, minimum: 1, maximum: 50}
+        sort: &publicSort {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
+        group_by: &publicGroupBy {type: string, enum: [project, none]}
+        page_size: {type: integer, minimum: 1, maximum: 50, default: 20}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:
       type: object
@@ -399,7 +399,9 @@ components:
       required: [query]
       properties:
         query: *publicQuery
-        amount_field: &amountField {type: string, enum: [effective, budget, max_price, award, candidate_bid]}
+        amount_field:
+          type: string
+          enum: [effective, budget, max_price, award, candidate_bid, effective_amount_cny, budget_cny, max_price_cny, award_amount_cny, candidate_rank1_amount_cny]
         interval: &analyticsInterval {type: string, enum: [day, week, month]}
         rank_by: &analyticsRankBy {type: string, enum: [count, projects, amount]}
         dedup_mode: &analyticsDedupMode {type: string, enum: [auto, project, stage, raw]}
@@ -445,7 +447,7 @@ components:
         indexed_as_of: *instant
         total_notices: {type: integer, format: int64, minimum: 0}
         total_projects: {type: integer, format: int64, minimum: 0}
-        amount_field: *amountField
+        amount_field: &amountField {type: string, enum: [effective, budget, max_price, award, candidate_bid]}
         interval: *analyticsInterval
         rank_by: *analyticsRankBy
         dedup_mode: *analyticsDedupMode
@@ -497,7 +499,14 @@ components:
         exclude_project_stages: *queryStringList
         stages: *queryStringList
         stage: *queryString
+        project_stages: *queryStringList
+        project_stage: *queryString
         query_text: {type: string, maxLength: 256}
+        text: {type: string, maxLength: 256}
+        kind: {type: string, enum: [notice, chunk, fact, entity]}
+        domain: {type: string, maxLength: 512}
+        min_budget_cny: *watchAmountCny
+        max_budget_cny: *watchAmountCny
         consortium_allowed: {type: boolean}
         sme_reserved: {type: boolean}
         exclude_sme_reserved: {type: boolean}
@@ -520,6 +529,10 @@ components:
       properties:
         name: {type: string, minLength: 1, maxLength: 128}
         description: {type: string, maxLength: 512}
+        status: {$ref: '#/components/schemas/SavedSearchWatchStatus'}
+        enabled: {type: boolean}
+        sort: *publicSort
+        group_by: *publicGroupBy
         query: {$ref: '#/components/schemas/SavedSearchWatchQuery'}
     UpdateSavedSearchWatchRequest:
       type: object
@@ -528,6 +541,9 @@ components:
         name: {type: string, minLength: 1, maxLength: 128}
         description: {type: string, maxLength: 512}
         status: {$ref: '#/components/schemas/SavedSearchWatchStatus'}
+        enabled: {type: boolean}
+        sort: *publicSort
+        group_by: *publicGroupBy
         query: {$ref: '#/components/schemas/SavedSearchWatchQuery'}
     SavedSearchWatch:
       type: object

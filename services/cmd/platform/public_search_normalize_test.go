@@ -573,3 +573,65 @@ func TestCommit3BNormalizeDefaultsGroupByProjectAndDedupMode(t *testing.T) {
 		t.Fatalf("expected normalized dedup_mode=project, got %q err=%q", aProject.DedupMode, aErr)
 	}
 }
+
+func TestWave14CSearchDefaultPageSizeAndAnalyticsAliases(t *testing.T) {
+	var gotSearchReq searchapi.PublicSearchRequest
+	searchSrv := publicSearchHandler(stubPublicSearcher(func(_ context.Context, req searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
+		gotSearchReq = req
+		return searchapi.PublicSearchPage{Hits: []searchapi.PublicHit{}}, nil
+	}))
+	userCtx := reqctx.With(t.Context(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "usr_01", Kind: "user"},
+		Tenant:    "tnt_01",
+		Cell:      "cell-01",
+		Purpose:   "interactive",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"text":"医疗设备"}}`)).WithContext(userCtx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when page_size omitted, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotSearchReq.PageSize != 20 {
+		t.Fatalf("expected default page_size=20, got %d", gotSearchReq.PageSize)
+	}
+
+	reqZero := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"text":"医疗设备"},"page_size":0}`)).WithContext(userCtx)
+	reqZero.Header.Set("Content-Type", "application/json")
+	recZero := httptest.NewRecorder()
+	searchSrv.ServeHTTP(recZero, reqZero)
+	if recZero.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for explicit page_size=0, got %d", recZero.Code)
+	}
+
+	var gotAnalyticsReq searchapi.PublicAnalyticsRequest
+	anSrv := publicAnalyticsHandler(stubPublicAnalyzer(func(_ context.Context, req searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsResponse, error) {
+		gotAnalyticsReq = req
+		return searchapi.PublicAnalyticsResponse{
+			AmountField: req.AmountField,
+			Interval:    req.Interval,
+			RankBy:      req.RankBy,
+			DedupMode:   req.DedupMode,
+		}, nil
+	}))
+	for alias, want := range map[string]searchapi.PublicAmountField{
+		"effective_amount_cny":       searchapi.PublicAmountEffective,
+		"budget_cny":                 searchapi.PublicAmountBudget,
+		"max_price_cny":              searchapi.PublicAmountMaxPrice,
+		"award_amount_cny":           searchapi.PublicAmountAward,
+		"candidate_rank1_amount_cny": searchapi.PublicAmountCandidateBid,
+	} {
+		ar := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(`{"query":{"kind":"notice"},"amount_field":"`+alias+`"}`)).WithContext(userCtx)
+		ar.Header.Set("Content-Type", "application/json")
+		arec := httptest.NewRecorder()
+		anSrv.ServeHTTP(arec, ar)
+		if arec.Code != http.StatusOK {
+			t.Fatalf("alias %s failed: %d %s", alias, arec.Code, arec.Body.String())
+		}
+		if gotAnalyticsReq.AmountField != want {
+			t.Fatalf("alias %s mapped to %q, want %q", alias, gotAnalyticsReq.AmountField, want)
+		}
+	}
+}

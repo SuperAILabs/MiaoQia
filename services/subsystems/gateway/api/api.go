@@ -133,9 +133,24 @@ type OrganizationLookupItem struct {
 	LastSeenAt        *time.Time `json:"last_seen_at,omitempty"`
 }
 
+// BrandLookupMatch 是组织检索词同时命中招采品牌时返回的聚合摘要。
+type BrandLookupMatch struct {
+	Brand          string     `json:"brand"`
+	MatchedAlias   string     `json:"matched_alias,omitempty"`
+	NoticeCount    int64      `json:"notice_count"`
+	LatestAt       *time.Time `json:"latest_at,omitempty"`
+	SampleNoticeID string     `json:"sample_notice_id,omitempty"`
+	Categories     []string   `json:"categories,omitempty"`
+}
+
 // OrganizationLookup 为可选扩展接口：按名称、别名或 USCC 检索经来源权利过滤的 org_* 主体。
 type OrganizationLookup interface {
 	LookupOrganizations(ctx context.Context, query, name, uscc string, limit int) ([]OrganizationLookupItem, error)
+}
+
+// OrganizationLookupWithBrands 为可选扩展接口：按名称、别名或 USCC 检索组织并返回匹配到的招采品牌摘要。
+type OrganizationLookupWithBrands interface {
+	LookupOrganizationsDetailed(ctx context.Context, query, name, uscc string, limit int) ([]OrganizationLookupItem, []BrandLookupMatch, error)
 }
 
 // 展示级别（契约 DisplayLevel），从宽到严。

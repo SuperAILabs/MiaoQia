@@ -435,3 +435,70 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		t.Fatalf("expected non-notice fact to omit cluster/dedup fields, got %+v err=%v", factDoc, err)
 	}
 }
+
+func TestPublicOpenSearchWarmup(t *testing.T) {
+	const ns = "public"
+	const gen = "00000000000000000000000000000001"
+	const aliasPath = "/mq-public-" + ns + "-current/_alias/mq-public-" + ns + "-current"
+	const searchPath = "/mq-public-" + ns + "-current/_search"
+
+	var hitsAlias, hitsSearch bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case aliasPath:
+			hitsAlias = true
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"mq-public-" + ns + "-" + gen: map[string]any{
+					"aliases": map[string]any{
+						"mq-public-" + ns + "-current": map[string]any{
+							"filter": map[string]any{
+								"match_all": map[string]any{
+									"_name": "0000000000000000000000000000000a:1700000000000",
+								},
+							},
+						},
+					},
+				},
+			})
+		case searchPath:
+			hitsSearch = true
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["size"] != float64(0) {
+				t.Fatalf("expected size=0 warmup query, got %+v", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"hits":{"total":{"value":0},"hits":[]}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, ns, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Warmup(context.Background()); err != nil {
+		t.Fatalf("Warmup failed: %v", err)
+	}
+	if !hitsAlias || !hitsSearch {
+		t.Fatalf("expected Warmup to hit both alias and search endpoints: alias=%v search=%v", hitsAlias, hitsSearch)
+	}
+
+	// Unpublished index returns ErrPublicIndexUnpublished
+	srvUnpub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srvUnpub.Close()
+	idxUnpub, err := NewPublicOpenSearch(srvUnpub.URL, ns, srvUnpub.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idxUnpub.Warmup(context.Background()); err != ErrPublicIndexUnpublished {
+		t.Fatalf("expected ErrPublicIndexUnpublished, got %v", err)
+	}
+}

@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from miaoqia.kernel import db, reqctx
 from miaoqia.sdk.derivation import fingerprint
+from miaoqia.sdk.fingerprint import classify_project_scope, normalize_buyer_equiv_name
 
 from ..api import Basis, FactRead, Page
 from ..domain.notice_projection import (
@@ -104,6 +105,185 @@ class Queries:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             fact = self._select_fact(conn, fact_id, basis, version, deadline=deadline)
             return FactRead(basis, fact) if fact is not None else None
+
+    def related_project_candidates(
+        self,
+        project_fact: dict,
+        basis: Basis,
+        *,
+        limit: int = 20,
+        deadline=None,
+    ) -> list[tuple[dict, str, list[dict]]]:
+        """Resolve cross-scope sibling and same-approval procurement project candidates with durable closures."""
+        from miaoqia.evidence.api.provenance import ProvenanceIntegrityError, Unbound
+        from . import requirements
+
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose or self.provenance is None:
+            raise ProvenanceIntegrityError("unbound source requirements reader")
+        if not isinstance(project_fact, dict) or not str(project_fact.get("id") or "").startswith("pp_"):
+            return []
+
+        pid = project_fact["id"]
+        pver = int(project_fact.get("version") or 1)
+        cutoff = basis.recorded_cutoff if basis.view == "known_at" else None
+        target_buyer = normalize_buyer_equiv_name(((project_fact.get("buyer") or {}).get("name_raw")) if isinstance(project_fact.get("buyer"), dict) else None)
+        target_reg = effective_region_code(project_fact)
+        target_prov = target_reg[:2] if target_reg and len(target_reg) >= 2 and target_reg != "000000" else ""
+        approval_code = ((project_fact.get("approval_code") or {}).get("value") or "").strip() if isinstance(project_fact.get("approval_code"), dict) else ""
+
+        candidates: dict[str, tuple[str, str]] = {}  # cand_pid -> (relation_type, scope)
+        loaded: list[tuple[dict, str, str, object]] = []
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is None:
+                return []
+            member_ids = list(
+                conn.execute(
+                    text("SELECT notice_id FROM dom_project_dependencies WHERE project_id = :pid AND project_version = :ver"),
+                    {"pid": pid, "ver": pver},
+                ).scalars().all()
+            )
+            if not member_ids:
+                member_ids = [
+                    r["id"]
+                    for r in (project_fact.get("notice_refs") or ())
+                    if isinstance(r, dict) and isinstance(r.get("id"), str)
+                ] or list(project_fact.get("notice_ids") or ())
+
+            if member_ids and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None:
+                has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+                cur_join = "LEFT JOIN dom_proc_notices_current cur2 ON cur2.fact_id = k2.fact_id" if has_cur else ""
+                proj_expr = "COALESCE(k2.project_id, cur2.project_id)" if has_cur else "k2.project_id"
+                ck_rows = conn.execute(
+                    text(f"""
+                        SELECT DISTINCT
+                            {proj_expr} AS cand_pid,
+                            k1.scope AS src_scope,
+                            k2.scope AS cand_scope
+                        FROM dom_notice_canonical_keys k1
+                        JOIN dom_notice_canonical_keys k2
+                          ON k2.fact_id <> k1.fact_id
+                         AND k1.scope <> k2.scope
+                         AND (
+                             (k1.code_high_entropy AND k2.code_high_entropy AND k1.code_norm IS NOT NULL AND (
+                                 k1.code_norm = k2.code_norm
+                                 OR (k1.code_base_norm IS NOT NULL AND length(k1.code_base_norm) >= 8 AND k1.code_base_norm = k2.code_base_norm)
+                             ))
+                             OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                                 AND k1.code_norm IS NOT NULL AND k1.code_norm = k2.code_norm)
+                             OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                                 AND k1.title_stem_len >= 10 AND k1.core_title_norm IS NOT NULL AND k1.core_title_norm = k2.core_title_norm)
+                         )
+                        {cur_join}
+                        WHERE k1.fact_id = ANY(:mids)
+                          AND {proj_expr} IS NOT NULL
+                          AND {proj_expr} <> :pid
+                        LIMIT 64
+                    """),
+                    {"mids": member_ids, "pid": pid},
+                ).mappings().all()
+                for row in ck_rows:
+                    cpid = row["cand_pid"]
+                    if not isinstance(cpid, str) or not cpid.startswith("pp_"):
+                        continue
+                    s_scope = row["src_scope"] or "main"
+                    c_scope = row["cand_scope"] or "main"
+                    if s_scope != "main" and c_scope == "main":
+                        rel = "parent_main"
+                    elif s_scope == "main" and c_scope != "main":
+                        rel = "child_ancillary"
+                    else:
+                        rel = "sibling_scope"
+                    candidates.setdefault(cpid, (rel, c_scope))
+
+            if len(approval_code) >= 10:
+                ac_rows = conn.execute(
+                    text("""
+                        SELECT df.id AS cand_pid, selected.content AS content
+                        FROM dom_facts df
+                        JOIN LATERAL (
+                            SELECT v.content
+                            FROM dom_fact_versions v
+                            WHERE v.fact_id = df.id
+                              AND (CAST(:cutoff AS timestamptz) IS NULL OR v.recorded_at <= :cutoff)
+                            ORDER BY v.version DESC
+                            LIMIT 1
+                        ) selected ON true
+                        WHERE df.info_domain = 'INF-PROC'
+                          AND df.object_type = 'tendering.procurement_project'
+                          AND df.id <> :pid
+                          AND selected.content->'approval_code'->>'value' = :ac
+                        LIMIT 24
+                    """),
+                    {"pid": pid, "ac": approval_code, "cutoff": cutoff},
+                ).mappings().all()
+                for row in ac_rows:
+                    cpid = row["cand_pid"]
+                    cobj = row["content"]
+                    if cpid in candidates or not isinstance(cobj, dict):
+                        continue
+                    cbuyer = normalize_buyer_equiv_name(((cobj.get("buyer") or {}).get("name_raw")) if isinstance(cobj.get("buyer"), dict) else None)
+                    creg = effective_region_code(cobj)
+                    cprov = creg[:2] if creg and len(creg) >= 2 and creg != "000000" else ""
+                    if (target_buyer and cbuyer and target_buyer == cbuyer) or (target_prov and cprov and target_prov == cprov):
+                        cscope = classify_project_scope(((cobj.get("title") or {}).get("value") or ""))
+                        candidates[cpid] = ("same_approval_code", cscope)
+
+            if not candidates:
+                return []
+
+            cand_ids = list(candidates)[:limit]
+            fact_rows = conn.execute(
+                text("""
+                    SELECT df.id AS cand_pid, selected.content AS content
+                    FROM dom_facts df
+                    JOIN LATERAL (
+                        SELECT v.content
+                        FROM dom_fact_versions v
+                        WHERE v.fact_id = df.id
+                          AND (CAST(:cutoff AS timestamptz) IS NULL OR v.recorded_at <= :cutoff)
+                        ORDER BY v.version DESC
+                        LIMIT 1
+                    ) selected ON true
+                    WHERE df.id = ANY(:cids)
+                      AND df.info_domain = 'INF-PROC'
+                      AND df.object_type = 'tendering.procurement_project'
+                """),
+                {"cids": cand_ids, "cutoff": cutoff},
+            ).mappings().all()
+            for row in fact_rows:
+                cpid = row["cand_pid"]
+                cfact = row["content"]
+                if not isinstance(cfact, dict) or cfact.get("classification") != "public":
+                    continue
+                if cutoff is not None:
+                    rec_str = cfact.get("recorded_at")
+                    if not isinstance(rec_str, str) or datetime.fromisoformat(rec_str.replace("Z", "+00:00")) > cutoff:
+                        continue
+                try:
+                    closure = requirements.read(conn, cfact)
+                except Unbound:
+                    continue
+                if not (closure.sources or closure.references):
+                    continue
+                rel_type, c_scope = candidates[cpid]
+                if not c_scope:
+                    c_scope = classify_project_scope(((cfact.get("title") or {}).get("value") or ""))
+                loaded.append((cfact, rel_type, c_scope, closure))
+
+        out: list[tuple[dict, str, list[dict]]] = []
+        for cfact, rel_type, c_scope, closure in loaded:
+            try:
+                groups = self.provenance.resolve(closure, deadline=deadline)
+            except (Unbound, ProvenanceIntegrityError):
+                continue
+            if not groups:
+                continue
+            out.append(({**cfact, "_scope": c_scope}, rel_type, [g.dto() for g in groups]))
+        return out
 
     def _page(self, conn, statement, params, basis, limit, *, history=False, deadline=None):
         permitted = []
@@ -915,3 +1095,108 @@ class Queries:
                 return Page(basis, ())
             project_ctx = self._opportunity_project_context(conn, fact, basis, deadline=deadline)
             return Page(basis, tuple(fact_units(fact, project_context=project_ctx)))
+
+    def brand_matches_summary(
+        self,
+        terms: list[str] | tuple[str, ...],
+        *,
+        limit: int = 5,
+        deadline=None,
+    ) -> list[dict]:
+        """Aggregate public notice counts and sample notice metadata grouped by (brand, source_id)."""
+        from miaoqia.sdk.canon import classify_brand, extract_brands_from_text
+
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("未装配来源权利判定或缺少用途")
+        if type(limit) is not int or not (1 <= limit <= 20):
+            raise ValueError("limit must be in [1, 20]")
+
+        matched_brands: list[str] = []
+        matched_alias_by_brand: dict[str, str] = {}
+        seen_brands: set[str] = set()
+        for raw_term in terms:
+            if not isinstance(raw_term, str):
+                continue
+            cleaned = raw_term.strip()
+            if not cleaned:
+                continue
+            for is_med in (True, False):
+                bcls = classify_brand(cleaned, is_medical=is_med)
+                if bcls.tier == "A" and bcls.canonical:
+                    matched_alias_by_brand.setdefault(bcls.canonical, cleaned[:128])
+                    if bcls.canonical not in seen_brands:
+                        seen_brands.add(bcls.canonical)
+                        matched_brands.append(bcls.canonical)
+                for b in extract_brands_from_text(cleaned, is_medical=is_med, strong_only=False):
+                    if not b:
+                        continue
+                    matched_alias_by_brand.setdefault(b, cleaned[:128])
+                    if b not in seen_brands:
+                        seen_brands.add(b)
+                        matched_brands.append(b)
+        if not matched_brands:
+            return []
+        matched_brands = matched_brands[:limit]
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_brands_col = conn.execute(
+                text("""
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'dom_proc_notices_current'
+                      AND column_name = 'brands'
+                """)
+            ).scalar_one_or_none()
+            if has_brands_col is None:
+                return []
+            rows = conn.execute(
+                text("""
+                    SELECT
+                        b.brand AS brand,
+                        c.source_id AS source_id,
+                        count(DISTINCT c.fact_id)::bigint AS notice_count,
+                        max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
+                        (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
+                        jsonb_agg(c.categories) AS cat_lists
+                    FROM dom_proc_notices_current c
+                    CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
+                    WHERE c.brands && CAST(:brands AS text[])
+                      AND b.brand = ANY(CAST(:brands AS text[]))
+                    GROUP BY b.brand, c.source_id
+                    ORDER BY notice_count DESC, b.brand ASC, c.source_id ASC
+                """),
+                {"brands": matched_brands},
+            ).mappings().all()
+
+        out: list[dict] = []
+        for row in rows:
+            brand = row["brand"]
+            if not isinstance(brand, str) or not brand.strip():
+                continue
+            cats: list[str] = []
+            seen_cats: set[str] = set()
+            for cat_arr in row["cat_lists"] or ():
+                if isinstance(cat_arr, list):
+                    for c_code in cat_arr:
+                        if isinstance(c_code, str) and c_code.strip() and c_code not in seen_cats:
+                            seen_cats.add(c_code)
+                            cats.append(c_code.strip())
+                            if len(cats) >= 32:
+                                break
+                if len(cats) >= 32:
+                    break
+            entry: dict = {
+                "brand": brand.strip()[:128],
+                "source_id": row["source_id"],
+                "notice_count": int(row["notice_count"] or 0),
+                "latest_at": row["latest_at"],
+                "sample_notice_id": row["sample_notice_id"],
+                "categories": cats,
+            }
+            if brand in matched_alias_by_brand and matched_alias_by_brand[brand] != entry["brand"]:
+                entry["matched_alias"] = matched_alias_by_brand[brand]
+            out.append(entry)
+        return out

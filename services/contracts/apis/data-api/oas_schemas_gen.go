@@ -1333,6 +1333,87 @@ func (s *BidResultPageItemsItemSubject) SetPartID(val string) {
 	s.PartID = val
 }
 
+// Ref: #/components/schemas/BrandLookupMatch
+type BrandLookupMatch struct {
+	Brand          string      `json:"brand"`
+	MatchedAlias   OptString   `json:"matched_alias"`
+	NoticeCount    int64       `json:"notice_count"`
+	LatestAt       OptDateTime `json:"latest_at"`
+	SampleNoticeID OptString   `json:"sample_notice_id"`
+	Categories     []string    `json:"categories"`
+	RightsTags     []string    `json:"rights_tags"`
+}
+
+// GetBrand returns the value of Brand.
+func (s *BrandLookupMatch) GetBrand() string {
+	return s.Brand
+}
+
+// GetMatchedAlias returns the value of MatchedAlias.
+func (s *BrandLookupMatch) GetMatchedAlias() OptString {
+	return s.MatchedAlias
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *BrandLookupMatch) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetLatestAt returns the value of LatestAt.
+func (s *BrandLookupMatch) GetLatestAt() OptDateTime {
+	return s.LatestAt
+}
+
+// GetSampleNoticeID returns the value of SampleNoticeID.
+func (s *BrandLookupMatch) GetSampleNoticeID() OptString {
+	return s.SampleNoticeID
+}
+
+// GetCategories returns the value of Categories.
+func (s *BrandLookupMatch) GetCategories() []string {
+	return s.Categories
+}
+
+// GetRightsTags returns the value of RightsTags.
+func (s *BrandLookupMatch) GetRightsTags() []string {
+	return s.RightsTags
+}
+
+// SetBrand sets the value of Brand.
+func (s *BrandLookupMatch) SetBrand(val string) {
+	s.Brand = val
+}
+
+// SetMatchedAlias sets the value of MatchedAlias.
+func (s *BrandLookupMatch) SetMatchedAlias(val OptString) {
+	s.MatchedAlias = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *BrandLookupMatch) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetLatestAt sets the value of LatestAt.
+func (s *BrandLookupMatch) SetLatestAt(val OptDateTime) {
+	s.LatestAt = val
+}
+
+// SetSampleNoticeID sets the value of SampleNoticeID.
+func (s *BrandLookupMatch) SetSampleNoticeID(val OptString) {
+	s.SampleNoticeID = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *BrandLookupMatch) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetRightsTags sets the value of RightsTags.
+func (s *BrandLookupMatch) SetRightsTags(val []string) {
+	s.RightsTags = val
+}
+
 // Ref: #/components/schemas/EvidenceRead
 type EvidenceRead struct {
 	Kind     EvidenceReadKind     `json:"kind"`
@@ -2275,9 +2356,10 @@ func (s *FactProjectLink) SetDocObtainEndAt(val OptDateTime) {
 
 // Ref: #/components/schemas/FactRead
 type FactRead struct {
-	Basis          Basis                 `json:"basis"`
-	Fact           Fact                  `json:"fact"`
-	NoticeTemporal OptFactNoticeTemporal `json:"notice_temporal"`
+	Basis           Basis                 `json:"basis"`
+	Fact            Fact                  `json:"fact"`
+	NoticeTemporal  OptFactNoticeTemporal `json:"notice_temporal"`
+	RelatedProjects []RelatedProjectItem  `json:"related_projects"`
 }
 
 // GetBasis returns the value of Basis.
@@ -2295,6 +2377,11 @@ func (s *FactRead) GetNoticeTemporal() OptFactNoticeTemporal {
 	return s.NoticeTemporal
 }
 
+// GetRelatedProjects returns the value of RelatedProjects.
+func (s *FactRead) GetRelatedProjects() []RelatedProjectItem {
+	return s.RelatedProjects
+}
+
 // SetBasis sets the value of Basis.
 func (s *FactRead) SetBasis(val Basis) {
 	s.Basis = val
@@ -2310,11 +2397,17 @@ func (s *FactRead) SetNoticeTemporal(val OptFactNoticeTemporal) {
 	s.NoticeTemporal = val
 }
 
+// SetRelatedProjects sets the value of RelatedProjects.
+func (s *FactRead) SetRelatedProjects(val []RelatedProjectItem) {
+	s.RelatedProjects = val
+}
+
 // Ref: #/components/schemas/FactRequest
 type FactRequest struct {
-	FactID  string   `json:"fact_id"`
-	Basis   Basis    `json:"basis"`
-	Version NilInt64 `json:"version"`
+	FactID         string   `json:"fact_id"`
+	Basis          Basis    `json:"basis"`
+	Version        NilInt64 `json:"version"`
+	IncludeRelated OptBool  `json:"include_related"`
 }
 
 // GetFactID returns the value of FactID.
@@ -2332,6 +2425,11 @@ func (s *FactRequest) GetVersion() NilInt64 {
 	return s.Version
 }
 
+// GetIncludeRelated returns the value of IncludeRelated.
+func (s *FactRequest) GetIncludeRelated() OptBool {
+	return s.IncludeRelated
+}
+
 // SetFactID sets the value of FactID.
 func (s *FactRequest) SetFactID(val string) {
 	s.FactID = val
@@ -2345,6 +2443,11 @@ func (s *FactRequest) SetBasis(val Basis) {
 // SetVersion sets the value of Version.
 func (s *FactRequest) SetVersion(val NilInt64) {
 	s.Version = val
+}
+
+// SetIncludeRelated sets the value of IncludeRelated.
+func (s *FactRequest) SetIncludeRelated(val OptBool) {
+	s.IncludeRelated = val
 }
 
 // Ref: #/components/schemas/FactUnitsPage
@@ -5597,7 +5700,8 @@ func (s *OrganizationLookupItemIdentityBasis) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/OrganizationLookupRead
 type OrganizationLookupRead struct {
-	Items []OrganizationLookupItem `json:"items"`
+	Items        []OrganizationLookupItem `json:"items"`
+	BrandMatches []BrandLookupMatch       `json:"brand_matches"`
 }
 
 // GetItems returns the value of Items.
@@ -5605,9 +5709,19 @@ func (s *OrganizationLookupRead) GetItems() []OrganizationLookupItem {
 	return s.Items
 }
 
+// GetBrandMatches returns the value of BrandMatches.
+func (s *OrganizationLookupRead) GetBrandMatches() []BrandLookupMatch {
+	return s.BrandMatches
+}
+
 // SetItems sets the value of Items.
 func (s *OrganizationLookupRead) SetItems(val []OrganizationLookupItem) {
 	s.Items = val
+}
+
+// SetBrandMatches sets the value of BrandMatches.
+func (s *OrganizationLookupRead) SetBrandMatches(val []BrandLookupMatch) {
+	s.BrandMatches = val
 }
 
 // Ref: #/components/schemas/OrganizationLookupRequest
@@ -6207,6 +6321,197 @@ func (s *QueryFactsRequest) SetAfter(val string) {
 // SetLimit sets the value of Limit.
 func (s *QueryFactsRequest) SetLimit(val int) {
 	s.Limit = val
+}
+
+// Ref: #/components/schemas/RelatedProjectItem
+type RelatedProjectItem struct {
+	ProjectID        string                         `json:"project_id"`
+	RelationType     RelatedProjectItemRelationType `json:"relation_type"`
+	Scope            string                         `json:"scope"`
+	Title            string                         `json:"title"`
+	Stage            string                         `json:"stage"`
+	ProjectCode      OptString                      `json:"project_code"`
+	BuyerName        OptString                      `json:"buyer_name"`
+	BudgetCny        OptFloat64                     `json:"budget_cny"`
+	AwardAmountCny   OptFloat64                     `json:"award_amount_cny"`
+	FirstPublishedAt OptDateTime                    `json:"first_published_at"`
+	EvidenceRef      OptString                      `json:"evidence_ref"`
+	RightsTags       []string                       `json:"rights_tags"`
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *RelatedProjectItem) GetProjectID() string {
+	return s.ProjectID
+}
+
+// GetRelationType returns the value of RelationType.
+func (s *RelatedProjectItem) GetRelationType() RelatedProjectItemRelationType {
+	return s.RelationType
+}
+
+// GetScope returns the value of Scope.
+func (s *RelatedProjectItem) GetScope() string {
+	return s.Scope
+}
+
+// GetTitle returns the value of Title.
+func (s *RelatedProjectItem) GetTitle() string {
+	return s.Title
+}
+
+// GetStage returns the value of Stage.
+func (s *RelatedProjectItem) GetStage() string {
+	return s.Stage
+}
+
+// GetProjectCode returns the value of ProjectCode.
+func (s *RelatedProjectItem) GetProjectCode() OptString {
+	return s.ProjectCode
+}
+
+// GetBuyerName returns the value of BuyerName.
+func (s *RelatedProjectItem) GetBuyerName() OptString {
+	return s.BuyerName
+}
+
+// GetBudgetCny returns the value of BudgetCny.
+func (s *RelatedProjectItem) GetBudgetCny() OptFloat64 {
+	return s.BudgetCny
+}
+
+// GetAwardAmountCny returns the value of AwardAmountCny.
+func (s *RelatedProjectItem) GetAwardAmountCny() OptFloat64 {
+	return s.AwardAmountCny
+}
+
+// GetFirstPublishedAt returns the value of FirstPublishedAt.
+func (s *RelatedProjectItem) GetFirstPublishedAt() OptDateTime {
+	return s.FirstPublishedAt
+}
+
+// GetEvidenceRef returns the value of EvidenceRef.
+func (s *RelatedProjectItem) GetEvidenceRef() OptString {
+	return s.EvidenceRef
+}
+
+// GetRightsTags returns the value of RightsTags.
+func (s *RelatedProjectItem) GetRightsTags() []string {
+	return s.RightsTags
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *RelatedProjectItem) SetProjectID(val string) {
+	s.ProjectID = val
+}
+
+// SetRelationType sets the value of RelationType.
+func (s *RelatedProjectItem) SetRelationType(val RelatedProjectItemRelationType) {
+	s.RelationType = val
+}
+
+// SetScope sets the value of Scope.
+func (s *RelatedProjectItem) SetScope(val string) {
+	s.Scope = val
+}
+
+// SetTitle sets the value of Title.
+func (s *RelatedProjectItem) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetStage sets the value of Stage.
+func (s *RelatedProjectItem) SetStage(val string) {
+	s.Stage = val
+}
+
+// SetProjectCode sets the value of ProjectCode.
+func (s *RelatedProjectItem) SetProjectCode(val OptString) {
+	s.ProjectCode = val
+}
+
+// SetBuyerName sets the value of BuyerName.
+func (s *RelatedProjectItem) SetBuyerName(val OptString) {
+	s.BuyerName = val
+}
+
+// SetBudgetCny sets the value of BudgetCny.
+func (s *RelatedProjectItem) SetBudgetCny(val OptFloat64) {
+	s.BudgetCny = val
+}
+
+// SetAwardAmountCny sets the value of AwardAmountCny.
+func (s *RelatedProjectItem) SetAwardAmountCny(val OptFloat64) {
+	s.AwardAmountCny = val
+}
+
+// SetFirstPublishedAt sets the value of FirstPublishedAt.
+func (s *RelatedProjectItem) SetFirstPublishedAt(val OptDateTime) {
+	s.FirstPublishedAt = val
+}
+
+// SetEvidenceRef sets the value of EvidenceRef.
+func (s *RelatedProjectItem) SetEvidenceRef(val OptString) {
+	s.EvidenceRef = val
+}
+
+// SetRightsTags sets the value of RightsTags.
+func (s *RelatedProjectItem) SetRightsTags(val []string) {
+	s.RightsTags = val
+}
+
+type RelatedProjectItemRelationType string
+
+const (
+	RelatedProjectItemRelationTypeParentMain       RelatedProjectItemRelationType = "parent_main"
+	RelatedProjectItemRelationTypeChildAncillary   RelatedProjectItemRelationType = "child_ancillary"
+	RelatedProjectItemRelationTypeSiblingScope     RelatedProjectItemRelationType = "sibling_scope"
+	RelatedProjectItemRelationTypeSameApprovalCode RelatedProjectItemRelationType = "same_approval_code"
+)
+
+// AllValues returns all RelatedProjectItemRelationType values.
+func (RelatedProjectItemRelationType) AllValues() []RelatedProjectItemRelationType {
+	return []RelatedProjectItemRelationType{
+		RelatedProjectItemRelationTypeParentMain,
+		RelatedProjectItemRelationTypeChildAncillary,
+		RelatedProjectItemRelationTypeSiblingScope,
+		RelatedProjectItemRelationTypeSameApprovalCode,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RelatedProjectItemRelationType) MarshalText() ([]byte, error) {
+	switch s {
+	case RelatedProjectItemRelationTypeParentMain:
+		return []byte(s), nil
+	case RelatedProjectItemRelationTypeChildAncillary:
+		return []byte(s), nil
+	case RelatedProjectItemRelationTypeSiblingScope:
+		return []byte(s), nil
+	case RelatedProjectItemRelationTypeSameApprovalCode:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RelatedProjectItemRelationType) UnmarshalText(data []byte) error {
+	switch RelatedProjectItemRelationType(data) {
+	case RelatedProjectItemRelationTypeParentMain:
+		*s = RelatedProjectItemRelationTypeParentMain
+		return nil
+	case RelatedProjectItemRelationTypeChildAncillary:
+		*s = RelatedProjectItemRelationTypeChildAncillary
+		return nil
+	case RelatedProjectItemRelationTypeSiblingScope:
+		*s = RelatedProjectItemRelationTypeSiblingScope
+		return nil
+	case RelatedProjectItemRelationTypeSameApprovalCode:
+		*s = RelatedProjectItemRelationTypeSameApprovalCode
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/UnitEvidence

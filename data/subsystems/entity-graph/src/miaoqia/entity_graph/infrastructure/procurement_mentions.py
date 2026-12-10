@@ -351,14 +351,24 @@ def lookup_profiles(
     uscc: str | None = None,
     exact_names: tuple[str, ...] = (),
     contains_query: str | None = None,
+    contains_queries: tuple[str, ...] = (),
     limit: int = 20,
 ) -> list[PublicOrgProfile]:
-    """Search public org profiles by USCC, normalized exact/alias names, and/or substring."""
+    """Search public org profiles by USCC, normalized exact/alias names, and/or bounded OR LIKE terms."""
     if uscc is not None and not USCC_RE.fullmatch(uscc):
         return []
     clean_exact = tuple(dict.fromkeys(n for n in exact_names if n))
-    like_pattern = f"%{_escape_like(contains_query)}%" if contains_query else None
-    if uscc is None and not clean_exact and like_pattern is None:
+    raw_contains: list[str] = []
+    if contains_query:
+        raw_contains.append(contains_query)
+    for cq in contains_queries:
+        if cq and cq not in raw_contains:
+            raw_contains.append(cq)
+    clean_contains = [
+        cq for cq in raw_contains
+        if cq and len(cq) >= 2 and (not cq.isascii() or len(cq) > 2)
+    ][:6]
+    if uscc is None and not clean_exact and not clean_contains:
         return []
 
     clauses: list[str] = []
@@ -368,9 +378,13 @@ def lookup_profiles(
         params["uscc"] = uscc
     if clean_exact:
         clauses.append("name_norm = ANY(:exact_names)")
-    if like_pattern is not None:
-        clauses.append("name_norm LIKE :like_pattern ESCAPE '\\'")
-        params["like_pattern"] = like_pattern
+    if clean_contains:
+        like_parts: list[str] = []
+        for idx, term in enumerate(clean_contains):
+            pkey = f"like_pat_{idx}"
+            like_parts.append(f"name_norm LIKE :{pkey} ESCAPE '\\'")
+            params[pkey] = f"%{_escape_like(term)}%"
+        clauses.append("(" + " OR ".join(like_parts) + ")")
 
     where_sql = " OR ".join(clauses)
     rank_expr = "CASE "

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,24 @@ type Directory struct {
 	IdP        api.IdentityProvider
 	Notifier   api.Notifier
 	Now        func() time.Time
+
+	authzCacheOnce sync.Once
+	authzCache     *authzCache
+}
+
+func (d *Directory) cache() *authzCache {
+	if d == nil {
+		return nil
+	}
+	d.authzCacheOnce.Do(func() {
+		d.authzCache = newAuthzCache(defaultAuthzCacheTTL, defaultAuthzCacheMax, func() time.Time {
+			if d.Now != nil {
+				return d.Now()
+			}
+			return time.Now()
+		})
+	})
+	return d.authzCache
 }
 
 func failure(status int, code string) error { return &api.Error{Status: status, Code: code} }

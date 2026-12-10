@@ -11,7 +11,7 @@ User=mqdp-%i
 WorkingDirectory=/opt/miaoqia-data-plane/current/src
 Environment=MIAOQIA_DEPLOY_DIR=/opt/miaoqia-data-plane/current/src/deploy
 Environment=MIAOQIA_PACKS_DIR=/opt/miaoqia-data-plane/current/src/packs
-Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 AWS_EC2_METADATA_DISABLED=true
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 AWS_EC2_METADATA_DISABLED=true MALLOC_ARENA_MAX=2
 EnvironmentFile=/etc/miaoqia/data-plane/runtime/%i.env
 StateDirectory=miaoqia-dev-%i
 StateDirectoryMode=0700

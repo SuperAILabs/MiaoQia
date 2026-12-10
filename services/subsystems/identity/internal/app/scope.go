@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -203,8 +205,58 @@ func resolveTarget(ctx context.Context, tx pgx.Tx, tenantID, object string) (*ta
 	return nil, nil
 }
 
+func memberAuthzCacheKey(s *api.Session, relation string, chain []string) string {
+	var b strings.Builder
+	b.WriteString("member\x00")
+	b.WriteString(s.Tenant)
+	b.WriteByte('\x00')
+	b.WriteString(strconv.FormatInt(s.TenantVersion, 10))
+	b.WriteByte('\x00')
+	b.WriteString(s.Subject)
+	b.WriteByte('\x00')
+	b.WriteString(strconv.FormatInt(s.MemberVersion, 10))
+	b.WriteByte('\x00')
+	b.WriteString(relation)
+	b.WriteByte('\x00')
+	roles := sessionRoles(s)
+	sort.Strings(roles)
+	for _, r := range roles {
+		b.WriteString(r)
+		b.WriteByte('\x1f')
+	}
+	b.WriteByte('\x00')
+	unitRoles := sessionUnitRoles(s)
+	unitPairs := make([]string, 0, len(unitRoles))
+	for unitID, uRoles := range unitRoles {
+		sortedUR := slices.Clone(uRoles)
+		sort.Strings(sortedUR)
+		unitPairs = append(unitPairs, unitID+"="+strings.Join(sortedUR, ","))
+	}
+	sort.Strings(unitPairs)
+	for _, up := range unitPairs {
+		b.WriteString(up)
+		b.WriteByte('\x1f')
+	}
+	b.WriteByte('\x00')
+	for _, c := range chain {
+		b.WriteString(c)
+		b.WriteByte('\x1f')
+	}
+	return b.String()
+}
+
 // evaluate 以当前目录状态求值成员对资源的关系。
 func (d *Directory) evaluate(ctx context.Context, s *api.Session, relation string, t *target) (bool, error) {
+	if d == nil || d.FGA == nil {
+		return false, failure(503, "identity_unavailable")
+	}
+	cacheKey := ""
+	if t.resource == "" {
+		cacheKey = memberAuthzCacheKey(s, relation, t.chain)
+		if allowed, hit := d.cache().get(cacheKey); hit {
+			return allowed, nil
+		}
+	}
 	sc, err := newScope()
 	if err != nil {
 		return false, err
@@ -220,7 +272,11 @@ func (d *Directory) evaluate(ctx context.Context, s *api.Session, relation strin
 		sc.tuples = append(sc.tuples, [3]string{sc.unit(t.chain[0]), "unit", t.resource})
 		object = t.resource
 	}
-	return d.store().Evaluate(ctx, subject, relation, object, sc.tuples)
+	allowed, err := d.store().Evaluate(ctx, subject, relation, object, sc.tuples)
+	if err == nil && cacheKey != "" {
+		d.cache().set(cacheKey, allowed)
+	}
+	return allowed, err
 }
 
 func (d *Directory) store() Store {
@@ -285,16 +341,22 @@ func (d *Directory) CheckMember(ctx context.Context, relation, object string) (b
 	return allowed, nil
 }
 
-// serviceTenant 核对服务主体的租户上下文：租户存在、处于启用状态、cell 与目录一致。服务主体不是租户成员。
-func serviceTenant(ctx context.Context, tx pgx.Tx, rc reqctx.Context) error {
+// serviceTenantVersion 核对服务主体的租户上下文并返回租户版本：租户存在、处于启用状态、cell 与目录一致。服务主体不是租户成员。
+func serviceTenantVersion(ctx context.Context, tx pgx.Tx, rc reqctx.Context) (int64, error) {
 	t, err := tenant(ctx, tx, rc.Tenant, false)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if t.State != "active" || string(t.Cell) != rc.Cell {
-		return failure(403, "invalid_tenant_context")
+		return 0, failure(403, "invalid_tenant_context")
 	}
-	return nil
+	return t.Version, nil
+}
+
+// serviceTenant 核对服务主体的租户上下文：租户存在、处于启用状态、cell 与目录一致。服务主体不是租户成员。
+func serviceTenant(ctx context.Context, tx pgx.Tx, rc reqctx.Context) error {
+	_, err := serviceTenantVersion(ctx, tx, rc)
+	return err
 }
 
 // CheckService 是带租户上下文的服务主体授权决策：只判断上下文租户上的服务动作（model.fga 的 can_read_context 等），
@@ -307,8 +369,21 @@ func (d *Directory) CheckService(ctx context.Context, relation, object string) (
 	if object != "tenant:"+rc.Tenant {
 		return false, nil
 	}
-	if err := d.tx(ctx, func(ctx context.Context, tx pgx.Tx) error { return serviceTenant(ctx, tx, rc) }); err != nil {
+	var tenantVersion int64
+	if err := d.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		tenantVersion, err = serviceTenantVersion(ctx, tx, rc)
+		return err
+	}); err != nil {
 		return false, err
+	}
+	if d == nil || d.FGA == nil {
+		return false, failure(503, "identity_unavailable")
+	}
+	subject := authz.Subject(rc.Principal)
+	cacheKey := "service\x00" + subject + "\x00" + rc.Tenant + "\x00" + strconv.FormatInt(tenantVersion, 10) + "\x00" + relation + "\x00" + object
+	if allowed, hit := d.cache().get(cacheKey); hit {
+		return allowed, nil
 	}
 	sc, err := newScope()
 	if err != nil {
@@ -316,9 +391,10 @@ func (d *Directory) CheckService(ctx context.Context, relation, object string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	allowed, err := d.store().Evaluate(ctx, authz.Subject(rc.Principal), relation, sc.tenant(), [][3]string{{platformObject, "platform", sc.tenant()}})
+	allowed, err := d.store().Evaluate(ctx, subject, relation, sc.tenant(), [][3]string{{platformObject, "platform", sc.tenant()}})
 	if err != nil {
 		return false, decisionError(err)
 	}
+	d.cache().set(cacheKey, allowed)
 	return allowed, nil
 }

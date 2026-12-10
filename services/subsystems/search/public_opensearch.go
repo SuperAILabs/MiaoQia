@@ -557,6 +557,22 @@ type PublicPublication struct {
 	IndexedAt  time.Time `json:"indexed_at"`
 }
 
+// Warmup resolves the current public alias and executes a lightweight zero-hit query to warm OpenSearch connections and caches.
+func (s *PublicOpenSearch) Warmup(ctx context.Context) error {
+	if _, err := s.Current(ctx); err != nil {
+		return err
+	}
+	var discard struct {
+		Took int `json:"took"`
+	}
+	_, err := s.call(ctx, http.MethodPost, "/"+s.alias+"/_search", nil, map[string]any{
+		"size":             0,
+		"track_total_hits": false,
+		"query":            map[string]any{"match_all": map[string]any{}},
+	}, &discard)
+	return err
+}
+
 func (s *PublicOpenSearch) Current(ctx context.Context) (PublicPublication, error) {
 	var aliases map[string]struct {
 		Aliases map[string]struct {

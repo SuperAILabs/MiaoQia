@@ -36,6 +36,13 @@ func (c *Client) GetFact(ctx context.Context, factID string, basis Basis, versio
 	return decodeForConsumer(value, err, out)
 }
 
+func (c *Client) GetFactWithRelated(ctx context.Context, factID string, basis Basis, version *int, out any) error {
+	req := factRequest(factID, basis, version)
+	req.IncludeRelated.SetTo(true)
+	value, err := c.ReadFact(ctx, req)
+	return decodeForConsumer(value, err, out)
+}
+
 func (c *Client) FactHistory(ctx context.Context, factID string, basis Basis, after, limit int, out any) error {
 	value, err := c.ReadFactHistory(ctx, dataapi.FactHistoryRequest{FactID: factID, Basis: basis.dto(), After: int64(after), Limit: limit})
 	return decodeForConsumer(value, err, out)

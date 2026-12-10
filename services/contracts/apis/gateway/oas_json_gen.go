@@ -153,6 +153,200 @@ func (s *Basis) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode implements json.Marshaler.
+func (s *BrandLookupMatch) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *BrandLookupMatch) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("brand")
+		e.Str(s.Brand)
+	}
+	{
+		if s.MatchedAlias.Set {
+			e.FieldStart("matched_alias")
+			s.MatchedAlias.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("notice_count")
+		e.Int64(s.NoticeCount)
+	}
+	{
+		if s.LatestAt.Set {
+			e.FieldStart("latest_at")
+			s.LatestAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.SampleNoticeID.Set {
+			e.FieldStart("sample_notice_id")
+			s.SampleNoticeID.Encode(e)
+		}
+	}
+	{
+		if s.Categories != nil {
+			e.FieldStart("categories")
+			e.ArrStart()
+			for _, elem := range s.Categories {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+}
+
+var jsonFieldsNameOfBrandLookupMatch = [6]string{
+	0: "brand",
+	1: "matched_alias",
+	2: "notice_count",
+	3: "latest_at",
+	4: "sample_notice_id",
+	5: "categories",
+}
+
+// Decode decodes BrandLookupMatch from json.
+func (s *BrandLookupMatch) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode BrandLookupMatch to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "brand":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.Brand = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "matched_alias":
+			if err := func() error {
+				s.MatchedAlias.Reset()
+				if err := s.MatchedAlias.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"matched_alias\"")
+			}
+		case "notice_count":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int64()
+				s.NoticeCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "latest_at":
+			if err := func() error {
+				s.LatestAt.Reset()
+				if err := s.LatestAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_at\"")
+			}
+		case "sample_notice_id":
+			if err := func() error {
+				s.SampleNoticeID.Reset()
+				if err := s.SampleNoticeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sample_notice_id\"")
+			}
+		case "categories":
+			if err := func() error {
+				s.Categories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode BrandLookupMatch")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000101,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfBrandLookupMatch) {
+					name = jsonFieldsNameOfBrandLookupMatch[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *BrandLookupMatch) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *BrandLookupMatch) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes DisplayLevel as json.
 func (s DisplayLevel) Encode(e *jx.Encoder) {
 	e.Str(string(s))
@@ -3302,10 +3496,21 @@ func (s *OrganizationLookupResponse) encodeFields(e *jx.Encoder) {
 		}
 		e.ArrEnd()
 	}
+	{
+		if s.BrandMatches != nil {
+			e.FieldStart("brand_matches")
+			e.ArrStart()
+			for _, elem := range s.BrandMatches {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfOrganizationLookupResponse = [1]string{
+var jsonFieldsNameOfOrganizationLookupResponse = [2]string{
 	0: "items",
+	1: "brand_matches",
 }
 
 // Decode decodes OrganizationLookupResponse from json.
@@ -3334,6 +3539,23 @@ func (s *OrganizationLookupResponse) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"items\"")
+			}
+		case "brand_matches":
+			if err := func() error {
+				s.BrandMatches = make([]BrandLookupMatch, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem BrandLookupMatch
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.BrandMatches = append(s.BrandMatches, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand_matches\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -5361,6 +5583,10 @@ func (s *SectionName) Decode(d *jx.Decoder) error {
 		*s = SectionNameSummary
 	case SectionNameLots:
 		*s = SectionNameLots
+	case SectionNameBidSchedule:
+		*s = SectionNameBidSchedule
+	case SectionNameEligibility:
+		*s = SectionNameEligibility
 	case SectionNameParentProjects:
 		*s = SectionNameParentProjects
 	case SectionNameNoticeTimeline:

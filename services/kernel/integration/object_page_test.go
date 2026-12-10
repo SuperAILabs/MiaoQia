@@ -593,7 +593,7 @@ func TestObjectPageEvidence(t *testing.T) {
 		if w := p["watermark"].(map[string]any); w["tenant_id"] != t1 || w["member"] != dm {
 			t.Fatalf("%+v", w)
 		}
-		if got := fmt.Sprint(p["sections"]); got != "[summary lots parent_projects notice_timeline]" {
+		if got := fmt.Sprint(p["sections"]); got != "[summary lots bid_schedule eligibility parent_projects notice_timeline]" {
 			t.Fatal(got)
 		}
 		// 参与人 bd 与决策者 dm 看到两条（发现时间新到旧，跨页游标）；非参与的业务开拓者 bd2 看不到

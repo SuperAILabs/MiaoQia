@@ -53,6 +53,76 @@ func (s *Basis) SetPinned(val []PinnedItem) {
 	s.Pinned = val
 }
 
+// Ref: #/components/schemas/BrandLookupMatch
+type BrandLookupMatch struct {
+	Brand          string      `json:"brand"`
+	MatchedAlias   OptString   `json:"matched_alias"`
+	NoticeCount    int64       `json:"notice_count"`
+	LatestAt       OptDateTime `json:"latest_at"`
+	SampleNoticeID OptString   `json:"sample_notice_id"`
+	Categories     []string    `json:"categories"`
+}
+
+// GetBrand returns the value of Brand.
+func (s *BrandLookupMatch) GetBrand() string {
+	return s.Brand
+}
+
+// GetMatchedAlias returns the value of MatchedAlias.
+func (s *BrandLookupMatch) GetMatchedAlias() OptString {
+	return s.MatchedAlias
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *BrandLookupMatch) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetLatestAt returns the value of LatestAt.
+func (s *BrandLookupMatch) GetLatestAt() OptDateTime {
+	return s.LatestAt
+}
+
+// GetSampleNoticeID returns the value of SampleNoticeID.
+func (s *BrandLookupMatch) GetSampleNoticeID() OptString {
+	return s.SampleNoticeID
+}
+
+// GetCategories returns the value of Categories.
+func (s *BrandLookupMatch) GetCategories() []string {
+	return s.Categories
+}
+
+// SetBrand sets the value of Brand.
+func (s *BrandLookupMatch) SetBrand(val string) {
+	s.Brand = val
+}
+
+// SetMatchedAlias sets the value of MatchedAlias.
+func (s *BrandLookupMatch) SetMatchedAlias(val OptString) {
+	s.MatchedAlias = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *BrandLookupMatch) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetLatestAt sets the value of LatestAt.
+func (s *BrandLookupMatch) SetLatestAt(val OptDateTime) {
+	s.LatestAt = val
+}
+
+// SetSampleNoticeID sets the value of SampleNoticeID.
+func (s *BrandLookupMatch) SetSampleNoticeID(val OptString) {
+	s.SampleNoticeID = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *BrandLookupMatch) SetCategories(val []string) {
+	s.Categories = val
+}
+
 // Ref: #/components/schemas/DisplayLevel
 type DisplayLevel string
 
@@ -2093,7 +2163,8 @@ func (s *OrganizationLookupItemIdentityBasis) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/OrganizationLookupResponse
 type OrganizationLookupResponse struct {
-	Items []OrganizationLookupItem `json:"items"`
+	Items        []OrganizationLookupItem `json:"items"`
+	BrandMatches []BrandLookupMatch       `json:"brand_matches"`
 }
 
 // GetItems returns the value of Items.
@@ -2101,9 +2172,19 @@ func (s *OrganizationLookupResponse) GetItems() []OrganizationLookupItem {
 	return s.Items
 }
 
+// GetBrandMatches returns the value of BrandMatches.
+func (s *OrganizationLookupResponse) GetBrandMatches() []BrandLookupMatch {
+	return s.BrandMatches
+}
+
 // SetItems sets the value of Items.
 func (s *OrganizationLookupResponse) SetItems(val []OrganizationLookupItem) {
 	s.Items = val
+}
+
+// SetBrandMatches sets the value of BrandMatches.
+func (s *OrganizationLookupResponse) SetBrandMatches(val []BrandLookupMatch) {
+	s.BrandMatches = val
 }
 
 // Ref: #/components/schemas/PinnedItem
@@ -3206,9 +3287,10 @@ func (s *SearchPresetTier) UnmarshalText(data []byte) error {
 	}
 }
 
-// 采购项目：summary 概要、lots 标包与中标结果、parent_projects
-// 所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects
-// 归属的采购项目、project_timeline 跨采购项目时间线、investment
+// 采购项目：summary 概要、lots 标包与中标结果、bid_schedule
+// 投标日程与递交条件、eligibility 资格与评审条件、 parent_projects
+// 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、
+// procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment
 // 投资审批（INF-INVP）；组织： registration 登记信息、people
 // 主要人员与出资人（只读文本）、won_history 作为中标方、supplied_brands
 // 供过的品牌与归属、 procured_history 作为采购人、statistics
@@ -3219,6 +3301,8 @@ type SectionName string
 const (
 	SectionNameSummary             SectionName = "summary"
 	SectionNameLots                SectionName = "lots"
+	SectionNameBidSchedule         SectionName = "bid_schedule"
+	SectionNameEligibility         SectionName = "eligibility"
 	SectionNameParentProjects      SectionName = "parent_projects"
 	SectionNameNoticeTimeline      SectionName = "notice_timeline"
 	SectionNameProcurementProjects SectionName = "procurement_projects"
@@ -3238,6 +3322,8 @@ func (SectionName) AllValues() []SectionName {
 	return []SectionName{
 		SectionNameSummary,
 		SectionNameLots,
+		SectionNameBidSchedule,
+		SectionNameEligibility,
 		SectionNameParentProjects,
 		SectionNameNoticeTimeline,
 		SectionNameProcurementProjects,
@@ -3259,6 +3345,10 @@ func (s SectionName) MarshalText() ([]byte, error) {
 	case SectionNameSummary:
 		return []byte(s), nil
 	case SectionNameLots:
+		return []byte(s), nil
+	case SectionNameBidSchedule:
+		return []byte(s), nil
+	case SectionNameEligibility:
 		return []byte(s), nil
 	case SectionNameParentProjects:
 		return []byte(s), nil
@@ -3297,6 +3387,12 @@ func (s *SectionName) UnmarshalText(data []byte) error {
 		return nil
 	case SectionNameLots:
 		*s = SectionNameLots
+		return nil
+	case SectionNameBidSchedule:
+		*s = SectionNameBidSchedule
+		return nil
+	case SectionNameEligibility:
+		*s = SectionNameEligibility
 		return nil
 	case SectionNameParentProjects:
 		*s = SectionNameParentProjects

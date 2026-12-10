@@ -999,3 +999,200 @@ def test_wave14b_queries_org_mention_facts_batch_attaches_cluster_meta(plane):
     assert int(batch[fa["id"]]["source_tier"]) < int(batch[fb["id"]]["source_tier"])
     assert "is_content_dup" in batch[fa["id"]]
     assert "completeness_score" in batch[fa["id"]]
+
+
+def test_wave14c_get_fact_include_related_cross_scope_and_fail_closed(plane):
+    """Wave 14C Step 3A: get_fact(include_related=True) resolves main<->ancillary closures, respects known_at & revokes fail-closed."""
+    from datetime import datetime
+    from pathlib import Path
+    import copy
+    import dataclasses
+    import time
+    from sqlalchemy import text
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import ids
+
+    corpus_dir = Path(__file__).resolve().parents[4] / "packs/information_domains/procurement/corpus/official-building-tender-20261026"
+    art_main = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id="sichuan-ggzy-construction",
+        source_key="w14c-rel-main",
+        rights_tags=("public:sichuan-ggzy-construction",),
+    )
+    art_sup = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id="national-public-resources",
+        source_key="w14c-rel-sup",
+        rights_tags=("public:national-public-resources",),
+    )
+    with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+        r_main = plane[2].ingest(conn, art_main).revisions[0]
+        r_sup = plane[2].ingest(conn, art_sup).revisions[0]
+    rev_main = copy.deepcopy(plane[3].extractions.revision(r_main))
+    rev_sup = copy.deepcopy(plane[3].extractions.revision(r_sup))
+    prov_main = copy.deepcopy(rev_main.facts[0]["title"]["prov"])
+    prov_sup = copy.deepcopy(rev_sup.facts[0]["title"]["prov"])
+
+    f_main = copy.deepcopy(list(rev_main.facts))
+    f_main[0]["project_code"] = {"value": "W14C-REL-001", "prov": prov_main}
+    f_main[0]["title"] = {"value": "成都市高新区医院扩建施工总承包招标公告", "prov": prov_main}
+    f_sup = copy.deepcopy(list(rev_sup.facts))
+    f_sup[0]["project_code"] = {"value": "W14C-REL-001", "prov": prov_sup}
+    f_sup[0]["title"] = {"value": "成都市高新区医院扩建项目监理招标公告", "prov": prov_sup}
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        plane[3].materialize(conn, dataclasses.replace(rev_main, id=ids.new("exr"), facts=tuple(f_main)))
+        plane[3].materialize(conn, dataclasses.replace(rev_sup, id=ids.new("exr"), facts=tuple(f_sup)))
+        pp_rows = conn.execute(
+            text("""
+                SELECT v.content AS c, v.recorded_at AS r
+                FROM dom_facts df
+                JOIN dom_fact_versions v ON v.fact_id = df.id
+                WHERE df.object_type = 'tendering.procurement_project'
+                  AND v.content->'project_code'->>'value' = 'W14C-REL-001'
+                ORDER BY v.recorded_at ASC
+            """)
+        ).mappings().all()
+    assert len(pp_rows) == 2
+    main_pp = next(r["c"] for r in pp_rows if "监理" not in r["c"]["title"]["value"])
+    sup_pp = next(r["c"] for r in pp_rows if "监理" in r["c"]["title"]["value"])
+    assert main_pp["id"] != sup_pp["id"]
+
+    # Instantiate Queries WITHOUT allowed/authorize — matching runtime_data!
+    facts_obj = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+    denied: set[str] = set()
+
+    def admit(op, inputs, deadline):
+        for i in inputs:
+            if i["source_id"] in denied:
+                raise PermissionError(f"denied {i['source_id']}")
+        return lambda rem: None
+
+    handlers = routes(facts_obj, plane[2], admit=admit, evidence_groups=lambda ref, deadline: [])
+    get_fact = handlers["/internal/v1/data/get-fact"][1]
+    current_basis = {"view": "current", "recorded_cutoff": None}
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        deadline = time.monotonic() + 10.0
+        # 1. From ancillary supervision -> finds parent_main
+        res_sup = get_fact({"fact_id": sup_pp["id"], "basis": current_basis, "version": None, "include_related": True}, deadline)
+        assert res_sup.payload is not None
+        rels = res_sup.payload.get("related_projects") or []
+        assert len(rels) == 1
+        assert rels[0]["project_id"] == main_pp["id"]
+        assert rels[0]["relation_type"] == "parent_main"
+        assert rels[0]["scope"] == "main"
+        assert rels[0]["rights_tags"] == ["public:sichuan-ggzy-construction"]
+
+        # 2. From main -> finds child_ancillary
+        res_main = get_fact({"fact_id": main_pp["id"], "basis": current_basis, "version": None, "include_related": True}, deadline)
+        assert res_main.payload is not None
+        rels_main = res_main.payload.get("related_projects") or []
+        assert len(rels_main) == 1
+        assert rels_main[0]["project_id"] == sup_pp["id"]
+        assert rels_main[0]["relation_type"] == "child_ancillary"
+        assert rels_main[0]["scope"] == "ancillary:supervision"
+
+        # 3. known_at cutoff before supervision project recorded_at omits supervision project!
+        t_main = datetime.fromisoformat(main_pp["recorded_at"].replace("Z", "+00:00"))
+        t_sup = datetime.fromisoformat(sup_pp["recorded_at"].replace("Z", "+00:00"))
+        if t_main < t_sup:
+            cutoff_basis = {"view": "known_at", "recorded_cutoff": main_pp["recorded_at"]}
+            res_cutoff = get_fact({"fact_id": main_pp["id"], "basis": cutoff_basis, "version": None, "include_related": True}, deadline)
+            assert res_cutoff.payload is not None
+            assert not res_cutoff.payload.get("related_projects")
+
+        # 4. Revoking the main source fails closed on ancillary -> parent_main without leaking main existence
+        denied.add("sichuan-ggzy-construction")
+        res_revoked = get_fact({"fact_id": sup_pp["id"], "basis": current_basis, "version": None, "include_related": True}, deadline)
+        assert res_revoked.payload is not None
+        assert not res_revoked.payload.get("related_projects")
+
+
+def test_wave14c_lookup_organizations_brand_matches_and_fail_closed(plane):
+    """Wave 14C Step 4: lookup_organizations returns rights-admitted brand_matches and fails closed on revocation."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+    import copy
+    import dataclasses
+    import json
+    import time
+    from sqlalchemy import text
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.domain_intelligence.application.current_notices import upsert_proc_notice_current
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import ids
+
+    corpus_dir = Path(__file__).resolve().parents[4] / "packs/information_domains/procurement/corpus/official-building-award-20261026"
+    art_sc = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id="sichuan-ggzy-construction",
+        source_key="w14c-bm-1",
+        rights_tags=("public:sichuan-ggzy-construction",),
+    )
+    art_nat = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id="national-public-resources",
+        source_key="w14c-bm-2",
+        rights_tags=("public:national-public-resources",),
+    )
+    with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+        ra = plane[2].ingest(conn, art_sc).revisions[0]
+        rb = plane[2].ingest(conn, art_nat).revisions[0]
+    rev_a = copy.deepcopy(plane[3].extractions.revision(ra))
+    rev_b = copy.deepcopy(plane[3].extractions.revision(rb))
+    prov_a = copy.deepcopy(rev_a.facts[0]["title"]["prov"])
+    prov_b = copy.deepcopy(rev_b.facts[0]["title"]["prov"])
+
+    fa = copy.deepcopy(list(rev_a.facts))
+    fa[0]["title"] = {"value": "成都市医院彩超及迈瑞监护仪中标公告", "prov": prov_a}
+    fa[0]["lots"][0]["items"] = [{"id": ids.new("itm"), "name": {"value": "多参数监护仪", "prov": prov_a}, "brand_required": {"value": "迈瑞", "prov": prov_a}}]
+    fb = copy.deepcopy(list(rev_b.facts))
+    fb[0]["title"] = {"value": "重庆市医院迈瑞生化分析仪采购中标公告", "prov": prov_b}
+    fb[0]["lots"][0]["items"] = [{"id": ids.new("itm"), "name": {"value": "全自动生化分析仪", "prov": prov_b}, "brand_required": {"value": "迈瑞", "prov": prov_b}}]
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        [n_sc] = plane[3].materialize(conn, dataclasses.replace(rev_a, id=ids.new("exr"), facts=tuple(fa)))
+        [n_nat] = plane[3].materialize(conn, dataclasses.replace(rev_b, id=ids.new("exr"), facts=tuple(fb)))
+        upsert_proc_notice_current(conn, n_sc, source_id="sichuan-ggzy-construction")
+        upsert_proc_notice_current(conn, n_nat, source_id="national-public-resources")
+
+    class _EmptyProfiles:
+        def lookup_profiles_with_siblings(self, **kwargs):
+            return [], {}
+
+    facts_obj = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+    denied: set[str] = set()
+
+    def admit(op, inputs, deadline):
+        for i in inputs:
+            if i["source_id"] in denied:
+                raise PermissionError(f"denied {i['source_id']}")
+        return lambda rem: None
+
+    handlers = routes(facts_obj, plane[2], admit=admit, evidence_groups=lambda ref, deadline: [], org_profiles=_EmptyProfiles())
+    lookup = handlers["/internal/v1/data/lookup-organizations"][1]
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        deadline = time.monotonic() + 10.0
+        # 1. Both sources admitted -> notice_count=2 with both rights_tags
+        res_all = lookup({"query": "迈瑞医疗", "limit": 10}, deadline)
+        assert res_all.payload is not None
+        bm = res_all.payload.get("brand_matches") or []
+        assert len(bm) >= 1 and bm[0]["brand"] == "迈瑞"
+        assert bm[0]["notice_count"] == 2
+        assert bm[0]["matched_alias"] == "迈瑞医疗"
+        assert bm[0]["rights_tags"] == ["public:national-public-resources", "public:sichuan-ggzy-construction"]
+
+        # 2. Revoking sichuan drops notice_count to 1 cleanly (no leak)
+        denied.add("sichuan-ggzy-construction")
+        res_nat = lookup({"query": "迈瑞", "limit": 10}, deadline)
+        bm_nat = res_nat.payload.get("brand_matches") or []
+        assert len(bm_nat) >= 1 and bm_nat[0]["notice_count"] == 1
+        assert bm_nat[0]["rights_tags"] == ["public:national-public-resources"]
+
+        # 3. Revoking national omits brand_matches completely
+        denied.add("national-public-resources")
+        res_none = lookup({"query": "迈瑞", "limit": 10}, deadline)
+        assert not res_none.payload.get("brand_matches")
