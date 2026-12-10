@@ -20,6 +20,7 @@ _USCC_ID = re.compile(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}")
 _EVIDENCE_ID = re.compile(r"ev_[A-Za-z0-9_-]{1,128}")
 _INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", re.ASCII | re.IGNORECASE)
 _MAX_INT64 = (1 << 63) - 1
+_MAX_RIGHTS_INPUTS = 64
 _GET_PUBLIC_ORGANIZATION = "data.get_public_organization"
 _GET_ORGANIZATION_DOSSIER = "data.get_organization_dossier"
 _LOOKUP_ORGANIZATIONS = "data.lookup_organizations"
@@ -57,8 +58,7 @@ class ReadAuthorization:
     def __init__(self, rights, identity):
         self.rights, self.identity = rights, identity
 
-    def prepare(self, operation, inputs, deadline):
-        _admitted.set((frozenset(), "none"))
+    def _validate_and_current(self, operation: str, deadline, *, check_current: bool = True):
         ctx = reqctx.current()
         ctx.validate()
         if not ctx.tenant or not ctx.cell:
@@ -79,7 +79,13 @@ class ReadAuthorization:
 
         if operation not in RIGHTS_OPERATIONS:
             raise ValueError("unsupported data-read operation")
-        current(deadline)
+        if check_current:
+            current(deadline)
+        return current
+
+    def prepare(self, operation, inputs, deadline):
+        _admitted.set((frozenset(), "none"))
+        current = self._validate_and_current(operation, deadline, check_current=True)
         if not inputs:
             return current
 
@@ -107,6 +113,102 @@ class ReadAuthorization:
                 raise PermissionError("authorization expired or revoked")
 
         return confirm
+
+    def prepare_subset(
+        self,
+        operation: str,
+        source_ids,
+        deadline,
+        *,
+        check_current: bool = True,
+    ) -> tuple[dict[str, bool], list]:
+        """Partition candidate fact_read source_ids into admitted/denied via binary split and <=64-input receipts."""
+        if RIGHTS_OPERATIONS.get(operation) != "fact_read":
+            raise ValueError("subset admission is only valid for fact_read")
+        current = self._validate_and_current(operation, deadline, check_current=check_current)
+        ordered = sorted(set(source_ids))
+        if not ordered:
+            return {}, []
+
+        right_op = RIGHTS_OPERATIONS[operation]
+
+        def _resolve_chunk(groups):
+            request = {"operation": right_op, "inputs": [source.dto() for source in groups]}
+            decision = self.rights.resolve(request, deadline=deadline)
+            allowed = decision.get("allowed")
+            if allowed is True:
+                if "receipt" not in decision or decision.get("display") not in DISPLAYS[1:]:
+                    raise Problem(503)
+                return decision
+            if allowed is False:
+                return None
+            raise Problem(503)
+
+        def _make_confirm(groups, decision):
+            request = {"operation": right_op, "inputs": [source.dto() for source in groups]}
+            display = decision["display"]
+            receipt = decision["receipt"]
+
+            def confirm(remaining_deadline):
+                current(remaining_deadline)
+                result = self.rights.confirm({**request, "receipt": receipt}, deadline=remaining_deadline)
+                if result.get("allowed") is not True or result.get("display") != display:
+                    raise PermissionError("authorization expired or revoked")
+
+            return confirm
+
+        admit_map: dict[str, bool] = {}
+        confirms: list = []
+        for start in range(0, len(ordered), _MAX_RIGHTS_INPUTS):
+            chunk_sids = ordered[start:start + _MAX_RIGHTS_INPUTS]
+            try:
+                slice_groups = source_inputs([{"source_id": sid, "tags": [f"public:{sid}"]} for sid in chunk_sids])
+            except ValueError:
+                raise Problem(503) from None
+
+            slice_decision = _resolve_chunk(slice_groups)
+            if slice_decision is not None:
+                for sid in chunk_sids:
+                    admit_map[sid] = True
+                confirms.append(_make_confirm(slice_groups, slice_decision))
+                continue
+
+            passing_chunks: list[tuple[tuple, dict]] = []
+
+            def _isolate(sub_groups) -> None:
+                dec = _resolve_chunk(sub_groups)
+                if dec is not None:
+                    for g in sub_groups:
+                        admit_map[g.source_id] = True
+                    passing_chunks.append((sub_groups, dec))
+                    return
+                if len(sub_groups) == 1:
+                    admit_map[sub_groups[0].source_id] = False
+                    return
+                mid = len(sub_groups) // 2
+                _isolate(sub_groups[:mid])
+                _isolate(sub_groups[mid:])
+
+            if len(slice_groups) == 1:
+                admit_map[slice_groups[0].source_id] = False
+            else:
+                mid = len(slice_groups) // 2
+                _isolate(slice_groups[:mid])
+                _isolate(slice_groups[mid:])
+
+            if not passing_chunks:
+                continue
+            if len(passing_chunks) == 1:
+                sub_groups, sub_decision = passing_chunks[0]
+                confirms.append(_make_confirm(sub_groups, sub_decision))
+            else:
+                admitted_groups = tuple(g for grp, _ in passing_chunks for g in grp)
+                unified_decision = _resolve_chunk(admitted_groups)
+                if unified_decision is None:
+                    raise Problem(503)
+                confirms.append(_make_confirm(admitted_groups, unified_decision))
+
+        return admit_map, confirms
 
 
 def _basis(value):
@@ -665,25 +767,73 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             raise Problem(503)
         return (read_res, admitted_groups), source_confirmation
 
-    def _admit_sources_batched(operation: str, candidate_sources: set[str], deadline) -> tuple[dict[str, bool], list]:
+    _read_authz = (
+        getattr(admit, "__self__", None)
+        if isinstance(getattr(admit, "__self__", None), ReadAuthorization)
+        and getattr(admit, "__func__", None) is ReadAuthorization.prepare
+        else None
+    )
+
+    def _admit_sources_batched(
+        operation: str,
+        candidate_sources: set[str],
+        deadline,
+        *,
+        current_verified: bool = False,
+    ) -> tuple[dict[str, bool], list]:
+        if _read_authz is not None:
+            return _read_authz.prepare_subset(
+                operation, candidate_sources, deadline, check_current=not current_verified,
+            )
         if not candidate_sources:
             return {}, []
         ordered = sorted(candidate_sources)
-        try:
-            c_fn = admit(operation, [{"source_id": sid, "tags": [f"public:{sid}"]} for sid in ordered], deadline)
-            return {sid: True for sid in ordered}, [c_fn]
-        except PermissionError:
-            admit_map: dict[str, bool] = {}
-            fns = []
-            for sid in ordered:
-                try:
-                    c_fn = admit(operation, [{"source_id": sid, "tags": [f"public:{sid}"]}], deadline)
-                except PermissionError:
-                    admit_map[sid] = False
-                    continue
-                admit_map[sid] = True
+        admit_map: dict[str, bool] = {}
+        fns: list = []
+        for start in range(0, len(ordered), _MAX_RIGHTS_INPUTS):
+            chunk_sids = ordered[start:start + _MAX_RIGHTS_INPUTS]
+            chunk_dtos = [{"source_id": sid, "tags": [f"public:{sid}"]} for sid in chunk_sids]
+            try:
+                c_fn = admit(operation, chunk_dtos, deadline)
+            except PermissionError:
+                passing_chunks: list[tuple[list[dict], object]] = []
+
+                def _isolate_dtos(sub_dtos: list[dict]) -> None:
+                    try:
+                        sub_fn = admit(operation, sub_dtos, deadline)
+                    except PermissionError:
+                        if len(sub_dtos) == 1:
+                            admit_map[sub_dtos[0]["source_id"]] = False
+                            return
+                        mid = len(sub_dtos) // 2
+                        _isolate_dtos(sub_dtos[:mid])
+                        _isolate_dtos(sub_dtos[mid:])
+                        return
+                    for d in sub_dtos:
+                        admit_map[d["source_id"]] = True
+                    passing_chunks.append((sub_dtos, sub_fn))
+
+                if len(chunk_dtos) == 1:
+                    admit_map[chunk_dtos[0]["source_id"]] = False
+                else:
+                    mid = len(chunk_dtos) // 2
+                    _isolate_dtos(chunk_dtos[:mid])
+                    _isolate_dtos(chunk_dtos[mid:])
+
+                if len(passing_chunks) == 1:
+                    fns.append(passing_chunks[0][1])
+                elif len(passing_chunks) >= 2:
+                    admitted_dtos = [d for dtos, _ in passing_chunks for d in dtos]
+                    try:
+                        unified_fn = admit(operation, admitted_dtos, deadline)
+                    except PermissionError:
+                        raise Problem(503) from None
+                    fns.append(unified_fn)
+            else:
+                for sid in chunk_sids:
+                    admit_map[sid] = True
                 fns.append(c_fn)
-            return admit_map, fns
+        return admit_map, fns
 
     def get_organization_dossier(body, deadline):
         if not isinstance(body, dict) or not {"org_id", "basis"} <= set(body) <= {
@@ -699,13 +849,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         requested_approved = _parse_approved_sources(body)
         cutoff = basis.recorded_cutoff if basis.view == "known_at" else None
 
-        confirmations = [admit(_GET_ORGANIZATION_DOSSIER, [], deadline)]
+        req_confirm = admit(_GET_ORGANIZATION_DOSSIER, [], deadline)
+        extra_confirms: list = []
         try:
             reg_info, reg_confirm = _confirmed_registry_org(org_id, cutoff, deadline)
         except Problem:
             raise
         if reg_confirm is not None:
-            confirmations.append(reg_confirm)
+            extra_confirms.append(reg_confirm)
 
         sibling_profile = None
         profile_sources_raw: set[str] = set()
@@ -722,10 +873,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             except Problem:
                 raise
             if reg_confirm is not None:
-                confirmations.append(reg_confirm)
+                extra_confirms.append(reg_confirm)
         if profile is None and reg_info is None:
+            missing_confirms = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+
             def _confirm_missing(rem):
-                for fn in confirmations:
+                for fn in missing_confirms:
                     fn(rem)
 
             return PreparedResponse(None, _confirm_missing)
@@ -745,8 +898,10 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
         combined_raw = profile_sources_raw | sibling_sources_raw
         candidate_all = (combined_raw & requested_approved) if requested_approved is not None else combined_raw
-        admit_cache, batch_confirms = _admit_sources_batched(_GET_ORGANIZATION_DOSSIER, candidate_all, deadline)
-        confirmations.extend(batch_confirms)
+        admit_cache, batch_confirms = _admit_sources_batched(
+            _GET_ORGANIZATION_DOSSIER, candidate_all, deadline, current_verified=True,
+        )
+        extra_confirms.extend(batch_confirms)
 
         admitted_profile_sources = {s for s in profile_sources_raw if admit_cache.get(s) is True}
         admitted_sibling_sources = {s for s in sibling_sources_raw if admit_cache.get(s) is True}
@@ -760,7 +915,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 if sib_reg_info is not None and reg_info is None:
                     reg_info = sib_reg_info
                     if sib_reg_confirm is not None:
-                        confirmations.append(sib_reg_confirm)
+                        extra_confirms.append(sib_reg_confirm)
                 profile_sources_raw, sibling_sources_raw = sibling_sources_raw, profile_sources_raw
                 admitted_profile_sources, admitted_sibling_sources = admitted_sibling_sources, admitted_profile_sources
                 include_name_only_sibling = True
@@ -771,6 +926,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
         admitted_sources = (admitted_profile_sources | admitted_sibling_sources) if include_name_only_sibling else admitted_profile_sources
         raw_sources = (profile_sources_raw | sibling_sources_raw) if include_name_only_sibling else profile_sources_raw
+
+        confirmations = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
 
         def confirm_all(remaining_deadline):
             for fn in confirmations:
@@ -1088,7 +1245,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         limit = _bounded(body.get("limit", 10), 1, 50)
         requested_approved = _parse_approved_sources(body)
 
-        confirmations = [admit(_LOOKUP_ORGANIZATIONS, [], deadline)]
+        req_confirm = admit(_LOOKUP_ORGANIZATIONS, [], deadline)
         siblings_by_pkey = {}
         if hasattr(org_profiles, "lookup_profiles_with_siblings"):
             candidates, siblings_by_pkey = org_profiles.lookup_profiles_with_siblings(
@@ -1098,15 +1255,27 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             candidates = org_profiles.lookup_profiles(
                 query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
             )
+        search_terms = [t.strip() for t in (query_val, name_val) if isinstance(t, str) and t.strip()]
+        raw_brand_rows = (
+            facts.brand_matches_summary(search_terms, limit=5, deadline=deadline)
+            if search_terms and hasattr(facts, "brand_matches_summary")
+            else []
+        )
         all_sources: set[str] = set()
         for _, srcs in candidates:
             all_sources |= srcs
         for _, sib_srcs in siblings_by_pkey.values():
             all_sources |= sib_srcs
+        for r in raw_brand_rows:
+            sid = r.get("source_id")
+            if isinstance(sid, str) and sid:
+                all_sources.add(sid)
         if requested_approved is not None:
             all_sources &= requested_approved
-        admit_cache, batch_confirms = _admit_sources_batched(_LOOKUP_ORGANIZATIONS, all_sources, deadline)
-        confirmations.extend(batch_confirms)
+        admit_cache, batch_confirms = _admit_sources_batched(
+            _LOOKUP_ORGANIZATIONS, all_sources, deadline, current_verified=True,
+        )
+        confirmations = batch_confirms if (_read_authz is not None and batch_confirms) else [req_confirm, *batch_confirms]
 
         items: list[dict] = []
         seen_org_ids: set[str] = set()
@@ -1180,22 +1349,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 break
 
         brand_matches: list[dict] = []
-        search_terms = [t.strip() for t in (query_val, name_val) if isinstance(t, str) and t.strip()]
-        if search_terms and hasattr(facts, "brand_matches_summary"):
-            raw_brand_rows = facts.brand_matches_summary(search_terms, limit=5, deadline=deadline)
-            missing_sources = {
-                r["source_id"]
-                for r in raw_brand_rows
-                if isinstance(r.get("source_id"), str)
-                and r["source_id"]
-                and (requested_approved is None or r["source_id"] in requested_approved)
-                and r["source_id"] not in admit_cache
-            }
-            if missing_sources:
-                extra_admit, extra_confirms = _admit_sources_batched(_LOOKUP_ORGANIZATIONS, missing_sources, deadline)
-                admit_cache.update(extra_admit)
-                confirmations.extend(extra_confirms)
-
+        if raw_brand_rows:
             grouped_brands: dict[str, dict] = {}
             for r in raw_brand_rows:
                 sid = r.get("source_id")

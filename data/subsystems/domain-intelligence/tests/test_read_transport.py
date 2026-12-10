@@ -1196,3 +1196,131 @@ def test_wave14c_lookup_organizations_brand_matches_and_fail_closed(plane):
         denied.add("national-public-resources")
         res_none = lookup({"query": "迈瑞", "limit": 10}, deadline)
         assert not res_none.payload.get("brand_matches")
+
+
+def test_read_authorization_prepare_subset_isolates_revoked_with_single_confirm():
+    """prepare_subset binary-splits revoked sources without N+1 status/identity calls and collapses confirms."""
+
+    class _Identity:
+        def __init__(self):
+            self.calls = 0
+
+        def resolve(self, *, deadline):
+            self.calls += 1
+            return {"ok": True}
+
+    class _Rights:
+        def __init__(self, revoked: set[str]):
+            self.revoked = revoked
+            self.status_calls = 0
+            self.resolve_calls: list[list[str]] = []
+            self.confirm_calls: list[list[str]] = []
+            self.fail_next_resolve = False
+
+        def status(self, *, deadline):
+            self.status_calls += 1
+            return {"domain_service": "not_live"}
+
+        def resolve(self, request, *, deadline):
+            if self.fail_next_resolve:
+                raise Problem(503)
+            sids = [i["source_id"] for i in request["inputs"]]
+            self.resolve_calls.append(sids)
+            if any(s in self.revoked for s in sids):
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {
+                "allowed": True,
+                "display": "full_text",
+                "redistribution": False,
+                "epoch": 1,
+                "receipt": {"sids": sids},
+            }
+
+        def confirm(self, request, *, deadline):
+            sids = [i["source_id"] for i in request["inputs"]]
+            self.confirm_calls.append(sids)
+            if any(s in self.revoked for s in sids):
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    identity = _Identity()
+    revoked = {"scbid-zbxx"}
+    rights = _Rights(revoked)
+    authz = ReadAuthorization(rights, identity)
+    sources = [f"src-{i:02d}" for i in range(9)] + ["scbid-zbxx"]
+    expected_admitted = sorted(s for s in sources if s != "scbid-zbxx")
+
+    user_ctx = reqctx.Context(reqctx.Principal("u_1", "user"), "tenant", "cell", "interactive")
+    with reqctx.use(user_ctx):
+        # 1. check_current=False performs zero identity.resolve / rights.status calls and emits 1 confirm.
+        admit_map, confirms = authz.prepare_subset(
+            "data.lookup_organizations", sources, 10.0, check_current=False,
+        )
+        assert admit_map == {s: (s != "scbid-zbxx") for s in sources}
+        assert len(confirms) == 1
+        assert identity.calls == 0
+        assert rights.status_calls == 0
+        assert len(rights.resolve_calls) == 8
+        assert all(len(c) > 1 or c in (["scbid-zbxx"], ["src-00"]) for c in rights.resolve_calls)
+
+        # 2. confirm() checks current state ONCE and confirms all 9 admitted sources in ONE RPC.
+        confirms[0](10.0)
+        assert identity.calls == 1
+        assert rights.status_calls == 1
+        assert rights.confirm_calls == [expected_admitted]
+
+        # 3. Mid-flight revocation of any admitted source fails closed on confirm().
+        revoked.add("src-03")
+        with pytest.raises(PermissionError, match="revoked"):
+            confirms[0](10.0)
+
+        # 4. Backend transport error during resolve propagates Problem(503) instead of hiding denial.
+        rights.fail_next_resolve = True
+        with pytest.raises(Problem) as exc_info:
+            authz.prepare_subset("data.lookup_organizations", sources, 10.0, check_current=False)
+        assert exc_info.value.status == 503
+        rights.fail_next_resolve = False
+
+        # 5. evidence_resolve and unknown ops are rejected cleanly.
+        with pytest.raises(ValueError, match="fact_read"):
+            authz.prepare_subset("data.resolve_evidence", ["src-00"], 10.0)
+        with pytest.raises(ValueError, match="fact_read"):
+            authz.prepare_subset("data.unknown_op", ["src-00"], 10.0)
+
+        # 6. routes(..., admit=authz.prepare) uses single unified confirm in lookup_organizations.
+        revoked.clear()
+        revoked.add("scbid-zbxx")
+        identity.calls = 0
+        rights.status_calls = 0
+        rights.resolve_calls.clear()
+        rights.confirm_calls.clear()
+
+        class _StubProfiles:
+            def lookup_profiles_with_siblings(self, **kwargs):
+                return [], {}
+
+        class _StubBrandFacts(Facts):
+            def brand_matches_summary(self, terms, *, limit=5, deadline=None):
+                return [
+                    {"brand": "华为", "source_id": sid, "notice_count": 1, "categories": []}
+                    for sid in sources
+                ]
+
+        handlers = routes(
+            _StubBrandFacts(),
+            None,
+            admit=authz.prepare,
+            evidence_groups=lambda ref, deadline: [],
+            org_profiles=_StubProfiles(),
+        )
+        resp = handlers["/internal/v1/data/lookup-organizations"][1]({"query": "华为", "limit": 5}, 10.0)
+        assert identity.calls == 1
+        assert rights.status_calls == 1
+        assert len(rights.confirm_calls) == 0
+        resp.before_send(10.0)
+        assert identity.calls == 2
+        assert rights.status_calls == 2
+        assert rights.confirm_calls == [expected_admitted]
+        bm = resp.payload.get("brand_matches") or []
+        assert len(bm) == 1 and bm[0]["notice_count"] == 9
+        assert "public:scbid-zbxx" not in bm[0]["rights_tags"]
