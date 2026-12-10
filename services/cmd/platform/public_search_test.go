@@ -3229,3 +3229,79 @@ func TestWave14BTaxonomyWorksServicesAndBlockedCategories(t *testing.T) {
 		t.Fatalf("expected elderly care NOT to carry medical_equipment, got %v", elderlyFact.categoryCodes())
 	}
 }
+
+func TestWave15CSpacedMoneyBrandMaskingAmendedDeadlineAndTaxonomy(t *testing.T) {
+	// 1. Spaced decimal multi-lot money parity
+	if got, ok := parseMultiLotRawCNYRat("包1 925047800 .00元；包2 100.50 万元"); !ok || got.RatString() != "926052800" {
+		t.Fatalf("parseMultiLotRawCNYRat spaced decimal = (%v, %v), want 926052800", got, ok)
+	}
+
+	// 2. Brand buyer masking + compound exclusion (曙光医院 / 人大金仓 != 曙光 / 大金) vs real 中科曙光
+	var maskedFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"tender",
+		"title":{"value":"上海中医药大学附属曙光医院人大金仓数据库采购项目"},
+		"buyer":{"name_raw":"上海中医药大学附属曙光医院"},
+		"search_keywords":[{"keyword":"曙光医院"},{"keyword":"人大金仓"}],
+		"decision_brief":{"summary":"上海中医药大学附属曙光医院采购人大金仓数据库"},
+		"lots":[{"lot_key":"1"}]
+	}`), &maskedFact); err != nil {
+		t.Fatal(err)
+	}
+	if b := maskedFact.brands(); !slices.Equal(b, []string{"人大金仓"}) {
+		t.Fatalf("expected masked org/compound brands to exclude 曙光 and 大金 cleanly -> [人大金仓], got %v", b)
+	}
+	if cat := normalizeProcurementCategory("", maskedFact.Title.Value, nil); cat != "goods" {
+		t.Fatalf("expected packaged DB software to resolve to goods, got %q", cat)
+	}
+
+	var realSugon publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"award",
+		"title":{"value":"某研究院中科曙光服务器采购结果公告"},
+		"buyer":{"name_raw":"某研究院"},
+		"lots":[{"lot_key":"1"}]
+	}`), &realSugon); err != nil {
+		t.Fatal(err)
+	}
+	if b := realSugon.brands(); !slices.Equal(b, []string{"曙光"}) {
+		t.Fatalf("expected real 中科曙光 -> [曙光], got %v", b)
+	}
+
+	// 3. Amended ProjectLink.BidSubmissionAt overrides tender earliestDeadline
+	var tenderAmended publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"tender",
+		"title":{"value":"某单位设备采购招标公告"},
+		"lots":[{"lot_key":"1","deadlines":[{"type":"bid_submission","at":{"value":"2026-12-10T09:00:00Z"}}]}]
+	}`), &tenderAmended); err != nil {
+		t.Fatal(err)
+	}
+	effAmended, _ := time.Parse(time.RFC3339, "2026-12-15T09:00:00Z")
+	tenderAmended.ProjectLink = &dataapi.FactProjectLink{
+		ProjectID:   "pp_01JXYZ00000000000000000015",
+		Stage:       "amended",
+		NoticeCount: 2,
+	}
+	tenderAmended.ProjectLink.BidSubmissionAt.SetTo(effAmended)
+	if got, ok := tenderAmended.earliestDeadline("bid_submission"); !ok || !got.Equal(effAmended) {
+		t.Fatalf("earliestDeadline(bid_submission) = (%v, %v), want %v", got, ok, effAmended)
+	}
+
+	// 4. Works pure-design / septic O&M -> services, packaged software -> goods
+	for _, tc := range []struct {
+		raw, title, want string
+	}{
+		{"works", "某高校建筑设计服务项目", "services"},
+		{"works", "某城区化粪池清掏运维项目", "services"},
+		{"services", "某医院AutoCAD正版软件许可采购", "goods"},
+		{"services", "某厅局麒麟操作系统及达梦数据库采购项目", "goods"},
+	} {
+		if got := normalizeProcurementCategory(tc.raw, tc.title, nil); got != tc.want {
+			t.Errorf("normalizeProcurementCategory(%q, %q) = %q, want %q", tc.raw, tc.title, got, tc.want)
+		}
+	}
+}

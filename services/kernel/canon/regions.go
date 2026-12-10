@@ -25,9 +25,10 @@ var (
 	regCountyRe         *regexp.Regexp
 	regCityRe           *regexp.Regexp
 	regProvinceRe       *regexp.Regexp
-	regCobrandHostRe    *regexp.Regexp
-	regRoadSuffixRe     *regexp.Regexp
-	regCentralSOERe     *regexp.Regexp
+	regCobrandHostRe       *regexp.Regexp
+	regRoadSuffixRe        *regexp.Regexp
+	regDirLandmarkSuffixRe *regexp.Regexp
+	regCentralSOERe        *regexp.Regexp
 	regCentralMinOrHQRe *regexp.Regexp
 )
 
@@ -103,6 +104,7 @@ func initRegions(b *contractcanon.Bundle) {
 
 	regCobrandHostRe = regexp.MustCompile(r.CobrandPrefixPat + "(" + regionAny + ")" + r.CobrandSuffixPat)
 	regRoadSuffixRe = regexp.MustCompile(r.RoadLandmarkSuffixPat)
+	regDirLandmarkSuffixRe = regexp.MustCompile(r.DirectionalLandmarkSuffixPat)
 	regCentralSOERe = regexp.MustCompile("^" + strings.TrimPrefix(strings.TrimSuffix(r.CentralSOEHQPat, "$"), "^") + "$")
 	regCentralMinOrHQRe = regexp.MustCompile(r.CentralMinistryOrHQPat)
 }
@@ -138,6 +140,9 @@ func firstNonRoadMatch(re *regexp.Regexp, text string) (int, int, bool) {
 			continue
 		}
 		runes := []rune(key)
+		if !endsWithAdminSuffix(key) && len(runes) > 0 && (runes[len(runes)-1] == '东' || runes[len(runes)-1] == '西' || runes[len(runes)-1] == '南' || runes[len(runes)-1] == '北') && regDirLandmarkSuffixRe.MatchString(text[end:]) {
+			continue
+		}
 		if len(runes) == 2 && (runes[1] == '县' || runes[1] == '区' || runes[1] == '市') && start > 0 {
 			prev, _ := utf8.DecodeLastRuneInString(text[:start])
 			if isCJK(prev) && !regPrefixBoundary[prev] {

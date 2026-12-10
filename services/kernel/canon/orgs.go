@@ -31,9 +31,14 @@ var (
 	orgEntityEndRe          *regexp.Regexp
 	orgWinnerSplitRe        *regexp.Regexp
 	orgWinnerPrefixRe       *regexp.Regexp
-	orgConsortiumTailGlueRe *regexp.Regexp
-	orgCreditSuffixRe       *regexp.Regexp
-	orgRoleSuffixRe         *regexp.Regexp
+	orgConsortiumTailGlueRe   *regexp.Regexp
+	orgCreditSuffixRe         *regexp.Regexp
+	orgGluedBracketNoteTailRe *regexp.Regexp
+	orgGluedPriceScoreTailRe  *regexp.Regexp
+	orgSealSuffixRe           *regexp.Regexp
+	orgBareUSCCSuffixRe       *regexp.Regexp
+	orgInlineCJKBracketRe     *regexp.Regexp
+	orgRoleSuffixRe           *regexp.Regexp
 	orgEmptyParenSuffixRe   *regexp.Regexp
 	orgNoConsortiumSuffixRe *regexp.Regexp
 	orgBidForProjectRe      *regexp.Regexp
@@ -132,6 +137,11 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgWinnerPrefixRe = regexp.MustCompile(p["winner_prefix_pattern"])
 	orgConsortiumTailGlueRe = regexp.MustCompile(p["consortium_tail_glue_pattern"])
 	orgCreditSuffixRe = regexp.MustCompile(p["credit_suffix_pattern"])
+	orgGluedBracketNoteTailRe = regexp.MustCompile(p["glued_bracket_note_tail_pattern"])
+	orgGluedPriceScoreTailRe = regexp.MustCompile(p["glued_price_score_tail_pattern"])
+	orgSealSuffixRe = regexp.MustCompile(p["seal_suffix_pattern"])
+	orgBareUSCCSuffixRe = regexp.MustCompile(p["bare_uscc_suffix_pattern"])
+	orgInlineCJKBracketRe = regexp.MustCompile(p["inline_cjk_bracket_pattern"])
 	orgRoleSuffixRe = regexp.MustCompile(p["role_suffix_pattern"])
 	orgEmptyParenSuffixRe = regexp.MustCompile(p["empty_paren_suffix_pattern"])
 	orgNoConsortiumSuffixRe = regexp.MustCompile(p["no_consortium_suffix_pattern"])
@@ -220,30 +230,48 @@ func trimUnbalancedBrackets(text string) string {
 }
 
 func cleanOrgSurface(raw string) string {
-	cleaned := orgEsealRe.ReplaceAllString(raw, "")
-	cleaned = strings.TrimSpace(orgGluedMetaTailRe.ReplaceAllString(cleaned, ""))
-	cleaned = trimUnbalancedBrackets(cleaned)
-	cleaned = strings.TrimSpace(orgWinnerPrefixRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgGluedClauseRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgGluedUnspacedMetaTailRe.ReplaceAllString(cleaned, "$1"))
-	cleaned = strings.TrimSpace(orgGluedUnspacedPhoneTailRe.ReplaceAllString(cleaned, "$1"))
-	if orgGluedPhoneRe.MatchString(cleaned) {
-		if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
-			_, w := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
-			if w <= 0 {
-				w = 1
+	cleaned := raw
+	for i := 0; i < 3; i++ {
+		prev := cleaned
+		cleaned = strings.TrimRight(strings.TrimLeft(strings.TrimSpace(cleaned), ">＞·• "), "、，,;；/／:： ")
+		cleaned = orgEsealRe.ReplaceAllString(cleaned, "")
+		cleaned = strings.TrimSpace(orgGluedMetaTailRe.ReplaceAllString(cleaned, ""))
+		cleaned = trimUnbalancedBrackets(cleaned)
+		cleaned = strings.TrimSpace(orgWinnerPrefixRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgGluedClauseRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgGluedUnspacedMetaTailRe.ReplaceAllString(cleaned, "$1"))
+		cleaned = strings.TrimSpace(orgGluedUnspacedPhoneTailRe.ReplaceAllString(cleaned, "$1"))
+		if orgGluedPhoneRe.MatchString(cleaned) {
+			if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
+				_, w := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
+				if w <= 0 {
+					w = 1
+				}
+				cleaned = strings.TrimRight(cleaned[:loc[1]-w], " \t\n\r\u3000")
 			}
-			cleaned = strings.TrimRight(cleaned[:loc[1]-w], " \t\n\r\u3000")
+		}
+		cleaned = strings.TrimSpace(orgGluedBracketNoteTailRe.ReplaceAllString(cleaned, ""))
+		if pStripped := strings.TrimSpace(orgGluedPriceScoreTailRe.ReplaceAllString(cleaned, "")); utf8.RuneCountInString(pStripped) >= 4 {
+			cleaned = pStripped
+		}
+		cleaned = strings.TrimSpace(orgSealSuffixRe.ReplaceAllString(cleaned, ""))
+		if uStripped := strings.TrimSpace(orgBareUSCCSuffixRe.ReplaceAllString(cleaned, "")); uStripped != "" {
+			cleaned = uStripped
+		}
+		cleaned = strings.TrimSpace(orgInlineCJKBracketRe.ReplaceAllString(cleaned, "$1$2$3"))
+		cleaned = strings.TrimSpace(orgNoConsortiumSuffixRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgCreditSuffixRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgRoleSuffixRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgEmptyParenSuffixRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgBidForProjectRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
+		cleaned = strings.TrimRight(strings.TrimLeft(trimUnbalancedBrackets(cleaned), ">＞·• "), "、，,;；/／:： ")
+		cleaned = StripCJKInnerSpaces(cleaned)
+		if cleaned == prev {
+			break
 		}
 	}
-	cleaned = strings.TrimSpace(orgNoConsortiumSuffixRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgCreditSuffixRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgRoleSuffixRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgEmptyParenSuffixRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgBidForProjectRe.ReplaceAllString(cleaned, ""))
-	cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
-	cleaned = trimUnbalancedBrackets(cleaned)
-	return StripCJKInnerSpaces(cleaned)
+	return cleaned
 }
 
 func isJunkOrgSurface(cleaned string) bool {

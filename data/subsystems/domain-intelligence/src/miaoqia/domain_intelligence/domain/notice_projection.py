@@ -224,11 +224,12 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
     """Compute canonical project-level effective deadlines (RFC3339 UTC) for active non-terminal projects."""
     if not stage or stage in TERMINAL_PROJECT_STAGES or not members:
         return {}
-    candidates: list[tuple[datetime, str, datetime | None, datetime | None]] = []
+    candidates: list[tuple[object, bool, datetime, str, datetime | None, datetime | None]] = []
     min_dt = datetime(1970, 1, 1, tzinfo=timezone.utc)
     for m in members:
         if not isinstance(m, dict) or m.get("notice_type") in TERMINAL_DEADLINE_NOTICE_TYPES:
             continue
+        is_amend = m.get("notice_type") in ("amendment", "clarification")
         obs_dt = _instant_dt(m.get("observed_at"))
         pub_dt = sanitize_published_at(_instant_dt(m.get("published_at")), obs_dt)
         sort_dt = pub_dt or obs_dt or min_dt
@@ -244,17 +245,17 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                 at = _instant_dt(ddl.get("at"))
                 if at is None or _is_inverted_deadline(at, pub_dt):
                     continue
-                if dtype == "bid_submission" and (bid_sub is None or at < bid_sub):
+                if dtype == "bid_submission" and (bid_sub is None or (at > bid_sub if is_amend else at < bid_sub)):
                     bid_sub = at
-                elif dtype == "doc_obtain_end" and (doc_end is None or at < doc_end):
+                elif dtype == "doc_obtain_end" and (doc_end is None or (at > doc_end if is_amend else at < doc_end)):
                     doc_end = at
         if bid_sub is not None or doc_end is not None:
-            candidates.append((sort_dt, str(m.get("id") or ""), bid_sub, doc_end))
+            candidates.append((sort_dt.astimezone(_CHINA_TZ).date(), is_amend, sort_dt, str(m.get("id") or ""), bid_sub, doc_end))
     if not candidates:
         return {}
-    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    eff_bid = next((c[2] for c in candidates if c[2] is not None), None)
-    eff_doc = next((c[3] for c in candidates if c[3] is not None), None)
+    candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
+    eff_bid = next((c[4] for c in candidates if c[4] is not None), None)
+    eff_doc = next((c[5] for c in candidates if c[5] is not None), None)
     out: dict[str, str] = {}
     if eff_bid is not None:
         out["bid_submission_at"] = eff_bid.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -590,6 +591,44 @@ def _quantize_cny(dec: Decimal | None) -> float | None:
     return float(quantized)
 
 
+_ORG_KEYWORD_SUFFIXES = ("医院", "大学", "学院", "局", "委", "办", "政府", "事务所", "代理", "咨询")
+
+
+def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for field in ("buyer", "agency", "project_owner"):
+        org = fact.get(field)
+        if not isinstance(org, dict):
+            continue
+        for cand in (org.get("name_raw"), _safe_buyer_name(org)):
+            if isinstance(cand, str):
+                s = cand.strip()
+                if len(s) >= 4 and s not in seen:
+                    seen.add(s)
+                    names.append(s)
+    names.sort(key=len, reverse=True)
+    return tuple(names)
+
+
+def _mask_org_names(text: str, org_names: tuple[str, ...]) -> str:
+    if not text or not org_names:
+        return text
+    masked = text
+    for name in org_names:
+        if name in masked:
+            masked = masked.replace(name, " ")
+    return masked
+
+
+def _is_org_brand_keyword(kw: str, org_names: tuple[str, ...]) -> bool:
+    if not kw:
+        return True
+    if any(kw == o or kw in o for o in org_names):
+        return True
+    return kw.endswith(_ORG_KEYWORD_SUFFIXES)
+
+
 def extract_search_metadata_fields(fact: dict) -> dict:
     """Extract cleaned structured search metadata from a notice or procurement_project fact.
 
@@ -723,6 +762,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 if grade and (not rtext or grade not in rtext):
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
         _collect_conditions(lot.get("conditions"))
+        is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
         for ddl in lot.get("deadlines") or []:
             if not isinstance(ddl, dict):
                 continue
@@ -730,9 +770,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             at = _instant_dt(ddl.get("at"))
             if at is None or _is_inverted_deadline(at, eff_pub_for_deadline):
                 continue
-            if dtype == "bid_submission" and (bid_submission_at is None or at < bid_submission_at):
+            if dtype == "bid_submission" and (bid_submission_at is None or (at > bid_submission_at if is_amend_notice else at < bid_submission_at)):
                 bid_submission_at = at
-            elif dtype == "doc_obtain_end" and (doc_obtain_end_at is None or at < doc_obtain_end_at):
+            elif dtype == "doc_obtain_end" and (doc_obtain_end_at is None or (at > doc_obtain_end_at if is_amend_notice else at < doc_obtain_end_at)):
                 doc_obtain_end_at = at
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
@@ -837,13 +877,15 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             notice_rich_bytes += size
         return fitted
 
+    org_mask_names = _collect_brand_mask_orgs(fact)
     search_kw_values = [
         sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
     ]
     is_medical = "medical_equipment" in categories
-    if title_str:
-        for parent in _canon.extract_brands_from_text(title_str, is_medical=is_medical, strong_only=True):
+    masked_title = _mask_org_names(title_str, org_mask_names)
+    if masked_title.strip():
+        for parent in _canon.extract_brands_from_text(masked_title, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for part in raw_brand_parts:
         cls = _canon.classify_brand(part, is_medical=is_medical)
@@ -865,14 +907,17 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         for parent in _canon.extract_brands_from_text(m_val, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for kw_text in search_kw_values:
+        if _is_org_brand_keyword(kw_text, org_mask_names):
+            continue
         for parent in _canon.extract_brands_from_text(kw_text, is_medical=is_medical, strong_only=False):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     brief_text = ""
     brief_obj = fact.get("decision_brief")
     if isinstance(brief_obj, dict) and isinstance(brief_obj.get("summary"), str):
         brief_text = brief_obj["summary"].strip()
-    if brief_text:
-        for parent in _canon.extract_brands_from_text(brief_text, is_medical=is_medical, strong_only=True):
+    masked_brief = _mask_org_names(brief_text, org_mask_names)
+    if masked_brief.strip():
+        for parent in _canon.extract_brands_from_text(masked_brief, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     if not is_medical and "富士施乐" in brands and "富士" in brands:
         brands = [b for b in brands if b != "富士"]
@@ -1382,10 +1427,13 @@ def extract_notice_current(
                 for cat in item.get("categories") or []:
                     if isinstance(cat, dict):
                         _add_unique(categories, seen_categories, cat.get("code"))
+        is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
         for ddl in lot.get("deadlines") or []:
             if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
                 at = _instant_dt(ddl.get("at"))
-                if at is not None and not _is_inverted_deadline(at, eff_published_at) and (bid_submission_at is None or at < bid_submission_at):
+                if at is not None and not _is_inverted_deadline(at, eff_published_at) and (
+                    bid_submission_at is None or (at > bid_submission_at if is_amend_notice else at < bid_submission_at)
+                ):
                     bid_submission_at = at
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):

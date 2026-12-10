@@ -676,9 +676,10 @@ class Projection:
                     eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
                     mutation.update(proj_meta)
                     if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES:
-                        if "bid_submission_at" not in mutation and eff_bid:
+                        prefer_amended = proj_meta.get("project_stage") == "amended"
+                        if eff_bid and (prefer_amended or "bid_submission_at" not in mutation):
                             mutation["bid_submission_at"] = eff_bid
-                        if "doc_obtain_end_at" not in mutation and eff_doc:
+                        if eff_doc and (prefer_amended or "doc_obtain_end_at" not in mutation):
                             mutation["doc_obtain_end_at"] = eff_doc
                 else:
                     fallback_stage = derive_fallback_project_stage(fact)

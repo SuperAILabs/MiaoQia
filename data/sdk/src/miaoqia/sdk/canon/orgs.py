@@ -75,6 +75,11 @@ class _CompiledOrgs:
     winner_prefix_re: re.Pattern[str]
     consortium_tail_glue_re: re.Pattern[str]
     credit_suffix_re: re.Pattern[str]
+    glued_bracket_note_tail_re: re.Pattern[str]
+    glued_price_score_tail_re: re.Pattern[str]
+    seal_suffix_re: re.Pattern[str]
+    bare_uscc_suffix_re: re.Pattern[str]
+    inline_cjk_bracket_re: re.Pattern[str]
     role_suffix_re: re.Pattern[str]
     empty_paren_suffix_re: re.Pattern[str]
     no_consortium_suffix_re: re.Pattern[str]
@@ -144,6 +149,11 @@ def _compiled() -> _CompiledOrgs:
         winner_prefix_re=_c("winner_prefix_pattern"),
         consortium_tail_glue_re=_c("consortium_tail_glue_pattern"),
         credit_suffix_re=_c("credit_suffix_pattern"),
+        glued_bracket_note_tail_re=_c("glued_bracket_note_tail_pattern"),
+        glued_price_score_tail_re=_c("glued_price_score_tail_pattern"),
+        seal_suffix_re=_c("seal_suffix_pattern"),
+        bare_uscc_suffix_re=_c("bare_uscc_suffix_pattern"),
+        inline_cjk_bracket_re=_c("inline_cjk_bracket_pattern"),
         role_suffix_re=_c("role_suffix_pattern"),
         empty_paren_suffix_re=_c("empty_paren_suffix_pattern"),
         no_consortium_suffix_re=_c("no_consortium_suffix_pattern"),
@@ -188,24 +198,40 @@ def _trim_unbalanced_brackets(text: str) -> str:
 
 def _clean_org_surface(raw: str) -> str:
     c = _compiled()
-    cleaned = c.eseal_re.sub("", raw)
-    cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
-    cleaned = _trim_unbalanced_brackets(cleaned)
-    cleaned = c.winner_prefix_re.sub("", cleaned).strip()
-    cleaned = c.glued_clause_re.sub("", cleaned).strip()
-    cleaned = c.glued_unspaced_meta_tail_re.sub(r"\1", cleaned).strip()
-    cleaned = c.glued_unspaced_phone_tail_re.sub(r"\1", cleaned).strip()
-    if c.glued_phone_re.search(cleaned):
-        if m := c.entity_anchor_re.search(cleaned):
-            cleaned = cleaned[: m.end() - 1].rstrip()
-    cleaned = c.no_consortium_suffix_re.sub("", cleaned).strip()
-    cleaned = c.credit_suffix_re.sub("", cleaned).strip()
-    cleaned = c.role_suffix_re.sub("", cleaned).strip()
-    cleaned = c.empty_paren_suffix_re.sub("", cleaned).strip()
-    cleaned = c.bid_for_project_suffix_re.sub("", cleaned).strip()
-    cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
-    cleaned = _trim_unbalanced_brackets(cleaned)
-    return strip_cjk_inner_spaces(cleaned)
+    cleaned = raw
+    for _ in range(3):
+        prev = cleaned
+        cleaned = cleaned.strip().lstrip(">＞·• ").rstrip("、，,;；/／:： ")
+        cleaned = c.eseal_re.sub("", cleaned)
+        cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
+        cleaned = _trim_unbalanced_brackets(cleaned)
+        cleaned = c.winner_prefix_re.sub("", cleaned).strip()
+        cleaned = c.glued_clause_re.sub("", cleaned).strip()
+        cleaned = c.glued_unspaced_meta_tail_re.sub(r"\1", cleaned).strip()
+        cleaned = c.glued_unspaced_phone_tail_re.sub(r"\1", cleaned).strip()
+        if c.glued_phone_re.search(cleaned):
+            if m := c.entity_anchor_re.search(cleaned):
+                cleaned = cleaned[: m.end() - 1].rstrip()
+        cleaned = c.glued_bracket_note_tail_re.sub("", cleaned).strip()
+        p_stripped = c.glued_price_score_tail_re.sub("", cleaned).strip()
+        if len(p_stripped) >= 4:
+            cleaned = p_stripped
+        cleaned = c.seal_suffix_re.sub("", cleaned).strip()
+        u_stripped = c.bare_uscc_suffix_re.sub("", cleaned).strip()
+        if u_stripped:
+            cleaned = u_stripped
+        cleaned = c.inline_cjk_bracket_re.sub(r"\1\2\3", cleaned).strip()
+        cleaned = c.no_consortium_suffix_re.sub("", cleaned).strip()
+        cleaned = c.credit_suffix_re.sub("", cleaned).strip()
+        cleaned = c.role_suffix_re.sub("", cleaned).strip()
+        cleaned = c.empty_paren_suffix_re.sub("", cleaned).strip()
+        cleaned = c.bid_for_project_suffix_re.sub("", cleaned).strip()
+        cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
+        cleaned = _trim_unbalanced_brackets(cleaned).lstrip(">＞·• ").rstrip("、，,;；/／:： ")
+        cleaned = strip_cjk_inner_spaces(cleaned)
+        if cleaned == prev:
+            break
+    return cleaned
 
 
 _UNWRAP_PUNCT_RE = re.compile(r"[。；;！？：:]")

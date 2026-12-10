@@ -258,7 +258,7 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
     return bool(UNIT_RATE_SUFFIX_RE.match(tail))
 
 
-_BARE_NUMBER_RE = re.compile(r"^\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*$")
+_BARE_NUMBER_RE = re.compile(r"^\s*[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*$")
 _FORWARD_DEADLINE_TYPES = frozenset({
     "registration_end",
     "doc_obtain_end",
@@ -1118,7 +1118,7 @@ def _verify_lot_conditions(
 
 
 _MONEY_MENTION_RE = re.compile(
-    r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
+    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
 )
 _BRIEF_MONEY_UNITS = {**MONEY_UNITS, "亿": Decimal("100000000"), "万": Decimal("10000")}
 _LEVEL2_WARN_CODES = frozenset({"UNVERIFIED_MODEL_FLEX_ATTR"})
@@ -1343,7 +1343,7 @@ def _verify_decision_brief(
         known_amounts = _collect_doc_and_fact_amounts(doc, [verified_fact, base_fact])
         for m in mentioned:
             try:
-                val = Decimal(m.group(1).replace(",", "")) * _BRIEF_MONEY_UNITS[m.group(2)]
+                val = Decimal(re.sub(r"[,\s]+", "", m.group(1))) * _BRIEF_MONEY_UNITS[m.group(2)]
             except (InvalidOperation, KeyError):
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要包含不可解析金额：{m.group(0)!r}")
                 return None
@@ -2532,7 +2532,33 @@ def merge_verified_fact(
             for lot in base_lots
         )
         llm_has_results = any(isinstance(lot, dict) and lot.get("bid_results") for lot in llm_lots)
-        if not base_has_valid_results:
+        # Also allow expanding a collapsed single-"1" award/candidate into >=2 distinct verified LLM lots
+        # when the LLM partitions more lots and preserves every deterministic rule-verified bidder.
+        base_is_collapsed_single = (
+            len(base_lots) == 1
+            and isinstance(base_lots[0], dict)
+            and str(base_lots[0].get("lot_key") or "").strip() in ("1", "01", "默认", "第一包", "包1", "标段1")
+            and sum(1 for l in llm_lots if isinstance(l, dict) and l.get("bid_results")) >= 2
+        )
+        base_bidder_names = {
+            _canon.clean_org_name((br.get("bidder") or {}).get("name_raw")) or ((br.get("bidder") or {}).get("name_raw") or "").strip()
+            for lot in base_lots if isinstance(lot, dict)
+            for br in (lot.get("bid_results") or [])
+            if isinstance(br, dict) and not _is_junk_org_placeholder((br.get("bidder") or {}).get("name_raw"))
+        }
+        llm_bidder_names = {
+            _canon.clean_org_name((br.get("bidder") or {}).get("name_raw")) or ((br.get("bidder") or {}).get("name_raw") or "").strip()
+            for lot in llm_lots if isinstance(lot, dict)
+            for br in (lot.get("bid_results") or [])
+            if isinstance(br, dict) and not _is_junk_org_placeholder((br.get("bidder") or {}).get("name_raw"))
+        }
+        can_expand_multilot = bool(
+            base_has_valid_results
+            and base_is_collapsed_single
+            and base_bidder_names
+            and base_bidder_names <= llm_bidder_names
+        )
+        if not base_has_valid_results or can_expand_multilot:
             if llm_has_results and llm_fact.get("notice_type") == notice_type:
                 cleaned_lots = copy.deepcopy(llm_lots)
                 valid_lots = True
@@ -2563,7 +2589,7 @@ def merge_verified_fact(
                     bare_placeholders = bool(base_lots) and all(
                         isinstance(lot, dict) and set(lot.keys()) == {"lot_key"} for lot in base_lots
                     )
-                    if not base_lots or bare_placeholders:
+                    if not base_lots or bare_placeholders or can_expand_multilot:
                         merged["lots"] = cleaned_lots
                         merged.pop("result_details_pending", None)
                         fields_added.append("lots.bid_results")

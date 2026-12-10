@@ -64,10 +64,16 @@ CODE = re.compile(r"(?:采购项目编号|项目编号|招标编号|采购编号
 PUBLISHED_LABELS = ["公示时间", "发布时间", "发布日期", "公告时间", "公告日期", "公告发布时间", "信息时间"]
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-LOT_HEAD = re.compile(r"^第([一二三四五六七八九十\d]+)包[：:]?$")
+LOT_HEAD = re.compile(
+    r"^(?:"
+    r"第\s*([一二三四五六七八九十\d]+)\s*(?:包|标段|标包|分包|包件)"
+    r"|(?:包|标段|标包|分包|包件)\s*([一二三四五六七八九十\dA-Za-z]+)"
+    r"|([一二三四五六七八九十]+)\s*(?:包|标段|标包)"
+    r")[：:]?$"
+)
 FRAMEWORK_LOT = re.compile(r"^包(\d+)（排序及入围供应商名称）[：:]$")
 RANKED_LINE = re.compile(r"^(\d{1,3})\s+(\S.{1,60})$")
-PDF_WINNER = re.compile(r"中标人\d+[：:]\s*([^，,\n]{2,60})[，,]\s*投标报价[：:]\s*(年单价合计)?\s*([0-9][0-9.,]*\s*(?:亿元|万元|元))")
+PDF_WINNER = re.compile(r"中标人\d+[：:]\s*([^，,\n]{2,60})[，,]\s*投标报价[：:]\s*(年单价合计)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))")
 SUPPLIER = re.compile(
     r"^(?:(?:中标|成交)?供应商(?:名称)?|中标人名称|中标单位名称|中标人|中标单位)[：:]\s*(.+?)\s*$"
 )
@@ -100,8 +106,18 @@ PLACEHOLDER_ORG = re.compile(r"^[-—/\\无暂无空]+$")
 PENDING = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
 VOIDED = re.compile(r"第([一二三四五六七八九十\d]+)包[^。]*?废标")
 CONSORTIUM = re.compile(r"中标供应商([^，,。]{4,60})[，,]\s*联合体成员(?:单位)?为[：:]\s*([^。]{4,200})")
-MONEY_PAREN = re.compile(r"^([0-9][0-9,]*(?:\.[0-9]+)?)\s*[（(](亿元|万元|元)[）)]$")
+MONEY_PAREN = re.compile(r"^([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*[（(](亿元|万元|元)[）)]$")
 UNITS = {"元": Decimal(1), "万元": Decimal(10000), "亿元": Decimal(100000000)}
+_LOT_KEY_STRIP_RE = re.compile(
+    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
+    r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
+)
+_LOT_HEADER_WORDS = (
+    "包号", "包件号", "标包号", "标段", "标段号", "标段名称",
+    "标包", "标包名称", "包名称", "分包号", "分包", "包件", "标项",
+    "标段（包）号", "标段(包)号",
+)
+_KV_LOT_LABEL_RE = re.compile(r"^(?:标段|标包|分包|包件|包)号?$|^标段[（(]包[)）]号?$")
 
 
 def _head(doc: Document) -> str:
@@ -109,8 +125,30 @@ def _head(doc: Document) -> str:
     return "\n".join(b.get("text", "").split("\n", 1)[0] for b in doc.blocks[:3] if b["kind"] != "table")
 
 
+def _cn_lot_to_int(tok: str) -> str:
+    if tok in CN_NUM:
+        return str(CN_NUM[tok])
+    if len(tok) == 2 and tok[0] == "十" and tok[1] in CN_NUM:
+        return str(10 + CN_NUM[tok[1]])
+    if len(tok) == 2 and tok[1] == "十" and tok[0] in CN_NUM:
+        return str(CN_NUM[tok[0]] * 10)
+    if len(tok) == 3 and tok[1] == "十" and tok[0] in CN_NUM and tok[2] in CN_NUM:
+        return str(CN_NUM[tok[0]] * 10 + CN_NUM[tok[2]])
+    return tok
+
+
 def _lot_key(raw: str) -> str:
-    return str(CN_NUM[raw]) if raw in CN_NUM else raw
+    s = re.sub(r"\s+", "", raw or "").rstrip("：:")
+    if not s:
+        return "1"
+    m = _LOT_KEY_STRIP_RE.fullmatch(s)
+    if m:
+        tok = next((g for g in m.groups() if g), s)
+        if tok.isdigit():
+            return str(int(tok))
+        conv = _cn_lot_to_int(tok)
+        return conv.upper() if conv.isascii() else conv
+    return str(CN_NUM[s]) if s in CN_NUM else s
 
 
 class ResultNoticeExtractor:
@@ -350,7 +388,7 @@ class ResultNoticeExtractor:
             return m
         if (p := MONEY_PAREN.match(span.text)):     # “284.8630000（万元）”
             try:
-                value = Decimal(p.group(1).replace(",", "")) * UNITS[p.group(2)]
+                value = Decimal(re.sub(r"[,\s]+", "", p.group(1))) * UNITS[p.group(2)]
             except InvalidOperation:
                 return None
             text = format(value.normalize(), "f")
@@ -452,7 +490,7 @@ class ResultNoticeExtractor:
         lots: dict[str, dict] = {}
         self._award_paragraphs(doc, ctx, lots, fact, warnings)
         if not lots:
-            self._award_tables(doc, ctx, lots)
+            self._award_tables(doc, ctx, lots, fact)
         if not lots:
             self._award_pdf_lines(doc, ctx, lots, warnings)
         if not lots:
@@ -473,7 +511,7 @@ class ResultNoticeExtractor:
                 continue
             text = b.get("text", "")
             if (m := LOT_HEAD.match(text.strip())):
-                current = _lot_key(m.group(1))
+                current = _lot_key(next((g for g in m.groups() if g), m.group(0)))
                 pending_result = None
                 continue
             unit = TextUnit(text, b["index"])
@@ -506,7 +544,7 @@ class ResultNoticeExtractor:
                     if (money := self._money(ctx, span)) is not None:
                         fact["award_amount"] = money
 
-    def _award_tables(self, doc, ctx, lots) -> None:
+    def _award_tables(self, doc, ctx, lots, fact: dict | None = None) -> None:
         """结果表：支持首行或次行（跨列标题横幅后）表头、标准含金额列结果表、及无金额列（包号/标包+中标人/成交人）结果表。"""
         last_schema: tuple[int, int, int | None, int | None, int | None, int | None, int | None, tuple[str, ...]] | None = None
         for b in doc.blocks:
@@ -543,7 +581,7 @@ class ResultNoticeExtractor:
 
             continuation = False
             if name_col is not None and (price_col is not None or is_valid_no_price):
-                lot_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in ("包号", "包件号", "标包号")), None)
+                lot_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _LOT_HEADER_WORDS), None)
                 uscc_col = next((i for i, h in enumerate(header) if "信用代码" in re.sub(r"\s+", "", h)), None)
                 addr_col = next((i for i, h in enumerate(header) if "地址" in re.sub(r"\s+", "", h)), None)
                 unit_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _HENAN_UNIT_HEADERS), None)
@@ -592,10 +630,24 @@ class ResultNoticeExtractor:
             hdr_unit = None
             if price_col is not None:
                 hdr_unit = "亿元" if "亿元" in cur_header[price_col] else ("万元" if "万元" in cur_header[price_col] else ("元" if "元" in cur_header[price_col] else None))
-            for r, row in data_rows:
-                raw_name_cell = row[name_col]
-                if raw_name_cell is None or raw_name_cell.row != r or raw_name_cell.col != name_col:
+            rows_list = list(data_rows)
+            valid_rows: list[tuple[list, CellSpan, list[Span], str]] = []
+            price_cell_refs: dict[tuple[int, int], int] = {}
+            for r, row in rows_list:
+                raw_name_cell = row[name_col] if name_col < len(row) else None
+                if raw_name_cell is None or raw_name_cell.col != name_col:
                     continue
+                lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
+                if raw_name_cell.row != r:
+                    allow_rowspan_winner = (
+                        lot_col is not None
+                        and lot_cell is not None
+                        and lot_cell.row == r
+                        and grid[raw_name_cell.row][lot_col] is not None
+                        and _lot_key(lot_cell.text) != _lot_key(grid[raw_name_cell.row][lot_col].text)
+                    )
+                    if not allow_rowspan_winner:
+                        continue
                 org_spans = [
                     s
                     for s in clean_org_spans_from_cell(raw_name_cell, max_bytes=MAX_ORG_NAME_BYTES)
@@ -605,7 +657,12 @@ class ResultNoticeExtractor:
                 ]
                 if not org_spans:
                     continue
-                key = _lot_key(row[lot_col].text) if lot_col is not None and row[lot_col] else "1"
+                key = _lot_key(lot_cell.text) if lot_cell is not None and lot_cell.text.strip() else "1"
+                valid_rows.append((row, raw_name_cell, org_spans, key))
+                if price_col is not None and price_col < len(row) and (p := row[price_col]) is not None and p.text.strip():
+                    price_cell_refs[(p.row, p.col)] = price_cell_refs.get((p.row, p.col), 0) + 1
+
+            for row, raw_name_cell, org_spans, key in valid_rows:
                 lot = lots.setdefault(key, {"lot_key": key})
                 results = lot.setdefault("bid_results", [])
                 created = self._append_cell_org_results(
@@ -646,7 +703,12 @@ class ResultNoticeExtractor:
                 elif (p := row[price_col]):
                     is_unit = is_unit_rate_price(p.text, header=cur_header[price_col])
                     eff_unit = strict_unit if strict_unit is not None else (None if continuation else hdr_unit)
-                    if (money := self._money(ctx, p, default_unit=eff_unit)):
+                    if price_cell_refs.get((p.row, p.col), 0) > 1:
+                        if fact is not None and "award_amount" not in fact and not is_unit:
+                            if (money := self._money(ctx, p, default_unit=eff_unit)):
+                                fact["award_amount"] = money
+                        non_rate_lots.add(key)
+                    elif (money := self._money(ctx, p, default_unit=eff_unit)):
                         first_res["price"] = money
                         first_res["price_kind"] = "unit" if is_unit else "total"
                         first_res["price_kind_prov"] = money["prov"]
@@ -705,8 +767,11 @@ class ResultNoticeExtractor:
     def _award_kv_tables(self, doc: Document, ctx: ExtractionContext, lots: dict[str, dict],
                          fact: dict, warnings: list[dict]) -> None:
         """键值对表单形态的中标结果表（2 列或 4 列）：如 中标人 | X / 中标价 | Y。"""
+        current_lot = "1"
         for b in doc.blocks:
             if b["kind"] != "table":
+                if (m := LOT_HEAD.match(b.get("text", "").strip())):
+                    current_lot = _lot_key(next((g for g in m.groups() if g), m.group(0)))
                 continue
             grid = doc.table_grid(b["index"])
             if _looks_like_horizontal_award_table(grid):
@@ -718,6 +783,12 @@ class ResultNoticeExtractor:
                         continue
                     label = _clean_kv_label(cell.text)
                     if not label:
+                        continue
+                    if _KV_LOT_LABEL_RE.fullmatch(label):
+                        val = _next_row_value(row, c, cell)
+                        if val is not None and val.text.strip():
+                            current_lot = _lot_key(val.text)
+                            pending_result = None
                         continue
                     if KV_AWARD_WINNER.fullmatch(label):
                         val = _next_row_value(row, c, cell)
@@ -736,10 +807,10 @@ class ResultNoticeExtractor:
                         if not org_spans:
                             pending_result = None
                             continue
-                        lot = lots.setdefault("1", {"lot_key": "1"})
+                        lot = lots.setdefault(current_lot, {"lot_key": current_lot})
                         results = lot.setdefault("bid_results", [])
                         created = self._append_cell_org_results(
-                            ctx, "1", "award", results, org_spans, val.text,
+                            ctx, current_lot, "award", results, org_spans, val.text,
                             result_kind="contract_award", is_winner=True,
                         )
                         pending_result = created[0] if created else None

@@ -762,8 +762,8 @@ var (
 	agencyAboutPrefixRe        = regexp.MustCompile(`^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理)(?:有限)?(?:责任)?公司关于`)
 	constructionAgencyRe       = regexp.MustCompile(`建设工程(?:咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)`)
 	designInstituteRe          = regexp.MustCompile(`(?:检验检测|检测|综合服务|事务服务|便民服务|政务服务|管理服务|技术服务|保障服务|卫生服务|服务)中心|设计(?:研究)?院`)
-	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检|设计服务|设计咨询|项目设计|(?:工程|项目|标段|一期|二期|三期)[）)]?\s*设计(?:[/／、，,\s（(]|招标|采购|中标|成交|结果|候选人|合同|比选|竞争性|公开|邀请|询价|服务|标段|标包|$)|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务`)
-	packagedSoftwareGoodsRe    = regexp.MustCompile(`(?i)(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库)`)
+	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检|设计服务|设计咨询|项目设计|(?:工程|项目|标段|一期|二期|三期)[）)]?\s*设计(?:[/／、，,\s（(]|招标|采购|中标|成交|结果|候选人|合同|比选|竞争性|公开|邀请|询价|服务|标段|标包|$)|(?:规划|建筑|景观|园林|室内|装饰|装修|市政|水利|电力|照明|幕墙|暖通|机电|深化|概念|总体|详细|优化|改造|修缮|改扩建|勘测)设计|设计(?:招标|采购|标段|标包|项目|合同)|化粪池(?:清掏|清理|抽粪|吸污|疏通|运维|运营|维护|管护|维修|服务)?|清掏|抽粪|吸污|清淤疏通|管网疏通|管道疏通|管网(?:清淤|运维|管护|养护|维护)|设施(?:运维|管护|养护|运营)|(?:污水|排水|环卫|公厕|农村改厕).{0,8}(?:清掏|运维|运营|管护|养护|维护|托管)|日常(?:运维|维护|管护|养护|保洁)|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务`)
+	packagedSoftwareGoodsRe    = regexp.MustCompile(`(?i)(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库|Adobe|Microsoft|Windows|Office|SQL\s*Server|Oracle|VMware|AutoCAD|MATLAB|SPSS|SAS|Ansys|SolidWorks|CATIA|ArcGIS|Photoshop|中望CAD|浩辰CAD|达梦数据库|人大金仓|南大通用|高斯数据库|麒麟(?:操作系统|软件)|统信(?:UOS|操作系统|软件)|中间件|虚拟化软件|备份软件|终端安全软件|正版(?:办公|系统|工具|杀毒)?软件|软件(?:使用权|订阅|License|授权许可)|数据库(?:采购|授权|许可))`)
 	customSoftwareDevRe        = regexp.MustCompile(`开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合`)
 	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工`)
 	epcTailServiceRe           = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)`)
@@ -772,7 +772,7 @@ var (
 	lot1OrUnitRawRe            = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
 	multiLotLeadStripRe        = regexp.MustCompile(`^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*`)
 	multiLotMarkerRe           = regexp.MustCompile(`(?:第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+)`)
-	multiLotAmountRe           = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
+	multiLotAmountRe           = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
 	multiLotUnitRateAfterRe    = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
 	worksInferTitleRe          = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|施工工程|设计[及、与+]施工(?:$|[^图])|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设|提升工程|治理工程|整治工程|修复工程|除险加固|雨污分流|生态修复|基坑支护|土石方工程|绿化工程|景观工程|照明工程|消防工程|机电工程|安装工程|排水工程|给排水工程|供水工程|污水处理工程|防洪工程|电力工程|变电工程|输变电工程|暖通工程|弱电工程|幕墙工程|钢结构工程|桩基工程|农田建设|老旧小区|配套基础设施|基础设施改造|基础设施升级|拆迁重建|(?:用房|房屋|建筑|屋面|外墙|道路|桥梁|管网|校舍|教学楼|办公楼|宿舍楼|食堂)维修|维修改造|局部更新改造|无障碍设施(?:提升|改造)|装修改造|智能化改造|保护提升|改造提升|压缩中转站|和美乡村|周转房改造|公寓改造|燃气管网|室外配套工程|零星工程|改造更新工程|施工总价承包|提升改造|配套提升|美化工程|养护工程|实验室改造|项目施工`)
 	servicesInferTitleRe       = regexp.MustCompile(`物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|无人机运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|车辆租赁|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心|整合项目|系统整合|政府采购服务|经办服务|保险服务|餐饮服务|食堂服务|清运服务|清扫服务|垃圾清运|卫生保洁|绿化养护|管养服务|养护服务|运营服务|托管服务|外包服务|金融服务|印刷服务|广告服务|会议服务|会务服务|翻译服务|安保|保安|物业|保洁|溯源项目|监测项目|监测服务|代建服务|评估及训练|第三方服务|技术支持服务|维保|维修保养|决算审核|财务决算|审计项目|专项审计|造价审核|预算评审|服务系统|服务门户|资源配置建设|能力建设|土地承包|洗涤服务|布类洗涤|管护项目|管护服务|绿化管护|行道树管护|运行服务|污染溯源|信息化建设|照护服务|养护管理|中转运营|运营项目|变更调查|调查项目|水生态调查|调查与评估|增殖放流|培育项目|服务外包|辅助服务|定点会议场所|会议场所|第三方检测|研究项目|平台服务|管理服务|后勤服务|服务保障|道路养护|养护项目|风险普查|数据更新|系统升级|划界复核|复核项目|可行性报告|报告编制`)
@@ -825,7 +825,7 @@ func parseMultiLotRawCNYRat(rawText string) (*big.Rat, bool) {
 			if multiLotUnitRateAfterRe.MatchString(after) {
 				return nil, false
 			}
-			numStr := strings.ReplaceAll(segNorm[m[2]:m[3]], ",", "")
+			numStr := strings.ReplaceAll(strings.ReplaceAll(segNorm[m[2]:m[3]], ",", ""), " ", "")
 			unitStr := ""
 			if m[4] >= 0 {
 				unitStr = segNorm[m[4]:m[5]]
@@ -967,7 +967,7 @@ func parseCNYRatForField(m *publicMoneyField, allowMultiLot bool) (*big.Rat, boo
 }
 
 func isPureAncillaryTitle(title string) bool {
-	stripped := agencyAboutPrefixRe.ReplaceAllString(title, "")
+	stripped := designInstituteRe.ReplaceAllString(agencyAboutPrefixRe.ReplaceAllString(title, ""), "")
 	epcTailSvc := epcTailServiceRe.MatchString(stripped) && !jointWorksSupRe.MatchString(stripped)
 	return pureEngServiceTitleRe.MatchString(stripped) && (!worksConstructionExempt.MatchString(stripped) || epcTailSvc)
 }
@@ -1872,20 +1872,29 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 	var earliest time.Time
 	found := false
 	pubAt, hasPublished := sanitizePublishedAt(f.PublishedAt, f.ObservedAt)
+	isAmendNotice := f.NoticeType == "amendment" || f.NoticeType == "clarification"
 	for _, lot := range f.Lots {
 		for _, ddl := range lot.Deadlines {
 			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
 				if hasPublished && ddl.At.Value.Before(pubAt.Add(-180*24*time.Hour)) {
 					continue
 				}
-				if !found || ddl.At.Value.Before(earliest) {
+				better := !found
+				if found {
+					if isAmendNotice {
+						better = ddl.At.Value.After(earliest)
+					} else {
+						better = ddl.At.Value.Before(earliest)
+					}
+				}
+				if better {
 					earliest = ddl.At.Value
 					found = true
 				}
 			}
 		}
 	}
-	if !found && f.ProjectLink != nil && !isTerminalDeadlineNoticeType(string(f.NoticeType)) {
+	if f.ProjectLink != nil && !isTerminalDeadlineNoticeType(string(f.NoticeType)) && (!found || f.ProjectLink.Stage == "amended") {
 		switch kind {
 		case "bid_submission":
 			if ts, ok := f.ProjectLink.BidSubmissionAt.Get(); ok && !ts.IsZero() {
@@ -2037,12 +2046,66 @@ func appendSplitBrands(dst []string, raw string, isMedical bool) []string {
 	return dst
 }
 
+var orgBrandKeywordSuffixes = []string{"医院", "大学", "学院", "局", "委", "办", "政府", "事务所", "代理", "咨询"}
+
+func collectBrandMaskOrgs(f publicFactFields) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner} {
+		if org == nil {
+			continue
+		}
+		for _, cand := range []string{org.NameRaw, safeOrgName(org)} {
+			s := strings.TrimSpace(cand)
+			if utf8.RuneCountInString(s) >= 4 && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return utf8.RuneCountInString(b) - utf8.RuneCountInString(a)
+	})
+	return out
+}
+
+func maskOrgNamesForBrands(text string, orgs []string) string {
+	if text == "" || len(orgs) == 0 {
+		return text
+	}
+	masked := text
+	for _, o := range orgs {
+		if strings.Contains(masked, o) {
+			masked = strings.ReplaceAll(masked, o, " ")
+		}
+	}
+	return masked
+}
+
+func isOrgLikeBrandKeyword(kw string, orgs []string) bool {
+	if kw == "" {
+		return true
+	}
+	for _, o := range orgs {
+		if kw == o || strings.Contains(o, kw) {
+			return true
+		}
+	}
+	for _, suf := range orgBrandKeywordSuffixes {
+		if strings.HasSuffix(kw, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f publicFactFields) brands() []string {
 	var out []string
 	var itemNames []string
 	var itemModels []string
 	isMedical := f.hasCategory("medical_equipment")
-	if t := strings.TrimSpace(f.Title.Value); t != "" {
+	orgMaskNames := collectBrandMaskOrgs(f)
+	if t := strings.TrimSpace(maskOrgNamesForBrands(f.Title.Value, orgMaskNames)); t != "" {
 		out = append(out, canon.ExtractBrandsFromText(t, true, isMedical)...)
 	}
 	for _, lot := range f.Lots {
@@ -2093,9 +2156,12 @@ func (f publicFactFields) brands() []string {
 		out = append(out, canon.ExtractBrandsFromText(m, true, isMedical)...)
 	}
 	for _, kw := range f.searchKeywords() {
+		if isOrgLikeBrandKeyword(kw, orgMaskNames) {
+			continue
+		}
 		out = append(out, canon.ExtractBrandsFromText(kw, false, isMedical)...)
 	}
-	if brief := f.decisionBriefSummary(); brief != "" {
+	if brief := strings.TrimSpace(maskOrgNamesForBrands(f.decisionBriefSummary(), orgMaskNames)); brief != "" {
 		out = append(out, canon.ExtractBrandsFromText(brief, true, isMedical)...)
 	}
 	deduped := uniqueCappedStrings(out, 32, 512)

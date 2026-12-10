@@ -1448,3 +1448,78 @@ def test_wave14a_wrapped_headers_midtoken_org_semicolon_consortium_and_manufactu
     win = mfr_res.facts[0]["lots"][0]["bid_results"][0]
     assert win["awarded_items"][0]["name"]["value"] == "便携式彩色多普勒超声系统"
     assert win["awarded_items"][0]["manufacturer"]["name_raw"] == "深圳迈瑞生物医疗电子股份有限公司"
+
+
+def test_wave15c_spaced_decimal_shared_rowspan_and_multilot():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia.sdk.zh import parse_money
+    from miaoqia_pack_procurement.extractors._common import extract_lot_key_from_title
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    # 1. Spaced decimal amount + 一包/二包 title lot extraction
+    assert parse_money("925047800 .00元")[0] == "925047800"
+    assert extract_lot_key_from_title("某医院医疗设备采购一包更正公告") == "1"
+    assert extract_lot_key_from_title("某医院医疗设备采购二包更正公告") == "2"
+
+    rex = ResultNoticeExtractor()
+
+    # 2. 5-lot rowspan shared total (2,106,000元) + distinct-lot winner rowspan:
+    #    must emit award_amount="2106000" once and NEVER stamp 2,106,000 onto each lot winner.
+    shared_html = (
+        "<h1>某医院五包检验试剂采购中标结果公告</h1>"
+        "<p>采购人：合肥市第一人民医院</p>"
+        "<table>"
+        "<tr><th>标段</th><th>中标供应商名称</th><th>中标金额（元）</th></tr>"
+        "<tr><td>一包</td><td rowspan='2'>安徽甲医药有限公司</td><td rowspan='5'>2106000</td></tr>"
+        "<tr><td>二包</td></tr>"
+        "<tr><td>包3</td><td>安徽乙医药有限公司</td></tr>"
+        "<tr><td>第4标段</td><td>安徽丙医药有限公司</td></tr>"
+        "<tr><td>分包5</td><td>安徽丁医药有限公司</td></tr>"
+        "</table>"
+    )
+    shared_doc = Document(prod_html(shared_html, "snp_" + "a" * 26))
+    shared_ctx = ExtractionContext(shared_doc, f"{rex.id}@{rex.version}")
+    shared_res = rex.extract(shared_doc, shared_ctx)
+    assert not validate_extraction(shared_doc, shared_res.facts, shared_ctx.evidence, semantic_validator=procurement_validate)
+    assert set(shared_ctx.evidence) == {ref for _, ref in evidence_links(shared_res.facts)}
+    sfact = shared_res.facts[0]
+    assert [l["lot_key"] for l in sfact["lots"]] == ["1", "2", "3", "4", "5"]
+    assert sfact["award_amount"]["value"] == "2106000"
+    for lot in sfact["lots"]:
+        assert len(lot["bid_results"]) == 1
+        assert "price" not in lot["bid_results"][0]
+
+    # 3. Multi-lot headings ("一包"/"包2") and KV lot row ("包号 | 二包") with spaced decimal
+    para_html = (
+        "<h1>某单位双包采购中标公告</h1>"
+        "<p>一包：</p>"
+        "<p>中标供应商：北京甲科技有限公司</p>"
+        "<p>中标金额：925047800 .00元</p>"
+        "<p>包2：</p>"
+        "<p>中标供应商：上海乙科技有限公司</p>"
+        "<p>中标金额：120 .50万元</p>"
+    )
+    para_doc = Document(prod_html(para_html, "snp_" + "b" * 26))
+    para_ctx = ExtractionContext(para_doc, f"{rex.id}@{rex.version}")
+    para_res = rex.extract(para_doc, para_ctx)
+    assert not validate_extraction(para_doc, para_res.facts, para_ctx.evidence, semantic_validator=procurement_validate)
+    assert [l["lot_key"] for l in para_res.facts[0]["lots"]] == ["1", "2"]
+    assert para_res.facts[0]["lots"][0]["bid_results"][0]["price"]["value"] == "925047800"
+    assert para_res.facts[0]["lots"][1]["bid_results"][0]["price"]["value"] == "1205000"
+
+    kv_html = (
+        "<h1>某工程两标段中标结果公告</h1>"
+        "<table>"
+        "<tr><td>包号</td><td>二包</td></tr>"
+        "<tr><td>中标人</td><td>成都丙建设有限公司</td></tr>"
+        "<tr><td>中标金额</td><td>3500000元</td></tr>"
+        "</table>"
+    )
+    kv_doc = Document(prod_html(kv_html, "snp_" + "c" * 26))
+    kv_ctx = ExtractionContext(kv_doc, f"{rex.id}@{rex.version}")
+    kv_res = rex.extract(kv_doc, kv_ctx)
+    assert not validate_extraction(kv_doc, kv_res.facts, kv_ctx.evidence, semantic_validator=procurement_validate)
+    assert [l["lot_key"] for l in kv_res.facts[0]["lots"]] == ["2"]

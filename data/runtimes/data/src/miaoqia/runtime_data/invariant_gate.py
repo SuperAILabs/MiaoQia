@@ -20,7 +20,7 @@ import yaml
 from sqlalchemy import text
 
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category, strip_cjk_inner_spaces
+from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category, split_consortium_orgs, strip_cjk_inner_spaces
 
 from .quality_common import (
     build_ssl_context,
@@ -586,7 +586,8 @@ def check_inv04_canon_and_org_dossiers(
                             bad_org_profiles.append(str(disp))
                         else:
                             cn = clean_org_name(disp)
-                            if not cn or cn != strip_cjk_inner_spaces(disp):
+                            parts = split_consortium_orgs(disp)
+                            if not cn or cn != disp or len(parts) != 1 or parts[0] != disp:
                                 bad_org_profiles.append(disp)
                 ent_probe_terms = ["华为"]
                 if top_winners:

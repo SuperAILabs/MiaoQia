@@ -2177,3 +2177,107 @@ def test_multi_lot_tender_expansion_and_anti_grafting():
     assert len(graft_blocked["lots"]) == 1
     assert "budget" not in graft_blocked["lots"][0]
     assert "max_price" not in graft_blocked["lots"][0]
+
+
+def test_wave15c_expand_collapsed_award_to_multilot_and_reject_empty_second_lot():
+    from miaoqia.sdk import Document, ExtractionContext, verify_quote_span
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.llm_verified import (
+        merge_verified_fact,
+        verify_model_extraction,
+    )
+
+    html = (
+        "<h1>某单位双包设备采购中标结果公告</h1>"
+        "<p>采购人：合肥市第一人民医院</p>"
+        "<p>包1中标供应商：安徽甲医疗科技有限公司，中标金额：120万元</p>"
+        "<p>包2中标供应商：安徽乙医疗科技有限公司，中标金额：80万元</p>"
+    )
+    doc = Document(prod_html(html, "snp_" + "m" * 26))
+    bctx = ExtractionContext(doc, "proc.result-notice@0.2.15")
+    sp_title = verify_quote_span(doc, "某单位双包设备采购中标结果公告")
+    sp_b1 = verify_quote_span(doc, "安徽甲医疗科技有限公司")
+    sp_b2 = verify_quote_span(doc, "安徽乙医疗科技有限公司")
+    assert sp_title is not None and sp_b1 is not None and sp_b2 is not None
+    base_fact = {
+        "id": "ntc_" + "M" * 26,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "rights_tags": ["public:anhui-ggzy"],
+        "notice_type": "award",
+        "title": bctx.text(sp_title),
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "result_kind": "contract_award",
+                        "bidder": bctx.org(sp_b1),
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "result_kind": "contract_award",
+                        "bidder": bctx.org(sp_b2),
+                    },
+                ],
+            }
+        ],
+    }
+
+    # 1. Valid multi-lot LLM expansion preserving deterministic bidders across >=2 lots with bid_results succeeds
+    lctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    lres = verify_model_extraction(doc, lctx, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "某单位双包设备采购中标结果公告",
+        "lots": [
+            {
+                "lot_key": "包1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "result_kind": "contract_award",
+                    "rank": 1,
+                    "bidder_quote": "安徽甲医疗科技有限公司",
+                    "price_quote": "120万元",
+                }],
+            },
+            {
+                "lot_key": "包2",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "result_kind": "contract_award",
+                    "rank": 1,
+                    "bidder_quote": "安徽乙医疗科技有限公司",
+                    "price_quote": "80万元",
+                }],
+            },
+        ],
+    })
+    expanded, pruned_ev, fields_added = merge_verified_fact(
+        base_fact, bctx.evidence, lres.facts[0], lctx.evidence, doc=doc
+    )
+    assert "lots.bid_results" in fields_added
+    assert [l["lot_key"] for l in expanded["lots"]] == ["包1", "包2"]
+    assert expanded["lots"][0]["bid_results"][0]["price"]["value"] == "1200000"
+    assert expanded["lots"][1]["bid_results"][0]["price"]["value"] == "800000"
+    assert {ref for _, ref in evidence_links([expanded])} == set(pruned_ev.keys())
+
+    # 2. Dummy empty second lot must NOT trigger multi-lot replacement of valid base_fact
+    dummy_lres = copy.deepcopy(lres.facts[0])
+    dummy_lres["lots"] = [
+        copy.deepcopy(lres.facts[0]["lots"][0]),
+        {"lot_key": "包2"},
+    ]
+    blocked, _, added_dummy = merge_verified_fact(
+        base_fact, bctx.evidence, dummy_lres, lctx.evidence, doc=doc
+    )
+    assert "lots.bid_results" not in added_dummy
+    assert len(blocked["lots"]) == 1 and blocked["lots"][0]["lot_key"] == "1"

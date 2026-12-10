@@ -1069,3 +1069,30 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                 srv.server_close()
     finally:
         dom_db.close()
+
+
+def test_wave15c_inv04_rejects_non_idempotent_and_unsplit_org_profiles(gate_dbs):
+    from miaoqia.kernel import reqctx
+    from miaoqia.runtime_data.invariant_gate import check_inv04_canon_and_org_dossiers
+
+    _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    ent_db = db.Database(gate_dbs["ent"], pool_size=1)
+    try:
+        with psycopg.connect(gate_dbs["ent"]) as ec:
+            ec.execute(
+                "INSERT INTO ent_public_org_profiles(profile_key, identity_basis, public_org_id, display_name, name_norm, mention_count, first_seen_at, last_seen_at) "
+                "VALUES ('name:盖章脏实体', 'name_only', %s, '光采招标(深圳)有限公司(盖章)', '盖章脏实体', 1, now(), now()), "
+                "('name:未拆联合体', 'name_only', %s, '中建三局集团有限公司、中铁十一局集团有限公司', '未拆联合体', 1, now(), now())",
+                (ids.new("org"), ids.new("org")),
+            )
+            ec.commit()
+        with reqctx.use(reqctx.service("test")):
+            res = check_inv04_canon_and_org_dossiers(dom_db, ent_db, excluded_sources=set())
+            assert res["status"] == "FAIL"
+            bad = res["samples"]["bad_org_profiles"]
+            assert any("光采招标(深圳)有限公司(盖章)" in x for x in bad)
+            assert any("中建三局集团有限公司、中铁十一局集团有限公司" in x for x in bad)
+    finally:
+        dom_db.close()
+        ent_db.close()

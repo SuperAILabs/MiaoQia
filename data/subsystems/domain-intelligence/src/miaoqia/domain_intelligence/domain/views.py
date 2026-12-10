@@ -20,9 +20,12 @@ from .notice_projection import (
     _LOT1_OR_UNIT_RAW_RE,
     _TOTAL_INVEST_RAW_RE,
     _cny_decimal,
+    _collect_brand_mask_orgs,
     _instant_dt,
     _is_inverted_deadline,
+    _is_org_brand_keyword,
     _is_suppressed_noise_max_price,
+    _mask_org_names,
     _raw_money_text,
     _safe_buyer_name,
     _split_brands_safe,
@@ -184,8 +187,9 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
             seen.add(b)
             brands.append(b)
 
-    title_str = _text_value(fact.get("title")) or ""
-    if title_str:
+    org_mask_names = _collect_brand_mask_orgs(fact)
+    title_str = _mask_org_names(_text_value(fact.get("title")) or "", org_mask_names)
+    if title_str.strip():
         for parent in _canon.extract_brands_from_text(title_str, is_medical=is_medical, strong_only=True):
             add(parent)
 
@@ -208,14 +212,18 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
 
     for sk in fact.get("search_keywords") or []:
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip():
-            for parent in _canon.extract_brands_from_text(sk["keyword"].strip(), is_medical=is_medical, strong_only=False):
+            kw = sk["keyword"].strip()
+            if _is_org_brand_keyword(kw, org_mask_names):
+                continue
+            for parent in _canon.extract_brands_from_text(kw, is_medical=is_medical, strong_only=False):
                 add(parent)
 
     brief_summary = ""
     if isinstance(fact.get("decision_brief"), dict) and isinstance(fact["decision_brief"].get("summary"), str):
         brief_summary = fact["decision_brief"]["summary"].strip()
-    if brief_summary:
-        for parent in _canon.extract_brands_from_text(brief_summary, is_medical=is_medical, strong_only=True):
+    masked_brief = _mask_org_names(brief_summary, org_mask_names)
+    if masked_brief.strip():
+        for parent in _canon.extract_brands_from_text(masked_brief, is_medical=is_medical, strong_only=True):
             add(parent)
 
     return brands
@@ -439,6 +447,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
         # Bid submission deadline: earliest valid non-inverted deadline on this lot.
         best_ddl_dt = None
         best_ddl_obj = None
+        is_amend_view = fact.get("notice_type") in ("amendment", "clarification")
         for ddl in lot.get("deadlines") or []:
             if not isinstance(ddl, dict) or ddl.get("type") != "bid_submission":
                 continue
@@ -446,7 +455,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             at_dt = _safe_instant_dt(at_obj)
             if at_dt is None or at_dt.tzinfo is None or _is_inverted_deadline(at_dt, published_at):
                 continue
-            if best_ddl_dt is None or at_dt < best_ddl_dt:
+            if best_ddl_dt is None or (at_dt > best_ddl_dt if is_amend_view else at_dt < best_ddl_dt):
                 best_ddl_dt = at_dt
                 best_ddl_obj = at_obj
         if isinstance(best_ddl_obj, dict) and isinstance(best_ddl_obj.get("value"), str):

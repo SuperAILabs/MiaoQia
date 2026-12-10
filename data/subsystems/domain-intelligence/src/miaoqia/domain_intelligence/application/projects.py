@@ -219,8 +219,8 @@ _LOT_TOKEN_MAP = {
 _LOT_SEG_PATTERNS = (
     re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)"),
     re.compile(r"(?<![总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
-    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*标段?\s*[）)]"),
-    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包)"),
+    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段?|包)\s*[）)]"),
+    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"),
 )
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
 
@@ -992,8 +992,13 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     # member updates (e.g., amendment/award/candidate/contract notices omitting lot_name) into that unique lot.
     if len(grouped) == 1 and unconfirmed_single_lots:
         only_gkey, only_entry = next(iter(grouped.items()))
+        only_key_norm = _normalize_lot_num(str(only_entry.get("lot_key") or "1"))
         if any(tm.get("notice_type") not in ("amendment", "clarification") for tm in touching[only_gkey]):
             for m, l in unconfirmed_single_lots:
+                m_disc = single_lot_discs.get(m["id"]) or _extract_explicit_lot_discriminator(m)
+                m_disc_val = m_disc.split(":", 1)[1] if isinstance(m_disc, str) and ":" in m_disc else m_disc
+                if isinstance(m_disc_val, str) and m_disc_val and _normalize_lot_num(m_disc_val) != only_key_norm:
+                    continue
                 _merge_lot_member_fields(
                     only_entry, touching[only_gkey], m, l,
                     shared_member_budgets=shared_member_budgets,
@@ -1826,17 +1831,19 @@ def _sync_notices_current_project(
         eff_bid_str = eff_deadlines.get("bid_submission_at")
         if eff_bid_str:
             eff_bid_dt = datetime.fromisoformat(eff_bid_str.replace("Z", "+00:00"))
+            is_amended = project.get("stage") == "amended"
             conn.execute(
                 text("""
                     UPDATE dom_proc_notices_current
                     SET bid_submission_at = :eff_bid
                     WHERE fact_id = ANY(:ids)
-                      AND bid_submission_at IS NULL
+                      AND (bid_submission_at IS NULL OR :is_amended)
                       AND notice_type <> ALL(:term_types)
                 """),
                 {
                     "eff_bid": eff_bid_dt,
                     "ids": notice_ids,
+                    "is_amended": is_amended,
                     "term_types": list(TERMINAL_DEADLINE_NOTICE_TYPES),
                 },
             )

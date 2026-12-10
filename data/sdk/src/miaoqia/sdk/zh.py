@@ -94,7 +94,7 @@ _MULTI_LOT_MARKER_RE = re.compile(
     r")"
 )
 _MULTI_LOT_AMOUNT_RE = re.compile(
-    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
     r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
 )
 _MULTI_LOT_UNIT_RATE_AFTER_RE = re.compile(
@@ -121,7 +121,11 @@ def parse_multi_lot_money_cny(text: str) -> Decimal | None:
         seg = stripped[seg_start:seg_end]
         if idx == len(matches) - 1 and "。" in seg:
             seg = seg.split("。", 1)[0]
-        seg_norm = seg.replace("，", ",").replace("（", "(").replace("）", ")")
+        seg_norm = re.sub(
+            r"(?<=\d)\s*\.\s*(?=\d)",
+            ".",
+            seg.replace("，", ",").replace("（", "(").replace("）", ")"),
+        )
         amt_matches = list(_MULTI_LOT_AMOUNT_RE.finditer(seg_norm))
         if not amt_matches:
             return None
@@ -131,7 +135,7 @@ def parse_multi_lot_money_cny(text: str) -> Decimal | None:
                 return None
             unit_key = m.group(2) or m.group(3)
             try:
-                val = Decimal(m.group(1).replace(",", "")) * UNITS[unit_key]
+                val = Decimal(re.sub(r"[,\s]+", "", m.group(1))) * UNITS[unit_key]
             except (InvalidOperation, KeyError):
                 return None
             prefix = seg_norm[max(0, m.start() - 12):m.start()]

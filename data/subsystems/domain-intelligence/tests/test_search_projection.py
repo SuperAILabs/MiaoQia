@@ -2467,3 +2467,82 @@ def test_wave15a_cross_tx_relink_singleton_reprojects_notice(plane, export, monk
     assert ntc_mut_after["project_id"] == pp_id
     assert ntc_mut_after["project_stage"] == "announced"
 
+
+def test_wave15c_brand_org_masking_and_amended_project_deadline_override(plane, export):
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    # 1. Brand org-name masking & compound excludes (人大金仓 != 大金, 曙光医院 != 曙光, 中科曙光 -> 曙光)
+    kingbase_fact = {
+        "id": "ntc_" + "K" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "上海中医药大学附属曙光医院人大金仓数据库软件采购项目"},
+        "buyer": {"name_raw": "上海中医药大学附属曙光医院"},
+        "search_keywords": [{"keyword": "上海中医药大学附属曙光医院"}, {"keyword": "曙光医院"}, {"keyword": "人大金仓"}],
+        "decision_brief": {"summary": "上海中医药大学附属曙光医院拟采购人大金仓数据库一套"},
+        "lots": [{"lot_key": "1"}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    kb_meta = extract_search_metadata_fields(kingbase_fact)
+    assert kb_meta["brands"] == ["人大金仓"]
+    assert kb_meta["procurement_category"] == "goods"
+
+    real_sugon_fact = {
+        "id": "ntc_" + "S" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某研究院中科曙光服务器采购中标公告"},
+        "buyer": {"name_raw": "某研究院"},
+        "lots": [{"lot_key": "1"}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert extract_search_metadata_fields(real_sugon_fact)["brands"] == ["曙光"]
+
+    # 2. Search projection: when project_stage == "amended", project's amended deadlines override
+    #    the original tender's earlier bid_submission_at in BOTH OpenSearch mutation and queries.project_links_batch.
+    from miaoqia.domain_intelligence.application import queries as dom_queries
+    from miaoqia.kernel import reqctx
+
+    handle, _, _ = export
+    rev_t = _ingest(plane, "tender", [f"public:{SOURCE}"])
+    f_t = deepcopy(list(rev_t.facts))
+    t_prov = deepcopy(f_t[0]["title"]["prov"])
+    f_t[0]["project_code"] = {"value": "W15C-PROJ-DDL", "prov": t_prov}
+    f_t[0]["published_at"] = {"value": "2026-12-01T08:00:00Z", "precision": "second", "prov": t_prov}
+    f_t[0]["lots"] = [{
+        "lot_key": "1",
+        "deadlines": [{"id": "ddl_" + "T" * 26, "type": "bid_submission", "at": {"value": "2026-12-10T09:00:00Z", "precision": "second", "prov": t_prov}}],
+    }]
+    _materialize(plane, replace(rev_t, id="exr_" + "X" * 26, source_key="w15c-proj-t", facts=tuple(f_t)))
+    tender_id = next(e for e in _facts_events(plane) if e["subject"].startswith("ntc_"))["data"]["fact_id"]
+
+    f_a = deepcopy(list(rev_t.facts))
+    a_prov = deepcopy(f_a[0]["title"]["prov"])
+    f_a[0]["notice_type"] = "amendment"
+    f_a[0]["title"]["value"] = "某工程延期更正公告"
+    f_a[0]["project_code"] = {"value": "W15C-PROJ-DDL", "prov": a_prov}
+    f_a[0]["published_at"] = {"value": "2026-12-04T08:00:00Z", "precision": "second", "prov": a_prov}
+    f_a[0]["amendment"] = {"amends_notice_ids": [], "original_reference": f_a[0]["title"], "changes": []}
+    f_a[0]["lots"] = [{
+        "lot_key": "1",
+        "deadlines": [{"id": "ddl_" + "A" * 26, "type": "bid_submission", "at": {"value": "2026-12-15T09:00:00Z", "precision": "second", "prov": a_prov}}],
+    }]
+    _materialize(plane, replace(rev_t, id="exr_" + "Y" * 26, source_key="w15c-proj-a", facts=tuple(f_a)))
+
+    ev_pp = _facts_events(plane)[-1]
+    assert ev_pp["data"]["object_type"] == "tendering.procurement_project"
+    pp_muts = _mutations(handle, ev_pp)
+    tender_mut = next(m for m in pp_muts if m["ref"]["id"] == tender_id)
+    assert tender_mut["project_stage"] == "amended"
+    assert tender_mut["bid_submission_at"] == "2026-12-15T09:00:00Z"
+
+    with reqctx.use(replace(reqctx.service("test"), purpose="interactive")):
+        reader = dom_queries.Queries(plane[1], allowed=lambda tags, purpose: True)
+        tender_full = reader.get_fact(tender_id, dom_queries.Basis("current")).fact
+        links = reader.project_links_batch([tender_full])
+    assert links[tender_id]["stage"] == "amended"
+    assert links[tender_id]["bid_submission_at"] == "2026-12-15T09:00:00Z"
+
+

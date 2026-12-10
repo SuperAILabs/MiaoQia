@@ -50,6 +50,9 @@ region_resolve:
   - {id: reg_044, raw: "国家电网安徽省电力公司", expected: "340000"}
   - {id: reg_045, raw: "未知地点", expected: null}
   - {id: reg_046, raw: "", expected: null}
+  - {id: reg_047, raw: "阳山东侧排水管网改造工程", expected: null}
+  - {id: reg_048, raw: "山东省东侧高速公路养护工程", expected: "370000"}
+  - {id: reg_049, raw: "新巴尔虎左旗人民医院医疗设备采购项目", expected: "150726"}
 
 region_filter:
   - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}
@@ -167,6 +170,10 @@ brand_extract_text:
   - {id: be_026, text: "麒麟水厂及麒麟复烤厂保洁服务招标公告", strong_only: false, medical: false, expected: []}
   - {id: be_027, text: "FUJIFILM Apeos C7071 TTM 彩色数码复合机", strong_only: false, medical: false, expected: ["富士施乐"]}
   - {id: be_028, text: "富士胶片 ApeosPort C3070", strong_only: false, medical: false, expected: ["富士施乐"]}
+  - {id: be_029, text: "人大金仓国产数据库授权许可采购", strong_only: false, medical: false, expected: ["人大金仓"]}
+  - {id: be_030, text: "上海中医药大学附属曙光医院被服洗涤服务", strong_only: false, medical: false, expected: []}
+  - {id: be_031, text: "某医院中科曙光高性能计算集群采购", strong_only: true, medical: true, expected: ["曙光"]}
+  - {id: be_032, text: "某项目大金多联机空调设备采购", strong_only: false, medical: false, expected: ["大金"]}
 
 org_clean:
   - {id: oc_001, raw: "中国建筑第三工程局有限公司", exp_clean: "中国建筑第三工程局有限公司", exp_key: "中国建筑第三工程局有限公司", exp_junk: false}
@@ -253,6 +260,25 @@ org_clean:
   - {id: oc_082, raw: "联合体其他", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_083, raw: "项目联系人:罗璇电话:010-84293590(优先)、13681363714", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_084, raw: "中国通信建设第二工程局有限公司(信用代码9161000022052878XT", exp_clean: "中国通信建设第二工程局有限公司", exp_key: "中国通信建设第二工程局有限公司", exp_junk: false}
+  - {id: oc_085, raw: "【测试数据】测试公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_086, raw: "成都亿泰气体有限公司【不含税单价报价:0.98元/公斤】", exp_clean: "成都亿泰气体有限公司", exp_key: "成都亿泰气体有限公司", exp_junk: false}
+  - {id: oc_087, raw: "【公诚管理咨询有限公司】(盖章)", exp_clean: "公诚管理咨询有限公司", exp_key: "公诚管理咨询有限公司", exp_junk: false}
+  - {id: oc_088, raw: "光采招标(深圳)有限公司(盖章) 2026年11月07日", exp_clean: "光采招标(深圳)有限公司", exp_key: "光采招标(深圳)有限公司", exp_junk: false}
+  - {id: oc_089, raw: "射发改【2022】44号", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_090, raw: "中国铁塔股份有限公司【浙江省】分公司", exp_clean: "中国铁塔股份有限公司浙江省分公司", exp_key: "中国铁塔股份有限公司浙江省分公司", exp_junk: false}
+  - {id: oc_091, raw: "联系人:刘玉波电话:13408323671", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_092, raw: "古蔺县吉腾商贸有限公司联系人及联系方式:王刚(18190025506)", exp_clean: "古蔺县吉腾商贸有限公司", exp_key: "古蔺县吉腾商贸有限公司", exp_junk: false}
+  - {id: oc_093, raw: "东莞市建设监理有限公司 914419002818310966", exp_clean: "东莞市建设监理有限公司", exp_key: "东莞市建设监理有限公司", exp_junk: false}
+  - {id: oc_094, op: split_consortium, raw: "东南大学建筑设计研究院有限公司 91320000134769894Y、中国华西工程设计建设有限公司 91510000201803520Y", expected: ["东南大学建筑设计研究院有限公司", "中国华西工程设计建设有限公司"]}
+  - {id: oc_095, raw: "另行公告", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_096, raw: "河南分公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_097, raw: "贝思福(北京)测试技术有限公司", exp_clean: "贝思福(北京)测试技术有限公司", exp_key: "贝思福(北京)测试技术有限公司", exp_junk: false}
+  - {id: oc_098, raw: "广西电网公司", exp_clean: "广西电网有限责任公司", exp_key: "广西电网有限责任公司", exp_junk: false}
+  - {id: oc_099, raw: "云南电网公司", exp_clean: "云南电网有限责任公司", exp_key: "云南电网有限责任公司", exp_junk: false}
+  - {id: oc_100, raw: "贵州电网公司", exp_clean: "贵州电网有限责任公司", exp_key: "贵州电网有限责任公司", exp_junk: false}
+  - {id: oc_101, raw: "海南电网公司", exp_clean: "海南电网有限责任公司", exp_key: "海南电网有限责任公司", exp_junk: false}
+  - {id: oc_102, raw: "北京久其软件股份有限公司投标总价(含税元):￥14,258,600.00", exp_clean: "北京久其软件股份有限公司", exp_key: "北京久其软件股份有限公司", exp_junk: false}
+  - {id: oc_103, raw: "中化商务有限公司{zl招标代理签章}", exp_clean: "中化商务有限公司", exp_key: "中化商务有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -299,3 +325,6 @@ taxonomy:
   - {id: tx_042, op: classify_title, title: "某市财政局办公用品及打印纸采购项目", expected: ["office_supplies"]}
   - {id: tx_043, op: classify_title, title: "中国电信2026年智算超节点（N系列）集群设备集中采购项目招标公告", expected: ["it_software"]}
   - {id: tx_044, op: classify_title, title: "中国移动2026年至2027年（一年期）RoCE交换机（大规模集群）集中采购项目", expected: ["it_software"]}
+  - {id: tx_045, op: classify_title, title: "某市人民医院医用织物被服洗涤服务外包项目", expected: []}
+  - {id: tx_046, op: classify_title, title: "某医院医用家具及候诊椅采购项目", expected: []}
+  - {id: tx_047, op: classify_title, title: "某县人民医院临床标本外送检测服务采购项目", expected: []}

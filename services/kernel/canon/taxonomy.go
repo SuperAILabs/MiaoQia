@@ -343,7 +343,7 @@ func FilterBlockedCategories(categories []string, title string) []string {
 		}
 		out = filtered
 	}
-	if IsNonMedicalEquipmentNotice(title) {
+	if IsBlockedMedicalTitle(title, "") {
 		filtered := out[:0]
 		for _, c := range out {
 			if c != "medical_equipment" {

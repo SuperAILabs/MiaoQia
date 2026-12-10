@@ -26,6 +26,7 @@ class _CompiledRegions:
     province_re: re.Pattern[str]
     cobrand_host_re: re.Pattern[str]
     road_landmark_suffix_re: re.Pattern[str]
+    directional_landmark_suffix_re: re.Pattern[str]
     central_soe_hq_re: re.Pattern[str]
     central_ministry_or_hq_re: re.Pattern[str]
 
@@ -68,6 +69,7 @@ def _compiled() -> _CompiledRegions:
         province_re=re.compile(_alt_pattern(provinces)),
         cobrand_host_re=cobrand_re,
         road_landmark_suffix_re=re.compile(reg["road_landmark_suffix_pattern"]),
+        directional_landmark_suffix_re=re.compile(reg["directional_landmark_suffix_pattern"]),
         central_soe_hq_re=re.compile(reg["central_soe_hq_pattern"]),
         central_ministry_or_hq_re=re.compile(reg["central_ministry_or_hq_pattern"]),
     )
@@ -82,6 +84,12 @@ def _first_non_road_match(c: _CompiledRegions, pattern: re.Pattern[str], text: s
     for m in pattern.finditer(text):
         key = m.group(0)
         if not key.endswith(c.admin_unit_suffixes) and c.road_landmark_suffix_re.match(text[m.end():]):
+            continue
+        if (
+            not key.endswith(c.admin_unit_suffixes)
+            and key[-1] in ("东", "西", "南", "北")
+            and c.directional_landmark_suffix_re.match(text[m.end():])
+        ):
             continue
         if len(key) == 2 and key[-1] in ("县", "区", "市") and m.start() > 0:
             prev = text[m.start() - 1]

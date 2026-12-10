@@ -74,6 +74,7 @@ tier_a_brands:
   - canonical: 曙光
     aliases: [曙光, 中科曙光, Sugon]
     strong_text_aliases: [中科曙光, Sugon]
+    exclude_patterns: ["曙光(?:医院|路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|社区|小学|中学|学校|大学|农场|林场|水库|电站|大厦|广场|小区|新村|花园|门诊|院区)"]
   - canonical: 超聚变
     aliases: [超聚变, xFusion]
     strong_text_aliases: [超聚变, xFusion]
@@ -225,6 +226,7 @@ tier_a_brands:
   - canonical: 大金
     aliases: [大金, Daikin]
     strong_text_aliases: [Daikin]
+    exclude_patterns: ["人大金仓", "大金(?:额|库|山|湖|龙|钟|河|沟|坪|村|镇|路|街)"]
   - canonical: 特灵
     aliases: [特灵, Trane]
     strong_text_aliases: [Trane]

@@ -1824,4 +1824,80 @@ def test_wave15a_singleton_title_minting_and_cluster_first_amendment_continuity(
     assert len(_projects(plane)) == 1
 
 
+def test_wave15c_yi_er_bao_isolation_and_cst_midnight_amended_deadline(plane):
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_deadlines
+    from miaoqia.kernel import ids, reqctx
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1. Derive project effective deadlines: same-day CST midnight amendment (2026-12-10T00:00:00+08:00 == 2026-12-09T16:00:00Z)
+    #    must beat same-day timestamped tender (2026-12-10T09:00:00+08:00 == 2026-12-10T01:00:00Z),
+    #    and within amendment pick the latest postponed deadline.
+    eff = derive_project_effective_deadlines("amended", [
+        {
+            "id": "ntc_" + "T" * 26,
+            "notice_type": "tender",
+            "published_at": {"value": "2026-12-10T01:00:00Z"},
+            "observed_at": "2026-12-10T01:05:00Z",
+            "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-10T09:00:00Z"}}]}],
+        },
+        {
+            "id": "ntc_" + "A" * 26,
+            "notice_type": "amendment",
+            "published_at": {"value": "2026-12-09T16:00:00Z"},
+            "observed_at": "2026-12-10T02:00:00Z",
+            "lots": [{"lot_key": "1", "deadlines": [
+                {"type": "bid_submission", "at": {"value": "2026-12-10T09:00:00Z"}},
+                {"type": "bid_submission", "at": {"value": "2026-12-15T06:00:00Z"}},
+            ]}],
+        },
+    ])
+    assert eff["bid_submission_at"] == "2026-12-15T06:00:00Z"
+
+    # 2. Real-PG linking: 二包 amendment must NOT absorb 一包 tender, and amended bid_deadline overwrites
+    #    dom_proc_notices_current.bid_submission_at from 2026-12-10 to 2026-12-15.
+    t1 = copy.deepcopy(list(tender.facts))
+    t1[0]["project_code"] = {"value": "W15C-LOT-001", "prov": prov}
+    t1[0]["title"]["value"] = "某医院检验设备采购项目一包招标公告"
+    t1[0]["published_at"] = {"value": "2026-12-01T08:00:00Z", "precision": "second", "prov": prov}
+    t1[0]["lots"] = [{"lot_key": "1", "deadlines": [{"id": "ddl_" + "1" * 26, "type": "bid_submission", "at": {"value": "2026-12-10T09:00:00Z", "precision": "second", "prov": prov}}]}]
+
+    a2 = copy.deepcopy(list(tender.facts))
+    a2[0]["notice_type"] = "amendment"
+    a2[0]["project_code"] = {"value": "W15C-LOT-001", "prov": prov}
+    a2[0]["title"]["value"] = "某医院检验设备采购项目二包更正公告"
+    a2[0]["published_at"] = {"value": "2026-12-03T08:00:00Z", "precision": "second", "prov": prov}
+    a2[0]["lots"] = [{"lot_key": "1", "deadlines": [{"id": "ddl_" + "2" * 26, "type": "bid_submission", "at": {"value": "2026-12-20T09:00:00Z", "precision": "second", "prov": prov}}]}]
+
+    a1 = copy.deepcopy(list(tender.facts))
+    a1[0]["notice_type"] = "amendment"
+    a1[0]["project_code"] = {"value": "W15C-LOT-001", "prov": prov}
+    a1[0]["title"]["value"] = "某医院检验设备采购项目一包更正公告"
+    a1[0]["published_at"] = {"value": "2026-12-04T08:00:00Z", "precision": "second", "prov": prov}
+    a1[0]["lots"] = [{"lot_key": "1", "deadlines": [{"id": "ddl_" + "3" * 26, "type": "bid_submission", "at": {"value": "2026-12-15T09:00:00Z", "precision": "second", "prov": prov}}]}]
+
+    ft1 = _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w15c-t1", facts=tuple(t1)))[0]
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w15c-a2", facts=tuple(a2)))[0]
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w15c-a1", facts=tuple(a1)))[0]
+
+    (proj,) = _projects(plane)
+    assert proj["stage"] == "amended"
+    assert [l["lot_key"] for l in proj["lots"]] == ["seg:1", "seg:2"]
+    seg1, seg2 = proj["lots"]
+    seg1_ddls = {d["at"]["value"] for d in seg1.get("deadlines") or []}
+    seg2_ddls = {d["at"]["value"] for d in seg2.get("deadlines") or []}
+    assert "2026-12-15T09:00:00Z" in seg1_ddls and "2026-12-20T09:00:00Z" not in seg1_ddls
+    assert "2026-12-20T09:00:00Z" in seg2_ddls
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        row = conn.execute(
+            text("SELECT bid_submission_at FROM dom_proc_notices_current WHERE fact_id = :id"),
+            {"id": ft1["id"]},
+        ).mappings().one()
+    assert row["bid_submission_at"] == datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc)
+
+
 

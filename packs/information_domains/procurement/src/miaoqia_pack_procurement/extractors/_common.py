@@ -46,7 +46,11 @@ BODY_TERMINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 PLACEHOLDER_TEXT = re.compile(r"^[-—/\\无暂无空]+$")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-TITLE_LOT_RE = re.compile(r"第\s*([一二三四五六七八九十\d]+)\s*(?:标段|包件|分包|包)")
+TITLE_LOT_RE = re.compile(
+    r"(?:第\s*([一二三四五六七八九十\d]+)\s*(?:标段|标包|包件|分包|标项|包)"
+    r"|(?<![一二三四五六七八九十0-9A-Za-z_-总承打])([一二三四五六七八九十0-9]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"
+    r"|[（(]\s*([一二三四五六七八九十0-9]+)\s*(?:标段?|包)\s*[）)])"
+)
 
 PROJECT_CODE_LABELS = [
     "原公告的采购项目编号",
@@ -500,7 +504,9 @@ def extract_lot_key_from_title(title_text: str) -> str | None:
     m = TITLE_LOT_RE.search(title_text)
     if not m:
         return None
-    raw = m.group(1)
+    raw = next((g for g in m.groups() if g), None)
+    if not raw:
+        return None
     if raw in CN_NUM:
         return str(CN_NUM[raw])
     if raw.isdigit():
@@ -601,12 +607,12 @@ _NEXT_LABELED_FIELD_RE = re.compile(
     r"[\s\u3000，,；;。]\s*(?:阅读次数|浏览次数|[一-龥（）()A-Za-z]{2,12})\s*[：:]"
 )
 _EXPLICIT_MONEY_MATCH_RE = re.compile(
-    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
     r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
 )
 _PLAIN_NUMBER_MATCH_RE = re.compile(
     r"^(?:共|约|人民币|￥|¥|RMB|包\s*[0-9一二三四五六七八九十A-Za-z]+\s*[-—:：]\s*|第\s*[0-9一二三四五六七八九十]+\s*[包标段]\s*[-—:：]\s*)*"
-    r"([0-9][0-9,]*(?:\.[0-9]+)?)(?=$|[\s(（，,。；;/]|亿元|万元|元|人民币|%)"
+    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)(?=$|[\s(（，,。；;/]|亿元|万元|元|人民币|%)"
 )
 _EXPLICIT_UNIT_RE = re.compile(r"(?:亿元|万元|元)")
 _AFTER_NUM_EXPLICIT_UNIT_RE = re.compile(r"^\s*(?:\(\s*(?:人民币)?\s*(?:亿元|万元|元)\s*\)|亿元|万元|元)")
@@ -638,14 +644,15 @@ def parse_multi_lot_money_cny_with_unit(text: str, default_unit: str | None = No
         if parsed is not None:
             val = Decimal(parsed[0])
         else:
-            m_plain = re.match(r"^\s*[-—:：]?\s*(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?=$|[,;；。\s(])", seg_norm)
+            m_plain = re.match(r"^\s*[-—:：]?\s*(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(?=$|[,;；。\s(])", seg_norm)
             if not m_plain:
                 return None
             after = seg_norm[m_plain.end():].lstrip()
             if after.startswith(("%", "％", "/")):
                 return None
             try:
-                val = Decimal(m_plain.group(1).replace(",", "")) * ZH_UNITS[default_unit]
+                num_clean = re.sub(r"[,\s]+", "", m_plain.group(1))
+                val = Decimal(num_clean) * ZH_UNITS[default_unit]
             except (InvalidOperation, KeyError):
                 return None
         if val <= 0:
