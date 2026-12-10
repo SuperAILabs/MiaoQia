@@ -841,6 +841,417 @@ class WuhanGgzy(_PaginatedHtmlBoard):
         return super()._extract_body(doc)
 
 
+class HebeiCcgp(_PaginatedHtmlBoard):
+    """中国河北政府采购网（TRS 静态栏目分页 + 传统 txt7 与 2025 announcementData 双模板正文）。"""
+
+    source_id = "hebei-ccgp"
+    origin = "https://www.ccgp-hebei.gov.cn"
+    page_size = 50
+    ordered_by_publication = True
+    channel_bases = {
+        "tenders": "/province/cggg/zbgg",
+        "awards": "/province/cggg/zhbgg",
+        "amendments": "/province/cggg/gzgg",
+        "terminations": "/province/cggg/fbgg",
+        "contracts": "/province/cggg/htgg",
+    }
+    row_xpath = "//div[contains(concat(' ', normalize-space(@class), ' '), ' list-item ')]"
+    detail_path_pattern = re.compile(
+        r"/(?P<scope>[a-z0-9_]+(?:/[a-z0-9_]+)?)/cggg/(?P<category>[a-zA-Z0-9_/]+)/20\d{4}/(?P<notice_id>t20\d{6}_\d+)\.html"
+    )
+    _CREATE_PAGE_RE = re.compile(r"createPageHTML\s*\(\s*(\d+)\s*,")
+    _USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+
+    def _page_filename(self, page: int) -> str:
+        return "index.html" if page == 1 else f"index_{page - 1}.html"
+
+    def _page_from_path(self, channel: str, path: str) -> int | None:
+        base = re.escape(self._channel_base(channel))
+        if re.fullmatch(rf"{base}/(?:index\.html)?", path):
+            return 1
+        match = re.fullmatch(rf"{base}/index_([1-9][0-9]{{0,4}})\.html", path)
+        return int(match.group(1)) + 1 if match is not None else None
+
+    def detail_address(self, href: str, base_url: str | None = None) -> SplitResult | None:
+        cleaned = (href or "").strip()
+        if cleaned.startswith("http://www.ccgp-hebei.gov.cn/"):
+            cleaned = "https://www.ccgp-hebei.gov.cn/" + cleaned[len("http://www.ccgp-hebei.gov.cn/"):]
+        address = official_url(self.origin, base_url or self.origin, cleaned)
+        if address is None or address.query or address.fragment:
+            return None
+        normalized = _strip_default_port(address)
+        return normalized if self.detail_path_pattern.fullmatch(normalized.path) else None
+
+    def notice_key(self, address: SplitResult) -> str | None:
+        match = self.detail_path_pattern.fullmatch(address.path)
+        return match.group("notice_id") if match is not None else None
+
+    def _pick_row_match(self, row: HtmlElement, base_url: str | None = None) -> tuple[SplitResult, str, str] | None:
+        best: tuple[SplitResult, str, str, int] | None = None
+        for link in row.xpath(".//a[@href]"):
+            if link.xpath("ancestor-or-self::*[@hidden or @aria-hidden='true']"):
+                continue
+            detail = self.detail_address(link.get("href", ""), base_url=base_url)
+            if detail is None:
+                continue
+            key = self.notice_key(detail)
+            if not key:
+                continue
+            title = (link.get("title") or visible_text(link)).strip()
+            if not title:
+                continue
+            score = len(title) + (1000 if link.get("title") else 0)
+            if best is None or score > best[3]:
+                best = (detail, key, title, score)
+        return None if best is None else best[:3]
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        address = require_official(self.origin, response)
+        current = self._list_page_from_address(channel, address)
+        if current is None:
+            raise ValueError(f"response outside {self.source_id} listing route")
+        raw_html = html_text(response)
+        doc = checked_html(raw_html)
+        base_url = address.geturl()
+        refs: dict[str, DetailRef] = {}
+        for row in doc.xpath(self.row_xpath):
+            if row.xpath("ancestor-or-self::*[@hidden or @aria-hidden='true']"):
+                continue
+            matched = self._pick_row_match(row, base_url=base_url)
+            if matched is None:
+                continue
+            detail, key, title = matched
+            published = self._row_date(row, detail)
+            if published is None:
+                continue
+            refs.setdefault(key, DetailRef(key, detail.geturl(), published, title))
+        if not refs:
+            raise ValueError(f"no announcement links recognized on {self.source_id} page {current}")
+        m_page = self._CREATE_PAGE_RE.search(raw_html)
+        has_next = (current < int(m_page.group(1))) if m_page is not None else self._has_next_page(doc, current)
+        return ListPage(
+            tuple(refs.values()),
+            has_next,
+            ordered_by_publication=self.ordered_by_publication,
+            reported_page=current,
+        )
+
+    @staticmethod
+    def _meta_content(doc: HtmlElement, name: str) -> str:
+        for node in doc.xpath(f"//meta[@name='{name}']"):
+            val = (node.get("content") or "").strip()
+            if val:
+                return val
+        return ""
+
+    @staticmethod
+    def _scan_js_string(text: str, quote_idx: int) -> tuple[str, int] | None:
+        quote = text[quote_idx]
+        if quote not in ("`", '"', "'"):
+            return None
+        out: list[str] = []
+        i = quote_idx + 1
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                out.append("\n" if nxt == "n" else ("\r" if nxt == "r" else ("\t" if nxt == "t" else nxt)))
+                i += 2
+                continue
+            if ch == quote:
+                return ("".join(out), i + 1)
+            out.append(ch)
+            i += 1
+        return None
+
+    @classmethod
+    def _extract_js_block(cls, text: str, key: str) -> str:
+        m = re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}\s*:\s*\{{", text)
+        if m is None:
+            return ""
+        start = text.find("{", m.start())
+        i, depth, n = start, 0, len(text)
+        while i < n:
+            ch = text[i]
+            if ch in ("`", '"', "'"):
+                scanned = cls._scan_js_string(text, i)
+                if scanned is None:
+                    break
+                i = scanned[1]
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start + 1 : i]
+            i += 1
+        return ""
+
+    @classmethod
+    def _extract_js_field(cls, block: str, key: str) -> str:
+        if not block:
+            return ""
+        m = re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}\s*:\s*([`\"'])", block)
+        if m is None:
+            return ""
+        scanned = cls._scan_js_string(block, m.start(1))
+        if scanned is None:
+            return ""
+        val = scanned[0].strip()
+        return "" if val.lower() in ("null", "undefined") else val
+
+    @staticmethod
+    def _clean_pack_cell(val: str) -> str:
+        s = val.strip()
+        return "" if s.lower() in ("null", "undefined", "/") else s
+
+    @classmethod
+    def _render_announcement_data_html(cls, raw_html: str, meta_title: str, meta_date: str) -> str | None:
+        m_root = re.search(r"\bconst\s+announcementData\s*=\s*\{", raw_html)
+        if m_root is None:
+            return None
+        root_block = cls._extract_js_block(raw_html[m_root.start() :], "announcementData")
+        if not root_block:
+            # Find opening '{' directly if extracted from const announcementData = {
+            start = raw_html.find("{", m_root.start())
+            i, depth, n = start, 0, len(raw_html)
+            while i < n:
+                ch = raw_html[i]
+                if ch in ("`", '"', "'"):
+                    scanned = cls._scan_js_string(raw_html, i)
+                    if scanned is None:
+                        break
+                    i = scanned[1]
+                    continue
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        root_block = raw_html[start + 1 : i]
+                        break
+                i += 1
+        if not root_block:
+            return None
+
+        base_info = cls._extract_js_block(root_block, "baseInfo")
+        bid_win = cls._extract_js_block(root_block, "bidWinningAnnouncement")
+        title = (
+            cls._extract_js_field(base_info, "docTitle")
+            or cls._extract_js_field(bid_win, "DOCTITLE")
+            or meta_title
+        )
+        pub_date = (
+            cls._extract_js_field(base_info, "docRelTime")
+            or cls._extract_js_field(base_info, "anncTime")
+            or cls._extract_js_field(bid_win, "ANNCTIME")
+            or meta_date
+        )
+        project_code = (
+            cls._extract_js_field(bid_win, "PROCUREMENTCODE")
+            or cls._extract_js_field(base_info, "projectCode")
+        )
+        project_name = (
+            cls._extract_js_field(base_info, "projectName")
+            or cls._extract_js_field(bid_win, "PROJECTNAME")
+            or cls._extract_js_field(bid_win, "projectname")
+        )
+        buyer = (
+            cls._extract_js_field(bid_win, "PurchaserName2020")
+            or cls._extract_js_field(bid_win, "PurchaserName")
+        )
+        buyer_addr = cls._extract_js_field(bid_win, "PurchaserAddr")
+        buyer_tel = cls._extract_js_field(bid_win, "PurchaseContactTel")
+        agency = cls._extract_js_field(bid_win, "AGENCYFULLNAME")
+        agency_tel = cls._extract_js_field(bid_win, "AgencyContactTel")
+        purchase_way = cls._extract_js_field(bid_win, "PURCHASEWAY")
+
+        content_raw = cls._extract_js_field(root_block, "content") or cls._extract_js_field(root_block, "htmlContent")
+        parts: list[str] = []
+        if title:
+            parts.append(f"<h1>{escape(title)}</h1>")
+        if pub_date:
+            parts.append(f"<p>发布时间：{escape(pub_date)}</p>")
+        if project_code:
+            parts.append(f"<p>项目编号：{escape(project_code)}</p>")
+        if project_name:
+            parts.append(f"<p>项目名称：{escape(project_name)}</p>")
+        if purchase_way:
+            parts.append(f"<p>采购方式：{escape(purchase_way)}</p>")
+        if buyer:
+            parts.append(f"<p>采购人名称：{escape(buyer)}</p>")
+        if buyer_addr:
+            parts.append(f"<p>采购人地址：{escape(buyer_addr)}</p>")
+        if buyer_tel:
+            parts.append(f"<p>采购人联系方式：{escape(buyer_tel)}</p>")
+        if agency:
+            parts.append(f"<p>采购代理机构名称：{escape(agency)}</p>")
+        if agency_tel:
+            parts.append(f"<p>采购代理机构联系方式：{escape(agency_tel)}</p>")
+
+        if content_raw:
+            normalized = content_raw.replace("#@_@", "#_@_@")
+            main_part, _, rest = normalized.partition("#detail#")
+            main_clean = cls._clean_pack_cell(main_part)
+            if main_clean and main_clean != "详见招标文件":
+                parts.append(f"<p>{escape(main_clean)}</p>")
+            pack_str = rest.split("#filename#", 1)[0] if rest else ""
+            pack_data = pack_str.split("#_@_@") if pack_str else []
+            version = cls._extract_js_field(bid_win, "ANNCVERSION")
+            if version == "V2020" and len(pack_data) >= 11:
+                names = [cls._clean_pack_cell(x) for x in pack_data[3].split("#_#")]
+                usccs = [cls._clean_pack_cell(x) for x in pack_data[2].split("#_#")] if len(pack_data) > 2 else []
+                addrs = [cls._clean_pack_cell(x) for x in pack_data[4].split("#_#")] if len(pack_data) > 4 else []
+                amounts = [cls._clean_pack_cell(x) for x in pack_data[10].split("#_#")] if len(pack_data) > 10 else []
+                pkgs = [cls._clean_pack_cell(x) for x in pack_data[27].split("#_#")] if len(pack_data) > 27 else []
+                items = [cls._clean_pack_cell(x) for x in pack_data[5].split("#_#")] if len(pack_data) > 5 else []
+                specs = [cls._clean_pack_cell(x) for x in pack_data[7].split("#_#")] if len(pack_data) > 7 else []
+                qtys = [cls._clean_pack_cell(x) for x in pack_data[8].split("#_#")] if len(pack_data) > 8 else []
+                brands = [cls._clean_pack_cell(x) for x in pack_data[15].split("#_#")] if len(pack_data) > 15 else []
+
+                if any(names):
+                    has_pkg = len(names) > 1 and any(pkgs)
+                    hdr = "".join(f"<th>{h}</th>" for h in (
+                        (["包号"] if has_pkg else [])
+                        + ["中标供应商名称", "统一社会信用代码", "中标供应商地址", "中标金额（元）"]
+                    ))
+                    rows_html: list[str] = []
+                    for i, wname in enumerate(names):
+                        if not wname:
+                            continue
+                        uscc = usccs[i] if i < len(usccs) and cls._USCC_RE.fullmatch(usccs[i]) else ""
+                        addr = addrs[i] if i < len(addrs) else ""
+                        amt = amounts[i] if i < len(amounts) else ""
+                        pkg_cell = f"<td>{escape(pkgs[i] if i < len(pkgs) else '')}</td>" if has_pkg else ""
+                        rows_html.append(
+                            f"<tr>{pkg_cell}<td>{escape(wname)}</td><td>{escape(uscc)}</td><td>{escape(addr)}</td><td>{escape(amt)}</td></tr>"
+                        )
+                    if rows_html:
+                        parts.append(f"<table><tr>{hdr}</tr>{''.join(rows_html)}</table>")
+
+                item_rows: list[str] = []
+                for i, iname in enumerate(items):
+                    if not iname:
+                        continue
+                    br = brands[i] if i < len(brands) else ""
+                    sp = specs[i] if i < len(specs) else ""
+                    qt = qtys[i] if i < len(qtys) else ""
+                    item_rows.append(
+                        f"<tr><td>{escape(iname)}</td><td>{escape(br)}</td><td>{escape(sp)}</td><td>{escape(qt)}</td></tr>"
+                    )
+                if item_rows:
+                    parts.append(
+                        "<table><tr><th>主要标的名称</th><th>品牌</th><th>规格型号</th><th>数量</th></tr>"
+                        f"{''.join(item_rows)}</table>"
+                    )
+            elif len(pack_data) >= 9:
+                pkgs = [cls._clean_pack_cell(x) for x in pack_data[0].split("#_#")]
+                names = [cls._clean_pack_cell(x) for x in pack_data[1].split("#_#")]
+                amounts = [cls._clean_pack_cell(x) for x in pack_data[2].split("#_#")]
+                addrs = [cls._clean_pack_cell(x) for x in pack_data[3].split("#_#")]
+                rows_html = []
+                has_pkg = len(names) > 1 and any(pkgs)
+                for i, wname in enumerate(names):
+                    if not wname:
+                        continue
+                    pkg_cell = f"<td>{escape(pkgs[i] if i < len(pkgs) else '')}</td>" if has_pkg else ""
+                    addr = addrs[i] if i < len(addrs) else ""
+                    amt = amounts[i] if i < len(amounts) else ""
+                    rows_html.append(f"<tr>{pkg_cell}<td>{escape(wname)}</td><td>{escape(addr)}</td><td>{escape(amt)}</td></tr>")
+                if rows_html:
+                    hdr = "".join(f"<th>{h}</th>" for h in ((["包号"] if has_pkg else []) + ["中标供应商名称", "中标供应商地址", "中标金额（元）"]))
+                    parts.append(f"<table><tr>{hdr}</tr>{''.join(rows_html)}</table>")
+
+        rendered = f"<html><body>{''.join(parts)}</body></html>"
+        rendered_text = re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", rendered))
+        return rendered if len(rendered_text) >= 40 else None
+
+    @classmethod
+    def _txt7_blocks_html(cls, body: HtmlElement) -> str:
+        # Unwrap nested inline tags (<span id="amt">, <font>, etc.) and split <br/> into clean <p> blocks
+        # so html_to_document preserves every field line as a separate block, while keeping any <table>.
+        for tag_name in ("span", "font", "b", "strong", "u", "em", "i"):
+            for el in list(body.xpath(f".//{tag_name}")):
+                if not el.xpath(".//table|.//p|.//div|.//ul|.//ol"):
+                    el.drop_tag()
+
+        chunks: list[str] = []
+        buf: list[str] = []
+
+        def flush_buf() -> None:
+            raw_txt = "".join(buf)
+            buf.clear()
+            for raw_line in raw_txt.splitlines():
+                line = re.sub(r"\s+", " ", raw_line.replace("#detail#null", "")).strip()
+                if line:
+                    chunks.append(f"<p>{escape(line)}</p>")
+
+        def walk_node(node: HtmlElement, is_root: bool = False) -> None:
+            tag = (node.tag or "").lower() if isinstance(node.tag, str) else ""
+            if tag == "br":
+                buf.append("\n")
+                if node.tail:
+                    buf.append(node.tail)
+                return
+            if not is_root and tag in ("table", "p", "div", "ul", "ol", "h1", "h2", "h3"):
+                flush_buf()
+                chunks.append(serialize(node, with_tail=False))
+                if node.tail:
+                    buf.append(node.tail)
+                return
+            if node.text:
+                buf.append(node.text)
+            for child in node:
+                walk_node(child)
+            if not is_root and node.tail:
+                buf.append(node.tail)
+
+        walk_node(body, is_root=True)
+        flush_buf()
+        return "".join(chunks)
+
+    @classmethod
+    def _render_detail_html(cls, raw_html: str) -> str:
+        doc = cls._parse_html_text(raw_html)
+        meta_title = cls._meta_content(doc, "ArticleTitle")
+        meta_date = cls._meta_content(doc, "PubDate")
+
+        txt7_nodes = [
+            node for node in doc.xpath("//*[contains(concat(' ', normalize-space(@class), ' '), ' txt7 ')]")
+            if len(visible_text(node).strip()) >= 40
+        ]
+        if txt7_nodes:
+            body = max(txt7_nodes, key=lambda n: len(visible_text(n).strip()))
+            for unwanted in body.xpath(".//style|.//script|.//noscript"):
+                parent = unwanted.getparent()
+                if parent is not None:
+                    parent.remove(unwanted)
+            body_html = cls._txt7_blocks_html(body)
+            body_txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body_html)).strip()
+            prefix_parts: list[str] = []
+            if meta_title and not re.search(r"<h[123]\b", body_html, re.I):
+                prefix_parts.append(f"<h1>{escape(meta_title)}</h1>")
+            if meta_date and "发布时间" not in body_txt and "公告时间" not in body_txt:
+                prefix_parts.append(f"<p>发布时间：{escape(meta_date)}</p>")
+            return f"<html><body>{''.join(prefix_parts)}{body_html}</body></html>"
+
+        rendered = cls._render_announcement_data_html(raw_html, meta_title, meta_date)
+        if rendered is not None:
+            return rendered
+        raise ValueError(f"missing {cls.source_id} notice body container")
+
+    def check_detail(self, response: FetchResponse) -> None:
+        require_official(self.origin, response)
+        if self.detail_address(response.url) is None:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._render_detail_html(html_text(response))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._render_detail_html(raw.decode("utf-8"))
+
+
 china_tender_html = ChinaTenderSoe().to_html
 csg_bidding_html = CsgBiddingSoe().to_html
 shijiazhuang_ggzy_html = ShijiazhuangGgzy().to_html
@@ -851,3 +1262,4 @@ fudan_cggg_html = FudanCggg().to_html
 nanjing_ggzy_html = NanjingGgzy().to_html
 sanming_ggzy_html = SanmingGgzy().to_html
 wuhan_ggzy_html = WuhanGgzy().to_html
+hebei_ccgp_html = HebeiCcgp().to_html

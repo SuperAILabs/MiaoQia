@@ -88,12 +88,12 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: www.ccgp-hebei.gov.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: custom_html, access_mode: homepage_html, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "http://www.ccgp-hebei.gov.cn/province/", list_url: "http://www.ccgp-hebei.gov.cn/province/cggg/", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "/province/ 200 (196KB HTML); /province/cggg/ 472B stub", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_cggg_js_route", recheck_after: null }
-    priority: P2
-    notes: "196KB 首页无 WAF，待抽具体 cggg 栏目接口。"
+    status: active
+    linked_source_id: hebei-ccgp
+    tech: { engine_family: custom_html, access_mode: http_html, channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: true }, endpoints: { home_url: "https://www.ccgp-hebei.gov.cn/province/", list_url: "https://www.ccgp-hebei.gov.cn/province/cggg/zbgg/index.html", list_method: GET, detail_url_pattern: "https://www.ccgp-hebei.gov.cn/{scope}/cggg/{channel}/YYYYMM/tYYYYMMDD_{id}.html", sample_detail_url: "https://www.ccgp-hebei.gov.cn/province/cggg/zbgg/202612/t20261210_2466314.html" } }
+    probes: { last_probed_at: "2026-12-10", local_mac_result: "/province/ 200 (196KB HTML); /province/cggg/ 472B stub", cn_vps_result: "HTTP 200 strict TLS across zbgg/zhbgg/gzgg/fbgg/htgg (50 items/page x 10 pages); static txt7 & announcementData details verified", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "TRS 静态栏目分页（index.html/index_N.html，每页50条×10页）+ 传统 txt7 与 2025 announcementData 双模板正文。"
 
   # ==================== 4. 山西省 (140000) ====================
   - portal_id: prov-shanxi-ggzy

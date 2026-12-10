@@ -220,3 +220,7 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.soe_and_north_html:wuhan_ggzy_html
+  - source_id: hebei-ccgp
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.soe_and_north_html:hebei_ccgp_html

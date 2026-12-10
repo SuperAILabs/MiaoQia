@@ -536,3 +536,11 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: hebei-ccgp
+  name: 中国河北政府采购网
+  base_url: https://www.ccgp-hebei.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
