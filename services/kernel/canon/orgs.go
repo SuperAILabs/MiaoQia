@@ -18,6 +18,7 @@ var (
 	orgEsealRe                *regexp.Regexp
 	orgGluedMetaTailRe        *regexp.Regexp
 	orgGluedUnspacedMetaTailRe *regexp.Regexp
+	orgGluedUnspacedPhoneTailRe *regexp.Regexp
 	orgGluedClauseRe          *regexp.Regexp
 	orgGluedPhoneRe         *regexp.Regexp
 	orgEntityAnchorRe       *regexp.Regexp
@@ -30,6 +31,7 @@ var (
 	orgEntityEndRe          *regexp.Regexp
 	orgWinnerSplitRe        *regexp.Regexp
 	orgWinnerPrefixRe       *regexp.Regexp
+	orgConsortiumTailGlueRe *regexp.Regexp
 	orgCreditSuffixRe       *regexp.Regexp
 	orgRoleSuffixRe         *regexp.Regexp
 	orgEmptyParenSuffixRe   *regexp.Regexp
@@ -39,7 +41,11 @@ var (
 	orgSuffixSplitRe        *regexp.Regexp
 	orgDashSplitRe          *regexp.Regexp
 	orgSpaceColonRe         = regexp.MustCompile(`[\s：:]+`)
+	orgUnwrapPunctRe        = regexp.MustCompile(`[。；;！？：:]`)
+	orgUnwrapCueRe          = regexp.MustCompile(`(?:联合体|牵头|成员|联系人|电话|地址|信用代码|报价|金额|标段)`)
+	orgNewlineSplitRe       = regexp.MustCompile(`\r?\n`)
 	orgAliasGroupsByKey     map[string][]string
+	orgWriteAliasMap        map[string]string
 )
 
 // ToHalfwidthASCII converts fullwidth ASCII variants (FF01..FF5E) and ideographic spaces (3000) to ASCII.
@@ -111,6 +117,7 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgEsealRe = regexp.MustCompile(p["eseal_placeholder_pattern"])
 	orgGluedMetaTailRe = regexp.MustCompile(p["glued_meta_tail_pattern"])
 	orgGluedUnspacedMetaTailRe = regexp.MustCompile(p["glued_unspaced_meta_tail_pattern"])
+	orgGluedUnspacedPhoneTailRe = regexp.MustCompile(p["glued_unspaced_phone_tail_pattern"])
 	orgGluedClauseRe = regexp.MustCompile(p["glued_clause_pattern"])
 	orgGluedPhoneRe = regexp.MustCompile(p["glued_phone_pattern"])
 	orgEntityAnchorRe = regexp.MustCompile(p["entity_anchor_pattern"])
@@ -123,6 +130,7 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgEntityEndRe = regexp.MustCompile(p["entity_end_pattern"])
 	orgWinnerSplitRe = regexp.MustCompile(p["winner_split_pattern"])
 	orgWinnerPrefixRe = regexp.MustCompile(p["winner_prefix_pattern"])
+	orgConsortiumTailGlueRe = regexp.MustCompile(p["consortium_tail_glue_pattern"])
 	orgCreditSuffixRe = regexp.MustCompile(p["credit_suffix_pattern"])
 	orgRoleSuffixRe = regexp.MustCompile(p["role_suffix_pattern"])
 	orgEmptyParenSuffixRe = regexp.MustCompile(p["empty_paren_suffix_pattern"])
@@ -149,14 +157,54 @@ func initOrgs(b *contractcanon.Bundle) {
 			}
 		}
 	}
+	orgWriteAliasMap = make(map[string]string, len(cfg.CanonicalWriteAliases)*2)
+	for _, entry := range cfg.CanonicalWriteAliases {
+		canonical := StripCJKInnerSpaces(entry.Canonical)
+		if canonical == "" {
+			continue
+		}
+		for _, a := range entry.Aliases {
+			k := strings.ToLower(StripCJKInnerSpaces(a))
+			if k != "" {
+				orgWriteAliasMap[k] = canonical
+			}
+		}
+	}
+}
+
+func matchingCloseByteIdx(s string, openCh, closeCh rune) int {
+	depth := 0
+	for i, r := range s {
+		if r == openCh {
+			depth++
+		} else if r == closeCh {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func trimUnbalancedBrackets(text string) string {
 	s := strings.TrimSpace(text)
-	for _, pair := range [][2]string{{"<", ">"}, {"＜", "＞"}} {
-		o, c := pair[0], pair[1]
-		for len(s) >= len(o)+len(c) && strings.HasPrefix(s, o) && strings.HasSuffix(s, c) {
-			s = strings.TrimSpace(s[len(o) : len(s)-len(c)])
+	for _, pair := range []struct {
+		o, c   string
+		or, cr rune
+	}{
+		{"<", ">", '<', '>'},
+		{"＜", "＞", '＜', '＞'},
+		{"【", "】", '【', '】'},
+		{"[", "]", '[', ']'},
+	} {
+		for len(s) >= len(pair.o)+len(pair.c) && strings.HasPrefix(s, pair.o) && strings.HasSuffix(s, pair.c) &&
+			matchingCloseByteIdx(s, pair.or, pair.cr) == len(s)-len(pair.c) {
+			inner := strings.TrimSpace(s[len(pair.o) : len(s)-len(pair.c)])
+			if utf8.RuneCountInString(inner) < 2 {
+				break
+			}
+			s = inner
 		}
 	}
 	for _, pair := range [][2]string{{"【", "】"}, {"（", "）"}, {"(", ")"}} {
@@ -175,8 +223,10 @@ func cleanOrgSurface(raw string) string {
 	cleaned := orgEsealRe.ReplaceAllString(raw, "")
 	cleaned = strings.TrimSpace(orgGluedMetaTailRe.ReplaceAllString(cleaned, ""))
 	cleaned = trimUnbalancedBrackets(cleaned)
+	cleaned = strings.TrimSpace(orgWinnerPrefixRe.ReplaceAllString(cleaned, ""))
 	cleaned = strings.TrimSpace(orgGluedClauseRe.ReplaceAllString(cleaned, ""))
 	cleaned = strings.TrimSpace(orgGluedUnspacedMetaTailRe.ReplaceAllString(cleaned, "$1"))
+	cleaned = strings.TrimSpace(orgGluedUnspacedPhoneTailRe.ReplaceAllString(cleaned, "$1"))
 	if orgGluedPhoneRe.MatchString(cleaned) {
 		if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
 			_, w := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
@@ -191,6 +241,7 @@ func cleanOrgSurface(raw string) string {
 	cleaned = strings.TrimSpace(orgRoleSuffixRe.ReplaceAllString(cleaned, ""))
 	cleaned = strings.TrimSpace(orgEmptyParenSuffixRe.ReplaceAllString(cleaned, ""))
 	cleaned = strings.TrimSpace(orgBidForProjectRe.ReplaceAllString(cleaned, ""))
+	cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
 	cleaned = trimUnbalancedBrackets(cleaned)
 	return StripCJKInnerSpaces(cleaned)
 }
@@ -219,13 +270,43 @@ func isJunkOrgSurface(cleaned string) bool {
 	return false
 }
 
+func unwrapSingleOrgNewlines(raw string) (string, bool) {
+	if !strings.ContainsAny(raw, "\n\r") {
+		return raw, true
+	}
+	parts := orgNewlineSplitRe.Split(raw, -1)
+	lines := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	if len(lines) < 2 || len(lines) > 3 {
+		return "", false
+	}
+	for _, ln := range lines {
+		if utf8.RuneCountInString(ln) > 40 || orgUnwrapPunctRe.MatchString(ln) || orgUnwrapCueRe.MatchString(ln) {
+			return "", false
+		}
+	}
+	if orgEntityEndRe.MatchString(lines[0]) {
+		return "", false
+	}
+	joined := strings.Join(lines, "")
+	if utf8.RuneCountInString(joined) > 64 || !orgEntityEndRe.MatchString(joined) {
+		return "", false
+	}
+	return joined, true
+}
+
 // IsJunkOrg returns true iff raw is a header, placeholder, prose fragment, or malformed org string.
 func IsJunkOrg(raw string) bool {
 	ensureInit()
-	if strings.ContainsAny(raw, "\n\r") {
+	unwrapped, ok := unwrapSingleOrgNewlines(raw)
+	if !ok {
 		return true
 	}
-	return isJunkOrgSurface(cleanOrgSurface(raw))
+	return isJunkOrgSurface(cleanOrgSurface(unwrapped))
 }
 
 // IsBareGenericOrgSuffix returns true iff raw is a standalone generic org suffix (e.g. 人民医院).
@@ -239,12 +320,16 @@ func IsBareGenericOrgSuffix(raw string) bool {
 // CleanOrgName cleans and normalizes an organization name; returns "" if junk.
 func CleanOrgName(raw string) string {
 	ensureInit()
-	if strings.ContainsAny(raw, "\n\r") {
+	unwrapped, ok := unwrapSingleOrgNewlines(raw)
+	if !ok {
 		return ""
 	}
-	cleaned := cleanOrgSurface(raw)
+	cleaned := cleanOrgSurface(unwrapped)
 	if cleaned == "" || isJunkOrgSurface(cleaned) {
 		return ""
+	}
+	if mapped, ok := orgWriteAliasMap[strings.ToLower(cleaned)]; ok && mapped != "" {
+		return mapped
 	}
 	return cleaned
 }
@@ -357,9 +442,11 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 // SplitConsortiumOrgs splits joint consortium strings into unique cleaned organization names.
 func SplitConsortiumOrgs(raw string) []string {
 	ensureInit()
-	if strings.ContainsAny(raw, "\n\r") {
+	unwrapped, ok := unwrapSingleOrgNewlines(raw)
+	if !ok {
 		return nil
 	}
+	raw = unwrapped
 	var out []string
 	seen := make(map[string]bool)
 	add := func(cand string) {
@@ -375,6 +462,10 @@ func SplitConsortiumOrgs(raw string) []string {
 	}
 	for _, seg := range orgWinnerSplitRe.Split(strings.TrimSpace(raw), -1) {
 		cleaned := splitCleanPart(seg)
+		if cleaned == "" {
+			continue
+		}
+		cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
 		if cleaned == "" {
 			continue
 		}

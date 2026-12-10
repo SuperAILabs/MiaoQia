@@ -2031,6 +2031,8 @@ func appendSplitBrands(dst []string, raw string, isMedical bool) []string {
 
 func (f publicFactFields) brands() []string {
 	var out []string
+	var itemNames []string
+	var itemModels []string
 	isMedical := f.hasCategory("medical_equipment")
 	if t := strings.TrimSpace(f.Title.Value); t != "" {
 		out = append(out, canon.ExtractBrandsFromText(t, true, isMedical)...)
@@ -2041,7 +2043,10 @@ func (f publicFactFields) brands() []string {
 				out = appendSplitBrands(out, b, isMedical)
 			}
 			if n := strings.TrimSpace(item.Name.Value); n != "" {
-				out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
+				itemNames = append(itemNames, n)
+			}
+			if m := strings.TrimSpace(item.ModelRequired.Value); m != "" {
+				itemModels = append(itemModels, m)
 			}
 		}
 		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners} {
@@ -2051,7 +2056,10 @@ func (f publicFactFields) brands() []string {
 						out = appendSplitBrands(out, b, isMedical)
 					}
 					if n := strings.TrimSpace(aitem.Name.Value); n != "" {
-						out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
+						itemNames = append(itemNames, n)
+					}
+					if m := strings.TrimSpace(aitem.Model.Value); m != "" {
+						itemModels = append(itemModels, m)
 					}
 				}
 			}
@@ -2063,9 +2071,18 @@ func (f publicFactFields) brands() []string {
 				out = appendSplitBrands(out, b, isMedical)
 			}
 			if n := strings.TrimSpace(citem.Name.Value); n != "" {
-				out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
+				itemNames = append(itemNames, n)
+			}
+			if m := strings.TrimSpace(citem.Model.Value); m != "" {
+				itemModels = append(itemModels, m)
 			}
 		}
+	}
+	for _, n := range itemNames {
+		out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
+	}
+	for _, m := range itemModels {
+		out = append(out, canon.ExtractBrandsFromText(m, true, isMedical)...)
 	}
 	for _, kw := range f.searchKeywords() {
 		out = append(out, canon.ExtractBrandsFromText(kw, false, isMedical)...)

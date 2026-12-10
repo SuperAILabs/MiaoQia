@@ -497,6 +497,41 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                 assert r4_ok["status"] == "PASS"
                 assert r4_ok["metrics"]["max_ent_lookup_ms"] < 200.0
 
+                # Wave 14A INV-04: low-rank dirty profile below top_n and stale_mentions > 0 both fail INV-04
+                with psycopg.connect(gate_dbs["ent"]) as ec:
+                    ec.execute(
+                        "INSERT INTO ent_public_org_profiles(profile_key, identity_basis, public_org_id, display_name, name_norm, mention_count, first_seen_at, last_seen_at) "
+                        "VALUES ('name:低频脏地址单位', 'name_only', %s, '某低频科技有限公司招标地址:合肥市', '低频脏地址单位', 0, now(), now())",
+                        (ids.new("org"),),
+                    )
+                    ec.commit()
+                r4_low = check_inv04_canon_and_org_dossiers(
+                    dom_db, ent_db, excluded_sources=set(), top_n=1,
+                    gateway_url=srv.url, bearer="tok", opensearch_url=srv.url,
+                    max_ent_lookup_ms=200.0, max_org_lookup_ms=1500.0,
+                )
+                assert r4_low["status"] == "FAIL"
+                assert r4_low["metrics"]["ent_profiles_checked"] >= 2
+                assert any("低频科技有限公司招标地址" in x for x in r4_low["samples"]["bad_org_profiles"])
+                with psycopg.connect(gate_dbs["ent"]) as ec:
+                    ec.execute("DELETE FROM ent_public_org_profiles WHERE profile_key = 'name:低频脏地址单位'")
+                    ec.execute(
+                        "INSERT INTO ent_public_org_mentions(fact_id, fact_version, source_id, role, name_raw, name_norm, evidence_ref, field_path, observed_at, recorded_at) "
+                        "VALUES (%s, 2, 'shenzhen-ggzy', 'winner', %s, %s, %s, '/lots/0/bid_results/0/bidder', now(), now())",
+                        (seeded["f_id"], seeded["state"]["winner"], seeded["state"]["winner"], seeded["ev_win"]),
+                    )
+                    ec.commit()
+                r4_stale = check_inv04_canon_and_org_dossiers(
+                    dom_db, ent_db, excluded_sources=set(),
+                    gateway_url=srv.url, bearer="tok", opensearch_url=srv.url,
+                    max_ent_lookup_ms=200.0, max_org_lookup_ms=1500.0,
+                )
+                assert r4_stale["status"] == "FAIL"
+                assert r4_stale["metrics"]["stale_mentions_count"] == 1
+                with psycopg.connect(gate_dbs["ent"]) as ec:
+                    ec.execute("DELETE FROM ent_public_org_mentions WHERE fact_id = %s AND fact_version = 2", (seeded["f_id"],))
+                    ec.commit()
+
                 # INV-06: leaked staged source in OpenSearch fails
                 seeded["state"]["leaked_sources"] = {"zhejiang-ggzy": 12}
                 r6 = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, opensearch_url=srv.url)

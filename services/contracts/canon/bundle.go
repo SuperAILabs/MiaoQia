@@ -77,12 +77,13 @@ type OrgAliasSpec struct {
 
 // OrgsBundle holds organization cleaning patterns, junk headers, and canonical aliases.
 type OrgsBundle struct {
-	ParenthesisStyle         string            `json:"parenthesis_style"`
-	JunkHeaders              []string          `json:"junk_headers"`
-	BareGenericSuffixes      []string          `json:"bare_generic_suffixes"`
-	NonOrgLegalFormSuffixes  []string          `json:"non_org_legal_form_suffixes"`
-	Patterns                 map[string]string `json:"patterns"`
-	CanonicalOrgAliases      []OrgAliasSpec    `json:"canonical_org_aliases"`
+	ParenthesisStyle        string            `json:"parenthesis_style"`
+	JunkHeaders             []string          `json:"junk_headers"`
+	BareGenericSuffixes     []string          `json:"bare_generic_suffixes"`
+	NonOrgLegalFormSuffixes []string          `json:"non_org_legal_form_suffixes"`
+	Patterns                map[string]string `json:"patterns"`
+	CanonicalOrgAliases     []OrgAliasSpec    `json:"canonical_org_aliases"`
+	CanonicalWriteAliases   []OrgAliasSpec    `json:"canonical_write_aliases"`
 }
 
 // EnumGroup maps canonical codes to display labels and aliases.

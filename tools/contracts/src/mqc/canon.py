@@ -197,6 +197,10 @@ def compile_canon_bundle(repo: Repo) -> dict:
             {"canonical": str(x["canonical"]), "aliases": [str(a) for a in (x.get("aliases") or ())]}
             for x in (orgs_doc.get("canonical_org_aliases") or ())
         ],
+        "canonical_write_aliases": [
+            {"canonical": str(x["canonical"]), "aliases": [str(a) for a in (x.get("aliases") or ())]}
+            for x in (orgs_doc.get("canonical_write_aliases") or ())
+        ],
     }
 
     def _compile_enum_group(entries: list[dict]) -> dict:

@@ -3132,3 +3132,53 @@ func TestWave13TinyUnitRateAndEmallParity(t *testing.T) {
 		t.Fatalf("expected query.region hint for province, got %q", hint)
 	}
 }
+
+func TestWave14AApeosModelBrandDisambiguationAndWriteAliasParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	// 1. Awarded item brand="富士胶片" + model="Apeos C7071 TTM" must resolve to ["富士施乐"], suppress "富士",
+	//    and normalize canonical_write_aliases winner "广东电网公司" -> "广东电网有限责任公司".
+	var apeosFact publicFactFields
+	apeosJSON := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"award","title":{"value":"某机关彩色数码复合机采购成交公告"},"lots":[{"lot_key":"1","bid_results":[{"stage":"award","is_winner":true,"bidder":{"name_raw":"广东电网公司"},"awarded_items":[{"name":{"value":"彩色数码复合机"},"brand":{"value":"富士胶片"},"model":{"value":"Apeos C7071 TTM"}}]}]}]}`, testPublicNotice)
+	if err := json.Unmarshal([]byte(apeosJSON), &apeosFact); err != nil {
+		t.Fatal(err)
+	}
+	if gotBrands := apeosFact.brands(); !slices.Equal(gotBrands, []string{"富士施乐"}) {
+		t.Fatalf("apeosFact.brands() = %v, want [富士施乐]", gotBrands)
+	}
+	if !apeosFact.brandQueryMatches("富士施乐") {
+		t.Fatalf("expected apeosFact.brandQueryMatches(富士施乐) to match %v", apeosFact.brands())
+	}
+	if !apeosFact.brandQueryMatches("Apeos") {
+		t.Fatalf("expected apeosFact.brandQueryMatches(Apeos) to match %v", apeosFact.brands())
+	}
+	ah := buildNoticeHit(ref, apeosFact)
+	if !slices.Equal(ah.Summary.Winners, []string{"广东电网有限责任公司"}) {
+		t.Fatalf("expected canonical_write_aliases winner [广东电网有限责任公司], got %v", ah.Summary.Winners)
+	}
+
+	// 2. Tender item with empty brand_required + model_required="ApeosPort C3070" must match 富士施乐.
+	var tenderModelFact publicFactFields
+	tenderJSON := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"tender","title":{"value":"某单位文印设备采购公告"},"lots":[{"lot_key":"1","items":[{"name":{"value":"数码复合机"},"model_required":{"value":"ApeosPort C3070"}}]}]}`, testPublicNotice)
+	if err := json.Unmarshal([]byte(tenderJSON), &tenderModelFact); err != nil {
+		t.Fatal(err)
+	}
+	if gotBrands := tenderModelFact.brands(); !slices.Equal(gotBrands, []string{"富士施乐"}) {
+		t.Fatalf("tenderModelFact.brands() = %v, want [富士施乐]", gotBrands)
+	}
+	if !tenderModelFact.brandQueryMatches("富士施乐") {
+		t.Fatalf("expected tenderModelFact.brandQueryMatches(富士施乐) on model_required to match %v", tenderModelFact.brands())
+	}
+
+	// 3. Contract item with model="ApeosPrint C325" must match 富士施乐.
+	var contractModelFact publicFactFields
+	contractJSON := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"contract","title":{"value":"某单位文印设备采购合同公告"},"contract":{"items":[{"name":{"value":"彩色复印机"},"model":{"value":"ApeosPrint C325"}}]}}`, testPublicNotice)
+	if err := json.Unmarshal([]byte(contractJSON), &contractModelFact); err != nil {
+		t.Fatal(err)
+	}
+	if gotBrands := contractModelFact.brands(); !slices.Equal(gotBrands, []string{"富士施乐"}) {
+		t.Fatalf("contractModelFact.brands() = %v, want [富士施乐]", gotBrands)
+	}
+	if !contractModelFact.brandQueryMatches("富士施乐") {
+		t.Fatalf("expected contractModelFact.brandQueryMatches(富士施乐) on contract item model to match %v", contractModelFact.brands())
+	}
+}

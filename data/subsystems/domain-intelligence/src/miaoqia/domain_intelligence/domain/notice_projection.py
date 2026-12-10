@@ -644,16 +644,20 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 _add_unique(categories, seen_categories, cat.get("code"))
 
     raw_brand_parts: list[str] = []
+    raw_model_parts: list[str] = []
 
     def _collect_item_fields(item: dict, *, is_awarded: bool) -> None:
         _add_bounded_unique(item_names, seen_item_names, item_names_bytes, _text_value(item.get("name")))
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
         if is_awarded:
             brand_val = _text_value(item.get("brand"))
-            _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model")))
+            model_val = _text_value(item.get("model"))
         else:
             brand_val = _text_value(item.get("brand_required"))
-            _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("model_required")))
+            model_val = _text_value(item.get("model_required"))
+        if model_val:
+            _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, model_val)
+            raw_model_parts.append(model_val)
         if brand_val:
             raw_brand_parts.extend(_split_brands_safe(brand_val))
         for cat in item.get("categories") or []:
@@ -840,6 +844,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for iname in item_names:
         for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for m_val in raw_model_parts:
+        for parent in _canon.extract_brands_from_text(m_val, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for kw_text in search_kw_values:
         for parent in _canon.extract_brands_from_text(kw_text, is_medical=is_medical, strong_only=False):

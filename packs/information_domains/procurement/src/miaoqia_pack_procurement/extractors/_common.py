@@ -7,6 +7,7 @@ from miaoqia.sdk import Document, ExtractionContext, find_buyer_region_span, fin
 from miaoqia.sdk.canon import (
     MAX_ORG_NAME_BYTES,
     classify_title_subject_categories,
+    clean_org_name,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_junk_org,
@@ -130,15 +131,15 @@ _CELL_META_LINE_RE = re.compile(
     r"^\s*(?:(?:统一社会)?信用代码|法定代表人|项目负责人|项目经理|联系人|联系?电话|手机|地址|邮编|邮箱|账号|开户行|投标报价|中标价|报价|金额|工期|质量)\s*[：:]"
 )
 _CONSORTIUM_LINE_PREFIX_RE = re.compile(
-    r"^\s*(?:\d+[、.．]\s*|[（(]?\s*)?(?:联合体\s*(?:牵头人|牵头单位|主办方|成员(?:单位)?[一二三四五六七八九十\d]*)|牵头人|牵头单位|主办方|成员(?:单位)?[一二三四五六七八九十\d]*)\s*(?:（[^）]{1,12}）|\([^)]{1,12}\))?\s*(?:名称)?\s*[：:]\s*"
+    r"^\s*(?:\d+[、.．]\s*|[（(]?\s*)?(?:联合体\s*(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)|牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|中标供应商|成交供应商|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:（[^）]{1,12}）|\([^)]{1,12}\))?\s*(?:名称)?\s*[：:]\s*"
 )
 _CONSORTIUM_LINE_SUFFIX_RE = re.compile(
-    r"\s*[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位)?[一二三四五六七八九十\d]*)\s*[）)]\s*$"
+    r"\s*(?:[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*[）)]|组成的(?:联合体)?)\s*$"
 )
 
 
 def is_buyer_header_noise(name: str) -> bool:
-    return re.sub(r"\s+", "", name).rstrip("：:") in BUYER_HEADER_NOISE
+    return re.sub(r"\s+", "", name).rstrip("：:") in BUYER_HEADER_NOISE or is_junk_org_name(name)
 
 
 def iter_labeled(
@@ -327,41 +328,71 @@ def clean_org_span(span: Span | None) -> Span | None:
     return span
 
 
+def _trim_outer_symmetric_brackets(text: str, s: int, e: int) -> tuple[int, int]:
+    """Strip symmetric outer 【...】 or [...] offsets cleanly while keeping verbatim indices."""
+    while e - s >= 4:
+        o, c = text[s], text[e - 1]
+        if (o, c) not in (("【", "】"), ("[", "]")):
+            break
+        depth = 0
+        close_idx = -1
+        for idx in range(s, e):
+            if text[idx] == o:
+                depth += 1
+            elif text[idx] == c:
+                depth -= 1
+                if depth == 0:
+                    close_idx = idx
+                    break
+        if close_idx != e - 1:
+            break
+        ns, ne = s + 1, e - 1
+        while ns < ne and text[ns] in " \t\u3000":
+            ns += 1
+        while ne > ns and text[ne - 1] in " \t\u3000":
+            ne -= 1
+        if ne - ns < 2:
+            break
+        s, e = ns, ne
+    return s, e
+
+
 def clean_org_spans_from_cell(span: Span | None, *, max_bytes: int = MAX_ORG_NAME_BYTES) -> list[Span]:
-    """Extract one or more verbatim org Spans from a table cell, handling multi-line consortiums safely."""
+    """Extract one or more verbatim org Spans from a table cell, handling wrapped tokens and consortiums safely."""
     if span is None:
         return []
     raw = span.text
-    if "\n" not in raw and not _CONSORTIUM_LINE_PREFIX_RE.match(raw):
-        single = clean_org_span(span)
-        if single is not None and not is_buyer_header_noise(single.text) and len(single.text.strip().encode("utf-8")) <= max_bytes:
-            return [single]
-        return []
-    if span.block_end is not None:
-        return []
-    out: list[Span] = []
-    seen: set[str] = set()
-    offset = 0
-    for raw_line in raw.splitlines(keepends=True):
-        line_len = len(raw_line)
-        line = raw_line.rstrip("\r\n")
-        if line.strip() and not _CELL_META_LINE_RE.match(line):
-            sub_start = 0
-            sub_end = len(line)
-            if (pm := _CONSORTIUM_LINE_PREFIX_RE.match(line)):
-                sub_start = pm.end()
-            if (sm := _CONSORTIUM_LINE_SUFFIX_RE.search(line[sub_start:])):
+
+    def _collect_segments(line: str, line_offset: int, out: list[Span], seen: set[str]) -> None:
+        if not line.strip() or _CELL_META_LINE_RE.match(line):
+            return
+        seg_ranges = [(m.start(), m.end()) for m in re.finditer(r"[^；;]+", line)] or [(0, len(line))]
+        for seg_s, seg_e in seg_ranges:
+            sub_start, sub_end = seg_s, seg_e
+            while sub_start < sub_end and line[sub_start] in " \t\u3000":
+                sub_start += 1
+            while sub_end > sub_start and line[sub_end - 1] in " \t\u3000；;，,":
+                sub_end -= 1
+            if sub_end <= sub_start:
+                continue
+            sub_start, sub_end = _trim_outer_symmetric_brackets(line, sub_start, sub_end)
+            seg_slice = line[sub_start:sub_end]
+            if (pm := _CONSORTIUM_LINE_PREFIX_RE.match(seg_slice)):
+                sub_start += pm.end()
+            seg_slice = line[sub_start:sub_end]
+            if (sm := _CONSORTIUM_LINE_SUFFIX_RE.search(seg_slice)):
                 sub_end = sub_start + sm.start()
             while sub_start < sub_end and line[sub_start] in " \t\u3000":
                 sub_start += 1
             while sub_end > sub_start and line[sub_end - 1] in " \t\u3000；;，,":
                 sub_end -= 1
+            sub_start, sub_end = _trim_outer_symmetric_brackets(line, sub_start, sub_end)
             if sub_end > sub_start:
                 sub_span = Span(
-                    text=raw[offset + sub_start : offset + sub_end],
+                    text=raw[line_offset + sub_start : line_offset + sub_end],
                     block=span.block,
-                    char_start=span.char_start + offset + sub_start,
-                    char_end=span.char_start + offset + sub_end,
+                    char_start=span.char_start + line_offset + sub_start,
+                    char_end=span.char_start + line_offset + sub_end,
                     row=span.row,
                     col=span.col,
                 )
@@ -371,10 +402,59 @@ def clean_org_spans_from_cell(span: Span | None, *, max_bytes: int = MAX_ORG_NAM
                     and not is_buyer_header_noise(cleaned.text)
                     and len(cleaned.text.strip().encode("utf-8")) <= max_bytes
                 ):
-                    key = cleaned.text.strip()
+                    key = (clean_org_name(cleaned.text) or cleaned.text.strip()).lower()
                     if key not in seen:
                         seen.add(key)
                         out.append(cleaned)
+
+    if "\n" not in raw and "\r" not in raw:
+        if ("；" in raw or ";" in raw) and span.block_end is None:
+            multi: list[Span] = []
+            _collect_segments(raw, 0, multi, set())
+            if len(multi) >= 2:
+                return multi
+        if not _CONSORTIUM_LINE_PREFIX_RE.match(raw):
+            single = clean_org_span(span)
+            if single is not None and not is_buyer_header_noise(single.text) and len(single.text.strip().encode("utf-8")) <= max_bytes:
+                return [single]
+            return []
+        if span.block_end is not None:
+            return []
+        out_single: list[Span] = []
+        _collect_segments(raw, 0, out_single, set())
+        return out_single
+
+    if span.block_end is not None:
+        return []
+
+    # Mid-token wrapped single organization cell (e.g. "北京蓝波今朝科技\n有限公司"):
+    # keep verbatim multiline span intact so validate_field_quotes matches doc.quote(loc).
+    t_start = len(raw) - len(raw.lstrip())
+    t_end = len(raw.rstrip())
+    if t_end > t_start:
+        trimmed_span = Span(
+            text=raw[t_start:t_end],
+            block=span.block,
+            char_start=span.char_start + t_start,
+            char_end=span.char_start + t_end,
+            row=span.row,
+            col=span.col,
+        )
+        if (
+            not _CONSORTIUM_LINE_PREFIX_RE.match(trimmed_span.text)
+            and clean_org_name(trimmed_span.text)
+            and not is_buyer_header_noise(trimmed_span.text)
+            and len(trimmed_span.text.encode("utf-8")) <= max_bytes
+        ):
+            return [trimmed_span]
+
+    out: list[Span] = []
+    seen: set[str] = set()
+    offset = 0
+    for raw_line in raw.splitlines(keepends=True):
+        line_len = len(raw_line)
+        line = raw_line.rstrip("\r\n")
+        _collect_segments(line, offset, out, seen)
         offset += line_len
     return out
 

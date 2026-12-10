@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.14"
+    assert ex.version == "0.2.15"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.14"
+    assert ex.version == "0.2.15"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1324,11 +1324,10 @@ def test_wave13b_consortium_cell_header_noise_vertical_kv_and_personnel_skip():
     assert set(hq_ctx.evidence) == {ref for _, ref in evidence_links(hq_res.facts)}
     brs = hq_res.facts[0]["lots"][0]["bid_results"]
     rank1 = [b for b in brs if b["rank"] == 1]
-    assert [b["bidder"]["name_raw"] for b in rank1] == [
-        "中铁四局集团有限公司",
-        "安徽省公路桥梁工程有限公司",
-    ]
-    assert "price" in rank1[0] and "price" not in rank1[1]
+    assert len(rank1) == 1
+    assert rank1[0]["bidder"]["name_raw"] == "中铁四局集团有限公司"
+    assert [m["name_raw"] for m in rank1[0]["consortium_members"]] == ["安徽省公路桥梁工程有限公司"]
+    assert "price" in rank1[0]
 
     # 2. Horizontal performance table header | 招标人 | 合同签订时间 | skipped so real T64 buyer wins (封丘县 shape)
     fq_html = (
@@ -1393,3 +1392,59 @@ def test_wave13b_consortium_cell_header_noise_vertical_kv_and_personnel_skip():
         "河南乙建设有限公司",
     ]
     assert nl_res.facts[0]["lots"][0]["bid_results"][0]["price"]["value"] == "45000000"
+
+
+def test_wave14a_wrapped_headers_midtoken_org_semicolon_consortium_and_manufacturer():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.canon import clean_org_name
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    rex = ResultNoticeExtractor()
+
+    # 1. Wrapped unit cell (投标报价\n(万元)), ZYCGR code rejected as buyer, mid-token wrapped org preserved verbatim,
+    #    【...】 stripped, 牵头供应商: stripped, semicolon consortium unified into lead + consortium_members.
+    cand_html = (
+        "<h1>某安全防护系统中标候选人公示</h1>"
+        "<p>采购人：ZYCGR22011901</p>"
+        "<table>"
+        "<tr><th>名次</th><th>中标候选人名称</th><th>投标报价\n（万元）</th></tr>"
+        "<tr><td>第1名</td><td>北京蓝波今朝科技\n有限公司</td><td>339.6</td></tr>"
+        "<tr><td>第2名</td><td>【华为技术服务有限公司】；中移系统集成有限公司</td><td>345.1</td></tr>"
+        "<tr><td>第3名</td><td>牵头供应商:中移建设有限公司浙江分公司\n北京歌华有线电视网络股份有限公司组成的</td><td>350.0</td></tr>"
+        "<tr><td>-</td><td>(万元)</td><td>141.8</td></tr>"
+        "</table>"
+    )
+    cand_doc = Document(prod_html(cand_html, "snp_" + "e" * 26))
+    cand_ctx = ExtractionContext(cand_doc, f"{rex.id}@{rex.version}")
+    cand_res = rex.extract(cand_doc, cand_ctx)
+    assert not validate_extraction(cand_doc, cand_res.facts, cand_ctx.evidence, semantic_validator=procurement_validate)
+    assert set(cand_ctx.evidence) == {ref for _, ref in evidence_links(cand_res.facts)}
+    cfact = cand_res.facts[0]
+    assert "buyer" not in cfact  # ZYCGR22011901 must NOT be extracted as buyer
+    cbrs = cfact["lots"][0]["bid_results"]
+    assert len(cbrs) == 3  # (万元) rejected
+    assert clean_org_name(cbrs[0]["bidder"]["name_raw"]) == "北京蓝波今朝科技有限公司"
+    assert cbrs[1]["bidder"]["name_raw"] == "华为技术服务有限公司"
+    assert [m["name_raw"] for m in cbrs[1]["consortium_members"]] == ["中移系统集成有限公司"]
+    assert cbrs[2]["bidder"]["name_raw"] == "中移建设有限公司浙江分公司"
+    assert [m["name_raw"] for m in cbrs[2]["consortium_members"]] == ["北京歌华有线电视网络股份有限公司"]
+
+    # 2. Verbatim legal manufacturer extracted onto awarded_items (never bare brand name like "迈瑞")
+    mfr_html = (
+        "<h1>某医院彩超采购中标结果公告</h1>"
+        "<p>采购人：合肥市第一人民医院</p>"
+        "<table>"
+        "<tr><th>中标供应商</th><th>采购内容</th><th>制造商</th><th>中标金额（元）</th></tr>"
+        "<tr><td>安徽某医疗器械有限公司</td><td>便携式彩色多普勒超声系统</td><td>深圳迈瑞生物医疗电子股份有限公司</td><td>1800000</td></tr>"
+        "</table>"
+    )
+    mfr_doc = Document(prod_html(mfr_html, "snp_" + "f" * 26))
+    mfr_ctx = ExtractionContext(mfr_doc, f"{rex.id}@{rex.version}")
+    mfr_res = rex.extract(mfr_doc, mfr_ctx)
+    assert not validate_extraction(mfr_doc, mfr_res.facts, mfr_ctx.evidence, semantic_validator=procurement_validate)
+    win = mfr_res.facts[0]["lots"][0]["bid_results"][0]
+    assert win["awarded_items"][0]["name"]["value"] == "便携式彩色多普勒超声系统"
+    assert win["awarded_items"][0]["manufacturer"]["name_raw"] == "深圳迈瑞生物医疗电子股份有限公司"

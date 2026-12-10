@@ -326,3 +326,11 @@ def test_regions_counties_defaults_uscc_and_junk_org():
         "广东省建筑设计研究院集团股份有限公司",
         "中国二冶集团有限公司",
     ]
+
+    # Wave 14A: mid-token wrapped single-org newlines unwrap cleanly while stacked multi-orgs stay rejected
+    assert clean_org_name("北京蓝波今朝科技\n有限公司") == "北京蓝波今朝科技有限公司"
+    assert is_junk_org("北京蓝波今朝科技\n有限公司") is False
+    assert clean_org_name("中船海通电子科技（沈阳）有限\n责任公司") == "中船海通电子科技(沈阳)有限责任公司"
+    assert split_consortium_orgs("北京蓝波今朝科技\n有限公司") == ["北京蓝波今朝科技有限公司"]
+    assert clean_org_name("甲科技有限公司\n乙科技有限公司") == ""
+    assert is_junk_org("甲科技有限公司\n乙科技有限公司") is True

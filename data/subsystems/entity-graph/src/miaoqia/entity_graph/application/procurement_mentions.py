@@ -61,7 +61,7 @@ class ProcurementMentionHarvester:
             raise LookupError(f"采购公告事实尚未可读：{fact_id}@v{fact_version}")
         if read.fact.get("id") != fact_id or read.fact.get("version") != fact_version:
             raise ValueError(f"读取到的事实版本与事件不一致：{fact_id}@v{fact_version}")
-        harvest_procurement_notice(conn, read.fact, source_id=source_id)
+        harvest_procurement_notice(conn, read.fact, source_id=source_id, replace_version=True)
 
 
 def harvest_procurement_notice(

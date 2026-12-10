@@ -340,4 +340,22 @@ func TestWave13DResidualOrgCleanAndSplitParity(t *testing.T) {
 	if got := SplitConsortiumOrgs("陆丰市市政建设工程公司/广东省建筑设计研究院集团股份有限公司/中国二冶集团有限公司<联合体>"); !slices.Equal(got, []string{"陆丰市市政建设工程公司", "广东省建筑设计研究院集团股份有限公司", "中国二冶集团有限公司"}) {
 		t.Errorf("SplitConsortiumOrgs(陆丰) = %v", got)
 	}
+	if got := CleanOrgName("北京蓝波今朝科技\n有限公司"); got != "北京蓝波今朝科技有限公司" {
+		t.Errorf("CleanOrgName(wrapped 北京蓝波今朝科技) = %q", got)
+	}
+	if IsJunkOrg("北京蓝波今朝科技\n有限公司") {
+		t.Errorf("IsJunkOrg(wrapped 北京蓝波今朝科技) = true, want false")
+	}
+	if got := CleanOrgName("中船海通电子科技（沈阳）有限\n责任公司"); got != "中船海通电子科技(沈阳)有限责任公司" {
+		t.Errorf("CleanOrgName(wrapped 中船海通) = %q", got)
+	}
+	if got := SplitConsortiumOrgs("北京蓝波今朝科技\n有限公司"); !slices.Equal(got, []string{"北京蓝波今朝科技有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(wrapped 北京蓝波今朝科技) = %v", got)
+	}
+	if got := CleanOrgName("甲科技有限公司\n乙科技有限公司"); got != "" {
+		t.Errorf("CleanOrgName(stacked multi-orgs) = %q, want empty", got)
+	}
+	if !IsJunkOrg("甲科技有限公司\n乙科技有限公司") {
+		t.Errorf("IsJunkOrg(stacked multi-orgs) = false, want true")
+	}
 }

@@ -165,6 +165,8 @@ brand_extract_text:
   - {id: be_024, text: "Inspur浪潮信息存储设备采购", strong_only: true, medical: false, expected: ["浪潮"]}
   - {id: be_025, text: "瑞金医院达芬奇及奥林巴斯内镜采购", strong_only: true, medical: true, expected: ["奥林巴斯"]}
   - {id: be_026, text: "麒麟水厂及麒麟复烤厂保洁服务招标公告", strong_only: false, medical: false, expected: []}
+  - {id: be_027, text: "FUJIFILM Apeos C7071 TTM 彩色数码复合机", strong_only: false, medical: false, expected: ["富士施乐"]}
+  - {id: be_028, text: "富士胶片 ApeosPort C3070", strong_only: false, medical: false, expected: ["富士施乐"]}
 
 org_clean:
   - {id: oc_001, raw: "中国建筑第三工程局有限公司", exp_clean: "中国建筑第三工程局有限公司", exp_key: "中国建筑第三工程局有限公司", exp_junk: false}
@@ -230,6 +232,23 @@ org_clean:
   - {id: oc_061, op: split_consortium, raw: "广德永畅建设有限公司(联合体牵头人、施工单位)、众生设计集团有限公司(联合体成员、设计单位)、广德市交通投资有限公司(联合体成员、运营单位)", expected: ["广德永畅建设有限公司", "众生设计集团有限公司", "广德市交通投资有限公司"]}
   - {id: oc_062, raw: "平江县城市管理和综合执法局本级地址: 平江县汉昌街道三犊源路13号联系人: 陈先生邮编: / 联系电话: 19174001555 电子邮箱: / 2.采购代理机构信息名称: 岳阳仁悦招标咨询有限公司", exp_clean: "平江县城市管理和综合执法局本级", exp_key: "平江县城市管理和综合执法局本级", exp_junk: false}
   - {id: oc_063, raw: "平江县财政局本级地址: 湖南省岳阳市平江县开发区天岳大道北 583 号联系人: 毛女士联系电话: 07306281142 2.采购代理机构信息名称: 岳阳昱精招标咨询有限公司", exp_clean: "平江县财政局本级", exp_key: "平江县财政局本级", exp_junk: false}
+  - {id: oc_064, raw: "(万元)", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_065, raw: "（万元）", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_066, raw: "(元/年)", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_067, raw: "ZYCGR22011901", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_068, raw: "IBM", exp_clean: "IBM", exp_key: "ibm", exp_junk: false}
+  - {id: oc_069, raw: "3M", exp_clean: "3M", exp_key: "3m", exp_junk: false}
+  - {id: oc_070, raw: "有限公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_071, raw: "【华为技术服务有限公司】", exp_clean: "华为技术服务有限公司", exp_key: "华为技术服务有限公司", exp_junk: false}
+  - {id: oc_072, raw: "牵头供应商:中移系统集成有限公司", exp_clean: "中移系统集成有限公司", exp_key: "中移系统集成有限公司", exp_junk: false}
+  - {id: oc_073, raw: "中移建设有限公司浙江分公司组成的", exp_clean: "中移建设有限公司浙江分公司", exp_key: "中移建设有限公司浙江分公司", exp_junk: false}
+  - {id: oc_074, op: split_consortium, raw: "某科技股份有限公司、北京歌华有线电视网络股份有限公司组成的", expected: ["某科技股份有限公司", "北京歌华有线电视网络股份有限公司"]}
+  - {id: oc_075, raw: "广东电网公司", exp_clean: "广东电网有限责任公司", exp_key: "广东电网有限责任公司", exp_junk: false}
+  - {id: oc_076, raw: "广东电网有限责任公司广州供电局", exp_clean: "广东电网有限责任公司广州供电局", exp_key: "广东电网有限责任公司广州供电局", exp_junk: false}
+  - {id: oc_077, raw: "某某医疗设备有限公司招标地址:合肥市蜀山区", exp_clean: "某某医疗设备有限公司", exp_key: "某某医疗设备有限公司", exp_junk: false}
+  - {id: oc_078, raw: "某某信息技术有限公司企业代码:91340100MA2TEST123", exp_clean: "某某信息技术有限公司", exp_key: "某某信息技术有限公司", exp_junk: false}
+  - {id: oc_079, raw: "某某建设工程有限公司13800138000", exp_clean: "某某建设工程有限公司", exp_key: "某某建设工程有限公司", exp_junk: false}
+  - {id: oc_080, raw: "责任公司", exp_clean: "", exp_key: "", exp_junk: true}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

@@ -37,10 +37,10 @@ tier_a_brands:
   - canonical: 富士
     aliases: [富士, 富士胶片, Fujifilm]
     strong_text_aliases: [富士胶片, Fujifilm]
-    exclude_patterns: ["富士(?:施乐|胶片商业创新)"]
+    exclude_patterns: ["富士(?:施乐|胶片商业创新)", "(?:富士胶片|FUJIFILM|Fujifilm|fujifilm)[\\s/\\-]*(?:商业创新|Apeos|DocuPrint|DocuCentre)"]
   - canonical: 富士施乐
-    aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新]
-    strong_text_aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新]
+    aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新, Apeos, ApeosPrint, ApeosPort, DocuPrint, DocuCentre]
+    strong_text_aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新, Apeos, ApeosPrint, ApeosPort, DocuPrint, DocuCentre]
   - canonical: 爱普生
     aliases: [爱普生, Epson]
     strong_text_aliases: [爱普生, Epson]

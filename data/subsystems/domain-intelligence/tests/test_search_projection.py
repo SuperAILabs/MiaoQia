@@ -1810,6 +1810,32 @@ def test_wave10a_losing_bidder_hygiene_brands_categories_and_spaced_money():
     }
     assert extract_search_metadata_fields(toner_fact)["brands"] == ["富士施乐", "惠普"]
 
+    # Wave 14A: Apeos/FUJIFILM copier model disambiguation unifies to 富士施乐 without medical 富士 bleed
+    apeos_fact = {
+        "id": "ntc_" + "A" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某机关彩色数码复合机采购成交公告"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "广东电网公司"},
+                "awarded_items": [{
+                    "name": {"value": "彩色数码复合机"},
+                    "brand": {"value": "富士胶片"},
+                    "model": {"value": "Apeos C7071 TTM"},
+                }],
+            }],
+        }],
+        "observed_at": "2026-12-07T00:00:00Z",
+        "recorded_at": "2026-12-07T00:00:00Z",
+    }
+    apeos_meta = extract_search_metadata_fields(apeos_fact)
+    assert apeos_meta["brands"] == ["富士施乐"]
+    assert apeos_meta["winners"] == ["广东电网有限责任公司"]
+
     # Non-medical ultrasonic water meter title drops medical_equipment
     meter_fact = {
         "id": "ntc_" + "Y" * 26,

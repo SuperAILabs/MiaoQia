@@ -957,3 +957,70 @@ def test_consortium_splitting_and_unambiguous_sibling_reader(ent_db):
         h_cands, h_sibs = reader.lookup_profiles_with_siblings(query=homonym_name, limit=10)
         assert f"name:{homonym_name}" not in h_sibs
         assert len(h_cands) >= 3
+
+
+def test_wave14a_manufacturer_role_realtime_replace_and_out_of_order_guard(ent_db):
+    """Wave 14A: role='manufacturer' harvests cleanly, live harvester replaces prior versions, and stale v1 replay is no-op."""
+    database, _ = ent_db
+    mfr_name = "深圳迈瑞生物医疗电子股份有限公司"
+    f_live_id = ids.new("ntc")
+
+    f_v1 = _notice_base(notice_type="award", fact_id=f_live_id, version=1, observed_at="2026-12-08T01:00:00Z")
+    f_v1["buyer"] = _org("合肥市第一人民医院")
+    f_v1["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "stage": "award",
+            "is_winner": True,
+            "bidder": _org("安徽旧中标医疗有限公司"),
+            "awarded_items": [{
+                "name": {"value": "便携式彩超", "prov": {"evidence_ref": ids.new("ev")}},
+                "manufacturer": _org(mfr_name, uscc=USCC_A),
+            }],
+        }],
+    }]
+
+    f_v2 = _notice_base(notice_type="award", fact_id=f_live_id, version=2, observed_at="2026-12-08T02:00:00Z")
+    f_v2["buyer"] = _org("合肥市第一人民医院")
+    f_v2["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "stage": "award",
+            "is_winner": True,
+            "bidder": _org("安徽新中标医疗有限公司"),
+            "awarded_items": [{
+                "name": {"value": "便携式彩超", "prov": {"evidence_ref": ids.new("ev")}},
+                "manufacturer": _org(mfr_name, uscc=USCC_A),
+            }],
+        }],
+    }]
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        facts_stub = _FakeFacts({(f_live_id, 1): f_v1, (f_live_id, 2): f_v2})
+        harvester = ProcurementMentionHarvester(facts_stub)
+        harvester.on_fact_upserted(conn, _fact_upserted_envelope(fact_id=f_live_id, fact_version=1, rights_tags=["public:official-ccgp"]))
+        harvester.on_fact_upserted(conn, _fact_upserted_envelope(fact_id=f_live_id, fact_version=2, rights_tags=["public:official-ccgp"]))
+
+        # Live replace_version=True leaves zero stale v1 mentions or orphaned profiles
+        versions_left = conn.execute(
+            text("SELECT DISTINCT fact_version FROM ent_public_org_mentions WHERE fact_id = :fid"),
+            {"fid": f_live_id},
+        ).scalars().all()
+        assert versions_left == [2]
+        assert get_public_org_profile(conn, name="安徽旧中标医疗有限公司") is None
+
+        # Verbatim manufacturer harvested cleanly under role='manufacturer'
+        mfr_mentions = list_public_org_mentions(conn, uscc=USCC_A, role="manufacturer")
+        assert len(mfr_mentions) == 1
+        assert mfr_mentions[0].field_path == "/lots/0/bid_results/0/awarded_items/0/manufacturer"
+        mfr_profile = get_public_org_profile(conn, uscc=USCC_A)
+        assert mfr_profile is not None and mfr_profile.display_name == mfr_name and mfr_profile.award_count == 0
+
+        # Out-of-order stale v1 replay after v2 must be strictly ignored (no-op)
+        harvester.on_fact_upserted(conn, _fact_upserted_envelope(fact_id=f_live_id, fact_version=1, rights_tags=["public:official-ccgp"]))
+        versions_after = conn.execute(
+            text("SELECT DISTINCT fact_version FROM ent_public_org_mentions WHERE fact_id = :fid"),
+            {"fid": f_live_id},
+        ).scalars().all()
+        assert versions_after == [2]
+        assert get_public_org_profile(conn, name="安徽旧中标医疗有限公司") is None

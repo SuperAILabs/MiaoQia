@@ -171,6 +171,25 @@ def upsert_procurement_mentions(
     affected: dict[str, tuple[str, str | None, str]] = {}
     fact_ids = sorted({m.fact_id for m in mentions} | {fid for fid, _ in replace_fact_versions})
 
+    # Guard against out-of-order Kafka replay: never re-insert or regress behind an already-persisted newer version.
+    max_ver_rows = conn.execute(
+        text("""
+            SELECT fact_id, COALESCE(max(fact_version), 0) AS max_ver
+            FROM ent_public_org_mentions
+            WHERE fact_id = ANY(:fids)
+            GROUP BY fact_id
+        """),
+        {"fids": fact_ids},
+    ).all()
+    max_ver_by_fact = {r.fact_id: int(r.max_ver) for r in max_ver_rows}
+    mentions = [m for m in mentions if m.fact_version >= max_ver_by_fact.get(m.fact_id, 0)]
+    replace_fact_versions = tuple(
+        (fid, fv) for fid, fv in replace_fact_versions if fv >= max_ver_by_fact.get(fid, 0)
+    )
+    if not mentions and not replace_fact_versions:
+        return
+    fact_ids = sorted({m.fact_id for m in mentions} | {fid for fid, _ in replace_fact_versions})
+
     # Collect profiles referenced by prior versions of the same fact_id(s) so removed/replaced orgs
     # are accurately recomputed or deleted when a newer fact_version supersedes them.
     for fact_id in fact_ids:

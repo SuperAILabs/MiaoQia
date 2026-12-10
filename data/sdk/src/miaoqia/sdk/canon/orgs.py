@@ -60,6 +60,7 @@ class _CompiledOrgs:
     eseal_re: re.Pattern[str]
     glued_meta_tail_re: re.Pattern[str]
     glued_unspaced_meta_tail_re: re.Pattern[str]
+    glued_unspaced_phone_tail_re: re.Pattern[str]
     glued_clause_re: re.Pattern[str]
     glued_phone_re: re.Pattern[str]
     entity_anchor_re: re.Pattern[str]
@@ -72,6 +73,7 @@ class _CompiledOrgs:
     entity_end_re: re.Pattern[str]
     winner_split_re: re.Pattern[str]
     winner_prefix_re: re.Pattern[str]
+    consortium_tail_glue_re: re.Pattern[str]
     credit_suffix_re: re.Pattern[str]
     role_suffix_re: re.Pattern[str]
     empty_paren_suffix_re: re.Pattern[str]
@@ -82,6 +84,7 @@ class _CompiledOrgs:
     org_dash_split_re: re.Pattern[str]
     bare_generic_suffixes: frozenset[str]
     alias_groups_by_key: dict[str, tuple[str, ...]]
+    write_alias_map: dict[str, str]
 
 
 _CACHE: _CompiledOrgs | None = None
@@ -110,12 +113,23 @@ def _compiled() -> _CompiledOrgs:
             if k:
                 alias_groups[k] = group
 
+    write_aliases: dict[str, str] = {}
+    for entry in cfg.get("canonical_write_aliases") or ():
+        canonical = strip_cjk_inner_spaces(entry["canonical"])
+        if not canonical:
+            continue
+        for a in entry.get("aliases") or ():
+            k = strip_cjk_inner_spaces(a).lower()
+            if k:
+                write_aliases[k] = canonical
+
     _CACHE = _CompiledOrgs(
         junk_headers=frozenset(cfg["junk_headers"]),
         non_org_legal_suffixes=frozenset(cfg["non_org_legal_form_suffixes"]),
         eseal_re=_c("eseal_placeholder_pattern"),
         glued_meta_tail_re=_c("glued_meta_tail_pattern"),
         glued_unspaced_meta_tail_re=_c("glued_unspaced_meta_tail_pattern"),
+        glued_unspaced_phone_tail_re=_c("glued_unspaced_phone_tail_pattern"),
         glued_clause_re=_c("glued_clause_pattern"),
         glued_phone_re=_c("glued_phone_pattern"),
         entity_anchor_re=_c("entity_anchor_pattern"),
@@ -128,6 +142,7 @@ def _compiled() -> _CompiledOrgs:
         entity_end_re=_c("entity_end_pattern"),
         winner_split_re=_c("winner_split_pattern"),
         winner_prefix_re=_c("winner_prefix_pattern"),
+        consortium_tail_glue_re=_c("consortium_tail_glue_pattern"),
         credit_suffix_re=_c("credit_suffix_pattern"),
         role_suffix_re=_c("role_suffix_pattern"),
         empty_paren_suffix_re=_c("empty_paren_suffix_pattern"),
@@ -138,15 +153,31 @@ def _compiled() -> _CompiledOrgs:
         org_dash_split_re=_c("org_dash_split_pattern"),
         bare_generic_suffixes=frozenset(cfg.get("bare_generic_suffixes") or ()),
         alias_groups_by_key=alias_groups,
+        write_alias_map=write_aliases,
     )
     return _CACHE
 
 
+def _matching_close_idx(text: str, open_ch: str, close_ch: str) -> int:
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
 def _trim_unbalanced_brackets(text: str) -> str:
     s = text.strip()
-    for open_ch, close_ch in (("<", ">"), ("＜", "＞")):
-        while s.startswith(open_ch) and s.endswith(close_ch) and len(s) >= 2:
-            s = s[1:-1].strip()
+    for open_ch, close_ch in (("<", ">"), ("＜", "＞"), ("【", "】"), ("[", "]")):
+        while s.startswith(open_ch) and s.endswith(close_ch) and _matching_close_idx(s, open_ch, close_ch) == len(s) - 1:
+            inner = s[len(open_ch) : -len(close_ch)].strip()
+            if len(inner) < 2:
+                break
+            s = inner
     for open_ch, close_ch in (("【", "】"), ("（", "）"), ("(", ")")):
         while s.endswith(close_ch) and s.count(close_ch) > s.count(open_ch):
             s = s[: -len(close_ch)].strip()
@@ -160,8 +191,10 @@ def _clean_org_surface(raw: str) -> str:
     cleaned = c.eseal_re.sub("", raw)
     cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
     cleaned = _trim_unbalanced_brackets(cleaned)
+    cleaned = c.winner_prefix_re.sub("", cleaned).strip()
     cleaned = c.glued_clause_re.sub("", cleaned).strip()
     cleaned = c.glued_unspaced_meta_tail_re.sub(r"\1", cleaned).strip()
+    cleaned = c.glued_unspaced_phone_tail_re.sub(r"\1", cleaned).strip()
     if c.glued_phone_re.search(cleaned):
         if m := c.entity_anchor_re.search(cleaned):
             cleaned = cleaned[: m.end() - 1].rstrip()
@@ -170,14 +203,40 @@ def _clean_org_surface(raw: str) -> str:
     cleaned = c.role_suffix_re.sub("", cleaned).strip()
     cleaned = c.empty_paren_suffix_re.sub("", cleaned).strip()
     cleaned = c.bid_for_project_suffix_re.sub("", cleaned).strip()
+    cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
     cleaned = _trim_unbalanced_brackets(cleaned)
     return strip_cjk_inner_spaces(cleaned)
 
 
+_UNWRAP_PUNCT_RE = re.compile(r"[。；;！？：:]")
+_UNWRAP_CUE_RE = re.compile(r"(?:联合体|牵头|成员|联系人|电话|地址|信用代码|报价|金额|标段)")
+
+
+def _unwrap_single_org_newlines(raw: str) -> str | None:
+    if "\n" not in raw and "\r" not in raw:
+        return raw
+    lines = [ln.strip() for ln in re.split(r"\r?\n", raw) if ln.strip()]
+    if not (2 <= len(lines) <= 3):
+        return None
+    c = _compiled()
+    for ln in lines:
+        if len(ln) > 40 or _UNWRAP_PUNCT_RE.search(ln) or _UNWRAP_CUE_RE.search(ln):
+            return None
+    if c.entity_end_re.search(lines[0]):
+        return None
+    joined = "".join(lines)
+    if len(joined) > 64 or not c.entity_end_re.search(joined):
+        return None
+    return joined
+
+
 def is_junk_org(raw: str | None) -> bool:
-    if not isinstance(raw, str) or "\n" in raw or "\r" in raw:
+    if not isinstance(raw, str):
         return True
-    cleaned = _clean_org_surface(raw)
+    unwrapped = _unwrap_single_org_newlines(raw)
+    if unwrapped is None:
+        return True
+    cleaned = _clean_org_surface(unwrapped)
     c = _compiled()
     if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_ORG_NAME_BYTES:
         return True
@@ -197,12 +256,16 @@ def is_junk_org(raw: str | None) -> bool:
 
 def clean_org_name(raw: str | None) -> str:
     """Clean and normalize an organization name with unified halfwidth parentheses; returns '' if junk."""
-    if not isinstance(raw, str) or "\n" in raw or "\r" in raw:
+    if not isinstance(raw, str):
         return ""
-    cleaned = _clean_org_surface(raw)
+    unwrapped = _unwrap_single_org_newlines(raw)
+    if unwrapped is None:
+        return ""
+    cleaned = _clean_org_surface(unwrapped)
     if not cleaned or is_junk_org(cleaned):
         return ""
-    return cleaned
+    mapped = _compiled().write_alias_map.get(cleaned.lower())
+    return mapped if mapped else cleaned
 
 
 def is_bare_generic_org_suffix(raw: str | None) -> bool:
@@ -287,8 +350,12 @@ def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
 
 def split_consortium_orgs(raw: str | None) -> list[str]:
     """Split joint consortium strings into cleaned unique canonical organization names."""
-    if not isinstance(raw, str) or "\n" in raw or "\r" in raw:
+    if not isinstance(raw, str):
         return []
+    unwrapped = _unwrap_single_org_newlines(raw)
+    if unwrapped is None:
+        return []
+    raw = unwrapped
     c = _compiled()
     out: list[str] = []
     seen_keys: set[str] = set()
@@ -304,6 +371,9 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
 
     for seg in c.winner_split_re.split(raw.strip()):
         cleaned = _split_clean_part(seg)
+        if not cleaned:
+            continue
+        cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
         if not cleaned:
             continue
         if nested := _split_parenthetical_consortium(cleaned):

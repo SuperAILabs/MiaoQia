@@ -34,6 +34,7 @@ VALID_ROLES = (
     "candidate",
     "consortium_member",
     "supplier",
+    "manufacturer",
 )
 PublicOrgRole = Literal[
     "buyer",
@@ -43,6 +44,7 @@ PublicOrgRole = Literal[
     "candidate",
     "consortium_member",
     "supplier",
+    "manufacturer",
 ]
 IdentityBasis = Literal["uscc", "name_only"]
 
@@ -335,6 +337,17 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
                     continue
                 _collect(br.get("bidder"), role, f"/lots/{lot_idx}/bid_results/{br_idx}/bidder")
 
+                if role == "winner":
+                    awarded_items = br.get("awarded_items")
+                    if isinstance(awarded_items, list):
+                        for item_idx, item in enumerate(awarded_items):
+                            if isinstance(item, dict) and item.get("manufacturer") is not None:
+                                _collect(
+                                    item.get("manufacturer"),
+                                    "manufacturer",
+                                    f"/lots/{lot_idx}/bid_results/{br_idx}/awarded_items/{item_idx}/manufacturer",
+                                )
+
                 members = br.get("consortium_members")
                 if isinstance(members, list):
                     for m_idx, member in enumerate(members):
@@ -346,5 +359,12 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
 
     if fact.get("notice_type") == "contract" and isinstance(fact.get("contract"), dict):
         _collect(fact["contract"].get("supplier"), "supplier", "/contract/supplier")
+        for item_idx, item in enumerate(fact["contract"].get("items") or []):
+            if isinstance(item, dict) and item.get("manufacturer") is not None:
+                _collect(
+                    item.get("manufacturer"),
+                    "manufacturer",
+                    f"/contract/items/{item_idx}/manufacturer",
+                )
 
     return mentions

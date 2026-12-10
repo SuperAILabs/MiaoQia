@@ -20,7 +20,7 @@ import yaml
 from sqlalchemy import text
 
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category
+from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category, strip_cjk_inner_spaces
 
 from .quality_common import (
     build_ssl_context,
@@ -28,6 +28,7 @@ from .quality_common import (
     check_org_list_hygiene,
     collect_ev_refs,
     http_json,
+    is_junk_procurement_org,
     load_source_catalog_sets,
     open_pg_database,
     peak_rss_mb,
@@ -497,6 +498,8 @@ def check_inv04_canon_and_org_dossiers(
     top_candidates: list[str] = []
     null_public_org_id = 0
     consortium_org_profiles = 0
+    ent_profiles_checked = 0
+    stale_mentions_count = 0
     bad_org_profiles: list[str] = []
     max_ent_lookup_ms_seen = 0.0
     ent_errors: list[str] = []
@@ -504,6 +507,22 @@ def check_inv04_canon_and_org_dossiers(
         ent_filt_sql, ent_filt_params = _active_source_filter(excluded_sources, alias="m")
         with ent_db.tx() as ent_conn:
             ent_conn.execute(text("SET TRANSACTION READ ONLY"))
+            if _safe_table_exists(ent_conn, "public.ent_public_org_mentions"):
+                stale_mentions_count = int(
+                    ent_conn.execute(
+                        text("""
+                            WITH lv AS (
+                                SELECT fact_id, max(fact_version) AS mv
+                                FROM ent_public_org_mentions
+                                GROUP BY fact_id
+                            )
+                            SELECT count(*)
+                            FROM ent_public_org_mentions m
+                            JOIN lv
+                              ON lv.fact_id = m.fact_id AND m.fact_version < lv.mv
+                        """)
+                    ).scalar_one()
+                )
             top_candidates = [
                 r[0]
                 for r in ent_conn.execute(
@@ -546,19 +565,29 @@ def check_inv04_canon_and_org_dossiers(
                         """)
                     ).scalar_one()
                 )
-                top_profiles = [
-                    r[0]
-                    for r in ent_conn.execute(
+                p_after = ""
+                while True:
+                    p_rows = ent_conn.execute(
                         text("""
-                            SELECT display_name
+                            SELECT profile_key, display_name
                             FROM ent_public_org_profiles
-                            ORDER BY mention_count DESC, profile_key ASC
-                            LIMIT :top_n
+                            WHERE profile_key > :after
+                            ORDER BY profile_key ASC
+                            LIMIT 2000
                         """),
-                        {"top_n": top_n},
+                        {"after": p_after},
                     ).all()
-                ]
-                bad_org_profiles = check_org_list_hygiene(top_profiles)
+                    if not p_rows:
+                        break
+                    for pk, disp in p_rows:
+                        p_after = pk
+                        ent_profiles_checked += 1
+                        if not isinstance(disp, str) or is_junk_procurement_org(disp):
+                            bad_org_profiles.append(str(disp))
+                        else:
+                            cn = clean_org_name(disp)
+                            if not cn or cn != strip_cjk_inner_spaces(disp):
+                                bad_org_profiles.append(disp)
                 ent_probe_terms = ["华为"]
                 if top_winners:
                     ent_probe_terms.append(top_winners[0][:12])
@@ -648,6 +677,9 @@ def check_inv04_canon_and_org_dossiers(
             ("slice_security_weak_current", {"category": "security_weak_current"}),
             ("slice_medical_equipment", {"category": "medical_equipment"}),
             ("slice_works", {"procurement_category": "works"}),
+            ("slice_it_software", {"category": "it_software"}),
+            ("slice_office_supplies", {"category": "office_supplies"}),
+            ("slice_electrical_power", {"category": "electrical_power"}),
         )
         for slice_name, extra_q in analytics_slices:
             st_an, an_body = http_json(
@@ -781,6 +813,7 @@ def check_inv04_canon_and_org_dossiers(
         and not bad_org_profiles
         and null_public_org_id == 0
         and consortium_org_profiles == 0
+        and stale_mentions_count == 0
         and not brand_hygiene["junk_brands"]
         and not brand_hygiene["alias_splits"]
         and not brand_hygiene["unnormalized_aliases"]
@@ -794,6 +827,8 @@ def check_inv04_canon_and_org_dossiers(
             "top_buyers_checked": len(top_buyers),
             "top_winners_checked": len(top_winners),
             "top_candidates_checked": len(top_candidates),
+            "ent_profiles_checked": ent_profiles_checked,
+            "stale_mentions_count": stale_mentions_count,
             "top_brands_checked": brand_hygiene["checked"],
             "bad_buyers_count": len(bad_buyers),
             "bad_winners_count": len(bad_winners),
