@@ -582,11 +582,12 @@ type publicItemFields struct {
 }
 
 type publicAwardedItemFields struct {
-	Name       contracts.Text       `json:"name"`
-	Spec       contracts.Text       `json:"spec"`
-	Brand      contracts.Text       `json:"brand"`
-	Model      contracts.Text       `json:"model"`
-	Categories []publicCategoryCode `json:"categories"`
+	Name         contracts.Text       `json:"name"`
+	Spec         contracts.Text       `json:"spec"`
+	Brand        contracts.Text       `json:"brand"`
+	Model        contracts.Text       `json:"model"`
+	Manufacturer *publicOrgField      `json:"manufacturer"`
+	Categories   []publicCategoryCode `json:"categories"`
 }
 
 type publicRequirementFields struct {
@@ -2112,17 +2113,47 @@ var orgBrandKeywordSuffixes = []string{"医院", "大学", "学院", "局", "委
 func collectBrandMaskOrgs(f publicFactFields) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner} {
+	addOrg := func(org *publicOrgField) {
 		if org == nil {
-			continue
+			return
 		}
-		for _, cand := range []string{org.NameRaw, safeOrgName(org)} {
+		var cands []string
+		if raw := strings.TrimSpace(org.NameRaw); raw != "" {
+			cands = append(cands, raw)
+			if cleaned := canon.CleanOrgName(raw); cleaned != "" {
+				cands = append(cands, cleaned)
+				cands = append(cands, canon.ExpandOrgAliases(cleaned)...)
+			}
+		}
+		if safe := strings.TrimSpace(safeOrgName(org)); safe != "" {
+			cands = append(cands, safe)
+		}
+		for _, cand := range cands {
 			s := strings.TrimSpace(cand)
 			if utf8.RuneCountInString(s) >= 4 && !seen[s] {
 				seen[s] = true
 				out = append(out, s)
 			}
 		}
+	}
+	addOrgPtrs := func(orgs []publicOrgField) {
+		for i := range orgs {
+			addOrg(&orgs[i])
+		}
+	}
+	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner, f.SingleSourceSupplier} {
+		addOrg(org)
+	}
+	for _, lot := range f.Lots {
+		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners, lot.Candidates} {
+			for _, br := range brList {
+				addOrg(br.Bidder)
+				addOrgPtrs(br.ConsortiumMembers)
+			}
+		}
+	}
+	if f.Contract != nil {
+		addOrg(f.Contract.Supplier)
 	}
 	slices.SortFunc(out, func(a, b string) int {
 		return utf8.RuneCountInString(b) - utf8.RuneCountInString(a)
@@ -2187,6 +2218,11 @@ func (f publicFactFields) brands() []string {
 					if b := strings.TrimSpace(aitem.Brand.Value); b != "" {
 						out = appendSplitBrands(out, b, isMedical)
 					}
+					if aitem.Manufacturer != nil {
+						if mfr := strings.TrimSpace(aitem.Manufacturer.NameRaw); mfr != "" {
+							out = appendSplitBrands(out, mfr, isMedical)
+						}
+					}
 					if n := strings.TrimSpace(aitem.Name.Value); n != "" {
 						itemNames = append(itemNames, n)
 					}
@@ -2202,6 +2238,11 @@ func (f publicFactFields) brands() []string {
 			if b := strings.TrimSpace(citem.Brand.Value); b != "" {
 				out = appendSplitBrands(out, b, isMedical)
 			}
+			if citem.Manufacturer != nil {
+				if mfr := strings.TrimSpace(citem.Manufacturer.NameRaw); mfr != "" {
+					out = appendSplitBrands(out, mfr, isMedical)
+				}
+			}
 			if n := strings.TrimSpace(citem.Name.Value); n != "" {
 				itemNames = append(itemNames, n)
 			}
@@ -2216,15 +2257,7 @@ func (f publicFactFields) brands() []string {
 	for _, m := range itemModels {
 		out = append(out, canon.ExtractBrandsFromText(m, true, isMedical)...)
 	}
-	for _, kw := range f.searchKeywords() {
-		if isOrgLikeBrandKeyword(kw, orgMaskNames) {
-			continue
-		}
-		out = append(out, canon.ExtractBrandsFromText(kw, false, isMedical)...)
-	}
-	if brief := strings.TrimSpace(maskOrgNamesForBrands(f.decisionBriefSummary(), orgMaskNames)); brief != "" {
-		out = append(out, canon.ExtractBrandsFromText(brief, true, isMedical)...)
-	}
+	// Wave 16C: search_keywords and decision_brief remain searchable via query.text and NEVER enter brands.
 	deduped := uniqueCappedStrings(out, 32, 512)
 	if !isMedical && slices.Contains(deduped, "富士施乐") && slices.Contains(deduped, "富士") {
 		filtered := make([]string, 0, len(deduped)-1)
@@ -2621,17 +2654,7 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 	}
 	if f.NoticeCluster != nil {
 		summary.ClusterID = f.NoticeCluster.ClusterID
-		if f.NoticeCluster.MemberCount > 0 {
-			if summary.ProjectNoticeCount != nil {
-				if f.NoticeCluster.MemberCount > *summary.ProjectNoticeCount {
-					cnt := f.NoticeCluster.MemberCount
-					summary.ProjectNoticeCount = &cnt
-				}
-			} else if f.NoticeCluster.MemberCount >= 2 {
-				cnt := f.NoticeCluster.MemberCount
-				summary.ProjectNoticeCount = &cnt
-			}
-		}
+		// Wave 16C: preserve f.ProjectLink.NoticeCount (= len(notice_timeline)); do not overwrite with cluster member count.
 	}
 	if stage := f.effectiveProjectStage(); stage != "" {
 		summary.ProjectStage = stage

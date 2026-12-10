@@ -1537,3 +1537,185 @@ def test_wave15a_b_project_link_won_history_and_statistics_accuracy(plane):
     assert st["total_budget_cny"] == 150000.0
     assert "_bid_results_meta" not in str(stats_resp.payload)
 
+
+def test_wave16c_consortium_dossier_reconciliation_and_tender_brands():
+    """Wave 16C: consortium role/count attribution, 1:1 solo+consortium==total_award_cny, cluster amount preference, standalone award<->contract collapse, and tender brand fallback."""
+    import time
+
+    t0 = datetime(2026, 11, 10, 8, 0, tzinfo=timezone.utc)
+    src = "official-qzygjy"
+    org_id = "org_01W16CCCCCCCCCCCCCCCCCCC01"
+    profile = _FakeOrgProfile(
+        profile_key="uscc:91110000W16CTEST01",
+        identity_basis="uscc",
+        display_name="华信联合建设股份有限公司",
+        name_norm="华信联合建设股份有限公司",
+        uscc="91110000W16CTEST01",
+        source_coverage="public_procurement_notice",
+        mention_count=5,
+        award_count=4,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=org_id,
+        public_org_id=org_id,
+    )
+
+    f_lead_aw = "ntc_W16CLEAD0000000000000001"
+    f_mem_aw = "ntc_W16CMEM00000000000000002"
+    f_solo_aw = "ntc_W16CSOLO0000000000000003"
+    f_solo_ctr_amt = "ntc_W16CCTR00000000000000004"  # same cluster as f_solo_aw_no_amt -> must win cluster rep
+    f_solo_aw_no_amt = "ntc_W16CAWNA0000000000000005"  # winner without amount on same cluster
+    f_st_aw = "ntc_W16CSTAW0000000000000006"  # standalone award
+    f_st_ctr = "ntc_W16CSTCT0000000000000007"  # standalone contract, <=1% amount + region + title Dice >= 0.65
+
+    mentions = [
+        _FakeOrgMention(
+            fact_id=f_lead_aw, fact_version=1, source_id=src, role="winner",
+            name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
+            evidence_ref="ev_W16C1", field_path="/lots/0/bid_results/0/bidder",
+            observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id=f_mem_aw, fact_version=1, source_id=src, role="consortium_member",
+            name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
+            evidence_ref="ev_W16C2", field_path="/lots/0/bid_results/0/consortium_members/0",
+            observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id=f_solo_aw_no_amt, fact_version=1, source_id=src, role="winner",
+            name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
+            evidence_ref="ev_W16C3", field_path="/lots/0/bid_results/0/bidder",
+            observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id=f_solo_ctr_amt, fact_version=1, source_id=src, role="supplier",
+            name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
+            evidence_ref="ev_W16C4", field_path="/contract/supplier",
+            observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id=f_st_aw, fact_version=1, source_id=src, role="winner",
+            name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
+            evidence_ref="ev_W16C5", field_path="/lots/0/bid_results/0/bidder",
+            observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id=f_st_ctr, fact_version=1, source_id=src, role="supplier",
+            name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
+            evidence_ref="ev_W16C6", field_path="/contract/supplier",
+            observed_at=t0, recorded_at=t0,
+        ),
+    ]
+
+    fact_meta = {
+        f_lead_aw: {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "某市智慧交通监控中心建设中标公告", "notice_type": "award", "published_at": "2026-11-08T08:00:00Z",
+                "procurement_project_id": "pp_01W16CLEAD00000000000001", "cluster_id": "pcl_w16c_lead",
+                "award_amount_cny": 1200000.0, "region": "330100",
+                "_bid_results_meta": {
+                    "0:0": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": 1200000.0, "is_consortium": True, "consortium_member_count": 3},
+                },
+            },
+        },
+        f_mem_aw: {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "某医院医学影像中心改造中标公告", "notice_type": "award", "published_at": "2026-11-09T08:00:00Z",
+                "procurement_project_id": "pp_01W16CMEM000000000000002", "cluster_id": "pcl_w16c_mem",
+                "award_amount_cny": 800000.0, "region": "330100",
+                "_bid_results_meta": {
+                    "0:0": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": 800000.0, "is_consortium": True, "consortium_member_count": 2},
+                },
+            },
+        },
+        f_solo_aw_no_amt: {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "某园区配电设备采购结果公告", "notice_type": "award", "published_at": "2026-11-07T08:00:00Z",
+                "procurement_project_id": "pp_01W16CSOLO00000000000003", "cluster_id": "pcl_w16c_solo",
+                "region": "330100", "completeness_score": 50,
+                "_bid_results_meta": {"0:0": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": None}},
+            },
+        },
+        f_solo_ctr_amt: {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "某园区配电设备采购合同公告", "notice_type": "contract", "published_at": "2026-11-10T08:00:00Z",
+                "procurement_project_id": "pp_01W16CSOLO00000000000003", "cluster_id": "pcl_w16c_solo",
+                "award_amount_cny": 350000.0, "_contract_amount_cny": 350000.0, "region": "330100", "completeness_score": 10,
+            },
+        },
+        f_st_aw: {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "某高校图书馆智能化弱电工程中标公告", "notice_type": "award", "published_at": "2026-11-01T08:00:00Z",
+                "procurement_project_id": "pp_01W16CSTAW00000000000004", "cluster_id": "pcl_w16c_st_aw",
+                "award_amount_cny": 500000.0, "region": "330100", "_core_title": "高校图书馆智能化弱电工程",
+                "_bid_results_meta": {"0:0": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": 500000.0}},
+            },
+        },
+        f_st_ctr: {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "某高校图书馆智能化弱电工程合同公告", "notice_type": "contract", "published_at": "2026-11-05T08:00:00Z",
+                "procurement_project_id": "pp_01W16CSTCT00000000000005", "cluster_id": "pcl_w16c_st_ct",
+                "award_amount_cny": 500000.0, "_contract_amount_cny": 500000.0, "region": "330100", "_core_title": "高校图书馆智能化弱电工程",
+            },
+        },
+    }
+
+    class _OrgFactsWithTenderBrands(_OrgFacts):
+        def project_tender_brands_batch(self, project_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+            assert src in allowed_sources
+            return {
+                "pp_01W16CMEM000000000000002": ["GE", "迈瑞"],
+            }
+
+    profiles_stub = _FakeOrgProfiles([profile], {"uscc:91110000W16CTEST01": {src}}, {"uscc:91110000W16CTEST01": mentions})
+    dossier_handlers = routes(
+        _OrgFactsWithTenderBrands(fact_meta),
+        None,
+        admit=_recording_auth([]).prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=profiles_stub,
+    )
+    fn_sec = dossier_handlers["/internal/v1/data/get-organization-dossier"][1]
+    dossier_ctx = reqctx.Context(reqctx.Principal("u_w16c", "user"), "tnt_1", "cell", "interactive")
+    dl = time.monotonic() + 10.0
+    with reqctx.use(dossier_ctx):
+        won_resp = fn_sec({"org_id": org_id, "section": "won_history", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+        won_resp.before_send(dl)
+        stats_resp = fn_sec({"org_id": org_id, "section": "statistics", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+        stats_resp.before_send(dl)
+        brands_resp = fn_sec({"org_id": org_id, "section": "supplied_brands", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+        brands_resp.before_send(dl)
+
+    won_items = {it["notice_id"]: it for it in won_resp.payload["history_items"]}
+    # 1. Consortium role & member count propagation
+    assert won_items[f_lead_aw]["is_consortium"] is True
+    assert won_items[f_lead_aw]["consortium_role"] == "lead"
+    assert won_items[f_lead_aw]["consortium_member_count"] == 3
+    assert won_items[f_mem_aw]["is_consortium"] is True
+    assert won_items[f_mem_aw]["consortium_role"] == "member"
+    assert won_items[f_mem_aw]["consortium_member_count"] == 2
+    # 2. Cluster rep prefers entry WITH award_amount_cny over higher-completeness amount-less winner
+    assert f_solo_ctr_amt in won_items and f_solo_aw_no_amt not in won_items
+    assert won_items[f_solo_ctr_amt]["award_amount_cny"] == 350000.0
+    # 3. Standalone award <-> contract <=1% amount + region + title Dice >= 0.65 collapses to award notice
+    assert f_st_aw in won_items and f_st_ctr not in won_items
+    # 4. 1:1 reconciliation: solo + consortium == total_award_cny == sum(won_history)
+    expected_solo = 350000.0 + 500000.0
+    expected_consortium = 1200000.0 + 800000.0
+    st = stats_resp.payload["statistics"]
+    assert st["solo_award_cny"] == expected_solo
+    assert st["consortium_award_cny"] == expected_consortium
+    assert st["total_award_cny"] == round(expected_solo + expected_consortium, 2)
+    assert round(sum(float(it.get("award_amount_cny") or 0) for it in won_items.values()), 2) == st["total_award_cny"]
+    # 5. Tender-brand fallback attributes GE & 迈瑞 to f_mem_aw's project
+    brand_map = {b["brand"]: b for b in brands_resp.payload["supplied_brands"]}
+    assert set(brand_map) == {"GE", "迈瑞"}
+    assert brand_map["GE"]["sample_notice_id"] == f_mem_aw
+

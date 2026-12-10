@@ -23,6 +23,7 @@ from miaoqia.sdk.zh import parse_money
 
 from ._common import (
     MAX_ORG_NAME_BYTES,
+    attach_org_uscc,
     attach_title_subject_categories,
     clean_org_span,
     clean_org_spans_from_cell,
@@ -234,6 +235,7 @@ class ResultNoticeExtractor:
         buyer_span = self._buyer(doc)
         if buyer_span is not None:
             fact["buyer"] = ctx.org(buyer_span)
+            attach_org_uscc(doc, ctx, fact["buyer"], span=buyer_span)
         loc_span = find_region_span(doc, buyer_span=buyer_span)
         if loc_span is None:
             loc_span = find_title_region_span(doc, title)
@@ -407,8 +409,11 @@ class ResultNoticeExtractor:
             return {"value": text, "currency": "CNY", "raw": span.text, "prov": ctx.prov(span, 0.95)}
         return None
 
-    def _result(self, ctx: ExtractionContext, lot_key: str, stage: str, bidder: Span, seq: int) -> dict:
-        return {"id": ctx.new_id("bdr", lot_key, stage, str(seq), bidder.text), "stage": stage, "bidder": ctx.org(bidder)}
+    def _result(self, ctx: ExtractionContext, lot_key: str, stage: str, bidder: Span, seq: int, *, attach_uscc: bool = True) -> dict:
+        bidder_obj = ctx.org(bidder)
+        if attach_uscc:
+            attach_org_uscc(ctx.doc, ctx, bidder_obj, span=bidder, allow_next_blocks=(bidder.row is None))
+        return {"id": ctx.new_id("bdr", lot_key, stage, str(seq), bidder.text), "stage": stage, "bidder": bidder_obj}
 
     _PERCENT_OR_RATE_RE = re.compile(
         r"[%％]|费率|折扣|下浮|让利|折率|系数|比例|比率|优惠率|报价率|取费率|收费率|得分|评标得分"
@@ -758,7 +763,7 @@ class ResultNoticeExtractor:
                 )
                 first_res = created[0]
                 if len(org_spans) == 1:
-                    if uscc_col is not None and (u := row[uscc_col]) and re.fullmatch(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}", u.text):
+                    if "uscc" not in first_res["bidder"] and uscc_col is not None and (u := row[uscc_col]) and re.fullmatch(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}", u.text):
                         first_res["bidder"]["uscc"] = u.text
                         first_res["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
                     if addr_col is not None and (a := row[addr_col]):
@@ -1299,7 +1304,7 @@ class ResultNoticeExtractor:
                     rank=rank, force_consortium=True,
                 )
                 first_res = created[0]
-                if len(org_spans) == 1 and uscc_col is not None and (u := row[uscc_col]) and USCC_EXACT.fullmatch(u.text):
+                if len(org_spans) == 1 and "uscc" not in first_res["bidder"] and uscc_col is not None and (u := row[uscc_col]) and USCC_EXACT.fullmatch(u.text):
                     first_res["bidder"]["uscc"] = u.text
                     first_res["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
                 if price_col is not None and (p := row[price_col]) is not None:
@@ -1382,9 +1387,9 @@ class ResultNoticeExtractor:
                     if name_end > name_start:
                         name_span = clean_org_span(unit.span(name_start, name_end))
                         if name_span is not None and not PENDING.search(name_span.text) and not _is_header_noise_org(name_span.text) and _within_org_bytes(name_span):
-                            result = self._result(ctx, "1", "candidate", name_span, len(results))
+                            result = self._result(ctx, "1", "candidate", name_span, len(results), attach_uscc=(uscc_span is None))
                             result["rank"] = rank
-                            if uscc_span is not None:
+                            if "uscc" not in result["bidder"] and uscc_span is not None:
                                 result["bidder"]["uscc"] = uscc_span.text
                                 result["bidder"]["uscc_prov"] = ctx.prov(uscc_span, 0.95)
                             results.append(result)

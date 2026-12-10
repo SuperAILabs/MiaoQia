@@ -76,15 +76,22 @@ type OrgAliasSpec struct {
 	Aliases   []string `json:"aliases"`
 }
 
+// OrgPrefixAliasSpec describes a canonical prefix replacement for organization branches/subsidiaries.
+type OrgPrefixAliasSpec struct {
+	CanonicalPrefix string   `json:"canonical_prefix"`
+	AliasPrefixes   []string `json:"alias_prefixes"`
+}
+
 // OrgsBundle holds organization cleaning patterns, junk headers, and canonical aliases.
 type OrgsBundle struct {
-	ParenthesisStyle        string            `json:"parenthesis_style"`
-	JunkHeaders             []string          `json:"junk_headers"`
-	BareGenericSuffixes     []string          `json:"bare_generic_suffixes"`
-	NonOrgLegalFormSuffixes []string          `json:"non_org_legal_form_suffixes"`
-	Patterns                map[string]string `json:"patterns"`
-	CanonicalOrgAliases     []OrgAliasSpec    `json:"canonical_org_aliases"`
-	CanonicalWriteAliases   []OrgAliasSpec    `json:"canonical_write_aliases"`
+	ParenthesisStyle           string               `json:"parenthesis_style"`
+	JunkHeaders                []string             `json:"junk_headers"`
+	BareGenericSuffixes        []string             `json:"bare_generic_suffixes"`
+	NonOrgLegalFormSuffixes    []string             `json:"non_org_legal_form_suffixes"`
+	Patterns                   map[string]string    `json:"patterns"`
+	CanonicalOrgAliases        []OrgAliasSpec       `json:"canonical_org_aliases"`
+	CanonicalWriteAliases      []OrgAliasSpec       `json:"canonical_write_aliases"`
+	CanonicalWritePrefixAliases []OrgPrefixAliasSpec `json:"canonical_write_prefix_aliases"`
 }
 
 // EnumGroup maps canonical codes to display labels and aliases.

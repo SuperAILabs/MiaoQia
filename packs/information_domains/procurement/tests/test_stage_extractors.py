@@ -704,3 +704,48 @@ def test_wave16b_tender_mof_section_deadlines_and_narrative_clause():
     nres, _ = _run_and_validate(TenderNoticeExtractor(), nar_doc)
     nddls = {d["type"]: d["at"]["value"] for d in nres.facts[0]["lots"][0]["deadlines"]}
     assert nddls["bid_submission"] == "2026-12-28T02:00:00Z"
+
+
+def test_wave16c_attach_org_uscc_verbatim_and_zero_orphan_evidence():
+    """Wave 16C: attach_org_uscc extracts verbatim-grounded USCC for buyer/agency/supplier/bidder without orphan ev_ refs."""
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+
+    t_doc = _doc(
+        "<h1>某医院医疗影像设备采购公开招标公告</h1>"
+        "<p>采购人：某市第一人民医院</p>"
+        "<p>统一社会信用代码：12340100485000123A</p>"
+        "<p>采购代理机构：安徽省招标集团股份有限公司（统一社会信用代码：91340000148940001B）</p>"
+    )
+    t_res, t_ctx = _run_and_validate(TenderNoticeExtractor(), t_doc)
+    tf = t_res.facts[0]
+    assert tf["buyer"]["uscc"] == "12340100485000123A"
+    assert "uscc_prov" in tf["buyer"]
+    assert tf["agency"]["uscc"] == "91340000148940001B"
+    assert {ev for _, ev in evidence_links(tf)} == set(t_ctx.evidence)
+
+    c_doc = _doc(
+        "<h1>某医院医疗影像设备采购合同公告</h1>"
+        "<p>采购人：某市第一人民医院</p>"
+        "<p>供应商：GE医疗系统贸易发展(上海)有限公司（纳税人识别号：91310000607300011C）</p>"
+        "<p>合同金额：3800000元</p>"
+    )
+    c_res, c_ctx = _run_and_validate(ContractNoticeExtractor(), c_doc)
+    cf = c_res.facts[0]
+    assert cf["contract"]["supplier"]["uscc"] == "91310000607300011C"
+    assert "uscc_prov" in cf["contract"]["supplier"]
+    assert {ev for _, ev in evidence_links(cf)} == set(c_ctx.evidence)
+
+    r_doc = _doc(
+        "<h1>某医院医疗影像设备采购中标结果公告</h1>"
+        "<p>采购人：某市第一人民医院（统一社会信用代码：12340100485000123A）</p>"
+        "<p>中标人：东软医疗系统股份有限公司</p>"
+        "<p>统一社会信用代码：91210100702000123D</p>"
+        "<p>中标金额：2950000元</p>"
+    )
+    r_res, r_ctx = _run_and_validate(ResultNoticeExtractor(), r_doc)
+    rf = r_res.facts[0]
+    assert rf["buyer"]["uscc"] == "12340100485000123A"
+    assert rf["lots"][0]["bid_results"][0]["bidder"]["uscc"] == "91210100702000123D"
+    assert {ev for _, ev in evidence_links(rf)} == set(r_ctx.evidence)

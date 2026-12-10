@@ -711,11 +711,8 @@ class Projection:
                         mutation.get("project_stage")
                     ):
                         mutation["project_stage"] = cluster_stage
-                    approved_cnt = int(elected["approved_member_count"] or 0)
-                    if "project_notice_count" in mutation:
-                        mutation["project_notice_count"] = max(int(mutation["project_notice_count"]), approved_cnt, 1)
-                    elif approved_cnt >= 2:
-                        mutation["project_notice_count"] = approved_cnt
+                    # Wave 16C: keep project_notice_count equal to f.ProjectLink.NoticeCount (= len(notice_timeline)),
+                    # never overwriting with cluster approved_member_count.
                 else:
                     mutation["is_content_dup"] = False
                     mutation["is_cluster_rep"] = True

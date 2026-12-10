@@ -4865,6 +4865,52 @@ func (o OptOrganizationDossierSection) Or(d OrganizationDossierSection) Organiza
 	return d
 }
 
+// NewOptOrganizationHistoryItemConsortiumRole returns new OptOrganizationHistoryItemConsortiumRole with value set to v.
+func NewOptOrganizationHistoryItemConsortiumRole(v OrganizationHistoryItemConsortiumRole) OptOrganizationHistoryItemConsortiumRole {
+	return OptOrganizationHistoryItemConsortiumRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationHistoryItemConsortiumRole is optional OrganizationHistoryItemConsortiumRole.
+type OptOrganizationHistoryItemConsortiumRole struct {
+	Value OrganizationHistoryItemConsortiumRole
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationHistoryItemConsortiumRole was set.
+func (o OptOrganizationHistoryItemConsortiumRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationHistoryItemConsortiumRole) Reset() {
+	var v OrganizationHistoryItemConsortiumRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationHistoryItemConsortiumRole) SetTo(v OrganizationHistoryItemConsortiumRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationHistoryItemConsortiumRole) Get() (v OrganizationHistoryItemConsortiumRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationHistoryItemConsortiumRole) Or(d OrganizationHistoryItemConsortiumRole) OrganizationHistoryItemConsortiumRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptOrganizationRegistrationInfo returns new OptOrganizationRegistrationInfo with value set to v.
 func NewOptOrganizationRegistrationInfo(v OrganizationRegistrationInfo) OptOrganizationRegistrationInfo {
 	return OptOrganizationRegistrationInfo{
@@ -5357,21 +5403,24 @@ func (s *OrganizationDossierSection) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/OrganizationHistoryItem
 type OrganizationHistoryItem struct {
-	NoticeID             string                      `json:"notice_id"`
-	NoticeVersion        int64                       `json:"notice_version"`
-	ProcurementProjectID OptString                   `json:"procurement_project_id"`
-	Role                 OrganizationHistoryItemRole `json:"role"`
-	Title                string                      `json:"title"`
-	NoticeType           string                      `json:"notice_type"`
-	SourceID             string                      `json:"source_id"`
-	EvidenceRef          string                      `json:"evidence_ref"`
-	ObservedAt           time.Time                   `json:"observed_at"`
-	PublishedAt          OptDateTime                 `json:"published_at"`
-	Region               OptString                   `json:"region"`
-	BudgetCny            OptFloat64                  `json:"budget_cny"`
-	AwardAmountCny       OptFloat64                  `json:"award_amount_cny"`
-	EffectiveAmountCny   OptFloat64                  `json:"effective_amount_cny"`
-	Categories           []string                    `json:"categories"`
+	NoticeID              string                                   `json:"notice_id"`
+	NoticeVersion         int64                                    `json:"notice_version"`
+	ProcurementProjectID  OptString                                `json:"procurement_project_id"`
+	Role                  OrganizationHistoryItemRole              `json:"role"`
+	Title                 string                                   `json:"title"`
+	NoticeType            string                                   `json:"notice_type"`
+	SourceID              string                                   `json:"source_id"`
+	EvidenceRef           string                                   `json:"evidence_ref"`
+	ObservedAt            time.Time                                `json:"observed_at"`
+	PublishedAt           OptDateTime                              `json:"published_at"`
+	Region                OptString                                `json:"region"`
+	BudgetCny             OptFloat64                               `json:"budget_cny"`
+	AwardAmountCny        OptFloat64                               `json:"award_amount_cny"`
+	EffectiveAmountCny    OptFloat64                               `json:"effective_amount_cny"`
+	Categories            []string                                 `json:"categories"`
+	IsConsortium          OptBool                                  `json:"is_consortium"`
+	ConsortiumRole        OptOrganizationHistoryItemConsortiumRole `json:"consortium_role"`
+	ConsortiumMemberCount OptInt                                   `json:"consortium_member_count"`
 }
 
 // GetNoticeID returns the value of NoticeID.
@@ -5449,6 +5498,21 @@ func (s *OrganizationHistoryItem) GetCategories() []string {
 	return s.Categories
 }
 
+// GetIsConsortium returns the value of IsConsortium.
+func (s *OrganizationHistoryItem) GetIsConsortium() OptBool {
+	return s.IsConsortium
+}
+
+// GetConsortiumRole returns the value of ConsortiumRole.
+func (s *OrganizationHistoryItem) GetConsortiumRole() OptOrganizationHistoryItemConsortiumRole {
+	return s.ConsortiumRole
+}
+
+// GetConsortiumMemberCount returns the value of ConsortiumMemberCount.
+func (s *OrganizationHistoryItem) GetConsortiumMemberCount() OptInt {
+	return s.ConsortiumMemberCount
+}
+
 // SetNoticeID sets the value of NoticeID.
 func (s *OrganizationHistoryItem) SetNoticeID(val string) {
 	s.NoticeID = val
@@ -5522,6 +5586,62 @@ func (s *OrganizationHistoryItem) SetEffectiveAmountCny(val OptFloat64) {
 // SetCategories sets the value of Categories.
 func (s *OrganizationHistoryItem) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetIsConsortium sets the value of IsConsortium.
+func (s *OrganizationHistoryItem) SetIsConsortium(val OptBool) {
+	s.IsConsortium = val
+}
+
+// SetConsortiumRole sets the value of ConsortiumRole.
+func (s *OrganizationHistoryItem) SetConsortiumRole(val OptOrganizationHistoryItemConsortiumRole) {
+	s.ConsortiumRole = val
+}
+
+// SetConsortiumMemberCount sets the value of ConsortiumMemberCount.
+func (s *OrganizationHistoryItem) SetConsortiumMemberCount(val OptInt) {
+	s.ConsortiumMemberCount = val
+}
+
+type OrganizationHistoryItemConsortiumRole string
+
+const (
+	OrganizationHistoryItemConsortiumRoleLead   OrganizationHistoryItemConsortiumRole = "lead"
+	OrganizationHistoryItemConsortiumRoleMember OrganizationHistoryItemConsortiumRole = "member"
+)
+
+// AllValues returns all OrganizationHistoryItemConsortiumRole values.
+func (OrganizationHistoryItemConsortiumRole) AllValues() []OrganizationHistoryItemConsortiumRole {
+	return []OrganizationHistoryItemConsortiumRole{
+		OrganizationHistoryItemConsortiumRoleLead,
+		OrganizationHistoryItemConsortiumRoleMember,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationHistoryItemConsortiumRole) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationHistoryItemConsortiumRoleLead:
+		return []byte(s), nil
+	case OrganizationHistoryItemConsortiumRoleMember:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationHistoryItemConsortiumRole) UnmarshalText(data []byte) error {
+	switch OrganizationHistoryItemConsortiumRole(data) {
+	case OrganizationHistoryItemConsortiumRoleLead:
+		*s = OrganizationHistoryItemConsortiumRoleLead
+		return nil
+	case OrganizationHistoryItemConsortiumRoleMember:
+		*s = OrganizationHistoryItemConsortiumRoleMember
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type OrganizationHistoryItemRole string
@@ -5931,6 +6051,8 @@ type OrganizationStatistics struct {
 	CandidateCount      int64                                `json:"candidate_count"`
 	SupplierCount       int64                                `json:"supplier_count"`
 	TotalAwardCny       float64                              `json:"total_award_cny"`
+	SoloAwardCny        OptFloat64                           `json:"solo_award_cny"`
+	ConsortiumAwardCny  OptFloat64                           `json:"consortium_award_cny"`
 	TotalBudgetCny      float64                              `json:"total_budget_cny"`
 	FirstSeenAt         OptDateTime                          `json:"first_seen_at"`
 	LastSeenAt          OptDateTime                          `json:"last_seen_at"`
@@ -5977,6 +6099,16 @@ func (s *OrganizationStatistics) GetSupplierCount() int64 {
 // GetTotalAwardCny returns the value of TotalAwardCny.
 func (s *OrganizationStatistics) GetTotalAwardCny() float64 {
 	return s.TotalAwardCny
+}
+
+// GetSoloAwardCny returns the value of SoloAwardCny.
+func (s *OrganizationStatistics) GetSoloAwardCny() OptFloat64 {
+	return s.SoloAwardCny
+}
+
+// GetConsortiumAwardCny returns the value of ConsortiumAwardCny.
+func (s *OrganizationStatistics) GetConsortiumAwardCny() OptFloat64 {
+	return s.ConsortiumAwardCny
 }
 
 // GetTotalBudgetCny returns the value of TotalBudgetCny.
@@ -6047,6 +6179,16 @@ func (s *OrganizationStatistics) SetSupplierCount(val int64) {
 // SetTotalAwardCny sets the value of TotalAwardCny.
 func (s *OrganizationStatistics) SetTotalAwardCny(val float64) {
 	s.TotalAwardCny = val
+}
+
+// SetSoloAwardCny sets the value of SoloAwardCny.
+func (s *OrganizationStatistics) SetSoloAwardCny(val OptFloat64) {
+	s.SoloAwardCny = val
+}
+
+// SetConsortiumAwardCny sets the value of ConsortiumAwardCny.
+func (s *OrganizationStatistics) SetConsortiumAwardCny(val OptFloat64) {
+	s.ConsortiumAwardCny = val
 }
 
 // SetTotalBudgetCny sets the value of TotalBudgetCny.
@@ -6523,6 +6665,7 @@ const (
 	RelatedProjectItemRelationTypeChildAncillary   RelatedProjectItemRelationType = "child_ancillary"
 	RelatedProjectItemRelationTypeSiblingScope     RelatedProjectItemRelationType = "sibling_scope"
 	RelatedProjectItemRelationTypeSameApprovalCode RelatedProjectItemRelationType = "same_approval_code"
+	RelatedProjectItemRelationTypeSameCluster      RelatedProjectItemRelationType = "same_cluster"
 )
 
 // AllValues returns all RelatedProjectItemRelationType values.
@@ -6532,6 +6675,7 @@ func (RelatedProjectItemRelationType) AllValues() []RelatedProjectItemRelationTy
 		RelatedProjectItemRelationTypeChildAncillary,
 		RelatedProjectItemRelationTypeSiblingScope,
 		RelatedProjectItemRelationTypeSameApprovalCode,
+		RelatedProjectItemRelationTypeSameCluster,
 	}
 }
 
@@ -6545,6 +6689,8 @@ func (s RelatedProjectItemRelationType) MarshalText() ([]byte, error) {
 	case RelatedProjectItemRelationTypeSiblingScope:
 		return []byte(s), nil
 	case RelatedProjectItemRelationTypeSameApprovalCode:
+		return []byte(s), nil
+	case RelatedProjectItemRelationTypeSameCluster:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -6565,6 +6711,9 @@ func (s *RelatedProjectItemRelationType) UnmarshalText(data []byte) error {
 		return nil
 	case RelatedProjectItemRelationTypeSameApprovalCode:
 		*s = RelatedProjectItemRelationTypeSameApprovalCode
+		return nil
+	case RelatedProjectItemRelationTypeSameCluster:
+		*s = RelatedProjectItemRelationTypeSameCluster
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

@@ -14,6 +14,7 @@ from miaoqia.sdk.zh import parse_multi_lot_money
 from ._common import (
     MAX_ORG_NAME_BYTES,
     _iter_lines_with_offsets,
+    attach_org_uscc,
     attach_title_subject_categories,
     clean_org_span,
     extract_narrative_buyer,
@@ -132,10 +133,12 @@ class TenderNoticeExtractor:
                     break
             if chosen is not None:
                 fact[key] = ctx.org(chosen)
+                attach_org_uscc(doc, ctx, fact[key], span=chosen)
                 if key == "buyer":
                     buyer_span = chosen
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
+            attach_org_uscc(doc, ctx, fact["project_owner"], span=s, confidence=0.9)
         max_price_obj = None
         mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True)
         if mp_span is not None and not is_unit_rate_price(mp_span.text) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:

@@ -1415,3 +1415,124 @@ def test_wave14b_cross_scope_tier0_junk_title_dual_code_and_repeated_table_dedup
         res_split = split_conflicting_clusters(plane[1], dry_run=False)
         assert res_split["conflicting_clusters_found"] == 0
         assert res_split["remaining_conflicting_clusters"] == 0
+
+
+def test_wave16c_cross_stage_dual_code_matching_and_related_projects(plane):
+    """Wave 16C: same_source_stage_dual_code (<=180d + 2.5x budget guard), award<->contract dual-code & winner+1% amount, and related_project_candidates."""
+    from datetime import datetime, timezone
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.domain_intelligence.api import Basis
+    from miaoqia.domain_intelligence.application.clusters import cluster_notice
+    from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
+    from miaoqia.kernel import ids
+
+    # 1. Pure domain evaluate_cluster_match checks
+    t_node = {
+        "fact_id": "ntc_1", "source_id": "zcy-zhejiang", "source_tier": 2,
+        "notice_type": "tender", "stage_bucket": "opportunity", "scope": "main",
+        "region_code": "330100", "province_prefix": "33",
+        "code_norm": "ZCY20260001", "code_base_norm": "ZCY20260001", "code_high_entropy": True,
+        "buyer_equiv_key": "name:浙江省人民医院", "core_title_norm": "医疗影像设备集中采购项目一",
+        "title_stem_len": 12, "body_sha256": "a" * 64, "body_simhash": 100,
+        "effective_pub_at": datetime(2026, 6, 1, tzinfo=timezone.utc),
+    }
+    a_node = {
+        **t_node, "fact_id": "ntc_2", "notice_type": "award", "stage_bucket": "award",
+        "code_norm": "ZFCG20260099", "code_base_norm": "ZFCG20260099", "body_sha256": "b" * 64,
+        "effective_pub_at": datetime(2026, 8, 20, tzinfo=timezone.utc),  # 80 days later
+    }
+    ev_ss = evaluate_cluster_match(t_node, a_node)
+    assert ev_ss == (3, "same_source_stage_dual_code", 0.91)
+
+    c_node = {
+        **a_node, "fact_id": "ntc_3", "source_id": "anhui-zfcg", "notice_type": "contract",
+        "stage_bucket": "contract", "code_norm": "HT20268888", "code_base_norm": "HT20268888",
+        "body_sha256": "c" * 64, "effective_pub_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+    }
+    ev_ac = evaluate_cluster_match(a_node, c_node)
+    assert ev_ac == (3, "award_contract_dual_code", 0.90)
+    c_rev = {**c_node, "effective_pub_at": datetime(2026, 7, 1, tzinfo=timezone.utc)}
+    assert evaluate_cluster_match(a_node, c_rev) is None
+
+    # 2. cluster_notice: 2.5x budget mismatch rejects same_source_stage_dual_code; winner + <=1% amount stitches award<->contract
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    r_t1 = _clone_rev(
+        tender, source_id="zhejiang-zfcg", source_key="w16c-bgt-t",
+        title="某省医院中心实验室配套设备更新采购项目公开招标公告",
+        project_code="ZJZC-2026-1001", buyer_name="某省立医院",
+        region_code="330100", published_at="2026-06-01T08:00:00Z", budget_val="1000000",
+    )
+    r_a1_bad = _clone_rev(
+        award, source_id="zhejiang-zfcg", source_key="w16c-bgt-a-bad",
+        title="某省医院中心实验室配套设备更新采购项目中标结果公告",
+        project_code="ZFCG-2026-9999", buyer_name="某省立医院",
+        region_code="330100", published_at="2026-08-01T08:00:00Z", award_amount_val="5000000",
+    )
+    f_t1 = _materialize(plane, r_t1)[0]
+    f_a1_bad = _materialize(plane, r_a1_bad)[0]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cids = dict(
+            conn.execute(
+                text("SELECT fact_id, cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": [f_t1["id"], f_a1_bad["id"]]},
+            ).all()
+        )
+        assert cids[f_t1["id"]] != cids[f_a1_bad["id"]]
+
+    # Winner + <=1% amount fallback across dual-code award <-> contract
+    r_aw_win = _clone_rev(
+        award, source_id="zhejiang-government-procurement", source_key="w16c-win-aw",
+        title="某市智慧政务云扩容工程项目中标结果公告",
+        project_code="ZFCG-W16C-100", buyer_name="某市大数据管理局",
+        region_code="330100", published_at="2026-09-01T08:00:00Z", award_amount_val="2000000",
+    )
+    aw_facts = copy.deepcopy(list(r_aw_win.facts))
+    aw_facts[0]["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "id": ids.new("bdr"), "stage": "award", "is_winner": True, "price_kind": "total",
+            "bidder": {"name_raw": "杭州数智系统集成有限公司", "prov": prov},
+            "price": {"value": "2000000", "currency": "CNY", "prov": prov},
+        }],
+    }]
+    r_aw_win = dataclasses.replace(r_aw_win, facts=tuple(aw_facts))
+    r_ctr_win = _clone_rev(
+        tender, source_id="zhejiang-ggzy", source_key="w16c-win-ctr", notice_type="contract",
+        title="某市智慧政务云扩容工程二阶段采购合同备案公告",
+        project_code="HT-W16C-888", buyer_name="某市大数据管理局",
+        region_code="330100", published_at="2026-10-10T08:00:00Z", drop_lots=True,
+    )
+    ctr_f = copy.deepcopy(list(r_ctr_win.facts))
+    ctr_f[0]["contract"] = {
+        "id": ids.new("ctr"),
+        "supplier": {"name_raw": "杭州数智系统集成有限公司", "prov": prov},
+        "amount": {"value": "2005000", "currency": "CNY", "prov": prov},
+    }
+    r_ctr_win = dataclasses.replace(r_ctr_win, facts=tuple(ctr_f))
+    f_aw_win = _materialize(plane, r_aw_win)[0]
+    f_ctr_win = _materialize(plane, r_ctr_win)[0]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rows_wc = conn.execute(
+            text("SELECT fact_id, cluster_id, match_rule FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+            {"fids": [f_aw_win["id"], f_ctr_win["id"]]},
+        ).mappings().all()
+        by_f = {r["fact_id"]: r for r in rows_wc}
+        assert by_f[f_aw_win["id"]]["cluster_id"] == by_f[f_ctr_win["id"]]["cluster_id"]
+
+    # 3. related_project_candidates: same_cluster across cross-portal siblings
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")), plane[1].tx() as conn:
+        pid_a = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": f_aw_win["id"]}).scalar_one()
+        pid_b = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": f_ctr_win["id"]}).scalar_one()
+        assert pid_a != pid_b
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")):
+        import types
+
+        class _StubProv:
+            def resolve(self, closure, *, deadline=None):
+                return [types.SimpleNamespace(dto=lambda: {"source_id": "zhejiang-ggzy", "tags": ["public:zhejiang-ggzy"]})]
+
+        q = domain_intelligence.queries(plane[1], provenance=_StubProv(), allowed=lambda *_: True)
+        p_a = q.get_fact(pid_a, Basis("current")).fact
+        rels = q.related_project_candidates(p_a, Basis("current"))
+        assert any(rp["id"] == pid_b and rtype == "same_cluster" for rp, rtype, _ in rels)

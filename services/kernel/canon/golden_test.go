@@ -413,15 +413,19 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 		},
 		{
 			raw:  "阜阳市重点工程建设管理处,阜阳市颍州区城市管理局（阜阳市颍州区城市管理行政执法局）",
-			want: []string{"阜阳市重点工程建设管理处", "阜阳市颍州区城市管理局", "阜阳市颍州区城市管理行政执法局"},
+			want: []string{"阜阳市重点工程建设管理处", "阜阳市颍州区城市管理局(阜阳市颍州区城市管理行政执法局)"},
 		},
 		{
 			raw:  "安徽省不动产登记中心（安徽省国土资源储备发展中心）和安徽建筑大学联合体",
-			want: []string{"安徽省不动产登记中心", "安徽省国土资源储备发展中心", "安徽建筑大学"},
+			want: []string{"安徽省不动产登记中心(安徽省国土资源储备发展中心)", "安徽建筑大学"},
 		},
 		{
 			raw:  "天长市农业农村局（天长市乡村振兴局）、天长市石梁镇人民政府",
-			want: []string{"天长市农业农村局", "天长市乡村振兴局", "天长市石梁镇人民政府"},
+			want: []string{"天长市农业农村局(天长市乡村振兴局)", "天长市石梁镇人民政府"},
+		},
+		{
+			raw:  "甲建筑工程有限公司（乙勘察设计有限公司）",
+			want: []string{"甲建筑工程有限公司", "乙勘察设计有限公司"},
 		},
 	}
 	for _, tc := range mixedCases {
@@ -464,5 +468,30 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 		if CleanOrgName(legit) != legit || !slices.Equal(SplitConsortiumOrgs(legit), []string{legit}) {
 			t.Errorf("legitimate consortium project dept altered: %q -> %q", legit, CleanOrgName(legit))
 		}
+	}
+
+	// Wave 16C: prefix canonicalization + bidirectional alias expansion + dash guard + GE context
+	if got := CleanOrgName("广东电网公司江门供电局"); got != "广东电网有限责任公司江门供电局" {
+		t.Errorf("CleanOrgName prefix alias = %q", got)
+	}
+	gdAliases := ExpandOrgAliases("广东电网公司江门供电局")
+	if !slices.Contains(gdAliases, "广东电网有限责任公司江门供电局") || !slices.Contains(gdAliases, "广东电网公司江门供电局") {
+		t.Errorf("ExpandOrgAliases bidirectional missing: %v", gdAliases)
+	}
+	gxAliases := ExpandOrgAliases("广西电网有限责任公司河池供电局")
+	if !slices.Contains(gxAliases, "广西电网公司河池供电局") {
+		t.Errorf("ExpandOrgAliases canonical->alias missing: %v", gxAliases)
+	}
+	if got := SplitConsortiumOrgs("中国电力技术装备有限公司-物资供应部"); !slices.Equal(got, []string{"中国电力技术装备有限公司-物资供应部"}) {
+		t.Errorf("SplitConsortiumOrgs dash guard altered: %v", got)
+	}
+	if got := ExtractBrandsFromText("General text GE interface", true, false); len(got) != 0 {
+		t.Errorf("expected bare GE suppressed outside medical, got %v", got)
+	}
+	if got := ExtractBrandsFromText("64排CT及GE彩超采购", true, true); !slices.Contains(got, "GE") {
+		t.Errorf("expected GE in medical context, got %v", got)
+	}
+	if got := ExtractBrandsFromText("GE医疗设备与通用电气仪器", true, false); !slices.Contains(got, "GE") {
+		t.Errorf("expected GE strong aliases in any context, got %v", got)
 	}
 }

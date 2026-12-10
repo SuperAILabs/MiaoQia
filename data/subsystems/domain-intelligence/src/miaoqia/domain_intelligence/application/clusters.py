@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import logging
 import re
@@ -10,7 +11,7 @@ from sqlalchemy import Connection, text
 
 from miaoqia.kernel import ids
 from miaoqia.sdk import canon as _canon
-from miaoqia.sdk.fingerprint import normalize_buyer_equiv_name, region_compatible, simhash_hamming
+from miaoqia.sdk.fingerprint import dice_3gram, normalize_buyer_equiv_name, region_compatible, simhash_hamming
 
 from ..domain.clustering import (
     _buyers_compatible,
@@ -20,7 +21,7 @@ from ..domain.clustering import (
     evaluate_cluster_match,
     has_hard_cluster_conflict,
 )
-from ..domain.notice_projection import _cny_decimal
+from ..domain.notice_projection import _cny_decimal, _instant_dt, extract_search_metadata_fields
 
 log = logging.getLogger("miaoqia.domain_intelligence.clusters")
 
@@ -391,8 +392,99 @@ def cluster_notice(
     matched: list[tuple[dict, tuple[int, str, float]]] = []
     self_multi_sig: frozenset[tuple[str, str]] | None = None
     self_multi_sig_loaded = False
+    meta_cache: dict[str, tuple[set[str], Decimal | None, Decimal | None]] = {}
+
+    def _notice_award_meta(fid_key: str, *, fact_obj: dict | None = None) -> tuple[set[str], Decimal | None, Decimal | None]:
+        cached = meta_cache.get(fid_key)
+        if cached is not None:
+            return cached
+        wins: set[str] = set()
+        amt_d: Decimal | None = None
+        bgt_d: Decimal | None = None
+        if fact_obj is not None:
+            m = extract_search_metadata_fields(fact_obj)
+            for wn in m.get("winners") or ():
+                cw = _canon.clean_org_name(wn)
+                if cw:
+                    wins.add(cw)
+            raw_amt = m.get("award_amount_cny") if m.get("award_amount_cny") is not None else m.get("effective_amount_cny")
+            raw_bgt = m.get("budget_cny")
+            amt_d = Decimal(str(raw_amt)) if isinstance(raw_amt, (int, float)) and raw_amt > 0 else None
+            bgt_d = Decimal(str(raw_bgt)) if isinstance(raw_bgt, (int, float)) and raw_bgt > 0 else None
+        else:
+            has_cur = bool(conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current') IS NOT NULL")).scalar_one())
+            row = None
+            if has_cur:
+                row = conn.execute(
+                    text("""
+                        SELECT winner_names, award_amount_cny, budget_cny
+                        FROM dom_proc_notices_current
+                        WHERE fact_id = :fid
+                    """),
+                    {"fid": fid_key},
+                ).first()
+            if row is not None:
+                for wn in row.winner_names or ():
+                    cw = _canon.clean_org_name(wn)
+                    if cw:
+                        wins.add(cw)
+                raw_amt = row.award_amount_cny if row.award_amount_cny is not None else row.budget_cny
+                amt_d = Decimal(str(raw_amt)) if raw_amt is not None and Decimal(str(raw_amt)) > 0 else None
+                bgt_d = Decimal(str(row.budget_cny)) if row.budget_cny is not None and Decimal(str(row.budget_cny)) > 0 else None
+            else:
+                ver_content = conn.execute(
+                    text("""
+                        SELECT v.content
+                        FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.id = :fid
+                    """),
+                    {"fid": fid_key},
+                ).scalar_one_or_none()
+                if isinstance(ver_content, dict):
+                    return _notice_award_meta(fid_key, fact_obj=ver_content)
+        res_meta = (wins, amt_d, bgt_d)
+        meta_cache[fid_key] = res_meta
+        return res_meta
+
     for cand in candidates:
         ev = evaluate_cluster_match(rec, cand)
+        if ev is not None and ev[1] == "same_source_stage_dual_code":
+            _, s_amt, s_bgt = _notice_award_meta(rec["fact_id"], fact_obj=fact)
+            _, c_amt, c_bgt = _notice_award_meta(cand["fact_id"])
+            if s_bgt is not None and c_bgt is not None and max(s_bgt, c_bgt) / min(s_bgt, c_bgt) > Decimal("2.5"):
+                ev = None
+            elif s_amt is not None and c_amt is not None and max(s_amt, c_amt) / min(s_amt, c_amt) > Decimal("2.5"):
+                ev = None
+        if (
+            ev is None
+            and {rec.get("stage_bucket"), cand.get("stage_bucket")} == {"award", "contract"}
+            and rec.get("scope") == cand.get("scope")
+            and not has_hard_cluster_conflict(rec, cand)
+            and _buyers_compatible(rec.get("buyer_equiv_key"), cand.get("buyer_equiv_key"))
+            and region_compatible(rec.get("region_code"), cand.get("region_code"))
+        ):
+            r_dt = _instant_dt(rec.get("effective_pub_at"))
+            c_dt = _instant_dt(cand.get("effective_pub_at"))
+            aw_dt, ct_dt = (r_dt, c_dt) if rec.get("stage_bucket") == "award" else (c_dt, r_dt)
+            ordered_window = (
+                aw_dt is not None
+                and ct_dt is not None
+                and -7.0 <= (ct_dt - aw_dt).total_seconds() / 86400.0 <= 180.0
+            )
+            dice = dice_3gram(rec.get("core_title_norm") or "", cand.get("core_title_norm") or "")
+            if ordered_window and dice >= 0.50:
+                s_wins, s_amt, _ = _notice_award_meta(rec["fact_id"], fact_obj=fact)
+                c_wins, c_amt, _ = _notice_award_meta(cand["fact_id"])
+                if (
+                    s_wins
+                    and c_wins
+                    and (s_wins & c_wins)
+                    and s_amt is not None
+                    and c_amt is not None
+                    and abs(s_amt - c_amt) / max(s_amt, c_amt) <= Decimal("0.01")
+                ):
+                    ev = (3, "award_contract_winner_amount", 0.90)
         if (
             ev is None
             and rec["notice_type"] == "award"

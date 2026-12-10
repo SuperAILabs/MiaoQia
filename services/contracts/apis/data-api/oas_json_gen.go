@@ -9938,6 +9938,39 @@ func (s *OptOrganizationDossierSection) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes OrganizationHistoryItemConsortiumRole as json.
+func (o OptOrganizationHistoryItemConsortiumRole) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes OrganizationHistoryItemConsortiumRole from json.
+func (o *OptOrganizationHistoryItemConsortiumRole) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptOrganizationHistoryItemConsortiumRole to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptOrganizationHistoryItemConsortiumRole) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptOrganizationHistoryItemConsortiumRole) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes OrganizationRegistrationInfo as json.
 func (o OptOrganizationRegistrationInfo) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -10784,9 +10817,27 @@ func (s *OrganizationHistoryItem) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.IsConsortium.Set {
+			e.FieldStart("is_consortium")
+			s.IsConsortium.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumRole.Set {
+			e.FieldStart("consortium_role")
+			s.ConsortiumRole.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumMemberCount.Set {
+			e.FieldStart("consortium_member_count")
+			s.ConsortiumMemberCount.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfOrganizationHistoryItem = [15]string{
+var jsonFieldsNameOfOrganizationHistoryItem = [18]string{
 	0:  "notice_id",
 	1:  "notice_version",
 	2:  "procurement_project_id",
@@ -10802,6 +10853,9 @@ var jsonFieldsNameOfOrganizationHistoryItem = [15]string{
 	12: "award_amount_cny",
 	13: "effective_amount_cny",
 	14: "categories",
+	15: "is_consortium",
+	16: "consortium_role",
+	17: "consortium_member_count",
 }
 
 // Decode decodes OrganizationHistoryItem from json.
@@ -10809,7 +10863,7 @@ func (s *OrganizationHistoryItem) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode OrganizationHistoryItem to nil")
 	}
-	var requiredBitSet [2]uint8
+	var requiredBitSet [3]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -10986,6 +11040,36 @@ func (s *OrganizationHistoryItem) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"categories\"")
 			}
+		case "is_consortium":
+			if err := func() error {
+				s.IsConsortium.Reset()
+				if err := s.IsConsortium.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"is_consortium\"")
+			}
+		case "consortium_role":
+			if err := func() error {
+				s.ConsortiumRole.Reset()
+				if err := s.ConsortiumRole.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_role\"")
+			}
+		case "consortium_member_count":
+			if err := func() error {
+				s.ConsortiumMemberCount.Reset()
+				if err := s.ConsortiumMemberCount.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_member_count\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -10995,9 +11079,10 @@ func (s *OrganizationHistoryItem) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [2]uint8{
+	for i, mask := range [3]uint8{
 		0b11111011,
 		0b00000001,
+		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -11039,6 +11124,46 @@ func (s *OrganizationHistoryItem) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OrganizationHistoryItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes OrganizationHistoryItemConsortiumRole as json.
+func (s OrganizationHistoryItemConsortiumRole) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes OrganizationHistoryItemConsortiumRole from json.
+func (s *OrganizationHistoryItemConsortiumRole) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode OrganizationHistoryItemConsortiumRole to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch OrganizationHistoryItemConsortiumRole(v) {
+	case OrganizationHistoryItemConsortiumRoleLead:
+		*s = OrganizationHistoryItemConsortiumRoleLead
+	case OrganizationHistoryItemConsortiumRoleMember:
+		*s = OrganizationHistoryItemConsortiumRoleMember
+	default:
+		*s = OrganizationHistoryItemConsortiumRole(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OrganizationHistoryItemConsortiumRole) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OrganizationHistoryItemConsortiumRole) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -11911,6 +12036,18 @@ func (s *OrganizationStatistics) encodeFields(e *jx.Encoder) {
 		e.Float64(s.TotalAwardCny)
 	}
 	{
+		if s.SoloAwardCny.Set {
+			e.FieldStart("solo_award_cny")
+			s.SoloAwardCny.Encode(e)
+		}
+	}
+	{
+		if s.ConsortiumAwardCny.Set {
+			e.FieldStart("consortium_award_cny")
+			s.ConsortiumAwardCny.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("total_budget_cny")
 		e.Float64(s.TotalBudgetCny)
 	}
@@ -11948,7 +12085,7 @@ func (s *OrganizationStatistics) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfOrganizationStatistics = [14]string{
+var jsonFieldsNameOfOrganizationStatistics = [16]string{
 	0:  "mention_count",
 	1:  "distinct_notice_count",
 	2:  "award_count",
@@ -11957,12 +12094,14 @@ var jsonFieldsNameOfOrganizationStatistics = [14]string{
 	5:  "candidate_count",
 	6:  "supplier_count",
 	7:  "total_award_cny",
-	8:  "total_budget_cny",
-	9:  "first_seen_at",
-	10: "last_seen_at",
-	11: "roles_breakdown",
-	12: "top_regions",
-	13: "top_categories",
+	8:  "solo_award_cny",
+	9:  "consortium_award_cny",
+	10: "total_budget_cny",
+	11: "first_seen_at",
+	12: "last_seen_at",
+	13: "roles_breakdown",
+	14: "top_regions",
+	15: "top_categories",
 }
 
 // Decode decodes OrganizationStatistics from json.
@@ -12070,8 +12209,28 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"total_award_cny\"")
 			}
+		case "solo_award_cny":
+			if err := func() error {
+				s.SoloAwardCny.Reset()
+				if err := s.SoloAwardCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"solo_award_cny\"")
+			}
+		case "consortium_award_cny":
+			if err := func() error {
+				s.ConsortiumAwardCny.Reset()
+				if err := s.ConsortiumAwardCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_award_cny\"")
+			}
 		case "total_budget_cny":
-			requiredBitSet[1] |= 1 << 0
+			requiredBitSet[1] |= 1 << 2
 			if err := func() error {
 				v, err := d.Float64()
 				s.TotalBudgetCny = float64(v)
@@ -12103,7 +12262,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"last_seen_at\"")
 			}
 		case "roles_breakdown":
-			requiredBitSet[1] |= 1 << 3
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
 				if err := s.RolesBreakdown.Decode(d); err != nil {
 					return err
@@ -12113,7 +12272,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"roles_breakdown\"")
 			}
 		case "top_regions":
-			requiredBitSet[1] |= 1 << 4
+			requiredBitSet[1] |= 1 << 6
 			if err := func() error {
 				s.TopRegions = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -12133,7 +12292,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"top_regions\"")
 			}
 		case "top_categories":
-			requiredBitSet[1] |= 1 << 5
+			requiredBitSet[1] |= 1 << 7
 			if err := func() error {
 				s.TopCategories = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -12163,7 +12322,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b11111111,
-		0b00111001,
+		0b11100100,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -13375,6 +13534,8 @@ func (s *RelatedProjectItemRelationType) Decode(d *jx.Decoder) error {
 		*s = RelatedProjectItemRelationTypeSiblingScope
 	case RelatedProjectItemRelationTypeSameApprovalCode:
 		*s = RelatedProjectItemRelationTypeSameApprovalCode
+	case RelatedProjectItemRelationTypeSameCluster:
+		*s = RelatedProjectItemRelationTypeSameCluster
 	default:
 		*s = RelatedProjectItemRelationType(v)
 	}

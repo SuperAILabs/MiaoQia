@@ -1806,3 +1806,123 @@ func TestWave16BGatewayHygieneAndConsortiumGuards(t *testing.T) {
 		t.Fatalf("expected tender consortium_terms preserved and award roster skipped, got %+v", elig.Items[0])
 	}
 }
+
+func TestWave16CSummaryParityAndConsortiumDossier(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_w16c")
+	obj := api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"}
+
+	// 1. Project summary emits notice_count and candidate_rank1_amount_cny when award_amount is absent.
+	f.versions[ntc1] = []map[string]any{{
+		"id": ntc1, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"notice_type": "candidate",
+		"title":       text("某医院CT设备中标候选人公示"),
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"bid_results": []any{
+				map[string]any{
+					"stage":  "candidate",
+					"rank":   1,
+					"bidder": map[string]any{"name_raw": "甲候选供应商有限公司"},
+					"price":  map[string]any{"value": "2480000", "currency": "CNY"},
+				},
+			},
+		}},
+	}}
+	f.versions[ntc2] = []map[string]any{{
+		"id": ntc2, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"notice_type": "tender",
+		"title":       text("某医院CT设备招标公告"),
+		"rights_tags": []any{"public:sichuan-ggzy"},
+	}}
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"stage": "candidate_listed", "title": text("某医院CT设备采购项目"),
+		"buyer":       map[string]any{"name_raw": "某市人民医院"},
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"notice_ids":  []any{ntc2, ntc1},
+		"notice_refs": []any{map[string]any{"id": ntc2, "version": 1}, map[string]any{"id": ntc1, "version": 1}},
+	}}
+	sum, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || sum.Status != "ok" || len(sum.Items) != 1 {
+		t.Fatalf("summary failed: %+v err=%v", sum, err)
+	}
+	if sum.Items[0]["notice_count"] != 2 {
+		t.Fatalf("expected summary notice_count=2, got %+v", sum.Items[0]["notice_count"])
+	}
+	if sum.Items[0]["candidate_rank1_amount_cny"] != 2480000.0 {
+		t.Fatalf("expected candidate_rank1_amount_cny=2480000, got %+v", sum.Items[0]["candidate_rank1_amount_cny"])
+	}
+
+	// 2. Organization won_history and statistics propagate consortium attribution and solo/consortium breakdown.
+	orgID := "org_01W16CCCCCCCCCCCCCCCCCCC99"
+	f.orgEnabled = true
+	f.orgDossiers = map[string]func(body map[string]any) (int, any){
+		orgID: func(body map[string]any) (int, any) {
+			sec, _ := body["section"].(string)
+			resp := map[string]any{
+				"basis":              body["basis"],
+				"org_id":             orgID,
+				"requested_org_id":   orgID,
+				"name":               "联合中标测试工程股份有限公司",
+				"identity_basis":     "uscc",
+				"registry_confirmed": false,
+				"source_coverage":    "public_procurement_notice",
+				"rights_tags":        []string{"public:sichuan-ggzy"},
+			}
+			switch sec {
+			case "won_history":
+				resp["history_items"] = []any{
+					map[string]any{
+						"notice_id":               ntc1,
+						"notice_version":          1,
+						"role":                    "consortium_member",
+						"title":                   "某机场弱电联合体中标公告",
+						"notice_type":             "award",
+						"source_id":               "sichuan-ggzy",
+						"evidence_ref":            "ev_01JAAAAAAAAAAAAAAAAAAAAAAA",
+						"observed_at":             t1.Format(time.RFC3339),
+						"award_amount_cny":        600000.0,
+						"is_consortium":           true,
+						"consortium_role":         "member",
+						"consortium_member_count": 2,
+					},
+				}
+			case "statistics":
+				resp["statistics"] = map[string]any{
+					"mention_count":         3,
+					"distinct_notice_count": 3,
+					"award_count":           2,
+					"buyer_count":           0,
+					"agency_count":          0,
+					"candidate_count":       0,
+					"supplier_count":        0,
+					"total_award_cny":       1000000.0,
+					"solo_award_cny":        400000.0,
+					"consortium_award_cny":  600000.0,
+					"total_budget_cny":      0.0,
+					"roles_breakdown":       map[string]any{"winner": 1, "consortium_member": 1},
+					"top_regions":           []string{"510100"},
+					"top_categories":        []string{},
+				}
+			}
+			return 200, resp
+		},
+	}
+	orgObj := api.Object{ID: orgID, Type: "organization", InfoDomain: "INF-ORG"}
+	wonSec, err := p.Section(ctx, api.SectionRequest{Object: orgObj, Section: "won_history", Basis: current, Limit: 20})
+	if err != nil || wonSec.Status != "ok" || len(wonSec.Items) != 1 {
+		t.Fatalf("org won_history failed: %+v err=%v", wonSec, err)
+	}
+	if wonSec.Items[0]["is_consortium"] != true || wonSec.Items[0]["consortium_role"] != "member" || wonSec.Items[0]["consortium_member_count"] != 2 {
+		t.Fatalf("expected consortium fields in won_history, got %+v", wonSec.Items[0])
+	}
+	statsSec, err := p.Section(ctx, api.SectionRequest{Object: orgObj, Section: "statistics", Basis: current, Limit: 20})
+	if err != nil || statsSec.Status != "ok" || len(statsSec.Items) != 1 {
+		t.Fatalf("org statistics failed: %+v err=%v", statsSec, err)
+	}
+	if statsSec.Items[0]["solo_award_cny"] != 400000.0 || statsSec.Items[0]["consortium_award_cny"] != 600000.0 || statsSec.Items[0]["total_award_cny"] != 1000000.0 {
+		t.Fatalf("expected solo+consortium award breakdown, got %+v", statsSec.Items[0])
+	}
+}

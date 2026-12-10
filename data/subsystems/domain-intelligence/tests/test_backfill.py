@@ -397,3 +397,84 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane, mon
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"
     (proj_after,) = _projects(plane)
     assert proj_after["stage"] == "awarded"
+
+
+def test_wave16c_consolidate_split_projects_append_only_real_pg(plane):
+    """Wave 16C: consolidate_split_projects merges same-(source_id, scope) split pp_ projects inside a cluster via append-only resolutions & aliases."""
+    from miaoqia.domain_intelligence.application.backfill import consolidate_split_projects
+    from miaoqia.domain_intelligence.application.clusters import cluster_notice
+    from miaoqia.kernel import ids
+    from test_projects import _materialize, _revisions
+
+    tender, award = _revisions(plane)
+    t_f = copy.deepcopy(list(tender.facts))
+    t_f[0]["project_code"]["value"] = "W16C-CONS-T"
+    t_f[0]["title"]["value"] = "安徽某医院MRI设备采购及配套服务招标公告"
+    t_f[0]["buyer"]["name_raw"] = "某省级人民医院"
+    t_f[0]["published_at"] = {"value": "2026-08-01T08:00:00Z", "precision": "second", "prov": t_f[0]["title"]["prov"]}
+    rev_t = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="w16c-cons-t", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(t_f),
+    )
+
+    a_f = copy.deepcopy(list(award.facts))
+    a_f[0]["project_code"]["value"] = "W16C-CONS-A-COMPLETELY-DIFFERENT-CODE"
+    a_f[0]["title"]["value"] = "安徽某医院MRI设备采购及配套服务结果公告"
+    a_f[0]["buyer"]["name_raw"] = "完全不同的代建单位甲"  # Force initial split into 2 distinct pp_ projects
+    a_f[0]["published_at"] = {"value": "2026-10-01T08:00:00Z", "precision": "second", "prov": a_f[0]["title"]["prov"]}
+    rev_a = dataclasses.replace(
+        award, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="w16c-cons-a", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(a_f),
+    )
+
+    f_t = _materialize(plane, rev_t)[0]
+    f_a = _materialize(plane, rev_a)[0]
+    projs_before = _projects(plane)
+    assert len(projs_before) == 2
+
+    # Put both notices into a shared cluster manually (simulating post-ingestion clustering / consolidation candidate)
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        cid = ids.new("pcl")
+        conn.execute(text("""
+            INSERT INTO dom_project_clusters (cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id, cluster_stage)
+            VALUES (:cid, :ck, 'main', '34', true, 2, :rep, 'awarded')
+        """), {"cid": cid, "ck": f"test:{cid}", "rep": f_a["id"]})
+        conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"), {"fids": [f_t["id"], f_a["id"]]})
+        conn.execute(text("""
+            INSERT INTO dom_project_cluster_members (cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup)
+            VALUES (:cid, :ft, 'anhui-ggzy-construction', 3, 'same_source_stage_dual_code', 0.91, false),
+                   (:cid, :fa, 'anhui-ggzy-construction', 3, 'same_source_stage_dual_code', 0.91, false)
+        """), {"cid": cid, "ft": f_t["id"], "fa": f_a["id"]})
+
+    ext_reader = types.SimpleNamespace(
+        revision=lambda ref: {rev_t.id: rev_t, rev_a.id: rev_a}.get(ref) or plane[3].extractions.revision(ref)
+    )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        dry = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=True)
+        assert dry["eligible_groups"] == 1 and dry["moved_notices"] == 1
+        assert dry["consolidated_projects"] == 1
+        live = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=False)
+        assert live["moved_notices"] == 1
+        again = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=False)
+        assert again["moved_notices"] == 0
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        cur_pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [f_t["id"], f_a["id"]]},
+        ).scalars().all()
+        assert len(cur_pids) == 1
+        target_pid = cur_pids[0]
+        ck_pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_notice_canonical_keys WHERE fact_id = ANY(:fids)"),
+            {"fids": [f_t["id"], f_a["id"]]},
+        ).scalars().all()
+        assert ck_pids == [target_pid]
+        res_rows = conn.execute(
+            text("SELECT status, project_id, rule_version FROM dom_notice_link_resolutions WHERE project_id = :t AND rule_version LIKE '%:consolidate:%'"),
+            {"t": target_pid},
+        ).all()
+        assert len(res_rows) == 1 and res_rows[0][0] == "confirmed"
+        proj_fact = [p for p in _projects(plane) if p["id"] == target_pid][0]
+        assert set(proj_fact["notice_ids"]) == {f_t["id"], f_a["id"]}
+        assert proj_fact["stage"] == "awarded"

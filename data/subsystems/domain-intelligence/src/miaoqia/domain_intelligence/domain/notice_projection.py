@@ -621,16 +621,53 @@ _ORG_KEYWORD_SUFFIXES = ("医院", "大学", "学院", "局", "委", "办", "政
 def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
     names: list[str] = []
     seen: set[str] = set()
-    for field in ("buyer", "agency", "project_owner"):
-        org = fact.get(field)
+
+    def _add_org_variants(org: object) -> None:
         if not isinstance(org, dict):
+            return
+        raw = org.get("name_raw")
+        candidates: list[str] = []
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(raw.strip())
+            cleaned = _canon.clean_org_name(raw)
+            if cleaned:
+                candidates.append(cleaned)
+                for alias in _canon.expand_org_aliases(cleaned):
+                    candidates.append(alias)
+        safe = _safe_buyer_name(org)
+        if safe:
+            candidates.append(safe)
+        for cand in candidates:
+            s = cand.strip()
+            if len(s) >= 4 and s not in seen:
+                seen.add(s)
+                names.append(s)
+
+    for field in ("buyer", "agency", "project_owner", "single_source_supplier"):
+        _add_org_variants(fact.get(field))
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
             continue
-        for cand in (org.get("name_raw"), _safe_buyer_name(org)):
-            if isinstance(cand, str):
-                s = cand.strip()
-                if len(s) >= 4 and s not in seen:
-                    seen.add(s)
-                    names.append(s)
+        for br in lot.get("bid_results") or []:
+            if not isinstance(br, dict):
+                continue
+            _add_org_variants(br.get("bidder"))
+            for cm in br.get("consortium_members") or []:
+                _add_org_variants(cm)
+        for win in lot.get("winners") or []:
+            if isinstance(win, dict):
+                _add_org_variants(win.get("bidder"))
+                for cm in win.get("consortium_members") or []:
+                    _add_org_variants(cm)
+        for cand_b in lot.get("candidates") or []:
+            if isinstance(cand_b, dict):
+                _add_org_variants(cand_b.get("bidder"))
+                for cm in cand_b.get("consortium_members") or []:
+                    _add_org_variants(cm)
+    contract = fact.get("contract")
+    if isinstance(contract, dict):
+        _add_org_variants(contract.get("supplier"))
+
     names.sort(key=len, reverse=True)
     return tuple(names)
 
@@ -739,6 +776,9 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             raw_model_parts.append(model_val)
         if brand_val:
             raw_brand_parts.extend(_split_brands_safe(brand_val))
+        mfr_obj = item.get("manufacturer")
+        if isinstance(mfr_obj, dict) and isinstance(mfr_obj.get("name_raw"), str) and mfr_obj["name_raw"].strip():
+            raw_brand_parts.extend(_split_brands_safe(mfr_obj["name_raw"].strip()))
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
@@ -911,10 +951,6 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         return fitted
 
     org_mask_names = _collect_brand_mask_orgs(fact)
-    search_kw_values = [
-        sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
-        if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
-    ]
     is_medical = "medical_equipment" in categories
     masked_title = _mask_org_names(title_str, org_mask_names)
     if masked_title.strip():
@@ -939,19 +975,11 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     for m_val in raw_model_parts:
         for parent in _canon.extract_brands_from_text(m_val, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-    for kw_text in search_kw_values:
-        if _is_org_brand_keyword(kw_text, org_mask_names):
-            continue
-        for parent in _canon.extract_brands_from_text(kw_text, is_medical=is_medical, strong_only=False):
-            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-    brief_text = ""
-    brief_obj = fact.get("decision_brief")
-    if isinstance(brief_obj, dict) and isinstance(brief_obj.get("summary"), str):
-        brief_text = brief_obj["summary"].strip()
-    masked_brief = _mask_org_names(brief_text, org_mask_names)
-    if masked_brief.strip():
-        for parent in _canon.extract_brands_from_text(masked_brief, is_medical=is_medical, strong_only=True):
-            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    # Wave 16C: search_keywords and decision_brief remain searchable via query.text and NEVER enter brands.
+    search_kw_values = [
+        sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
+        if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
+    ]
     if not is_medical and "富士施乐" in brands and "富士" in brands:
         brands = [b for b in brands if b != "富士"]
 
@@ -1273,6 +1301,8 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
 
 
 def _instant_dt(obj: object) -> datetime | None:
+    if isinstance(obj, datetime):
+        return obj if obj.tzinfo is not None else obj.replace(tzinfo=timezone.utc)
     if isinstance(obj, dict):
         v = obj.get("value")
         if isinstance(v, str) and v.strip():

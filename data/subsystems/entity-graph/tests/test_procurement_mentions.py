@@ -1104,3 +1104,30 @@ def test_wave15b_candidate_consortium_member_role():
     assert role_by_name["中移建设有限公司"] == "candidate"
     assert role_by_name["联合中标成员公司C"] == "consortium_member"
 
+
+def test_wave16c_multi_org_winner_splits_lead_vs_consortium_member():
+    """Wave 16C: multi-org winner bidder string assigns role='winner' to lead and role='consortium_member' to members."""
+    from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+
+    prov = {"evidence_ref": "ev_" + "2" * 26, "confidence": 0.95, "method": "rule"}
+    fact = {
+        "id": "ntc_" + "2" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "observed_at": "2026-11-05T08:00:00Z",
+        "recorded_at": "2026-11-05T08:00:00Z",
+        "title": {"value": "某EPC总承包项目中标结果公告", "prov": prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "牵头人：润建股份有限公司（成员：河南华兴勘测设计有限公司）", "prov": prov},
+            }],
+        }],
+    }
+    mentions = extract_procurement_org_mentions(fact, source_id="anhui-ggzy-construction")
+    role_by_name = {m.name_raw: m.role for m in mentions}
+    assert role_by_name["润建股份有限公司"] == "winner"
+    assert role_by_name["河南华兴勘测设计有限公司"] == "consortium_member"
+

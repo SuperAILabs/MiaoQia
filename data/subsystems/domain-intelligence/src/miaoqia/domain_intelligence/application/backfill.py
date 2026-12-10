@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import re
 
 from sqlalchemy import text
 
 from miaoqia.contracts import models
+from miaoqia.sdk.fingerprint import classify_project_scope, extract_subproject_or_lot_token, normalize_project_code
 
 from .source import validate_source
-from ..domain.notice_projection import has_junk_project_code
+from ..domain.notice_projection import extract_search_metadata_fields, has_junk_project_code
 from ..domain.versions import META
+from .clusters import _cluster_tables_ready
 from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
 from .projects import (
@@ -18,9 +21,13 @@ from .projects import (
     _active_round_members_for,
     _build_project_body,
     _emit,
+    _is_project_compatible_for_stitch,
     _member_order_dt,
+    _no_conflicting_uscc,
+    _project_key_aliases_ready,
     _selected_title_member,
     _sync_notices_current_project,
+    _valid_project_code_obj,
     _write_project,
     aggregate_notice,
     lock_identities,
@@ -383,4 +390,275 @@ def refresh_projects(
         "updated": updated,
         "stage_changed": stage_changed,
         "last_project_id": cursor,
+    }
+
+
+def consolidate_split_projects(
+    database,
+    extractions,
+    *,
+    batch_size: int = 200,
+    limit: int = 0,
+    after: str = "",
+    dry_run: bool = False,
+) -> dict:
+    """Append-only consolidation of same-(source_id, scope) split pp_projects within a single cluster.
+
+    Writes new rule_version rows to dom_notice_link_resolutions / dom_project_key_aliases (never UPDATE/DELETE)
+    and re-materializes the elected canonical pp_ project + dom_proc_notices_current / dom_notice_canonical_keys.
+    """
+    if not 1 <= batch_size <= 500:
+        raise ValueError("batch_size must be in 1..500")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+    if after and not re.fullmatch(r"pcl_[0-9A-HJKMNP-TV-Z]{26}", after):
+        raise ValueError("after must be a valid pcl_ id")
+
+    scanned_clusters = 0
+    eligible_groups = 0
+    consolidated_projects = 0
+    moved_notices = 0
+    cursor = after
+
+    while limit == 0 or scanned_clusters < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
+        with database.tx() as conn:
+            if not _cluster_tables_ready(conn):
+                break
+            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
+            # Scan clusters whose members from the same (source_id, scope) span >=2 distinct project_ids
+            split_clusters = conn.execute(
+                text("""
+                    WITH split_cids AS (
+                        SELECT k.source_id, k.scope, m.cluster_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        WHERE m.cluster_id COLLATE "C" > :after
+                          AND k.project_id IS NOT NULL
+                        GROUP BY k.source_id, k.scope, m.cluster_id
+                        HAVING count(DISTINCT k.project_id) >= 2
+                    )
+                    SELECT cluster_id
+                    FROM split_cids
+                    GROUP BY cluster_id
+                    ORDER BY cluster_id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": cursor, "lim": fetch},
+            ).scalars().all()
+            if not split_clusters:
+                break
+            scanned_clusters += len(split_clusters)
+            cursor = split_clusters[-1]
+
+            member_rows = conn.execute(
+                text("""
+                    SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, k.project_id,
+                           k.effective_pub_at, k.subproject_token,
+                           df.current_version AS notice_version, mv.content AS notice_content
+                    FROM dom_project_cluster_members m
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = k.fact_id
+                    JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    WHERE m.cluster_id = ANY(:cids)
+                      AND k.project_id IS NOT NULL
+                """),
+                {"cids": list(split_clusters)},
+            ).mappings().all()
+
+        # Group by (cluster_id, source_id, scope)
+        groups: dict[tuple[str, str, str], list] = {}
+        for mr in member_rows:
+            groups.setdefault((mr["cluster_id"], mr["source_id"], mr["scope"]), []).append(mr)
+
+        for (cid, src_id, scope), rows in sorted(groups.items()):
+            distinct_pids = sorted({r["project_id"] for r in rows if r["project_id"]})
+            if len(distinct_pids) < 2:
+                continue
+            eligible_groups += 1
+
+            # Load current pp_ facts and counts to elect canonical target_pid deterministically
+            with database.tx() as conn:
+                pids_sorted = sorted(distinct_pids)
+                for p in pids_sorted:
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + p})
+                pp_meta: dict[str, dict] = {}
+                for p in pids_sorted:
+                    pf = fact_version(conn, p)
+                    if pf is not None:
+                        pp_meta[p] = pf
+                if len(pp_meta) < 2:
+                    continue
+
+                rows_by_pid: dict[str, list] = {}
+                for r in rows:
+                    if r["project_id"] in pp_meta:
+                        rows_by_pid.setdefault(r["project_id"], []).append(r)
+                if len(rows_by_pid) < 2:
+                    continue
+
+                def _pid_rank(p: str) -> tuple:
+                    pf = pp_meta[p]
+                    prows = rows_by_pid[p]
+                    has_code = 1 if _valid_project_code_obj(pf.get("project_code")) is not None else 0
+                    earliest = min((r["effective_pub_at"] for r in prows if r["effective_pub_at"] is not None), default=datetime.max.replace(tzinfo=timezone.utc))
+                    # Lowest rank is best when negated where larger=better: most members, has_code, earliest pub_at, smallest id
+                    return (-len(prows), -has_code, earliest, p)
+
+                target_pid = min(rows_by_pid.keys(), key=_pid_rank)
+                target_prev = pp_meta[target_pid]
+                target_proj_row = conn.execute(
+                    text("SELECT source_id, source_key FROM dom_facts WHERE id = :p"),
+                    {"p": target_pid},
+                ).first()
+                if target_proj_row is None:
+                    continue
+                target_members = list(
+                    conn.execute(
+                        text("""
+                            SELECT mv.content
+                            FROM dom_project_dependencies d
+                            JOIN dom_facts mf ON mf.id = d.notice_id
+                            JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+                            WHERE d.project_id = :pid AND d.project_version = :ver
+                        """),
+                        {"pid": target_pid, "ver": target_prev["version"]},
+                    ).scalars().all()
+                )
+                target_member_ids = {m["id"] for m in target_members if isinstance(m, dict) and isinstance(m.get("id"), str)}
+                target_meta = extract_search_metadata_fields(target_prev)
+                t_bgt = target_meta.get("budget_cny")
+
+                to_move: list[dict] = []
+                moved_from_pids: set[str] = set()
+                for src_pid, prows in sorted(rows_by_pid.items()):
+                    if src_pid == target_pid:
+                        continue
+                    for r in prows:
+                        nc = r["notice_content"]
+                        if not isinstance(nc, dict) or nc.get("id") in target_member_ids:
+                            continue
+                        n_title = ((nc.get("title") or {}).get("value") or "").strip()
+                        raw_c = ((nc.get("project_code") or {}).get("value") or (nc.get("notice_code") or {}).get("value") or "").strip()
+                        c_norm, _, sub_tok, _ = normalize_project_code(raw_c)
+                        n_sub = r["subproject_token"] or sub_tok or extract_subproject_or_lot_token(c_norm, n_title)
+                        if not _no_conflicting_uscc(conn, target_pid, nc):
+                            continue
+                        if not _is_project_compatible_for_stitch(
+                            target_prev, nc, notice_scope=scope, notice_sub=n_sub, max_days=365.0,
+                        ):
+                            continue
+                        n_meta = extract_search_metadata_fields(nc)
+                        n_bgt = n_meta.get("budget_cny")
+                        if isinstance(t_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and t_bgt > 0 and n_bgt > 0:
+                            if max(t_bgt, n_bgt) / min(t_bgt, n_bgt) > 2.5:
+                                continue
+                        to_move.append(r)
+                        moved_from_pids.add(src_pid)
+
+                if not to_move:
+                    continue
+                if dry_run:
+                    consolidated_projects += len(moved_from_pids)
+                    moved_notices += len(to_move)
+                    continue
+
+                consolidated_rule = f"{RULE}:consolidate:{target_pid}"
+                moved_fact_ids: list[str] = []
+                for r in to_move:
+                    nc = r["notice_content"]
+                    nid = nc["id"]
+                    nver = int(nc["version"])
+                    if has_res:
+                        conn.execute(
+                            text("""
+                                INSERT INTO dom_notice_link_resolutions
+                                    (notice_id, notice_version, rule_version, project_id, status, reason)
+                                VALUES (:n, :v, :r, :p, 'confirmed', CAST(:reason AS jsonb))
+                                ON CONFLICT (notice_id, notice_version, rule_version) DO NOTHING
+                            """),
+                            {
+                                "n": nid,
+                                "v": nver,
+                                "r": consolidated_rule,
+                                "p": target_pid,
+                                "reason": json.dumps(
+                                    {
+                                        "rule": "consolidate_split_projects",
+                                        "from_project_id": r["project_id"],
+                                        "cluster_id": cid,
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            },
+                        )
+                    target_members.append(nc)
+                    target_member_ids.add(nid)
+                    moved_fact_ids.append(nid)
+
+                # Record append-only dom_project_key_aliases for moved src_pid keys so future notices also land on target_pid
+                if _project_key_aliases_ready(conn):
+                    old_keys = conn.execute(
+                        text("""
+                            SELECT namespace, buyer_key, project_code
+                            FROM dom_project_keys
+                            WHERE project_id = ANY(:spids)
+                        """),
+                        {"spids": sorted(moved_from_pids)},
+                    ).all()
+                    for ok_row in old_keys:
+                        conn.execute(
+                            text("""
+                                INSERT INTO dom_project_key_aliases (namespace, buyer_key, project_code, project_id, rule_version)
+                                VALUES (:n, :b, :c, :p, :r)
+                                ON CONFLICT (namespace, buyer_key, project_code) DO NOTHING
+                            """),
+                            {
+                                "n": ok_row.namespace,
+                                "b": ok_row.buyer_key,
+                                "c": ok_row.project_code,
+                                "p": target_pid,
+                                "r": consolidated_rule,
+                            },
+                        )
+
+                ordered = sorted(
+                    target_members,
+                    key=lambda m: (_member_order_dt(m) or datetime.max.replace(tzinfo=timezone.utc), m["id"]),
+                )
+                _, round_members = _active_round_members_for(ordered)
+                selected = _selected_title_member(round_members)
+                rev_holder = selected if isinstance(selected.get("revision_ref"), str) else next(
+                    (m for m in ordered if isinstance(m.get("revision_ref"), str)),
+                    None,
+                )
+                rev = extractions.revision(rev_holder["revision_ref"]) if rev_holder is not None else None
+                active_project = target_prev
+                if rev is not None and selected is not None:
+                    written = _write_project(
+                        conn, rev, selected, target_pid, target_members, target_prev,
+                        target_proj_row.source_id, target_proj_row.source_key,
+                    )
+                    if written is not None:
+                        active_project = written
+                _sync_notices_current_project(conn, target_pid, active_project, members=target_members)
+                conn.execute(
+                    text("""
+                        UPDATE dom_notice_canonical_keys
+                        SET project_id = :tpid, updated_at = now()
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"tpid": target_pid, "fids": moved_fact_ids},
+                )
+                consolidated_projects += len(moved_from_pids)
+                moved_notices += len(moved_fact_ids)
+
+    return {
+        "rule": RULE,
+        "dry_run": dry_run,
+        "scanned_clusters": scanned_clusters,
+        "eligible_groups": eligible_groups,
+        "consolidated_projects": consolidated_projects,
+        "moved_notices": moved_notices,
+        "last_cluster_id": cursor,
     }

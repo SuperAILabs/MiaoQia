@@ -957,7 +957,7 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     meta_4b = search_projection._metadata(fact_4b)
     assert meta_4b["observed_at"] == "2026-12-03T04:00:00Z"
     assert meta_4b["candidates"] == ["候选甲公司", "候选乙公司"]
-    assert meta_4b["brands"] == ["联塑", "壳牌", "华为", "新华三", "迈瑞"]
+    assert meta_4b["brands"] == ["联塑", "壳牌", "华为"]
     assert "GE" not in meta_4b["brands"]
     for geo in ("北京", "深圳", "广东"):
         assert geo not in meta_4b["brands"]
@@ -1006,7 +1006,7 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
         "title": {"value": "迈瑞彩超设备采购项目"},
         "decision_brief": {"summary": "拟采用海康威视及超聚变方案完成园区与影像中心建设。"},
     }
-    assert extract_search_metadata_fields(strong_brief)["brands"] == ["迈瑞", "海康威视", "超聚变"]
+    assert extract_search_metadata_fields(strong_brief)["brands"] == ["迈瑞"]
 
 
 def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, monkeypatch):
@@ -1454,7 +1454,7 @@ def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg
         assert mut_h["project_stage"] == "awarded"
         assert mut_a["is_cluster_rep"] is True
         assert mut_h["is_cluster_rep"] is False
-        assert mut_h["project_notice_count"] == 2
+        assert mut_h["project_notice_count"] == 1
 
         # When ONLY hefei is approved -> keeps its own opaque pcl_ key WITHOUT unapproved anhui stage/count leak!
         only_hefei_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer"])))
@@ -1822,11 +1822,21 @@ def test_wave10a_losing_bidder_hygiene_brands_categories_and_spaced_money():
         "version": 1,
         "notice_type": "award",
         "title": {"value": "某委关于硒鼓的网上超市采购项目成交公告"},
-        "search_keywords": [{"keyword": "富士施乐"}, {"keyword": "富士胶片"}, {"keyword": "惠普"}],
+        "search_keywords": [{"keyword": "超聚变"}],
+        "lots": [{
+            "lot_key": "1",
+            "items": [
+                {"name": {"value": "硒鼓"}, "brand_required": {"value": "富士施乐"}},
+                {"name": {"value": "胶片"}, "brand_required": {"value": "富士胶片"}},
+                {"name": {"value": "打印机"}, "brand_required": {"value": "惠普"}},
+            ],
+        }],
         "observed_at": "2026-12-07T00:00:00Z",
         "recorded_at": "2026-12-07T00:00:00Z",
     }
-    assert extract_search_metadata_fields(toner_fact)["brands"] == ["富士施乐", "惠普"]
+    toner_meta = extract_search_metadata_fields(toner_fact)
+    assert toner_meta["brands"] == ["富士施乐", "惠普"]
+    assert toner_meta["search_keywords"] == ["超聚变"]
 
     # Wave 14A: Apeos/FUJIFILM copier model disambiguation unifies to 富士施乐 without medical 富士 bleed
     apeos_fact = {
@@ -2031,7 +2041,7 @@ def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
         mut_nat = next(m for m in _mutations(all_nat, nat_ev) if m["ref"]["id"] == nat_id)
         assert mut_sc["project_group_key"].startswith("pcl_")
         assert mut_sc["project_group_key"] == mut_nat["project_group_key"]
-        assert mut_sc["project_notice_count"] == 2
+        assert mut_sc["project_notice_count"] == 1
 
         mut_ah = next(m for m in _mutations(all_nat, ah_ev) if m["ref"]["id"] == ah_id)
         mut_hf = next(m for m in _mutations(all_nat, hf_ev) if m["ref"]["id"] == hf_id)
@@ -2645,5 +2655,51 @@ def test_wave15g_export_singleton_check_works_under_column_level_grants(plane, e
             conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}").format(ident))
             conn.execute(sql.SQL("REVOKE USAGE ON SCHEMA public FROM {}").format(ident))
             conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(app_parts.path.lstrip("/")), ident))
+
+
+def test_wave16c_strict_single_tier_brands_org_masking_and_manufacturer():
+    """Wave 16C: brands mask ALL org roles (winner/agency/buyer), harvest manufacturer.name_raw, and never leak search_keywords or decision_brief."""
+    fact_w16c = {
+        "id": "ntc_01W16CBR0000000000000001",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "三星电子医疗有限公司及威高集团代理某医院迈瑞彩超采购项目"},
+        "buyer": {"name_raw": "东软医疗管理学院附属医院"},
+        "agencies": [{"name_raw": "华为技术咨询有限公司"}],
+        "search_keywords": [{"keyword": "奥林巴斯内窥镜"}, {"keyword": "强生吻合器"}],
+        "decision_brief": {"summary": "本项目拟参考海康威视及西门子标准进行验收。"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "items": [{"name": {"value": "彩色多普勒超声诊断仪"}}],
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "三星电子医疗有限公司"},
+                        "awarded_items": [
+                            {
+                                "name": {"value": "监护仪"},
+                                "manufacturer": {"name_raw": "飞利浦(中国)投资有限公司"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "contract": {
+            "items": [
+                {
+                    "name": {"value": "呼吸机"},
+                    "manufacturer": {"name_raw": "GE医疗系统贸易发展(上海)有限公司"},
+                }
+            ]
+        },
+    }
+    meta = search_projection._metadata(fact_w16c)
+    assert set(meta["brands"]) == {"迈瑞", "飞利浦", "GE"}
+    for forbidden in ("三星", "威高", "华为", "东软医疗", "奥林巴斯", "强生", "海康威视", "西门子"):
+        assert forbidden not in meta["brands"]
+    assert "奥林巴斯内窥镜" in meta["search_keywords"]
 
 

@@ -230,6 +230,9 @@ patterns:
   org_punct_split_pattern: "[、/／，,]+"
   org_suffix_split_pattern: "(?:[、/／，,]+|\\s*(?:和|与|及)\\s*)"
   org_dash_split_pattern: "[-—]+"
+  dash_split_entity_end_pattern: "(?:公司|集团|研究院|设计院|研究所|事务所|中心|医院|学院|大学|银行|局|厂|院|所|总院|分院|队|站|馆|社|处|学校|中学|小学|委员会|人民政府|政府|办事处|实验室|茶场|农场|林场|集体经济组织|合作社|分公司|支行|分行|普通合伙|有限合伙|特殊普通合伙)(?:[（(][^（()）]{1,24}[）)])?$"
+  public_institution_end_pattern: "(?:局|委|委员会|厅|署|办|办公室|人民政府|政府|医院|大学|学院|中心|所|站|馆|队|社|处|街道|镇|乡)(?:[（(][^（()）]{1,24}[）)])?$"
+  corp_entity_end_pattern: "(?:公司|集团|企业|合伙)(?:[（(][^（()）]{1,24}[）)])?$"
 
 # Strict 1:1 exact full-name equivalences normalized on write/cleaning (NEVER group abbreviations).
 canonical_write_aliases:
@@ -245,6 +248,19 @@ canonical_write_aliases:
     aliases: [海南电网公司]
   - canonical: 中国建筑第一工程局有限公司
     aliases: ["中国建筑一局(集团)有限公司", "中国建筑一局（集团）有限公司"]
+
+# Prefix canonicalizations applied on write/cleaning and expanded bidirectionally in queries.
+canonical_write_prefix_aliases:
+  - canonical_prefix: 广东电网有限责任公司
+    alias_prefixes: [广东电网公司]
+  - canonical_prefix: 广西电网有限责任公司
+    alias_prefixes: [广西电网公司]
+  - canonical_prefix: 云南电网有限责任公司
+    alias_prefixes: [云南电网公司]
+  - canonical_prefix: 贵州电网有限责任公司
+    alias_prefixes: [贵州电网公司]
+  - canonical_prefix: 海南电网有限责任公司
+    alias_prefixes: [海南电网公司]
 
 # Curated high-frequency central SOE, EPC engineering bureau, and top hospital aliases
 # used for bidirectional query/analytics alias expansion (`ExpandOrgAliases` / `expand_org_aliases`).

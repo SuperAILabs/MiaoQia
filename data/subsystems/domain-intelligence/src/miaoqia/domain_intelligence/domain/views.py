@@ -193,12 +193,16 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
         for parent in _canon.extract_brands_from_text(title_str, is_medical=is_medical, strong_only=True):
             add(parent)
 
-    for item in lot.get("items") or []:
+    def _harvest_item(item: object) -> None:
         if not isinstance(item, dict):
-            continue
+            return
         brand_val = _text_value(item.get("brand_required")) or _text_value(item.get("brand"))
-        if brand_val:
-            for part in _split_brands_safe(brand_val):
+        mfr_obj = item.get("manufacturer")
+        mfr_val = (mfr_obj.get("name_raw") or "").strip() if isinstance(mfr_obj, dict) else ""
+        for raw_b in (brand_val, mfr_val):
+            if not raw_b:
+                continue
+            for part in _split_brands_safe(raw_b):
                 cls = _canon.classify_brand(part, is_medical=is_medical)
                 if cls.tier == "A" and cls.canonical:
                     add(cls.canonical)
@@ -209,22 +213,21 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
         if iname:
             for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
                 add(parent)
-
-    for sk in fact.get("search_keywords") or []:
-        if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip():
-            kw = sk["keyword"].strip()
-            if _is_org_brand_keyword(kw, org_mask_names):
-                continue
-            for parent in _canon.extract_brands_from_text(kw, is_medical=is_medical, strong_only=False):
+        mname = _text_value(item.get("model_required")) or _text_value(item.get("model"))
+        if mname:
+            for parent in _canon.extract_brands_from_text(mname, is_medical=is_medical, strong_only=True):
                 add(parent)
 
-    brief_summary = ""
-    if isinstance(fact.get("decision_brief"), dict) and isinstance(fact["decision_brief"].get("summary"), str):
-        brief_summary = fact["decision_brief"]["summary"].strip()
-    masked_brief = _mask_org_names(brief_summary, org_mask_names)
-    if masked_brief.strip():
-        for parent in _canon.extract_brands_from_text(masked_brief, is_medical=is_medical, strong_only=True):
-            add(parent)
+    for item in lot.get("items") or []:
+        _harvest_item(item)
+    for br in lot.get("bid_results") or []:
+        if isinstance(br, dict):
+            for aitem in br.get("awarded_items") or []:
+                _harvest_item(aitem)
+    for win in lot.get("winners") or []:
+        if isinstance(win, dict):
+            for aitem in win.get("awarded_items") or []:
+                _harvest_item(aitem)
 
     return brands
 

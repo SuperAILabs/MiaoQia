@@ -296,7 +296,7 @@ components:
       required: [project_id, relation_type, scope, title, stage, rights_tags]
       properties:
         project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
-        relation_type: {type: string, enum: [parent_main, child_ancillary, sibling_scope, same_approval_code]}
+        relation_type: {type: string, enum: [parent_main, child_ancillary, sibling_scope, same_approval_code, same_cluster]}
         scope: {type: string, minLength: 1, maxLength: 64}
         title: {type: string, minLength: 1, maxLength: 512}
         stage: {type: string, minLength: 1, maxLength: 64}
@@ -773,6 +773,9 @@ components:
         categories:
           type: array
           items: *nonempty
+        is_consortium: {type: boolean}
+        consortium_role: {type: string, enum: [lead, member]}
+        consortium_member_count: {type: integer, minimum: 1}
     OrganizationSuppliedBrand:
       type: object
       additionalProperties: false
@@ -811,6 +814,8 @@ components:
         candidate_count: {type: integer, format: int64, minimum: 0}
         supplier_count: {type: integer, format: int64, minimum: 0}
         total_award_cny: {type: number, minimum: 0}
+        solo_award_cny: {type: number, minimum: 0}
+        consortium_award_cny: {type: number, minimum: 0}
         total_budget_cny: {type: number, minimum: 0}
         first_seen_at: {type: string, format: date-time}
         last_seen_at: {type: string, format: date-time}

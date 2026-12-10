@@ -8,6 +8,7 @@ from miaoqia import evidence
 from miaoqia.domain_intelligence.api import NAME
 from miaoqia.domain_intelligence.application.backfill import (
     backfill,
+    consolidate_split_projects,
     refresh_current_notices,
     refresh_projects,
     relink_pending_notices,
@@ -22,15 +23,23 @@ def main(argv=None):
     parser.add_argument("--relink-pending", action="store_true", help="按当前项目聚合规则重评估所有待归属公告")
     parser.add_argument("--refresh-projects", action="store_true", help="按当前规则无Token重评估已有pp_项目阶段、主标题和成员版本")
     parser.add_argument("--refresh-current-notices", action="store_true", help="按当前dom_fact_versions零Token刷新dom_proc_notices_current")
+    parser.add_argument("--consolidate-splits", action="store_true", help="按簇内同源同范围同项目规则无Token合并分裂pp_项目")
+    parser.add_argument("--dry-run", action="store_true", help="仅预演统计，不落库（用于--consolidate-splits）")
     parser.add_argument("--batch-size", type=int, default=250, help="批大小")
     parser.add_argument("--limit", type=int, default=0, help="最多扫描条数（0表示全量扫描）")
     parser.add_argument("--after", default="", help="断点起始标识")
     args = parser.parse_args(argv)
     mode_count = sum(
-        bool(x) for x in (args.relink_pending, args.refresh_projects, args.refresh_current_notices, args.notice_ids)
+        bool(x) for x in (
+            args.relink_pending,
+            args.refresh_projects,
+            args.refresh_current_notices,
+            args.consolidate_splits,
+            args.notice_ids,
+        )
     )
     if mode_count != 1:
-        parser.error("必须且只能指定一种模式：notice_ids、--relink-pending、--refresh-projects 或 --refresh-current-notices")
+        parser.error("必须且只能指定一种模式：notice_ids、--relink-pending、--refresh-projects、--refresh-current-notices 或 --consolidate-splits")
     dom_dsn = os.environ.get(env_key(NAME, "DB_DSN"))
     evd_dsn = os.environ.get(env_key("evidence", "DB_DSN"))
     if not dom_dsn or (not args.refresh_current_notices and not evd_dsn):
@@ -51,6 +60,15 @@ def main(argv=None):
             elif args.refresh_current_notices:
                 results = refresh_current_notices(
                     database, batch_size=args.batch_size, limit=args.limit, after=args.after,
+                )
+            elif args.consolidate_splits:
+                results = consolidate_split_projects(
+                    database,
+                    reader,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    after=args.after,
+                    dry_run=args.dry_run,
                 )
             else:
                 results = backfill(database, reader, args.notice_ids)

@@ -406,15 +406,19 @@ def test_regions_counties_defaults_uscc_and_junk_org():
         ),
         (
             "阜阳市重点工程建设管理处,阜阳市颍州区城市管理局（阜阳市颍州区城市管理行政执法局）",
-            ["阜阳市重点工程建设管理处", "阜阳市颍州区城市管理局", "阜阳市颍州区城市管理行政执法局"],
+            ["阜阳市重点工程建设管理处", "阜阳市颍州区城市管理局(阜阳市颍州区城市管理行政执法局)"],
         ),
         (
             "安徽省不动产登记中心（安徽省国土资源储备发展中心）和安徽建筑大学联合体",
-            ["安徽省不动产登记中心", "安徽省国土资源储备发展中心", "安徽建筑大学"],
+            ["安徽省不动产登记中心(安徽省国土资源储备发展中心)", "安徽建筑大学"],
         ),
         (
             "天长市农业农村局（天长市乡村振兴局）、天长市石梁镇人民政府",
-            ["天长市农业农村局", "天长市乡村振兴局", "天长市石梁镇人民政府"],
+            ["天长市农业农村局(天长市乡村振兴局)", "天长市石梁镇人民政府"],
+        ),
+        (
+            "甲建筑工程有限公司（乙勘察设计有限公司）",
+            ["甲建筑工程有限公司", "乙勘察设计有限公司"],
         ),
     ]
     for raw_mixed, want_parts in mixed_cases:
@@ -439,3 +443,22 @@ def test_regions_counties_defaults_uscc_and_junk_org():
     ):
         assert clean_org_name(legit_dept) == legit_dept
         assert split_consortium_orgs(legit_dept) == [legit_dept]
+
+
+def test_wave16c_prefix_aliases_dash_guard_and_ge_brand_context():
+    from miaoqia.sdk.canon import expand_org_aliases, extract_brands_from_text
+
+    assert clean_org_name("广东电网公司江门供电局") == "广东电网有限责任公司江门供电局"
+    assert clean_org_name("广西电网公司河池供电局") == "广西电网有限责任公司河池供电局"
+    gd_aliases = expand_org_aliases("广东电网公司江门供电局")
+    assert "广东电网有限责任公司江门供电局" in gd_aliases
+    assert "广东电网公司江门供电局" in gd_aliases
+    gx_aliases = expand_org_aliases("广西电网有限责任公司河池供电局")
+    assert "广西电网公司河池供电局" in gx_aliases
+
+    assert split_consortium_orgs("中国电力技术装备有限公司-物资供应部") == ["中国电力技术装备有限公司-物资供应部"]
+
+    assert extract_brands_from_text("General text GE interface", is_medical=False, strong_only=True) == []
+    assert "GE" in extract_brands_from_text("64排CT及GE彩超采购", is_medical=True, strong_only=True)
+    assert "GE" in extract_brands_from_text("GE医疗设备维护项目", is_medical=False, strong_only=True)
+    assert "GE" in extract_brands_from_text("通用电气监测系统采购", is_medical=False, strong_only=True)

@@ -87,9 +87,13 @@ class _CompiledOrgs:
     org_punct_split_re: re.Pattern[str]
     org_suffix_split_re: re.Pattern[str]
     org_dash_split_re: re.Pattern[str]
+    dash_split_entity_end_re: re.Pattern[str]
+    public_institution_end_re: re.Pattern[str]
+    corp_entity_end_re: re.Pattern[str]
     bare_generic_suffixes: frozenset[str]
     alias_groups_by_key: dict[str, tuple[str, ...]]
     write_alias_map: dict[str, str]
+    write_prefix_rules: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 _CACHE: _CompiledOrgs | None = None
@@ -128,6 +132,16 @@ def _compiled() -> _CompiledOrgs:
             if k:
                 write_aliases[k] = canonical
 
+    prefix_rules: list[tuple[str, tuple[str, ...]]] = []
+    for entry in cfg.get("canonical_write_prefix_aliases") or ():
+        cpref = strip_cjk_inner_spaces(entry["canonical_prefix"])
+        aps = tuple(
+            ap for ap in (strip_cjk_inner_spaces(a) for a in (entry.get("alias_prefixes") or ()))
+            if ap and ap != cpref
+        )
+        if cpref and aps:
+            prefix_rules.append((cpref, aps))
+
     _CACHE = _CompiledOrgs(
         junk_headers=frozenset(cfg["junk_headers"]),
         non_org_legal_suffixes=frozenset(cfg["non_org_legal_form_suffixes"]),
@@ -161,9 +175,13 @@ def _compiled() -> _CompiledOrgs:
         org_punct_split_re=_c("org_punct_split_pattern"),
         org_suffix_split_re=_c("org_suffix_split_pattern"),
         org_dash_split_re=_c("org_dash_split_pattern"),
+        dash_split_entity_end_re=_c("dash_split_entity_end_pattern"),
+        public_institution_end_re=_c("public_institution_end_pattern"),
+        corp_entity_end_re=_c("corp_entity_end_pattern"),
         bare_generic_suffixes=frozenset(cfg.get("bare_generic_suffixes") or ()),
         alias_groups_by_key=alias_groups,
         write_alias_map=write_aliases,
+        write_prefix_rules=tuple(prefix_rules),
     )
     return _CACHE
 
@@ -290,8 +308,17 @@ def clean_org_name(raw: str | None) -> str:
     cleaned = _clean_org_surface(unwrapped)
     if not cleaned or is_junk_org(cleaned):
         return ""
-    mapped = _compiled().write_alias_map.get(cleaned.lower())
-    return mapped if mapped else cleaned
+    c = _compiled()
+    mapped = c.write_alias_map.get(cleaned.lower())
+    if mapped:
+        return mapped
+    for canon_pref, alias_prefs in c.write_prefix_rules:
+        if cleaned.startswith(canon_pref):
+            return cleaned
+        for ap in alias_prefs:
+            if cleaned.startswith(ap) and len(cleaned) > len(ap):
+                return canon_pref + cleaned[len(ap):]
+    return cleaned
 
 
 def is_bare_generic_org_suffix(raw: str | None) -> bool:
@@ -365,8 +392,17 @@ def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
         for p in clean_inners
     ):
         return None
-    if len(clean_inners) == 1 and clean_inners[0].endswith(("分公司", "办事处", "项目部")):
-        return None
+    if len(clean_inners) == 1:
+        only = clean_inners[0]
+        if only.endswith(("分公司", "办事处", "项目部", "营业部", "支行", "分行", "分院", "分中心", "管理处", "指挥部")):
+            return None
+        if (
+            c.public_institution_end_re.search(outer)
+            and c.public_institution_end_re.search(only)
+            and not c.corp_entity_end_re.search(outer)
+            and not c.corp_entity_end_re.search(only)
+        ):
+            return None
     out: list[str] = []
     for cand in (outer, *clean_inners):
         if cand and cand not in out:
@@ -409,10 +445,11 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
                 return
             for split_re in (c.org_punct_split_re, c.org_suffix_split_re, c.org_dash_split_re):
                 if split_re.search(cleaned):
+                    end_re = c.dash_split_entity_end_re if split_re is c.org_dash_split_re else c.entity_end_re
                     sub_parts = split_re.split(cleaned)
                     clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
                     if len(clean_subs) > 1 and all(
-                        len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
+                        len(sc) >= 4 and end_re.search(sc) and not is_junk_org(sc)
                         for sc in clean_subs
                     ):
                         for sc in clean_subs:
@@ -436,4 +473,14 @@ def expand_org_aliases(raw: str | None) -> list[str]:
     if key in c.alias_groups_by_key:
         return list(c.alias_groups_by_key[key])
     cleaned = clean_org_name(raw)
-    return [cleaned] if cleaned else [strip_cjk_inner_spaces(raw)]
+    if cleaned:
+        out = [cleaned]
+        for canon_pref, alias_prefs in c.write_prefix_rules:
+            if cleaned.startswith(canon_pref) and len(cleaned) > len(canon_pref):
+                suffix = cleaned[len(canon_pref):]
+                for ap in alias_prefs:
+                    cand = ap + suffix
+                    if cand not in out:
+                        out.append(cand)
+        return out
+    return [strip_cjk_inner_spaces(raw)]

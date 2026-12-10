@@ -7,12 +7,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+import re
 
 from sqlalchemy import text
 
 from miaoqia.kernel import db, reqctx
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.derivation import fingerprint
-from miaoqia.sdk.fingerprint import classify_project_scope, normalize_buyer_equiv_name
+from miaoqia.sdk.fingerprint import (
+    classify_project_scope,
+    dice_3gram,
+    normalize_buyer_equiv_name,
+    normalize_core_title,
+)
 
 from ..api import Basis, FactRead, Page
 from ..domain.notice_projection import (
@@ -168,16 +175,32 @@ class Queries:
                         FROM dom_notice_canonical_keys k1
                         JOIN dom_notice_canonical_keys k2
                           ON k2.fact_id <> k1.fact_id
-                         AND k1.scope <> k2.scope
                          AND (
-                             (k1.code_high_entropy AND k2.code_high_entropy AND k1.code_norm IS NOT NULL AND (
-                                 k1.code_norm = k2.code_norm
-                                 OR (k1.code_base_norm IS NOT NULL AND length(k1.code_base_norm) >= 8 AND k1.code_base_norm = k2.code_base_norm)
-                             ))
-                             OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
-                                 AND k1.code_norm IS NOT NULL AND k1.code_norm = k2.code_norm)
-                             OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
-                                 AND k1.title_stem_len >= 10 AND k1.core_title_norm IS NOT NULL AND k1.core_title_norm = k2.core_title_norm)
+                             (
+                                 k1.scope <> k2.scope
+                                 AND (
+                                     (k1.code_high_entropy AND k2.code_high_entropy AND k1.code_norm IS NOT NULL AND (
+                                         k1.code_norm = k2.code_norm
+                                         OR (k1.code_base_norm IS NOT NULL AND length(k1.code_base_norm) >= 8 AND k1.code_base_norm = k2.code_base_norm)
+                                     ))
+                                     OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                                         AND k1.code_norm IS NOT NULL AND k1.code_norm = k2.code_norm)
+                                     OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                                         AND k1.title_stem_len >= 10 AND k1.core_title_norm IS NOT NULL AND k1.core_title_norm = k2.core_title_norm)
+                                 )
+                             )
+                             OR (
+                                 k1.scope = k2.scope
+                                 AND k1.subproject_token IS DISTINCT FROM k2.subproject_token
+                                 AND (
+                                     (k1.code_high_entropy AND k2.code_high_entropy
+                                      AND k1.code_base_norm IS NOT NULL AND length(k1.code_base_norm) >= 8
+                                      AND k1.code_base_norm = k2.code_base_norm)
+                                     OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                                         AND k1.title_stem_len >= 10 AND k1.core_title_norm IS NOT NULL
+                                         AND k1.core_title_norm = k2.core_title_norm)
+                                 )
+                             )
                          )
                         {cur_join}
                         WHERE k1.fact_id = ANY(:mids)
@@ -193,13 +216,88 @@ class Queries:
                         continue
                     s_scope = row["src_scope"] or "main"
                     c_scope = row["cand_scope"] or "main"
-                    if s_scope != "main" and c_scope == "main":
+                    if s_scope == c_scope:
+                        rel = "sibling_scope"
+                    elif s_scope != "main" and c_scope == "main":
                         rel = "parent_main"
                     elif s_scope == "main" and c_scope != "main":
                         rel = "child_ancillary"
                     else:
                         rel = "sibling_scope"
                     candidates.setdefault(cpid, (rel, c_scope))
+
+                # Scope-stripped cross-scope stem matching within same buyer, compatible province, and +-365d window
+                stem_rows = conn.execute(
+                    text(f"""
+                        SELECT DISTINCT
+                            {proj_expr} AS cand_pid,
+                            k1.scope AS src_scope,
+                            k2.scope AS cand_scope,
+                            k1.core_title_norm AS src_title,
+                            k2.core_title_norm AS cand_title
+                        FROM dom_notice_canonical_keys k1
+                        JOIN dom_notice_canonical_keys k2
+                          ON k2.fact_id <> k1.fact_id
+                         AND k1.scope <> k2.scope
+                         AND k1.buyer_equiv_key IS NOT NULL
+                         AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                         AND (k1.province_prefix = '' OR k2.province_prefix = '' OR k1.province_prefix = k2.province_prefix)
+                         AND k1.core_title_norm IS NOT NULL
+                         AND k2.core_title_norm IS NOT NULL
+                         AND abs(extract(epoch FROM (k1.effective_pub_at - k2.effective_pub_at))) <= 365 * 86400
+                        {cur_join}
+                        WHERE k1.fact_id = ANY(:mids)
+                          AND {proj_expr} IS NOT NULL
+                          AND {proj_expr} <> :pid
+                        LIMIT 64
+                    """),
+                    {"mids": member_ids, "pid": pid},
+                ).mappings().all()
+                _scope_stem_re = re.compile(
+                    r"(?:监理|工程造价|造价|招标代理|代理|工程咨询|全过程(?:工程)?咨询|检验检测|工程检测|质量检测|第三方检测|监测|测绘|勘察|设计|图审|可研|可行性研究|审计|评估|施工|总承包|epc|采购|服务|工程|项目)+$",
+                    re.IGNORECASE,
+                )
+                for row in stem_rows:
+                    cpid = row["cand_pid"]
+                    if not isinstance(cpid, str) or not cpid.startswith("pp_") or cpid in candidates:
+                        continue
+                    s1 = _scope_stem_re.sub("", row["src_title"] or "").strip()
+                    s2 = _scope_stem_re.sub("", row["cand_title"] or "").strip()
+                    if len(s1) >= 10 and len(s2) >= 10 and (s1 == s2 or dice_3gram(s1, s2) >= 0.85):
+                        s_scope = row["src_scope"] or "main"
+                        c_scope = row["cand_scope"] or "main"
+                        if s_scope != "main" and c_scope == "main":
+                            rel = "parent_main"
+                        elif s_scope == "main" and c_scope != "main":
+                            rel = "child_ancillary"
+                        else:
+                            rel = "sibling_scope"
+                        candidates.setdefault(cpid, (rel, c_scope))
+
+                if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
+                    cluster_rows = conn.execute(
+                        text(f"""
+                            SELECT DISTINCT
+                                {proj_expr} AS cand_pid,
+                                k2.scope AS cand_scope
+                            FROM dom_project_cluster_members m1
+                            JOIN dom_project_cluster_members m2
+                              ON m2.cluster_id = m1.cluster_id
+                             AND m2.fact_id <> m1.fact_id
+                            JOIN dom_notice_canonical_keys k2
+                              ON k2.fact_id = m2.fact_id
+                            {cur_join}
+                            WHERE m1.fact_id = ANY(:mids)
+                              AND {proj_expr} IS NOT NULL
+                              AND {proj_expr} <> :pid
+                            LIMIT 64
+                        """),
+                        {"mids": member_ids, "pid": pid},
+                    ).mappings().all()
+                    for row in cluster_rows:
+                        cpid = row["cand_pid"]
+                        if isinstance(cpid, str) and cpid.startswith("pp_"):
+                            candidates.setdefault(cpid, ("same_cluster", row["cand_scope"] or "main"))
 
             if len(approval_code) >= 10:
                 ac_rows = conn.execute(
@@ -1055,12 +1153,30 @@ class Queries:
                             dec_p = _cny_decimal(br.get("price"))
                             if dec_p is not None:
                                 price_cny = float(dec_p)
+                        lead_raw = ((br.get("bidder") or {}).get("name_raw") or "").strip() if isinstance(br.get("bidder"), dict) else ""
+                        raw_parts = _canon.split_consortium_orgs(lead_raw) if lead_raw else []
+                        raw_cm = br.get("consortium_members")
+                        if isinstance(raw_cm, list):
+                            for cm in raw_cm:
+                                if isinstance(cm, dict) and isinstance(cm.get("name_raw"), str) and cm["name_raw"].strip():
+                                    raw_parts.extend(_canon.split_consortium_orgs(cm["name_raw"].strip()))
+                        cleaned_members: list[str] = []
+                        seen_cm: set[str] = set()
+                        for mp in raw_parts:
+                            cmp = _canon.clean_org_name(mp) or mp.strip()
+                            if cmp and cmp not in seen_cm:
+                                seen_cm.add(cmp)
+                                cleaned_members.append(cmp)
+                        is_consortium = len(cleaned_members) > 1 or bool(raw_cm)
                         entry_meta = {
                             "stage": b_stage,
                             "is_winner": b_is_win,
                             "result_kind": b_rk,
                             "price_cny": price_cny,
+                            "is_consortium": is_consortium,
                         }
+                        if is_consortium:
+                            entry_meta["consortium_member_count"] = max(len(cleaned_members), 2)
                         br_meta[f"{l_idx}:{b_idx}"] = entry_meta
                         if b_stage == "award" and b_rk != "framework_shortlist" and b_is_win is not False:
                             lot_win_entries.append((b_idx, entry_meta, price_cny))
@@ -1085,7 +1201,70 @@ class Queries:
                     ctr_dec = _cny_decimal(fact.get("award_amount"), allow_multi_lot=True)
                 if ctr_dec is not None:
                     item["_contract_amount_cny"] = float(ctr_dec)
+            buyer_obj = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+            item["_buyer_norm"] = normalize_buyer_equiv_name(buyer_obj.get("name_raw"))
+            item["_core_title"] = normalize_core_title(item["title"])
             out[fid] = item
+        return out
+
+    def project_tender_brands_batch(
+        self,
+        project_ids: list[str],
+        *,
+        allowed_sources: frozenset[str],
+        recorded_cutoff: datetime | None = None,
+        deadline=None,
+    ) -> dict[str, list[str]]:
+        """Return deduplicated brands extracted from sibling notices within the same pp_ projects."""
+        pids = sorted({pid for pid in project_ids if isinstance(pid, str) and pid.startswith("pp_")})
+        if not pids or not allowed_sources:
+            return {}
+        out: dict[str, list[str]] = {}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+            if recorded_cutoff is None and has_cur:
+                rows = conn.execute(
+                    text("""
+                        SELECT cur.project_id, cur.brands
+                        FROM dom_proc_notices_current cur
+                        WHERE cur.project_id = ANY(:pids)
+                          AND cur.source_id = ANY(:sources)
+                          AND cur.brands IS NOT NULL
+                          AND cardinality(cur.brands) > 0
+                    """),
+                    {"pids": pids, "sources": sorted(allowed_sources)},
+                ).all()
+                for pid_val, brands_arr in rows:
+                    if not isinstance(pid_val, str) or not brands_arr:
+                        continue
+                    bucket = out.setdefault(pid_val, [])
+                    for b in brands_arr:
+                        if isinstance(b, str) and b and b not in bucket and len(bucket) < 32:
+                            bucket.append(b)
+            if not out and conn.execute(text("SELECT to_regclass('public.dom_project_dependencies')")).scalar_one() is not None:
+                dep_rows = conn.execute(
+                    text("""
+                        SELECT DISTINCT ON (d.project_id, df.id)
+                               d.project_id, mv.content AS content
+                        FROM dom_project_dependencies d
+                        JOIN dom_facts df ON df.id = d.notice_id
+                        JOIN dom_fact_versions mv ON mv.fact_id = df.id
+                        WHERE d.project_id = ANY(:pids)
+                          AND df.source_id = ANY(:sources)
+                          AND (CAST(:cutoff AS timestamptz) IS NULL OR mv.recorded_at <= :cutoff)
+                        ORDER BY d.project_id, df.id, mv.version DESC
+                    """),
+                    {"pids": pids, "sources": sorted(allowed_sources), "cutoff": recorded_cutoff},
+                ).all()
+                for pid_val, content in dep_rows:
+                    if not isinstance(pid_val, str) or not isinstance(content, dict):
+                        continue
+                    meta = extract_search_metadata_fields(content)
+                    bucket = out.setdefault(pid_val, [])
+                    for b in meta.get("brands") or ():
+                        if isinstance(b, str) and b and b not in bucket and len(bucket) < 32:
+                            bucket.append(b)
         return out
 
     def evidence_context(self, source_id: str, source_key: str, *, deadline=None) -> dict | None:

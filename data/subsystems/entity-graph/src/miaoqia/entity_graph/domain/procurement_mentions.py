@@ -280,7 +280,7 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
         raw_uscc = org.get("uscc")
         single_uscc = raw_uscc if len(parts) == 1 and isinstance(raw_uscc, str) and USCC_RE.fullmatch(raw_uscc) else None
 
-        for part in parts:
+        for part_idx, part in enumerate(parts):
             cleaned_part = clean_org_name(part)
             if not cleaned_part or is_junk_org(cleaned_part) or is_bare_generic_org_suffix(cleaned_part):
                 continue
@@ -289,7 +289,8 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             name_norm = normalize_org_name(cleaned_part)
             if not name_norm or len(name_norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
                 continue
-            pk = (fact_id, fact_version, role, field_path, cleaned_part)
+            eff_role: PublicOrgRole = "consortium_member" if (role == "winner" and len(parts) > 1 and part_idx > 0) else role
+            pk = (fact_id, fact_version, eff_role, field_path, cleaned_part)
             if pk in seen_keys:
                 continue
             seen_keys.add(pk)
@@ -298,7 +299,7 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
                     fact_id=fact_id,
                     fact_version=fact_version,
                     source_id=source_id,
-                    role=role,
+                    role=eff_role,
                     name_raw=cleaned_part,
                     name_norm=name_norm,
                     uscc=single_uscc,

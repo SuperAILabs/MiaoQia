@@ -1477,7 +1477,7 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	if err := json.Unmarshal([]byte(brandParityRaw), &bpFields); err != nil {
 		t.Fatal(err)
 	}
-	wantBrands := []string{"联塑", "壳牌", "华为", "新华三", "迈瑞"}
+	wantBrands := []string{"联塑", "壳牌", "华为"}
 	if gotBrands := bpFields.brands(); !slices.Equal(gotBrands, wantBrands) {
 		t.Fatalf("Go brands() parity mismatch: got=%v want=%v", gotBrands, wantBrands)
 	}
@@ -1486,10 +1486,10 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 		t.Fatalf("Go candidates() parity mismatch: got=%v want=%v", gotCands, wantCands)
 	}
 
-	// Slice 4C parity & bugfixes:
-	// 1) Authority searchableTexts includes canonicalized brands (fixing keywords_any silent drops),
+	// Slice 4C parity & Wave 16C strict single-tier brands:
+	// 1) search_keywords & decision_brief remain searchable via query.text/keywords_any without entering brands,
 	// 2) ambiguous brand tokens ("麒麟", "东软") require context,
-	// 3) strong unambiguous brands are harvested from title/decision_brief without LLM tokens,
+	// 3) strong unambiguous brands are harvested strictly from masked title and item/manufacturer fields,
 	// 4) buildNoticeHit exposes summary.ObservedAt (when PublishedAt is nil) and Candidates regardless of notice_type.
 	discAll := map[string]bool{"public:anhui": true}
 	refNotice := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01M89W00000000000000000099", Version: "1"}
@@ -1515,11 +1515,17 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	if !hkFields.matches(searchapi.PublicQuery{KeywordsAny: []string{"海康威视"}}, refNotice, discAll) {
 		t.Fatalf("expected canonicalized brand 海康威视 to pass keywords_any Authority parity")
 	}
-	if !hkFields.matches(searchapi.PublicQuery{KeywordsAny: []string{"新华三"}}, refNotice, discAll) {
-		t.Fatalf("expected canonicalized brand 新华三 to pass keywords_any Authority parity")
+	if !hkFields.matches(searchapi.PublicQuery{KeywordsAny: []string{"H3C核心交换机"}}, refNotice, discAll) {
+		t.Fatalf("expected search_keywords H3C核心交换机 to remain searchable via keywords_any")
 	}
-	if !hkFields.matches(searchapi.PublicQuery{Brand: "超聚变"}, refNotice, discAll) {
-		t.Fatalf("expected strong brand 超聚变 from decision_brief to match query.brand")
+	if hkFields.matches(searchapi.PublicQuery{Brand: "超聚变"}, refNotice, discAll) {
+		t.Fatalf("expected decision_brief brand 超聚变 NOT to leak into strict single-tier query.brand")
+	}
+	if !hkFields.matches(searchapi.PublicQuery{Brand: "海康威视"}, refNotice, discAll) {
+		t.Fatalf("expected structured item brand 海康 -> 海康威视 to match query.brand")
+	}
+	if !hkFields.matches(searchapi.PublicQuery{Text: "超聚变"}, refNotice, discAll) {
+		t.Fatalf("expected decision_brief brand 超聚变 to remain searchable via query.text")
 	}
 	hit := buildNoticeHit(refNotice, hkFields)
 	if hit.Summary == nil || hit.Summary.PublishedAt == nil || hit.Summary.ObservedAt == nil ||
@@ -2638,12 +2644,17 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
 		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],
 		"notice_type":"award","title":{"value":"某委关于硒鼓的网上超市采购项目成交公告"},
-		"search_keywords":[{"keyword":"富士施乐"},{"keyword":"富士胶片"},{"keyword":"惠普"}]
+		"search_keywords":[{"keyword":"超聚变"}],
+		"lots":[{"lot_key":"1","items":[
+			{"name":{"value":"硒鼓"},"brand_required":{"value":"富士施乐"}},
+			{"name":{"value":"胶片"},"brand_required":{"value":"富士胶片"}},
+			{"name":{"value":"打印机"},"brand_required":{"value":"惠普"}}
+		]}]
 	}`), &tonerFact); err != nil {
 		t.Fatal(err)
 	}
 	if thit := buildNoticeHit(ref, tonerFact); thit.Summary == nil || !slices.Equal(thit.Summary.Brands, []string{"富士施乐", "惠普"}) {
-		t.Fatalf("expected 富士 suppressed when co-occurring with 富士施乐 on non-medical notice, got %v", thit.Summary)
+		t.Fatalf("expected 富士 suppressed when co-occurring with 富士施乐 on non-medical notice (and search_keywords excluded), got %v", thit.Summary)
 	}
 	if hit.Summary.Categories == nil || !slices.Equal(hit.Summary.Categories, []string{"it_software"}) {
 		t.Fatalf("expected it_software kept, got %v", hit.Summary.Categories)
@@ -3057,8 +3068,17 @@ func TestCommit3BPublicSearchClusterDecodeAndAuthority(t *testing.T) {
 	clusterHit := buildNoticeHit(searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "2"}, clusterFact)
 	if clusterHit.Summary.ClusterID != "pcl_01JAAAAAAAAAAAAAAAAAAAAA01" ||
 		clusterHit.Summary.ProjectStage != "awarded" ||
-		clusterHit.Summary.ProjectNoticeCount == nil || *clusterHit.Summary.ProjectNoticeCount != 3 {
-		t.Fatalf("expected cluster stage/count/id on notice hit, got %+v", clusterHit.Summary)
+		clusterHit.Summary.ProjectNoticeCount != nil {
+		t.Fatalf("expected cluster stage/id without cluster MemberCount overwrite on notice hit, got %+v", clusterHit.Summary)
+	}
+	clusterFact.ProjectLink = &dataapi.FactProjectLink{
+		ProjectID:   "pp_01JAAAAAAAAAAAAAAAAAAAAA01",
+		Stage:       "tendering",
+		NoticeCount: 1,
+	}
+	clusterWithLinkHit := buildNoticeHit(searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "2"}, clusterFact)
+	if clusterWithLinkHit.Summary.ProjectNoticeCount == nil || *clusterWithLinkHit.Summary.ProjectNoticeCount != 1 {
+		t.Fatalf("expected ProjectLink.NoticeCount=1 preserved (not overwritten by cluster MemberCount=3), got %+v", clusterWithLinkHit.Summary)
 	}
 	// Verify stage monotonic upgrade never downgrades (cluster_stage=tendering vs own=awarded -> awarded).
 	if got := (publicFactFields{

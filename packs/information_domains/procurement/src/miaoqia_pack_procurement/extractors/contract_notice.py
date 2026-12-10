@@ -16,6 +16,7 @@ from miaoqia.sdk.zh import parse_datetime, parse_money
 from ._common import (
     PLACEHOLDER_TEXT,
     attach_common_metadata,
+    attach_org_uscc,
     clean_org_span,
     extract_lot_key_from_title,
     extract_title_span,
@@ -102,9 +103,11 @@ class ContractNoticeExtractor:
         money = ctx.money(amount_span, default_unit=amount_unit)
         assert money is not None  # 已前置通过 parse_money 校验
 
+        supplier_org = ctx.org(supplier_span)
+        attach_org_uscc(doc, ctx, supplier_org, span=supplier_span)
         contract: dict = {
             "id": ctx.new_id("ctr", supplier_span.text, amount_span.text),
-            "supplier": ctx.org(supplier_span),
+            "supplier": supplier_org,
             "amount": money,
         }
 

@@ -413,6 +413,14 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     ):
         t_core = target.get("core_title_norm") or ""
         c_core = candidate.get("core_title_norm") or ""
+        t_sb = target.get("stage_bucket") or ""
+        c_sb = candidate.get("stage_bucket") or ""
+        compatible_buyer_region = bool(
+            t_buyer
+            and c_buyer
+            and _buyers_compatible(t_buyer, c_buyer)
+            and region_compatible(target.get("region_code"), candidate.get("region_code"))
+        )
         exact_mirror_core = bool(t_core and t_core == c_core and len(t_core) >= 14)
         cross_portal_mirror = bool(
             target.get("source_id") != candidate.get("source_id")
@@ -421,19 +429,40 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
         )
         same_src_stage_mirror = bool(
             target.get("source_id") == candidate.get("source_id")
-            and target.get("stage_bucket") == candidate.get("stage_bucket")
+            and t_sb == c_sb
             and pub_days is not None
             and pub_days <= 14.0
         )
         if (
             exact_mirror_core
-            and t_buyer
-            and c_buyer
-            and _buyers_compatible(t_buyer, c_buyer)
-            and region_compatible(target.get("region_code"), candidate.get("region_code"))
+            and compatible_buyer_region
             and (cross_portal_mirror or same_src_stage_mirror)
         ):
             return (3, "buyer_title_exact_dual_code", 0.91)
+        # Same-source cross-stage code drift (e.g. tender internal code vs award/contract code)
+        if (
+            target.get("source_id") == candidate.get("source_id")
+            and t_sb != c_sb
+            and bool(t_core and t_core == c_core and len(t_core) >= 12)
+            and compatible_buyer_region
+            and pub_days is not None
+            and pub_days <= 180.0
+        ):
+            return (3, "same_source_stage_dual_code", 0.91)
+        # Bounded award <-> contract dual-code pair (contract notices often carry contract code instead of tender code)
+        if {t_sb, c_sb} == {"award", "contract"} and compatible_buyer_region:
+            t_dt = _instant_dt(target.get("effective_pub_at"))
+            c_dt = _instant_dt(candidate.get("effective_pub_at"))
+            award_dt, contract_dt = (t_dt, c_dt) if t_sb == "award" else (c_dt, t_dt)
+            ordered_window = (
+                award_dt is not None
+                and contract_dt is not None
+                and -7.0 <= (contract_dt - award_dt).total_seconds() / 86400.0 <= 180.0
+            )
+            if ordered_window and (
+                (t_core and t_core == c_core and len(t_core) >= 12) or title_dice >= 0.85
+            ):
+                return (3, "award_contract_dual_code", 0.90)
         return None
 
     # Tier 4: Amendment original_reference code or title match

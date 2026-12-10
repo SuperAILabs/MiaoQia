@@ -27,7 +27,7 @@ from miaoqia.sdk.fingerprint import (
 )
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
-from ..domain.clustering import _extract_orig_ref_hints, _extract_sequence_batch_token
+from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.notice_projection import (
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
@@ -43,12 +43,13 @@ from ..domain.notice_projection import (
     _raw_money_text,
     derive_project_effective_deadlines,
     effective_region_code,
+    extract_search_metadata_fields,
     has_junk_project_code,
     is_junk_project_code,
     repair_spaced_decimal_money as _repair_spaced_decimal_money,
     sanitize_published_at,
 )
-from .clusters import resolve_buyer_uscc, upsert_buyer_alias
+from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
 RULE = "procurement-project@1.3.0"
@@ -1761,19 +1762,19 @@ def _lookup_project_keys(conn, namespace: str, cand_bks: list[str], code: str) -
     if _project_key_aliases_ready(conn):
         return conn.execute(
             text("""
-                SELECT buyer_key, project_id
-                FROM dom_project_keys
+                SELECT buyer_key, project_id, 0 AS src_prio
+                FROM dom_project_key_aliases
                 WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
                 UNION ALL
-                SELECT buyer_key, project_id
-                FROM dom_project_key_aliases
+                SELECT buyer_key, project_id, 1 AS src_prio
+                FROM dom_project_keys
                 WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
             """),
             {"n": namespace, "bks": cand_bks, "c": code},
         ).all()
     return conn.execute(
         text("""
-            SELECT buyer_key, project_id
+            SELECT buyer_key, project_id, 1 AS src_prio
             FROM dom_project_keys
             WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
         """),
@@ -1970,15 +1971,15 @@ def lock_identities(conn, *revisions):
 def _confirmed_prior_project_id(conn, notice_id: str) -> str | None:
     return conn.execute(text("""
         SELECT project_id FROM (
-            SELECT project_id, 1 AS prio, notice_version AS seq
+            SELECT project_id, 1 AS prio, notice_version AS seq, NULL::timestamptz AS recorded_at
             FROM dom_notice_links
             WHERE notice_id = :n AND status = 'confirmed' AND project_id IS NOT NULL
             UNION ALL
-            SELECT project_id, 0 AS prio, notice_version AS seq
+            SELECT project_id, 0 AS prio, notice_version AS seq, recorded_at
             FROM dom_notice_link_resolutions
             WHERE notice_id = :n AND status = 'confirmed' AND project_id IS NOT NULL
         ) t
-        ORDER BY prio ASC, seq DESC
+        ORDER BY prio ASC, seq DESC, recorded_at DESC NULLS LAST
         LIMIT 1
     """), {"n": notice_id}).scalar_one_or_none()
 
@@ -2207,6 +2208,22 @@ def _resolve_fallback_project_id(
                 valid.append(pid)
         return valid[0] if len(valid) == 1 else None
 
+    has_ck = _cluster_tables_ready(conn)
+    use_ck = bool(
+        has_ck
+        and notice.get("classification") == "public"
+        and sorted(notice.get("rights_tags") or ()) == [f"public:{source_id}"]
+    )
+    norm_buyer = normalize_buyer_equiv_name(buyer.get("name_raw"))
+    buyer_bqs = [
+        bq
+        for bq in (
+            f"uscc:{notice_uscc}" if notice_uscc else None,
+            f"name:{norm_buyer}" if norm_buyer else None,
+        )
+        if bq
+    ]
+
     # Tier 2: Missing buyer + exact or normalized high-entropy project_code within same source
     if status == "pending_buyer":
         code_value, code_err = _notice_code_for_identity(notice)
@@ -2225,25 +2242,41 @@ def _resolve_fallback_project_id(
             ).scalars().all()
             if (pid := _pick_unique(list(exact_pids), max_days=365.0)) is not None:
                 return pid, "project_code", 0.95, "tier2_same_source_high_entropy_code"
-            recent_rows = conn.execute(
-                text("""
-                    SELECT project_id, project_code
-                    FROM dom_proc_notices_current
-                    WHERE source_id = :sid
-                      AND project_id IS NOT NULL
-                      AND fact_id <> :fid
-                      AND project_code IS NOT NULL
-                    ORDER BY published_at DESC NULLS LAST
-                    LIMIT 300
-                """),
-                {"sid": source_id, "fid": fid},
-            ).all()
-            norm_pids = [
-                r.project_id
-                for r in recent_rows
-                if normalize_project_code(r.project_code)[0] == code_norm
-            ]
-            if (pid := _pick_unique(norm_pids, max_days=365.0)) is not None:
+            if use_ck:
+                norm_pids = conn.execute(
+                    text("""
+                        SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id
+                        FROM dom_notice_canonical_keys k
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        WHERE k.source_id = :sid
+                          AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                          AND k.fact_id <> :fid
+                          AND k.scope = :scope
+                          AND k.code_norm = :cn
+                        LIMIT 32
+                    """),
+                    {"sid": source_id, "fid": fid, "scope": notice_scope, "cn": code_norm},
+                ).scalars().all()
+            else:
+                recent_rows = conn.execute(
+                    text("""
+                        SELECT project_id, project_code
+                        FROM dom_proc_notices_current
+                        WHERE source_id = :sid
+                          AND project_id IS NOT NULL
+                          AND fact_id <> :fid
+                          AND project_code IS NOT NULL
+                        ORDER BY published_at DESC NULLS LAST
+                        LIMIT 300
+                    """),
+                    {"sid": source_id, "fid": fid},
+                ).all()
+                norm_pids = [
+                    r.project_id
+                    for r in recent_rows
+                    if normalize_project_code(r.project_code)[0] == code_norm
+                ]
+            if (pid := _pick_unique(list(norm_pids), max_days=365.0)) is not None:
                 return pid, "project_code", 0.95, "tier2_same_source_high_entropy_code"
 
     ref_dt = _member_order_dt(notice) or datetime.now(timezone.utc)
@@ -2254,48 +2287,139 @@ def _resolve_fallback_project_id(
     if notice.get("notice_type") in ("amendment", "clarification"):
         orig_ref_code, orig_ref_title = _extract_orig_ref_hints(notice)
         if orig_ref_code:
-            code_rows = conn.execute(
-                text("""
-                    SELECT project_id, project_code
-                    FROM dom_proc_notices_current
-                    WHERE source_id = :sid
-                      AND project_id IS NOT NULL
-                      AND fact_id <> :fid
-                      AND project_code IS NOT NULL
-                    ORDER BY published_at DESC NULLS LAST
-                    LIMIT 300
-                """),
-                {"sid": source_id, "fid": fid},
-            ).all()
-            ref_pids = [
-                r.project_id
-                for r in code_rows
-                if orig_ref_code in normalize_project_code(r.project_code)[:2]
-            ]
+            if use_ck:
+                ref_pids = list(
+                    conn.execute(
+                        text("""
+                            SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id
+                            FROM dom_notice_canonical_keys k
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                            WHERE k.source_id = :sid
+                              AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                              AND k.fact_id <> :fid
+                              AND k.scope = :scope
+                              AND (k.code_norm = :orc OR k.code_base_norm = :orc)
+                            LIMIT 32
+                        """),
+                        {"sid": source_id, "fid": fid, "scope": notice_scope, "orc": orig_ref_code},
+                    ).scalars().all()
+                )
+            else:
+                code_rows = conn.execute(
+                    text("""
+                        SELECT project_id, project_code
+                        FROM dom_proc_notices_current
+                        WHERE source_id = :sid
+                          AND project_id IS NOT NULL
+                          AND fact_id <> :fid
+                          AND project_code IS NOT NULL
+                        ORDER BY published_at DESC NULLS LAST
+                        LIMIT 300
+                    """),
+                    {"sid": source_id, "fid": fid},
+                ).all()
+                ref_pids = [
+                    r.project_id
+                    for r in code_rows
+                    if orig_ref_code in normalize_project_code(r.project_code)[:2]
+                ]
             if (pid := _pick_unique(ref_pids, max_days=365.0)) is not None:
                 return pid, "explicit_reference", 0.95, "tier4_amendment_orig_code"
         if orig_ref_title and len(orig_ref_title) >= 10:
-            norm_buyer = normalize_buyer_equiv_name(buyer.get("name_raw"))
-            cand_rows = conn.execute(
-                text("""
-                    SELECT project_id, title, buyer_name
-                    FROM dom_proc_notices_current
-                    WHERE source_id = :sid
-                      AND project_id IS NOT NULL
-                      AND fact_id <> :fid
-                      AND published_at BETWEEN :low AND :high
-                    ORDER BY published_at DESC NULLS LAST
-                    LIMIT 250
-                """),
-                {"sid": source_id, "fid": fid, "low": win_low, "high": win_high},
-            ).all()
+            cand_rows: list = []
+            if use_ck:
+                seen_k_pids: set[str] = set()
+                t4_queries: list[tuple[str, dict]] = [
+                    (
+                        """
+                        SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id,
+                               cur.title, cur.buyer_name, k.core_title_norm, k.buyer_equiv_key
+                        FROM dom_notice_canonical_keys k
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        WHERE k.source_id = :sid
+                          AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                          AND k.fact_id <> :fid
+                          AND k.scope = :scope
+                          AND k.core_title_norm = :ort
+                        LIMIT 32
+                        """,
+                        {"sid": source_id, "fid": fid, "scope": notice_scope, "ort": orig_ref_title},
+                    ),
+                ]
+                if buyer_bqs:
+                    t4_queries.append((
+                        """
+                        SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id,
+                               cur.title, cur.buyer_name, k.core_title_norm, k.buyer_equiv_key
+                        FROM dom_notice_canonical_keys k
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        WHERE k.source_id = :sid
+                          AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                          AND k.fact_id <> :fid
+                          AND k.scope = :scope
+                          AND k.buyer_equiv_key = ANY(:bqs)
+                          AND k.effective_pub_at BETWEEN :low AND :high
+                        ORDER BY k.effective_pub_at DESC
+                        LIMIT 250
+                        """,
+                        {
+                            "sid": source_id,
+                            "fid": fid,
+                            "scope": notice_scope,
+                            "bqs": buyer_bqs,
+                            "low": win_low,
+                            "high": win_high,
+                        },
+                    ))
+                else:
+                    t4_queries.append((
+                        """
+                        SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id,
+                               cur.title, cur.buyer_name, k.core_title_norm, k.buyer_equiv_key
+                        FROM dom_notice_canonical_keys k
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        WHERE k.source_id = :sid
+                          AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                          AND k.fact_id <> :fid
+                          AND k.scope = :scope
+                          AND k.effective_pub_at BETWEEN :low AND :high
+                        ORDER BY k.effective_pub_at DESC
+                        LIMIT 250
+                        """,
+                        {
+                            "sid": source_id,
+                            "fid": fid,
+                            "scope": notice_scope,
+                            "low": win_low,
+                            "high": win_high,
+                        },
+                    ))
+                for sql_k, params_k in t4_queries:
+                    for r in conn.execute(text(sql_k), params_k).all():
+                        if r.project_id not in seen_k_pids:
+                            seen_k_pids.add(r.project_id)
+                            cand_rows.append(r)
+            else:
+                cand_rows = conn.execute(
+                    text("""
+                        SELECT project_id, title, buyer_name
+                        FROM dom_proc_notices_current
+                        WHERE source_id = :sid
+                          AND project_id IS NOT NULL
+                          AND fact_id <> :fid
+                          AND published_at BETWEEN :low AND :high
+                        ORDER BY published_at DESC NULLS LAST
+                        LIMIT 250
+                    """),
+                    {"sid": source_id, "fid": fid, "low": win_low, "high": win_high},
+                ).all()
             title_pids: list[str] = []
             for r in cand_rows:
                 if norm_buyer and r.buyer_name:
                     rb = normalize_buyer_equiv_name(r.buyer_name) or ""
                     if rb and rb != norm_buyer and dice_3gram(rb, norm_buyer) < 0.85:
                         continue
-                rt = normalize_core_title(r.title)
+                rt = getattr(r, "core_title_norm", None) or normalize_core_title(r.title)
                 if len(rt) >= 10 and (rt == orig_ref_title or dice_3gram(rt, orig_ref_title) >= 0.88):
                     title_pids.append(r.project_id)
             if (pid := _pick_unique(title_pids, max_days=180.0)) is not None:
@@ -2308,22 +2432,72 @@ def _resolve_fallback_project_id(
 
     # Tier 3: Missing project_code + same buyer + long normalized title (len >= 10)
     if status == "pending_project_code" and (buyer.get("name_raw") or "").strip() and buyer.get("prov"):
-        norm_buyer = normalize_buyer_equiv_name(buyer["name_raw"])
         core_title = normalize_core_title(title_val)
         if norm_buyer and len(core_title) >= 10:
-            cand_rows = conn.execute(
-                text("""
-                    SELECT project_id, title, buyer_name, buyer_uscc
-                    FROM dom_proc_notices_current
-                    WHERE source_id = :sid
-                      AND project_id IS NOT NULL
-                      AND fact_id <> :fid
-                      AND published_at BETWEEN :low AND :high
-                    ORDER BY published_at DESC NULLS LAST
-                    LIMIT 300
-                """),
-                {"sid": source_id, "fid": fid, "low": win_low, "high": win_high},
-            ).all()
+            cand_rows = []
+            if use_ck:
+                seen_t3_pids: set[str] = set()
+                t3_queries: list[tuple[str, dict]] = [
+                    (
+                        """
+                        SELECT COALESCE(k.project_id, cur.project_id) AS project_id,
+                               cur.title, cur.buyer_name, cur.buyer_uscc, k.core_title_norm
+                        FROM dom_notice_canonical_keys k
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        WHERE k.source_id = :sid
+                          AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                          AND k.fact_id <> :fid
+                          AND k.scope = :scope
+                          AND k.core_title_norm = :ct
+                        LIMIT 64
+                        """,
+                        {"sid": source_id, "fid": fid, "scope": notice_scope, "ct": core_title},
+                    ),
+                ]
+                if buyer_bqs:
+                    t3_queries.append((
+                        """
+                        SELECT COALESCE(k.project_id, cur.project_id) AS project_id,
+                               cur.title, cur.buyer_name, cur.buyer_uscc, k.core_title_norm
+                        FROM dom_notice_canonical_keys k
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        WHERE k.source_id = :sid
+                          AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                          AND k.fact_id <> :fid
+                          AND k.buyer_equiv_key = ANY(:bqs)
+                          AND k.scope = :scope
+                          AND k.effective_pub_at BETWEEN :low AND :high
+                        ORDER BY k.effective_pub_at DESC
+                        LIMIT 128
+                        """,
+                        {
+                            "sid": source_id,
+                            "fid": fid,
+                            "bqs": buyer_bqs,
+                            "scope": notice_scope,
+                            "low": win_low,
+                            "high": win_high,
+                        },
+                    ))
+                for sql_t3, params_t3 in t3_queries:
+                    for r in conn.execute(text(sql_t3), params_t3).all():
+                        if r.project_id not in seen_t3_pids:
+                            seen_t3_pids.add(r.project_id)
+                            cand_rows.append(r)
+            else:
+                cand_rows = conn.execute(
+                    text("""
+                        SELECT project_id, title, buyer_name, buyer_uscc
+                        FROM dom_proc_notices_current
+                        WHERE source_id = :sid
+                          AND project_id IS NOT NULL
+                          AND fact_id <> :fid
+                          AND published_at BETWEEN :low AND :high
+                        ORDER BY published_at DESC NULLS LAST
+                        LIMIT 300
+                    """),
+                    {"sid": source_id, "fid": fid, "low": win_low, "high": win_high},
+                ).all()
             tier3_pids: list[str] = []
             for r in cand_rows:
                 buyer_ok = False
@@ -2335,7 +2509,7 @@ def _resolve_fallback_project_id(
                         buyer_ok = True
                 if not buyer_ok:
                     continue
-                rt = normalize_core_title(r.title)
+                rt = getattr(r, "core_title_norm", None) or normalize_core_title(r.title)
                 if len(rt) >= 10 and (rt == core_title or dice_3gram(rt, core_title) >= 0.85):
                     tier3_pids.append(r.project_id)
             if (pid := _pick_unique(tier3_pids, max_days=180.0)) is not None:
@@ -2423,7 +2597,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
         )
         key_rows = _lookup_project_keys(conn, namespace, cand_bks, code)
         prio_idx = {bk: i for i, bk in enumerate(cand_bks)}
-        for r in sorted(key_rows, key=lambda row: prio_idx.get(row.buyer_key, 999)):
+        for r in sorted(key_rows, key=lambda row: (prio_idx.get(row.buyer_key, 999), getattr(row, "src_prio", 1))):
             if _no_conflicting_uscc(conn, r.project_id, notice):
                 project_id = r.project_id
                 break
@@ -2486,7 +2660,36 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                         )
                     )
                 )
-                same_source_dual_code = bool(
+                prev_meta = extract_search_metadata_fields(prev_cand)
+                cur_meta = extract_search_metadata_fields(notice)
+                prev_bgt = prev_meta.get("budget_cny")
+                cur_bgt = cur_meta.get("budget_cny")
+                prev_aw = prev_meta.get("award_amount_cny") if prev_meta.get("award_amount_cny") is not None else prev_meta.get("effective_amount_cny")
+                cur_aw = cur_meta.get("award_amount_cny") if cur_meta.get("award_amount_cny") is not None else cur_meta.get("effective_amount_cny")
+                amounts_compatible = True
+                if isinstance(prev_bgt, (int, float)) and isinstance(cur_bgt, (int, float)) and prev_bgt > 0 and cur_bgt > 0:
+                    if max(prev_bgt, cur_bgt) / min(prev_bgt, cur_bgt) > 2.5:
+                        amounts_compatible = False
+                elif isinstance(prev_aw, (int, float)) and isinstance(cur_aw, (int, float)) and prev_aw > 0 and cur_aw > 0:
+                    if max(prev_aw, cur_aw) / min(prev_aw, cur_aw) > 2.5:
+                        amounts_compatible = False
+
+                cur_nt = notice.get("notice_type") or ""
+                cur_sb = _STAGE_BUCKET_BY_TYPE.get(cur_nt, cur_nt)
+                prev_member_types = conn.execute(
+                    text("""
+                        SELECT DISTINCT mv.content->>'notice_type'
+                        FROM dom_project_dependencies d
+                        JOIN dom_fact_versions mv ON mv.fact_id = d.notice_id AND mv.version = d.notice_version
+                        WHERE d.project_id = :pid AND d.project_version = :ver
+                    """),
+                    {"pid": cand_pid, "ver": prev_cand["version"]},
+                ).scalars().all()
+                prev_member_sbs = {_STAGE_BUCKET_BY_TYPE.get(mt, mt) for mt in prev_member_types if isinstance(mt, str) and mt}
+                is_cross_stage = bool(prev_member_sbs) and (cur_sb not in prev_member_sbs)
+                days_diff = abs((d_n - d_p).total_seconds()) / 86400.0 if (d_p is not None and d_n is not None) else None
+
+                same_stage_dual_code = bool(
                     cand_rule in ("tier2_same_source_cluster_sibling", "tier3_same_source_buyer_title")
                     and prev_pc_val
                     and raw_code_val
@@ -2494,10 +2697,62 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     and core_title_n
                     and prev_core == core_title_n
                     and len(core_title_n) >= 14
+                    and days_diff is not None
+                    and days_diff <= 14.0
+                )
+                same_source_stage_dual_code = bool(
+                    cand_rule in ("tier2_same_source_cluster_sibling", "tier3_same_source_buyer_title")
+                    and is_cross_stage
+                    and prev_pc_val
+                    and raw_code_val
+                    and _compact_code(prev_pc_val) != _compact_code(raw_code_val)
+                    and core_title_n
+                    and prev_core == core_title_n
+                    and len(core_title_n) >= 12
+                    and amounts_compatible
+                    and days_diff is not None
+                    and days_diff <= 180.0
+                )
+                prev_stage = prev_cand.get("stage")
+                is_award_contract_pair = (
+                    (cur_nt == "contract" and prev_stage in ("awarded", "award"))
+                    or (cur_nt == "award" and prev_stage in ("contracted", "contract"))
+                )
+                award_contract_dual_code = False
+                if (
+                    cand_rule in ("tier2_same_source_cluster_sibling", "tier3_same_source_buyer_title")
+                    and is_award_contract_pair
+                    and prev_pc_val
+                    and raw_code_val
+                    and _compact_code(prev_pc_val) != _compact_code(raw_code_val)
                     and d_p is not None
                     and d_n is not None
-                    and abs((d_n - d_p).total_seconds()) / 86400.0 <= 14.0
-                )
+                ):
+                    aw_dt, ct_dt = (d_n, d_p) if cur_nt == "award" else (d_p, d_n)
+                    if -7.0 <= (ct_dt - aw_dt).total_seconds() / 86400.0 <= 180.0:
+                        title_ok = bool(
+                            core_title_n
+                            and prev_core
+                            and (
+                                (prev_core == core_title_n and len(core_title_n) >= 12)
+                                or dice_3gram(prev_core, core_title_n) >= 0.85
+                            )
+                        )
+                        pw_set = {_canon.clean_org_name(w) for w in (prev_meta.get("winners") or ()) if _canon.clean_org_name(w)}
+                        cw_set = {_canon.clean_org_name(w) for w in (cur_meta.get("winners") or ()) if _canon.clean_org_name(w)}
+                        winner_amt_ok = bool(
+                            pw_set
+                            and cw_set
+                            and (pw_set & cw_set)
+                            and isinstance(prev_aw, (int, float))
+                            and isinstance(cur_aw, (int, float))
+                            and prev_aw > 0
+                            and cur_aw > 0
+                            and abs(prev_aw - cur_aw) / max(prev_aw, cur_aw) <= 0.01
+                        )
+                        award_contract_dual_code = title_ok or winner_amt_ok
+
+                same_source_dual_code = same_stage_dual_code or same_source_stage_dual_code or award_contract_dual_code
                 if prev_pc_valid is None or same_cluster_adopt or same_source_dual_code:
                     project_id = cand_pid
                     _record_project_key_alias(conn, namespace, buyer_key, code, project_id)

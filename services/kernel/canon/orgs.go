@@ -2,6 +2,7 @@ package canon
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -42,16 +43,25 @@ var (
 	orgEmptyParenSuffixRe   *regexp.Regexp
 	orgNoConsortiumSuffixRe *regexp.Regexp
 	orgBidForProjectRe      *regexp.Regexp
-	orgPunctSplitRe         *regexp.Regexp
-	orgSuffixSplitRe        *regexp.Regexp
-	orgDashSplitRe          *regexp.Regexp
+	orgPunctSplitRe           *regexp.Regexp
+	orgSuffixSplitRe          *regexp.Regexp
+	orgDashSplitRe            *regexp.Regexp
+	orgDashSplitEntityEndRe   *regexp.Regexp
+	orgPublicInstitutionEndRe *regexp.Regexp
+	orgCorpEntityEndRe        *regexp.Regexp
 	orgSpaceColonRe         = regexp.MustCompile(`[\s：:]+`)
 	orgUnwrapPunctRe        = regexp.MustCompile(`[。；;！？：:]`)
 	orgUnwrapCueRe          = regexp.MustCompile(`(?:联合体|牵头|成员|联系人|电话|地址|信用代码|报价|金额|标段)`)
 	orgNewlineSplitRe       = regexp.MustCompile(`\r?\n`)
 	orgAliasGroupsByKey     map[string][]string
 	orgWriteAliasMap        map[string]string
+	orgWritePrefixRules     []orgPrefixAliasRule
 )
+
+type orgPrefixAliasRule struct {
+	canonicalPrefix string
+	aliasPrefixes   []string
+}
 
 // ToHalfwidthASCII converts fullwidth ASCII variants (FF01..FF5E) and ideographic spaces (3000) to ASCII.
 func ToHalfwidthASCII(s string) string {
@@ -149,6 +159,9 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgPunctSplitRe = regexp.MustCompile(p["org_punct_split_pattern"])
 	orgSuffixSplitRe = regexp.MustCompile(p["org_suffix_split_pattern"])
 	orgDashSplitRe = regexp.MustCompile(p["org_dash_split_pattern"])
+	orgDashSplitEntityEndRe = regexp.MustCompile(p["dash_split_entity_end_pattern"])
+	orgPublicInstitutionEndRe = regexp.MustCompile(p["public_institution_end_pattern"])
+	orgCorpEntityEndRe = regexp.MustCompile(p["corp_entity_end_pattern"])
 
 	orgAliasGroupsByKey = make(map[string][]string, len(cfg.CanonicalOrgAliases)*3)
 	for _, entry := range cfg.CanonicalOrgAliases {
@@ -178,6 +191,26 @@ func initOrgs(b *contractcanon.Bundle) {
 			if k != "" {
 				orgWriteAliasMap[k] = canonical
 			}
+		}
+	}
+	orgWritePrefixRules = nil
+	for _, entry := range cfg.CanonicalWritePrefixAliases {
+		cpref := StripCJKInnerSpaces(entry.CanonicalPrefix)
+		if cpref == "" {
+			continue
+		}
+		var aps []string
+		for _, a := range entry.AliasPrefixes {
+			ap := StripCJKInnerSpaces(a)
+			if ap != "" && ap != cpref {
+				aps = append(aps, ap)
+			}
+		}
+		if len(aps) > 0 {
+			orgWritePrefixRules = append(orgWritePrefixRules, orgPrefixAliasRule{
+				canonicalPrefix: cpref,
+				aliasPrefixes:   aps,
+			})
 		}
 	}
 }
@@ -359,6 +392,16 @@ func CleanOrgName(raw string) string {
 	if mapped, ok := orgWriteAliasMap[strings.ToLower(cleaned)]; ok && mapped != "" {
 		return mapped
 	}
+	for _, rule := range orgWritePrefixRules {
+		if strings.HasPrefix(cleaned, rule.canonicalPrefix) {
+			return cleaned
+		}
+		for _, ap := range rule.aliasPrefixes {
+			if strings.HasPrefix(cleaned, ap) && len(cleaned) > len(ap) {
+				return rule.canonicalPrefix + cleaned[len(ap):]
+			}
+		}
+	}
 	return cleaned
 }
 
@@ -452,7 +495,15 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 	}
 	if len(cleanInners) == 1 {
 		only := cleanInners[0]
-		if strings.HasSuffix(only, "分公司") || strings.HasSuffix(only, "办事处") || strings.HasSuffix(only, "项目部") {
+		for _, suf := range []string{"分公司", "办事处", "项目部", "营业部", "支行", "分行", "分院", "分中心", "管理处", "指挥部"} {
+			if strings.HasSuffix(only, suf) {
+				return nil, false
+			}
+		}
+		if orgPublicInstitutionEndRe.MatchString(outer) &&
+			orgPublicInstitutionEndRe.MatchString(only) &&
+			!orgCorpEntityEndRe.MatchString(outer) &&
+			!orgCorpEntityEndRe.MatchString(only) {
 			return nil, false
 		}
 	}
@@ -509,6 +560,10 @@ func SplitConsortiumOrgs(raw string) []string {
 				if !splitRe.MatchString(cleaned) {
 					continue
 				}
+				endRe := orgEntityEndRe
+				if splitRe == orgDashSplitRe {
+					endRe = orgDashSplitEntityEndRe
+				}
 				subParts := splitRe.Split(cleaned, -1)
 				var cleanSubs []string
 				validMulti := true
@@ -519,7 +574,7 @@ func SplitConsortiumOrgs(raw string) []string {
 					}
 					nonEmpty++
 					sc := splitCleanPart(p)
-					if utf8.RuneCountInString(sc) < 4 || !orgEntityEndRe.MatchString(sc) || isJunkOrgSurface(sc) {
+					if utf8.RuneCountInString(sc) < 4 || !endRe.MatchString(sc) || isJunkOrgSurface(sc) {
 						validMulti = false
 						break
 					}
@@ -553,7 +608,19 @@ func ExpandOrgAliases(raw string) []string {
 		return append([]string(nil), group...)
 	}
 	if cleaned := CleanOrgName(raw); cleaned != "" {
-		return []string{cleaned}
+		out := []string{cleaned}
+		for _, rule := range orgWritePrefixRules {
+			if strings.HasPrefix(cleaned, rule.canonicalPrefix) && len(cleaned) > len(rule.canonicalPrefix) {
+				suffix := cleaned[len(rule.canonicalPrefix):]
+				for _, ap := range rule.aliasPrefixes {
+					cand := ap + suffix
+					if !slices.Contains(out, cand) {
+						out = append(out, cand)
+					}
+				}
+			}
+		}
+		return out
 	}
 	return []string{surface}
 }

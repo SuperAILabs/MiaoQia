@@ -29,8 +29,10 @@ tier_a_brands:
     aliases: [飞利浦, 飞利浦医疗, Philips]
     strong_text_aliases: [飞利浦, 飞利浦医疗, Philips]
   - canonical: GE
-    aliases: [GE, GE医疗, 通用电气]
-    strong_text_aliases: [GE医疗]
+    aliases: [GE, GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
+    strong_text_aliases: [GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
+    context_aliases:
+      medical: [GE]
   - canonical: 奥林巴斯
     aliases: [奥林巴斯, Olympus]
     strong_text_aliases: [奥林巴斯, Olympus]

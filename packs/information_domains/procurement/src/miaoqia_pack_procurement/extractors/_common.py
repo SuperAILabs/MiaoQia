@@ -864,6 +864,109 @@ def extract_published_at(
     return published
 
 
+_USCC_EXACT_PAT = r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}"
+_LABELED_USCC_RE = re.compile(
+    rf"(?:统一社会信用代码|社会信用代码|信用代码|组织机构代码|纳税人识别号)\s*[：:为是]?\s*({_USCC_EXACT_PAT})"
+)
+_PAREN_USCC_RE = re.compile(
+    rf"[（(]\s*(?:(?:统一)?(?:社会)?信用代码\s*[：:]\s*)?({_USCC_EXACT_PAT})\s*[）)]"
+)
+_USCC_STOP_HEADING_RE = re.compile(
+    r"(?:采购人信息|招标人信息|代理机构信息|采购代理机构|招标代理机构|供应商信息|中标人|成交人|候选人|项目联系方式|联系方法|地址[：:])"
+)
+
+
+def attach_org_uscc(
+    doc: Document,
+    ctx: ExtractionContext,
+    org_obj: dict,
+    *,
+    span: Span | None,
+    allow_next_blocks: bool = True,
+    confidence: float = 0.95,
+) -> bool:
+    """Deterministically attach verbatim-grounded USCC near an extracted org span without orphan ev_."""
+    if not isinstance(org_obj, dict) or "uscc" in org_obj or span is None or span.block_end is not None:
+        return False
+
+    def _try_attach(b_idx: int, text_val: str, start_off: int, end_off: int, row: int | None = None, col: int | None = None, *, require_label: bool = True) -> bool:
+        sub = text_val[start_off:end_off]
+        m = _LABELED_USCC_RE.search(sub) or _PAREN_USCC_RE.search(sub)
+        if m is None and not require_label:
+            m = re.search(rf"(?<![0-9A-Za-z])({_USCC_EXACT_PAT})(?![0-9A-Za-z])", sub)
+        if m is None:
+            return False
+        abs_s = start_off + m.start(1)
+        abs_e = start_off + m.end(1)
+        code = text_val[abs_s:abs_e]
+        u_span = Span(code, b_idx, abs_s, abs_e, row=row, col=col)
+        try:
+            if doc.quote(u_span.locator()) != code:
+                return False
+        except (IndexError, KeyError, TypeError):
+            return False
+        org_obj["uscc"] = code
+        org_obj["uscc_prov"] = ctx.prov(u_span, confidence=confidence)
+        return True
+
+    if span.row is not None and span.col is not None:
+        block = doc.blocks[span.block]
+        if block.get("kind") != "table":
+            return False
+        rows = block.get("rows") or []
+        if span.row >= len(rows) or span.col >= len(rows[span.row]):
+            return False
+        cell_text = rows[span.row][span.col].get("text", "")
+        tail_end = min(len(cell_text), span.char_end + 140)
+        if _try_attach(span.block, cell_text, span.char_start, tail_end, span.row, span.col):
+            return True
+        if not allow_next_blocks:
+            return False
+        grid = doc.table_grid(span.block)
+        # Check same row or immediately following KV rows in a 2-col KV table
+        row_cells = grid[span.row]
+        for c_idx in range(len(row_cells) - 1):
+            lbl_cell = row_cells[c_idx]
+            val_cell = row_cells[c_idx + 1]
+            if lbl_cell is not None and val_cell is not None and re.search(r"信用代码|纳税人识别号|组织机构代码", lbl_cell.text):
+                if _try_attach(val_cell.block, rows[val_cell.row][val_cell.col]["text"], 0, len(rows[val_cell.row][val_cell.col]["text"]), val_cell.row, val_cell.col, require_label=False):
+                    return True
+        if len(row_cells) == 2:
+            for nr in range(span.row + 1, min(len(grid), span.row + 4)):
+                lbl_c, val_c = grid[nr][0], grid[nr][1]
+                if lbl_c is not None and re.search(r"^(?:名称|单位名称|采购人|招标人|代理机构|供应商|中标人)", lbl_c.text.strip()):
+                    break
+                if lbl_c is not None and val_c is not None and re.search(r"信用代码|纳税人识别号|组织机构代码", lbl_c.text):
+                    raw_vt = rows[val_c.row][val_c.col]["text"]
+                    if _try_attach(val_c.block, raw_vt, 0, len(raw_vt), val_c.row, val_c.col, require_label=False):
+                        return True
+        return False
+
+    blk = doc.blocks[span.block]
+    blk_text = blk.get("text", "")
+    tail = blk_text[span.char_end:]
+    stop_m = _USCC_STOP_HEADING_RE.search(tail)
+    lim = span.char_end + (stop_m.start() if stop_m else min(len(tail), 220))
+    if _try_attach(span.block, blk_text, span.char_start, lim):
+        return True
+    if not allow_next_blocks:
+        return False
+    for nxt_idx in range(span.block + 1, min(len(doc.blocks), span.block + 4)):
+        nb = doc.blocks[nxt_idx]
+        if nb.get("kind") == "table":
+            break
+        ntext = nb.get("text", "")
+        if not ntext.strip():
+            continue
+        if _USCC_STOP_HEADING_RE.search(ntext) and not _LABELED_USCC_RE.search(ntext):
+            break
+        if _try_attach(nxt_idx, ntext, 0, min(len(ntext), 240)):
+            return True
+        if _USCC_STOP_HEADING_RE.search(ntext):
+            break
+    return False
+
+
 def attach_title_subject_categories(
     ctx: ExtractionContext,
     fact: dict,
@@ -908,8 +1011,10 @@ def attach_common_metadata(
     buyer_span = extract_buyer(doc)
     if buyer_span is not None:
         fact["buyer"] = ctx.org(buyer_span)
+        attach_org_uscc(doc, ctx, fact["buyer"], span=buyer_span)
     if (agency_span := extract_agency(doc)) is not None:
         fact["agency"] = ctx.org(agency_span)
+        attach_org_uscc(doc, ctx, fact["agency"], span=agency_span)
     loc_span = find_region_span(doc, buyer_span=buyer_span)
     if loc_span is None and title_span is not None:
         loc_span = find_title_region_span(doc, title_span)

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"slices"
@@ -634,10 +635,12 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 				return 1
 			case "sibling_scope":
 				return 2
-			case "same_approval_code":
+			case "same_cluster":
 				return 3
-			default:
+			case "same_approval_code":
 				return 4
+			default:
+				return 5
 			}
 		}
 		sort.SliceStable(sortedRel, func(i, j int) bool {
@@ -704,6 +707,14 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		if shouldEnrichSummaryFromNoticeRefs(f.raw, item) {
 			if err := enrichSummaryFromNoticeRefsWithMembers(item, members); err != nil {
 				return nil, err
+			}
+		}
+		if ncnt := summaryNoticeCount(f.raw, members); ncnt > 0 {
+			item["notice_count"] = ncnt
+		}
+		if _, hasAW := item["award_amount"]; !hasAW {
+			if candAmt, ok := deriveSummaryCandidateRank1CNY(item, f.raw, members); ok {
+				item["candidate_rank1_amount_cny"] = candAmt
 			}
 		}
 		if brief := extractDecisionBrief(f, members); len(brief) > 0 {
@@ -1812,6 +1823,120 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 	return nil
 }
 
+func summaryNoticeCount(ppRaw map[string]any, members []*fact) int {
+	if refs, ok := ppRaw["notice_refs"].([]any); ok && len(refs) > 0 {
+		return len(refs)
+	}
+	if nids, ok := ppRaw["notice_ids"].([]any); ok && len(nids) > 0 {
+		return len(nids)
+	}
+	return len(members)
+}
+
+func parseCNYFloat(moneyRaw any) (float64, bool) {
+	m, ok := moneyRaw.(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	cur := strings.ToUpper(strings.TrimSpace(fmt.Sprint(m["currency"])))
+	if m["currency"] == nil {
+		cur = "CNY"
+	}
+	if cur != "" && cur != "CNY" && cur != "RMB" && cur != "人民币" {
+		return 0, false
+	}
+	valStr, _ := m["value"].(string)
+	r, okRat := new(big.Rat).SetString(strings.TrimSpace(valStr))
+	if !okRat {
+		return 0, false
+	}
+	f, _ := r.Float64()
+	if f <= 0 || math.IsNaN(f) || math.IsInf(f, 0) || f > 1e14 {
+		return 0, false
+	}
+	return f, true
+}
+
+func deriveSummaryCandidateRank1CNY(item map[string]any, ppRaw map[string]any, members []*fact) (float64, bool) {
+	refBudget, hasRefBudget := parseCNYFloat(item["budget"])
+	if !hasRefBudget {
+		refBudget, hasRefBudget = parseCNYFloat(item["max_price"])
+	}
+	isTinyMismatch := func(v float64) bool {
+		return hasRefBudget && refBudget >= 100000 && v < 1000 && v*500 < refBudget
+	}
+	deriveFromLots := func(rawLotsAny any) (float64, bool) {
+		rawLots, _ := rawLotsAny.([]any)
+		if len(rawLots) == 0 {
+			return 0, false
+		}
+		total := 0.0
+		count := 0
+		for _, l := range rawLots {
+			lot, ok := l.(map[string]any)
+			if !ok {
+				continue
+			}
+			brs, _ := lot["bid_results"].([]any)
+			if len(brs) == 0 {
+				continue
+			}
+			minRank := 0
+			var rank1Val float64
+			hasRank1Val := false
+			for idx, brRaw := range brs {
+				br, ok := brRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if st, _ := br["stage"].(string); st != "candidate" {
+					continue
+				}
+				effRank := dpIntValue(br["rank"])
+				if effRank <= 0 {
+					effRank = idx + 1
+				}
+				if minRank == 0 || effRank < minRank {
+					minRank = effRank
+				}
+				if effRank == 1 && !hasRank1Val {
+					if pr, okP := usableTotalPrice(br); okP {
+						if fv, okF := parseCNYFloat(pr); okF && !isTinyMismatch(fv) {
+							rank1Val = fv
+							hasRank1Val = true
+						}
+					}
+				}
+			}
+			if minRank == 1 {
+				if !hasRank1Val {
+					return 0, false
+				}
+				total += rank1Val
+				count++
+			}
+		}
+		if count == 0 || total <= 0 || total > 1e14 || isTinyMismatch(total) {
+			return 0, false
+		}
+		return math.Round(total*100) / 100, true
+	}
+
+	for i := len(members) - 1; i >= 0; i-- {
+		n := members[i]
+		if nt, _ := n.raw["notice_type"].(string); nt != "candidate" {
+			continue
+		}
+		if pend, _ := n.raw["result_details_pending"].(bool); pend {
+			continue
+		}
+		if v, ok := deriveFromLots(n.raw["lots"]); ok {
+			return v, true
+		}
+	}
+	return deriveFromLots(ppRaw["lots"])
+}
+
 // synthesizeUnpartitionedLotFromMembers merges member notice lot[0] details into a single unpartitioned lot view when pp.lots is intentionally empty.
 func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact) map[string]any {
 	if len(members) == 0 {
@@ -2628,6 +2753,15 @@ func orgHistoryItemToMap(it dataapi.OrganizationHistoryItem) map[string]any {
 	if len(it.Categories) > 0 {
 		m["categories"] = append([]string{}, it.Categories...)
 	}
+	if v, ok := it.IsConsortium.Get(); ok {
+		m["is_consortium"] = v
+	}
+	if v, ok := it.ConsortiumRole.Get(); ok {
+		m["consortium_role"] = string(v)
+	}
+	if v, ok := it.ConsortiumMemberCount.Get(); ok {
+		m["consortium_member_count"] = v
+	}
 	return m
 }
 
@@ -2810,6 +2944,12 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 			"roles_breakdown":       rolesMap,
 			"top_regions":           append([]string{}, st.TopRegions...),
 			"top_categories":        append([]string{}, st.TopCategories...),
+		}
+		if v, ok := st.SoloAwardCny.Get(); ok {
+			item["solo_award_cny"] = v
+		}
+		if v, ok := st.ConsortiumAwardCny.Get(); ok {
+			item["consortium_award_cny"] = v
 		}
 		if u, ok := res.Uscc.Get(); ok {
 			item["uscc"] = u
