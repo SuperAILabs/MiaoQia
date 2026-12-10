@@ -249,6 +249,10 @@ org_clean:
   - {id: oc_078, raw: "某某信息技术有限公司企业代码:91340100MA2TEST123", exp_clean: "某某信息技术有限公司", exp_key: "某某信息技术有限公司", exp_junk: false}
   - {id: oc_079, raw: "某某建设工程有限公司13800138000", exp_clean: "某某建设工程有限公司", exp_key: "某某建设工程有限公司", exp_junk: false}
   - {id: oc_080, raw: "责任公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_081, op: split_consortium, raw: "新沂市城维市政工程有限公司；联合体其他成员：中铁上海设计院集团有限公司", expected: ["新沂市城维市政工程有限公司", "中铁上海设计院集团有限公司"]}
+  - {id: oc_082, raw: "联合体其他", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_083, raw: "项目联系人:罗璇电话:010-84293590(优先)、13681363714", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_084, raw: "中国通信建设第二工程局有限公司(信用代码9161000022052878XT", exp_clean: "中国通信建设第二工程局有限公司", exp_key: "中国通信建设第二工程局有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
