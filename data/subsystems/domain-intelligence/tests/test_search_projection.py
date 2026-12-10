@@ -2374,6 +2374,7 @@ def test_wave13b_tiny_unit_rate_emall_parity():
         ("ntc_" + "V" * 26, "新疆维吾尔自治区第二济困医院邻苯二甲醛消毒液采购中标结果公告", "122"),
         ("ntc_" + "W" * 26, "新疆维吾尔自治区第六人民医院临床检验试剂第七批采购中标结果公告", "520.3"),
         ("ntc_" + "X" * 26, "余姚市城区四街道餐厨垃圾收集运输处置服务项目中标结果公告", "772.21"),
+        ("ntc_" + "F" * 26, "关于轿车的框架协议合同公告", "541"),
     ]
     for fid, title, val in suppressed_cases:
         fact = {
@@ -2387,7 +2388,6 @@ def test_wave13b_tiny_unit_rate_emall_parity():
 
     preserved_cases = [
         ("ntc_" + "E" * 26, "上海健康医学院附属崇明医院关于连接线的网上超市采购项目成交公告", "49.9"),
-        ("ntc_" + "F" * 26, "关于轿车的框架协议合同公告", "541"),
     ]
     for fid, title, val in preserved_cases:
         fact = {

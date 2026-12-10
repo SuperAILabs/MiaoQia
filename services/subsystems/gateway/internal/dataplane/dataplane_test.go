@@ -1685,3 +1685,124 @@ func TestWave15AGatewayProjectLinkStageAndUnpartitionedLots(t *testing.T) {
 		t.Fatalf("expected no_confirmed_lots when member lots empty, got %+v err=%v", emptyLots, err)
 	}
 }
+
+func TestWave16BGatewayHygieneAndConsortiumGuards(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	obj := api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"}
+
+	// 1. normalizeBidRow scrubs junk awarded_items[].brand ("详见报价明细表") while retaining real OEMs ("迈瑞").
+	_, normBid, normOK := normalizeBidRow(map[string]any{
+		"stage":  "award",
+		"bidder": map[string]any{"name_raw": "甲医疗器械有限公司"},
+		"awarded_items": []any{
+			map[string]any{"name": text("彩超"), "brand": text("迈瑞")},
+			map[string]any{"name": text("配件"), "brand": text("详见报价明细表")},
+		},
+	})
+	if !normOK {
+		t.Fatalf("normalizeBidRow returned ok=false")
+	}
+	aitems, _ := normBid["awarded_items"].([]any)
+	if len(aitems) != 2 {
+		t.Fatalf("expected 2 awarded_items, got %+v", aitems)
+	}
+	if _, hasJunkBrand := aitems[1].(map[string]any)["brand"]; hasJunkBrand {
+		t.Fatalf("expected junk brand '详见报价明细表' scrubbed, got %+v", aitems[1])
+	}
+	if aitems[0].(map[string]any)["brand"].(map[string]any)["value"] != "迈瑞" {
+		t.Fatalf("expected valid brand '迈瑞' retained, got %+v", aitems[0])
+	}
+
+	// 2. normalizeLotBidders folds same-rank blank-price candidate consortium rows into lead + consortium_members.
+	normLot := normalizeLotBidders(map[string]any{
+		"lot_key": "1",
+		"candidates": []any{
+			map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "安徽省交通控股集团有限公司"}},
+			map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "安徽交控建设工程集团有限公司"}},
+			map[string]any{"stage": "candidate", "rank": 2, "bidder": map[string]any{"name_raw": "乙建设有限公司"}},
+		},
+	})
+	cands, _ := normLot["candidates"].([]any)
+	if len(cands) != 2 {
+		t.Fatalf("expected 2 folded candidate rows, got %d (%+v)", len(cands), cands)
+	}
+	cm, _ := cands[0].(map[string]any)["consortium_members"].([]any)
+	if len(cm) != 1 || cm[0].(map[string]any)["name_raw"] != "安徽交控建设工程集团有限公司" {
+		t.Fatalf("expected rank-1 member folded into consortium_members, got %+v", cands[0])
+	}
+
+	// 3. bid_schedule supports doc_obtain_start/doc_obtain_end, rejects -24h body-published inverted deadlines,
+	//    and does NOT trigger single-lot winner fallback; eligibility skips result notices & winning rosters.
+	f.versions[ntc1] = []map[string]any{
+		{
+			"id": ntc1, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+			"notice_type":  "tender",
+			"published_at": map[string]any{"value": "2026-12-10T00:00:00Z"},
+			"title":        text("某高速施工招标公告"),
+			"rights_tags":  []any{"public:sichuan-ggzy"},
+			"lots": []any{map[string]any{
+				"lot_key": "1",
+				"deadlines": []any{
+					map[string]any{"id": "d_bad", "type": "bid_submission", "at": map[string]any{"value": "2026-12-01T00:00:00Z"}},
+					map[string]any{"id": "d_s", "type": "doc_obtain_start", "at": map[string]any{"value": "2026-12-10T09:00:00Z"}},
+					map[string]any{"id": "d_e", "type": "doc_obtain_end", "at": map[string]any{"value": "2026-12-16T09:00:00Z"}},
+					map[string]any{"id": "d_sub", "type": "bid_submission", "at": map[string]any{"value": "2026-12-30T01:00:00Z"}},
+				},
+				"conditions": map[string]any{
+					"consortium_terms": text("本次招标接受联合体投标"),
+				},
+			}},
+		},
+	}
+	f.versions[ntc2] = []map[string]any{
+		{
+			"id": ntc2, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+			"notice_type": "award",
+			"title":       text("某高速施工中标结果公告"),
+			"rights_tags": []any{"public:sichuan-ggzy"},
+			"lots": []any{map[string]any{
+				"lot_key": "1",
+				"conditions": map[string]any{
+					"consortium_terms": text("牵头人：甲公司 联合体成员：乙公司"),
+				},
+				"bid_results": []any{
+					map[string]any{"stage": "award", "is_winner": true, "bidder": map[string]any{"name_raw": "甲公司"}},
+				},
+			}},
+		},
+	}
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"stage": "awarded", "title": text("某高速施工项目"),
+		"buyer": map[string]any{"name_raw": "某交通局"}, "rights_tags": []any{"public:sichuan-ggzy"},
+		"notice_ids":  []any{ntc1, ntc2},
+		"notice_refs": []any{map[string]any{"id": ntc1, "version": 1}, map[string]any{"id": ntc2, "version": 1}},
+	}}
+	sched, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "bid_schedule", Basis: current, Limit: 20})
+	if err != nil || sched.Status != "ok" || len(sched.Items) != 3 {
+		t.Fatalf("bid_schedule failed: %+v err=%v", sched, err)
+	}
+	schedByType := map[string]map[string]any{}
+	for _, it := range sched.Items {
+		if _, hasW := it["winners"]; hasW {
+			t.Fatalf("bid_schedule item must NOT receive lots winner fallback, got %+v", it)
+		}
+		typ, _ := it["type"].(string)
+		schedByType[typ] = it
+	}
+	if schedByType["doc_obtain_start"] == nil || schedByType["doc_obtain_end"] == nil {
+		t.Fatalf("expected doc_obtain_start and doc_obtain_end populated, got %+v", schedByType)
+	}
+	bs, _ := schedByType["bid_submission"]["at"].(map[string]any)
+	if bs["value"] != "2026-12-30T01:00:00Z" {
+		t.Fatalf("expected non-inverted 2026-12-30 bid_submission, got %+v", bs)
+	}
+	elig, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "eligibility", Basis: current, Limit: 20})
+	if err != nil || elig.Status != "ok" || len(elig.Items) != 1 {
+		t.Fatalf("eligibility failed: %+v err=%v", elig, err)
+	}
+	if ct, _ := elig.Items[0]["consortium_terms"].(map[string]any); ct == nil || ct["value"] != "本次招标接受联合体投标" {
+		t.Fatalf("expected tender consortium_terms preserved and award roster skipped, got %+v", elig.Items[0])
+	}
+}

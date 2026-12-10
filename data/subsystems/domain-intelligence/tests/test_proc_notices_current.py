@@ -872,3 +872,63 @@ def test_wave15h_repair_fact_money_fields_and_queries_roundtrip(pg_factory):
             assert batch[0][0]["lots"][0]["bid_results"][0]["price"]["value"] == "925047800"
     finally:
         dom_db.close()
+
+
+def test_wave16b_candidate_floor_budget_mismatch_deadline_and_works_medical_filter():
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    # 1. 70.23 "零星维修" candidate rank-1 suppressed (< 1000 CNY unconditional candidate floor)
+    cand_fact = {
+        "id": "ntc_" + "C" * 26,
+        "version": 1,
+        "notice_type": "candidate",
+        "title": {"value": "某单位零星维修工程中标候选人公示"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "candidate", "rank": 1, "price_kind": "total", "price": {"value": "70.23", "currency": "CNY"}},
+        ]}],
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert "candidate_rank1_amount_cny" not in extract_search_metadata_fields(cand_fact)
+    assert extract_notice_current(cand_fact, source_id="anhui-ggzy")["candidate_rank1_amount_cny"] is None
+
+    # 2. Budget-mismatch tiny award (< 10,000 when budget >= 1,000,000) suppressed
+    bm_fact = {
+        "id": "ntc_" + "B" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医院设备采购中标结果公告"},
+        "budget": {"value": "5000000", "currency": "CNY"},
+        "award_amount": {"value": "2500", "currency": "CNY"},
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+    }
+    assert "award_amount_cny" not in extract_search_metadata_fields(bm_fact)
+    assert extract_notice_current(bm_fact, source_id="anhui-ggzy")["award_amount_cny"] is None
+
+    # 3. Body-published -1d inverted deadline suppressed + procurement_category='works' drops non-medical leak
+    works_fact = {
+        "id": "ntc_" + "W" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "procurement_category": "works",
+        "published_at": {"value": "2026-12-10T00:00:00Z"},
+        "title": {"value": "某人民医院综合大楼改扩建施工工程招标公告"},
+        "subject_categories": [
+            {"category": {"code": "construction_engineering"}},
+            {"category": {"code": "medical_equipment"}},
+        ],
+        "lots": [{"lot_key": "1", "deadlines": [
+            {"type": "bid_submission", "at": {"value": "2026-12-01T00:00:00Z"}},
+        ]}],
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:00:00Z",
+    }
+    meta = extract_search_metadata_fields(works_fact)
+    cur = extract_notice_current(works_fact, source_id="anhui-ggzy")
+    assert "bid_submission_at" not in meta and cur["bid_submission_at"] is None
+    assert meta["categories"] == ["construction_engineering"]
+    assert cur["categories"] == ["construction_engineering"]

@@ -50,6 +50,10 @@ from ._common import (
     is_junk_org_name,
     normalize_procurement_category,
 )
+from miaoqia.sdk.canon import (
+    classify_title_subject_categories as _classify_title_subject_categories,
+    is_blocked_office_supplies_title as _is_blocked_office_supplies_title,
+)
 
 SUPPORTED_NOTICE_TYPES = (
     "tender",
@@ -471,6 +475,147 @@ def _span_is_agency_fee_context(doc: Document, span) -> bool:
     return _locator_is_agency_fee_context(doc, locator, span.text)
 
 
+def _span_followed_by_rate_marker(doc: Document, span) -> bool:
+    if getattr(span, "block_end", None) is not None:
+        return False
+    block = doc.blocks[span.block] if 0 <= span.block < len(doc.blocks) else None
+    if not isinstance(block, dict):
+        return False
+    text = block.get("text")
+    if not isinstance(text, str) and block.get("kind") == "table":
+        row, col = getattr(span, "row", None), getattr(span, "col", None)
+        rows = block.get("rows") or []
+        if row is not None and col is not None and 0 <= row < len(rows) and 0 <= col < len(rows[row]):
+            text = rows[row][col].get("text")
+    if not isinstance(text, str):
+        return False
+    tail = text[span.char_end : span.char_end + 4].lstrip()
+    if tail and tail[0] in ("%", "％", "‰", "折"):
+        return True
+    if not any(u in span.text for u in ("元", "万元", "亿元", "￥", "¥")):
+        prefix = _span_prefix_text(doc, span)
+        if _RATE_SCORE_CONTEXT_RE.search(prefix):
+            return True
+        if block.get("kind") == "table":
+            row, col = getattr(span, "row", None), getattr(span, "col", None)
+            rows = block.get("rows") or []
+            if row is not None and col is not None and 0 <= row < len(rows):
+                for r in range(row - 1, max(-1, row - 4), -1):
+                    if 0 <= col < len(rows[r]):
+                        ht = (rows[r][col].get("text") or "").strip()
+                        if ht and _RATE_SCORE_CONTEXT_RE.search(ht) and not any(u in ht for u in ("元", "万元", "亿元")):
+                            return True
+    return False
+
+
+_RATE_SCORE_CONTEXT_RE = re.compile(
+    r"费率|下浮|折扣|优惠率|让利率|报价率|取费率|收费率|得分|评标得分|评审得分|系数|比率"
+)
+_NON_IT_PRIMARY_TITLE_CATS = frozenset({
+    "construction_engineering",
+    "municipal_infrastructure",
+    "water_conservancy_agriculture",
+    "environmental_protection",
+    "office_supplies",
+    "food_catering",
+    "vehicles_fuel",
+    "building_materials",
+    "property_service",
+})
+_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
+    "award", "candidate", "contract", "acceptance", "termination", "failure",
+})
+_ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
+    r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
+)
+_ELIG_ORG_ROSTER_RE = re.compile(
+    r"(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]"
+    r"|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)"
+)
+
+
+def _is_winning_consortium_roster(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    return bool(_ELIG_ORG_ROSTER_RE.search(value) and not _ELIG_CONSORTIUM_RULE_CUE_RE.search(value))
+
+
+def _body_cat_blocked_by_primary_title(code: str, source_field: str, title_text: str) -> bool:
+    if source_field != "/body":
+        return False
+    if code not in ("it_software", "security_weak_current", "medical_equipment"):
+        return False
+    if "配套采购" in title_text or "设备采购" in title_text:
+        return False
+    title_cats = set(_classify_title_subject_categories(title_text))
+    if not (title_cats & _NON_IT_PRIMARY_TITLE_CATS):
+        return False
+    return code not in title_cats
+
+
+def _clean_awarded_items_brands(raw_items: object, *, is_medical: bool = False) -> list[dict]:
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    for ai in raw_items:
+        if not isinstance(ai, dict):
+            continue
+        item_copy = copy.deepcopy(ai)
+        b_obj = item_copy.get("brand")
+        b_val = b_obj.get("value") if isinstance(b_obj, dict) else (b_obj if isinstance(b_obj, str) else "")
+        if b_obj is not None and _canon.is_junk_brand(b_val, is_medical=is_medical):
+            item_copy.pop("brand", None)
+        out.append(item_copy)
+    return out
+
+
+def _fold_same_rank_candidate_consortiums_facts(bid_results: list[dict]) -> list[dict]:
+    if len(bid_results) < 2:
+        return bid_results
+    by_rank: dict[int, list[int]] = {}
+    for idx, br in enumerate(bid_results):
+        r = br.get("rank")
+        if isinstance(r, int) and not isinstance(r, bool) and r >= 1 and br.get("stage") == "candidate":
+            by_rank.setdefault(r, []).append(idx)
+    skip_indices: set[int] = set()
+    for idxs in by_rank.values():
+        if len(idxs) < 2:
+            continue
+        group = [bid_results[i] for i in idxs]
+        if not (all("price" not in g for g in group) or any(g.get("consortium_members") for g in group)):
+            continue
+        lead = bid_results[idxs[0]]
+        lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
+        seen = {(_canon.clean_org_name(lead_name) or lead_name).lower()} if lead_name else set()
+        members = list(lead.get("consortium_members") or ())
+        for m in members:
+            if isinstance(m, dict):
+                mn = (m.get("name_raw") or "").strip()
+                if mn:
+                    seen.add((_canon.clean_org_name(mn) or mn).lower())
+        for extra_idx in idxs[1:]:
+            skip_indices.add(extra_idx)
+            eb = bid_results[extra_idx].get("bidder")
+            if isinstance(eb, dict):
+                en = (eb.get("name_raw") or "").strip()
+                ek = (_canon.clean_org_name(en) or en).lower()
+                if en and ek not in seen:
+                    seen.add(ek)
+                    members.append(eb)
+            for em in bid_results[extra_idx].get("consortium_members") or ():
+                if isinstance(em, dict):
+                    mn = (em.get("name_raw") or "").strip()
+                    mk = (_canon.clean_org_name(mn) or mn).lower()
+                    if mn and mk not in seen:
+                        seen.add(mk)
+                        members.append(em)
+        if members:
+            lead["consortium_members"] = members
+    if not skip_indices:
+        return bid_results
+    return [br for idx, br in enumerate(bid_results) if idx not in skip_indices]
+
+
 def _verify_money(
     doc: Document,
     ctx: ExtractionContext,
@@ -492,7 +637,7 @@ def _verify_money(
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选金额未在原文逐字命中：{quote!r}")
         return None
-    if "%" in span.text or "％" in span.text:
+    if "%" in span.text or "％" in span.text or _span_followed_by_rate_marker(doc, span):
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"百分比或费率不可写入金额字段：{span.text!r}")
         return None
     is_unit = _span_followed_by_unit_price(doc, span)
@@ -721,7 +866,11 @@ def _verify_subject_categories(
             continue
         if code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  f"纯保安/秩序维护/后勤/押运/制服/消防检测/物业保洁类公告不归类为 {code}")
+                  f"纯保安/秩序维护/后勤/押运/制服/消防检测/物业保洁/非IT主标类公告不归类为 {code}")
+            continue
+        if code == "office_supplies" and _is_blocked_office_supplies_title(safe_title, quote):
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  "制服服装或基建改造工程类公告不归类为 office_supplies")
             continue
         source_field = "/title/value"
         span = None
@@ -734,6 +883,10 @@ def _verify_subject_categories(
         if span is None:
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
                   f"模型候选主题品类依据未在标题或正文逐字命中：{quote!r}")
+            continue
+        if _body_cat_blocked_by_primary_title(code, source_field, safe_title):
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  f"标题已明确为其他实体主类，禁止仅凭正文提及追加 {code}")
             continue
         seen_codes.add(code)
         verified.append({
@@ -819,10 +972,10 @@ def _verify_lot_deadlines(
             continue
         if published_at_dt is not None and published_at_dt.tzinfo is not None and dtype in _FORWARD_DEADLINE_TYPES:
             at_dt = _parse_iso_dt(at.get("value"))
-            if at_dt is not None and at_dt.tzinfo is not None and at_dt < published_at_dt - timedelta(days=180):
+            if at_dt is not None and at_dt.tzinfo is not None and at_dt < published_at_dt - timedelta(days=1):
                 _warn(
                     warnings, "UNVERIFIED_MODEL_DATE", f"{lot_path}/deadlines/{idx}/at",
-                    f"模型候选截止时间 {at.get('value')} 早于发布时间 {published_at_dt.isoformat()} 超过 180 天，疑似跨年误解析已忽略",
+                    f"模型候选截止时间 {at.get('value')} 早于正文发布时间 {published_at_dt.isoformat()}，疑似历史或倒挂日期已忽略",
                 )
                 continue
         key = (dtype, at["value"])
@@ -922,9 +1075,6 @@ def _verify_lot_items(
             if qty_span is None:
                 _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{item_path}/quantity",
                       f"模型候选数量未在原文逐字命中：{qty_q!r}")
-            elif not POSITIVE_DECIMAL_RE.fullmatch(qty_span.text.strip().replace(",", "")):
-                _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
-                      f"模型候选数量不是合法非负十进制数字：{qty_span.text!r}")
             else:
                 unit_span = None
                 unit_q, unit_hb = _unwrap_quote(item.get("unit_quote"), _hint_block(item, "unit"))
@@ -932,6 +1082,9 @@ def _verify_lot_items(
                     unit_span = verify_quote_span(doc, unit_q, hint_block=unit_hb)
                 if (qty_obj := ctx.quantity(qty_span, unit_span=unit_span, confidence=confidence, method="model")) is not None:
                     entry["quantity"] = qty_obj
+                else:
+                    _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
+                          f"模型候选数量不是合法非负十进制数字：{qty_span.text!r}")
 
         if (unit_price := _verify_money(
             doc, ctx, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
@@ -1049,9 +1202,6 @@ def _verify_awarded_items(
             if qty_span is None:
                 _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{item_path}/quantity",
                       f"模型候选成交数量未在原文逐字命中：{qty_q!r}")
-            elif not POSITIVE_DECIMAL_RE.fullmatch(qty_span.text.strip().replace(",", "")):
-                _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
-                      f"模型候选成交数量不是合法非负十进制数字：{qty_span.text!r}")
             else:
                 unit_span = None
                 unit_q, unit_hb = _unwrap_quote(item.get("unit_quote"), _hint_block(item, "unit"))
@@ -1059,6 +1209,9 @@ def _verify_awarded_items(
                     unit_span = verify_quote_span(doc, unit_q, hint_block=unit_hb)
                 if (qty_obj := item_staged.quantity(qty_span, unit_span=unit_span, confidence=confidence, method="model")) is not None:
                     entry["quantity"] = qty_obj
+                else:
+                    _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
+                          f"模型候选成交数量不是合法非负十进制数字：{qty_span.text!r}")
 
         # defs.schema.json#/$defs/awarded_item dependentRequired: unit_price requires unit_price_unit.
         unit_price_unit = _verify_text(
@@ -1086,6 +1239,8 @@ def _verify_lot_conditions(
     lot_path: str,
     confidence: float,
     warnings: list[dict],
+    *,
+    notice_type: str | None = None,
 ) -> dict | None:
     if not isinstance(raw_cond, dict):
         return None
@@ -1094,6 +1249,16 @@ def _verify_lot_conditions(
         raw_val = raw_cond.get(f"{field_name}_quote")
         if raw_val is None:
             continue
+        if field_name == "consortium_terms":
+            if notice_type in _NON_ELIGIBILITY_NOTICE_TYPES:
+                _warn(warnings, "UNVERIFIED_MODEL_CONSORTIUM_TERMS", f"{lot_path}/conditions/{field_name}",
+                      f"终局/中标候选阶段公告不允许写入招标资格类 consortium_terms")
+                continue
+            ct_q, _ = _unwrap_quote(raw_val, _hint_block(raw_cond, field_name))
+            if ct_q is not None and _is_winning_consortium_roster(ct_q):
+                _warn(warnings, "UNVERIFIED_MODEL_CONSORTIUM_TERMS", f"{lot_path}/conditions/{field_name}",
+                      f"模型候选 consortium_terms 疑似中标联合体名单，已忽略：{ct_q!r}")
+                continue
         if field_name == "sme_policy":
             sme_q, sme_hb = _unwrap_quote(raw_val, _hint_block(raw_cond, field_name))
             if sme_q is None:
@@ -1112,6 +1277,10 @@ def _verify_lot_conditions(
             if field_name == "sme_policy" and _is_title_leak_sme(val["value"]):
                 _warn(warnings, "UNVERIFIED_MODEL_SME_POLICY", f"{lot_path}/conditions/{field_name}",
                       f"模型候选 sme_policy 疑似误抓项目标题：{val['value']!r}")
+                continue
+            if field_name == "consortium_terms" and _is_winning_consortium_roster(val["value"]):
+                _warn(warnings, "UNVERIFIED_MODEL_CONSORTIUM_TERMS", f"{lot_path}/conditions/{field_name}",
+                      f"模型候选 consortium_terms 疑似中标联合体名单，已忽略：{val['value']!r}")
                 continue
             cond[field_name] = val
     return cond or None
@@ -1838,7 +2007,8 @@ def verify_model_extraction(
                 lot_obj["requirements"] = reqs
 
             if (cond := _verify_lot_conditions(
-                doc, staged, raw_lot.get("conditions"), lot_path, confidence, warnings
+                doc, staged, raw_lot.get("conditions"), lot_path, confidence, warnings,
+                notice_type=notice_type,
             )) is not None:
                 lot_obj["conditions"] = cond
 
@@ -1957,7 +2127,7 @@ def verify_model_extraction(
                     bid_results.append(entry)
 
             if bid_results:
-                lot_obj["bid_results"] = bid_results
+                lot_obj["bid_results"] = _fold_same_rank_candidate_consortiums_facts(bid_results)
             lots.append(lot_obj)
 
     fact["lots"] = lots or [{"lot_key": "1"}]
@@ -2380,6 +2550,10 @@ def merge_verified_fact(
                 continue
             if code_str in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val or "", quoted):
                 continue
+            if code_str == "office_supplies" and _is_blocked_office_supplies_title(title_val or "", quoted):
+                continue
+            if _body_cat_blocked_by_primary_title(code_str, source_field, title_val or ""):
+                continue
             seen_codes.add(key)
             seen_code_names.add(code_str)
             merged_cats.append(copy.deepcopy(item))
@@ -2428,11 +2602,24 @@ def merge_verified_fact(
                     if not isinstance(llm_cond, dict) or not llm_cond:
                         continue
                     if "conditions" not in target_lot or not isinstance(target_lot["conditions"], dict):
-                        target_lot["conditions"] = copy.deepcopy(llm_cond)
-                        lot_meta_added.add("lots.conditions")
+                        cleaned_cond = {
+                            k: copy.deepcopy(v) for k, v in llm_cond.items()
+                            if not (k == "consortium_terms" and (
+                                notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
+                                or _is_winning_consortium_roster(v.get("value") if isinstance(v, dict) else v)
+                            ))
+                        }
+                        if cleaned_cond:
+                            target_lot["conditions"] = cleaned_cond
+                            lot_meta_added.add("lots.conditions")
                     else:
                         cond_added = False
                         for ck, cv in llm_cond.items():
+                            if ck == "consortium_terms" and (
+                                notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
+                                or _is_winning_consortium_roster(cv.get("value") if isinstance(cv, dict) else cv)
+                            ):
+                                continue
                             if ck not in target_lot["conditions"]:
                                 target_lot["conditions"][ck] = copy.deepcopy(cv)
                                 cond_added = True
@@ -2483,6 +2670,8 @@ def merge_verified_fact(
                     for tbr in target_lot["bid_results"]:
                         if not isinstance(tbr, dict):
                             continue
+                        if tbr.get("awarded_items"):
+                            tbr["awarded_items"] = _clean_awarded_items_brands(tbr["awarded_items"])
                         bname = (tbr.get("bidder") or {}).get("name_raw") if isinstance(tbr.get("bidder"), dict) else None
                         stage = tbr.get("stage")
                         if not (isinstance(bname, str) and isinstance(stage, str)):
@@ -2491,8 +2680,10 @@ def merge_verified_fact(
                         if not isinstance(match_lbr, dict):
                             continue
                         if not tbr.get("awarded_items") and match_lbr.get("awarded_items"):
-                            tbr["awarded_items"] = copy.deepcopy(match_lbr["awarded_items"])
-                            lot_meta_added.add("lots.bid_results.awarded_items")
+                            cleaned_mi = _clean_awarded_items_brands(match_lbr["awarded_items"])
+                            if cleaned_mi:
+                                tbr["awarded_items"] = cleaned_mi
+                                lot_meta_added.add("lots.bid_results.awarded_items")
                         if "price" not in tbr and isinstance(match_lbr.get("price"), dict):
                             tbr["price"] = copy.deepcopy(match_lbr["price"])
                             if isinstance(match_lbr.get("price_kind"), str):
@@ -2897,6 +3088,11 @@ def extract_model_only_overlay(
                 if not isinstance(cv, dict) or not _is_model_prov_obj(cv):
                     continue
                 if ck == "sme_policy" and isinstance(cv.get("value"), str) and _is_title_leak_sme(cv["value"]):
+                    continue
+                if ck == "consortium_terms" and (
+                    notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
+                    or _is_winning_consortium_roster(cv.get("value"))
+                ):
                     continue
                 cond_out[ck] = copy.deepcopy(cv)
             if cond_out:

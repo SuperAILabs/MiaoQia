@@ -2281,3 +2281,51 @@ def test_wave15c_expand_collapsed_award_to_multilot_and_reject_empty_second_lot(
     )
     assert "lots.bid_results" not in added_dummy
     assert len(blocked["lots"]) == 1 and blocked["lots"][0]["lot_key"] == "1"
+
+
+def test_wave16b_quantity_slice_consortium_guard_and_rate_check():
+    """Wave 16B: split combined '1套' quantities verbatim, guard award consortium_terms & body IT bleed, reject ％/折."""
+    doc = Document({
+        "snapshot_ref": "snp_" + "Q" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某小学教学楼施工工程中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "招标范围含门禁监控及信息系统。数量：1套，折扣率：95％，优惠报价：9.2折"},
+            {"index": 2, "kind": "paragraph", "text": "中标单位：甲建筑有限公司 牵头人：甲建筑有限公司 联合体成员：乙设计院"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res = verify_model_extraction(doc, ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "某小学教学楼施工工程中标结果公告",
+        "award_amount_quote": "9.2折",
+        "subject_categories": [
+            {"code": "construction_engineering", "evidence_quote": "某小学教学楼施工工程中标结果公告"},
+            {"code": "it_software", "evidence_quote": "信息系统"},
+        ],
+        "lots": [{
+            "lot_key": "1",
+            "conditions": {"consortium_terms_quote": "牵头人：甲建筑有限公司 联合体成员：乙设计院"},
+            "items": [{"name_quote": "门禁监控", "quantity_quote": "1套"}],
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "bidder_quote": "甲建筑有限公司",
+                "price_quote": "95％",
+            }],
+        }],
+    })
+    assert len(res.facts) == 1
+    f = res.facts[0]
+    assert not validate_extraction(doc, [f], ctx.evidence)
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links([f])}
+    assert "award_amount" not in f
+    assert [c["category"]["code"] for c in f.get("subject_categories") or []] == ["construction_engineering"]
+    lot0 = f["lots"][0]
+    assert "conditions" not in lot0
+    assert lot0["items"][0]["quantity"]["value"] == "1"
+    assert lot0["items"][0]["quantity"]["unit_raw"] == "套"
+    assert "price" not in lot0["bid_results"][0]

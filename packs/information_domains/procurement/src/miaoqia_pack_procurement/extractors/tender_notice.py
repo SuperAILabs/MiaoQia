@@ -13,6 +13,7 @@ from miaoqia.sdk.zh import parse_multi_lot_money
 
 from ._common import (
     MAX_ORG_NAME_BYTES,
+    _iter_lines_with_offsets,
     attach_title_subject_categories,
     clean_org_span,
     extract_narrative_buyer,
@@ -31,7 +32,7 @@ PUBLISHED_LABELS = ["公告时间", "发布时间", "发布日期", "公示时�
 BRACKETED_CODE = re.compile(
     rf"[（(]\s*(?:{'|'.join(NOTICE_CODE_LABELS)})\s*[：:]\s*([A-Za-z0-9][A-Za-z0-9_./-]*)\s*[）)]"
 )
-SECTION = re.compile(r"^\d+[.．、](?!\d)\s*\S")                # 一级章节“5.招标文件的获取”，不含“5.1”
+SECTION = re.compile(r"^(?:[一二三四五六七八九十]+|\d+)[.．、](?!\d)\s*\S")                # 一级章节“5.招标文件的获取”或“三、获取招标文件”，不含“5.1”
 METHODS = [("邀请招标", "invited_tender"), ("公开招标", "open_tender"), ("竞争性谈判", "negotiation"),
            ("竞争性磋商", "consultation"), ("询价", "inquiry"), ("单一来源", "single_source")]
 REQ_KINDS = [("营业范围", "qualification"), ("资质", "qualification"), ("财务", "financial"),
@@ -271,7 +272,8 @@ class TenderNoticeExtractor:
         return None
 
     def _deadlines(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
-        out = []
+        out: list[dict] = []
+        found_types: set[str] = set()
         for typ, labels in (
             (
                 "bid_submission",
@@ -279,22 +281,93 @@ class TenderNoticeExtractor:
                     "投标文件递交截止时间",
                     "提交投标文件截止时间",
                     "响应文件提交截止时间",
+                    "响应文件递交截止时间",
                     "递交响应文件截止时间",
                     "递交投标文件截止时间",
+                    "文件递交截止时间",
                     "投标截止时间",
+                    "截标时间",
+                    "报价截止时间",
                 ],
             ),
-            ("bid_opening", ["开标时间", "开启时间", "电子投标文件解密时间", "解密时间"]),
-            ("doc_obtain_end", ["招标文件售卖截止时间为", "招标文件获取截止时间", "招标文件售卖截止时间"]),
+            ("bid_opening", ["开标时间", "开启时间", "开标（开启）时间", "电子投标文件解密时间", "解密时间"]),
+            (
+                "doc_obtain_end",
+                [
+                    "招标文件售卖截止时间为",
+                    "招标文件获取截止时间",
+                    "招标文件售卖截止时间",
+                    "文件下载截止时间",
+                    "采购文件获取截止时间",
+                ],
+            ),
         ):
             s = doc.find_labeled(labels)
             if s and (t := ctx.instant(s, pick_last=(typ == "doc_obtain_end"))):
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
-        if not any(d["type"] == "doc_obtain_end" for d in out):
-            if s := doc.find_labeled(["招标文件获取时间", "获取招标文件时间", "文件获取时间", "采购文件获取时间"]):
+                found_types.add(typ)
+        if "doc_obtain_end" not in found_types:
+            if s := doc.find_labeled([
+                "招标文件获取时间",
+                "获取招标文件时间",
+                "文件获取时间",
+                "采购文件获取时间",
+                "磋商文件获取时间",
+                "谈判文件获取时间",
+                "询价文件获取时间",
+            ]):
                 if any(sep in s.text for sep in ("至", "到", "~", "—")):
                     if t := ctx.instant(s, pick_last=True):
                         out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
+                        found_types.add("doc_obtain_end")
+
+        # MOF/CCGP section-scoped headings followed by bare "时间：..." blocks.
+        section_mode: str | None = None
+        section_has_opening = False
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            unit = TextUnit(text, b["index"])
+            for offset_base, line in _iter_lines_with_offsets(text):
+                stripped = line.strip()
+                if SECTION.match(stripped):
+                    if re.search(r"获取(?:招标|采购|磋商|谈判|询价|竞价)文件", stripped):
+                        section_mode = "doc_obtain"
+                        section_has_opening = False
+                    elif re.search(r"(?:提交(?:投标|响应)文件|递交(?:投标|响应)文件|开启|开标)(?:截止时间)?", stripped):
+                        section_mode = "bid"
+                        section_has_opening = bool(re.search(r"开标|开启", stripped))
+                    else:
+                        section_mode = None
+                        section_has_opening = False
+                if section_mode is not None and (tm := re.match(r"^\s*时间\s*[：:]\s*(.+?)\s*$", line)):
+                    val_span = unit.span(offset_base + tm.start(1), offset_base + tm.end(1))
+                    if section_mode == "doc_obtain":
+                        if "doc_obtain_end" not in found_types:
+                            pick_last = any(sep in val_span.text for sep in ("至", "到", "~", "—", "-"))
+                            if t := ctx.instant(val_span, pick_last=pick_last):
+                                out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
+                                found_types.add("doc_obtain_end")
+                    elif section_mode == "bid":
+                        if "bid_submission" not in found_types:
+                            if t := ctx.instant(val_span):
+                                out.append({"id": ctx.new_id("ddl", lot_key, "bid_submission"), "type": "bid_submission", "at": t})
+                                found_types.add("bid_submission")
+                        if "bid_opening" not in found_types and (section_has_opening or "开标" in text):
+                            if t := ctx.instant(val_span):
+                                out.append({"id": ctx.new_id("ddl", lot_key, "bid_opening"), "type": "bid_opening", "at": t})
+                                found_types.add("bid_opening")
+                if "bid_submission" not in found_types and (
+                    nm := re.search(
+                        r"(?:投标文件递交|提交投标文件|响应文件递交|递交投标文件)[^。\n]{0,16}?截止时间[^。\n]{0,12}?为\s*([^\n。；;]+)",
+                        line,
+                    )
+                ):
+                    val_span = unit.span(offset_base + nm.start(1), offset_base + nm.end(1))
+                    if t := ctx.instant(val_span):
+                        out.append({"id": ctx.new_id("ddl", lot_key, "bid_submission"), "type": "bid_submission", "at": t})
+                        found_types.add("bid_submission")
         return out
 
     def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:

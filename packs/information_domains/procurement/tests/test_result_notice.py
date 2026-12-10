@@ -1606,3 +1606,62 @@ def test_wave15d_polish_tongren_7lot_items_and_titled_single_lot_scoping():
         assert not validate_extraction(mdoc, mres.facts, mctx.evidence, semantic_validator=procurement_validate)
         assert set(mctx.evidence) == {ref for _, ref in evidence_links(mres.facts)}
         assert [l["lot_key"] for l in mres.facts[0]["lots"]] == ["1", "2"]
+
+
+def test_wave16b_award_kv_sublabel_consortium_fold_and_junk_brand_filter():
+    """Wave 16B: skip 名称 sub-label in 中标单位 KV table, fold same-rank candidate consortium, scrub 详见报价明细表."""
+    from miaoqia.sdk.validation import evidence_links
+    kv_html = (
+        "<h1>某高速公路特许经营项目中标结果公告</h1>"
+        "<p>招标人：某省交通运输厅</p>"
+        "<table>"
+        "<tr><td>中标单位</td><td>名称</td><td>联合体牵头人：安徽省交通控股集团有限公司\n联合体成员单位一：安徽交控建设工程集团有限公司</td></tr>"
+        "<tr><td>中标金额</td><td>费率</td><td>98.5%</td></tr>"
+        "</table>"
+    )
+    kv_doc = Document(html_to_document(kv_html, "snp_" + "a" * 26))
+    kv_fact, kv_ev = _run(kv_doc)
+    assert set(kv_ev) == {ref for _, ref in evidence_links([kv_fact])}
+    kv_winners = kv_fact["lots"][0]["bid_results"]
+    assert len(kv_winners) == 1
+    assert kv_winners[0]["bidder"]["name_raw"] == "安徽省交通控股集团有限公司"
+    assert [m["name_raw"] for m in kv_winners[0]["consortium_members"]] == ["安徽交控建设工程集团有限公司"]
+    assert "price" not in kv_winners[0]
+
+    cand_html = (
+        "<h1>某高速公路施工总承包中标候选人公示</h1>"
+        "<p>招标人：某高速建设管理处</p>"
+        "<table>"
+        "<tr><th>名次</th><th>中标候选人名称</th><th>投标报价（万元）</th></tr>"
+        "<tr><td>第一名</td><td>安徽省交通控股集团有限公司</td><td></td></tr>"
+        "<tr><td>第一名</td><td>安徽交控建设工程集团有限公司</td><td></td></tr>"
+        "<tr><td>第二名</td><td>乙路桥集团有限公司</td><td>12500</td></tr>"
+        "</table>"
+    )
+    cdoc = Document(html_to_document(cand_html, "snp_" + "b" * 26))
+    cfact, cev = _run(cdoc)
+    assert set(cev) == {ref for _, ref in evidence_links([cfact])}
+    cands = cfact["lots"][0]["bid_results"]
+    assert len(cands) == 2
+    assert cands[0]["rank"] == 1 and cands[0]["bidder"]["name_raw"] == "安徽省交通控股集团有限公司"
+    assert [m["name_raw"] for m in cands[0]["consortium_members"]] == ["安徽交控建设工程集团有限公司"]
+
+    junk_brand_html = (
+        "<h1>某医院诊疗设备采购中标结果公告</h1>"
+        "<p>采购人：合肥市第一人民医院</p>"
+        "<table>"
+        "<tr><th>包号</th><th>中标供应商名称</th><th>中标（成交金额）</th></tr>"
+        "<tr><td>1</td><td>甲医疗科技有限公司</td><td>2400000元</td></tr>"
+        "</table>"
+        "<table>"
+        "<tr><th>包号</th><th>标的名称</th><th>品牌</th><th>规格型号</th></tr>"
+        "<tr><td>1</td><td>超声诊断仪</td><td>详见报价明细表</td><td>详见报价明细表</td></tr>"
+        "<tr><td>1</td><td>监护仪</td><td>迈瑞</td><td>BeneVision N15</td></tr>"
+        "</table>"
+    )
+    jdoc = Document(html_to_document(junk_brand_html, "snp_" + "j" * 26))
+    jfact, jev = _run(jdoc)
+    assert set(jev) == {ref for _, ref in evidence_links([jfact])}
+    aitems = jfact["lots"][0]["bid_results"][0]["awarded_items"]
+    assert len(aitems) == 1
+    assert aitems[0]["name"]["value"] == "监护仪" and aitems[0]["brand"]["value"] == "迈瑞"

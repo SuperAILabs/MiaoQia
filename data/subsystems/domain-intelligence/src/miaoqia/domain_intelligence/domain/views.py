@@ -242,6 +242,7 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
              and not fact.get("ending") and not fact.get("result_details_pending")
              and not any(lot.get("ending") for lot in fact.get("lots", [])) else None)
     units = []
+    is_med = "medical_equipment" in subject_cats
     for lot in fact.get("lots", []):
         for result in lot.get("bid_results", []):
             if notice_type == "award":
@@ -301,7 +302,17 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 fields["project_id"] = fact["project_id"]
                 display["procurement_project_id"] = fact["project_id"]
             if result.get("awarded_items"):
-                fields["awarded_items"] = result["awarded_items"]
+                cleaned_aitems = []
+                for ai in result["awarded_items"]:
+                    if not isinstance(ai, dict):
+                        continue
+                    b_raw = _text_value(ai.get("brand"))
+                    if "brand" in ai and _canon.is_junk_brand(b_raw, is_medical=is_med):
+                        cleaned_aitems.append({k: v for k, v in ai.items() if k != "brand"})
+                    else:
+                        cleaned_aitems.append(ai)
+                if cleaned_aitems:
+                    fields["awarded_items"] = cleaned_aitems
             fields["candidates"] = [{"stage": r["stage"], "bidder": _org(r["bidder"]), **({"rank": r["rank"]} if "rank" in r else {})}
                                     for r in lot.get("bid_results", [])]
             org_ids = [o["org_id"] for o in [fact.get("buyer", {}), result["bidder"], *result.get("consortium_members", [])]

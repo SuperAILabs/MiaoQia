@@ -185,18 +185,151 @@ _NOTICE_TYPE_TITLE_PRIORITY = {
     "contract": 4,
     "acceptance": 4,
 }
-_ANCILLARY_SERVICE_TITLE_RE = re.compile(
-    r"监理|造价|招标代理|代理服务|工程咨询|全过程咨询|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计"
+_ENG_ANCILLARY_SPLIT_RE = re.compile(
+    r"监理|造价|招标代理|代理服务|工程咨询|全过程(?:工程)?咨询|工程检测|试验检测|质量检测|第三方检测"
+    r"|基坑监测|变形监测|监测|测绘|勘察|设计|图审|施工图审查|可研|可行性研究|审计|评估|跟踪审计"
 )
 
 
 def _is_pure_ancillary_title(title: str) -> bool:
+    """Identify construction-engineering ancillary notices (supervision/design/survey/cost/testing/audit) for round isolation."""
     t = title or ""
-    if not _ANCILLARY_SERVICE_TITLE_RE.search(t):
+    if not _ENG_ANCILLARY_SPLIT_RE.search(t):
         return False
     if not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t):
         return True
     return bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+
+
+_ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
+    r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
+)
+_ELIG_ORG_ROSTER_RE = re.compile(
+    r"(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]"
+    r"|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)"
+)
+_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
+    "award", "candidate", "contract", "acceptance", "termination", "failure",
+})
+
+
+def _is_winning_consortium_roster(text: object) -> bool:
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return bool(_ELIG_ORG_ROSTER_RE.search(text) and not _ELIG_CONSORTIUM_RULE_CUE_RE.search(text))
+
+
+def _sanitize_lot_conditions(conds: object, *, notice_type: str | None) -> dict | None:
+    if not isinstance(conds, dict) or not conds:
+        return None
+    out = dict(conds)
+    ct = out.get("consortium_terms")
+    if ct is not None:
+        ct_val = ct.get("value") if isinstance(ct, dict) else (ct if isinstance(ct, str) else "")
+        if notice_type in _NON_ELIGIBILITY_NOTICE_TYPES or _is_winning_consortium_roster(ct_val):
+            out.pop("consortium_terms", None)
+    return out or None
+
+
+def _scrub_bid_result_entry(br: dict, *, is_medical: bool = False) -> dict:
+    repaired_price = _repair_spaced_decimal_money(br.get("price")) if isinstance(br.get("price"), dict) else None
+    repaired_amt = _repair_spaced_decimal_money(br.get("amount")) if isinstance(br.get("amount"), dict) else None
+    aitems = br.get("awarded_items")
+    cleaned_aitems = None
+    if isinstance(aitems, list):
+        changed_ai = False
+        new_ai = []
+        for ai in aitems:
+            if not isinstance(ai, dict):
+                new_ai.append(ai)
+                continue
+            b_obj = ai.get("brand")
+            b_val = b_obj.get("value") if isinstance(b_obj, dict) else (b_obj if isinstance(b_obj, str) else "")
+            if b_obj is not None and _canon.is_junk_brand(b_val, is_medical=is_medical):
+                ai_copy = {k: v for k, v in ai.items() if k != "brand"}
+                new_ai.append(ai_copy)
+                changed_ai = True
+            else:
+                new_ai.append(ai)
+        if changed_ai:
+            cleaned_aitems = new_ai
+    if (
+        (repaired_price is None or repaired_price is br.get("price"))
+        and (repaired_amt is None or repaired_amt is br.get("amount"))
+        and cleaned_aitems is None
+    ):
+        return br
+    return {
+        **br,
+        **({"price": repaired_price} if repaired_price is not None else {}),
+        **({"amount": repaired_amt} if repaired_amt is not None else {}),
+        **({"awarded_items": cleaned_aitems} if cleaned_aitems is not None else {}),
+    }
+
+
+def _fold_same_rank_candidate_consortiums(cands: list[dict]) -> list[dict]:
+    if len(cands) < 2:
+        return cands
+    by_rank: dict[int, list[int]] = {}
+    for idx, c in enumerate(cands):
+        r = c.get("rank")
+        if isinstance(r, int) and not isinstance(r, bool) and r >= 1 and c.get("stage") == "candidate":
+            by_rank.setdefault(r, []).append(idx)
+    fold_groups: dict[int, dict] = {}
+    skip_indices: set[int] = set()
+    for r, idxs in by_rank.items():
+        if len(idxs) < 2:
+            continue
+        group = [cands[i] for i in idxs]
+        all_no_price = all(g.get("price") is None for g in group)
+        has_consortium_cue = any(bool(g.get("consortium_members")) for g in group)
+        if not (all_no_price or has_consortium_cue):
+            continue
+        lead_idx = idxs[0]
+        lead = dict(cands[lead_idx])
+        lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
+        seen_names: set[str] = {_canon.clean_org_name(lead_name) or lead_name} if lead_name else set()
+        members = list(lead.get("consortium_members") or ())
+        for m in members:
+            if isinstance(m, dict):
+                mn = (m.get("name_raw") or "").strip()
+                mk = _canon.clean_org_name(mn) or mn
+                if mk:
+                    seen_names.add(mk)
+        for extra_idx in idxs[1:]:
+            skip_indices.add(extra_idx)
+            eb = cands[extra_idx].get("bidder")
+            if isinstance(eb, dict):
+                en = (eb.get("name_raw") or "").strip()
+                ek = _canon.clean_org_name(en) or en
+                if en and ek not in seen_names:
+                    seen_names.add(ek)
+                    members.append(eb)
+            for em in cands[extra_idx].get("consortium_members") or ():
+                if isinstance(em, dict):
+                    mn = (em.get("name_raw") or "").strip()
+                    mk = _canon.clean_org_name(mn) or mn
+                    if mn and mk not in seen_names:
+                        seen_names.add(mk)
+                        members.append(em)
+            if lead.get("price") is None and isinstance(cands[extra_idx].get("price"), dict):
+                lead["price"] = cands[extra_idx]["price"]
+                for pk in ("price_kind", "price_kind_prov"):
+                    if pk in cands[extra_idx]:
+                        lead[pk] = cands[extra_idx][pk]
+        if members:
+            lead["consortium_members"] = members
+        fold_groups[lead_idx] = lead
+    if not skip_indices:
+        return cands
+    out: list[dict] = []
+    for idx, c in enumerate(cands):
+        if idx in skip_indices:
+            continue
+        out.append(fold_groups.get(idx, c))
+    return out
+
+
 _REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
 _ACTIVE_REOPEN_TYPES = frozenset({
     "tender", "prequalification", "inquiry", "consultation",
@@ -562,6 +695,17 @@ def _derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) ->
         if et in ("failed_bid", "abandoned", "failed"):
             return "failed"
     if "award" in types:
+        award_brs = [
+            br
+            for n in touching_notices
+            if n.get("notice_type") == "award"
+            for l in (n.get("lots") or ())
+            if isinstance(l, dict)
+            for br in (l.get("bid_results") or ())
+            if isinstance(br, dict)
+        ]
+        if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
+            return "shortlisted"
         return "awarded"
     if "termination" in types:
         return "terminated"
@@ -645,6 +789,10 @@ def _merge_lot_member_fields(
                         val = None
         elif field == "budget" and len(m_lots) == 1 and _is_inflated_member_budget(m):
             val = None
+        if val is not None and field == "procurement_category" and isinstance(val, str):
+            val = _normalize_procurement_category(val, ((m.get("title") or {}).get("value") or "")) or val
+        if val is not None and field == "conditions":
+            val = _sanitize_lot_conditions(val, notice_type=m.get("notice_type"))
         if val is not None and (field not in entry or m.get("notice_type") == "amendment"):
             if field in ("budget", "max_price") and isinstance(val, dict):
                 val = _repair_spaced_decimal_money(val)
@@ -660,19 +808,14 @@ def _merge_lot_member_fields(
             entry["_deadlines"][ddl["type"]] = ddl
     if isinstance(l.get("ending"), dict):
         entry["ending"] = l["ending"]
+    is_med_member = any(
+        isinstance(sc, dict) and isinstance(sc.get("category"), dict) and sc["category"].get("code") == "medical_equipment"
+        for sc in (m.get("subject_categories") or ())
+    )
     for br in l.get("bid_results") or ():
         if not isinstance(br, dict):
             continue
-        repaired_price = _repair_spaced_decimal_money(br.get("price")) if isinstance(br.get("price"), dict) else None
-        repaired_amt = _repair_spaced_decimal_money(br.get("amount")) if isinstance(br.get("amount"), dict) else None
-        if (repaired_price is not None and repaired_price is not br.get("price")) or (
-            repaired_amt is not None and repaired_amt is not br.get("amount")
-        ):
-            br = {
-                **br,
-                **({"price": repaired_price} if repaired_price is not None else {}),
-                **({"amount": repaired_amt} if repaired_amt is not None else {}),
-            }
+        br = _scrub_bid_result_entry(br, is_medical=is_med_member)
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
         br_key = (br.get("stage"), bidder_name, br.get("rank"))
         norm_w_key = re.sub(r"[\s()（）]+", "", bidder_name)
@@ -991,6 +1134,49 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     member_disc=single_lot_discs.get(m["id"]),
                 )
 
+    # Pass 2b: in multi-lot projects, match unconfirmed single-lot award/contract notices into a lot
+    # whose Rank-1 candidate or winner uniquely matches the award/contract winner organization.
+    if len(grouped) >= 2 and unconfirmed_single_lots:
+        def _lot_cand_rank1_keys(gentry: dict) -> set[str]:
+            keys: set[str] = set()
+            for br in (*gentry.get("_candidates", ()), *gentry.get("_winners", ())):
+                bn = ((br.get("bidder") or {}).get("name_raw") or "").strip()
+                if bn:
+                    keys.add(_normalize_buyer_key_name(bn))
+            return keys
+
+        def _notice_win_keys(m_item: dict, l_item: dict) -> set[str]:
+            keys: set[str] = set()
+            for br in l_item.get("bid_results") or ():
+                if isinstance(br, dict) and br.get("is_winner", True):
+                    bn = ((br.get("bidder") or {}).get("name_raw") or "").strip()
+                    if bn:
+                        keys.add(_normalize_buyer_key_name(bn))
+            ctr = m_item.get("contract") if isinstance(m_item.get("contract"), dict) else None
+            if m_item.get("notice_type") == "contract" and ctr and isinstance(ctr.get("supplier"), dict):
+                sn = (ctr["supplier"].get("name_raw") or "").strip()
+                if sn:
+                    keys.add(_normalize_buyer_key_name(sn))
+            return keys
+
+        for m, l in list(unconfirmed_single_lots):
+            if m.get("notice_type") not in ("award", "contract"):
+                continue
+            wkeys = _notice_win_keys(m, l)
+            if not wkeys:
+                continue
+            matched_gkeys = [
+                gk for gk, ge in grouped.items()
+                if wkeys & _lot_cand_rank1_keys(ge)
+            ]
+            if len(matched_gkeys) == 1:
+                tgkey = matched_gkeys[0]
+                _merge_lot_member_fields(
+                    grouped[tgkey], touching[tgkey], m, l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=single_lot_discs.get(m["id"]),
+                )
+
     # Pass 3: if all confirmed lot structures live on default-1 single-lot amendments while the
     # underlying tender omitted lot_name, synthesize one canonical lot "1" instead of returning lots=[].
     if len(grouped) == 0 and unconfirmed_single_lots:
@@ -1027,7 +1213,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     total_active = len(grouped)
     for gkey, entry in grouped.items():
         ddls = list(entry.pop("_deadlines").values())
-        cands = entry.pop("_candidates")
+        cands = _fold_same_rank_candidate_consortiums(entry.pop("_candidates"))
         entry.pop("_cand_seen")
         wins = entry.pop("_winners")
         entry.pop("_win_seen")
@@ -1305,7 +1491,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     merged_lots, amend_only_all, amended_lot_budget = _collect_group_project_lots(round_main, project_id, round_idx)
     amend_only_lot_ids = amend_only_all if len(merged_lots) >= 2 else set()
     stage = (
-        compute_project_stage(ordered, merged_lots=merged_lots)
+        compute_project_stage(round_main, merged_lots=merged_lots)
         if len(merged_lots) >= 2
         else compute_project_stage(ordered)
     )
@@ -1346,6 +1532,14 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
 
     for field in ("trading_system", "method", "procurement_category", "approval_code", "agency", "project_owner", "location"):
         val = next((m[field] for m in prio if m.get(field) is not None), None)
+        if field == "procurement_category":
+            title_v = (selected.get("title") or {}).get("value") or ""
+            subj_v = [
+                (sc.get("category") or {}).get("code")
+                for sc in (selected.get("subject_categories") or ())
+                if isinstance(sc, dict) and isinstance((sc.get("category") or {}).get("code"), str)
+            ]
+            val = _normalize_procurement_category(val if isinstance(val, str) else None, str(title_v), subj_v) or val
         if val is not None:
             body[field] = val
 
@@ -1405,6 +1599,17 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
     if "contract" in types:
         return "contracted"
     if "award" in types:
+        award_brs = [
+            br
+            for m in eff_members
+            if m.get("notice_type") == "award"
+            for l in (m.get("lots") or ())
+            if isinstance(l, dict)
+            for br in (l.get("bid_results") or ())
+            if isinstance(br, dict)
+        ]
+        if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
+            return "shortlisted"
         if merged_lots and len(merged_lots) >= 2:
             lot_statuses = {l.get("status") for l in merged_lots if isinstance(l, dict)}
             if "candidate_published" in lot_statuses:

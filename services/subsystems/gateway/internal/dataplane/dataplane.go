@@ -762,6 +762,28 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 				}
 			}
 		}
+		if len(all) == 1 {
+			onlyLot := all[0]
+			onlyWinners, _ := onlyLot["winners"].([]any)
+			projStage, _ := f.raw["stage"].(string)
+			if len(onlyWinners) == 0 && (projStage == "awarded" || projStage == "contracted") {
+				members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
+				if memErr != nil {
+					return nil, memErr
+				}
+				if synth := synthesizeUnpartitionedLotFromMembers(f.raw, members); synth != nil {
+					normSynth := normalizeLotBidders(synth)
+					if sw, _ := normSynth["winners"].([]any); len(sw) > 0 {
+						all[0]["winners"] = sw
+					}
+					if sa, hasSA := normSynth["award_amount"]; hasSA {
+						if _, hasA := all[0]["award_amount"]; !hasA {
+							all[0]["award_amount"] = sa
+						}
+					}
+				}
+			}
+		}
 		if len(all) == 0 {
 			out.Status, out.ReasonCode = "empty", "no_confirmed_lots"
 			if len(lots) > 0 && len(req.Categories) > 0 {
@@ -850,7 +872,64 @@ var (
 	dpSMEReservedPosRe     = regexp.MustCompile(`专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)`)
 	dpOEMAuthReqPosRe      = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
 	dpOEMAuthReqNegRe      = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
+	eligConsortiumRuleCueRe = regexp.MustCompile(`不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标`)
+	eligOrgRosterRe         = regexp.MustCompile(`(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)`)
 )
+
+func isWinningConsortiumRoster(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	return eligOrgRosterRe.MatchString(trimmed) && !eligConsortiumRuleCueRe.MatchString(trimmed)
+}
+
+func isForwardScheduleDeadline(dtype string) bool {
+	switch dtype {
+	case "bid_submission", "bid_opening", "doc_obtain_end", "doc_obtain_start",
+		"registration_end", "clarification_end", "bid_bond_end", "doc_sale_end", "doc_sale_start":
+		return true
+	default:
+		return false
+	}
+}
+
+func scrubAwardedItemJunkBrands(raw any) ([]any, bool) {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil, false
+	}
+	changed := false
+	out := make([]any, 0, len(items))
+	for _, itRaw := range items {
+		it, ok := itRaw.(map[string]any)
+		if !ok {
+			out = append(out, itRaw)
+			continue
+		}
+		bObj := it["brand"]
+		var bVal string
+		switch bv := bObj.(type) {
+		case map[string]any:
+			bVal, _ = bv["value"].(string)
+		case string:
+			bVal = bv
+		}
+		if bObj != nil && canon.IsJunkBrand(bVal, false) {
+			cloned := make(map[string]any, len(it))
+			for k, v := range it {
+				if k != "brand" {
+					cloned[k] = v
+				}
+			}
+			out = append(out, cloned)
+			changed = true
+		} else {
+			out = append(out, it)
+		}
+	}
+	return out, changed
+}
 
 func splitConsortiumOrgNames(raw string) []string {
 	return canon.SplitConsortiumOrgs(raw)
@@ -965,6 +1044,13 @@ func normalizeBidRow(entry map[string]any) (string, map[string]any, bool) {
 		cloned["consortium_members"] = cleanMembers
 	} else {
 		delete(cloned, "consortium_members")
+	}
+	if cleanedItems, changed := scrubAwardedItemJunkBrands(entry["awarded_items"]); changed {
+		if len(cleanedItems) > 0 {
+			cloned["awarded_items"] = cleanedItems
+		} else {
+			delete(cloned, "awarded_items")
+		}
 	}
 	return leadName, cloned, true
 }
@@ -1234,6 +1320,114 @@ func dpLotAuthRequired(lot map[string]any) (bool, bool) {
 	return false, false
 }
 
+func foldSameRankCandidateConsortiums(cands []any) []any {
+	if len(cands) < 2 {
+		return cands
+	}
+	byRank := map[int][]int{}
+	for idx, raw := range cands {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		st, _ := m["stage"].(string)
+		if st != "" && st != "candidate" {
+			continue
+		}
+		r := dpIntValue(m["rank"])
+		if r >= 1 {
+			byRank[r] = append(byRank[r], idx)
+		}
+	}
+	foldedLead := map[int]map[string]any{}
+	skipIdx := map[int]bool{}
+	for _, idxs := range byRank {
+		if len(idxs) < 2 {
+			continue
+		}
+		allNoPrice := true
+		hasConsortiumCue := false
+		for _, idx := range idxs {
+			m := cands[idx].(map[string]any)
+			if m["price"] != nil {
+				allNoPrice = false
+			}
+			if cms, _ := m["consortium_members"].([]any); len(cms) > 0 {
+				hasConsortiumCue = true
+			}
+		}
+		if !allNoPrice && !hasConsortiumCue {
+			continue
+		}
+		leadIdx := idxs[0]
+		src := cands[leadIdx].(map[string]any)
+		lead := make(map[string]any, len(src)+1)
+		for k, v := range src {
+			lead[k] = v
+		}
+		leadName := ""
+		if bd, ok := lead["bidder"].(map[string]any); ok {
+			leadName, _ = bd["name_raw"].(string)
+		}
+		members, _ := lead["consortium_members"].([]any)
+		merged := append([]any(nil), members...)
+		for _, extraIdx := range idxs[1:] {
+			skipIdx[extraIdx] = true
+			em := cands[extraIdx].(map[string]any)
+			if eb, ok := em["bidder"].(map[string]any); ok {
+				merged, _ = mergeNormalizedConsortiumMembers(leadName, merged, []any{eb})
+			}
+			if ecm, ok := em["consortium_members"].([]any); ok && len(ecm) > 0 {
+				merged, _ = mergeNormalizedConsortiumMembers(leadName, merged, ecm)
+			}
+			if lead["price"] == nil && em["price"] != nil {
+				lead["price"] = em["price"]
+				if pk, ok := em["price_kind"]; ok {
+					lead["price_kind"] = pk
+				}
+				if pkp, ok := em["price_kind_prov"]; ok {
+					lead["price_kind_prov"] = pkp
+				}
+			}
+		}
+		if len(merged) > 0 {
+			lead["consortium_members"] = merged
+		}
+		foldedLead[leadIdx] = lead
+	}
+	if len(skipIdx) == 0 {
+		return cands
+	}
+	out := make([]any, 0, len(cands)-len(skipIdx))
+	for idx, raw := range cands {
+		if skipIdx[idx] {
+			continue
+		}
+		if rep, ok := foldedLead[idx]; ok {
+			out = append(out, rep)
+		} else {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
+func dpIntValue(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
+	default:
+		return 0
+	}
+}
+
 func normalizeLotBidders(lot map[string]any) map[string]any {
 	rawW, hasW := lot["winners"].([]any)
 	rawC, hasC := lot["candidates"].([]any)
@@ -1267,7 +1461,7 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 		}
 	}
 	if hasC {
-		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawC, true); len(expanded) > 0 {
+		if expanded := foldSameRankCandidateConsortiums(appendExpandedBidders(nil, map[string]bool{}, rawC, true)); len(expanded) > 0 {
 			copied["candidates"] = expanded
 		}
 	}
@@ -1604,7 +1798,7 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 	}
 	if _, hasW := item["winners"]; !hasW {
 		if _, hasC := item["candidates"]; !hasC && len(candidates) > 0 {
-			item["candidates"] = candidates
+			item["candidates"] = foldSameRankCandidateConsortiums(candidates)
 		}
 	}
 	if _, hasAW := item["award_amount"]; !hasAW {
@@ -1825,7 +2019,7 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		key    string
 	}
 	rows := map[string]schedRow{}
-	addDeadline := func(ddlMap map[string]any, lotKey, lotName, noticeID, noticeType string, conds map[string]any) {
+	addDeadline := func(ddlMap map[string]any, lotKey, lotName, noticeID, noticeType string, conds map[string]any, bodyPubAt time.Time, hasBodyPub bool) {
 		dtype, _ := ddlMap["type"].(string)
 		dtype = strings.TrimSpace(dtype)
 		if dtype == "" {
@@ -1842,6 +2036,9 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 					atTime, okTime = parsed.UTC(), true
 				}
 			}
+		}
+		if okTime && hasBodyPub && isForwardScheduleDeadline(dtype) && atTime.Before(bodyPubAt.Add(-24*time.Hour)) {
+			return
 		}
 		atKey := fmt.Sprint(atObj)
 		if mAt, ok := atObj.(map[string]any); ok {
@@ -1870,7 +2067,7 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		}
 		if conds != nil {
 			switch dtype {
-			case "doc_sale_start", "doc_sale_end":
+			case "doc_obtain_start", "doc_obtain_end", "doc_sale_start", "doc_sale_end":
 				if da, ok := conds["document_access"].(map[string]any); ok {
 					item["document_access"] = da
 				}
@@ -1909,11 +2106,12 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		if raw == nil {
 			return
 		}
+		bodyPubAt, hasBodyPub := parseGatewayInstant(raw["published_at"])
 		topConds, _ := raw["conditions"].(map[string]any)
 		if topDDLs, ok := raw["deadlines"].([]any); ok {
 			for _, dr := range topDDLs {
 				if dm, ok := dr.(map[string]any); ok {
-					addDeadline(dm, "", "", noticeID, noticeType, topConds)
+					addDeadline(dm, "", "", noticeID, noticeType, topConds, bodyPubAt, hasBodyPub)
 				}
 			}
 		}
@@ -1935,7 +2133,7 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			ddls, _ := lot["deadlines"].([]any)
 			for _, dr := range ddls {
 				if dm, ok := dr.(map[string]any); ok {
-					addDeadline(dm, lk, strings.TrimSpace(ln), noticeID, noticeType, lConds)
+					addDeadline(dm, lk, strings.TrimSpace(ln), noticeID, noticeType, lConds, bodyPubAt, hasBodyPub)
 				}
 			}
 		}
@@ -2023,8 +2221,19 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 		}
 		conds, _ := lot["conditions"].(map[string]any)
 		if conds != nil {
+			ct := conds["consortium_terms"]
+			var ctVal string
+			switch ctv := ct.(type) {
+			case map[string]any:
+				ctVal, _ = ctv["value"].(string)
+			case string:
+				ctVal = ctv
+			}
 			for _, ck := range []string{"sme_policy", "consortium_terms", "imported_products", "agent_participation"} {
 				if _, ok := conds[ck]; ok {
+					if ck == "consortium_terms" && isWinningConsortiumRoster(ctVal) {
+						continue
+					}
 					hasSignal = true
 					break
 				}
@@ -2116,6 +2325,18 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			}
 			for _, ck := range []string{"consortium_terms", "imported_products", "agent_participation"} {
 				if v, ok := conds[ck]; ok && v != nil {
+					if ck == "consortium_terms" {
+						var ctVal string
+						switch ctv := v.(type) {
+						case map[string]any:
+							ctVal, _ = ctv["value"].(string)
+						case string:
+							ctVal = ctv
+						}
+						if isWinningConsortiumRoster(ctVal) {
+							continue
+						}
+					}
 					if _, exists := entry[ck]; !exists {
 						entry[ck] = v
 					}
@@ -2132,6 +2353,11 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 	}
 	for i := len(members) - 1; i >= 0; i-- {
 		if members[i] == nil {
+			continue
+		}
+		nt, _ := members[i].raw["notice_type"].(string)
+		switch nt {
+		case "award", "candidate", "contract", "acceptance", "termination", "failure":
 			continue
 		}
 		if lots, ok := members[i].raw["lots"].([]any); ok {

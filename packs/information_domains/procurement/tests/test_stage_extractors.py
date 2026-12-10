@@ -677,3 +677,30 @@ def test_wave6_epc_supervision_shortlist_tender_sichuan_amt_multilot_and_amend_p
     assert szcg_ddls["bid_opening"] == ("2026-12-15T00:30:00Z", "minute")
     assert all(c["id"].startswith("amd_") for c in amt_res.facts[0]["amendment"]["changes"])
     assert any(c["field_path"] == "/lots/0/deadlines/0/at" for c in af_res.facts[0]["amendment"]["changes"])
+
+
+def test_wave16b_tender_mof_section_deadlines_and_narrative_clause():
+    """Wave 16B: MOF/CCGP section-scoped bare '时间：' and narrative '截止时间为...' populate tender deadlines."""
+    mof_doc = _doc(
+        "<h1>某市卫生健康委信息平台采购项目公开招标公告</h1>"
+        "<p>采购人：某市卫生健康委员会</p>"
+        "<p>三、获取招标文件</p>"
+        "<p>时间：2026年12月01日至2026年12月08日，每天上午09:00至12:00</p>"
+        "<p>四、提交投标文件截止时间、开标时间和地点</p>"
+        "<p>时间：2026年12月22日09点30分（北京时间）</p>"
+        "<p>地点：电子评标室</p>"
+    )
+    mres, _ = _run_and_validate(TenderNoticeExtractor(), mof_doc)
+    ddls = {d["type"]: d["at"]["value"] for d in mres.facts[0]["lots"][0]["deadlines"]}
+    assert ddls["doc_obtain_end"] == "2026-12-07T16:00:00Z"
+    assert ddls["bid_submission"] == "2026-12-22T01:30:00Z"
+    assert ddls["bid_opening"] == "2026-12-22T01:30:00Z"
+
+    nar_doc = _doc(
+        "<h1>某区道路工程招标公告</h1>"
+        "<p>采购人：某区住建局</p>"
+        "<p>本次项目投标文件递交的截止时间为2026年12月28日10时00分，请按时递交。</p>"
+    )
+    nres, _ = _run_and_validate(TenderNoticeExtractor(), nar_doc)
+    nddls = {d["type"]: d["at"]["value"] for d in nres.facts[0]["lots"][0]["deadlines"]}
+    assert nddls["bid_submission"] == "2026-12-28T02:00:00Z"

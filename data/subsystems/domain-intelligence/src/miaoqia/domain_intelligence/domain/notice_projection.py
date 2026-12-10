@@ -35,7 +35,9 @@ _SERVICE_BUDGET_OUTLIER_CNY = Decimal("500000000")
 _SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
 _MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
-_UNIT_RATE_PREFIX_RE = re.compile(r"(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])")
+_UNIT_RATE_PREFIX_RE = re.compile(
+    r"(?:(?:综合单价|固定单价|控制单价|单价|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
+)
 _UNIT_RATE_INLINE_RE = re.compile(
     r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
@@ -49,7 +51,7 @@ _MAJOR_INFRA_EXEMPT_RE = re.compile(
 )
 _TINY_UNIT_RATE_TITLE_RE = re.compile(r"推土机|挖掘机|装载机|机械|地块平整|土地平整|高标准农田|土方|工程|施工|租[赁用]|清运|养护|维修")
 _EMALL_SMALL_ORDER_RE = re.compile(
-    r"网上超市|电子卖场|政采云超市|徽采云|直购|竞价超市|定点直购|协议供货|框架协议合同|零星(?:采购|维修|购置)"
+    r"网上超市|电子卖场|政采云超市|徽采云|竞价超市|定点直购"
 )
 _OEM_AUTH_REQ_POS_RE = re.compile(
     r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函"
@@ -155,8 +157,13 @@ def _is_non_medical_equipment_notice(title: str) -> bool:
     return _canon.is_non_medical_equipment_notice(title)
 
 
-def _filter_blocked_categories(categories: list[str], title: str) -> list[str]:
-    return _canon.filter_blocked_categories(categories, title)
+def _filter_blocked_categories(
+    categories: list[str],
+    title: str,
+    *,
+    procurement_category: str | None = None,
+) -> list[str]:
+    return _canon.filter_blocked_categories(categories, title, procurement_category=procurement_category)
 
 
 def _is_suppressed_noise_max_price(mp: float | Decimal | None, budget: float | Decimal | None) -> bool:
@@ -517,9 +524,20 @@ def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bo
     return bool(_SMALL_FACILITY_TITLE_RE.search(t) and not _MAJOR_INFRA_EXEMPT_RE.search(t))
 
 
-def _is_implausible_tiny_unit_rate(val: Decimal | None, title: str) -> bool:
+def _is_implausible_tiny_unit_rate(val: Decimal | None, title: str, *, allow_emall: bool = True) -> bool:
     """Suppress non-e-mall sub-1000 CNY per-unit prices misclassified as total award/max_price/rank-1 bids."""
-    return bool(val is not None and Decimal(0) < val < Decimal(1000) and not _EMALL_SMALL_ORDER_RE.search(title or ""))
+    if val is None or not (Decimal(0) < val < Decimal(1000)):
+        return False
+    if allow_emall and _EMALL_SMALL_ORDER_RE.search(title or ""):
+        return False
+    return True
+
+
+def _is_budget_mismatch_tiny_amount(val: Decimal | None, fact: dict) -> bool:
+    if val is None or val >= Decimal("10000"):
+        return False
+    ref = _derive_lot_sum_cny(fact, "budget") or _derive_lot_sum_cny(fact, "max_price")
+    return ref is not None and ref >= Decimal("1000000")
 
 
 def _derive_budget_cny(fact: dict) -> Decimal | None:
@@ -776,7 +794,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                 continue
             dtype = ddl.get("type")
             at = _instant_dt(ddl.get("at"))
-            if at is None or _is_inverted_deadline(at, eff_pub_for_deadline):
+            if at is None or _is_inverted_deadline(at, eff_pub_for_deadline, body_published=(published_at_dt is not None)):
                 continue
             if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                 lot_bid_sub = at
@@ -841,10 +859,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if extra_identifiers:
         out["extra_identifiers"] = extra_identifiers[:64]
 
+    title_str = _text_value(fact.get("title")) or ""
+    categories = _filter_blocked_categories(categories, title_str)
+
     raw_proc_cat = fact.get("procurement_category")
     if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
         raw_proc_cat = next(iter(lot_proc_categories))
-    if (norm_proc_cat := _normalize_procurement_category(raw_proc_cat, _text_value(fact.get("title")) or "", categories)) is not None:
+    norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title_str, categories)
+    if norm_proc_cat is not None:
         out["procurement_category"] = norm_proc_cat
 
     for key in ("method", "trading_system"):
@@ -852,8 +874,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
 
-    title_str = _text_value(fact.get("title")) or ""
-    categories = _filter_blocked_categories(categories, title_str)
+    categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
     if categories:
         out["categories"] = categories[:64]
 
@@ -1185,14 +1206,18 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         val = _cny_decimal(fact.get("award_amount"))
         if val is None or val <= Decimal(0):
             return None
-        return None if (_is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title)) else val
+        if _is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title) or _is_budget_mismatch_tiny_amount(val, fact):
+            return None
+        return val
     if fact.get("notice_type") == "contract":
         contract = fact.get("contract")
         if isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
             val = _cny_decimal(contract.get("amount"))
             if val is None or val <= Decimal(0):
                 return None
-            return None if (_is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title)) else val
+            if _is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title) or _is_budget_mismatch_tiny_amount(val, fact):
+                return None
+            return val
         return None
     if fact.get("notice_type") is None:
         lots = fact.get("lots")
@@ -1210,7 +1235,9 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
             count += 1
         if count == 0 or total <= Decimal(0) or total > MAX_CNY_AMOUNT:
             return None
-        return None if (_is_implausible_small_facility_amount(total, title) or _is_implausible_tiny_unit_rate(total, title)) else total
+        if _is_implausible_small_facility_amount(total, title) or _is_implausible_tiny_unit_rate(total, title) or _is_budget_mismatch_tiny_amount(total, fact):
+            return None
+        return total
     if fact.get("notice_type") != "award":
         return None
     if fact.get("result_details_pending") is True:
@@ -1240,7 +1267,7 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         if price is None:
             return None
         total += price
-    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title) or _is_implausible_tiny_unit_rate(total, title):
+    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title) or _is_implausible_tiny_unit_rate(total, title) or _is_budget_mismatch_tiny_amount(total, fact):
         return None
     return total
 
@@ -1255,13 +1282,11 @@ def _instant_dt(obj: object) -> datetime | None:
     return None
 
 
-def _is_inverted_deadline(at: datetime, published_at: datetime | None) -> bool:
-    return (
-        published_at is not None
-        and at.tzinfo is not None
-        and published_at.tzinfo is not None
-        and at < published_at - timedelta(days=180)
-    )
+def _is_inverted_deadline(at: datetime, published_at: datetime | None, *, body_published: bool = False) -> bool:
+    if published_at is None or at.tzinfo is None or published_at.tzinfo is None:
+        return False
+    tolerance = timedelta(days=1) if body_published else timedelta(days=180)
+    return at < published_at - tolerance
 
 
 def _add_unique(target: list[str], seen: set[str], value: object) -> None:
@@ -1325,13 +1350,13 @@ def _collect_bid_result_orgs(br: dict, names: list[str], seen_names: set[str], u
         _add_unique(usccs, seen_usccs, mu)
 
 
-def _bid_entry_total_cny(entry: dict, title: str) -> Decimal | None:
+def _bid_entry_total_cny(entry: dict, title: str, *, allow_emall: bool = False) -> Decimal | None:
     if entry.get("price_kind") != "total":
         return None
     dec = _cny_decimal(entry.get("price"))
     if dec is None or dec <= Decimal(0):
         return None
-    if _is_implausible_small_facility_amount(dec, title) or _is_implausible_tiny_unit_rate(dec, title):
+    if _is_implausible_small_facility_amount(dec, title) or _is_implausible_tiny_unit_rate(dec, title, allow_emall=allow_emall):
         return None
     return dec
 
@@ -1424,8 +1449,8 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
         min_rank = min(r for r, _ in cands)
         if min_rank != 1:
             continue
-        rank1_prices = [_bid_entry_total_cny(br, title) for r, br in cands if r == 1]
-        valid = [p for p in rank1_prices if p is not None]
+        rank1_prices = [_bid_entry_total_cny(br, title, allow_emall=False) for r, br in cands if r == 1]
+        valid = [p for p in rank1_prices if p is not None and not _is_budget_mismatch_tiny_amount(p, fact)]
         if not valid:
             return None
         # Take the first Rank-1 bid for this lot so tied rank-1 placeholders never double-count.
@@ -1433,7 +1458,7 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
     if not lot_totals:
         return None
     total = sum(lot_totals, Decimal(0))
-    if total <= Decimal(0) or total > MAX_CNY_AMOUNT:
+    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_budget_mismatch_tiny_amount(total, fact):
         return None
     return total
 
@@ -1494,7 +1519,8 @@ def extract_notice_current(
         for ddl in lot.get("deadlines") or []:
             if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
                 at = _instant_dt(ddl.get("at"))
-                if at is not None and not _is_inverted_deadline(at, eff_published_at) and (lot_bid_sub is None or at > lot_bid_sub):
+                body_pub = _instant_dt(fact.get("published_at")) is not None and not published_at_estimated
+                if at is not None and not _is_inverted_deadline(at, eff_published_at, body_published=body_pub) and (lot_bid_sub is None or at > lot_bid_sub):
                     lot_bid_sub = at
         if lot_bid_sub is not None and (
             bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)
@@ -1520,6 +1546,7 @@ def extract_notice_current(
     if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
         raw_proc_cat = next(iter(lot_proc_categories))
     norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title, categories)
+    categories = _filter_blocked_categories(categories, title, procurement_category=norm_proc_cat)
     search_meta = extract_search_metadata_fields(fact)
     raw_brands = search_meta.get("brands") or []
     brands_clean = list(dict.fromkeys(b.strip()[:128] for b in raw_brands if isinstance(b, str) and b.strip()))[:16]

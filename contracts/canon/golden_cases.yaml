@@ -53,6 +53,9 @@ region_resolve:
   - {id: reg_047, raw: "阳山东侧排水管网改造工程", expected: null}
   - {id: reg_048, raw: "山东省东侧高速公路养护工程", expected: "370000"}
   - {id: reg_049, raw: "新巴尔虎左旗人民医院医疗设备采购项目", expected: "150726"}
+  - {id: reg_050, raw: "浒墅关经开区阳山东侧山神湾路周边地块排水整治工程", expected: "320505"}
+  - {id: reg_051, raw: "苏州工业园区某信息化平台采购项目", expected: "320500"}
+  - {id: reg_052, raw: "昆山经开区某医院医疗设备采购项目", expected: "320583"}
 
 region_filter:
   - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}
@@ -82,6 +85,8 @@ region_filter:
   - {id: rf_025, op: effective_region, raw_code: "110000", source_id: "anhui-ggzy-construction", expected: "340000"}
   - {id: rf_026, op: effective_region, raw_code: "", source_id: "jsjyztb-web-list", expected: "320623"}
   - {id: rf_027, op: effective_region, raw_code: "530100", source_id: "csg-bidding", expected: "530100"}
+  - {id: rf_028, op: code_to_name, code: "320505", expected: "虎丘区"}
+  - {id: rf_029, op: code_to_name, code: "320506", expected: "吴中区"}
 
 brand_classify:
   - {id: bc_001, raw: "华为", exp_tier: "A", exp_canonical: "华为"}
@@ -328,3 +333,11 @@ taxonomy:
   - {id: tx_045, op: classify_title, title: "某市人民医院医用织物被服洗涤服务外包项目", expected: []}
   - {id: tx_046, op: classify_title, title: "某医院医用家具及候诊椅采购项目", expected: []}
   - {id: tx_047, op: classify_title, title: "某县人民医院临床标本外送检测服务采购项目", expected: []}
+  - {id: tx_048, op: classify_title, title: "重庆东北、南方、渝邻等11家营运公司管理路段2027-2031年机电养护工程项目招标公告", expected: []}
+  - {id: tx_049, op: classify_title, title: "马鞍山市雨山区湖西片区城市更新EPCO项目招标公告", expected: []}
+  - {id: tx_050, op: classify_title, title: "某市生活垃圾焚烧处理系统及智能化升级项目", expected: ["environmental_protection"]}
+  - {id: tx_051, op: classify_title, title: "某区公共食堂油烟集群治理项目信息化监管采购", expected: []}
+  - {id: tx_052, op: classify_title, title: "某学校办公桌椅和学生课桌椅家具类信息化采购项目", expected: ["education_research"]}
+  - {id: tx_053, op: classify_title, title: "某市人民医院CT机房屏蔽改造及净化装修施工工程", expected: ["construction_engineering"]}
+  - {id: tx_054, op: classify_title, title: "某人民医院医用电缆及卫生纸生活用纸采购项目", expected: []}
+  - {id: tx_055, op: classify_title, title: "广东电网有限责任公司2027-2028年空调设备维修保养等项目框架招标", expected: ["electrical_power"]}

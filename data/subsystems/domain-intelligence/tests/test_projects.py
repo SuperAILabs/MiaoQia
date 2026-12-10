@@ -1900,4 +1900,72 @@ def test_wave15c_yi_er_bao_isolation_and_cst_midnight_amended_deadline(plane):
     assert row["bid_submission_at"] == datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc)
 
 
+def test_wave16b_framework_shortlist_stage_and_consortium_and_lot_match(plane):
+    from miaoqia.kernel import ids
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1. framework_shortlist-only award resolves project stage -> 'shortlisted' (not 'awarded'),
+    #    and result-notice consortium_terms roster does NOT pollute conditions.consortium_terms.
+    fw_facts = copy.deepcopy(list(tender.facts))
+    fw_facts[0]["notice_type"] = "award"
+    fw_facts[0]["project_code"] = {"value": "W16B-FW-001", "prov": prov}
+    fw_facts[0]["title"]["value"] = "某电网公司2026年入围框架招标结果公告"
+    fw_facts[0]["lots"] = [{
+        "lot_key": "1",
+        "name": {"value": "配电网设备入围包", "prov": prov},
+        "conditions": {"consortium_terms": {"value": "牵头人：甲公司 成员：乙公司", "prov": prov}},
+        "bid_results": [
+            {"id": ids.new("bdr"), "stage": "award", "is_winner": True, "result_kind": "framework_shortlist",
+             "bidder": {"name_raw": "甲电力设备有限公司", "prov": prov}},
+        ],
+    }]
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w16b-fw", facts=tuple(fw_facts)))
+    projs = _projects(plane)
+    fw_proj = [p for p in projs if "入围框架" in p["title"]["value"]][0]
+    assert fw_proj["stage"] == "shortlisted"
+    assert fw_proj["lots"][0]["status"] == "shortlisted"
+    assert "conditions" not in fw_proj["lots"][0]
+
+    # 2. Candidate blank-price consortium folding + Pass 2b unique winner-to-lot match across 2 lots.
+    c_facts = copy.deepcopy(list(tender.facts))
+    c_facts[0]["notice_type"] = "candidate"
+    c_facts[0]["project_code"] = {"value": "W16B-PASS2B-001", "prov": prov}
+    c_facts[0]["title"]["value"] = "某大桥两标段中标候选人公示"
+    c_facts[0]["lots"] = [
+        {
+            "lot_key": "标段一",
+            "bid_results": [
+                {"id": ids.new("bdr"), "stage": "candidate", "rank": 1, "bidder": {"name_raw": "安徽省交通控股集团有限公司", "prov": prov}},
+                {"id": ids.new("bdr"), "stage": "candidate", "rank": 1, "bidder": {"name_raw": "安徽交控建设工程集团有限公司", "prov": prov}},
+            ],
+        },
+        {
+            "lot_key": "标段二",
+            "bid_results": [
+                {"id": ids.new("bdr"), "stage": "candidate", "rank": 1, "bidder": {"name_raw": "中铁四局集团有限公司", "prov": prov}},
+            ],
+        },
+    ]
+    a_facts = copy.deepcopy(list(tender.facts))
+    a_facts[0]["notice_type"] = "award"
+    a_facts[0]["project_code"] = {"value": "W16B-PASS2B-001", "prov": prov}
+    a_facts[0]["title"]["value"] = "某大桥两标段中标结果公告"
+    a_facts[0]["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [
+            {"id": ids.new("bdr"), "stage": "award", "is_winner": True, "result_kind": "contract_award",
+             "bidder": {"name_raw": "中铁四局集团有限公司", "prov": prov}},
+        ],
+    }]
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w16b-c2", facts=tuple(c_facts)))
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="w16b-a2", facts=tuple(a_facts)))
+    p2_proj = [p for p in _projects(plane) if "某大桥两标段" in p["title"]["value"]][0]
+    lots_by_k = {l["lot_key"]: l for l in p2_proj["lots"]}
+    assert [m["name_raw"] for m in lots_by_k["标段一"]["candidates"][0]["consortium_members"]] == ["安徽交控建设工程集团有限公司"]
+    assert lots_by_k["标段二"]["status"] == "awarded"
+    assert any(w["bidder"]["name_raw"] == "中铁四局集团有限公司" for w in lots_by_k["标段二"]["winners"])
+
+
 

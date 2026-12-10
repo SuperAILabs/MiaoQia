@@ -18,6 +18,7 @@ from .regions import resolve_region
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 VALID_METHODS = ("rule", "model", "manual")
 _DECIMAL_RE = re.compile(r"^-?[0-9]+(?:\.[0-9]+)?$")
+_NON_NEG_DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 
 
 def _validate_method(method: str) -> str:
@@ -125,6 +126,12 @@ class Extractor(Protocol):
     def extract(self, doc: Document, ctx: "ExtractionContext") -> ExtractionResult: ...
 
 
+_QTY_UNIT_INLINE_RE = re.compile(
+    r"^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([A-Za-z\u4e00-\u9fff㎡²³°]+(?:/[A-Za-z\u4e00-\u9fff]+)?)?\s*$"
+)
+_QTY_NON_UNIT_RE = re.compile(r"^(?:亿元|万元|元|人民币|[%％])$")
+
+
 @dataclass
 class ExtractionContext:
     doc: Document
@@ -182,13 +189,36 @@ class ExtractionContext:
     def quantity(self, span: Span, unit_span: Span | None = None, confidence: float = 0.95,
                  *, method: str = "rule") -> dict | None:
         _validate_method(method)
-        value = span.text.strip().replace(",", "")
-        if not _DECIMAL_RE.fullmatch(value):
+        raw = span.text
+        stripped = raw.strip()
+        compact = stripped.replace(",", "")
+        if _NON_NEG_DECIMAL_RE.fullmatch(compact):
+            out = {"value": compact, "prov": self.prov(span, confidence, method=method)}
+            if unit_span is not None:
+                out["unit_raw"] = unit_span.text
+            return out
+        if span.block_end is not None:
             return None
-        out = {"value": value, "prov": self.prov(span, confidence, method=method)}
-        if unit_span is not None:
-            out["unit_raw"] = unit_span.text
-        return out
+        m = _QTY_UNIT_INLINE_RE.fullmatch(raw)
+        if not m:
+            return None
+        num_str = m.group(1).replace(",", "")
+        unit_str = unit_span.text if unit_span is not None else (m.group(2) or "").strip()
+        if not _NON_NEG_DECIMAL_RE.fullmatch(num_str) or not unit_str or _QTY_NON_UNIT_RE.fullmatch(unit_str):
+            return None
+        num_span = Span(
+            text=raw[m.start(1) : m.end(1)],
+            block=span.block,
+            char_start=span.char_start + m.start(1),
+            char_end=span.char_start + m.end(1),
+            row=span.row,
+            col=span.col,
+        )
+        return {
+            "value": num_str,
+            "unit_raw": unit_str,
+            "prov": self.prov(num_span, confidence, method=method),
+        }
 
     def org(self, span: Span, confidence: float = 0.95, *, method: str = "rule") -> dict:
         """组织引用只保留原文名称；解析为 org_id 由 entity-graph 完成。"""

@@ -171,7 +171,7 @@ def test_bid_result_view_follows_the_a02_rules(plane):
     assert award[0]["subject"] == {"id": facts["award"]["id"], "version": 1, "part_id": facts["award"]["lots"][0]["bid_results"][0]["id"]}
     candidates = bid_result_units(facts["candidate"])
     assert [u["fields"]["result_type"] for u in candidates] == ["candidate_published"] * 3
-    assert not any("amount" in u["fields"] for u in candidates)         # 投标报价未标明总价含义，不进入金额
+    assert candidates[0]["fields"]["amount"] == {"value": "3480000", "currency": "CNY"}  # Phase 1 候选人总价表明确标注投标报价为总价
     assert bid_result_units(facts["multiwinner"]) == []                  # 框架入围不是第二阶段成交
     unit_sum = bid_result_units(facts["ordinary-multiwinner"])
     assert len(unit_sum) == 5 and not any("amount" in u["fields"] for u in unit_sum)   # 年单价合计不当总额
@@ -229,7 +229,7 @@ def test_fact_marked_suspect_by_the_extractor_is_not_materialized(plane):
     """证据与契约都合法、但解析器主动标为 suspect 的事实：修订为 suspect，不物化（评审 P2 回归）；warning 照常物化。"""
     from miaoqia.sdk import ExtractionResult
     evd_db, dom_db, pipeline, materializer, _ = plane
-    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.13")]
+    real = pipeline.extractors[[p.ref for p in pipeline.extractors].index("proc.result-notice@0.2.16")]
 
     def marking(status):
         class Marking:

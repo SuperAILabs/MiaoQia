@@ -16,7 +16,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
-from miaoqia.sdk.canon import clean_org_name, is_junk_org, load_bundle
+from miaoqia.sdk.canon import clean_org_name, is_junk_brand, is_junk_org, load_bundle
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import parse_money
@@ -410,8 +410,55 @@ class ResultNoticeExtractor:
     def _result(self, ctx: ExtractionContext, lot_key: str, stage: str, bidder: Span, seq: int) -> dict:
         return {"id": ctx.new_id("bdr", lot_key, stage, str(seq), bidder.text), "stage": stage, "bidder": ctx.org(bidder)}
 
-    _PERCENT_OR_RATE_RE = re.compile(r"[%％]|费率|折扣|下浮|让利")
+    _PERCENT_OR_RATE_RE = re.compile(
+        r"[%％]|费率|折扣|下浮|让利|折率|系数|比例|比率|优惠率|报价率|取费率|收费率|得分|评标得分"
+    )
     _CONSORTIUM_CELL_CUE_RE = re.compile(r"联合体|牵头|成员|组成的|主办方|主标人|[；;]")
+
+    def _fold_same_rank_candidate_consortiums(self, results: list[dict]) -> list[dict]:
+        """Fold same-rank multi-row candidate entries sharing blank prices or consortium cues into lead + consortium_members."""
+        if len(results) < 2:
+            return results
+        by_rank: dict[int, list[int]] = {}
+        for idx, res in enumerate(results):
+            r = res.get("rank")
+            if isinstance(r, int) and r >= 1 and res.get("stage") == "candidate":
+                by_rank.setdefault(r, []).append(idx)
+        skip_idxs: set[int] = set()
+        for idxs in by_rank.values():
+            if len(idxs) < 2:
+                continue
+            group = [results[i] for i in idxs]
+            if not (all("price" not in g for g in group) or any(g.get("consortium_members") for g in group)):
+                continue
+            lead = results[idxs[0]]
+            lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
+            seen = {(clean_org_name(lead_name) or lead_name).lower()} if lead_name else set()
+            members = list(lead.get("consortium_members") or ())
+            for m in members:
+                if isinstance(m, dict):
+                    mn = (m.get("name_raw") or "").strip()
+                    if mn:
+                        seen.add((clean_org_name(mn) or mn).lower())
+            for extra_idx in idxs[1:]:
+                skip_idxs.add(extra_idx)
+                eb = results[extra_idx].get("bidder")
+                if isinstance(eb, dict):
+                    en = (eb.get("name_raw") or "").strip()
+                    ek = (clean_org_name(en) or en).lower()
+                    if en and ek not in seen:
+                        seen.add(ek)
+                        members.append(eb)
+                for em in results[extra_idx].get("consortium_members") or ():
+                    if isinstance(em, dict):
+                        mn = (em.get("name_raw") or "").strip()
+                        mk = (clean_org_name(mn) or mn).lower()
+                        if mn and mk not in seen:
+                            seen.add(mk)
+                            members.append(em)
+            if members:
+                lead["consortium_members"] = members
+        return [r for idx, r in enumerate(results) if idx not in skip_idxs]
 
     def _append_cell_org_results(
         self,
@@ -832,6 +879,8 @@ class ResultNoticeExtractor:
                         continue
                     if KV_AWARD_WINNER.fullmatch(label):
                         val = _next_row_value(row, c, cell)
+                        if val is not None and _clean_kv_label(val.text) in _CANDIDATE_SUB_LABELS:
+                            val = _next_row_value(row, val.col, val)
                         if val is None:
                             continue
                         if PENDING.search(val.text):
@@ -1005,11 +1054,21 @@ class ResultNoticeExtractor:
                 entry: dict = {"name": ctx.text(item_cell)}
                 if brand_col is not None and brand_col < len(row) and (bcell := row[brand_col]) is not None:
                     bt = bcell.text.strip()
-                    if bt and not PLACEHOLDER_ORG.fullmatch(bt) and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt):
+                    if (
+                        bt
+                        and not PLACEHOLDER_ORG.fullmatch(bt)
+                        and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt)
+                        and not is_junk_brand(bt)
+                    ):
                         entry["brand"] = ctx.text(bcell)
                 if model_col is not None and model_col < len(row) and (mcell := row[model_col]) is not None:
                     mt = mcell.text.strip()
-                    if mt and not PLACEHOLDER_ORG.fullmatch(mt) and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", mt):
+                    if (
+                        mt
+                        and not PLACEHOLDER_ORG.fullmatch(mt)
+                        and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", mt)
+                        and not re.search(r"^(?:详见|见附件|报价明细|见报价)", mt)
+                    ):
                         entry["model"] = ctx.text(mcell)
                 if "brand" in entry or "model" in entry:
                     aitems.append(entry)
@@ -1246,7 +1305,7 @@ class ResultNoticeExtractor:
                 if price_col is not None and (p := row[price_col]) is not None:
                     self._attach_candidate_price(ctx, first_res, p, default_unit=unit, header=header[price_col])
             if results:
-                return [{"lot_key": "1", "bid_results": results}]
+                return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}]
         return []
 
     def _candidate_kv_tables(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
@@ -1292,7 +1351,7 @@ class ResultNoticeExtractor:
                             continue
                         unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
                         self._attach_candidate_price(ctx, pending_result, val, default_unit=unit, header=label)
-        return [{"lot_key": "1", "bid_results": results}] if results else []
+        return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
 
     def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """段落形态的候选人公示：第一成交候选供应商：X（信用代码：...） / 第一中标候选人：X。"""
@@ -1341,7 +1400,7 @@ class ResultNoticeExtractor:
                     if p_end > p_start:
                         self._attach_candidate_price(ctx, pending_result, unit.span(p_start, p_end), header=line)
                 offset += len(raw_line)
-        return [{"lot_key": "1", "bid_results": results}] if results else []
+        return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
 
 
 _CANDIDATE_SUB_LABELS = frozenset({

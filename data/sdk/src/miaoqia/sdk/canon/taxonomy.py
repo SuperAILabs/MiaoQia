@@ -227,15 +227,37 @@ def is_blocked_medical_title(title: str | None, quote: str = "") -> bool:
     spec = _compiled().spec_by_code.get("medical_equipment")
     if spec is None:
         return False
-    if _matches_positive(spec, t) or (quote and _matches_positive(spec, quote)):
+    if _matches_positive(spec, t):
+        return False
+    if (
+        quote
+        and quote not in t
+        and ("配套采购" in t or "设备采购" in t)
+        and _matches_positive(spec, quote)
+        and not is_non_medical_equipment_notice(quote)
+        and not any(p.search(quote) for p in spec.sec_neg_res)
+    ):
         return False
     return any(p.search(t) for p in spec.sec_neg_res)
+
+
+def _is_it_or_sec_uncond_blocked(title: str) -> bool:
+    t = title or ""
+    if not t:
+        return False
+    for code in ("security_weak_current", "it_software"):
+        spec = _compiled().spec_by_code.get(code)
+        if spec is not None and any(p.search(t) for p in spec.uncond_neg_res):
+            return True
+    return False
 
 
 def is_pure_guard_notice(title: str | None, quote: str = "") -> bool:
     t = title or ""
     if not t:
         return False
+    if _is_it_or_sec_uncond_blocked(t):
+        return True
     spec = _compiled().spec_by_code.get("security_weak_current")
     if spec is None:
         return False
@@ -262,13 +284,22 @@ def is_blocked_office_supplies_title(title: str | None, quote: str = "") -> bool
     return True
 
 
-def filter_blocked_categories(categories: list[str] | tuple[str, ...], title: str | None) -> list[str]:
+def filter_blocked_categories(
+    categories: list[str] | tuple[str, ...],
+    title: str | None,
+    *,
+    procurement_category: str | None = None,
+) -> list[str]:
     out = list(categories)
     t = title or ""
     if is_pure_guard_notice(t):
         out = [c for c in out if c not in ("security_weak_current", "it_software")]
     if is_blocked_medical_title(t):
         out = [c for c in out if c != "medical_equipment"]
+    elif procurement_category == "works":
+        spec = _compiled().spec_by_code.get("medical_equipment")
+        if spec is None or not _matches_positive(spec, t):
+            out = [c for c in out if c != "medical_equipment"]
     if is_blocked_office_supplies_title(t):
         out = [c for c in out if c != "office_supplies"]
     return out
@@ -295,22 +326,31 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
 
 
 _PURE_ENG_SERVICE_TITLE_RE = re.compile(
-    r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制"
-    r"|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务"
-    r"|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
-    r"|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
+    r"监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程造价|造价审核|造价服务|全过程造价|结算审核|决算审核|预算评审|预算编制|工程量清单编制"
+    r"|工程勘察|地质勘察|岩土勘察|岩土工程勘察|水文勘察|勘察设计|勘察[、及与和]设计|勘察(?:服务|项目|招标|标段)|勘测(?:服务|项目)|物探|管线探测|航测"
+    r"|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制"
+    r"|工程检测|试验检测|质量检测|第三方检测|桩基检测|基坑监测|变形监测|安全监测|交工检测|竣工检测|消防检测|防雷检测|环境监测|监测服务|检测服务|检测项目|检验检测|见证取样|无损检测|实体检测|地基基础检测|钢结构检测|沉降观测"
+    r"|工程测绘|测绘服务|地形测绘|竣工测绘|不动产测绘|可行性研究|可研|招标代理|项目管理(?:服务)?|代建(?:服务|项目)?|跟踪审计|第三方评估|后评价|咨询服务|前期咨询"
+    r"|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
+    r"|运行维护|运维服务|系统运维|信息化运维|网络运维|机房运维|设备运维|数据中心运维|安全运维|云运维|IT运维|技术运维|代维(?:服务)?|年度运维|驻场运维|运维保障|运维外包|无人机运维"
+    r"|软件开发|定制开发|系统开发|应用开发|平台开发|研发服务|技术开发|信息系统建设|信息化建设|数据平台建设|数字孪生|人工智能平台|大模型(?:建设|服务)?|算力服务|云服务|等保测评|密码测评|密评|信息安全服务|网络安全服务"
+    r"|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
     r"|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁"
     r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
     r"|设计服务|设计咨询|项目设计|(?:工程|项目|标段|一期|二期|三期)[）)]?\s*设计(?:[/／、，,\s（(]|招标|采购|中标|成交|结果|候选人|合同|比选|竞争性|公开|邀请|询价|服务|标段|标包|$)"
-    r"|(?:规划|建筑|景观|园林|室内|装饰|装修|市政|水利|电力|照明|幕墙|暖通|机电|深化|概念|总体|详细|优化|改造|修缮|改扩建|勘测)设计|设计(?:招标|采购|标段|标包|项目|合同)"
+    r"|(?:规划|建筑|景观|园林|室内|装饰|装修|市政|水利|电力|照明|幕墙|暖通|机电|深化|概念|总体|详细|优化|改造|修缮|改扩建|勘测|道路|公路|桥梁|隧道|管网|排水|给排水|房建|土建|工艺|消防|弱电|智能化|结构|展陈|人防|装配式)设计|设计(?:招标|采购|标段|标包|项目|合同)|[（(]设计[）)]"
     r"|化粪池(?:清掏|清理|抽粪|吸污|疏通|运维|运营|维护|管护|维修|服务)?|清掏|抽粪|吸污|清淤疏通|管网疏通|管道疏通|管网(?:清淤|运维|管护|养护|维护)|设施(?:运维|管护|养护|运营)|(?:污水|排水|环卫|公厕|农村改厕).{0,8}(?:清掏|运维|运营|管护|养护|维护|托管)|日常(?:运维|维护|管护|养护|保洁)"
-    r"|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务"
+    r"|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务",
+    re.IGNORECASE,
 )
 _WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工"
 )
 _EPC_TAIL_SERVICE_RE = re.compile(
-    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
+    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,45}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|试验检测|质量检测|第三方检测|基坑监测|变形监测|监测|测绘|图审|施工图审查|项目管理|代建|造价审核|结算审核|跟踪审计|审计|运营维护|运维)(?!总承包|施工)"
+)
+_CIVIL_WORKS_SAFEGUARD_RE = re.compile(
+    r"施工|工程总承包|施工总承包|EPC|EPCO|土建|房建|建筑工程|改扩建|迁建|机电工程|安装工程|机房建设|装修|修缮|管网|道路|桥梁|隧道|水利"
 )
 _JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
 _WORKS_INFER_TITLE_RE = re.compile(
@@ -367,6 +407,7 @@ _GOODS_SUBJECT_CATS = frozenset({
 def is_pure_ancillary_title(title: str) -> bool:
     """Return True if a procurement title represents pure ancillary/consulting/O&M/support services rather than construction works."""
     t = _INSTITUTIONAL_BUYER_SUFFIX_RE.sub("", _AGENCY_ABOUT_PREFIX_RE.sub("", title or ""))
+    t = t.replace("检验检测设备", "设备").replace("检验检测仪器", "仪器")
     epc_tail_svc = bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
     return bool(_PURE_ENG_SERVICE_TITLE_RE.search(t) and (not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t) or epc_tail_svc))
 
@@ -381,18 +422,22 @@ def normalize_procurement_category(
     t = title or ""
     t_work = _AGENCY_ABOUT_PREFIX_RE.sub("", t)
     is_pure_eng_svc = is_pure_ancillary_title(t)
+    is_consulting_only_svc = (
+        "consulting_design" in subject_categories
+        and not _CIVIL_WORKS_SAFEGUARD_RE.search(t_work)
+    )
     is_packaged_sw = bool(
         _PACKAGED_SOFTWARE_GOODS_RE.search(t)
         and not _CUSTOM_SOFTWARE_DEV_RE.search(t)
         and not _WORKS_INFER_TITLE_RE.search(t_work)
     )
-    if cat == "works" and is_pure_eng_svc:
+    if cat == "works" and (is_pure_eng_svc or is_consulting_only_svc):
         return "services"
     if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
     if cat in ("goods", "works", "services"):
         return cat
-    if is_pure_eng_svc:
+    if is_pure_eng_svc or is_consulting_only_svc:
         return "services"
     if _WORKS_INFER_TITLE_RE.search(t_work):
         return "works"

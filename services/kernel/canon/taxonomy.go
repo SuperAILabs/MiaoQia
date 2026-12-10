@@ -265,8 +265,20 @@ func IsBlockedMedicalTitle(title, quote string) bool {
 	if !ok {
 		return false
 	}
-	if matchesPositiveSubject(spec, title) || (quote != "" && matchesPositiveSubject(spec, quote)) {
+	if matchesPositiveSubject(spec, title) {
 		return false
+	}
+	if quote != "" && !strings.Contains(title, quote) && (strings.Contains(title, "配套采购") || strings.Contains(title, "设备采购")) && matchesPositiveSubject(spec, quote) && !IsNonMedicalEquipmentNotice(quote) {
+		quoteBlocked := false
+		for _, r := range spec.secNegRes {
+			if r.MatchString(quote) {
+				quoteBlocked = true
+				break
+			}
+		}
+		if !quoteBlocked {
+			return false
+		}
 	}
 	for _, r := range spec.secNegRes {
 		if r.MatchString(title) {
@@ -276,11 +288,30 @@ func IsBlockedMedicalTitle(title, quote string) bool {
 	return false
 }
 
-// IsPureGuardNotice detects pure guard/escort/uniform/property titles without IT/weak-current cues.
+func isITOrSecUncondBlocked(title string) bool {
+	if title == "" {
+		return false
+	}
+	for _, code := range []string{"security_weak_current", "it_software"} {
+		if spec, ok := taxSpecByCode[code]; ok {
+			for _, r := range spec.uncondNegRes {
+				if r.MatchString(title) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// IsPureGuardNotice detects pure guard/escort/uniform/property or non-IT primary-subject titles.
 func IsPureGuardNotice(title, quote string) bool {
 	ensureInit()
 	if title == "" {
 		return false
+	}
+	if isITOrSecUncondBlocked(title) {
+		return true
 	}
 	spec, ok := taxSpecByCode["security_weak_current"]
 	if !ok {
@@ -328,6 +359,19 @@ func IsBlockedOfficeSuppliesTitle(title string) bool {
 		return false
 	}
 	return true
+}
+
+// MatchesPositiveMedicalTitle reports whether the masked title explicitly matches medical_equipment cues.
+func MatchesPositiveMedicalTitle(title string) bool {
+	ensureInit()
+	if title == "" {
+		return false
+	}
+	spec, ok := taxSpecByCode["medical_equipment"]
+	if !ok {
+		return false
+	}
+	return matchesPositiveSubject(spec, title)
 }
 
 // FilterBlockedCategories filters out blocked categories using title guards.

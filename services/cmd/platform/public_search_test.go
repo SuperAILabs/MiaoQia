@@ -2466,7 +2466,7 @@ func TestWave8AExcludeCategoriesNormalizeAndAuthorityParity(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
 		"classification":"public","info_domain":"INF-PROC","rights_tags":["public:test"],
 		"notice_type":"tender",
-		"title":{"value":"智慧医院信息化平台建设招标公告"},
+		"title":{"value":"智慧医院CT影像设备及信息化平台采购招标公告"},
 		"subject_categories":[{"category":{"code":"it_software"}},{"category":{"code":"medical_equipment"}}]
 	}`), &multiFact); err != nil {
 		t.Fatal(err)
@@ -3100,7 +3100,24 @@ func TestWave13TinyUnitRateAndEmallParity(t *testing.T) {
 		want  float64
 	}{
 		{"上海健康医学院附属崇明医院关于连接线的网上超市采购项目成交公告", "49.9", 49.9},
-		{"关于轿车的框架协议合同公告", "541", 541.0},
+	}
+	suppressedEmall := []struct {
+		title string
+		val   string
+	}{
+		{"关于轿车的框架协议合同公告", "541"},
+	}
+	for _, tc := range suppressedEmall {
+		var f publicFactFields
+		raw := fmt.Sprintf(`{"id":%q,"version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:test"],"notice_type":"award","title":{"value":%q},"award_amount":{"value":%q,"currency":"CNY","raw":%q}}`,
+			testPublicNotice, tc.title, tc.val, tc.val+"元")
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			t.Fatal(err)
+		}
+		h := buildNoticeHit(ref, f)
+		if h.Summary.AwardAmountCNY != nil {
+			t.Fatalf("expected non-emall framework sub-1000 order %q=%q suppressed, got %v", tc.title, tc.val, *h.Summary.AwardAmountCNY)
+		}
 	}
 	for _, tc := range preserved {
 		var f publicFactFields
@@ -3322,5 +3339,82 @@ func TestWave15CSpacedMoneyBrandMaskingAmendedDeadlineAndTaxonomy(t *testing.T) 
 	wantDual, _ := time.Parse(time.RFC3339, "2026-12-15T06:00:00Z")
 	if got, ok := dualDeadlineTender.earliestDeadline("bid_submission"); !ok || !got.Equal(wantDual) {
 		t.Fatalf("dualDeadlineTender earliestDeadline(bid_submission) = (%v, %v), want %v", got, ok, wantDual)
+	}
+}
+
+func TestWave16BPrimarySubjectAndOutlierParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+
+	// 1. Candidate notice with tiny 70.23 "零星维修" rate is unconditionally suppressed (< 1000 CNY).
+	var candTiny publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"candidate",
+		"title":{"value":"某单位零星维修工程中标候选人公示"},
+		"lots":[{"lot_key":"1","bid_results":[{"stage":"candidate","rank":1,"price_kind":"total","price":{"value":"70.23","currency":"CNY"}}]}]
+	}`), &candTiny); err != nil {
+		t.Fatal(err)
+	}
+	candHit := buildNoticeHit(ref, candTiny)
+	if _, ok := candTiny.deriveCandidateRank1AmountCNY(); ok || candHit.Summary.EffectiveAmountCNY != nil {
+		t.Fatalf("expected tiny candidate 70.23 suppressed, got eff=%v", candHit.Summary.EffectiveAmountCNY)
+	}
+
+	// 2. Budget-mismatch tiny award (< 10,000 when budget >= 1,000,000) suppressed; >= 10,000 retained.
+	var budgetMismatch publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"award",
+		"title":{"value":"某医院设备采购中标结果公告"},
+		"budget":{"value":"5000000","currency":"CNY"},
+		"award_amount":{"value":"2500","currency":"CNY"}
+	}`), &budgetMismatch); err != nil {
+		t.Fatal(err)
+	}
+	bmHit := buildNoticeHit(ref, budgetMismatch)
+	if bmHit.Summary.AwardAmountCNY != nil {
+		t.Fatalf("expected budget-mismatch tiny award 2500 suppressed vs 5M budget, got %v", *bmHit.Summary.AwardAmountCNY)
+	}
+
+	// 3. Body-published -24h inverted deadline guard suppresses historical deadline.
+	var invDead publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"tender",
+		"published_at":{"value":"2026-12-10T00:00:00Z"},
+		"title":{"value":"某医院设备采购招标公告"},
+		"lots":[{"lot_key":"1","deadlines":[{"type":"bid_submission","at":{"value":"2026-12-01T00:00:00Z"}}]}]
+	}`), &invDead); err != nil {
+		t.Fatal(err)
+	}
+	if ddl, ok := invDead.earliestDeadline("bid_submission"); ok {
+		t.Fatalf("expected -9d inverted deadline vs body published_at suppressed, got %v", ddl)
+	}
+
+	// 4. Primary-subject category filtering & procurement_category works-medical gate.
+	for _, tc := range []struct {
+		rawCat string
+		title  string
+		cats   []string
+		want   []string
+	}{
+		{"works", "某市人民医院CT机房屏蔽改造及净化装修施工工程", []string{"medical_equipment", "construction_engineering"}, []string{"construction_engineering"}},
+		{"goods", "某人民医院医用电缆及卫生纸生活用纸采购项目", []string{"medical_equipment", "building_materials"}, []string{"building_materials"}},
+		{"works", "马鞍山市雨山区湖西片区城市更新EPCO项目招标公告", []string{"it_software", "security_weak_current", "municipal_infrastructure"}, []string{"municipal_infrastructure"}},
+		{"works", "某学校办公桌椅和学生课桌椅家具类信息化采购项目", []string{"education_research", "it_software"}, []string{"education_research"}},
+	} {
+		f := publicFactFields{
+			ProcurementCategory: tc.rawCat,
+			Title:               contracts.Text{Value: tc.title},
+		}
+		for _, c := range tc.cats {
+			f.SubjectCategories = append(f.SubjectCategories, struct {
+				Category publicCategoryCode `json:"category"`
+			}{Category: publicCategoryCode{Code: c}})
+		}
+		got := f.categoryCodes()
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("categoryCodes(%q, %v) = %v, want %v", tc.title, tc.cats, got, tc.want)
+		}
 	}
 }
