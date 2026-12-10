@@ -197,9 +197,25 @@ func prepareWatchPatchRequest(r *http.Request) (*http.Request, error) {
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		return r, nil
 	}
+	topChanged := false
+	for _, topNullableKey := range []string{"query", "status", "enabled", "name", "description"} {
+		if rawTopNull, exists := top[topNullableKey]; exists && bytes.Equal(bytes.TrimSpace(rawTopNull), []byte("null")) {
+			delete(top, topNullableKey)
+			topChanged = true
+		}
+	}
 	rawQuery, hasQuery := top["query"]
-	if !hasQuery || bytes.Equal(bytes.TrimSpace(rawQuery), []byte("null")) {
-		r.Body = io.NopCloser(bytes.NewReader(raw))
+	if !hasQuery {
+		if !topChanged {
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			return r, nil
+		}
+		encodedTop, err := json.Marshal(top)
+		if err != nil {
+			return r, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(encodedTop))
+		r.ContentLength = int64(len(encodedTop))
 		return r, nil
 	}
 	var qMap map[string]json.RawMessage

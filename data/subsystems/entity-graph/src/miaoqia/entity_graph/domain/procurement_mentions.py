@@ -350,10 +350,11 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
 
                 members = br.get("consortium_members")
                 if isinstance(members, list):
+                    member_role: PublicOrgRole = "consortium_member" if role == "winner" else "candidate"
                     for m_idx, member in enumerate(members):
                         _collect(
                             member,
-                            "consortium_member",
+                            member_role,
                             f"/lots/{lot_idx}/bid_results/{br_idx}/consortium_members/{m_idx}",
                         )
 

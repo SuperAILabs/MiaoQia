@@ -214,7 +214,10 @@ def test_unlocked_namespaces_lifecycle_stages_and_v2_linking(plane):
     facts1[0].pop("project_code", None)
     rev1 = dataclasses.replace(rev1, id=ids.new("exr"), source_id="anhui-ggzy-construction", facts=tuple(facts1), rights_tags=("public:anhui-ggzy-construction",))
     _materialize(plane, rev1)
-    assert _projects(plane) == ()
+    projs_v1 = _projects(plane)
+    assert len(projs_v1) == 1
+    assert "project_code" not in projs_v1[0]
+    assert projs_v1[0]["stage"] == "announced"
 
     [n1] = _facts(plane[1])
     with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
@@ -224,6 +227,7 @@ def test_unlocked_namespaces_lifecycle_stages_and_v2_linking(plane):
     rev2 = dataclasses.replace(tender, id=ids.new("exr"), source_id="anhui-ggzy-construction", facts=tuple(facts2), rights_tags=("public:anhui-ggzy-construction",))
     _materialize(plane, rev2)
     (project,) = _projects(plane)
+    assert project["id"] == projs_v1[0]["id"]
     assert project["stage"] == "announced"
     assert project["notice_ids"] == [n1["id"]]
     with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
@@ -433,13 +437,15 @@ def test_wave1_junk_code_buyer_normalization_and_v2_stage_refresh(plane):
 
     tender, award = _revisions(plane)
 
-    # 1) Junk project_code ("/") is rejected -> stays pending_project_code, no project created.
+    # 1) Junk project_code ("/") is ignored -> mints clean title-fallback pp_* without storing "/".
     junk_facts = copy.deepcopy(list(tender.facts))
     junk_facts[0]["project_code"]["value"] = "/"
     _materialize(plane, dataclasses.replace(
         tender, id=ids.new("exr"), source_key="junk-slash", facts=tuple(junk_facts),
     ))
-    assert _projects(plane) == ()
+    (proj_junk,) = _projects(plane)
+    assert "project_code" not in proj_junk
+    assert proj_junk["stage"] == "announced"
 
     # 2) Same-source buyer whitespace + full/half-width parentheses normalize together, and v2 refreshes project stage.
     t_facts = copy.deepcopy(list(tender.facts))
@@ -454,7 +460,7 @@ def test_wave1_junk_code_buyer_normalization_and_v2_stage_refresh(plane):
     _materialize(plane, dataclasses.replace(
         award, id=ids.new("exr"), source_id=tender.source_id, source_key="norm-pair-2", facts=tuple(a_facts),
     ))
-    (proj_norm,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-NORM-001"]
+    (proj_norm,) = [p for p in _projects(plane) if (p.get("project_code") or {}).get("value") == "W1-NORM-001"]
     assert proj_norm["stage"] == "awarded"
     assert len(proj_norm["notice_ids"]) == 2
 
@@ -464,7 +470,7 @@ def test_wave1_junk_code_buyer_normalization_and_v2_stage_refresh(plane):
     _materialize(plane, dataclasses.replace(
         tender, id=ids.new("exr"), source_key="v2-stage-key", facts=tuple(v1_facts),
     ))
-    (proj_v1,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-V2-STAGE"]
+    (proj_v1,) = [p for p in _projects(plane) if (p.get("project_code") or {}).get("value") == "W1-V2-STAGE"]
     assert proj_v1["stage"] == "announced"
 
     v2_facts = copy.deepcopy(list(award.facts))
@@ -472,7 +478,7 @@ def test_wave1_junk_code_buyer_normalization_and_v2_stage_refresh(plane):
     _materialize(plane, dataclasses.replace(
         award, id=ids.new("exr"), source_id=tender.source_id, source_key="v2-stage-key", facts=tuple(v2_facts),
     ))
-    (proj_v2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W1-V2-STAGE"]
+    (proj_v2,) = [p for p in _projects(plane) if (p.get("project_code") or {}).get("value") == "W1-V2-STAGE"]
     assert proj_v2["id"] == proj_v1["id"]
     assert proj_v2["stage"] == "awarded"
 
@@ -784,7 +790,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.2.0"
+    assert projects.RULE == "procurement-project@1.3.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -1543,7 +1549,7 @@ def test_wave14b_2a_safe_v2_title_key_and_late_code_upgrade(plane):
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
-    # 1. Code-less Sichuan tender #1 arrives alone -> stays pending_project_code (no singleton pp_*)
+    # 1. Code-less Sichuan tender #1 arrives alone -> Wave 15A mints clean singleton title:main:<sha16> pp_*.
     t_f = copy.deepcopy(list(tender.facts))
     t_f[0].pop("project_code", None)
     t_f[0].pop("notice_code", None)
@@ -1559,9 +1565,14 @@ def test_wave14b_2a_safe_v2_title_key_and_late_code_upgrade(plane):
         facts=tuple(t_f),
     )
     f_t = _materialize(plane, rev_t)[0]
-    assert _projects(plane) == ()
+    projs_0 = _projects(plane)
+    assert len(projs_0) == 1
+    pp_id = projs_0[0]["id"]
+    assert "project_code" not in projs_0[0]
+    assert projs_0[0]["stage"] == "announced"
+    assert projs_0[0]["notice_ids"] == [f_t["id"]]
 
-    # 2. Code-less Sichuan candidate #2 arrives -> pairwise mints confirmed title:main:<sha16> pp_AAA linking both!
+    # 2. Code-less Sichuan candidate #2 arrives -> joins the same title:main:<sha16> pp_AAA linking both!
     k_f = copy.deepcopy(list(tender.facts))
     k_f[0].pop("project_code", None)
     k_f[0].pop("notice_code", None)
@@ -1580,7 +1591,7 @@ def test_wave14b_2a_safe_v2_title_key_and_late_code_upgrade(plane):
     f_k = _materialize(plane, rev_k)[0]
     projs_1 = _projects(plane)
     assert len(projs_1) == 1
-    pp_id = projs_1[0]["id"]
+    assert projs_1[0]["id"] == pp_id
     assert "project_code" not in projs_1[0]
     assert projs_1[0]["stage"] == "candidate_published"
     assert set(projs_1[0]["notice_ids"]) == {f_t["id"], f_k["id"]}
@@ -1747,5 +1758,70 @@ def test_wave14b_terminated_subproject_stem_no_double_max_price_and_7lot_award_d
     ]
     dedup_amt = projects._pick_project_award_amount([], shared_lots)
     assert dedup_amt is not None and dedup_amt["value"] == "26784000"
+
+
+def test_wave15a_singleton_title_minting_and_cluster_first_amendment_continuity(plane):
+    """Wave 15A: singleton clean code-less tender mints pp_*, cluster-first links coded amendment, missing buyer stays pending_buyer."""
+    from miaoqia.kernel import ids
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1. Singleton code-less tender with valid buyer -> mints clean pp_* (no project_code stored).
+    t_f = copy.deepcopy(list(tender.facts))
+    t_f[0].pop("project_code", None)
+    t_f[0].pop("notice_code", None)
+    t_f[0]["title"]["value"] = "雅安市雨城区人民医院影像设备更新采购项目公开招标公告"
+    t_f[0]["buyer"]["name_raw"] = "雅安市雨城区人民医院"
+    t_f[0]["buyer"]["prov"] = prov
+    t_f[0]["published_at"] = {"value": "2026-11-01T08:00:00Z", "precision": "second", "prov": prov}
+    f_t = _materialize(
+        plane,
+        dataclasses.replace(
+            tender, id=ids.new("exr"), source_id="sichuan-ggzy-construction",
+            source_key="w15a-sgl-t", rights_tags=("public:sichuan-ggzy-construction",), facts=tuple(t_f),
+        ),
+    )[0]
+    (proj0,) = _projects(plane)
+    assert proj0["stage"] == "announced"
+    assert proj0["notice_ids"] == [f_t["id"]]
+    assert "project_code" not in proj0
+
+    # 2. Same-cluster amendment arrives with a formal project_code -> adopts proj0 instead of splitting.
+    amd_f = copy.deepcopy(list(tender.facts))
+    amd_f[0]["notice_type"] = "amendment"
+    amd_f[0]["title"]["value"] = "雅安市雨城区人民医院影像设备更新采购项目澄清变更公告"
+    amd_f[0]["project_code"] = {"value": "YA-YCQ-2026-019", "prov": prov}
+    amd_f[0]["buyer"]["name_raw"] = "雅安市雨城区人民医院"
+    amd_f[0]["buyer"]["prov"] = prov
+    amd_f[0]["published_at"] = {"value": "2026-11-05T08:00:00Z", "precision": "second", "prov": prov}
+    f_a = _materialize(
+        plane,
+        dataclasses.replace(
+            tender, id=ids.new("exr"), source_id="sichuan-ggzy-construction",
+            source_key="w15a-sgl-amd", rights_tags=("public:sichuan-ggzy-construction",), facts=tuple(amd_f),
+        ),
+    )[0]
+    (proj1,) = _projects(plane)
+    assert proj1["id"] == proj0["id"]
+    assert proj1["stage"] == "amended"
+    assert set(proj1["notice_ids"]) == {f_t["id"], f_a["id"]}
+    assert proj1["project_code"]["value"] == "YA-YCQ-2026-019"
+
+    # 3. Code-less notice missing buyer -> stays pending_buyer without minting an extra pp_*.
+    nb_f = copy.deepcopy(list(tender.facts))
+    nb_f[0].pop("project_code", None)
+    nb_f[0].pop("notice_code", None)
+    nb_f[0].pop("buyer", None)
+    nb_f[0]["title"]["value"] = "独立项目无采购人名称招标公告"
+    _materialize(
+        plane,
+        dataclasses.replace(
+            tender, id=ids.new("exr"), source_id="sichuan-ggzy-construction",
+            source_key="w15a-no-buyer", rights_tags=("public:sichuan-ggzy-construction",), facts=tuple(nb_f),
+        ),
+    )
+    assert len(_projects(plane)) == 1
+
 
 

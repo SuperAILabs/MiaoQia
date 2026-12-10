@@ -319,6 +319,7 @@ components:
       properties:
         basis: *basis
         fact: &fact {$ref: '#/components/schemas/Fact'}
+        project_link: {$ref: '#/components/schemas/FactProjectLink'}
         notice_temporal: {$ref: '#/components/schemas/FactNoticeTemporal'}
         related_projects:
           type: array

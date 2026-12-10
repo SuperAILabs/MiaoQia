@@ -261,6 +261,12 @@ type wireNoticeTemporal struct {
 	FirstObservedAt      string `json:"first_observed_at,omitempty"`
 }
 
+type wireProjectLink struct {
+	ProjectID   string `json:"project_id"`
+	Stage       string `json:"stage,omitempty"`
+	NoticeCount int64  `json:"notice_count,omitempty"`
+}
+
 type wireRelatedProject struct {
 	ProjectID        string   `json:"project_id"`
 	RelationType     string   `json:"relation_type"`
@@ -278,6 +284,7 @@ type wireRelatedProject struct {
 type factRead struct {
 	Basis           wireBasis            `json:"basis"`
 	Fact            json.RawMessage      `json:"fact"`
+	ProjectLink     *wireProjectLink     `json:"project_link,omitempty"`
 	NoticeTemporal  *wireNoticeTemporal  `json:"notice_temporal,omitempty"`
 	RelatedProjects []wireRelatedProject `json:"related_projects,omitempty"`
 }
@@ -296,11 +303,12 @@ type noticeRef struct {
 
 // fact 是一次读取得到的、已核对过对象与口径的事实。
 type fact struct {
-	meta     factMeta
-	raw      map[string]any
-	at       time.Time
-	temporal *wireNoticeTemporal
-	related  []wireRelatedProject
+	meta        factMeta
+	raw         map[string]any
+	at          time.Time
+	projectLink *wireProjectLink
+	temporal    *wireNoticeTemporal
+	related     []wireRelatedProject
 }
 
 // 读取失败（不是“不存在”）：调用方对象页 503、分区 unavailable。
@@ -402,7 +410,7 @@ func (p PublicData) readFact(ctx context.Context, id string, basis dataread.Basi
 	if basis.RecordedCutoff != nil && at.After(*basis.RecordedCutoff) {
 		return nil, fmt.Errorf("%w：记录时间晚于记录截止时点", errInvalid)
 	}
-	return &fact{meta: meta, raw: raw, at: at, temporal: res.NoticeTemporal, related: res.RelatedProjects}, nil
+	return &fact{meta: meta, raw: raw, at: at, projectLink: res.ProjectLink, temporal: res.NoticeTemporal, related: res.RelatedProjects}, nil
 }
 
 // read 读取一个事实并核对：响应口径与请求一致、事实标识与所问一致、版本与固定版本一致、记录时间不晚于记录截止时点。
@@ -502,7 +510,9 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		notice["lots"] = normLots
 	}
 	var projID string
-	if pid, _ := f.raw["project_id"].(string); ppID.MatchString(pid) {
+	if f.projectLink != nil && ppID.MatchString(f.projectLink.ProjectID) {
+		projID = f.projectLink.ProjectID
+	} else if pid, _ := f.raw["project_id"].(string); ppID.MatchString(pid) {
 		projID = pid
 	} else if pl, ok := f.raw["project_link"].(map[string]any); ok {
 		if pid, _ := pl["project_id"].(string); ppID.MatchString(pid) {
@@ -683,6 +693,9 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	case "summary":
 		item := pick(f.raw, summaryFields)
 		item["id"], item["version"] = f.meta.ID, f.meta.Version
+		if st, ok := item["stage"].(string); ok && st != "" {
+			item["project_stage"] = st
+		}
 		enrichSummaryFromLots(item, f.raw["lots"])
 		members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
 		if memErr != nil {
@@ -734,6 +747,20 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 				continue
 			}
 			all = append(all, normalizeLotBidders(lot))
+		}
+		if len(lots) == 0 {
+			members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
+			if memErr != nil {
+				return nil, memErr
+			}
+			if synth := synthesizeUnpartitionedLotFromMembers(f.raw, members); synth != nil {
+				if len(req.Categories) == 0 || slices.ContainsFunc(lotCategories(synth), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
+					all = append(all, normalizeLotBidders(synth))
+				} else {
+					out.Status, out.ReasonCode = "empty", "no_matching_categories"
+					return out, nil
+				}
+			}
 		}
 		if len(all) == 0 {
 			out.Status, out.ReasonCode = "empty", "no_confirmed_lots"
@@ -1589,6 +1616,130 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 		}
 	}
 	return nil
+}
+
+// synthesizeUnpartitionedLotFromMembers merges member notice lot[0] details into a single unpartitioned lot view when pp.lots is intentionally empty.
+func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact) map[string]any {
+	if len(members) == 0 {
+		return nil
+	}
+	synth := map[string]any{
+		"lot_key":       "1",
+		"unpartitioned": true,
+	}
+	substantive := false
+	seenSliceElems := map[string]map[string]bool{}
+	mergeUniqueSlice := func(key string, items []any) {
+		seen := seenSliceElems[key]
+		if seen == nil {
+			seen = make(map[string]bool, len(items))
+			seenSliceElems[key] = seen
+		}
+		existing, _ := synth[key].([]any)
+		for _, item := range items {
+			if item == nil {
+				continue
+			}
+			var dedupKey string
+			if m, ok := item.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					dedupKey = "id:" + id
+				}
+			}
+			if dedupKey == "" {
+				if raw, err := json.Marshal(item); err == nil {
+					dedupKey = string(raw)
+				} else {
+					dedupKey = fmt.Sprintf("%v", item)
+				}
+			}
+			if seen[dedupKey] {
+				continue
+			}
+			seen[dedupKey] = true
+			existing = append(existing, item)
+		}
+		if len(existing) > 0 {
+			synth[key] = existing
+			substantive = true
+		}
+	}
+	for _, m := range members {
+		if m == nil {
+			continue
+		}
+		rawLots, _ := m.raw["lots"].([]any)
+		for _, l := range rawLots {
+			lot, ok := l.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, scalarKey := range []string{"name", "budget", "max_price", "award_amount", "ending"} {
+				if v, ok := lot[scalarKey]; ok && v != nil {
+					if s, isStr := v.(string); isStr && strings.TrimSpace(s) == "" {
+						continue
+					}
+					synth[scalarKey] = v
+					if scalarKey != "name" {
+						substantive = true
+					}
+				}
+			}
+			for _, mergeKey := range []string{"conditions", "requirements", "deadlines"} {
+				switch sub := lot[mergeKey].(type) {
+				case map[string]any:
+					if len(sub) > 0 {
+						merged, _ := synth[mergeKey].(map[string]any)
+						if merged == nil {
+							merged = make(map[string]any, len(sub))
+						}
+						for k, v := range sub {
+							if v != nil {
+								merged[k] = v
+							}
+						}
+						if len(merged) > 0 {
+							synth[mergeKey] = merged
+							substantive = true
+						}
+					}
+				case []any:
+					if len(sub) > 0 {
+						mergeUniqueSlice(mergeKey, sub)
+					}
+				}
+			}
+			if sc, ok := lot["subject_categories"].([]any); ok && len(sc) > 0 {
+				mergeUniqueSlice("subject_categories", sc)
+			}
+			if items, ok := lot["items"].([]any); ok && len(items) > 0 {
+				synth["items"] = items
+				substantive = true
+			}
+			if brs, ok := lot["bid_results"].([]any); ok && len(brs) > 0 {
+				substantive = true
+			}
+		}
+	}
+	if !substantive {
+		return nil
+	}
+	if _, hasSC := synth["subject_categories"]; !hasSC {
+		if sc, ok := ppRaw["subject_categories"].([]any); ok && len(sc) > 0 {
+			synth["subject_categories"] = sc
+		}
+	}
+	if err := enrichSummaryFromNoticeRefsWithMembers(synth, members); err != nil {
+		return nil
+	}
+	for _, copyKey := range []string{"budget", "max_price"} {
+		if _, has := synth[copyKey]; !has {
+			if v, ok := ppRaw[copyKey]; ok && v != nil {
+				synth[copyKey] = v
+			}
+		}
+	}
+	return synth
 }
 
 func extractDecisionBrief(f *fact, members []*fact) map[string]any {

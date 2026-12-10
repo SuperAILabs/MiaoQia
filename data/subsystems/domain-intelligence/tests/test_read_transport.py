@@ -1324,3 +1324,216 @@ def test_read_authorization_prepare_subset_isolates_revoked_with_single_confirm(
         bm = resp.payload.get("brand_matches") or []
         assert len(bm) == 1 and bm[0]["notice_count"] == 9
         assert "public:scbid-zbxx" not in bm[0]["rights_tags"]
+
+
+def test_wave15a_b_project_link_won_history_and_statistics_accuracy(plane):
+    """Wave 15A/B: get_fact returns project_link; won_history/statistics reject candidates & attribute exact lot prices without _ meta leak."""
+    import dataclasses
+    import time
+    from pathlib import Path
+    from sqlalchemy import text
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.domain_intelligence.application import projects
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import ids
+
+    corpus_dir = Path(__file__).resolve().parents[4] / "packs/information_domains/procurement/corpus/official-building-tender-20261026"
+    src = "official-qzygjy"
+    art = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id=src,
+        source_key="w15a-gf-1",
+        rights_tags=("public:" + src,),
+    )
+    with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+        rev_id = plane[2].ingest(conn, art).revisions[0]
+    rev = plane[3].extractions.revision(rev_id)
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        [f_ntc] = plane[3].materialize(conn, rev)
+    proj_id = None
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        proj_id = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": f_ntc["id"]},
+        ).scalar_one()
+
+    q = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+    handlers = routes(
+        q,
+        None,
+        admit=_recording_auth([]) .prepare,
+        evidence_groups=lambda ref, deadline: [],
+    )
+    user_ctx = reqctx.Context(reqctx.Principal("u_w15", "user"), "tnt_1", "cell", "interactive")
+    dl = time.monotonic() + 10.0
+    with reqctx.use(user_ctx):
+        resp = handlers["/internal/v1/data/get-fact"][1](
+            {"fact_id": f_ntc["id"], "basis": {"view": "current", "recorded_cutoff": None}, "version": None},
+            dl,
+        )
+        resp.before_send(dl)
+    assert resp.payload["project_link"] == {
+        "project_id": proj_id,
+        "stage": "announced",
+        "notice_count": 1,
+    }
+
+    # Wave 15B: OEM >1000 manufacturer crowding, candidate Rank-3 rejection, multi-lot award attribution (candidate at br_idx=0 + 2 single-winner lots),
+    # award+contract dedup by procurement_project_id, and buyer spend fallback to award_amount_cny.
+    t0 = datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
+    org_id = "org_01W15BBBBBBBBBBBBBBBBBBB01"
+    profile = _FakeOrgProfile(
+        profile_key="uscc:91110000W15BTEST01",
+        identity_basis="uscc",
+        display_name="中移建设测试有限公司",
+        name_norm="中移建设测试有限公司",
+        uscc="91110000W15BTEST01",
+        source_coverage="public_procurement_notice",
+        mention_count=1006,
+        award_count=3,
+        buyer_count=1,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=org_id,
+        public_org_id=org_id,
+    )
+    mentions = [
+        _FakeOrgMention(
+            fact_id=f"ntc_MFR{i:023d}",
+            fact_version=1,
+            source_id=src,
+            role="manufacturer",
+            name_raw="中移建设测试有限公司",
+            name_norm="中移建设测试有限公司",
+            uscc="91110000W15BTEST01",
+            evidence_ref=f"ev_M{i:024d}",
+            field_path="/lots/0/items/0",
+            observed_at=t0,
+            recorded_at=t0,
+        )
+        for i in range(1000)
+    ]
+    f_cand_legacy = "ntc_CAND00000000000000000001"
+    f_multi_aw = "ntc_MLAW00000000000000000002"
+    f_dup_ctr = "ntc_CTR000000000000000000003"
+    f_buyer_aw = "ntc_BYAW00000000000000000004"
+
+    mentions.extend([
+        # Legacy Rank-3 candidate consortium_member row MUST be rejected in won_history & reclassified in statistics.
+        _FakeOrgMention(
+            fact_id=f_cand_legacy, fact_version=1, source_id=src, role="consortium_member",
+            name_raw="中移建设测试有限公司", name_norm="中移建设测试有限公司", uscc="91110000W15BTEST01",
+            evidence_ref="ev_C1", field_path="/lots/0/bid_results/2/consortium_members/0",
+            observed_at=t0, recorded_at=t0,
+        ),
+        # Multi-lot award: lot 0 has candidate at br_idx=0 and winner at br_idx=1 (price=200000); lot 1 has winner without price (lot_award_cny=300000);
+        # lot 2 was won by competitor (400000); notice total award_amount_cny=900000 -> org won ONLY 200000+300000 = 500000.
+        _FakeOrgMention(
+            fact_id=f_multi_aw, fact_version=1, source_id=src, role="winner",
+            name_raw="中移建设测试有限公司", name_norm="中移建设测试有限公司", uscc="91110000W15BTEST01",
+            evidence_ref="ev_W1", field_path="/lots/0/bid_results/1/bidder",
+            observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id=f_multi_aw, fact_version=1, source_id=src, role="winner",
+            name_raw="中移建设测试有限公司", name_norm="中移建设测试有限公司", uscc="91110000W15BTEST01",
+            evidence_ref="ev_W2", field_path="/lots/1/bid_results/0/bidder",
+            observed_at=t0, recorded_at=t0,
+        ),
+        # Contract on SAME procurement_project_id as f_multi_aw -> must NOT double-count 500000.
+        _FakeOrgMention(
+            fact_id=f_dup_ctr, fact_version=1, source_id=src, role="supplier",
+            name_raw="中移建设测试有限公司", name_norm="中移建设测试有限公司", uscc="91110000W15BTEST01",
+            evidence_ref="ev_S1", field_path="/contract/supplier",
+            observed_at=t0, recorded_at=t0,
+        ),
+        # Buyer notice without budget_cny but with award_amount_cny -> buyer spend fallback counts 150000.
+        _FakeOrgMention(
+            fact_id=f_buyer_aw, fact_version=1, source_id=src, role="buyer",
+            name_raw="中移建设测试有限公司", name_norm="中移建设测试有限公司", uscc="91110000W15BTEST01",
+            evidence_ref="ev_B1", field_path="/buyer",
+            observed_at=t0, recorded_at=t0,
+        ),
+    ])
+
+    fact_meta = {
+        f_cand_legacy: {
+            "source_id": src,
+            "recorded_at": t0,
+            "dto": {
+                "title": "某候选人项目公示", "notice_type": "candidate", "published_at": "2026-11-01T08:00:00Z",
+                "award_amount_cny": 8880000.0, "cluster_id": "pcl_c1",
+                "_bid_results_meta": {"0:2": {"stage": "candidate", "is_winner": False, "result_kind": None, "price_cny": None}},
+            },
+        },
+        f_multi_aw: {
+            "source_id": src,
+            "recorded_at": t0,
+            "dto": {
+                "title": "分标包多中标人项目结果公告", "notice_type": "award", "published_at": "2026-11-02T08:00:00Z",
+                "procurement_project_id": "pp_01MULTI000000000000000001",
+                "award_amount_cny": 900000.0, "cluster_id": "pcl_m1",
+                "_notice_winner_count": 3,
+                "_bid_results_meta": {
+                    "0:0": {"stage": "candidate", "is_winner": False, "result_kind": None, "price_cny": 210000.0},
+                    "0:1": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": 200000.0, "lot_winner_count": 1, "lot_award_cny": 200000.0},
+                    "1:0": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": None, "lot_winner_count": 1, "lot_award_cny": 300000.0},
+                    "2:0": {"stage": "award", "is_winner": True, "result_kind": None, "price_cny": 400000.0, "lot_winner_count": 1, "lot_award_cny": 400000.0},
+                },
+            },
+        },
+        f_dup_ctr: {
+            "source_id": src,
+            "recorded_at": t0,
+            "dto": {
+                "title": "分标包多中标人项目合同公告", "notice_type": "contract", "published_at": "2026-11-05T08:00:00Z",
+                "procurement_project_id": "pp_01MULTI000000000000000001",
+                "award_amount_cny": 500000.0, "_contract_amount_cny": 500000.0, "cluster_id": "pcl_ctr1",
+            },
+        },
+        f_buyer_aw: {
+            "source_id": src,
+            "recorded_at": t0,
+            "dto": {
+                "title": "某单位采购结果公告", "notice_type": "award", "published_at": "2026-11-06T08:00:00Z",
+                "procurement_project_id": "pp_01BUYER000000000000000001",
+                "award_amount_cny": 150000.0, "cluster_id": "pcl_buy1",
+            },
+        },
+    }
+    for i in range(1000):
+        fact_meta[f"ntc_MFR{i:023d}"] = {
+            "source_id": src,
+            "recorded_at": t0,
+            "dto": {"title": f"MFR {i}", "notice_type": "award", "cluster_id": f"pcl_mfr_{i}"},
+        }
+
+    profiles_stub = _FakeOrgProfiles([profile], {"uscc:91110000W15BTEST01": {src}}, {"uscc:91110000W15BTEST01": mentions})
+    dossier_handlers = routes(
+        _OrgFacts(fact_meta),
+        None,
+        admit=_recording_auth([]).prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=profiles_stub,
+    )
+    fn_sec = dossier_handlers["/internal/v1/data/get-organization-dossier"][1]
+    dossier_ctx = reqctx.Context(reqctx.Principal("u_w15", "user"), "tnt_1", "cell", "interactive")
+    dl2 = time.monotonic() + 10.0
+    with reqctx.use(dossier_ctx):
+        won_resp = fn_sec({"org_id": org_id, "section": "won_history", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl2)
+        won_resp.before_send(dl2)
+        stats_resp = fn_sec({"org_id": org_id, "section": "statistics", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl2)
+        stats_resp.before_send(dl2)
+
+    won_items = {it["notice_id"]: it for it in won_resp.payload["history_items"]}
+    assert f_cand_legacy not in won_items
+    assert won_items[f_multi_aw]["award_amount_cny"] == 500000.0
+    assert "_bid_results_meta" not in won_items[f_multi_aw]
+
+    st = stats_resp.payload["statistics"]
+    assert st["candidate_count"] == 1
+    assert st["roles_breakdown"].get("candidate") == 1
+    assert st["total_award_cny"] == 500000.0
+    assert st["total_budget_cny"] == 150000.0
+    assert "_bid_results_meta" not in str(stats_resp.payload)
+

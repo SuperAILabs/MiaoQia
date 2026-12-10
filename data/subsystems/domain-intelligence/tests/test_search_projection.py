@@ -1109,13 +1109,16 @@ def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, e
     dirty[0]["max_price"] = {"value": "50000000001", "currency": "CNY", "raw": "500.00000001亿元", "prov": prov}
     dirty[0]["published_at"] = {**dirty[0]["title"], "value": "2029-10-29T00:00:00Z", "precision": "second"}
     _materialize(plane, replace(rev, id="exr_" + "6" * 26, source_key="wave1-dirty-key", facts=tuple(dirty)))
-    ev = _facts_events(plane)[-1]
-    assert ev["data"]["object_type"] == "tendering.notice"
-    muts = _mutations(handle, ev)
+    dirty_events = [e for e in _facts_events(plane) if e["data"]["fact_id"].startswith("ntc_") or e["data"]["fact_id"].startswith("pp_")]
+    ev_ntc = next(e for e in reversed(dirty_events) if e["data"]["object_type"] == "tendering.notice")
+    ev_pp = next(e for e in reversed(dirty_events) if e["data"]["object_type"] == "tendering.procurement_project")
+    muts = _mutations(handle, ev_ntc)
+    pp_mut = _mutations(handle, ev_pp)[0]
     assert len(muts) >= 1
     notice_mut = muts[0]
     assert notice_mut["source_ids"] == [SOURCE]
-    assert "project_id" not in notice_mut
+    assert notice_mut["project_id"] == ev_pp["subject"]
+    assert "/" not in (pp_mut.get("identifiers") or [])
     assert notice_mut["project_stage"] == "announced"
     assert notice_mut["project_group_key"] == notice_mut["cluster_id"]
     assert notice_mut["project_group_key"].startswith("pcl_")
@@ -1129,6 +1132,21 @@ def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, e
     for piece in muts[1:]:
         assert piece["source_ids"] == [SOURCE]
         assert "published_at" not in piece
+
+    # Unlinked pending_buyer notice (distinct snapshot so no body_sha256 dup) still derives fallback project_stage and stays without project_id.
+    rev_nb = _ingest(plane, "award", [f"public:{SOURCE}"])
+    no_buyer = deepcopy(list(rev_nb.facts))
+    no_buyer[0].pop("project_code", None)
+    no_buyer[0].pop("buyer", None)
+    no_buyer[0]["title"]["value"] = "独立无采购人中标结果测试公告2026"
+    no_buyer[0]["lots"] = [{"lot_key": "1", "name": {"value": "测试独立标包", "prov": deepcopy(no_buyer[0]["title"]["prov"])}}]
+    _materialize(plane, replace(rev_nb, id="exr_" + "7" * 26, source_key="wave1-nobuyer-key", facts=tuple(no_buyer)))
+    ev_nb = _facts_events(plane)[-1]
+    assert ev_nb["data"]["object_type"] == "tendering.notice"
+    nb_mut = _mutations(handle, ev_nb)[0]
+    assert "project_id" not in nb_mut
+    assert nb_mut["project_stage"] == "awarded"
+    assert nb_mut["project_group_key"].startswith("pcl_")
 
 
 def test_wave4a_project_deadline_inheritance_for_amendment(plane, export):
@@ -2000,12 +2018,12 @@ def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
         nat_id = nat_ev["data"]["fact_id"]
         nat_ah_id = nat_ah_ev["data"]["fact_id"]
 
-        # 1. Fail-closed when national-public-resources is unapproved: sichuan keeps opaque pcl_ key with no unapproved count leak
+        # 1. Fail-closed when national-public-resources is unapproved: sichuan keeps opaque pcl_ key with count==1 (no leak)
         only_sc = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["sichuan-ggzy-construction"])))
         mut_sc_only = next(m for m in _mutations(only_sc, sc_ev) if m["ref"]["id"] == sc_id)
         assert mut_sc_only["project_group_key"].startswith("pcl_")
         assert mut_sc_only["is_cluster_rep"] is True
-        assert "project_notice_count" not in mut_sc_only
+        assert mut_sc_only.get("project_notice_count") == 1
 
         # 2. Uncoded Pair A (sichuan <-> national) + Combined 3-way Triangle B (anhui coded + hefei uncoded + national uncoded)
         all_nat = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["sichuan-ggzy-construction", "national-public-resources", "anhui-ggzy-construction", "hefei-ggzy-engineer"])))
@@ -2404,3 +2422,48 @@ def test_wave13b_tiny_unit_rate_emall_parity():
     cf_meta = extract_search_metadata_fields(cand_fallback)
     assert cf_meta["candidate_rank1_amount_cny"] == 7980000000.0
     assert cf_meta["effective_amount_cny"] == 7980000000.0
+
+
+def test_wave15a_cross_tx_relink_singleton_reprojects_notice(plane, export, monkeypatch):
+    """Wave 15A: cross-transaction singleton pp_* v1 from relink_pending_notices re-projects its linked notice."""
+    import types
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application import backfill, projects
+    from miaoqia.kernel import reqctx
+
+    handle, _, _ = export
+    rev = _ingest(plane, "tender", [f"public:{SOURCE}"])
+    facts = deepcopy(list(rev.facts))
+    facts[0].pop("project_code", None)
+    rev_unlinked = replace(rev, id="exr_" + "W" * 26, source_key="w15a-relink-sgl", facts=tuple(facts))
+
+    with monkeypatch.context() as mp:
+        mp.delitem(projects.NAMESPACES, SOURCE, raising=False)
+        _materialize(plane, rev_unlinked)
+
+    ntc_ev = next(e for e in _facts_events(plane) if e["subject"].startswith("ntc_"))
+    ntc_id = ntc_ev["subject"]
+    ntc_mut_before = _mutations(handle, ntc_ev)[0]
+    assert "project_id" not in ntc_mut_before
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        conn.execute(text("""
+            INSERT INTO dom_notice_link_resolutions (notice_id, notice_version, rule_version, project_id, status, reason)
+            VALUES (:n, 1, 'procurement-project@1.0.0', NULL, 'pending_project_code', '{}'::jsonb)
+        """), {"n": ntc_id})
+
+    reader = types.SimpleNamespace(
+        revision=lambda ref: rev_unlinked if ref == rev_unlinked.id else plane[3].extractions.revision(ref)
+    )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        summary = backfill.relink_pending_notices(plane[1], reader, batch_size=10)
+    assert summary["confirmed"] == 1
+
+    pp_ev = next(e for e in reversed(_facts_events(plane)) if e["subject"].startswith("pp_"))
+    pp_id = pp_ev["subject"]
+    reproj_muts = _mutations(handle, pp_ev)
+    assert {m["ref"]["id"] for m in reproj_muts} == {ntc_id, pp_id}
+    ntc_mut_after = next(m for m in reproj_muts if m["ref"]["id"] == ntc_id)
+    assert ntc_mut_after["project_id"] == pp_id
+    assert ntc_mut_after["project_stage"] == "announced"
+

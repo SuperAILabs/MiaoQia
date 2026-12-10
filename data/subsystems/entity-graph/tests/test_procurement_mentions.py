@@ -1063,3 +1063,44 @@ def test_wave14c_multi_alias_brand_lookup_and_short_ascii_skip(ent_db):
         # Pure 2-char ASCII "GE" must NOT use slow %ge% substring wildcard to pull "中科GEOM测试有限公司"
         short_cands = reader.lookup_profiles(query="GE", limit=10)
         assert not any(p.display_name == noise_ascii for p, _ in short_cands)
+
+
+def test_wave15b_candidate_consortium_member_role():
+    """Wave 15B: candidate-stage consortium members harvest as role='candidate', award-stage as 'consortium_member'."""
+    from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+
+    prov = {"evidence_ref": "ev_" + "1" * 26, "confidence": 0.95, "method": "rule"}
+    fact = {
+        "id": "ntc_" + "1" * 26,
+        "version": 1,
+        "notice_type": "candidate",
+        "observed_at": "2026-11-01T08:00:00Z",
+        "recorded_at": "2026-11-01T08:00:00Z",
+        "title": {"value": "测试候选人联合体项目", "prov": prov},
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "candidate",
+                        "rank": 3,
+                        "is_winner": False,
+                        "bidder": {"name_raw": "牵头方测试公司A", "prov": prov},
+                        "consortium_members": [{"name_raw": "中移建设有限公司", "prov": prov}],
+                    },
+                    {
+                        "stage": "award",
+                        "rank": 1,
+                        "is_winner": True,
+                        "bidder": {"name_raw": "牵头中标公司B", "prov": prov},
+                        "consortium_members": [{"name_raw": "联合中标成员公司C", "prov": prov}],
+                    },
+                ],
+            }
+        ],
+    }
+    mentions = extract_procurement_org_mentions(fact, source_id="anhui-ggzy-construction")
+    role_by_name = {m.name_raw: m.role for m in mentions}
+    assert role_by_name["中移建设有限公司"] == "candidate"
+    assert role_by_name["联合中标成员公司C"] == "consortium_member"
+

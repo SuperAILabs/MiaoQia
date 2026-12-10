@@ -17,6 +17,7 @@ from miaoqia.sdk.fingerprint import classify_project_scope, normalize_buyer_equi
 from ..api import Basis, FactRead, Page
 from ..domain.notice_projection import (
     TERMINAL_PROJECT_STAGES,
+    _cny_decimal,
     derive_project_effective_deadlines,
     effective_region_code,
     extract_search_metadata_fields,
@@ -1029,6 +1030,60 @@ class Queries:
                 item["is_content_dup"] = bool(row["is_content_dup"])
             if row.get("completeness_score") is not None:
                 item["completeness_score"] = int(row["completeness_score"])
+
+            br_meta: dict[str, dict] = {}
+            notice_winner_count = 0
+            raw_lots = fact.get("lots")
+            if isinstance(raw_lots, list):
+                for l_idx, lot in enumerate(raw_lots):
+                    if not isinstance(lot, dict):
+                        continue
+                    brs = lot.get("bid_results")
+                    if not isinstance(brs, list):
+                        continue
+                    lot_win_entries: list[tuple[int, dict, float | None]] = []
+                    for b_idx, br in enumerate(brs):
+                        if not isinstance(br, dict):
+                            continue
+                        b_stage = br.get("stage")
+                        b_is_win = br.get("is_winner")
+                        b_rk = br.get("result_kind")
+                        b_pk = br.get("price_kind")
+                        price_cny: float | None = None
+                        if b_pk in (None, "", "total"):
+                            dec_p = _cny_decimal(br.get("price"))
+                            if dec_p is not None:
+                                price_cny = float(dec_p)
+                        entry_meta = {
+                            "stage": b_stage,
+                            "is_winner": b_is_win,
+                            "result_kind": b_rk,
+                            "price_cny": price_cny,
+                        }
+                        br_meta[f"{l_idx}:{b_idx}"] = entry_meta
+                        if b_stage == "award" and b_rk != "framework_shortlist" and b_is_win is not False:
+                            lot_win_entries.append((b_idx, entry_meta, price_cny))
+                    lot_win_cnt = len(lot_win_entries)
+                    notice_winner_count += lot_win_cnt
+                    lot_aw_dec = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)
+                    lot_aw_val = float(lot_aw_dec) if lot_aw_dec is not None else None
+                    if lot_aw_val is None and lot_win_entries and all(p is not None for _, _, p in lot_win_entries):
+                        lot_aw_val = sum(p for _, _, p in lot_win_entries if p is not None)
+                    for _, entry_meta, _ in lot_win_entries:
+                        entry_meta["lot_winner_count"] = lot_win_cnt
+                        if lot_aw_val is not None:
+                            entry_meta["lot_award_cny"] = lot_aw_val
+            if br_meta:
+                item["_bid_results_meta"] = br_meta
+                item["_notice_winner_count"] = notice_winner_count
+            if item["notice_type"] == "contract" and isinstance(fact.get("contract"), dict):
+                ctr = fact["contract"]
+                ctr_ak = ctr.get("amount_kind")
+                ctr_dec = None if ctr_ak in ("ceiling", "estimated") else _cny_decimal(ctr.get("amount"))
+                if ctr_dec is None:
+                    ctr_dec = _cny_decimal(fact.get("award_amount"), allow_multi_lot=True)
+                if ctr_dec is not None:
+                    item["_contract_amount_cny"] = float(ctr_dec)
             out[fid] = item
         return out
 

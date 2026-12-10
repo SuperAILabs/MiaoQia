@@ -90,15 +90,19 @@ class Materializer:
                                  source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal)
             if full is not None:
                 if revision.pack_id == "INF-PROC":
+                    from .clusters import cluster_notice
                     from .projects import aggregate_notice
 
+                    cluster_notice(conn, full, source_id=revision.source_id)
                     aggregate_notice(conn, revision, full)
+                    if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
+                        pid = conn.execute(
+                            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+                            {"fid": full["id"]},
+                        ).scalar_one_or_none()
+                        if pid:
+                            cluster_notice(conn, full, source_id=revision.source_id, project_id=pid)
                 published.append(full)
-        if revision.pack_id == "INF-PROC" and published:
-            from .clusters import cluster_notice
-
-            for full in published:
-                cluster_notice(conn, full, source_id=revision.source_id)
         return published
 
     def _accept_snapshot(self, conn: Connection, revision) -> bool:

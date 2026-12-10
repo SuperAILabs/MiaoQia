@@ -327,7 +327,30 @@ class Projection:
                     WHERE project_id = :pid AND project_version = :ver"""),
             {"pid": fact_id, "ver": fact_version},
         ).scalars().all()
-        if after == "" and fact_version == 1 and len(dep_ids) <= 1:
+        same_tx_singleton = False
+        if after == "" and fact_version == 1 and len(dep_ids) == 1:
+            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+            res_guard = (
+                "AND NOT EXISTS (SELECT 1 FROM dom_notice_link_resolutions r "
+                "WHERE r.notice_id = :nid AND r.project_id = :pid AND r.status = 'confirmed')"
+                if has_res else ""
+            )
+            same_tx_singleton = bool(conn.execute(
+                text(f"""
+                    SELECT EXISTS (
+                        SELECT 1 FROM dom_fact_versions vp
+                        JOIN dom_fact_versions vn ON vn.fact_id = :nid AND vn.version = 1
+                        JOIN dom_facts fn ON fn.id = :nid
+                        WHERE vp.fact_id = :pid
+                          AND vp.version = 1
+                          AND fn.current_version = 1
+                          AND vp.xmin = vn.xmin
+                          {res_guard}
+                    )
+                """),
+                {"pid": fact_id, "nid": dep_ids[0]},
+            ).scalar_one())
+        if after == "" and fact_version == 1 and (not dep_ids or same_tx_singleton):
             self._lock_facts(conn, (fact_id,), deadline)
             return self._prepare(conn, self._for_fact(conn, data), deadline)
 

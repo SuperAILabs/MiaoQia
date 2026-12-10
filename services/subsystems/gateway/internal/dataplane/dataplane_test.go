@@ -1621,3 +1621,67 @@ func TestWave14CParentProjectsBidScheduleEligibilityAndSummarySinglePass(t *test
 		t.Fatalf("LookupOrganizationsDetailed failed: items=%+v brands=%+v err=%v", itemsOut, brandsOut, err)
 	}
 }
+
+func TestWave15AGatewayProjectLinkStageAndUnpartitionedLots(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	obj := api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"}
+
+	// 1. ReadNotice propagates top-level FactRead.project_link.
+	f.versions[ntc1] = []map[string]any{{
+		"id": ntc1, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"notice_type": "tender", "title": text("某医院螺旋CT采购公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"name":    text("CT主机"),
+			"budget":  map[string]any{"value": "3000000", "currency": "CNY"},
+			"deadlines": []any{
+				map[string]any{"id": "ddl_01", "type": "bid_submission", "at": map[string]any{"value": "2026-12-20T09:00:00Z"}},
+			},
+			"requirements": []any{
+				map[string]any{"id": "req_01", "kind": "qualification", "text": text("医疗器械生产许可证")},
+			},
+			"items": []any{
+				map[string]any{"name": text("CT"), "categories": []any{map[string]any{"code": "medical_equipment"}}},
+			},
+		}},
+	}}
+	f.tamper = func(body map[string]any, resp map[string]any) {
+		if body["fact_id"] == ntc1 {
+			resp["project_link"] = map[string]any{"project_id": pp, "stage": "announced", "notice_count": 1}
+		}
+	}
+	ntcView, err := p.ReadNotice(ctx, ntc1, current)
+	if err != nil || ntcView.ProjectID != pp {
+		t.Fatalf("ReadNotice project_link failed: view=%+v err=%v", ntcView, err)
+	}
+	f.tamper = nil
+
+	// 2. Section("summary") emits project_stage, and Section("lots") synthesizes unpartitioned lot[0] when pp.lots is empty.
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"stage": "announced", "title": text("某医院螺旋CT采购项目"),
+		"buyer": map[string]any{"name_raw": "某市人民医院"}, "rights_tags": []any{"public:sichuan-ggzy"},
+		"notice_ids": []any{ntc1}, "notice_refs": []any{map[string]any{"id": ntc1, "version": 1}},
+	}}
+	sum, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || sum.Status != "ok" || sum.Items[0]["project_stage"] != "announced" {
+		t.Fatalf("summary project_stage failed: %+v err=%v", sum, err)
+	}
+	lotsSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20, Categories: []string{"medical_equipment"}})
+	if err != nil || lotsSec.Status != "ok" || len(lotsSec.Items) != 1 || lotsSec.Items[0]["unpartitioned"] != true {
+		t.Fatalf("unpartitioned lots fallback failed: %+v err=%v", lotsSec, err)
+	}
+	ddls, _ := lotsSec.Items[0]["deadlines"].([]any)
+	reqs, _ := lotsSec.Items[0]["requirements"].([]any)
+	if len(ddls) != 1 || len(reqs) != 1 {
+		t.Fatalf("expected slice deadlines & requirements merged on unpartitioned lot, got ddls=%+v reqs=%+v", ddls, reqs)
+	}
+
+	// 3. When member lots have no substantive content, Section("lots") preserves empty/no_confirmed_lots.
+	f.versions[ntc1][0]["lots"] = []any{}
+	emptyLots, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
+	if err != nil || emptyLots.Status != "empty" || emptyLots.ReasonCode != "no_confirmed_lots" {
+		t.Fatalf("expected no_confirmed_lots when member lots empty, got %+v err=%v", emptyLots, err)
+	}
+}

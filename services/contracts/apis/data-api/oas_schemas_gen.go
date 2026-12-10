@@ -2358,6 +2358,7 @@ func (s *FactProjectLink) SetDocObtainEndAt(val OptDateTime) {
 type FactRead struct {
 	Basis           Basis                 `json:"basis"`
 	Fact            Fact                  `json:"fact"`
+	ProjectLink     OptFactProjectLink    `json:"project_link"`
 	NoticeTemporal  OptFactNoticeTemporal `json:"notice_temporal"`
 	RelatedProjects []RelatedProjectItem  `json:"related_projects"`
 }
@@ -2370,6 +2371,11 @@ func (s *FactRead) GetBasis() Basis {
 // GetFact returns the value of Fact.
 func (s *FactRead) GetFact() Fact {
 	return s.Fact
+}
+
+// GetProjectLink returns the value of ProjectLink.
+func (s *FactRead) GetProjectLink() OptFactProjectLink {
+	return s.ProjectLink
 }
 
 // GetNoticeTemporal returns the value of NoticeTemporal.
@@ -2390,6 +2396,11 @@ func (s *FactRead) SetBasis(val Basis) {
 // SetFact sets the value of Fact.
 func (s *FactRead) SetFact(val Fact) {
 	s.Fact = val
+}
+
+// SetProjectLink sets the value of ProjectLink.
+func (s *FactRead) SetProjectLink(val OptFactProjectLink) {
+	s.ProjectLink = val
 }
 
 // SetNoticeTemporal sets the value of NoticeTemporal.
@@ -4504,6 +4515,52 @@ func (o OptFactNoticeTemporal) Get() (v FactNoticeTemporal, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptFactNoticeTemporal) Or(d FactNoticeTemporal) FactNoticeTemporal {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptFactProjectLink returns new OptFactProjectLink with value set to v.
+func NewOptFactProjectLink(v FactProjectLink) OptFactProjectLink {
+	return OptFactProjectLink{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptFactProjectLink is optional FactProjectLink.
+type OptFactProjectLink struct {
+	Value FactProjectLink
+	Set   bool
+}
+
+// IsSet returns true if OptFactProjectLink was set.
+func (o OptFactProjectLink) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptFactProjectLink) Reset() {
+	var v FactProjectLink
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptFactProjectLink) SetTo(v FactProjectLink) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptFactProjectLink) Get() (v FactProjectLink, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptFactProjectLink) Or(d FactProjectLink) FactProjectLink {
 	if v, ok := o.Get(); ok {
 		return v
 	}

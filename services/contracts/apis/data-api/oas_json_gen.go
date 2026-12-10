@@ -6143,6 +6143,12 @@ func (s *FactRead) encodeFields(e *jx.Encoder) {
 		s.Fact.Encode(e)
 	}
 	{
+		if s.ProjectLink.Set {
+			e.FieldStart("project_link")
+			s.ProjectLink.Encode(e)
+		}
+	}
+	{
 		if s.NoticeTemporal.Set {
 			e.FieldStart("notice_temporal")
 			s.NoticeTemporal.Encode(e)
@@ -6160,11 +6166,12 @@ func (s *FactRead) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfFactRead = [4]string{
+var jsonFieldsNameOfFactRead = [5]string{
 	0: "basis",
 	1: "fact",
-	2: "notice_temporal",
-	3: "related_projects",
+	2: "project_link",
+	3: "notice_temporal",
+	4: "related_projects",
 }
 
 // Decode decodes FactRead from json.
@@ -6195,6 +6202,16 @@ func (s *FactRead) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"fact\"")
+			}
+		case "project_link":
+			if err := func() error {
+				s.ProjectLink.Reset()
+				if err := s.ProjectLink.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_link\"")
 			}
 		case "notice_temporal":
 			if err := func() error {
@@ -9662,6 +9679,39 @@ func (s OptFactNoticeTemporal) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptFactNoticeTemporal) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes FactProjectLink as json.
+func (o OptFactProjectLink) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes FactProjectLink from json.
+func (o *OptFactProjectLink) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptFactProjectLink to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptFactProjectLink) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptFactProjectLink) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

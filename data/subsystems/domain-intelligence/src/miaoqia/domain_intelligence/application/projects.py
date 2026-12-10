@@ -50,7 +50,7 @@ from ..domain.notice_projection import (
 from .clusters import resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.2.0"
+RULE = "procurement-project@1.3.0"
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -1613,7 +1613,7 @@ def _title_fallback_identity(
         return None, "pending_notice_type"
     if not allow_explicit_code:
         raw_pc = ((notice.get("project_code") or {}).get("value") or "").strip() if isinstance(notice.get("project_code"), dict) else ""
-        if raw_pc and raw_pc not in _BENIGN_ABSENT_PROJECT_CODES:
+        if raw_pc and not is_junk_project_code(raw_pc):
             return None, "pending_project_code"
     buyer = notice.get("buyer", {})
     if not isinstance(buyer, dict) or not (buyer.get("name_raw") or "").strip() or not buyer.get("prov"):
@@ -2009,11 +2009,6 @@ def _resolve_fallback_project_id(
                 valid.append(pid)
         return valid[0] if len(valid) == 1 else None
 
-    # Tier 2a: Same-source cluster sibling deterministically linked to a unique compatible project_id
-    if (cluster_pids := resolve_same_source_cluster_siblings(conn, source_id, notice)):
-        if (pid := _pick_unique(cluster_pids, max_days=365.0)) is not None:
-            return pid, "attribute_match", 0.95, "tier2_same_source_cluster_sibling"
-
     # Tier 2: Missing buyer + exact or normalized high-entropy project_code within same source
     if status == "pending_buyer":
         code_value, code_err = _notice_code_for_identity(notice)
@@ -2107,6 +2102,11 @@ def _resolve_fallback_project_id(
                     title_pids.append(r.project_id)
             if (pid := _pick_unique(title_pids, max_days=180.0)) is not None:
                 return pid, "explicit_reference", 0.90, "tier4_amendment_orig_title"
+
+    # Tier 2a: Same-source cluster sibling deterministically linked to a unique compatible project_id
+    if (cluster_pids := resolve_same_source_cluster_siblings(conn, source_id, notice)):
+        if (pid := _pick_unique(cluster_pids, max_days=365.0)) is not None:
+            return pid, "attribute_match", 0.95, "tier2_same_source_cluster_sibling"
 
     # Tier 3: Missing project_code + same buyer + long normalized title (len >= 10)
     if status == "pending_project_code" and (buyer.get("name_raw") or "").strip() and buyer.get("prov"):
@@ -2269,6 +2269,25 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                 prev_pc_valid = _valid_project_code_obj(prev_cand.get("project_code"))
                 prev_pc_val = (prev_pc_valid.get("value") or "").strip() if prev_pc_valid else ""
                 prev_core = normalize_core_title(((prev_cand.get("title") or {}).get("value") or "").strip())
+                d_p = _member_or_project_dt(prev_cand)
+                d_n = _member_order_dt(notice)
+                same_cluster_adopt = bool(
+                    cand_rule == "tier2_same_source_cluster_sibling"
+                    and prev_pc_val
+                    and raw_code_val
+                    and d_p is not None
+                    and d_n is not None
+                    and abs((d_n - d_p).total_seconds()) / 86400.0 <= 180.0
+                    and (
+                        _compact_code(prev_pc_val) == _compact_code(raw_code_val)
+                        or (
+                            core_title_n
+                            and prev_core
+                            and len(core_title_n) >= 8
+                            and (prev_core == core_title_n or dice_3gram(prev_core, core_title_n) >= 0.85)
+                        )
+                    )
+                )
                 same_source_dual_code = bool(
                     cand_rule in ("tier2_same_source_cluster_sibling", "tier3_same_source_buyer_title")
                     and prev_pc_val
@@ -2277,11 +2296,11 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     and core_title_n
                     and prev_core == core_title_n
                     and len(core_title_n) >= 14
-                    and (d_p := _member_or_project_dt(prev_cand)) is not None
-                    and (d_n := _member_order_dt(notice)) is not None
+                    and d_p is not None
+                    and d_n is not None
                     and abs((d_n - d_p).total_seconds()) / 86400.0 <= 14.0
                 )
-                if prev_pc_valid is None or same_source_dual_code:
+                if prev_pc_valid is None or same_cluster_adopt or same_source_dual_code:
                     project_id = cand_pid
                     _record_project_key_alias(conn, namespace, buyer_key, code, project_id)
                     if cand_rule == "title_key_adoption":
@@ -2405,6 +2424,19 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                         break
                 pending_siblings: list[dict] = []
                 if matched_t_pid is None and not at_cap:
+                    for cl_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice):
+                        prev_cl = fact_version(conn, cl_pid)
+                        if _no_conflicting_uscc(conn, cl_pid, notice) and _is_project_compatible_for_stitch(
+                            prev_cl,
+                            notice,
+                            notice_scope=notice_scope,
+                            notice_sub=notice_sub,
+                            max_days=180.0,
+                        ):
+                            matched_t_pid = cl_pid
+                            _record_project_key_alias(conn, ns_t, bk_t, t_code, cl_pid)
+                            break
+                if matched_t_pid is None and not at_cap:
                     pending_siblings = _find_pending_title_siblings(
                         conn,
                         revision.source_id,
@@ -2413,7 +2445,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                         cand_bks=cand_t_bks,
                         inferred_uscc=inferred_uscc,
                     )
-                if matched_t_pid is not None or pending_siblings:
+                if matched_t_pid is not None or not at_cap:
                     if matched_t_pid is None:
                         matched_t_pid = ids.new("pp")
                         ins_t = conn.execute(

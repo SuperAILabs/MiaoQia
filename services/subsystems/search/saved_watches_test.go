@@ -537,4 +537,47 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 			t.Fatalf("expected 400 invalid_watch_query for %s on PATCH, got %d body=%s", name, rec.Code, rec.Body.String())
 		}
 	}
+
+	// Wave 15B: PATCH enabled/status/query null-stripping regressions
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "W15B_订阅",
+		"query": map[string]any{"query_text": "迈瑞"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create w15 watch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var w15 searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &w15); err != nil {
+		t.Fatalf("unmarshal w15: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		body       map[string]any
+		wantStatus searchcontract.SavedSearchWatchStatus
+		wantMinAmt int64
+	}{
+		{"enabled_false_only", map[string]any{"enabled": false}, searchcontract.SavedSearchWatchStatusPaused, 0},
+		{"enabled_false_with_nulls", map[string]any{"enabled": false, "status": nil, "query": nil, "name": nil}, searchcontract.SavedSearchWatchStatusPaused, 0},
+		{"status_paused_enabled_null", map[string]any{"status": "paused", "enabled": nil}, searchcontract.SavedSearchWatchStatusPaused, 0},
+		{"enabled_true_and_partial_query", map[string]any{"enabled": true, "query": map[string]any{"min_amount_cny": 500000}}, searchcontract.SavedSearchWatchStatusActive, 500000},
+	} {
+		rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+w15.ID, tc.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s failed: %d %s", tc.name, rec.Code, rec.Body.String())
+		}
+		var upd searchcontract.SavedSearchWatch
+		if err := json.Unmarshal(rec.Body.Bytes(), &upd); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.name, err)
+		}
+		if upd.Status != tc.wantStatus {
+			t.Fatalf("%s status=%s want %s", tc.name, upd.Status, tc.wantStatus)
+		}
+		if upd.Query.QueryText.Value != "迈瑞" {
+			t.Fatalf("%s lost query_text: %+v", tc.name, upd.Query)
+		}
+		if tc.wantMinAmt > 0 && upd.Query.MinAmountCny.Value != tc.wantMinAmt {
+			t.Fatalf("%s min_amount_cny=%d want %d", tc.name, upd.Query.MinAmountCny.Value, tc.wantMinAmt)
+		}
+	}
 }

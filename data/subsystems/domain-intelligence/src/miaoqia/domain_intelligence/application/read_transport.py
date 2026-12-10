@@ -30,6 +30,8 @@ _ORG_DOSSIER_SECTIONS = frozenset({
 _WON_HISTORY_ROLES = ("winner", "supplier", "consortium_member")
 _PROCURED_HISTORY_ROLES = ("buyer", "project_owner", "agency")
 _BRAND_ROLES = ("winner", "supplier")
+_BID_RESULT_PATH_RE = re.compile(r"^/lots/(\d+)/bid_results/(\d+)(?:/|$)")
+_NON_WIN_NOTICE_TYPES = frozenset({"candidate", "tender", "prequalification", "amendment", "clarification", "termination", "failure", "intent", "plan"})
 RIGHTS_OPERATIONS = {
     "data.get_fact": "fact_read", "data.get_facts_batch": "fact_read",
     "data.fact_history": "fact_read", "data.query_facts": "fact_read",
@@ -339,6 +341,85 @@ def _public_organization(bind, admit):
     return read
 
 
+def _is_confirmed_win_mention(mention, fmeta: dict) -> bool:
+    """Reject candidate/non-win bid results (e.g. legacy Rank-3 consortium_member rows) from win dossiers."""
+    role = getattr(mention, "role", None)
+    ntype = fmeta.get("notice_type")
+    if role == "supplier":
+        return ntype not in _NON_WIN_NOTICE_TYPES
+    if role not in ("winner", "consortium_member"):
+        return False
+    if ntype in _NON_WIN_NOTICE_TYPES:
+        return False
+    br_map = fmeta.get("_bid_results_meta")
+    fpath = getattr(mention, "field_path", "") or ""
+    if isinstance(br_map, dict) and (match := _BID_RESULT_PATH_RE.match(fpath)):
+        brm = br_map.get(f"{match.group(1)}:{match.group(2)}")
+        if isinstance(brm, dict):
+            return (
+                brm.get("stage") == "award"
+                and brm.get("result_kind") != "framework_shortlist"
+                and brm.get("is_winner") is not False
+            )
+    return True
+
+
+def _org_won_amount_for_fact(win_mentions: list, fmeta: dict) -> float | None:
+    """Attribute only the lot/bid-result award amounts earned by this org on a notice."""
+    br_map = fmeta.get("_bid_results_meta")
+    if isinstance(br_map, dict):
+        matched_lot_prices: dict[str, list[float]] = {}
+        matched_lot_awards: dict[str, float] = {}
+        matched_keys: set[str] = set()
+        matched_lots: set[str] = set()
+        contract_amt: float | None = None
+        for m in win_mentions:
+            if not _is_confirmed_win_mention(m, fmeta):
+                continue
+            if m.role == "supplier":
+                raw_ctr = fmeta.get("_contract_amount_cny")
+                if not isinstance(raw_ctr, (int, float)):
+                    raw_ctr = fmeta.get("award_amount_cny")
+                if isinstance(raw_ctr, (int, float)):
+                    contract_amt = float(raw_ctr)
+                continue
+            fpath = getattr(m, "field_path", "") or ""
+            if match := _BID_RESULT_PATH_RE.match(fpath):
+                lot_key = match.group(1)
+                br_key = f"{lot_key}:{match.group(2)}"
+                if br_key in matched_keys:
+                    continue
+                matched_keys.add(br_key)
+                matched_lots.add(lot_key)
+                brm = br_map.get(br_key)
+                if isinstance(brm, dict):
+                    if isinstance(brm.get("price_cny"), (int, float)):
+                        matched_lot_prices.setdefault(lot_key, []).append(float(brm["price_cny"]))
+                    elif (
+                        lot_key not in matched_lot_awards
+                        and brm.get("lot_winner_count") == 1
+                        and isinstance(brm.get("lot_award_cny"), (int, float))
+                    ):
+                        matched_lot_awards[lot_key] = float(brm["lot_award_cny"])
+        lot_totals = [
+            sum(matched_lot_prices[lk]) if lk in matched_lot_prices else matched_lot_awards[lk]
+            for lk in sorted(matched_lots)
+            if lk in matched_lot_prices or lk in matched_lot_awards
+        ]
+        if lot_totals:
+            return sum(lot_totals)
+        if contract_amt is not None:
+            return contract_amt
+        if fmeta.get("_notice_winner_count") == 1 and isinstance(fmeta.get("award_amount_cny"), (int, float)):
+            return float(fmeta["award_amount_cny"])
+        return None
+    # Unit-test / lightweight stubs without _bid_results_meta: fall back cleanly to award_amount_cny.
+    for m in win_mentions:
+        if _is_confirmed_win_mention(m, fmeta) and isinstance(fmeta.get("award_amount_cny"), (int, float)):
+            return float(fmeta["award_amount_cny"])
+    return None
+
+
 def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_public_organizations=None, org_profiles=None):
     """Authorize a frozen fact DTO or a fixed evidence handle, then confirm before sending."""
 
@@ -364,14 +445,21 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 and isinstance(value.fact, dict)
                 and isinstance(value.fact.get("id"), str)
                 and value.fact["id"].startswith("ntc_")
-                and hasattr(facts, "notice_temporal_for_fact")
             ):
-                try:
-                    nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
-                except (ValueError, TypeError):
-                    raise Problem(503) from None
-                if nt is not None:
-                    payload["notice_temporal"] = nt
+                if hasattr(facts, "project_links_batch"):
+                    try:
+                        pl = facts.project_links_batch([value.fact], deadline=deadline).get(value.fact["id"])
+                    except (ValueError, TypeError):
+                        raise Problem(503) from None
+                    if pl is not None:
+                        payload["project_link"] = pl
+                if hasattr(facts, "notice_temporal_for_fact"):
+                    try:
+                        nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
+                    except (ValueError, TypeError):
+                        raise Problem(503) from None
+                    if nt is not None:
+                        payload["notice_temporal"] = nt
             return payload
 
         resp = prepare_fact(
@@ -967,10 +1055,29 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 if include_name_only_sibling:
                     mention_kwargs["include_name_only"] = True
                 mentions, later_count = org_profiles.profile_mentions(profile, **mention_kwargs)
+                if section == "statistics" and len(mentions) >= fetch_limit:
+                    seen_m_keys = {
+                        (m.fact_id, m.fact_version, m.role, getattr(m, "field_path", ""))
+                        for m in mentions
+                    }
+                    extra_role_sets = [_WON_HISTORY_ROLES]
+                    total_buyer_cnt = profile.buyer_count + (
+                        consolidated_name_profile.buyer_count if consolidated_name_profile is not None else 0
+                    )
+                    if total_buyer_cnt > 0:
+                        extra_role_sets.append(_PROCURED_HISTORY_ROLES)
+                    for supp_roles in extra_role_sets:
+                        supp_kwargs = {**mention_kwargs, "roles": supp_roles, "limit": 1000}
+                        supp_mentions, _ = org_profiles.profile_mentions(profile, **supp_kwargs)
+                        for sm in supp_mentions:
+                            mk = (sm.fact_id, sm.fact_version, sm.role, getattr(sm, "field_path", ""))
+                            if mk not in seen_m_keys:
+                                seen_m_keys.add(mk)
+                                mentions.append(sm)
             except (ValueError, TypeError):
                 raise Problem(503) from None
             if mentions:
-                pairs = [(m.fact_id, m.fact_version) for m in mentions]
+                pairs = list(dict.fromkeys((m.fact_id, m.fact_version) for m in mentions))
                 try:
                     fact_map = facts.org_mention_facts_batch(
                         pairs,
@@ -1039,13 +1146,21 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             }
 
         if section in ("won_history", "procured_history"):
+            won_by_fact: dict[str, list] = {}
+            if section == "won_history":
+                for wm in verified_mentions:
+                    wmeta = fact_map[wm.fact_id]
+                    if _is_confirmed_win_mention(wm, wmeta):
+                        won_by_fact.setdefault(wm.fact_id, []).append(wm)
             best_by_cluster: dict[str, tuple[tuple, dict]] = {}
             seen_facts: set[str] = set()
             for m in verified_mentions:
+                fmeta = fact_map[m.fact_id]
+                if section == "won_history" and not _is_confirmed_win_mention(m, fmeta):
+                    continue
                 if m.fact_id in seen_facts:
                     continue
                 seen_facts.add(m.fact_id)
-                fmeta = fact_map[m.fact_id]
                 entry: dict = {
                     "notice_id": m.fact_id,
                     "notice_version": m.fact_version,
@@ -1059,6 +1174,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 for opt_k in ("procurement_project_id", "published_at", "region", "budget_cny", "award_amount_cny", "effective_amount_cny", "categories"):
                     if opt_k in fmeta and fmeta[opt_k] is not None:
                         entry[opt_k] = fmeta[opt_k]
+                if section == "won_history" and isinstance(fmeta.get("_bid_results_meta"), dict):
+                    org_amt = _org_won_amount_for_fact(won_by_fact.get(m.fact_id, []), fmeta)
+                    if org_amt is not None:
+                        entry["award_amount_cny"] = org_amt
+                    else:
+                        entry.pop("award_amount_cny", None)
                 dedup_key = fmeta.get("cluster_id") or m.fact_id
                 rank = (
                     0 if fmeta.get("is_content_dup") else 1,
@@ -1125,16 +1246,27 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             role_facts: dict[str, set[str]] = {}
             role_clusters: dict[str, set[str]] = {}
             best_cluster_meta: dict[str, tuple[tuple, dict]] = {}
-            won_by_cluster: dict[str, tuple[tuple, float]] = {}
-            proc_by_cluster: dict[str, tuple[tuple, float]] = {}
+            win_mentions_by_fact: dict[str, list] = {}
+            award_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
+            contract_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
+            award_pp_ids: set[str] = set()
+            budget_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
+            spend_fallback_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
+            budget_pp_ids: set[str] = set()
             min_obs = None
             max_obs = None
             for m in verified_mentions:
                 distinct_facts.add(m.fact_id)
                 fmeta = fact_map[m.fact_id]
                 cid = fmeta.get("cluster_id") or m.fact_id
-                role_facts.setdefault(m.role, set()).add(m.fact_id)
-                role_clusters.setdefault(m.role, set()).add(cid)
+                eff_role = m.role
+                if m.role in _WON_HISTORY_ROLES:
+                    if _is_confirmed_win_mention(m, fmeta):
+                        win_mentions_by_fact.setdefault(m.fact_id, []).append(m)
+                    else:
+                        eff_role = "candidate"
+                role_facts.setdefault(eff_role, set()).add(m.fact_id)
+                role_clusters.setdefault(eff_role, set()).add(cid)
                 if min_obs is None or m.observed_at < min_obs:
                     min_obs = m.observed_at
                 if max_obs is None or m.observed_at > max_obs:
@@ -1147,18 +1279,52 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 prev_meta = best_cluster_meta.get(cid)
                 if prev_meta is None or meta_rank > prev_meta[0]:
                     best_cluster_meta[cid] = (meta_rank, fmeta)
-                if m.role in _WON_HISTORY_ROLES and isinstance(fmeta.get("award_amount_cny"), (int, float)):
-                    val = float(fmeta["award_amount_cny"])
-                    val_rank = (*meta_rank, val)
-                    prev_w = won_by_cluster.get(cid)
-                    if prev_w is None or val_rank > prev_w[0]:
-                        won_by_cluster[cid] = (val_rank, val)
-                elif m.role in _PROCURED_HISTORY_ROLES and isinstance(fmeta.get("budget_cny"), (int, float)):
-                    val = float(fmeta["budget_cny"])
-                    val_rank = (*meta_rank, val)
-                    prev_p = proc_by_cluster.get(cid)
-                    if prev_p is None or val_rank > prev_p[0]:
-                        proc_by_cluster[cid] = (val_rank, val)
+                if eff_role in _PROCURED_HISTORY_ROLES:
+                    pp_id = fmeta.get("procurement_project_id")
+                    b_val = fmeta.get("budget_cny")
+                    if isinstance(b_val, (int, float)):
+                        fval = float(b_val)
+                        val_rank = (*meta_rank, fval)
+                        prev_b = budget_by_cluster.get(cid)
+                        if prev_b is None or val_rank > prev_b[0]:
+                            budget_by_cluster[cid] = (val_rank, fval, pp_id)
+                        if isinstance(pp_id, str) and pp_id:
+                            budget_pp_ids.add(pp_id)
+                    else:
+                        fb_val = fmeta.get("effective_amount_cny")
+                        if not isinstance(fb_val, (int, float)):
+                            fb_val = fmeta.get("award_amount_cny")
+                        if isinstance(fb_val, (int, float)):
+                            fval = float(fb_val)
+                            val_rank = (*meta_rank, fval)
+                            prev_fb = spend_fallback_by_cluster.get(cid)
+                            if prev_fb is None or val_rank > prev_fb[0]:
+                                spend_fallback_by_cluster[cid] = (val_rank, fval, pp_id)
+
+            for fid, win_ms in win_mentions_by_fact.items():
+                fmeta = fact_map[fid]
+                val = _org_won_amount_for_fact(win_ms, fmeta)
+                if val is None:
+                    continue
+                cid = fmeta.get("cluster_id") or fid
+                pp_id = fmeta.get("procurement_project_id")
+                meta_rank = (
+                    0 if fmeta.get("is_content_dup") else 1,
+                    int(fmeta.get("completeness_score") or 0),
+                    -int(fmeta.get("source_tier") or 3),
+                    val,
+                )
+                is_contract_only = all(wm.role == "supplier" for wm in win_ms) and fmeta.get("notice_type") == "contract"
+                if is_contract_only:
+                    prev_c = contract_by_cluster.get(cid)
+                    if prev_c is None or meta_rank > prev_c[0]:
+                        contract_by_cluster[cid] = (meta_rank, val, pp_id)
+                else:
+                    prev_w = award_by_cluster.get(cid)
+                    if prev_w is None or meta_rank > prev_w[0]:
+                        award_by_cluster[cid] = (meta_rank, val, pp_id)
+                    if isinstance(pp_id, str) and pp_id:
+                        award_pp_ids.add(pp_id)
 
             reg_counts: dict[str, int] = {}
             cat_counts: dict[str, int] = {}
@@ -1167,8 +1333,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
                 for c_code in fmeta.get("categories") or ():
                     cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
-            total_award = sum(val for _, val in won_by_cluster.values())
-            total_budget = sum(val for _, val in proc_by_cluster.values())
+            total_award = sum(val for _, val, _ in award_by_cluster.values()) + sum(
+                val for cid, (_, val, pp_id) in contract_by_cluster.items()
+                if cid not in award_by_cluster and not (isinstance(pp_id, str) and pp_id in award_pp_ids)
+            )
+            total_budget = sum(val for _, val, _ in budget_by_cluster.values()) + sum(
+                val for cid, (_, val, pp_id) in spend_fallback_by_cluster.items()
+                if cid not in budget_by_cluster and not (isinstance(pp_id, str) and pp_id in budget_pp_ids)
+            )
 
             all_sources_admitted = bool(
                 profile is not None
