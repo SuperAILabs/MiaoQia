@@ -238,6 +238,8 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
         for lot in m.get("lots") or []:
             if not isinstance(lot, dict):
                 continue
+            lot_bid_sub: datetime | None = None
+            lot_doc_end: datetime | None = None
             for ddl in lot.get("deadlines") or []:
                 if not isinstance(ddl, dict):
                     continue
@@ -245,10 +247,14 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                 at = _instant_dt(ddl.get("at"))
                 if at is None or _is_inverted_deadline(at, pub_dt):
                     continue
-                if dtype == "bid_submission" and (bid_sub is None or (at > bid_sub if is_amend else at < bid_sub)):
-                    bid_sub = at
-                elif dtype == "doc_obtain_end" and (doc_end is None or (at > doc_end if is_amend else at < doc_end)):
-                    doc_end = at
+                if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
+                    lot_bid_sub = at
+                elif dtype == "doc_obtain_end" and (lot_doc_end is None or at > lot_doc_end):
+                    lot_doc_end = at
+            if lot_bid_sub is not None and (bid_sub is None or (lot_bid_sub > bid_sub if is_amend else lot_bid_sub < bid_sub)):
+                bid_sub = lot_bid_sub
+            if lot_doc_end is not None and (doc_end is None or (lot_doc_end > doc_end if is_amend else lot_doc_end < doc_end)):
+                doc_end = lot_doc_end
         if bid_sub is not None or doc_end is not None:
             candidates.append((sort_dt.astimezone(_CHINA_TZ).date(), is_amend, sort_dt, str(m.get("id") or ""), bid_sub, doc_end))
     if not candidates:
@@ -763,6 +769,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
         _collect_conditions(lot.get("conditions"))
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
+        lot_bid_sub: datetime | None = None
+        lot_doc_end: datetime | None = None
         for ddl in lot.get("deadlines") or []:
             if not isinstance(ddl, dict):
                 continue
@@ -770,10 +778,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             at = _instant_dt(ddl.get("at"))
             if at is None or _is_inverted_deadline(at, eff_pub_for_deadline):
                 continue
-            if dtype == "bid_submission" and (bid_submission_at is None or (at > bid_submission_at if is_amend_notice else at < bid_submission_at)):
-                bid_submission_at = at
-            elif dtype == "doc_obtain_end" and (doc_obtain_end_at is None or (at > doc_obtain_end_at if is_amend_notice else at < doc_obtain_end_at)):
-                doc_obtain_end_at = at
+            if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
+                lot_bid_sub = at
+            elif dtype == "doc_obtain_end" and (lot_doc_end is None or at > lot_doc_end):
+                lot_doc_end = at
+        if lot_bid_sub is not None and (bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)):
+            bid_submission_at = lot_bid_sub
+        if lot_doc_end is not None and (doc_obtain_end_at is None or (lot_doc_end > doc_obtain_end_at if is_amend_notice else lot_doc_end < doc_obtain_end_at)):
+            doc_obtain_end_at = lot_doc_end
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
                 continue
@@ -1428,13 +1440,16 @@ def extract_notice_current(
                     if isinstance(cat, dict):
                         _add_unique(categories, seen_categories, cat.get("code"))
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
+        lot_bid_sub: datetime | None = None
         for ddl in lot.get("deadlines") or []:
             if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
                 at = _instant_dt(ddl.get("at"))
-                if at is not None and not _is_inverted_deadline(at, eff_published_at) and (
-                    bid_submission_at is None or (at > bid_submission_at if is_amend_notice else at < bid_submission_at)
-                ):
-                    bid_submission_at = at
+                if at is not None and not _is_inverted_deadline(at, eff_published_at) and (lot_bid_sub is None or at > lot_bid_sub):
+                    lot_bid_sub = at
+        if lot_bid_sub is not None and (
+            bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)
+        ):
+            bid_submission_at = lot_bid_sub
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
                 continue

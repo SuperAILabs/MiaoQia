@@ -3304,4 +3304,23 @@ func TestWave15CSpacedMoneyBrandMaskingAmendedDeadlineAndTaxonomy(t *testing.T) 
 			t.Errorf("normalizeProcurementCategory(%q, %q) = %q, want %q", tc.raw, tc.title, got, tc.want)
 		}
 	}
+
+	// 5. Single-lot tender containing both initial and amended bid_submission picks latest within lot (2026-12-15)
+	var dualDeadlineTender publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":2,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"tender",
+		"title":{"value":"秀山县公安局城镇监控智能化项目询价公告"},
+		"published_at":{"value":"2026-12-08T16:00:00Z"},
+		"lots":[{"lot_key":"1","deadlines":[
+			{"type":"bid_submission","at":{"value":"2026-12-10T01:00:00Z"}},
+			{"type":"bid_submission","at":{"value":"2026-12-15T06:00:00Z"}}
+		]}]
+	}`), &dualDeadlineTender); err != nil {
+		t.Fatal(err)
+	}
+	wantDual, _ := time.Parse(time.RFC3339, "2026-12-15T06:00:00Z")
+	if got, ok := dualDeadlineTender.earliestDeadline("bid_submission"); !ok || !got.Equal(wantDual) {
+		t.Fatalf("dualDeadlineTender earliestDeadline(bid_submission) = (%v, %v), want %v", got, ok, wantDual)
+	}
 }

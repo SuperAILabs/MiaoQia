@@ -1874,23 +1874,31 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 	pubAt, hasPublished := sanitizePublishedAt(f.PublishedAt, f.ObservedAt)
 	isAmendNotice := f.NoticeType == "amendment" || f.NoticeType == "clarification"
 	for _, lot := range f.Lots {
+		var lotBest time.Time
+		lotFound := false
 		for _, ddl := range lot.Deadlines {
 			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
 				if hasPublished && ddl.At.Value.Before(pubAt.Add(-180*24*time.Hour)) {
 					continue
 				}
-				better := !found
-				if found {
-					if isAmendNotice {
-						better = ddl.At.Value.After(earliest)
-					} else {
-						better = ddl.At.Value.Before(earliest)
-					}
+				if !lotFound || ddl.At.Value.After(lotBest) {
+					lotBest = ddl.At.Value
+					lotFound = true
 				}
-				if better {
-					earliest = ddl.At.Value
-					found = true
+			}
+		}
+		if lotFound {
+			better := !found
+			if found {
+				if isAmendNotice {
+					better = lotBest.After(earliest)
+				} else {
+					better = lotBest.Before(earliest)
 				}
+			}
+			if better {
+				earliest = lotBest
+				found = true
 			}
 		}
 	}

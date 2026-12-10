@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
 from miaoqia.sdk.canon import clean_org_name, is_junk_org, load_bundle
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import parse_money
 
 from ._common import (
@@ -114,10 +115,17 @@ _LOT_KEY_STRIP_RE = re.compile(
 )
 _LOT_HEADER_WORDS = (
     "包号", "包件号", "标包号", "标段", "标段号", "标段名称",
-    "标包", "标包名称", "包名称", "分包号", "分包", "包件", "标项",
+    "标包", "标包名称", "包名称", "分包号", "分包", "分包名称",
+    "包件", "包件名称", "标项", "标项号", "标项名称",
     "标段（包）号", "标段(包)号",
 )
 _KV_LOT_LABEL_RE = re.compile(r"^(?:标段|标包|分包|包件|包)号?$|^标段[（(]包[)）]号?$")
+_SINGLE_AWARD_TITLE_LOT_RE = re.compile(
+    r"(?:第\s*([一二三四五六七八九十\d]+)\s*(?:标段|标包|包件|分包|包)"
+    r"|(?<![A-Za-z0-9总承打])(?:标段|标包|包件|分包|包)\s*([0-9]+)"
+    r"|([0-9]+)\s*(?:标段|标包)\s*$"
+    r"|(?:项目|公告|公示)[）)]?\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|包)(?=(?:公开|邀请)?(?:招标|采购|中标|成交|结果|公示|公告|$)))"
+)
 
 
 def _head(doc: Document) -> str:
@@ -153,7 +161,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.15"
+    version = "0.2.16"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -254,6 +262,10 @@ class ResultNoticeExtractor:
         if not any(lot.get("bid_results") for lot in fact["lots"]) and not fact.get("result_details_pending"):
             res.warnings.append({"code": "NO_RESULT", "message": "未识别任何结果"})
         res.facts.append(fact)
+        used_refs = {ref for _, ref in evidence_links([fact])}
+        for k in list(ctx.evidence):
+            if k not in used_refs:
+                del ctx.evidence[k]
         return res
 
     # ---------- 通用 ----------
@@ -498,6 +510,28 @@ class ResultNoticeExtractor:
         self._consortium(doc, ctx, lots)
         self._voided(doc, ctx, lots)
         self._attach_awarded_item_manufacturers(doc, ctx, lots)
+        self._attach_awarded_items_by_lot(doc, ctx, lots)
+        title_text = (
+            fact["title"]["value"]
+            if isinstance(fact.get("title"), dict) and isinstance(fact["title"].get("value"), str)
+            else ""
+        )
+        if (
+            len(lots) >= 2
+            and title_text
+            and not re.search(
+                r"(?:[、,，至~～\-—及和与/／]\s*(?:(?:第\s*)?[一二三四五六七八九十0-9]+\s*(?:标段|标包|包件|分包|包)|(?:标段|标包|包件|分包|包)\s*[0-9]+)"
+                r"|(?:第\s*)?[一二三四五六七八九十0-9]+\s*[、,，至~～\-—及和与/／]\s*[一二三四五六七八九十0-9]+\s*(?:标段|标包|包件|分包|包))",
+                title_text,
+            )
+        ):
+            matches = list(_SINGLE_AWARD_TITLE_LOT_RE.finditer(title_text))
+            if len(matches) == 1:
+                tok = next((g for g in matches[0].groups() if g), None)
+                title_lot = _lot_key(tok) if tok else None
+                if title_lot and title_lot in lots and lots[title_lot].get("bid_results"):
+                    lots = {title_lot: lots[title_lot]}
+                    fact.pop("award_amount", None)
         if fact.get("result_details_pending"):
             lots.setdefault("1", {"lot_key": "1"})
         return list(lots.values())
@@ -662,8 +696,14 @@ class ResultNoticeExtractor:
                 if price_col is not None and price_col < len(row) and (p := row[price_col]) is not None and p.text.strip():
                     price_cell_refs[(p.row, p.col)] = price_cell_refs.get((p.row, p.col), 0) + 1
 
+            is_name_lot_col = lot_col is not None and re.sub(r"\s+", "", cur_header[lot_col]).endswith("名称")
             for row, raw_name_cell, org_spans, key in valid_rows:
                 lot = lots.setdefault(key, {"lot_key": key})
+                lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
+                if is_name_lot_col and lot_cell is not None:
+                    lt = lot_cell.text.strip()
+                    if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_ORG.fullmatch(lt):
+                        lot.setdefault("name", ctx.text(lot_cell))
                 results = lot.setdefault("bid_results", [])
                 created = self._append_cell_org_results(
                     ctx, key, "award", results, org_spans, raw_name_cell.text,
@@ -912,6 +952,67 @@ class ResultNoticeExtractor:
                     continue
                 aitems = target_br.setdefault("awarded_items", [])
                 aitems.append({"name": ctx.text(item_cell), "manufacturer": ctx.org(mfr_span)})
+
+    def _attach_awarded_items_by_lot(self, doc: Document, ctx: ExtractionContext, lots: dict[str, dict]) -> None:
+        """Attach item name/brand/model from non-winner item breakdown tables keyed by lot header."""
+        if not lots:
+            return
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            grid = doc.table_grid(b["index"])
+            if len(grid) < 2:
+                continue
+            header = [s.text if s else "" for s in grid[0]]
+            if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header):
+                continue
+            item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
+            brand_col = next((i for i, h in enumerate(header) if "品牌" in re.sub(r"\s+", "", h)), None)
+            model_col = next((i for i, h in enumerate(header) if any(k in re.sub(r"\s+", "", h) for k in ("规格型号", "型号", "规格")) and "名称" not in re.sub(r"\s+", "", h)), None)
+            if item_col is None or (brand_col is None and model_col is None):
+                continue
+            lot_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _LOT_HEADER_WORDS), None)
+            if lot_col is None and len(lots) > 1:
+                continue
+            for r, row in enumerate(grid[1:], start=1):
+                item_cell = row[item_col] if item_col < len(row) else None
+                if (
+                    item_cell is None
+                    or item_cell.row != r
+                    or item_cell.col != item_col
+                    or _is_header_noise_org(item_cell.text)
+                    or PLACEHOLDER_ORG.fullmatch(item_cell.text.strip())
+                    or PENDING.search(item_cell.text)
+                ):
+                    continue
+                target_br: dict | None = None
+                if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
+                    lk = _lot_key(row[lot_col].text)
+                    l_brs = (lots.get(lk) or {}).get("bid_results") or []
+                    winners = [x for x in l_brs if x.get("is_winner") is True]
+                    if len(winners) == 1:
+                        target_br = winners[0]
+                elif len(lots) == 1:
+                    only_lot = next(iter(lots.values()))
+                    winners = [x for x in (only_lot.get("bid_results") or []) if x.get("is_winner") is True]
+                    if len(winners) == 1:
+                        target_br = winners[0]
+                if target_br is None:
+                    continue
+                aitems = target_br.setdefault("awarded_items", [])
+                if any((ai.get("name") or {}).get("value") == item_cell.text.strip() for ai in aitems):
+                    continue
+                entry: dict = {"name": ctx.text(item_cell)}
+                if brand_col is not None and brand_col < len(row) and (bcell := row[brand_col]) is not None:
+                    bt = bcell.text.strip()
+                    if bt and not PLACEHOLDER_ORG.fullmatch(bt) and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt):
+                        entry["brand"] = ctx.text(bcell)
+                if model_col is not None and model_col < len(row) and (mcell := row[model_col]) is not None:
+                    mt = mcell.text.strip()
+                    if mt and not PLACEHOLDER_ORG.fullmatch(mt) and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", mt):
+                        entry["model"] = ctx.text(mcell)
+                if "brand" in entry or "model" in entry:
+                    aitems.append(entry)
 
     def _voided(self, doc, ctx, lots) -> None:
         """“第N包……废标”：仅该标包废标，不传播到其他标包。"""

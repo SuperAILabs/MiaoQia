@@ -2545,4 +2545,25 @@ def test_wave15c_brand_org_masking_and_amended_project_deadline_override(plane, 
     assert links[tender_id]["stage"] == "amended"
     assert links[tender_id]["bid_submission_at"] == "2026-12-15T09:00:00Z"
 
+    # 3. Single-lot tender containing both initial and amended bid_submission deadlines selects the latest (2026-12-15)
+    dual_ddl_tender = {
+        "id": "ntc_" + "D" * 26,
+        "version": 2,
+        "notice_type": "tender",
+        "title": {"value": "秀山县公安局城镇监控智能化项目询价公告"},
+        "published_at": {"value": "2026-12-08T16:00:00Z"},
+        "observed_at": "2026-12-08T16:05:00Z",
+        "recorded_at": "2026-12-08T16:05:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [
+                {"type": "bid_submission", "at": {"value": "2026-12-10T01:00:00Z"}},
+                {"type": "bid_submission", "at": {"value": "2026-12-15T06:00:00Z"}},
+            ],
+        }],
+    }
+    from datetime import datetime, timezone
+    dd_meta = extract_search_metadata_fields(dual_ddl_tender)
+    assert dd_meta["bid_submission_at"] == datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+
 

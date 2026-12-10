@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.15"
+    assert ex.version == "0.2.16"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.15"
+    assert ex.version == "0.2.16"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1523,3 +1523,86 @@ def test_wave15c_spaced_decimal_shared_rowspan_and_multilot():
     kv_res = rex.extract(kv_doc, kv_ctx)
     assert not validate_extraction(kv_doc, kv_res.facts, kv_ctx.evidence, semantic_validator=procurement_validate)
     assert [l["lot_key"] for l in kv_res.facts[0]["lots"]] == ["2"]
+
+
+def test_wave15d_polish_tongren_7lot_items_and_titled_single_lot_scoping():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    rex = ResultNoticeExtractor()
+
+    # 1. 7-lot winner table keyed by 标项名称 + item breakdown table keyed by 包名称/品牌/规格型号
+    tongren_html = (
+        "<h1>某医院超声诊断及眼科等系列医疗设备公开招标项目的中标（成交）结果公告</h1>"
+        "<p>采购人：上海市同仁医院</p>"
+        "<table>"
+        "<tr><th>序号</th><th>标项名称</th><th>中标供应商名称</th><th>中标（成交金额）</th></tr>"
+        "<tr><td>1</td><td>彩色多普勒超声诊断仪1</td><td>上海甲医疗科技有限公司</td><td>1498900.00元</td></tr>"
+        "<tr><td>2</td><td>彩色多普勒超声诊断仪2</td><td>上海乙医疗科技有限公司</td><td>2898800.00元</td></tr>"
+        "<tr><td>3</td><td>彩色多普勒超声诊断仪3</td><td>上海丙医疗科技有限公司</td><td>1794800.00元</td></tr>"
+        "<tr><td>4</td><td>彩色多普勒超声诊断仪4</td><td>上海乙医疗科技有限公司</td><td>1199000.00元</td></tr>"
+        "<tr><td>5</td><td>彩色多普勒超声诊断仪5</td><td>上海丁医疗科技有限公司</td><td>2799500.00元</td></tr>"
+        "<tr><td>7</td><td>彩色多普勒超声诊断仪6</td><td>上海丁医疗科技有限公司</td><td>1495700.00元</td></tr>"
+        "<tr><td>9</td><td>腔镜设备（乳腺手术）</td><td>上海戊医疗设备有限公司</td><td>950000.00元</td></tr>"
+        "</table>"
+        "<table>"
+        "<tr><th>序号</th><th>包名称</th><th>标的名称</th><th>品牌</th><th>规格型号</th></tr>"
+        "<tr><td>1</td><td>彩色多普勒超声诊断仪1</td><td>彩色多普勒超声诊断系统</td><td>东软</td><td>N8000</td></tr>"
+        "<tr><td>2</td><td>彩色多普勒超声诊断仪2</td><td>彩色多普勒超声系统</td><td>迈瑞</td><td>Resona A20 Exp</td></tr>"
+        "<tr><td>3</td><td>彩色多普勒超声诊断仪3</td><td>全数字化高端彩色多普勒超声诊断仪</td><td>开立</td><td>S80 Plus</td></tr>"
+        "<tr><td>4</td><td>彩色多普勒超声诊断仪4</td><td>全数字化高端彩色多普勒超声诊断仪</td><td>迈瑞</td><td>Nuewa I8 Exp</td></tr>"
+        "<tr><td>5</td><td>彩色多普勒超声诊断仪5</td><td>妇产专用彩色超声诊断系统</td><td>飞利浦</td><td>EPIQ Elite W</td></tr>"
+        "<tr><td>7</td><td>彩色多普勒超声诊断仪6</td><td>彩色多普勒超声诊断系统</td><td>飞利浦</td><td>EPIQ 5</td></tr>"
+        "<tr><td>9</td><td>腔镜设备（乳腺手术）</td><td>内窥镜荧光摄像系统</td><td>迪普</td><td>DPM-ENDOCAM-03</td></tr>"
+        "</table>"
+    )
+    tdoc = Document(prod_html(tongren_html, "snp_" + "t" * 26))
+    tctx = ExtractionContext(tdoc, f"{rex.id}@{rex.version}")
+    tres = rex.extract(tdoc, tctx)
+    assert not validate_extraction(tdoc, tres.facts, tctx.evidence, semantic_validator=procurement_validate)
+    assert set(tctx.evidence) == {ref for _, ref in evidence_links(tres.facts)}
+    tlots = tres.facts[0]["lots"]
+    assert len(tlots) == 7
+    assert tlots[1]["name"]["value"] == "彩色多普勒超声诊断仪2"
+    ai1 = tlots[1]["bid_results"][0]["awarded_items"][0]
+    assert ai1["brand"]["value"] == "迈瑞" and ai1["model"]["value"] == "Resona A20 Exp"
+    ai6 = tlots[6]["bid_results"][0]["awarded_items"][0]
+    assert ai6["name"]["value"] == "内窥镜荧光摄像系统" and ai6["brand"]["value"] == "迪普"
+
+    # 2. Titled single-lot notice ("...1标段") with 5-lot shared body narrows cleanly to lot "1" with 0 orphan ev_
+    scoped_html = (
+        "<h1>某医院医疗设备采购项目中标结果公告1标段</h1>"
+        "<p>采购人：武汉市肺科医院</p>"
+        "<p>包1:</p><p>供应商名称：湖北甲医疗科技有限公司</p><p>中标（成交）金额：56.90万元</p>"
+        "<p>包3:</p><p>供应商名称：武汉乙科技有限公司</p><p>中标（成交）金额：44万元</p>"
+        "<p>包4:</p><p>供应商名称：江苏丙科技有限公司</p><p>中标（成交）金额：29.8万元</p>"
+    )
+    sdoc = Document(prod_html(scoped_html, "snp_" + "w" * 26))
+    sctx = ExtractionContext(sdoc, f"{rex.id}@{rex.version}")
+    sres = rex.extract(sdoc, sctx)
+    assert not validate_extraction(sdoc, sres.facts, sctx.evidence, semantic_validator=procurement_validate)
+    assert set(sctx.evidence) == {ref for _, ref in evidence_links(sres.facts)}
+    assert [l["lot_key"] for l in sres.facts[0]["lots"]] == ["1"]
+    assert len(sres.facts[0]["lots"][0]["bid_results"]) == 1
+    assert sres.facts[0]["lots"][0]["bid_results"][0]["price"]["value"] == "569000"
+
+    # 3. Multi-lot range/list titles ("第1标段、第2标段", "包1、包2") MUST preserve all winning lots
+    for multi_title in (
+        "某医院医疗设备采购项目第1标段、第2标段中标结果公告",
+        "某医院医疗设备采购项目包1、包2中标结果公告",
+    ):
+        multi_html = (
+            f"<h1>{multi_title}</h1>"
+            "<p>采购人：合肥市第一人民医院</p>"
+            "<p>包1:</p><p>供应商名称：安徽甲医疗科技有限公司</p><p>中标（成交）金额：56万元</p>"
+            "<p>包2:</p><p>供应商名称：安徽乙医疗科技有限公司</p><p>中标（成交）金额：44万元</p>"
+        )
+        mdoc = Document(prod_html(multi_html, "snp_" + "m" * 26))
+        mctx = ExtractionContext(mdoc, f"{rex.id}@{rex.version}")
+        mres = rex.extract(mdoc, mctx)
+        assert not validate_extraction(mdoc, mres.facts, mctx.evidence, semantic_validator=procurement_validate)
+        assert set(mctx.evidence) == {ref for _, ref in evidence_links(mres.facts)}
+        assert [l["lot_key"] for l in mres.facts[0]["lots"]] == ["1", "2"]

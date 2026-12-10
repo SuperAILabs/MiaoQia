@@ -91,7 +91,7 @@ _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦�
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.6"
+    version = "0.1.7"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:

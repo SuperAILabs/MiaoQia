@@ -444,10 +444,9 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             else:
                 fields["max_price"] = max_price_field
 
-        # Bid submission deadline: earliest valid non-inverted deadline on this lot.
+        # Bid submission deadline: latest valid non-inverted deadline on this lot.
         best_ddl_dt = None
         best_ddl_obj = None
-        is_amend_view = fact.get("notice_type") in ("amendment", "clarification")
         for ddl in lot.get("deadlines") or []:
             if not isinstance(ddl, dict) or ddl.get("type") != "bid_submission":
                 continue
@@ -455,7 +454,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
             at_dt = _safe_instant_dt(at_obj)
             if at_dt is None or at_dt.tzinfo is None or _is_inverted_deadline(at_dt, published_at):
                 continue
-            if best_ddl_dt is None or (at_dt > best_ddl_dt if is_amend_view else at_dt < best_ddl_dt):
+            if best_ddl_dt is None or at_dt > best_ddl_dt:
                 best_ddl_dt = at_dt
                 best_ddl_obj = at_obj
         if isinstance(best_ddl_obj, dict) and isinstance(best_ddl_obj.get("value"), str):
