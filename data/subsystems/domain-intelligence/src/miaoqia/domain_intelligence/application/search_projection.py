@@ -341,10 +341,16 @@ class Projection:
                         SELECT 1 FROM dom_fact_versions vp
                         JOIN dom_fact_versions vn ON vn.fact_id = :nid AND vn.version = 1
                         JOIN dom_facts fn ON fn.id = :nid
+                        JOIN dom_notice_links nl
+                          ON nl.notice_id = :nid
+                         AND nl.notice_version = 1
+                         AND nl.project_id = :pid
+                         AND nl.status = 'confirmed'
                         WHERE vp.fact_id = :pid
                           AND vp.version = 1
                           AND fn.current_version = 1
-                          AND vp.xmin = vn.xmin
+                          AND vp.revision_ref = vn.revision_ref
+                          AND vp.snapshot_ref = vn.snapshot_ref
                           {res_guard}
                     )
                 """),

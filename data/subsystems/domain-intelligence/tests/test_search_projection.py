@@ -2567,3 +2567,83 @@ def test_wave15c_brand_org_masking_and_amended_project_deadline_override(plane, 
     assert dd_meta["bid_submission_at"] == datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
 
 
+def test_wave15g_export_singleton_check_works_under_column_level_grants(plane, export, pg_factory, monkeypatch):
+    """Regression: _prepare_project_upsert must not read system column xmin on dom_fact_versions."""
+    import types
+    from urllib.parse import urlunsplit
+    from psycopg import sql
+    from miaoqia.domain_intelligence.application import backfill, projects
+
+    _, _, reader = export
+    dom_dsns = plane[4]
+    helper_dsns = pg_factory()
+    app_parts = urlsplit(dom_dsns["app"])
+    helper_app = urlsplit(helper_dsns["app"])
+    restricted_role = helper_app.username
+    restricted_dsn = urlunsplit(app_parts._replace(netloc=helper_app.netloc))
+
+    grant_tables = (
+        "dom_notice_links", "dom_notice_link_resolutions", "dom_project_dependencies",
+        "dom_proc_notices_current", "dom_project_clusters", "dom_project_cluster_members",
+        "dom_version_requirements", "dom_buyer_aliases", "dom_project_key_aliases",
+        "dom_notice_canonical_keys", "dom_project_cluster_events",
+    )
+    ident = sql.Identifier(restricted_role)
+    with psycopg.connect(dom_dsns["owner"], autocommit=True) as conn:
+        conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(app_parts.path.lstrip("/")), ident))
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(ident))
+        conn.execute(sql.SQL("REVOKE ALL ON dom_facts, dom_fact_versions FROM {}, PUBLIC").format(ident))
+        conn.execute(sql.SQL(
+            "GRANT SELECT (id, info_domain, object_type, source_id, source_key, ordinal, current_version) ON dom_facts TO {}"
+        ).format(ident))
+        conn.execute(sql.SQL(
+            "GRANT SELECT (fact_id, version, content, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags) "
+            "ON dom_fact_versions TO {}"
+        ).format(ident))
+        for tbl in grant_tables:
+            conn.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(tbl), ident))
+        conn.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE ON dom_search_projection TO {}").format(ident))
+
+    restricted_db = db.Database(restricted_dsn, pool_timeout=1)
+    try:
+        restricted_handle = route(owner(restricted_db, RegistryDiscoveryPolicy(reader, [SOURCE])))
+
+        # Case 1: same-transaction singleton pp_* v1
+        rev = _ingest(plane, "tender", [f"public:{SOURCE}"])
+        _materialize(plane, rev)
+        pp_same_ev = next(e for e in reversed(_facts_events(plane)) if e["subject"].startswith("pp_"))
+        same_muts = _mutations(restricted_handle, pp_same_ev)
+        assert {m["ref"]["id"] for m in same_muts} == {pp_same_ev["subject"]}
+
+        # Case 2: cross-transaction singleton pp_* v1 from relink_pending_notices
+        facts = deepcopy(list(rev.facts))
+        facts[0].pop("project_code", None)
+        facts[0]["title"] = {**facts[0]["title"], "value": "某独立跨事务单例回链测试项目采购公告"}
+        facts[0]["buyer"] = {**facts[0]["buyer"], "name_raw": "某独立跨事务测试采购医院"}
+        rev_unlinked = replace(rev, id="exr_" + "G" * 26, source_key="w15g-relink-sgl", facts=tuple(facts))
+        with monkeypatch.context() as mp:
+            mp.delitem(projects.NAMESPACES, SOURCE, raising=False)
+            _materialize(plane, rev_unlinked)
+        ntc_ev = next(e for e in reversed(_facts_events(plane)) if e["subject"].startswith("ntc_"))
+        ntc_id = ntc_ev["subject"]
+        with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+            conn.execute(text("""
+                INSERT INTO dom_notice_link_resolutions (notice_id, notice_version, rule_version, project_id, status, reason)
+                VALUES (:n, 1, 'procurement-project@1.0.0', NULL, 'pending_project_code', '{}'::jsonb)
+            """), {"n": ntc_id})
+        rev_reader = types.SimpleNamespace(
+            revision=lambda ref: rev_unlinked if ref == rev_unlinked.id else plane[3].extractions.revision(ref)
+        )
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            assert backfill.relink_pending_notices(plane[1], rev_reader, batch_size=10)["confirmed"] == 1
+        pp_relink_ev = next(e for e in reversed(_facts_events(plane)) if e["subject"].startswith("pp_"))
+        relink_muts = _mutations(restricted_handle, pp_relink_ev)
+        assert {m["ref"]["id"] for m in relink_muts} == {ntc_id, pp_relink_ev["subject"]}
+    finally:
+        restricted_db.close()
+        with psycopg.connect(dom_dsns["owner"], autocommit=True) as conn:
+            conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}").format(ident))
+            conn.execute(sql.SQL("REVOKE USAGE ON SCHEMA public FROM {}").format(ident))
+            conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(sql.Identifier(app_parts.path.lstrip("/")), ident))
+
+
