@@ -393,3 +393,33 @@ def test_regions_counties_defaults_uscc_and_junk_org():
     ):
         assert normalize_procurement_category("works", svc_title) == "services", svc_title
     assert normalize_procurement_category("works", "某高速公路项目设计施工总承包（EPC）") == "works"
+
+    # Wave 15F: recursive split_consortium_orgs idempotence across mixed separators
+    mixed_cases = [
+        (
+            "北京城建投资发展股份有限公司、北京城建设计发展集团股份有限公司和北京京城佳业物业股份有限公司",
+            ["北京城建投资发展股份有限公司", "北京城建设计发展集团股份有限公司", "北京京城佳业物业股份有限公司"],
+        ),
+        (
+            "合肥市公共就业服务中心、合肥市人事考试中心及合肥市人才综合服务中心",
+            ["合肥市公共就业服务中心", "合肥市人事考试中心", "合肥市人才综合服务中心"],
+        ),
+        (
+            "阜阳市重点工程建设管理处,阜阳市颍州区城市管理局（阜阳市颍州区城市管理行政执法局）",
+            ["阜阳市重点工程建设管理处", "阜阳市颍州区城市管理局", "阜阳市颍州区城市管理行政执法局"],
+        ),
+        (
+            "安徽省不动产登记中心（安徽省国土资源储备发展中心）和安徽建筑大学联合体",
+            ["安徽省不动产登记中心", "安徽省国土资源储备发展中心", "安徽建筑大学"],
+        ),
+        (
+            "天长市农业农村局（天长市乡村振兴局）、天长市石梁镇人民政府",
+            ["天长市农业农村局", "天长市乡村振兴局", "天长市石梁镇人民政府"],
+        ),
+    ]
+    for raw_mixed, want_parts in mixed_cases:
+        parts = split_consortium_orgs(raw_mixed)
+        assert parts == want_parts, (raw_mixed, parts)
+        for part in parts:
+            assert clean_org_name(part) == part
+            assert split_consortium_orgs(part) == [part]

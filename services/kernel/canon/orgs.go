@@ -488,54 +488,55 @@ func SplitConsortiumOrgs(raw string) []string {
 			out = append(out, cleaned)
 		}
 	}
-	for _, seg := range orgWinnerSplitRe.Split(strings.TrimSpace(raw), -1) {
+	var emit func(seg string, depth int)
+	emit = func(seg string, depth int) {
 		cleaned := splitCleanPart(seg)
 		if cleaned == "" {
-			continue
+			return
 		}
 		cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
 		if cleaned == "" {
-			continue
+			return
 		}
-		if nested, ok := splitParentheticalConsortium(cleaned); ok {
-			for _, p := range nested {
-				add(p)
+		if depth < 4 {
+			if nested, ok := splitParentheticalConsortium(cleaned); ok {
+				for _, p := range nested {
+					emit(p, depth+1)
+				}
+				return
 			}
-			continue
-		}
-		matchedSplit := false
-		for _, splitRe := range []*regexp.Regexp{orgPunctSplitRe, orgSuffixSplitRe, orgDashSplitRe} {
-			if !splitRe.MatchString(cleaned) {
-				continue
-			}
-			subParts := splitRe.Split(cleaned, -1)
-			var cleanSubs []string
-			validMulti := true
-			nonEmpty := 0
-			for _, p := range subParts {
-				if strings.TrimSpace(p) == "" {
+			for _, splitRe := range []*regexp.Regexp{orgPunctSplitRe, orgSuffixSplitRe, orgDashSplitRe} {
+				if !splitRe.MatchString(cleaned) {
 					continue
 				}
-				nonEmpty++
-				sc := splitCleanPart(p)
-				if utf8.RuneCountInString(sc) < 4 || !orgEntityEndRe.MatchString(sc) || isJunkOrgSurface(sc) {
-					validMulti = false
-					break
+				subParts := splitRe.Split(cleaned, -1)
+				var cleanSubs []string
+				validMulti := true
+				nonEmpty := 0
+				for _, p := range subParts {
+					if strings.TrimSpace(p) == "" {
+						continue
+					}
+					nonEmpty++
+					sc := splitCleanPart(p)
+					if utf8.RuneCountInString(sc) < 4 || !orgEntityEndRe.MatchString(sc) || isJunkOrgSurface(sc) {
+						validMulti = false
+						break
+					}
+					cleanSubs = append(cleanSubs, sc)
 				}
-				cleanSubs = append(cleanSubs, sc)
-			}
-			if validMulti && nonEmpty > 1 {
-				for _, sc := range cleanSubs {
-					add(sc)
+				if validMulti && nonEmpty > 1 {
+					for _, sc := range cleanSubs {
+						emit(sc, depth+1)
+					}
+					return
 				}
-				matchedSplit = true
-				break
 			}
-		}
-		if matchedSplit {
-			continue
 		}
 		add(cleaned)
+	}
+	for _, seg := range orgWinnerSplitRe.Split(strings.TrimSpace(raw), -1) {
+		emit(seg, 0)
 	}
 	return out
 }

@@ -397,4 +397,45 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 	if got := FilterBlockedCategories([]string{"medical_equipment"}, "山西省民政厅机关竞争性磋商养老护理员培训结果公告"); len(got) != 0 {
 		t.Errorf("FilterBlockedCategories(elderly care) = %v, want empty", got)
 	}
+
+	// Wave 15F: recursive SplitConsortiumOrgs idempotence across mixed separators
+	mixedCases := []struct {
+		raw  string
+		want []string
+	}{
+		{
+			raw:  "北京城建投资发展股份有限公司、北京城建设计发展集团股份有限公司和北京京城佳业物业股份有限公司",
+			want: []string{"北京城建投资发展股份有限公司", "北京城建设计发展集团股份有限公司", "北京京城佳业物业股份有限公司"},
+		},
+		{
+			raw:  "合肥市公共就业服务中心、合肥市人事考试中心及合肥市人才综合服务中心",
+			want: []string{"合肥市公共就业服务中心", "合肥市人事考试中心", "合肥市人才综合服务中心"},
+		},
+		{
+			raw:  "阜阳市重点工程建设管理处,阜阳市颍州区城市管理局（阜阳市颍州区城市管理行政执法局）",
+			want: []string{"阜阳市重点工程建设管理处", "阜阳市颍州区城市管理局", "阜阳市颍州区城市管理行政执法局"},
+		},
+		{
+			raw:  "安徽省不动产登记中心（安徽省国土资源储备发展中心）和安徽建筑大学联合体",
+			want: []string{"安徽省不动产登记中心", "安徽省国土资源储备发展中心", "安徽建筑大学"},
+		},
+		{
+			raw:  "天长市农业农村局（天长市乡村振兴局）、天长市石梁镇人民政府",
+			want: []string{"天长市农业农村局", "天长市乡村振兴局", "天长市石梁镇人民政府"},
+		},
+	}
+	for _, tc := range mixedCases {
+		parts := SplitConsortiumOrgs(tc.raw)
+		if !slices.Equal(parts, tc.want) {
+			t.Errorf("SplitConsortiumOrgs(%q) = %v, want %v", tc.raw, parts, tc.want)
+		}
+		for _, part := range parts {
+			if CleanOrgName(part) != part {
+				t.Errorf("CleanOrgName(%q) != itself (%q)", part, CleanOrgName(part))
+			}
+			if again := SplitConsortiumOrgs(part); !slices.Equal(again, []string{part}) {
+				t.Errorf("SplitConsortiumOrgs(%q) not idempotent: %v", part, again)
+			}
+		}
+	}
 }

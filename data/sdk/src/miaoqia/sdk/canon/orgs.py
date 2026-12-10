@@ -395,33 +395,33 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
             seen_keys.add(k)
             out.append(cleaned)
 
-    for seg in c.winner_split_re.split(raw.strip()):
+    def _emit(seg: str, depth: int = 0) -> None:
         cleaned = _split_clean_part(seg)
         if not cleaned:
-            continue
+            return
         cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
         if not cleaned:
-            continue
-        if nested := _split_parenthetical_consortium(cleaned):
-            for p in nested:
-                _add(p)
-            continue
-        matched_split = False
-        for split_re in (c.org_punct_split_re, c.org_suffix_split_re, c.org_dash_split_re):
-            if split_re.search(cleaned):
-                sub_parts = split_re.split(cleaned)
-                clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
-                if len(clean_subs) > 1 and all(
-                    len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
-                    for sc in clean_subs
-                ):
-                    for sc in clean_subs:
-                        _add(sc)
-                    matched_split = True
-                    break
-        if matched_split:
-            continue
+            return
+        if depth < 4:
+            if nested := _split_parenthetical_consortium(cleaned):
+                for p in nested:
+                    _emit(p, depth + 1)
+                return
+            for split_re in (c.org_punct_split_re, c.org_suffix_split_re, c.org_dash_split_re):
+                if split_re.search(cleaned):
+                    sub_parts = split_re.split(cleaned)
+                    clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
+                    if len(clean_subs) > 1 and all(
+                        len(sc) >= 4 and c.entity_end_re.search(sc) and not is_junk_org(sc)
+                        for sc in clean_subs
+                    ):
+                        for sc in clean_subs:
+                            _emit(sc, depth + 1)
+                        return
         _add(cleaned)
+
+    for seg in c.winner_split_re.split(raw.strip()):
+        _emit(seg)
     return out
 
 
