@@ -23,6 +23,7 @@ from ..domain.notice_projection import (
     derive_project_effective_deadlines,
     effective_region_code,
     extract_search_metadata_fields,
+    has_junk_project_code,
     is_junk_project_code,
     resolve_effective_published_at,
     sanitize_published_at,
@@ -583,7 +584,7 @@ class Projection:
         ).scalar_one_or_none()
         if not isinstance(proj_content, dict):
             return None
-        if is_junk_project_code((proj_content.get("project_code") or {}).get("value")):
+        if has_junk_project_code(proj_content):
             return None
         try:
             proj_sources = _sources(conn, proj_content)

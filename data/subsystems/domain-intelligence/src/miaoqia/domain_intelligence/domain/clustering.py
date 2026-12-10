@@ -323,13 +323,15 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     """
     if target["fact_id"] == candidate["fact_id"]:
         return None
+    if target.get("scope") != candidate.get("scope"):
+        return None
 
     t_body = target.get("body_sha256")
     c_body = candidate.get("body_sha256")
     pub_days = _pub_days_diff(target.get("effective_pub_at"), candidate.get("effective_pub_at"))
 
-    # Tier 0: Exact normalized body SHA-256 (immune to scope classifier quirks when bytes match verbatim;
-    # national tier-4 aggregators bypass fallback-vs-buyer region asymmetry when buyer is compatible)
+    # Tier 0: Exact normalized body SHA-256 within identical scope;
+    # national tier-4 aggregators bypass fallback-vs-buyer region asymmetry when buyer is compatible.
     if t_body and c_body and t_body == c_body:
         is_national_agg = target.get("source_tier") == 4 or candidate.get("source_tier") == 4
         region_ok = region_compatible(
@@ -400,13 +402,38 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             if not (t_sub and c_sub and t_sub != c_sub):
                 return (2, "buyer_code_base", 0.94)
 
-    # Guard against merging two notices that carry conflicting high-entropy project codes in Tier 3!
+    # Guard against merging two notices that carry conflicting high-entropy project codes in Tier 3,
+    # except proven exact-title + compatible-buyer + compatible-region mirror pairs (cross-portal <=60d
+    # or same-source same-stage dual-code copies <=14d).
     if (
         target.get("code_high_entropy")
         and candidate.get("code_high_entropy")
         and t_code != c_code
         and target.get("code_base_norm") != candidate.get("code_base_norm")
     ):
+        t_core = target.get("core_title_norm") or ""
+        c_core = candidate.get("core_title_norm") or ""
+        exact_mirror_core = bool(t_core and t_core == c_core and len(t_core) >= 14)
+        cross_portal_mirror = bool(
+            target.get("source_id") != candidate.get("source_id")
+            and pub_days is not None
+            and pub_days <= 60.0
+        )
+        same_src_stage_mirror = bool(
+            target.get("source_id") == candidate.get("source_id")
+            and target.get("stage_bucket") == candidate.get("stage_bucket")
+            and pub_days is not None
+            and pub_days <= 14.0
+        )
+        if (
+            exact_mirror_core
+            and t_buyer
+            and c_buyer
+            and _buyers_compatible(t_buyer, c_buyer)
+            and region_compatible(target.get("region_code"), candidate.get("region_code"))
+            and (cross_portal_mirror or same_src_stage_mirror)
+        ):
+            return (3, "buyer_title_exact_dual_code", 0.91)
         return None
 
     # Tier 4: Amendment original_reference code or title match

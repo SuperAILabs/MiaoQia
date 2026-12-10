@@ -759,10 +759,10 @@ var (
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:单价|费率|下浮率|折扣率)\s*[：:]|单价\s*[0-9])`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
-	agencyAboutPrefixRe        = regexp.MustCompile(`^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|代理)(?:有限)?(?:责任)?公司关于`)
+	agencyAboutPrefixRe        = regexp.MustCompile(`^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理)(?:有限)?(?:责任)?公司关于`)
 	constructionAgencyRe       = regexp.MustCompile(`建设工程(?:咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)`)
 	designInstituteRe          = regexp.MustCompile(`(?:检验检测|检测|综合服务|事务服务|便民服务|政务服务|管理服务|技术服务|保障服务|卫生服务|服务)中心|设计(?:研究)?院`)
-	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检`)
+	pureEngServiceTitleRe      = regexp.MustCompile(`监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程勘察|勘察设计|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制|工程检测|工程测绘|测绘服务|可行性研究|可研|招标代理|项目管理服务|跟踪审计|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检|设计服务|设计咨询|项目设计|(?:工程|项目|标段|一期|二期|三期)[）)]?\s*设计(?:[/／、，,\s（(]|招标|采购|中标|成交|结果|候选人|合同|比选|竞争性|公开|邀请|询价|服务|标段|标包|$)|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务`)
 	packagedSoftwareGoodsRe    = regexp.MustCompile(`(?i)(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库)`)
 	customSoftwareDevRe        = regexp.MustCompile(`开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合`)
 	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工`)
@@ -1706,7 +1706,8 @@ var goodsSubjectCategories = map[string]bool{
 }
 
 func matchesWorksInferTitle(title string) bool {
-	return worksInferTitleRe.MatchString(constructionAgencyRe.ReplaceAllString(title, ""))
+	stripped := agencyAboutPrefixRe.ReplaceAllString(title, "")
+	return worksInferTitleRe.MatchString(constructionAgencyRe.ReplaceAllString(stripped, ""))
 }
 
 func normalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
@@ -1794,15 +1795,22 @@ func isPureGuardNotice(title string) bool {
 	return canon.IsPureGuardNotice(title, "")
 }
 
-func isNonMedicalEquipmentNotice(title string) bool {
+func isBlockedMedicalNotice(title string) bool {
 	return canon.IsNonMedicalEquipmentNotice(title)
+}
+
+func isBlockedOfficeSuppliesNotice(title string) bool {
+	return canon.IsBlockedOfficeSuppliesTitle(title)
 }
 
 func (f publicFactFields) hasCategory(code string) bool {
 	if (code == "security_weak_current" || code == "it_software") && isPureGuardNotice(f.Title.Value) {
 		return false
 	}
-	if code == "medical_equipment" && isNonMedicalEquipmentNotice(f.Title.Value) {
+	if code == "medical_equipment" && isBlockedMedicalNotice(f.Title.Value) {
+		return false
+	}
+	if code == "office_supplies" && isBlockedOfficeSuppliesNotice(f.Title.Value) {
 		return false
 	}
 	for _, sc := range f.SubjectCategories {
@@ -2308,12 +2316,14 @@ func uniqueCappedStrings(src []string, maxItems, maxBytes int) []string {
 func (f publicFactFields) categoryCodes() []string {
 	var codes []string
 	suppressGuard := isPureGuardNotice(f.Title.Value)
-	suppressNonMed := isNonMedicalEquipmentNotice(f.Title.Value)
+	suppressMed := isBlockedMedicalNotice(f.Title.Value)
+	suppressOffice := isBlockedOfficeSuppliesNotice(f.Title.Value)
 	appendCode := func(raw string) {
 		c := strings.TrimSpace(raw)
 		if c == "" ||
 			(suppressGuard && (c == "security_weak_current" || c == "it_software")) ||
-			(suppressNonMed && c == "medical_equipment") {
+			(suppressMed && c == "medical_equipment") ||
+			(suppressOffice && c == "office_supplies") {
 			return
 		}
 		codes = append(codes, c)

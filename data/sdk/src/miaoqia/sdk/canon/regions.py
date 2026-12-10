@@ -327,6 +327,34 @@ def effective_region_code(
     if code:
         if fallback and is_six_digits(code) and is_six_digits(fallback) and code[:2] != fallback[:2]:
             return fallback
+        if not fallback and is_six_digits(code):
+            title_code = resolve_region(title or "")
+            if title_code == "100000":
+                title_code = None
+            buyer_code = resolve_region(buyer_name or "") if (buyer_name and not is_central_soe_hq(buyer_name)) else None
+            if buyer_code == "100000":
+                buyer_code = None
+            owner_code = (
+                resolve_region(project_owner_name or "")
+                if (project_owner_name and not is_central_soe_hq(project_owner_name))
+                else None
+            )
+            if owner_code == "100000":
+                owner_code = None
+            if is_six_digits(title_code) and title_code[:2] != code[:2]:
+                code_corroborated = (
+                    (is_six_digits(buyer_code) and buyer_code[:2] == code[:2])
+                    or (is_six_digits(owner_code) and owner_code[:2] == code[:2])
+                )
+                if not code_corroborated:
+                    if (
+                        is_six_digits(buyer_code)
+                        and buyer_code[:2] == title_code[:2]
+                        and not buyer_code.endswith("0000")
+                        and title_code.endswith("0000")
+                    ):
+                        return buyer_code
+                    return title_code
         return code
     if fallback:
         return fallback

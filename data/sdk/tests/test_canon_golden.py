@@ -334,3 +334,62 @@ def test_regions_counties_defaults_uscc_and_junk_org():
     assert split_consortium_orgs("北京蓝波今朝科技\n有限公司") == ["北京蓝波今朝科技有限公司"]
     assert clean_org_name("甲科技有限公司\n乙科技有限公司") == ""
     assert is_junk_org("甲科技有限公司\n乙科技有限公司") is True
+
+    # Wave 14B: cross-province title/buyer corroboration & taxonomy precision
+    from miaoqia.sdk.canon import filter_blocked_categories
+
+    assert (
+        effective_region_code(
+            "440300",
+            source_id="national-public-resources",
+            buyer_name="南京市城市建设投资控股（集团）有限责任公司秦淮东河一期工程建设管理中心",
+            title="江苏省秦淮河防洪治理工程（南京市秦淮东河一期工程）施工7标",
+        )
+        == "320100"
+    )
+    assert (
+        effective_region_code(
+            "620000",
+            source_id="national-public-resources",
+            buyer_name="茂县住房和城乡建设局",
+            title="茂县某道路及排水改造工程招标公告",
+        )
+        == "513223"
+    )
+    assert (
+        effective_region_code(
+            "110000",
+            source_id="national-public-resources",
+            buyer_name="北京市财政局",
+            title="深圳迈瑞设备北京医院采购项目",
+        )
+        == "110000"
+    )
+    assert (
+        effective_region_code(
+            "650400",
+            source_id="national-public-resources",
+            buyer_name="吐鲁番市人民医院",
+            title="新疆维吾尔自治区吐鲁番市医疗设备采购",
+        )
+        == "650400"
+    )
+    assert filter_blocked_categories(["office_supplies"], "河南省司法厅2026年警服采购项目合同") == []
+    assert filter_blocked_categories(["office_supplies", "construction_engineering"], "盐边县中学校校园提升改造工程-合同公告") == [
+        "construction_engineering"
+    ]
+    assert filter_blocked_categories(
+        ["medical_equipment"],
+        "F1中国核建中核二二北京核工业医院核技术医学应用项目（一期）项目标识标牌服务常规采购变更公告",
+    ) == []
+    assert filter_blocked_categories(["medical_equipment"], "山西省民政厅机关竞争性磋商养老护理员培训结果公告") == []
+
+    for svc_title in (
+        "2027年土默特右旗高标准农田建设项目设计服务中标（成交）结果公告",
+        "澄迈县新兴中心渔港及基础设施建设项目（一期）设计中标候选人公示",
+        "彭州市城北片区老旧绿地系统生态修复提升项目设计/标段中标候选人公示",
+        "浙江东周工程咨询有限公司关于瑞安市2027-2029年度水利工程物业化管理项目的公开招标公告",
+        "浙江省建设工程设备招标有限公司关于杭州市公安局拱墅区分局拱墅区公务无人机服务平台运维项目的公开招标公告",
+    ):
+        assert normalize_procurement_category("works", svc_title) == "services", svc_title
+    assert normalize_procurement_category("works", "某高速公路项目设计施工总承包（EPC）") == "works"

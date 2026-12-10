@@ -106,12 +106,13 @@ def test_missing_and_conflicting_identity_never_merges(plane, kind, expected):
     assert status == expected
 
 
-@pytest.mark.parametrize("kind,expected", [("missing_code", "pending_project_code"), ("missing_buyer", "pending_buyer")])
+@pytest.mark.parametrize("kind,expected", [("short_title_missing_code", "pending_project_code"), ("missing_buyer", "pending_buyer")])
 def test_standalone_missing_identity_stays_pending(plane, kind, expected):
     _, award = _revisions(plane)
     facts = copy.deepcopy(list(award.facts))
-    if kind == "missing_code":
+    if kind == "short_title_missing_code":
         facts[0].pop("project_code")
+        facts[0]["title"]["value"] = "中标公告"
     else:
         facts[0].pop("buyer")
     notice = _materialize(plane, dataclasses.replace(award, facts=tuple(facts)))[0]
@@ -783,7 +784,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.1.0"
+    assert projects.RULE == "procurement-project@1.2.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -1531,5 +1532,220 @@ def test_wave13b_gz_water_four_lot_split_and_single_lot_guard(plane):
     assert projects._extract_subproject_stems([s1, s2]) == {}
     body_single = projects._build_project_body([s1, s2], "pp_" + "H" * 26)
     assert len(body_single["lots"]) == 1
+
+
+def test_wave14b_2a_safe_v2_title_key_and_late_code_upgrade(plane):
+    """Wave 14B: 2A-Safe-v2 pairwise-mints scope-isolated title:<scope>:<hash> pp_* for 2+ code-less notices,
+    keeps singletons unmaterialized, and adopts late formal project_code via append-only dom_project_key_aliases.
+    """
+    from miaoqia.kernel import ids
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1. Code-less Sichuan tender #1 arrives alone -> stays pending_project_code (no singleton pp_*)
+    t_f = copy.deepcopy(list(tender.facts))
+    t_f[0].pop("project_code", None)
+    t_f[0].pop("notice_code", None)
+    t_f[0]["title"]["value"] = "四川省茂县城区排水管网更新改造项目公开招标公告"
+    t_f[0]["buyer"]["name_raw"] = "茂县住房和城乡建设局"
+    t_f[0]["buyer"]["prov"] = prov
+    rev_t = dataclasses.replace(
+        tender,
+        id=ids.new("exr"),
+        source_id="sichuan-ggzy-construction",
+        source_key="sc-codeless-t1",
+        rights_tags=("public:sichuan-ggzy-construction",),
+        facts=tuple(t_f),
+    )
+    f_t = _materialize(plane, rev_t)[0]
+    assert _projects(plane) == ()
+
+    # 2. Code-less Sichuan candidate #2 arrives -> pairwise mints confirmed title:main:<sha16> pp_AAA linking both!
+    k_f = copy.deepcopy(list(tender.facts))
+    k_f[0].pop("project_code", None)
+    k_f[0].pop("notice_code", None)
+    k_f[0]["notice_type"] = "candidate"
+    k_f[0]["title"]["value"] = "四川省茂县城区排水管网更新改造项目中标候选人公示"
+    k_f[0]["buyer"]["name_raw"] = "茂县住房和城乡建设局"
+    k_f[0]["buyer"]["prov"] = prov
+    rev_k = dataclasses.replace(
+        tender,
+        id=ids.new("exr"),
+        source_id="sichuan-ggzy-construction",
+        source_key="sc-codeless-k1",
+        rights_tags=("public:sichuan-ggzy-construction",),
+        facts=tuple(k_f),
+    )
+    f_k = _materialize(plane, rev_k)[0]
+    projs_1 = _projects(plane)
+    assert len(projs_1) == 1
+    pp_id = projs_1[0]["id"]
+    assert "project_code" not in projs_1[0]
+    assert projs_1[0]["stage"] == "candidate_published"
+    assert set(projs_1[0]["notice_ids"]) == {f_t["id"], f_k["id"]}
+
+    # 3. Ancillary supervision code-less notices on the same project stay isolated in their own scope!
+    for idx, (nt, sk, ttl) in enumerate((
+        ("tender", "sc-codeless-sup-t", "四川省茂县城区排水管网更新改造项目监理招标公告"),
+        ("candidate", "sc-codeless-sup-k", "四川省茂县城区排水管网更新改造项目监理中标候选人公示"),
+    )):
+        s_f = copy.deepcopy(list(tender.facts))
+        s_f[0].pop("project_code", None)
+        s_f[0]["notice_type"] = nt
+        s_f[0]["title"]["value"] = ttl
+        s_f[0]["buyer"]["name_raw"] = "茂县住房和城乡建设局"
+        s_f[0]["buyer"]["prov"] = prov
+        rev_s = dataclasses.replace(
+            tender,
+            id=ids.new("exr"),
+            source_id="sichuan-ggzy-construction",
+            source_key=sk,
+            rights_tags=("public:sichuan-ggzy-construction",),
+            facts=tuple(s_f),
+        )
+        _materialize(plane, rev_s)
+    assert len(_projects(plane)) == 2
+
+    # 4. Later coded award arrives -> adopts pp_id via dom_project_key_aliases instead of minting a split pp_*!
+    a_f = copy.deepcopy(list(award.facts))
+    a_f[0]["title"]["value"] = "四川省茂县城区排水管网更新改造项目中标结果公告"
+    a_f[0]["buyer"]["name_raw"] = "茂县住房和城乡建设局"
+    a_f[0]["buyer"]["prov"] = prov
+    a_f[0]["project_code"] = {"value": "SC-MX-2026-088", "prov": prov}
+    rev_a = dataclasses.replace(
+        award,
+        id=ids.new("exr"),
+        source_id="sichuan-ggzy-construction",
+        source_key="sc-coded-a1",
+        rights_tags=("public:sichuan-ggzy-construction",),
+        facts=tuple(a_f),
+    )
+    f_a = _materialize(plane, rev_a)[0]
+
+    # 5. Subsequent contract with SC-MX-2026-088 resolves directly via dom_project_key_aliases!
+    c_f = copy.deepcopy(list(award.facts))
+    c_f[0]["notice_type"] = "contract"
+    c_f[0]["title"]["value"] = "四川省茂县城区排水管网更新改造项目合同公告"
+    c_f[0]["buyer"]["name_raw"] = "茂县住房和城乡建设局"
+    c_f[0]["buyer"]["prov"] = prov
+    c_f[0]["project_code"] = {"value": "SC-MX-2026-088", "prov": prov}
+    rev_c = dataclasses.replace(
+        award,
+        id=ids.new("exr"),
+        source_id="sichuan-ggzy-construction",
+        source_key="sc-coded-c1",
+        rights_tags=("public:sichuan-ggzy-construction",),
+        facts=tuple(c_f),
+    )
+    f_c = _materialize(plane, rev_c)[0]
+
+    projs_after = {p["id"]: p for p in _projects(plane)}
+    assert len(projs_after) == 2
+    main_pp = projs_after[pp_id]
+    assert set(main_pp["notice_ids"]) == {f_t["id"], f_k["id"], f_a["id"], f_c["id"]}
+    assert main_pp["project_code"]["value"] == "SC-MX-2026-088"
+    assert main_pp["stage"] == "contracted"
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        alias_pid = conn.execute(
+            text("SELECT project_id FROM dom_project_key_aliases WHERE project_code = 'SC-MX-2026-088'")
+        ).scalar_one()
+        assert alias_pid == pp_id
+        # Append-only immutability trigger rejects UPDATE and DELETE
+        for stmt in (
+            "UPDATE dom_project_key_aliases SET project_id = 'pp_other' WHERE project_code = 'SC-MX-2026-088'",
+            "DELETE FROM dom_project_key_aliases WHERE project_code = 'SC-MX-2026-088'",
+        ):
+            with pytest.raises(Exception):
+                with conn.begin_nested():
+                    conn.execute(text(stmt))
+
+
+def test_wave14b_migration_0008_upgrade_downgrade_roundtrip(pg_factory):
+    """Wave 14B: dom_project_key_aliases migration 0008 upgrades and downgrades cleanly."""
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    import psycopg
+    from miaoqia.kernel import db
+    from miaoqia.domain_intelligence import migrations as dom_migrations
+
+    dsns = pg_factory()
+    mig_dir = str(Path(next(iter(dom_migrations.__path__))).resolve())
+    db.migrate(dsns["owner"], mig_dir)
+    cfg = Config()
+    cfg.set_main_option("script_location", mig_dir)
+    cfg.set_main_option("sqlalchemy.url", dsns["owner"].replace("postgresql://", "postgresql+psycopg://"))
+
+    with psycopg.connect(dsns["owner"]) as conn:
+        assert conn.execute("SELECT to_regclass('public.dom_project_key_aliases')").fetchone()[0] == "dom_project_key_aliases"
+    command.downgrade(cfg, "0007")
+    with psycopg.connect(dsns["owner"]) as conn:
+        assert conn.execute("SELECT to_regclass('public.dom_project_key_aliases')").fetchone()[0] is None
+    command.upgrade(cfg, "0008")
+    with psycopg.connect(dsns["owner"]) as conn:
+        assert conn.execute("SELECT to_regclass('public.dom_project_key_aliases')").fetchone()[0] == "dom_project_key_aliases"
+
+
+def test_wave14b_terminated_subproject_stem_no_double_max_price_and_7lot_award_dedup(plane):
+    """Wave 14B: 攸县清水池 rebid+invite suffix normalizes cleanly (no 2-lot doubling) and repeated multi-winner lot tables count 1x."""
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    m_tender = {
+        "id": "ntc_" + "T" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "攸县第二水厂提质扩容项目—清水池建设工程项目竞争性磋商邀请公告（第二次）", "prov": prov},
+        "buyer": {"name_raw": "湖南攸州水务有限公司", "prov": prov},
+        "project_code": {"value": "JSJL-YX-2026-GC-026", "prov": prov},
+        "budget": {"value": "1500000", "currency": "CNY", "prov": prov},
+        "max_price": {"value": "1484465.55", "currency": "CNY", "prov": prov},
+        "published_at": {"value": "2026-12-06T16:00:00Z", "precision": "second", "prov": prov},
+        "observed_at": "2026-12-07T08:04:49Z",
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "攸县第二水厂提质扩容项目—清水池建设工程项目", "prov": prov},
+            "max_price": {"value": "1484465.55", "currency": "CNY", "prov": prov},
+        }],
+    }
+    m_term = {
+        "id": "ntc_" + "E" * 26,
+        "version": 1,
+        "notice_type": "termination",
+        "title": {"value": "攸县第二水厂提质扩容项目—清水池建设工程项目", "prov": prov},
+        "buyer": {"name_raw": "湖南攸州水务有限公司", "prov": prov},
+        "project_code": {"value": "JSJL-YX-2026-GC-026", "prov": prov},
+        "budget": {"value": "1500000", "currency": "CNY", "prov": prov},
+        "max_price": {"value": "1484465.55", "currency": "CNY", "prov": prov},
+        "published_at": {"value": "2026-12-06T16:00:00Z", "precision": "second", "prov": prov},
+        "observed_at": "2026-12-07T08:19:27Z",
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "清水池建设工程", "prov": prov},
+            "ending": {"ending_type": "terminated", "reason": {"value": "不足3家", "prov": prov}},
+        }],
+    }
+    assert projects._extract_subproject_stems([m_tender, m_term]) == {}
+    body = projects._build_project_body([m_tender, m_term], "pp_" + "Y" * 26)
+    assert body["budget"]["value"] == "1500000"
+    assert body["stage"] == "terminated"
+
+    # 7 package lots carrying the same multi-winner table must aggregate award_amount 1x (26784000, not 187488000)
+    shared_lots = [
+        {
+            "id": f"lot_01AAAAAAAAAAAAAAAAAAAAAA{idx}",
+            "lot_key": str(idx),
+            "award_amount": {"value": "26784000", "currency": "CNY", "prov": prov},
+            "winners": [
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": {"value": "5780000", "currency": "CNY", "prov": prov}, "bidder": {"name_raw": "神州交通工程集团有限公司", "prov": prov}},
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": {"value": "3700000", "currency": "CNY", "prov": prov}, "bidder": {"name_raw": "扬州远通交通工程有限公司", "prov": prov}},
+            ],
+        }
+        for idx in range(1, 8)
+    ]
+    dedup_amt = projects._pick_project_award_amount([], shared_lots)
+    assert dedup_amt is not None and dedup_amt["value"] == "26784000"
 
 

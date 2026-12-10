@@ -353,8 +353,81 @@ def extract_subproject_or_lot_token(code_norm: str | None, title: str | None) ->
     return None
 
 
+_JUNK_CORE_TITLE_SET = frozenset({
+    "项目概况",
+    "项目概况与询价范围",
+    "项目概况与招标范围",
+    "项目概况与采购范围",
+    "项目基本情况",
+    "基本情况",
+    "采购需求",
+    "采购项目需求",
+    "招标条件",
+    "招标范围",
+    "采购范围",
+    "询价范围",
+    "项目简介",
+    "公告内容",
+    "公告正文",
+    "正文",
+    "招标公告",
+    "采购公告",
+    "中标公告",
+    "成交公告",
+    "结果公告",
+    "中标结果公告",
+    "成交结果公告",
+    "中标候选人公示",
+    "变更公告",
+    "更正公告",
+    "澄清公告",
+    "流标公告",
+    "废标公告",
+    "终止公告",
+    "合同公告",
+    "验收公告",
+    "资格要求",
+    "供应商资格",
+    "投标人资格",
+    "申请人的资格要求",
+    "采购人信息",
+    "招标人信息",
+    "联系方式",
+    "项目联系方式",
+    "其他补充事宜",
+    "评标结果",
+    "中标信息",
+    "成交信息",
+})
+_JUNK_CORE_SECTION_PREFIX_RE = re.compile(
+    r"^(?:第?[一二三四五六七八九十0-9]{1,3}|[(（][一二三四五六七八九十0-9]{1,3}[)）])[、.．\s]*"
+    r"(?:项目概况|项目基本情况|基本情况|采购需求|采购项目需求|询价范围|招标范围|采购范围|招标条件|项目简介|公告内容|供应商资格|投标人资格|申请人的资格要求|采购人信息|招标人信息|联系方式|项目联系方式|附件|其他补充事宜|凡对本次采购提出询问|评标结果|中标信息|成交信息)"
+)
+_JUNK_CORE_NORM_PREFIX_RE = re.compile(
+    r"^[一二三四五六七八九十0-9]{1,3}"
+    r"(?:项目概况|项目基本情况|基本情况|采购需求|采购项目需求|询价范围|招标范围|采购范围|招标条件|项目简介|公告内容|资格要求|联系方式|其他补充事宜)"
+)
+
+
+def is_junk_core_title(title: str | None) -> bool:
+    """Return True when title is a boilerplate section heading or bare stage label unsuitable for matching."""
+    if not isinstance(title, str):
+        return True
+    raw = _canon.to_halfwidth_ascii(title).strip()
+    if not raw:
+        return True
+    if _JUNK_CORE_SECTION_PREFIX_RE.match(raw):
+        return True
+    compact_raw = _PUNCT_SPACE_RE.sub("", raw).lower()
+    if not compact_raw or compact_raw in _JUNK_CORE_TITLE_SET or _JUNK_CORE_NORM_PREFIX_RE.match(compact_raw):
+        return True
+    return False
+
+
 def normalize_core_title(title: str | None) -> str:
     """Normalize title stem by stripping portal tags, repeat markers, and procurement stage suffixes."""
+    if is_junk_core_title(title):
+        return ""
     s = _canon.to_halfwidth_ascii((title or "").strip())
     s = _CORE_TITLE_BRACKET_RE.sub("", s).strip()
     s = _CORE_TITLE_LEAD_RE.sub("", s).strip()
@@ -363,7 +436,11 @@ def normalize_core_title(title: str | None) -> str:
         if not nxt or nxt == s:
             break
         s = nxt
+    if is_junk_core_title(s):
+        return ""
     core = _PUNCT_SPACE_RE.sub("", s).lower()
+    if core in _JUNK_CORE_TITLE_SET or _JUNK_CORE_NORM_PREFIX_RE.match(core):
+        return ""
     return core
 
 
@@ -407,6 +484,7 @@ __all__ = [
     "classify_project_scope",
     "dice_3gram",
     "extract_subproject_or_lot_token",
+    "is_junk_core_title",
     "is_junk_project_code",
     "normalize_buyer_equiv_name",
     "normalize_core_title",

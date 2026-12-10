@@ -304,6 +304,32 @@ func IsPureGuardNotice(title, quote string) bool {
 	return true
 }
 
+// IsBlockedOfficeSuppliesTitle detects titles disqualified from office_supplies (e.g. uniforms/construction).
+func IsBlockedOfficeSuppliesTitle(title string) bool {
+	ensureInit()
+	if title == "" {
+		return false
+	}
+	spec, ok := taxSpecByCode["office_supplies"]
+	if !ok || len(spec.negRes) == 0 {
+		return false
+	}
+	negHit := false
+	for _, r := range spec.negRes {
+		if r.MatchString(title) {
+			negHit = true
+			break
+		}
+	}
+	if !negHit {
+		return false
+	}
+	if spec.negOverride != nil && spec.negOverride.MatchString(title) {
+		return false
+	}
+	return true
+}
+
 // FilterBlockedCategories filters out blocked categories using title guards.
 func FilterBlockedCategories(categories []string, title string) []string {
 	ensureInit()
@@ -321,6 +347,15 @@ func FilterBlockedCategories(categories []string, title string) []string {
 		filtered := out[:0]
 		for _, c := range out {
 			if c != "medical_equipment" {
+				filtered = append(filtered, c)
+			}
+		}
+		out = filtered
+	}
+	if IsBlockedOfficeSuppliesTitle(title) {
+		filtered := out[:0]
+		for _, c := range out {
+			if c != "office_supplies" {
 				filtered = append(filtered, c)
 			}
 		}
@@ -345,6 +380,9 @@ func ClassifyTitleSubjectCategories(title string) []string {
 			continue
 		}
 		if (spec.code == "security_weak_current" || spec.code == "it_software") && IsPureGuardNotice(text, "") {
+			continue
+		}
+		if spec.code == "office_supplies" && IsBlockedOfficeSuppliesTitle(text) {
 			continue
 		}
 		codes = append(codes, spec.code)

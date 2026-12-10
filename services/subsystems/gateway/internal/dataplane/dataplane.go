@@ -21,6 +21,7 @@ import (
 	"math/big"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1111,6 +1112,37 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 	return copied
 }
 
+func multiWinnerTableSignature(winners []any) (string, bool) {
+	if len(winners) < 2 {
+		return "", false
+	}
+	pairs := make([]string, 0, len(winners))
+	seen := make(map[string]bool, len(winners))
+	for _, entryRaw := range winners {
+		entry, ok := entryRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		leadName, _, hasNamed := normalizeBidRow(entry)
+		priceMap, okPrice := usableTotalPrice(entry)
+		valStr, _ := priceMap["value"].(string)
+		valStr = strings.TrimSpace(valStr)
+		if !hasNamed || !okPrice || valStr == "" {
+			continue
+		}
+		pair := leadName + "\x00" + valStr
+		if !seen[pair] {
+			seen[pair] = true
+			pairs = append(pairs, pair)
+		}
+	}
+	if len(pairs) < 2 {
+		return "", false
+	}
+	sort.Strings(pairs)
+	return strings.Join(pairs, "\x01"), true
+}
+
 func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	lots, _ := rawLots.([]any)
 	if len(lots) == 0 {
@@ -1119,6 +1151,7 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	var winners []any
 	winnerIdxByName := map[string]int{}
 	seenWinIDs := map[string]bool{}
+	seenMultiWinnerSigs := map[string]bool{}
 	var candidates []any
 	seenCandidates := map[string]bool{}
 	var lotAwards []map[string]any
@@ -1130,15 +1163,28 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			allLotsHaveMaxPrice = false
 			continue
 		}
+		dupMultiWinnerLot := false
 		if lotWinners, ok := lot["winners"].([]any); ok {
-			winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, dedupeSingleLotWinners(lotWinners))
+			dedupedLotWinners := dedupeSingleLotWinners(lotWinners)
+			if sig, isMulti := multiWinnerTableSignature(dedupedLotWinners); isMulti {
+				if seenMultiWinnerSigs[sig] {
+					dupMultiWinnerLot = true
+				} else {
+					seenMultiWinnerSigs[sig] = true
+				}
+			}
+			if !dupMultiWinnerLot {
+				winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, dedupedLotWinners)
+			}
 		}
 		if lotCandidates, ok := lot["candidates"].([]any); ok {
 			candidates = appendExpandedBidders(candidates, seenCandidates, lotCandidates, true)
 		}
-		if aw, ok := lot["award_amount"].(map[string]any); ok {
-			if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
-				lotAwards = append(lotAwards, aw)
+		if !dupMultiWinnerLot {
+			if aw, ok := lot["award_amount"].(map[string]any); ok {
+				if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
+					lotAwards = append(lotAwards, aw)
+				}
 			}
 		}
 		if mp, ok := lot["max_price"].(map[string]any); ok {

@@ -247,6 +247,21 @@ def is_pure_guard_notice(title: str | None, quote: str = "") -> bool:
     return True
 
 
+def is_blocked_office_supplies_title(title: str | None, quote: str = "") -> bool:
+    t = title or ""
+    if not t:
+        return False
+    spec = _compiled().spec_by_code.get("office_supplies")
+    if spec is None or not spec.neg_res:
+        return False
+    if not any(p.search(t) for p in spec.neg_res):
+        return False
+    if spec.neg_override_re is not None:
+        if spec.neg_override_re.search(t) or (quote and spec.neg_override_re.search(quote)):
+            return False
+    return True
+
+
 def filter_blocked_categories(categories: list[str] | tuple[str, ...], title: str | None) -> list[str]:
     out = list(categories)
     t = title or ""
@@ -254,6 +269,8 @@ def filter_blocked_categories(categories: list[str] | tuple[str, ...], title: st
         out = [c for c in out if c not in ("security_weak_current", "it_software")]
     if is_non_medical_equipment_notice(t):
         out = [c for c in out if c != "medical_equipment"]
+    if is_blocked_office_supplies_title(t):
+        out = [c for c in out if c != "office_supplies"]
     return out
 
 
@@ -269,6 +286,8 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
             continue
         if spec.code in ("security_weak_current", "it_software") and is_pure_guard_notice(text):
             continue
+        if spec.code == "office_supplies" and is_blocked_office_supplies_title(text):
+            continue
         codes.append(spec.code)
         if len(codes) >= 3:
             break
@@ -282,6 +301,8 @@ _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"|运行维护|运维服务|系统运维|信息化运维|无人机运维|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
     r"|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁"
     r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
+    r"|设计服务|设计咨询|项目设计|(?:工程|项目|标段|一期|二期|三期)[）)]?\s*设计(?:[/／、，,\s（(]|招标|采购|中标|成交|结果|候选人|合同|比选|竞争性|公开|邀请|询价|服务|标段|标包|$)"
+    r"|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务"
 )
 _WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
     r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工"
@@ -302,7 +323,7 @@ _WORKS_INFER_TITLE_RE = re.compile(
     r"|提升改造|配套提升|美化工程|养护工程|实验室改造|项目施工"
 )
 _AGENCY_ABOUT_PREFIX_RE = re.compile(
-    r"^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|代理)(?:有限)?(?:责任)?公司关于"
+    r"^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理)(?:有限)?(?:责任)?公司关于"
 )
 _PACKAGED_SOFTWARE_GOODS_RE = re.compile(
     r"(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库)",
@@ -368,7 +389,8 @@ def normalize_procurement_category(
         return cat
     if is_pure_eng_svc:
         return "services"
-    if _WORKS_INFER_TITLE_RE.search(t):
+    t_work = _AGENCY_ABOUT_PREFIX_RE.sub("", t)
+    if _WORKS_INFER_TITLE_RE.search(t_work):
         return "works"
     if is_packaged_sw:
         return "goods"

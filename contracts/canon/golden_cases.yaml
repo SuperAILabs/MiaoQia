@@ -287,3 +287,11 @@ taxonomy:
   - {id: tx_034, op: classify_title, title: "智慧安防视频监控及校园保安门禁系统采购", expected: ["security_weak_current"]}
   - {id: tx_035, op: classify_title, title: "医院住院部装修改造及建筑工程施工", expected: ["construction_engineering"]}
   - {id: tx_036, op: classify_title, title: "医院手术室净化工程施工总承包项目", expected: ["construction_engineering"]}
+  - {id: tx_037, op: classify_title, title: "F1中国核建中核二二北京核工业医院核技术医学应用项目（一期）项目标识标牌服务常规采购变更公告", expected: []}
+  - {id: tx_038, op: classify_title, title: "山西省民政厅机关竞争性磋商养老护理员培训结果公告", expected: []}
+  - {id: tx_039, op: classify_title, title: "深圳市宝安区空海医院荧光定量PCR仪等一批采购项目（A）招标公告", expected: ["medical_equipment"]}
+  - {id: tx_040, op: classify_title, title: "河南省司法厅2026年警服采购项目合同", expected: []}
+  - {id: tx_041, op: classify_title, title: "盐边县中学校校园提升改造工程-合同公告", expected: []}
+  - {id: tx_042, op: classify_title, title: "某市财政局办公用品及打印纸采购项目", expected: ["office_supplies"]}
+  - {id: tx_043, op: classify_title, title: "中国电信2026年智算超节点（N系列）集群设备集中采购项目招标公告", expected: ["it_software"]}
+  - {id: tx_044, op: classify_title, title: "中国移动2026年至2027年（一年期）RoCE交换机（大规模集群）集中采购项目", expected: ["it_software"]}

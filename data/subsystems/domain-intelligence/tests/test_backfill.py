@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.1.0"
+    assert projects.RULE == "procurement-project@1.2.0"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.1.0"
+    assert first["rule"] == "procurement-project@1.2.0"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -340,7 +340,7 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane):
     tender, award = _revisions(plane)
     prov = tender.facts[0]["title"]["prov"]
 
-    # 1. Same-source award sibling missing project_code arrives first (no project exists yet -> pending_project_code).
+    # 1. Same-source award sibling missing project_code arrives first (singleton code-less -> pending_project_code).
     a_f = copy.deepcopy(list(award.facts))
     a_f[0].pop("project_code", None)
     a_f[0].pop("notice_code", None)
@@ -369,7 +369,7 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane):
     assert proj_before["stage"] == "candidate_published"
 
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
-        # Simulate pre-1.1.0 unlinked resolution row so relink must bump on RULE 1.1.0
+        # Simulate pre-1.2.0 unlinked resolution row so relink must bump on RULE 1.2.0
         conn.execute(text("""
             INSERT INTO dom_notice_link_resolutions (notice_id, notice_version, rule_version, project_id, status, reason)
             VALUES (:n, 1, 'procurement-project@1.0.0', NULL, 'pending_project_code', '{}'::jsonb)
@@ -384,12 +384,12 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane):
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = relink_pending_notices(plane[1], reader, batch_size=10)
 
-    assert summary["rule"] == "procurement-project@1.1.0"
+    assert summary["rule"] == "procurement-project@1.2.0"
     assert summary["confirmed"] >= 1
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         st, pid, reason = conn.execute(text("""
             SELECT status, project_id, reason FROM dom_notice_link_resolutions
-            WHERE notice_id = :n AND rule_version = 'procurement-project@1.1.0'
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.2.0'
         """), {"n": aid}).one()
         assert st == "confirmed" and pid == proj_before["id"]
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"

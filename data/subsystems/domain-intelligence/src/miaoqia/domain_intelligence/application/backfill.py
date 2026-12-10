@@ -9,7 +9,7 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 
 from .source import validate_source
-from ..domain.notice_projection import is_junk_project_code
+from ..domain.notice_projection import has_junk_project_code
 from ..domain.versions import META
 from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
@@ -243,7 +243,7 @@ def _sorted_project_members(members: list[dict]) -> list[dict]:
 
 
 def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> tuple[bool, dict | None]:
-    if not members or is_junk_project_code((prev.get("project_code") or {}).get("value")):
+    if not members or has_junk_project_code(prev):
         return False, None
     ordered = _sorted_project_members(members)
     _, round_members = _active_round_members_for(ordered)
@@ -258,7 +258,6 @@ def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> 
     if not (
         isinstance((new_body.get("title") or {}).get("value"), str)
         and isinstance(new_body.get("buyer"), dict)
-        and isinstance(new_body.get("project_code"), dict)
     ):
         return False, None
     old_body = {k: v for k, v in prev.items() if k not in META}

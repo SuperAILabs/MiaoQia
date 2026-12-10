@@ -485,6 +485,35 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 		if fallback != "" && IsSixDigits(code) && IsSixDigits(fallback) && code[:2] != fallback[:2] {
 			return fallback
 		}
+		if fallback == "" && IsSixDigits(code) {
+			titleCode := ResolveRegion(hints.Title)
+			if titleCode == "100000" {
+				titleCode = ""
+			}
+			buyerCode := ""
+			if strings.TrimSpace(hints.BuyerName) != "" && !IsCentralSOEHQ(hints.BuyerName) {
+				if bc := ResolveRegion(hints.BuyerName); bc != "100000" {
+					buyerCode = bc
+				}
+			}
+			ownerCode := ""
+			if strings.TrimSpace(hints.ProjectOwnerName) != "" && !IsCentralSOEHQ(hints.ProjectOwnerName) {
+				if oc := ResolveRegion(hints.ProjectOwnerName); oc != "100000" {
+					ownerCode = oc
+				}
+			}
+			if IsSixDigits(titleCode) && titleCode[:2] != code[:2] {
+				codeCorroborated := (IsSixDigits(buyerCode) && buyerCode[:2] == code[:2]) ||
+					(IsSixDigits(ownerCode) && ownerCode[:2] == code[:2])
+				if !codeCorroborated {
+					if IsSixDigits(buyerCode) && buyerCode[:2] == titleCode[:2] &&
+						!strings.HasSuffix(buyerCode, "0000") && strings.HasSuffix(titleCode, "0000") {
+						return buyerCode
+					}
+					return titleCode
+				}
+			}
+		}
 		return code
 	}
 	if fallback != "" {

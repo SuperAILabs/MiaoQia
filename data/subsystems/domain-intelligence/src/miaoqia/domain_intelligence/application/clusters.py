@@ -9,15 +9,18 @@ import re
 from sqlalchemy import Connection, text
 
 from miaoqia.kernel import ids
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import normalize_buyer_equiv_name, region_compatible, simhash_hamming
 
 from ..domain.clustering import (
+    _buyers_compatible,
     _extract_sequence_batch_token,
     build_canonical_key_record,
     elect_cluster_representatives,
     evaluate_cluster_match,
     has_hard_cluster_conflict,
 )
+from ..domain.notice_projection import _cny_decimal
 
 log = logging.getLogger("miaoqia.domain_intelligence.clusters")
 
@@ -65,6 +68,8 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
     elected = elect_cluster_representatives(members, all_sources)
     member_cnt = len(members)
     has_he = any(bool(m["code_high_entropy"]) for m in members)
+    scopes = {m["scope"] for m in members if m.get("scope")}
+    single_scope = next(iter(scopes)) if len(scopes) == 1 else None
     conn.execute(
         text("""
             UPDATE dom_project_clusters
@@ -72,6 +77,7 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
                 has_high_entropy_code = :he,
                 rep_fact_id = :rep,
                 cluster_stage = :st,
+                scope = COALESCE(:sc, scope),
                 updated_at = now()
             WHERE cluster_id = :cid
         """),
@@ -80,6 +86,7 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
             "he": has_he,
             "rep": elected["rep_fact_id"],
             "st": elected["cluster_stage"],
+            "sc": single_scope,
             "cid": cluster_id,
         },
     )
@@ -261,6 +268,37 @@ def _log_cluster_event(
     )
 
 
+def _extract_multi_winner_table_sig(fact: dict) -> frozenset[tuple[str, str]] | None:
+    """Return canonical {(winner_name, cny_price)} set when a notice carries >=2 priced winners (full-project table)."""
+    pairs: set[tuple[str, str]] = set()
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for br in lot.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            if (
+                br.get("stage") != "award"
+                or br.get("is_winner") is False
+                or br.get("result_kind") == "framework_shortlist"
+                or br.get("price_kind") != "total"
+            ):
+                continue
+            bidder = br.get("bidder")
+            raw_name = (bidder.get("name_raw") or "").strip() if isinstance(bidder, dict) else ""
+            if not raw_name:
+                continue
+            clean_name = _canon.clean_org_name(raw_name) or raw_name
+            pdec = _cny_decimal(br.get("price"))
+            if pdec is None or pdec <= 0:
+                continue
+            s = format(pdec.normalize(), "f")
+            if "." in s:
+                s = s.rstrip("0").rstrip(".") or "0"
+            pairs.add((clean_name, s))
+    return frozenset(pairs) if len(pairs) >= 2 else None
+
+
 def cluster_notice(
     conn: Connection,
     fact: dict,
@@ -351,16 +389,47 @@ def cluster_notice(
 
     candidates = _load_candidates(conn, rec)
     matched: list[tuple[dict, tuple[int, str, float]]] = []
+    self_multi_sig: frozenset[tuple[str, str]] | None = None
+    self_multi_sig_loaded = False
     for cand in candidates:
         ev = evaluate_cluster_match(rec, cand)
+        if (
+            ev is None
+            and rec["notice_type"] == "award"
+            and cand.get("notice_type") == "award"
+            and cand.get("source_id") == rec["source_id"]
+            and cand.get("scope") == rec["scope"]
+            and rec.get("code_high_entropy")
+            and cand.get("code_high_entropy")
+            and rec.get("code_norm")
+            and rec["code_norm"] == cand.get("code_norm")
+            and rec.get("subproject_token")
+            and cand.get("subproject_token")
+            and rec["subproject_token"] != cand["subproject_token"]
+            and simhash_hamming(int(rec["body_simhash"]), int(cand["body_simhash"])) <= 8
+            and _buyers_compatible(rec.get("buyer_equiv_key"), cand.get("buyer_equiv_key"))
+        ):
+            if not self_multi_sig_loaded:
+                self_multi_sig = _extract_multi_winner_table_sig(fact)
+                self_multi_sig_loaded = True
+            if self_multi_sig is not None:
+                cand_content = conn.execute(
+                    text("SELECT content FROM dom_fact_versions WHERE fact_id = :fid AND version = :ver"),
+                    {"fid": cand["fact_id"], "ver": int(cand["fact_version"])},
+                ).scalar_one_or_none()
+                if isinstance(cand_content, dict):
+                    cand_sig = _extract_multi_winner_table_sig(cand_content)
+                    if cand_sig == self_multi_sig:
+                        ev = (0, "same_source_repeated_award_table", 0.99)
         if (
             project_id
             and cand.get("project_id") == project_id
             and rec["scope"] == cand.get("scope")
             and not has_hard_cluster_conflict(rec, cand)
         ):
-            if ev is None or ev[0] > 2:
-                ev = (2, "same_project_id", 1.0)
+            same_pid_tier = 2 if (rec.get("code_norm") or cand.get("code_norm")) else 3
+            if ev is None or ev[0] > same_pid_tier:
+                ev = (same_pid_tier, "same_project_id", 1.0 if same_pid_tier == 2 else 0.96)
         if ev is not None:
             matched.append((cand, ev))
 
@@ -373,7 +442,8 @@ def cluster_notice(
         and ev[0] == 0
         and c["stage_bucket"] == rec["stage_bucket"]
         and (
-            c["body_sha256"] == rec["body_sha256"]
+            ev[1] == "same_source_repeated_award_table"
+            or c["body_sha256"] == rec["body_sha256"]
             or (
                 simhash_hamming(int(c["body_simhash"]), int(rec["body_simhash"])) <= 2
                 and c["core_title_norm"]
@@ -522,13 +592,14 @@ def cluster_notice(
                 by_cluster.pop(cid, None)
 
     all_cids_cand = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
+    cluster_scopes: dict[str, set[str]] = {}
     cluster_usccs: dict[str, set[str]] = {}
     cluster_seqs: dict[str, set[str]] = {}
     cluster_he_codes: dict[str, set[str]] = {}
     if all_cids_cand:
         for r in conn.execute(
             text("""
-                SELECT m.cluster_id, k.fact_id, k.buyer_equiv_key, k.core_title_norm, k.code_norm, k.code_high_entropy
+                SELECT m.cluster_id, k.fact_id, k.scope, k.buyer_equiv_key, k.core_title_norm, k.code_norm, k.code_high_entropy
                 FROM dom_project_cluster_members m
                 JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                 WHERE m.cluster_id = ANY(:cids)
@@ -538,6 +609,8 @@ def cluster_notice(
             if r["fact_id"] == fact_id:
                 continue
             cid = r["cluster_id"]
+            if sc_m := r["scope"]:
+                cluster_scopes.setdefault(cid, set()).add(sc_m)
             bq_m = r["buyer_equiv_key"]
             if isinstance(bq_m, str) and bq_m.startswith("uscc:"):
                 cluster_usccs.setdefault(cid, set()).add(bq_m)
@@ -547,9 +620,13 @@ def cluster_notice(
                 cluster_he_codes.setdefault(cid, set()).add(r["code_norm"])
 
     bq = rec.get("buyer_equiv_key")
+    rec_scope = rec["scope"]
     rec_uscc = bq if isinstance(bq, str) and bq.startswith("uscc:") else None
     rec_seq = _extract_sequence_batch_token(rec.get("core_title_norm"))
     rec_he_code = rec.get("code_norm") if rec.get("code_high_entropy") and rec.get("code_norm") else None
+    if by_cluster:
+        for bad_cid in [cid for cid in by_cluster if (scs := cluster_scopes.get(cid)) and any(s != rec_scope for s in scs)]:
+            by_cluster.pop(bad_cid, None)
     if by_cluster and rec_uscc is not None:
         for bad_cid in [cid for cid in by_cluster if (us := cluster_usccs.get(cid)) and any(u != rec_uscc for u in us)]:
             by_cluster.pop(bad_cid, None)
@@ -565,6 +642,7 @@ def cluster_notice(
 
     detached_from_self: str | None = None
     if existing_self and existing_self not in by_cluster:
+        self_scope_bad = bool((scs := cluster_scopes.get(existing_self)) and any(s != rec_scope for s in scs))
         self_uscc_bad = bool(
             rec_uscc is not None
             and (us := cluster_usccs.get(existing_self))
@@ -576,7 +654,7 @@ def cluster_notice(
             and any(s != rec_seq for s in sqs)
             and not (rec_he_code and rec_he_code in cluster_he_codes.get(existing_self, set()))
         )
-        if self_uscc_bad or self_seq_bad:
+        if self_scope_bad or self_uscc_bad or self_seq_bad:
             detached_from_self = existing_self
             conn.execute(
                 text("DELETE FROM dom_project_cluster_members WHERE fact_id = :fid AND cluster_id = :cid"),
@@ -731,6 +809,7 @@ def cluster_notice(
         }
 
     # Transitive merges of any other matched clusters into target_cid
+    target_scopes = set(cluster_scopes.get(target_cid, ())) | {rec_scope}
     target_usccs = set(cluster_usccs.get(target_cid, ()))
     if rec_uscc:
         target_usccs.add(rec_uscc)
@@ -748,6 +827,13 @@ def cluster_notice(
             continue
         other_row = cluster_rows.get(other_cid)
         if other_row is None:
+            continue
+        if other_cid == existing_self and not cluster_scopes.get(existing_self):
+            continue
+        other_scopes = set(cluster_scopes.get(other_cid, ())) | {other_row["scope"]}
+        if len(target_scopes | other_scopes) > 1 or target_row["scope"] != other_row["scope"]:
+            if other_cid == existing_self:
+                blocked_existing_self = True
             continue
         other_usccs = cluster_usccs.get(other_cid, set())
         if target_usccs and other_usccs and len(target_usccs | other_usccs) > 1:
@@ -783,8 +869,6 @@ def cluster_notice(
             if other_cid == existing_self:
                 blocked_existing_self = True
             continue
-        if target_row["scope"] != other_row["scope"] and tier_other != 0:
-            continue
         conn.execute(
             text("UPDATE dom_project_cluster_members SET cluster_id = :target WHERE cluster_id = :other"),
             {"target": target_cid, "other": other_cid},
@@ -793,6 +877,7 @@ def cluster_notice(
         merged_away.add(other_cid)
         running_count = combined_count
         target_has_he = pair_he
+        target_scopes |= other_scopes
         target_usccs |= other_usccs
         target_seqs |= other_seqs
         target_he_codes |= other_he_codes
@@ -969,7 +1054,13 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
         return True
     sub1 = a.get("subproject_token")
     sub2 = b.get("subproject_token")
-    if sub1 and sub2 and sub1 != sub2:
+    if (
+        sub1
+        and sub2
+        and sub1 != sub2
+        and a.get("match_rule") != "same_source_repeated_award_table"
+        and b.get("match_rule") != "same_source_repeated_award_table"
+    ):
         if sub1.startswith("XM") or sub2.startswith("XM") or not has_whole_project_parent:
             return True
     return False
@@ -978,7 +1069,8 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
 def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
     rows = conn.execute(
         text("""
-            SELECT m.cluster_id, k.fact_id, k.scope, k.subproject_token,
+            SELECT m.cluster_id, m.match_rule, m.is_content_dup,
+                   k.fact_id, k.scope, k.subproject_token,
                    k.core_title_norm, k.code_norm, k.code_high_entropy, k.buyer_equiv_key
             FROM dom_project_cluster_members m
             JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id

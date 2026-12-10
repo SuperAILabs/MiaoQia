@@ -169,3 +169,35 @@ def test_find_region_span_priority_and_verbatim_provenance():
     assert resolve_region("财政部政府采购项目") == "100000"
     assert resolve_region("国家电网有限公司") == "100000"
     assert resolve_region("国家电网安徽省电力公司") == "340000"
+
+    # Wave 14B: skip bidder historical performance tables & qualification sections in find_region_span
+    html_perf = """
+    <h1>江苏省秦淮河防洪治理工程（南京市秦淮东河一期工程）施工7标中标候选人公示</h1>
+    <p>招标人：南京市城市建设投资控股（集团）有限责任公司</p>
+    <table>
+      <tr><td>第一名</td><td>资审业绩</td><td>合同名称</td><td>深圳抽水蓄能电站土建工程</td></tr>
+      <tr><td></td><td></td><td>项目地点</td><td>深圳市东北部的盐田区和龙岗区内</td></tr>
+      <tr><td></td><td></td><td>竣工时间</td><td>2020年06月15日</td></tr>
+    </table>
+    """
+    doc_perf = Document(html_to_document(html_perf, SNP))
+    assert find_region_span(doc_perf, buyer_span=doc_perf.find_labeled(["招标人"])) is None
+    html_site_then_perf = """
+    <h1>XX基础设施工程招标公告</h1>
+    <p>建设地点：南京市</p>
+    <h2>二、投标人资格要求</h2>
+    <p>项目地点：深圳市</p>
+    """
+    doc_site = Document(html_to_document(html_site_then_perf, SNP))
+    site_sp = find_region_span(doc_site)
+    assert site_sp is not None and site_sp.text == "南京市"
+    html_perf_then_site = """
+    <h1>XX基础设施工程招标公告</h1>
+    <h2>二、企业类似业绩要求</h2>
+    <p>项目地点：深圳市</p>
+    <h2>三、项目基本情况</h2>
+    <p>建设地点：南京市</p>
+    """
+    doc_after = Document(html_to_document(html_perf_then_site, SNP))
+    after_sp = find_region_span(doc_after)
+    assert after_sp is not None and after_sp.text == "南京市"

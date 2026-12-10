@@ -1088,6 +1088,43 @@ func TestSummarySectionWinnersAndAwardAmount(t *testing.T) {
 	if priceMap, _ := wDup[0].(map[string]any)["price"].(map[string]any); priceMap == nil || priceMap["value"] != "147691737.47" {
 		t.Fatalf("expected non-doubled 1x winner price 147691737.47, got %+v", wDup[0])
 	}
+
+	// Wave 14B: 7 package lots carrying the same 5-winner project table must NOT inflate winners or award_amount 7x.
+	f.tamper = func(_ map[string]any, resp map[string]any) {
+		fact, _ := resp["fact"].(map[string]any)
+		if fact == nil || fact["id"] != pp {
+			return
+		}
+		fact["stage"] = "awarded"
+		delete(fact, "award_amount")
+		lots7 := make([]any, 0, 7)
+		for i := 1; i <= 7; i++ {
+			lots7 = append(lots7, map[string]any{
+				"id":           fmt.Sprintf("lot_01AAAAAAAAAAAAAAAAAAAAAA%d", i),
+				"lot_key":      fmt.Sprintf("%d", i),
+				"award_amount": map[string]any{"value": "26784000", "currency": "CNY"},
+				"winners": []any{
+					map[string]any{"id": fmt.Sprintf("bdr_a_%d", i), "stage": "award", "is_winner": true, "price_kind": "total", "price": map[string]any{"value": "5780000", "currency": "CNY"}, "bidder": map[string]any{"name_raw": "神州交通工程集团有限公司"}},
+					map[string]any{"id": fmt.Sprintf("bdr_b_%d", i), "stage": "award", "is_winner": true, "price_kind": "total", "price": map[string]any{"value": "3700000", "currency": "CNY"}, "bidder": map[string]any{"name_raw": "扬州远通交通工程有限公司"}},
+				},
+			})
+		}
+		fact["lots"] = lots7
+	}
+	s7Lot, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(s7Lot.Items) != 1 {
+		t.Fatalf("wave14b 7-lot repeated winner summary failed: %+v err=%v", s7Lot, err)
+	}
+	if aw, _ := s7Lot.Items[0]["award_amount"].(map[string]any); aw == nil || aw["value"] != "26784000" {
+		t.Fatalf("expected 1x award_amount=26784000, got %+v", s7Lot.Items[0]["award_amount"])
+	}
+	w7Lot, _ := s7Lot.Items[0]["winners"].([]any)
+	if len(w7Lot) != 2 {
+		t.Fatalf("expected 2 winners, got %+v", w7Lot)
+	}
+	if p0, _ := w7Lot[0].(map[string]any)["price"].(map[string]any); p0 == nil || p0["value"] != "5780000" {
+		t.Fatalf("expected non-inflated 1x winner[0] price 5780000 (not 7x 40460000), got %+v", w7Lot[0])
+	}
 }
 
 func TestReadNoticeWhitelistAndProjectID(t *testing.T) {

@@ -795,7 +795,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             }
 
         if section in ("won_history", "procured_history"):
-            history_items: list[dict] = []
+            best_by_cluster: dict[str, tuple[tuple, dict]] = {}
             seen_facts: set[str] = set()
             for m in verified_mentions:
                 if m.fact_id in seen_facts:
@@ -815,7 +815,24 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 for opt_k in ("procurement_project_id", "published_at", "region", "budget_cny", "award_amount_cny", "effective_amount_cny", "categories"):
                     if opt_k in fmeta and fmeta[opt_k] is not None:
                         entry[opt_k] = fmeta[opt_k]
-                history_items.append(entry)
+                dedup_key = fmeta.get("cluster_id") or m.fact_id
+                rank = (
+                    0 if fmeta.get("is_content_dup") else 1,
+                    1 if entry["role"] in ("winner", "buyer") else 0,
+                    1 if (
+                        entry.get("award_amount_cny") is not None
+                        or entry.get("budget_cny") is not None
+                        or entry.get("effective_amount_cny") is not None
+                    ) else 0,
+                    int(fmeta.get("completeness_score") or 0),
+                    -int(fmeta.get("source_tier") or 3),
+                    entry.get("published_at") or entry["observed_at"],
+                    entry["notice_id"],
+                )
+                prev_best = best_by_cluster.get(dedup_key)
+                if prev_best is None or rank > prev_best[0]:
+                    best_by_cluster[dedup_key] = (rank, entry)
+            history_items = [pair[1] for pair in best_by_cluster.values()]
             history_items.sort(
                 key=lambda it: (it.get("published_at") or it["observed_at"], it["observed_at"], it["notice_id"]),
                 reverse=True,
@@ -862,31 +879,52 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         if section == "statistics":
             distinct_facts: set[str] = set()
             role_facts: dict[str, set[str]] = {}
-            reg_counts: dict[str, int] = {}
-            cat_counts: dict[str, int] = {}
-            seen_fact_meta: set[str] = set()
-            total_award = 0.0
-            total_budget = 0.0
+            role_clusters: dict[str, set[str]] = {}
+            best_cluster_meta: dict[str, tuple[tuple, dict]] = {}
+            won_by_cluster: dict[str, tuple[tuple, float]] = {}
+            proc_by_cluster: dict[str, tuple[tuple, float]] = {}
             min_obs = None
             max_obs = None
             for m in verified_mentions:
                 distinct_facts.add(m.fact_id)
+                fmeta = fact_map[m.fact_id]
+                cid = fmeta.get("cluster_id") or m.fact_id
                 role_facts.setdefault(m.role, set()).add(m.fact_id)
+                role_clusters.setdefault(m.role, set()).add(cid)
                 if min_obs is None or m.observed_at < min_obs:
                     min_obs = m.observed_at
                 if max_obs is None or m.observed_at > max_obs:
                     max_obs = m.observed_at
-                if m.fact_id not in seen_fact_meta:
-                    seen_fact_meta.add(m.fact_id)
-                    fmeta = fact_map[m.fact_id]
-                    if r_code := fmeta.get("region"):
-                        reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
-                    for c_code in fmeta.get("categories") or ():
-                        cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
-                    if m.role in _WON_HISTORY_ROLES and isinstance(fmeta.get("award_amount_cny"), (int, float)):
-                        total_award += float(fmeta["award_amount_cny"])
-                    elif m.role in _PROCURED_HISTORY_ROLES and isinstance(fmeta.get("budget_cny"), (int, float)):
-                        total_budget += float(fmeta["budget_cny"])
+                meta_rank = (
+                    0 if fmeta.get("is_content_dup") else 1,
+                    int(fmeta.get("completeness_score") or 0),
+                    -int(fmeta.get("source_tier") or 3),
+                )
+                prev_meta = best_cluster_meta.get(cid)
+                if prev_meta is None or meta_rank > prev_meta[0]:
+                    best_cluster_meta[cid] = (meta_rank, fmeta)
+                if m.role in _WON_HISTORY_ROLES and isinstance(fmeta.get("award_amount_cny"), (int, float)):
+                    val = float(fmeta["award_amount_cny"])
+                    val_rank = (*meta_rank, val)
+                    prev_w = won_by_cluster.get(cid)
+                    if prev_w is None or val_rank > prev_w[0]:
+                        won_by_cluster[cid] = (val_rank, val)
+                elif m.role in _PROCURED_HISTORY_ROLES and isinstance(fmeta.get("budget_cny"), (int, float)):
+                    val = float(fmeta["budget_cny"])
+                    val_rank = (*meta_rank, val)
+                    prev_p = proc_by_cluster.get(cid)
+                    if prev_p is None or val_rank > prev_p[0]:
+                        proc_by_cluster[cid] = (val_rank, val)
+
+            reg_counts: dict[str, int] = {}
+            cat_counts: dict[str, int] = {}
+            for _, fmeta in best_cluster_meta.values():
+                if r_code := fmeta.get("region"):
+                    reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
+                for c_code in fmeta.get("categories") or ():
+                    cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
+            total_award = sum(val for _, val in won_by_cluster.values())
+            total_budget = sum(val for _, val in proc_by_cluster.values())
 
             all_sources_admitted = bool(
                 profile is not None
@@ -919,17 +957,22 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     min_obs = profile.first_seen_at
                     max_obs = profile.last_seen_at
 
+            dup_winner_collapsed = max(0, len(role_facts.get("winner", set())) - len(role_clusters.get("winner", set())))
+            dup_buyer_collapsed = max(0, len(role_facts.get("buyer", set())) - len(role_clusters.get("buyer", set())))
+            award_count = max(len(role_clusters.get("winner", set())), int(award_count) - dup_winner_collapsed)
+            buyer_count = max(len(role_clusters.get("buyer", set())), int(buyer_count) - dup_buyer_collapsed)
+
             stats_obj: dict = {
                 "mention_count": int(mention_count),
                 "distinct_notice_count": len(distinct_facts),
                 "award_count": int(award_count),
                 "buyer_count": int(buyer_count),
-                "agency_count": len(role_facts.get("agency", set())),
-                "candidate_count": len(role_facts.get("candidate", set())),
-                "supplier_count": len(role_facts.get("supplier", set())),
+                "agency_count": len(role_clusters.get("agency", set())),
+                "candidate_count": len(role_clusters.get("candidate", set())),
+                "supplier_count": len(role_clusters.get("supplier", set())),
                 "total_award_cny": round(total_award, 2),
                 "total_budget_cny": round(total_budget, 2),
-                "roles_breakdown": {r: len(fids) for r, fids in sorted(role_facts.items())},
+                "roles_breakdown": {r: len(cids) for r, cids in sorted(role_clusters.items())},
                 "top_regions": [k for k, _ in sorted(reg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
                 "top_categories": [k for k, _ in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
             }

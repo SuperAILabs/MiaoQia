@@ -402,6 +402,22 @@ def _safe_project_code(obj: object) -> str | None:
     return cleaned
 
 
+def has_junk_project_code(obj: object) -> bool:
+    """Return True ONLY when project_code.value is present and non-empty AND fails is_junk_project_code.
+
+    Valid code-less 2A-Safe-v2 projects omit project_code and return False.
+    """
+    if not isinstance(obj, dict):
+        return False
+    pc = obj.get("project_code")
+    if not isinstance(pc, dict):
+        return False
+    raw = pc.get("value")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    return is_junk_project_code(raw)
+
+
 def _normalize_org_text(text: str) -> str:
     return _canon.clean_org_name(text)
 

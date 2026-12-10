@@ -359,3 +359,42 @@ func TestWave13DResidualOrgCleanAndSplitParity(t *testing.T) {
 		t.Errorf("IsJunkOrg(stacked multi-orgs) = false, want true")
 	}
 }
+
+func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
+	if got := EffectiveRegionCodeWithHints("440300", "", []string{"public:national-public-resources"}, RegionHints{
+		BuyerName: "南京市城市建设投资控股（集团）有限责任公司秦淮东河一期工程建设管理中心",
+		Title:     "江苏省秦淮河防洪治理工程（南京市秦淮东河一期工程）施工7标",
+	}); got != "320100" {
+		t.Errorf("Qinhuai Nanjing override = %q, want 320100", got)
+	}
+	if got := EffectiveRegionCodeWithHints("620000", "", []string{"public:national-public-resources"}, RegionHints{
+		BuyerName: "茂县住房和城乡建设局",
+		Title:     "茂县某道路及排水改造工程招标公告",
+	}); got != "513223" {
+		t.Errorf("Maoxian override = %q, want 513223", got)
+	}
+	if got := EffectiveRegionCodeWithHints("110000", "", []string{"public:national-public-resources"}, RegionHints{
+		BuyerName: "北京市财政局",
+		Title:     "深圳迈瑞设备北京医院采购项目",
+	}); got != "110000" {
+		t.Errorf("corroborated Beijing kept = %q, want 110000", got)
+	}
+	if got := EffectiveRegionCodeWithHints("650400", "", []string{"public:national-public-resources"}, RegionHints{
+		BuyerName: "吐鲁番市人民医院",
+		Title:     "新疆维吾尔自治区吐鲁番市医疗设备采购",
+	}); got != "650400" {
+		t.Errorf("Turpan corroborated = %q, want 650400", got)
+	}
+	if got := FilterBlockedCategories([]string{"office_supplies"}, "河南省司法厅2026年警服采购项目合同"); len(got) != 0 {
+		t.Errorf("FilterBlockedCategories(uniform) = %v, want empty", got)
+	}
+	if got := FilterBlockedCategories([]string{"office_supplies", "construction_engineering"}, "盐边县中学校校园提升改造工程-合同公告"); !slices.Equal(got, []string{"construction_engineering"}) {
+		t.Errorf("FilterBlockedCategories(campus works) = %v, want [construction_engineering]", got)
+	}
+	if got := FilterBlockedCategories([]string{"medical_equipment"}, "F1中国核建中核二二北京核工业医院核技术医学应用项目（一期）项目标识标牌服务常规采购变更公告"); len(got) != 0 {
+		t.Errorf("FilterBlockedCategories(hospital signage) = %v, want empty", got)
+	}
+	if got := FilterBlockedCategories([]string{"medical_equipment"}, "山西省民政厅机关竞争性磋商养老护理员培训结果公告"); len(got) != 0 {
+		t.Errorf("FilterBlockedCategories(elderly care) = %v, want empty", got)
+	}
+}

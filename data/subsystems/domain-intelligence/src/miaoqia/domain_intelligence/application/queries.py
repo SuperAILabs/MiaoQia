@@ -19,6 +19,7 @@ from ..domain.notice_projection import (
     derive_project_effective_deadlines,
     effective_region_code,
     extract_search_metadata_fields,
+    has_junk_project_code,
     is_junk_project_code,
     resolve_effective_published_at,
     sanitize_published_at,
@@ -364,7 +365,7 @@ class Queries:
             for notice_id, project_id, content in rows:
                 if not isinstance(content, dict) or content.get("classification") != "public":
                     continue
-                if is_junk_project_code((content.get("project_code") or {}).get("value")):
+                if has_junk_project_code(content):
                     continue
                 proj_rights = set(content.get("rights_tags") or ())
                 if not proj_rights or not proj_rights <= notice_rights.get(notice_id, set()):
@@ -464,7 +465,7 @@ class Queries:
             ).scalar_one_or_none()
         if not isinstance(project, dict) or project.get("classification") != "public":
             return None
-        if is_junk_project_code((project.get("project_code") or {}).get("value")):
+        if has_junk_project_code(project):
             return None
 
         if self._collect_requirements is not None:
@@ -723,6 +724,10 @@ class Queries:
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+            has_clusters = (
+                conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+                and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None
+            )
             cur_cols = (
                 "c.project_id, c.published_at AS cur_published_at, "
                 "c.published_at_source AS cur_pub_src, c.published_at_estimated AS cur_pub_est, "
@@ -732,9 +737,21 @@ class Queries:
                 "CAST(NULL AS text) AS cur_pub_src, CAST(NULL AS boolean) AS cur_pub_est, "
                 "CAST(NULL AS timestamptz) AS cur_first_obs"
             )
+            cluster_cols = (
+                ", pcm.cluster_id, nck.source_tier, nck.is_content_dup, nck.completeness_score"
+                if has_clusters
+                else ", CAST(NULL AS text) AS cluster_id, CAST(NULL AS smallint) AS source_tier, "
+                "CAST(NULL AS boolean) AS is_content_dup, CAST(NULL AS smallint) AS completeness_score"
+            )
             cur_join = (
                 "LEFT JOIN dom_proc_notices_current c ON c.fact_id = df.id AND c.current_version = dv.version"
                 if has_cur
+                else ""
+            )
+            cluster_join = (
+                "LEFT JOIN dom_project_cluster_members pcm ON pcm.fact_id = df.id "
+                "LEFT JOIN dom_notice_canonical_keys nck ON nck.fact_id = df.id"
+                if has_clusters
                 else ""
             )
             rows = conn.execute(
@@ -745,10 +762,12 @@ class Queries:
                     )
                     SELECT df.id AS fact_id, df.source_id, dv.version AS fact_version, dv.recorded_at, dv.content,
                            {cur_cols}
+                           {cluster_cols}
                     FROM targets t
                     JOIN dom_facts df ON df.id = t.fact_id
                     JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = t.fact_version
                     {cur_join}
+                    {cluster_join}
                     WHERE df.info_domain = 'INF-PROC'
                       AND df.object_type = 'tendering.notice'
                       AND df.source_id = ANY(:sources)
@@ -822,6 +841,14 @@ class Queries:
                 item["categories"] = list(cats)
             if brands := extracted.get("brands"):
                 item["brands"] = list(brands)
+            if isinstance(row.get("cluster_id"), str) and row["cluster_id"]:
+                item["cluster_id"] = row["cluster_id"]
+            if row.get("source_tier") is not None:
+                item["source_tier"] = int(row["source_tier"])
+            if row.get("is_content_dup") is not None:
+                item["is_content_dup"] = bool(row["is_content_dup"])
+            if row.get("completeness_score") is not None:
+                item["completeness_score"] = int(row["completeness_score"])
             out[fid] = item
         return out
 

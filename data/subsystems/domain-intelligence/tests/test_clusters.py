@@ -1265,3 +1265,153 @@ def test_wave13e_split_conflicting_clusters_and_project_id_guard(plane):
     with reqctx.use(reqctx.service("test")):
         res_keep = split_conflicting_clusters(plane[1], dry_run=True)
         assert res_keep["conflicting_clusters_found"] == 0
+
+
+def test_wave14b_cross_scope_tier0_junk_title_dual_code_and_repeated_table_dedup(plane):
+    import copy
+    import dataclasses
+    from miaoqia.domain_intelligence.application.clusters import cluster_notice, split_conflicting_clusters
+    from miaoqia.domain_intelligence.domain.clustering import build_canonical_key_record, evaluate_cluster_match
+    from miaoqia.kernel import ids
+
+    # 1. Pure domain: identical body_sha256 MUST NOT merge across different scope; junk title core is None.
+    r_main = build_canonical_key_record(
+        {
+            "id": "ntc_" + "A" * 26,
+            "notice_type": "tender",
+            "title": {"value": "某智慧园区一期工程监理招标公告"},
+            "buyer": {"name_raw": "合肥市某建投公司"},
+            "location": {"code": "340100"},
+            "observed_at": "2026-11-01T08:00:00Z",
+        },
+        source_id="anhui-ggzy-construction",
+    )
+    r_sup = dict(r_main)
+    r_sup["fact_id"] = "ntc_" + "B" * 26
+    r_main_diff = dict(r_sup)
+    r_main_diff["scope"] = "main"
+    assert r_main["scope"] == "ancillary:supervision"
+    assert evaluate_cluster_match(r_main, r_main_diff) is None
+
+    r_junk = build_canonical_key_record(
+        {
+            "id": "ntc_" + "C" * 26,
+            "notice_type": "tender",
+            "title": {"value": "一、项目概况与询价范围"},
+            "buyer": {"name_raw": "合肥市某建投公司"},
+            "observed_at": "2026-11-01T08:00:00Z",
+        },
+        source_id="anhui-ggzy-construction",
+    )
+    assert r_junk["core_title_norm"] is None and r_junk["title_stem_len"] == 0
+
+    tender, award = _revisions(plane)
+    prov = tender.facts[0]["title"]["prov"]
+
+    # 2. Cross-portal dual-code exact-title mirror (shenzhen-ggzy + national-public-resources)
+    sz_rev = _clone_rev(
+        award,
+        source_id="shenzhen-ggzy",
+        source_key="sz-mirror-1",
+        title="2026年深圳市社会工作综合管理服务平台软件开发服务项目中标（成交）结果公告",
+        project_code="SZDL2026001234",
+        buyer_name="深圳市民政局",
+        buyer_uscc="11440300007541234X",
+        region_code="440300",
+        published_at="2026-12-08T03:10:00Z",
+    )
+    nat_rev = _clone_rev(
+        award,
+        source_id="national-public-resources",
+        source_key="nat-mirror-1",
+        title="2026年深圳市社会工作综合管理服务平台软件开发服务项目中标（成交）结果公告",
+        project_code="440300202600099881",
+        buyer_name="深圳市民政局",
+        buyer_uscc="11440300007541234X",
+        region_code="440300",
+        published_at="2026-12-08T06:00:00Z",
+    )
+    f_sz = _materialize(plane, sz_rev)[0]
+    f_nat = _materialize(plane, nat_rev)[0]
+
+    # Same-source dual-code duplicate (Fengxian Police style)
+    fx1 = _clone_rev(
+        tender,
+        source_id="shanghai-government-procurement",
+        source_key="fx-1",
+        title="上海市奉贤区政府采购2026-131—上海市公安局移动办案应用奉贤分局配套建设项目 的竞争性磋商公告",
+        project_code="310120000261201100001-XM001",
+        buyer_name="上海市公安局奉贤分局(本部)",
+        buyer_uscc=None,
+        region_code="310120",
+        published_at="2026-12-08T08:00:00Z",
+    )
+    fx2 = _clone_rev(
+        tender,
+        source_id="shanghai-government-procurement",
+        source_key="fx-2",
+        title="上海市奉贤区政府采购2026-131—上海市公安局移动办案应用奉贤分局配套建设项目 的竞争性磋商公告",
+        project_code="ZCY2026-SH-99887766",
+        buyer_name="上海市公安局奉贤分局(本部)",
+        buyer_uscc=None,
+        region_code="310120",
+        published_at="2026-12-09T08:00:00Z",
+    )
+    f_fx1 = _materialize(plane, fx1)[0]
+    f_fx2 = _materialize(plane, fx2)[0]
+
+    # 3. Repeated multi-winner table across 3 package notices -> collapses to 1 cluster, 2 content dups
+    pkg_facts = []
+    shared_winners = [
+        {
+            "id": "bdr_" + "A" * 26,
+            "stage": "award",
+            "is_winner": True,
+            "bidder": {"name_raw": "神州交通工程集团有限公司", "prov": prov},
+            "price": {"value": "5780000", "currency": "CNY", "prov": prov},
+            "price_kind": "total",
+        },
+        {
+            "id": "bdr_" + "B" * 26,
+            "stage": "award",
+            "is_winner": True,
+            "bidder": {"name_raw": "扬州远通交通工程有限公司", "prov": prov},
+            "price": {"value": "3700000", "currency": "CNY", "prov": prov},
+            "price_kind": "total",
+        },
+    ]
+    for idx in (1, 2, 3):
+        a_list = copy.deepcopy(list(award.facts))
+        a_list[0]["title"] = {**a_list[0]["title"], "value": f"扬州市公安局2026年和2027年交通安全设施建设维护项目中标公告采购包{idx}"}
+        a_list[0]["project_code"] = {**a_list[0]["project_code"], "value": "JSZC-321000-ZYCG-G2026-0017"}
+        a_list[0]["buyer"] = {"name_raw": "扬州市公安局本级", "prov": prov}
+        a_list[0]["location"] = {"code": "321000", "name_raw": "扬州市", "prov": prov}
+        a_list[0]["lots"] = [{"lot_key": str(idx), "bid_results": copy.deepcopy(shared_winners)}]
+        rev_p = dataclasses.replace(
+            award,
+            id=ids.new("exr"),
+            source_id="jiangsu-ggzy-construction",
+            source_key=f"yz-pkg-{idx}",
+            rights_tags=("public:jiangsu-ggzy-construction",),
+            facts=tuple(a_list),
+        )
+        pkg_facts.append(_materialize(plane, rev_p)[0])
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rows = {
+            r["fact_id"]: r
+            for r in conn.execute(
+                text("SELECT fact_id, cluster_id, match_rule, is_content_dup FROM dom_project_cluster_members")
+            ).mappings().all()
+        }
+        assert rows[f_sz["id"]]["cluster_id"] == rows[f_nat["id"]]["cluster_id"]
+        assert rows[f_fx1["id"]]["cluster_id"] == rows[f_fx2["id"]]["cluster_id"]
+        pkg_cids = {rows[f["id"]]["cluster_id"] for f in pkg_facts}
+        assert len(pkg_cids) == 1
+        assert sum(1 for f in pkg_facts if rows[f["id"]]["is_content_dup"]) == 2
+        assert sum(1 for f in pkg_facts if rows[f["id"]]["match_rule"] == "same_source_repeated_award_table") == 2
+
+    with reqctx.use(reqctx.service("test")):
+        res_split = split_conflicting_clusters(plane[1], dry_run=False)
+        assert res_split["conflicting_clusters_found"] == 0
+        assert res_split["remaining_conflicting_clusters"] == 0

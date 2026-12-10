@@ -7,6 +7,7 @@ from miaoqia.sdk.fingerprint import (
     classify_project_scope,
     dice_3gram,
     extract_subproject_or_lot_token,
+    is_junk_core_title,
     is_junk_project_code,
     normalize_buyer_equiv_name,
     normalize_core_title,
@@ -129,3 +130,8 @@ def test_core_title_buyer_token_dice_and_region_compatibility():
     assert region_compatible("320100", "440100") is False
     assert region_compatible("100000", "320100", allow_central_cross_province=False) is False
     assert region_compatible("100000", "320100", allow_central_cross_province=True) is True
+
+    # Wave 14B: junk boilerplate section headings return empty core title
+    for junk_title in ("一、项目概况与询价范围", "2. 采购需求", "项目基本情况", "中标公告"):
+        assert is_junk_core_title(junk_title) is True, junk_title
+        assert normalize_core_title(junk_title) == "", junk_title

@@ -3182,3 +3182,50 @@ func TestWave14AApeosModelBrandDisambiguationAndWriteAliasParity(t *testing.T) {
 		t.Fatalf("expected contractModelFact.brandQueryMatches(富士施乐) on contract item model to match %v", contractModelFact.brands())
 	}
 }
+
+func TestWave14BTaxonomyWorksServicesAndBlockedCategories(t *testing.T) {
+	for _, tc := range []struct {
+		rawCat string
+		title  string
+		want   string
+	}{
+		{"works", "2027年土默特右旗高标准农田建设项目设计服务中标（成交）结果公告", "services"},
+		{"works", "澄迈县新兴中心渔港及基础设施建设项目（一期）设计中标候选人公示", "services"},
+		{"works", "彭州市城北片区老旧绿地系统生态修复提升项目设计/标段中标候选人公示", "services"},
+		{"works", "浙江东周工程咨询有限公司关于瑞安市2027-2029年度水利工程物业化管理项目的公开招标公告", "services"},
+		{"works", "浙江省建设工程设备招标有限公司关于杭州市公安局拱墅区分局拱墅区公务无人机服务平台运维项目的公开招标公告", "services"},
+		{"", "浙江省建设工程设备招标有限公司关于XX信息系统运维项目", "services"},
+		{"", "浙江省建设工程设备招标有限公司关于XX医疗设备采购项目", "goods"},
+		{"works", "某高速公路项目设计施工总承包（EPC）", "works"},
+	} {
+		if got := normalizeProcurementCategory(tc.rawCat, tc.title, nil); got != tc.want {
+			t.Errorf("normalizeProcurementCategory(%q, %q) = %q, want %q", tc.rawCat, tc.title, got, tc.want)
+		}
+	}
+
+	var uniformFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"contract",
+		"title":{"value":"河南省司法厅2026年警服采购项目合同"},
+		"subject_categories":[{"category":{"code":"office_supplies"}}]
+	}`), &uniformFact); err != nil {
+		t.Fatal(err)
+	}
+	if uniformFact.hasCategory("office_supplies") || len(uniformFact.categoryCodes()) != 0 {
+		t.Fatalf("expected uniform contract NOT to carry office_supplies, got %v", uniformFact.categoryCodes())
+	}
+
+	var elderlyFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:test"],"notice_type":"award",
+		"title":{"value":"山西省民政厅机关竞争性磋商养老护理员培训结果公告"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}},{"category":{"code":"it_software"}}]
+	}`), &elderlyFact); err != nil {
+		t.Fatal(err)
+	}
+	if elderlyFact.hasCategory("medical_equipment") || !slices.Equal(elderlyFact.categoryCodes(), []string{"it_software"}) {
+		t.Fatalf("expected elderly care NOT to carry medical_equipment, got %v", elderlyFact.categoryCodes())
+	}
+}

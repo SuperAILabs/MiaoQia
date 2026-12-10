@@ -10,6 +10,7 @@ from miaoqia.domain_intelligence.api import FactRead, Page
 from miaoqia.domain_intelligence.application.read_transport import ReadAuthorization, admitted_display, routes
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.internal_http import Problem
+from test_facts import plane  # noqa: F401
 
 
 GROUP = SourceInput("fixture", ("public:fixture",))
@@ -817,3 +818,184 @@ def test_org_lookup_and_dossier_unambiguous_consolidation_and_fail_closed():
         assert hist_revoked.payload["org_id"] == n_id
         assert "uscc" not in hist_revoked.payload
         assert [it["notice_id"] for it in hist_revoked.payload["history_items"]] == [n_n]
+
+
+def test_wave14b_org_dossier_dedups_cross_portal_cluster_mirrors():
+    """Wave 14B: org dossier won_history & statistics collapse cross-portal cluster mirrors 1x while preserving fail-closed revocation."""
+    t0 = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+    org_id = "org_01JDDDDDDDDDDDDDDDDDDDDD01"
+    uscc_val = "91510000123456789X"
+    name = "四川路桥建设集团股份有限公司"
+    pk = f"uscc:{uscc_val}"
+    n_prov = "ntc_01JDDDDDDDDDDDDDDDDDDD01"
+    n_nat = "ntc_01JDDDDDDDDDDDDDDDDDDD02"
+    n_distinct = "ntc_01JDDDDDDDDDDDDDDDDDDD03"
+    ev = "ev_01JDDDDDDDDDDDDDDDDDDDD01"
+
+    profile = _FakeOrgProfile(
+        profile_key=pk,
+        identity_basis="uscc",
+        display_name=name,
+        name_norm=name,
+        uscc=uscc_val,
+        source_coverage="public_procurement_notice",
+        mention_count=3,
+        award_count=3,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id=org_id,
+    )
+    mentions = [
+        _FakeOrgMention(n_prov, 1, "sichuan-ggzy-construction", "winner", name, name, uscc_val, ev, "/lots/0/bid_results/0/bidder", t0, t0),
+        _FakeOrgMention(n_nat, 1, "national-public-resources", "winner", name, name, uscc_val, ev, "/lots/0/bid_results/0/bidder", t0, t0),
+        _FakeOrgMention(n_distinct, 1, "sichuan-ggzy-construction", "winner", name, name, uscc_val, ev, "/lots/0/bid_results/0/bidder", t0, t0),
+    ]
+    facts_obj = _OrgFacts({
+        n_prov: {
+            "source_id": "sichuan-ggzy-construction",
+            "recorded_at": t0,
+            "dto": {
+                "title": "茂县排水工程中标结果公告",
+                "notice_type": "award",
+                "published_at": "2026-12-01T08:00:00Z",
+                "region": "513223",
+                "award_amount_cny": 1000000.0,
+                "categories": ["works"],
+                "cluster_id": "pcl_01JEEEEEEEEEEEEEEEEEEEEE01",
+                "source_tier": 2,
+                "is_content_dup": False,
+                "completeness_score": 90,
+            },
+        },
+        n_nat: {
+            "source_id": "national-public-resources",
+            "recorded_at": t0,
+            "dto": {
+                "title": "茂县排水工程中标结果公告",
+                "notice_type": "award",
+                "published_at": "2026-12-01T08:00:00Z",
+                "region": "513223",
+                "award_amount_cny": 1000000.0,
+                "categories": ["works"],
+                "cluster_id": "pcl_01JEEEEEEEEEEEEEEEEEEEEE01",
+                "source_tier": 4,
+                "is_content_dup": False,
+                "completeness_score": 70,
+            },
+        },
+        n_distinct: {
+            "source_id": "sichuan-ggzy-construction",
+            "recorded_at": t0,
+            "dto": {
+                "title": "成都市道路改造工程中标结果公告",
+                "notice_type": "award",
+                "published_at": "2026-12-01T09:00:00Z",
+                "region": "510100",
+                "award_amount_cny": 500000.0,
+                "categories": ["works"],
+                "cluster_id": "pcl_01JEEEEEEEEEEEEEEEEEEEEE02",
+                "source_tier": 2,
+                "is_content_dup": False,
+                "completeness_score": 90,
+            },
+        },
+    })
+    reader = _FakeOrgProfiles(
+        [profile],
+        {pk: {"sichuan-ggzy-construction", "national-public-resources"}},
+        {pk: mentions},
+        {},
+    )
+    denied: set[str] = set()
+
+    def admit(op, inputs, deadline):
+        for i in inputs:
+            if i["source_id"] in denied:
+                raise PermissionError(f"denied {i['source_id']}")
+        return lambda rem: None
+
+    handlers = routes(
+        facts_obj,
+        Evidence(),
+        admit=admit,
+        evidence_groups=lambda ref, deadline: INPUTS,
+        org_profiles=reader,
+    )
+    get_dossier = handlers["/internal/v1/data/get-organization-dossier"][1]
+    basis = {"view": "current", "recorded_cutoff": None}
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        # 1. Cross-portal mirror pair collapses to provincial Tier-2 primary + distinct project = 2 items (1.5M CNY, not 2.5M)
+        hist = get_dossier({"org_id": org_id, "basis": basis, "section": "won_history"}, 10.0)
+        ids_out = [it["notice_id"] for it in hist.payload["history_items"]]
+        assert ids_out == [n_distinct, n_prov]
+
+        stats = get_dossier({"org_id": org_id, "basis": basis, "section": "statistics"}, 10.0)
+        st = stats.payload["statistics"]
+        assert st["award_count"] == 2
+        assert st["total_award_cny"] == 1500000.0
+        assert st["roles_breakdown"]["winner"] == 2
+        assert st["distinct_notice_count"] == 3
+
+        # 2. Revoking provincial source still keeps the national mirror visible (1 item, 1.0M) with no leaked source!
+        denied.add("sichuan-ggzy-construction")
+        hist_nat = get_dossier({"org_id": org_id, "basis": basis, "section": "won_history"}, 10.0)
+        assert [it["notice_id"] for it in hist_nat.payload["history_items"]] == [n_nat]
+        assert hist_nat.payload["rights_tags"] == ["public:national-public-resources"]
+        st_nat = get_dossier({"org_id": org_id, "basis": basis, "section": "statistics"}, 10.0).payload["statistics"]
+        assert st_nat["award_count"] == 1
+        assert st_nat["total_award_cny"] == 1000000.0
+
+        # 3. Revoking both sources fails closed to None!
+        denied.add("national-public-resources")
+        assert get_dossier({"org_id": org_id, "basis": basis, "section": "summary"}, 10.0).payload is None
+        hist_none = get_dossier({"org_id": org_id, "basis": basis, "section": "won_history"}, 10.0)
+        assert hist_none.payload is None
+
+
+def test_wave14b_queries_org_mention_facts_batch_attaches_cluster_meta(plane):
+    """Wave 14B: real-PG org_mention_facts_batch attaches cluster_id, source_tier, is_content_dup, completeness_score."""
+    from pathlib import Path
+    import dataclasses
+    from miaoqia import domain_intelligence
+    from miaoqia.domain_intelligence.application.clusters import cluster_notice
+    from miaoqia.evidence.replay import corpus_artifact
+
+    corpus_dir = Path(__file__).resolve().parents[4] / "packs/information_domains/procurement/corpus/official-building-award-20261026"
+    art_a = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id="sichuan-ggzy-construction",
+        source_key="w14b-omb-1",
+        rights_tags=("public:sichuan-ggzy-construction",),
+    )
+    art_b = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id="national-public-resources",
+        source_key="w14b-omb-2",
+        rights_tags=("public:national-public-resources",),
+    )
+    with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+        ra = plane[2].ingest(conn, art_a).revisions[0]
+        rb = plane[2].ingest(conn, art_b).revisions[0]
+    rev_a = plane[3].extractions.revision(ra)
+    rev_b = plane[3].extractions.revision(rb)
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        [fa] = plane[3].materialize(conn, rev_a)
+        [fb] = plane[3].materialize(conn, rev_b)
+        ca = cluster_notice(conn, fa, source_id="sichuan-ggzy-construction")
+        cb = cluster_notice(conn, fb, source_id="national-public-resources")
+    assert ca["cluster_id"] == cb["cluster_id"]
+
+    q = domain_intelligence.queries(plane[1], allowed=lambda tags, purpose: True)
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="org_dossier")):
+        batch = q.org_mention_facts_batch(
+            [(fa["id"], fa["version"]), (fb["id"], fb["version"])],
+            allowed_sources={"sichuan-ggzy-construction", "national-public-resources"},
+        )
+    assert batch[fa["id"]]["cluster_id"] == ca["cluster_id"]
+    assert batch[fb["id"]]["cluster_id"] == ca["cluster_id"]
+    assert int(batch[fa["id"]]["source_tier"]) < int(batch[fb["id"]]["source_tier"])
+    assert "is_content_dup" in batch[fa["id"]]
+    assert "completeness_score" in batch[fa["id"]]

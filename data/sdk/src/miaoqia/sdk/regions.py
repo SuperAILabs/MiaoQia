@@ -5,13 +5,15 @@ canonical bundle (`miaoqia.sdk.canon`) compiled from `contracts/canon/regions.ya
 """
 from __future__ import annotations
 
+import re
+
 from .canon import load_bundle
 from .canon.regions import (
     find_region_match_span,
     is_central_soe_hq,
     resolve_region,
 )
-from .document import Document, Span
+from .document import Document, SEP, Span, TextUnit, _ATTACHMENT_DEFER_RE, _trim
 
 _REGIONS = load_bundle()["regions"]
 PROVINCES: dict[str, str] = dict(_REGIONS["provinces"])
@@ -19,6 +21,16 @@ CITIES: dict[str, str] = dict(_REGIONS["cities"])
 COUNTIES: dict[str, str] = dict(_REGIONS["counties"])
 REGION_CODES: dict[str, str] = {**PROVINCES, **CITIES, **COUNTIES}
 LOCATION_LABELS: list[str] = list(_REGIONS["location_labels"])
+
+_PERF_TABLE_CUE_RE = re.compile(
+    r"资审业绩|评分业绩|企业业绩|类似业绩|历史业绩|投标人业绩|项目负责人业绩|主要业绩|业绩情况|业绩表|类似项目业绩|获奖情况|获奖名称|竣工时间|开工时间|资格预审得分"
+)
+_PERF_SECTION_HEADING_RE = re.compile(
+    r"(?:资审业绩|评分业绩|企业业绩|类似业绩|历史业绩|投标人业绩|项目负责人业绩|主要业绩|业绩证明|业绩要求|资格要求|资质要求|投标人资格|供应商资格|类似项目业绩)"
+)
+_MAJOR_SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]{1,3}\s*[、.．]|[0-9]{1,2}\s*[、.．]|（[一二三四五六七八九十0-9]{1,2}）|\([一二三四五六七八九十0-9]{1,2}\))"
+)
 
 __all__ = [
     "CITIES",
@@ -31,6 +43,111 @@ __all__ = [
     "find_title_region_span",
     "resolve_region",
 ]
+
+
+def _is_perf_table(block: dict) -> bool:
+    if block.get("kind") != "table":
+        return False
+    joined = " ".join(
+        str(cell.get("text") or "")
+        for row in block.get("rows") or ()
+        for cell in row
+        if isinstance(cell, dict)
+    )
+    return bool(_PERF_TABLE_CUE_RE.search(joined))
+
+
+def _filtered_location_blocks(doc: Document) -> list[dict]:
+    eligible: list[dict] = []
+    in_perf_section = False
+    for b in doc.blocks:
+        if b.get("kind") == "table":
+            if in_perf_section or _is_perf_table(b):
+                continue
+            eligible.append(b)
+            continue
+        txt = b.get("text") or ""
+        if _PERF_SECTION_HEADING_RE.search(txt):
+            in_perf_section = True
+            continue
+        if in_perf_section and _MAJOR_SECTION_HEADING_RE.match(txt):
+            in_perf_section = False
+        if in_perf_section:
+            continue
+        eligible.append(b)
+    return eligible
+
+
+def _find_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]) -> Span | None:
+    alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+    placeholder_fallback: Span | None = None
+    inline = re.compile(rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473])(?:{alt}){SEP}")
+    for b in blocks:
+        units: list[TextUnit] = []
+        if b.get("kind") == "table":
+            for r, row in enumerate(b.get("rows") or ()):
+                for c, cell in enumerate(row):
+                    units.append(TextUnit(cell["text"], b["index"], r, c))
+        elif b.get("text"):
+            units.append(TextUnit(b["text"], b["index"]))
+        for u in units:
+            for m in inline.finditer(u.text):
+                start = m.end()
+                end = len(u.text)
+                nxt = re.search(r"[\s\u3000，,；;。]\s*[一-龥（）()A-Za-z]{2,12}" + SEP, u.text[start:])
+                if nxt:
+                    end = start + nxt.start()
+                nl = u.text.find("\n", start)
+                if 0 <= nl < end:
+                    end = nl
+                start, end = _trim(u.text, start, end)
+                if end > start:
+                    span = u.span(start, end)
+                    if _ATTACHMENT_DEFER_RE.fullmatch(span.text.strip()):
+                        if placeholder_fallback is None:
+                            placeholder_fallback = span
+                        continue
+                    return span
+    exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
+    for b in blocks:
+        if b.get("kind") != "table":
+            continue
+        grid = doc.table_grid(b["index"])
+        for row in grid:
+            for c, cell in enumerate(row):
+                if cell is None or cell.col != c or not exact.match(cell.text):
+                    continue
+                c2 = c + 1
+                while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
+                    c2 += 1
+                if c2 < len(row) and row[c2] is not None:
+                    if _ATTACHMENT_DEFER_RE.fullmatch(row[c2].text.strip()):
+                        if placeholder_fallback is None:
+                            placeholder_fallback = row[c2]
+                        continue
+                    return row[c2]
+    exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+    eligible_idx = {b["index"] for b in blocks}
+    for idx in range(len(doc.blocks) - 1):
+        if idx not in eligible_idx or (idx + 1) not in eligible_idx:
+            continue
+        cur = doc.blocks[idx]
+        nxt_b = doc.blocks[idx + 1]
+        if cur.get("kind") == "table" or nxt_b.get("kind") == "table":
+            continue
+        if not exact_colon.match(cur.get("text", "")):
+            continue
+        cand = doc.block_span(nxt_b["index"])
+        if not cand.text or "\n" in cand.text:
+            continue
+        if re.match(r"^\s*[一-龥（）()A-Za-z]{2,12}\s*[：:]\s*$", cand.text):
+            continue
+        if _ATTACHMENT_DEFER_RE.fullmatch(cand.text.strip()):
+            if placeholder_fallback is None:
+                placeholder_fallback = cand
+            continue
+        return cand
+    return placeholder_fallback
 
 
 def _sub_span_match(doc: Document, span: Span) -> Span | None:
@@ -79,8 +196,9 @@ def find_region_span(
 
     Per notice.schema.json (location = project implementation site; do not conflate with
     buyer registration or portal banner), title/buyer fallback is opt-in via allow_title_or_buyer=True.
+    Skips bidder performance tables & qualification sections to avoid misattribution.
     """
-    if (labeled := doc.find_labeled(LOCATION_LABELS)) is not None:
+    if (labeled := _find_labeled_in_blocks(doc, _filtered_location_blocks(doc), LOCATION_LABELS)) is not None:
         if (found := _sub_span_match(doc, labeled)) is not None:
             return found
     if not allow_title_or_buyer:
