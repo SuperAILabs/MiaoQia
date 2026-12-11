@@ -138,6 +138,11 @@ _FALLBACK_PROCUREMENT_SOURCE_IDS = (
     "yantai-ggzy",
     "wuhan-ggzy",
     "hebei-ccgp",
+    "dalian-ggzy",
+    "guangxi-ggzy",
+    "shanghai-ggzy",
+    "sjtu-cg",
+    "sysu-cg",
 )
 
 

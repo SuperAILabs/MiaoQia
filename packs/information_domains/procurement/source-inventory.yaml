@@ -544,3 +544,43 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: dalian-ggzy
+  name: 大连市公共资源交易平台
+  base_url: https://ggzyjy.dl.gov.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: guangxi-ggzy
+  name: 广西壮族自治区公共资源交易平台
+  base_url: https://ggzy.jgswj.gxzf.gov.cn/gxggzy/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: shanghai-ggzy
+  name: 上海市公共资源交易中心
+  base_url: https://www.shggzy.com/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: sjtu-cg
+  name: 上海交通大学数字化采购平台
+  base_url: https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.index
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: sysu-cg
+  name: 中山大学政府采购与招投标管理中心
+  base_url: https://bidding.sysu.edu.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0

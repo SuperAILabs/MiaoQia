@@ -314,12 +314,12 @@ portals:
     verticals: [construction_epc, gov_procurement, general_goods_services]
     primary_domain: ggzyjy.dl.gov.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
-    tech: { engine_family: epoint_webbuilder, access_mode: http_json, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjy.dl.gov.cn/", list_url: "https://ggzyjy.dl.gov.cn/jyxx/002001/transaction_information.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "HTTP 200 WebBuilder shell (esinteligentsearch 404)", cn_vps_result: null, detail_verified: false, blocker_reason: "needs_frontAppCustomAction_url", recheck_after: null }
-    priority: P2
-    notes: "EpointWebBuilder 架构（getPageInfoListNew），可补辽南数据。"
+    status: active
+    linked_source_id: dalian-ggzy
+    tech: { engine_family: epoint_webbuilder, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: true, amendment: null, termination: null }, endpoints: { home_url: "https://ggzyjy.dl.gov.cn/", list_url: "https://ggzyjy.dl.gov.cn/inteligentsearch94/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://ggzyjy.dl.gov.cn/jyxx/{cat}/{date}/{uuid}.html", sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-12", local_mac_result: "HTTP 200 WebBuilder shell (esinteligentsearch 404)", cn_vps_result: "HTTP 200 /inteligentsearch94 ES (67K works + 94K GP) + /jyxx/... detail HTML", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "Epoint ES94 架构（工程/政采/合同全阶段），已接入 active（dalian-ggzy），补齐辽宁空白。"
 
   - portal_id: city-wuhan-ggzy
     name: 武汉市公共资源交易平台

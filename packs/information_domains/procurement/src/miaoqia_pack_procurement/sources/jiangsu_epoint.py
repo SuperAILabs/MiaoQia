@@ -515,9 +515,84 @@ class ZhangzhouGgzy(_JiangsuEpointBase):
     }
 
 
+class DalianGgzy(_JiangsuEpointBase):
+    """大连市公共资源交易平台（Epoint ES 检索与正文，覆盖建设工程与政府采购）。"""
+
+    source_id = "dalian-ggzy"
+    origin = "https://ggzyjy.dl.gov.cn"
+    cnum = ""
+    page_size = 15
+    list_path = "/inteligentsearch94/rest/esinteligentsearch/getFullTextDataNew"
+    detail_prefix = "/jyxx"
+    time_field = "webdate"
+    sort_field = "webdate"
+    date_fields = ("webdate", "infodate", "showdate")
+    body_class_tokens = ("article-info", "article")
+    always_prepend_heading = True
+    strip_extra_xpaths = (
+        ".//img[starts-with(@src, 'data:')]",
+    )
+    heading_xpaths = (
+        "//h1",
+        "//h2",
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]//*[self::h1 or self::h2 or self::h3]",
+    )
+    info_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-sources ')]",
+        "//*[self::div or self::p][contains(.,'信息时间') and string-length(normalize-space(.)) < 220]",
+    )
+    channel_categories = {
+        "works-tenders": "002001001002",
+        "works-candidates": "002001001003",
+        "works-awards": "002001001004",
+        "works-water": "002001003",
+        "works-transport": "002001004",
+        "works-other": "002001005",
+        "gp-tenders": "002002001003",
+        "gp-awards": "002002001004",
+        "gp-contracts": "002002001005",
+    }
+
+
+class GuangxiGgzy(_JiangsuEpointBase):
+    """广西壮族自治区公共资源交易平台（Epoint ES 检索与正文）。"""
+
+    source_id = "guangxi-ggzy"
+    origin = "https://ggzy.jgswj.gxzf.gov.cn"
+    cnum = ""
+    page_size = 15
+    list_path = "/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew"
+    detail_prefix = "/gxggzy/jyxx"
+    time_field = "infodate"
+    sort_field = "infodate"
+    date_fields = ("infodate", "infodatepx", "webdate", "showdate")
+    body_class_tokens = ("ewb-details-info", "ewb-page-main")
+    always_prepend_heading = True
+    heading_xpaths = (
+        "//*[contains(concat(' ', normalize-space(@class), ' '), ' ewb-details-title ')]",
+        "//h1",
+        "//h2",
+    )
+    info_xpaths = (
+        "//*[contains(concat(' ', normalize-space(@class), ' '), ' ewb-details-sub ')]",
+        "//*[self::div or self::p][contains(.,'信息时间') and string-length(normalize-space(.)) < 220]",
+    )
+    channel_categories = {
+        "works": "001001",
+        "gp": "001002",
+    }
+
+    def detail_address(self, href: str, channel: str | None = None) -> SplitResult | None:
+        if isinstance(href, str) and href.startswith("/jyxx/"):
+            href = "/gxggzy" + href
+        return super().detail_address(href, channel)
+
+
 jiangsu_ggzy_html = JiangsuGgzy().to_html
 changzhou_ggzy_html = ChangzhouGgzy().to_html
 zhejiang_ggzy_html = ZhejiangGgzy().to_html
 guangzhou_ggzy_html = GuangzhouGgzy().to_html
 yantai_ggzy_html = YantaiGgzy().to_html
 zhangzhou_ggzy_html = ZhangzhouGgzy().to_html
+dalian_ggzy_html = DalianGgzy().to_html
+guangxi_ggzy_html = GuangxiGgzy().to_html

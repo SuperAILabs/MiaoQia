@@ -224,3 +224,23 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.soe_and_north_html:hebei_ccgp_html
+  - source_id: dalian-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:dalian_ggzy_html
+  - source_id: guangxi-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:guangxi_ggzy_html
+  - source_id: shanghai-ggzy
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.wave16_portals:shanghai_ggzy_html
+  - source_id: sjtu-cg
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.wave16_portals:sjtu_cg_html
+  - source_id: sysu-cg
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.wave16_portals:sysu_cg_html

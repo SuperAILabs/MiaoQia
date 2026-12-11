@@ -411,27 +411,27 @@ portals:
     verticals: [university_lab, medical_equipment, it_security, construction_epc]
     primary_domain: bidding.sysu.edu.cn
     alt_domains: []
-    status: ready_cn_verified
-    linked_source_id: null
+    status: active
+    linked_source_id: sysu-cg
     tech:
       engine_family: drupal_cms
       access_mode: http_html
-      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
       endpoints:
         home_url: https://bidding.sysu.edu.cn/
-        list_url: https://bidding.sysu.edu.cn/cat/117
+        list_url: https://bidding.sysu.edu.cn/information/notice
         list_method: GET
         detail_url_pattern: "https://bidding.sysu.edu.cn/article/{id}"
         sample_detail_url: https://bidding.sysu.edu.cn/article/19294
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-12"
       local_mac_result: "HTTP 200 /cat/117 + /article/19294 (5,155 chars)"
-      cn_vps_result: "HTTP 200 /cat/117 (28,271B) + /article/19294 (3,575 chars)"
+      cn_vps_result: "HTTP 200 /information/notice + /cat/117 + /article/19294 (//article 3,107 chars)"
       detail_verified: true
       blocker_reason: null
       recheck_after: null
     priority: P1
-    notes: "Drupal 静态 HTML，附带中山医系海量医院器械与科研设备采购；接入前只需枚举首页招投标 cat/{id} 栏目号。"
+    notes: "Drupal 静态 HTML（/information/notice 与 /cat/117 分页），附带中山医系医院器械与科研设备采购，已接入 active（sysu-cg）。"
 
   - portal_id: uni-tsinghua
     name: 清华大学设备采购及处置信息发布平台
@@ -491,22 +491,22 @@ portals:
     verticals: [university_lab, medical_equipment, it_security, construction_epc]
     primary_domain: pboffice.sjtu.edu.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
+    status: active
+    linked_source_id: sjtu-cg
     tech:
       engine_family: sfw_cms
-      access_mode: http_html
-      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
-      endpoints: { home_url: "https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.index", list_url: "https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.psms.gglist&typeDetail=XQ&cate=103249", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+      access_mode: http_json
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.index", list_url: "https://pboffice.sjtu.edu.cn/sfw_cms/e?page=cms.psms.publish.query", list_method: POST, detail_url_pattern: "https://file-ebidding.sjtu.edu.cn/api/v1/file/openfile?fileguid={guid}", sample_detail_url: "https://file-ebidding.sjtu.edu.cn/api/v1/file/openfile?fileguid=15ee9f97-4561-4ea2-b732-93a6f1021ead" }
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-12"
       local_mac_result: "HTTP 200 sfw_cms index (zero captcha/login); JS item clicks"
-      cn_vps_result: null
-      detail_verified: false
-      blocker_reason: "needs_sfw_cms_detail_xhr"
+      cn_vps_result: "HTTP 200 sfw_cms/e POST cms.psms.publish.query (3,590 GG) + file-ebidding.sjtu.edu.cn openfile PDF (%PDF-1.7)"
+      detail_verified: true
+      blocker_reason: null
       recheck_after: null
-    priority: P2
-    notes: "同 sfw_cms 引擎（含医学院及多家三甲附属医院协同采招）。"
+    priority: P1
+    notes: "sfw_cms 检索 + 附属医院及学校仪器采购 PDF 原件，已接入 active（sjtu-cg）。"
 
   - portal_id: uni-scu-huaxi-backlog
     name: 四川大学 / 华西医院采购平台（待探空位）

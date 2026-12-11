@@ -290,3 +290,29 @@ sources:
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:HebeiCcgp
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+  - source_id: dalian-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.jiangsu_epoint:DalianGgzy
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+  - source_id: guangxi-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.jiangsu_epoint:GuangxiGgzy
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 20}
+  - source_id: shanghai-ggzy
+    admission: active
+    handler: miaoqia_pack_procurement.sources.wave16_portals:ShanghaiGgzy
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 30}
+  - source_id: sjtu-cg
+    admission: active
+    handler: miaoqia_pack_procurement.sources.wave16_portals:SjtuCg
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30,
+             attachment_origins: [https://file-ebidding.sjtu.edu.cn]}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 15}
+  - source_id: sysu-cg
+    admission: active
+    handler: miaoqia_pack_procurement.sources.wave16_portals:SysuCg
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 5}

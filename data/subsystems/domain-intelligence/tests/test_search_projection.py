@@ -1206,7 +1206,12 @@ def test_wave4a_effective_region_fallback_and_go_python_parity():
     assert "canon.EffectiveRegionCode(" in go_src
     assert "var sourceFallbackRegion = map[" not in go_src
     assert SOURCE_FALLBACK_REGION == load_bundle()["regions"]["source_fallback_regions"]
-    assert len(SOURCE_FALLBACK_REGION) == 46
+    assert len(SOURCE_FALLBACK_REGION) == 51
+    assert effective_region_code({"rights_tags": ["public:dalian-ggzy"]}) == "210200"
+    assert effective_region_code({"rights_tags": ["public:guangxi-ggzy"]}) == "450000"
+    assert effective_region_code({"rights_tags": ["public:shanghai-ggzy"]}) == "310000"
+    assert effective_region_code({"rights_tags": ["public:sjtu-cg"]}) == "310000"
+    assert effective_region_code({"rights_tags": ["public:sysu-cg"]}) == "440100"
     assert effective_region_code({"rights_tags": ["public:fudan-cggg"]}) == "310000"
     assert effective_region_code({"rights_tags": ["public:nanjing-ggzy"]}) == "320100"
     assert effective_region_code({"rights_tags": ["public:guangzhou-ggzy"]}) == "440100"

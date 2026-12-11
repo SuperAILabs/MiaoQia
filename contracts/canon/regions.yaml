@@ -1483,8 +1483,13 @@ code_labels_override:
   '659010': 胡杨河市
   '653227': 民丰县
 source_fallback_overrides:
+  dalian-ggzy: '210200'
   fudan-cggg: '310000'
+  guangxi-ggzy: '450000'
   jsjyztb-web-list: '320623'
+  shanghai-ggzy: '310000'
+  sjtu-cg: '310000'
+  sysu-cg: '440100'
 source_default_regions:
   bfjsjt-tender: '650000'
   ccgp-central-public-tenders: '100000'

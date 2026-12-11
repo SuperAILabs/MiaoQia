@@ -1,0 +1,454 @@
+"""Wave 16 verified public portal adapters (Shanghai GGZY, SJTU, SYSU)."""
+from __future__ import annotations
+
+from html import escape
+import json
+import re
+from urllib.parse import parse_qs
+
+from miaoqia.acquisition.api.handlers import (
+    DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, OffsetPage, Window,
+)
+from miaoqia.sdk.source_html import HtmlElement, serialize
+
+from . import html_text
+from .ccgp_http import (
+    checked_html, official_url, publication_date, require_official, response_html, visible_text,
+)
+from .regional_works import _date, _json_response, _json_rows
+
+_SHGGZY_ONCLICK_RE = re.compile(
+    r"window\.open\(\s*['\"](/(?P<board>jyxx[a-z]+)/(?P<notice_id>\d+)\?[^'\"]+)['\"]\s*\)"
+)
+_SHGGZY_DETAIL_PATH_RE = re.compile(r"^/(?P<board>jyxx[a-z]+)/(?P<notice_id>\d+)$")
+_SHGGZY_SHOW_COUNT_RE = re.compile(r"\bvar\s+showCount\s*=\s*(\d+)\s*;")
+
+_SJTU_GUID_URL_RE = re.compile(
+    r"^https://ebidding\.sjtu\.edu\.cn/[^?#]+\?[^#]*\bguid="
+    r"(?P<guid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
+)
+_SJTU_REC_ID_RE = re.compile(r"^[0-9A-Za-z_-]{8,64}$")
+_SJTU_KEY_RE = re.compile(
+    r"^[0-9A-Za-z_-]{8,64}:(?P<guid>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+)
+_SYSU_DETAIL_PATH_RE = re.compile(r"^/article/(?P<notice_id>\d+)$")
+
+
+class ShanghaiGgzy:
+    """上海市公共资源交易中心（静态列表 + cExt 详情原件）。"""
+
+    source_id = "shanghai-ggzy"
+    origin = "https://www.shggzy.com"
+    contract_version = 2
+    windowed = False
+    page_size = 10
+    channel_paths = {
+        "works": "/jyxxgc",
+        "gp": "/jyxxzc",
+    }
+
+    @property
+    def channels(self) -> tuple[str, ...]:
+        return tuple(self.channel_paths)
+
+    def _channel_path(self, channel: str) -> str:
+        path = self.channel_paths.get(channel)
+        if path is None:
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        return path
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        path = self._channel_path(channel)
+        if type(page) is not int or page < 1:
+            raise ValueError(f"invalid page {page!r} for {self.source_id}")
+        url = f"{self.origin}{path}" if page == 1 else f"{self.origin}{path}?pageNo={page}"
+        return FetchRequest("GET", url)
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        expected_path = self._channel_path(channel)
+        address = require_official(self.origin, response)
+        if address.path != expected_path:
+            raise ValueError(f"response outside {self.source_id} listing route")
+        raw_html = html_text(response)
+        doc = checked_html(raw_html)
+        refs: dict[str, DetailRef] = {}
+        for row in doc.xpath("//div[@id='allList']//li[@onclick]"):
+            onclick = row.get("onclick") or ""
+            match = _SHGGZY_ONCLICK_RE.search(onclick)
+            if match is None:
+                continue
+            resolved = official_url(self.origin, self.origin, match.group(1))
+            if resolved is None:
+                continue
+            if not (parse_qs(resolved.query).get("cExt") or [""])[0].strip():
+                continue
+            key = f"{match.group('board')}:{match.group('notice_id')}"
+            title_nodes = row.xpath(".//span[contains(concat(' ', normalize-space(@class), ' '), ' cs-span2 ')]")
+            title = visible_text(title_nodes[0]).strip() if title_nodes else visible_text(row).strip()
+            published = publication_date(visible_text(row))
+            if not title or published is None:
+                continue
+            refs.setdefault(key, DetailRef(key, resolved.geturl(), published, title))
+        if not refs:
+            raise ValueError(f"no announcement links recognized on {self.source_id}")
+        page_vals = parse_qs(address.query).get("pageNo") or ["1"]
+        try:
+            current_page = max(1, int(page_vals[0]))
+        except ValueError:
+            current_page = 1
+        sc_match = _SHGGZY_SHOW_COUNT_RE.search(raw_html)
+        if sc_match is not None:
+            total = min(int(sc_match.group(1)), 25000)
+            has_more = current_page * self.page_size < total
+        else:
+            has_more = len(refs) >= self.page_size
+        return ListPage(tuple(refs.values()), has_more)
+
+    def _validate_detail_url(self, raw_url: str, expected_key: str | None = None) -> str:
+        resolved = official_url(self.origin, self.origin, raw_url)
+        if resolved is None:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        match = _SHGGZY_DETAIL_PATH_RE.fullmatch(resolved.path)
+        if match is None:
+            raise ValueError(f"invalid {self.source_id} detail route")
+        if not (parse_qs(resolved.query).get("cExt") or [""])[0].strip():
+            raise ValueError(f"missing cExt token on {self.source_id} detail route")
+        key = f"{match.group('board')}:{match.group('notice_id')}"
+        if expected_key is not None and key != expected_key:
+            raise ValueError(f"mismatched detail key for {self.source_id}")
+        return resolved.geturl()
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        self._channel_path(channel)
+        if not ref.source_key:
+            raise ValueError(f"missing source_key for {self.source_id}")
+        url = self._validate_detail_url(ref.source_url, expected_key=ref.source_key)
+        return (DetailFetch(ref.source_key, FetchRequest("GET", url)),)
+
+    @classmethod
+    def _extract_body(cls, doc: HtmlElement) -> str:
+        body: HtmlElement | None = None
+        for xp in ("//div[@class='content-box']", "//div[@class='content']"):
+            nodes = doc.xpath(xp)
+            body = next((n for n in nodes if visible_text(n)), None)
+            if body is not None:
+                break
+        if body is None:
+            raise ValueError(f"missing {cls.source_id} notice body container")
+        for strip_xp in (
+            ".//script",
+            ".//style",
+            ".//div[contains(concat(' ', normalize-space(@class), ' '), ' article_steps ')]",
+            ".//div[contains(concat(' ', normalize-space(@class), ' '), ' login-box ')]",
+            ".//div[contains(concat(' ', normalize-space(@class), ' '), ' alert-content ')]",
+        ):
+            for unwanted in list(body.xpath(strip_xp)):
+                parent = unwanted.getparent()
+                if parent is not None:
+                    parent.remove(unwanted)
+        if not visible_text(body):
+            raise ValueError(f"empty {cls.source_id} notice body container")
+        prefix_parts: list[str] = []
+        if not body.xpath(".//h1|.//h2"):
+            for xp in (
+                "//div[@id='detail_content']//div[contains(concat(' ', normalize-space(@class), ' '), ' title ')]",
+                "//div[@class='content-box']/*[1]",
+                "//h1",
+                "//h2",
+            ):
+                nodes = doc.xpath(xp)
+                heading = next((visible_text(n).strip() for n in nodes if visible_text(n).strip()), "")
+                if heading:
+                    prefix_parts.append(f"<h1>{escape(heading)}</h1>")
+                    break
+        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+
+    def check_detail(self, response: FetchResponse) -> None:
+        require_official(self.origin, response)
+        self._validate_detail_url(response.url)
+        self._extract_body(response_html(response))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._extract_body(checked_html(raw.decode("utf-8")))
+
+
+class SjtuCg:
+    """上海交通大学数字化采购平台（sfw_cms 列表 + 同源检索明细 + ebidding 公开 PDF）。"""
+
+    source_id = "sjtu-cg"
+    origin = "https://pboffice.sjtu.edu.cn"
+    attachment_origin = "https://file-ebidding.sjtu.edu.cn"
+    max_attachment_bytes = 15 * 1024 * 1024
+    contract_version = 2
+    windowed = False
+    page_size = 25
+    channels = ("gg",)
+    _OPS_UUID = "369aaf6de1e312b34944f6fdb6622b0f"
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        if channel != "gg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        if type(page) is not int or page < 1:
+            raise ValueError(f"invalid page {page!r} for {self.source_id}")
+        form = (
+            ("page", "cms.psms.publish.query"),
+            ("window_", "json"),
+            ("request_method_", "ajax"),
+            ("browser_", "notmsie"),
+            ("browser_version_", "120"),
+            ("limit", str(self.page_size)),
+            ("start", str((page - 1) * self.page_size)),
+            ("sort", "beginTime desc"),
+            ("categoryId", "103250"),
+            ("ggType", "GG"),
+            ("ops_uuid", self._OPS_UUID),
+        )
+        return FetchRequest("POST", f"{self.origin}/sfw_cms/e", form=form, headers=(("Accept", "application/json"),))
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        if channel != "gg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        address = require_official(self.origin, response)
+        if address.path != "/sfw_cms/e":
+            raise ValueError(f"response outside {self.source_id} listing route")
+        payload = _json_response(response, accept_html_label=True)
+        total = payload.get("count")
+        rows = _json_rows(payload.get("resultset"))
+        if type(total) is not int or total < 0:
+            raise ValueError(f"invalid total count in {self.source_id} response")
+        offset = OffsetPage(total, self.page_size, len(rows))
+        refs: dict[str, DetailRef] = {}
+        for row in rows:
+            url_val = row.get("url")
+            if not isinstance(url_val, str):
+                continue
+            guid_match = _SJTU_GUID_URL_RE.match(url_val.strip())
+            if guid_match is None:
+                continue
+            rec_id = str(row.get("id") or "").strip()
+            if not _SJTU_REC_ID_RE.fullmatch(rec_id):
+                continue
+            guid = guid_match.group("guid").lower()
+            title = str(row.get("subject") or "").strip()
+            published = _date(row.get("beginTime") or row.get("syncTime"))
+            if not title or published is None:
+                raise ValueError(f"invalid {self.source_id} announcement row")
+            key = f"{rec_id}:{guid}"
+            refs.setdefault(
+                key,
+                DetailRef(
+                    key,
+                    f"{self.origin}/sfw_cms/e?page=cms.psms.gglist&id={rec_id}&guid={guid}",
+                    published,
+                    title,
+                ),
+            )
+        return ListPage(tuple(refs.values()), False, offset=offset)
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        if channel != "gg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        if not ref.source_key or _SJTU_KEY_RE.fullmatch(ref.source_key) is None:
+            raise ValueError(f"invalid {self.source_id} detail key")
+        title = (ref.title or "").strip()
+        if not title:
+            raise ValueError(f"missing title for {self.source_id} detail query")
+        form = (
+            ("page", "cms.psms.publish.query"),
+            ("window_", "json"),
+            ("request_method_", "ajax"),
+            ("browser_", "notmsie"),
+            ("browser_version_", "120"),
+            ("limit", "5"),
+            ("start", "0"),
+            ("sort", "beginTime desc"),
+            ("categoryId", "103250"),
+            ("ggType", "GG"),
+            ("ops_uuid", self._OPS_UUID),
+            ("keywords", title),
+        )
+        return (
+            DetailFetch(
+                ref.source_key,
+                FetchRequest("POST", f"{self.origin}/sfw_cms/e", form=form, headers=(("Accept", "application/json"),)),
+            ),
+        )
+
+    def attachment_fetches(self, channel: str, ref: DetailRef, body: FetchResponse) -> tuple[DetailFetch, ...]:
+        if channel != "gg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        match = _SJTU_KEY_RE.fullmatch(ref.source_key or "")
+        if match is None:
+            return ()
+        require_official(self.origin, body)
+        guid = match.group("guid")
+        return (
+            DetailFetch(
+                artifact_key="notice-pdf",
+                request=FetchRequest("GET", f"{self.attachment_origin}/api/v1/file/openfile?fileguid={guid}"),
+                kind="attachment",
+                name=f"{guid}.pdf",
+            ),
+        )
+
+    @classmethod
+    def _render_payload(cls, payload: dict) -> str:
+        rows = payload.get("resultset")
+        if not isinstance(rows, list):
+            raise ValueError(f"missing {cls.source_id} detail resultset")
+        rec = next((r for r in rows if isinstance(r, dict) and str(r.get("subject") or "").strip()), None)
+        if rec is None:
+            raise ValueError(f"missing {cls.source_id} detail record")
+        subject = str(rec.get("subject") or "").strip()
+        tender_no = str(rec.get("tenderNo") or "").strip()
+        pub_time = str(rec.get("beginTime") or rec.get("syncTime") or "").strip()
+        dept = str(rec.get("baseDepName") or "").strip()
+        parts = [f"<h1>{escape(subject)}</h1>"]
+        if tender_no:
+            parts.append(f"<p>项目编号：{escape(tender_no)}</p>")
+        parts.append("<p>采购人：上海交通大学</p>")
+        if dept:
+            parts.append(f"<p>采购部门：{escape(dept)}</p>")
+        if pub_time:
+            parts.append(f"<p>发布时间：{escape(pub_time)}</p>")
+        return f"<html><body><article>{''.join(parts)}</article></body></html>"
+
+    def check_detail(self, response: FetchResponse) -> None:
+        address = require_official(self.origin, response)
+        if address.path != "/sfw_cms/e":
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._render_payload(_json_response(response, accept_html_label=True))
+
+    def to_html(self, raw: bytes) -> str:
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError(f"expected JSON object for {self.source_id}")
+        return self._render_payload(payload)
+
+
+class SysuCg:
+    """中山大学政府采购与招投标管理中心（Drupal 静态分页列表与正文）。"""
+
+    source_id = "sysu-cg"
+    origin = "https://bidding.sysu.edu.cn"
+    contract_version = 2
+    windowed = False
+    page_size = 15
+    channel_paths = {
+        "notice": "/information/notice",
+        "other": "/cat/117",
+    }
+
+    @property
+    def channels(self) -> tuple[str, ...]:
+        return tuple(self.channel_paths)
+
+    def _channel_path(self, channel: str) -> str:
+        path = self.channel_paths.get(channel)
+        if path is None:
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        return path
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        path = self._channel_path(channel)
+        if type(page) is not int or page < 1:
+            raise ValueError(f"invalid page {page!r} for {self.source_id}")
+        return FetchRequest("GET", f"{self.origin}{path}?page={page - 1}")
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        expected_path = self._channel_path(channel)
+        address = require_official(self.origin, response)
+        if address.path != expected_path:
+            raise ValueError(f"response outside {self.source_id} listing route")
+        doc = checked_html(html_text(response))
+        refs: dict[str, DetailRef] = {}
+        for link in doc.xpath(".//a[@href]"):
+            if link.xpath("ancestor-or-self::*[@hidden or @aria-hidden='true']"):
+                continue
+            resolved = official_url(self.origin, self.origin, link.get("href", ""))
+            if resolved is None or resolved.query or resolved.fragment:
+                continue
+            match = _SYSU_DETAIL_PATH_RE.fullmatch(resolved.path)
+            if match is None:
+                continue
+            key = f"article:{match.group('notice_id')}"
+            title = (link.get("title") or visible_text(link)).strip()
+            if not title or title.lower() == "more":
+                continue
+            published = None
+            for xp in ("ancestor::li[1]", "ancestor::tr[1]", "ancestor::div[1]"):
+                for ancestor in link.xpath(xp):
+                    published = publication_date(visible_text(ancestor))
+                    if published is not None:
+                        break
+                if published is not None:
+                    break
+            if published is None:
+                continue
+            refs.setdefault(key, DetailRef(key, resolved.geturl(), published, title))
+        if not refs:
+            raise ValueError(f"no announcement links recognized on {self.source_id}")
+        page_vals = parse_qs(address.query).get("page") or ["0"]
+        try:
+            current_zero = max(0, int(page_vals[0]))
+        except ValueError:
+            current_zero = 0
+        next_page_zero = current_zero + 1
+        has_more = bool(doc.xpath(f"//a[contains(@href, 'page={next_page_zero}')]"))
+        return ListPage(tuple(refs.values()), has_more)
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        self._channel_path(channel)
+        resolved = official_url(self.origin, self.origin, ref.source_url)
+        if resolved is None or resolved.query or resolved.fragment:
+            raise ValueError(f"invalid {self.source_id} detail reference")
+        match = _SYSU_DETAIL_PATH_RE.fullmatch(resolved.path)
+        if match is None or f"article:{match.group('notice_id')}" != ref.source_key:
+            raise ValueError(f"invalid {self.source_id} detail key")
+        return (DetailFetch(ref.source_key, FetchRequest("GET", resolved.geturl())),)
+
+    @classmethod
+    def _extract_body(cls, doc: HtmlElement) -> str:
+        body: HtmlElement | None = None
+        for xp in ("//article", "//main"):
+            nodes = doc.xpath(xp)
+            body = next((n for n in nodes if visible_text(n)), None)
+            if body is not None:
+                break
+        if body is None:
+            raise ValueError(f"missing {cls.source_id} notice body container")
+        for strip_xp in (
+            ".//script",
+            ".//style",
+            ".//*[contains(concat(' ', normalize-space(@class), ' '), ' breadcrumb ')]",
+            ".//*[contains(concat(' ', normalize-space(@class), ' '), ' block-region-top ')]",
+        ):
+            for unwanted in list(body.xpath(strip_xp)):
+                parent = unwanted.getparent()
+                if parent is not None:
+                    parent.remove(unwanted)
+        if not visible_text(body):
+            raise ValueError(f"empty {cls.source_id} notice body container")
+        prefix_parts: list[str] = []
+        if not body.xpath(".//h1|.//h2"):
+            for xp in ("//h1", "//h2", "//title"):
+                nodes = doc.xpath(xp)
+                heading = next((visible_text(n).strip() for n in nodes if visible_text(n).strip()), "")
+                if heading:
+                    prefix_parts.append(f"<h1>{escape(heading)}</h1>")
+                    break
+        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+
+    def check_detail(self, response: FetchResponse) -> None:
+        address = require_official(self.origin, response)
+        if address.query or address.fragment or _SYSU_DETAIL_PATH_RE.fullmatch(address.path) is None:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._extract_body(response_html(response))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._extract_body(checked_html(raw.decode("utf-8")))
+
+
+shanghai_ggzy_html = ShanghaiGgzy().to_html
+sjtu_cg_html = SjtuCg().to_html
+sysu_cg_html = SysuCg().to_html

@@ -1,0 +1,248 @@
+"""Wave 16A-2 offline tests for DalianGgzy, GuangxiGgzy, ShanghaiGgzy, SjtuCg, and SysuCg."""
+from __future__ import annotations
+
+from datetime import date
+import json
+from pathlib import Path
+
+import pytest
+
+from miaoqia.acquisition.api.handlers import DetailRef, FetchResponse, Window
+from miaoqia.acquisition.application import sources
+from miaoqia.domain_intelligence.domain.notice_projection import effective_region_code
+from miaoqia.evidence.extensions.packs import load_documents
+from miaoqia_pack_procurement.sources.jiangsu_epoint import (
+    DalianGgzy, GuangxiGgzy, dalian_ggzy_html, guangxi_ggzy_html,
+)
+from miaoqia_pack_procurement.sources.wave16_portals import (
+    ShanghaiGgzy, SjtuCg, SysuCg, shanghai_ggzy_html, sjtu_cg_html, sysu_cg_html,
+)
+
+REPO = Path(__file__).resolve().parents[4]
+DAY = date(2026, 12, 11)
+WIN = Window(DAY, DAY)
+
+
+def test_wave16a2_registry_documents_and_region_fallbacks():
+    packs = REPO / "packs"
+    loaded = sources.load(packs)
+    docs = load_documents(packs)
+    expected = {
+        "dalian-ggzy": "210200",
+        "guangxi-ggzy": "450000",
+        "shanghai-ggzy": "310000",
+        "sjtu-cg": "310000",
+        "sysu-cg": "440100",
+    }
+    assert len(loaded) == 52
+    for sid, region_code in expected.items():
+        assert sid in loaded, sid
+        assert sid in docs and docs[sid].live_parse is True, sid
+        assert effective_region_code({"rights_tags": [f"public:{sid}"]}) == region_code
+
+
+def test_dalian_ggzy_epoint_list_and_body():
+    h = DalianGgzy()
+    req = h.list_request("gp-contracts", WIN, 1)
+    assert req.url == "https://ggzyjy.dl.gov.cn/inteligentsearch94/rest/esinteligentsearch/getFullTextDataNew"
+    body_json = json.loads(req.json_body)
+    assert body_json["condition"][0]["equal"] == "002002001005"
+    assert body_json["time"][0]["fieldName"] == "webdate"
+
+    uuid = "cefd8832-db66-5e1a-8666-2e5cba05f6aa"
+    list_resp = FetchResponse(
+        200,
+        "text/html",
+        json.dumps({
+            "result": {
+                "totalcount": 1,
+                "records": [{
+                    "title": "大连高新区消防装备合同公告",
+                    "categorynum": "002002001005",
+                    "webdate": "2026-12-11 18:02:00",
+                    "linkurl": f"/jyxx/002002/002002001/002002001005/20261211/{uuid}.html",
+                }],
+            }
+        }).encode("utf-8"),
+        req.url,
+    )
+    page = h.parse_list("gp-contracts", list_resp).for_request(1, window=WIN)
+    assert len(page.refs) == 1
+    assert page.has_next is False
+    ref = page.refs[0]
+    assert ref.source_key == uuid
+    (df,) = h.detail_fetches("gp-contracts", ref)
+    assert df.request.url == f"https://ggzyjy.dl.gov.cn/jyxx/002002/002002001/002002001005/20261211/{uuid}.html"
+
+    detail_html = """<html><body>
+      <div class="article">
+        <h2>大连高新区消防装备合同公告</h2>
+        <div class="article-sources">信息时间：2026-12-11</div>
+        <div class="article-info"><img src="data:image/png;base64,AAA"/><p>采购人：大连高新区消防救援大队</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    h.check_detail(FetchResponse(200, "text/html", detail_html, df.request.url))
+    cleaned = dalian_ggzy_html(detail_html)
+    assert "大连高新区消防装备合同公告" in cleaned
+    assert "data:image/png" not in cleaned
+    assert "信息时间：2026-12-11" in cleaned
+
+
+def test_guangxi_ggzy_prefix_rewrite_and_body():
+    h = GuangxiGgzy()
+    req = h.list_request("works", WIN, 1)
+    assert req.url == "https://ggzy.jgswj.gxzf.gov.cn/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew"
+    uuid = "4ca3bdc8-0dba-4c7a-bc7b-7fc19a12111f"
+    list_resp = FetchResponse(
+        200,
+        "text/html",
+        json.dumps({
+            "result": {
+                "totalcount": 1,
+                "records": [{
+                    "title": "梧州市城市污水管网改造工程招标公告",
+                    "categorynum": "001001001001",
+                    "infodate": "2026-12-11 23:46:29",
+                    "linkurl": f"/jyxx/001001/001001001/001001001001/20261211/{uuid}.html",
+                }],
+            }
+        }).encode("utf-8"),
+        req.url,
+    )
+    page = h.parse_list("works", list_resp).for_request(1, window=WIN)
+    ref = page.refs[0]
+    assert ref.source_url == f"https://ggzy.jgswj.gxzf.gov.cn/gxggzy/jyxx/001001/001001001/001001001001/20261211/{uuid}.html"
+    (df,) = h.detail_fetches("works", ref)
+    assert df.request.url == ref.source_url
+
+    detail_html = """<html><body>
+      <div class="ewb-page-main">
+        <div class="ewb-details-title">梧州市城市污水管网改造工程招标公告</div>
+        <div class="ewb-details-sub">信息时间：2026-12-11 23:46</div>
+        <div class="ewb-details-info"><p>招标人：梧州市住房和城乡建设局</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    h.check_detail(FetchResponse(200, "text/html", detail_html, ref.source_url))
+    cleaned = guangxi_ggzy_html(detail_html)
+    assert "<h1>梧州市城市污水管网改造工程招标公告</h1>" in cleaned
+    assert "信息时间：2026-12-11 23:46" in cleaned
+
+
+def test_shanghai_ggzy_cext_enforcement_and_body():
+    h = ShanghaiGgzy()
+    req1 = h.list_request("works", WIN, 1)
+    req2 = h.list_request("gp", WIN, 2)
+    assert req1.url == "https://www.shggzy.com/jyxxgc"
+    assert req2.url == "https://www.shggzy.com/jyxxzc?pageNo=2"
+
+    tok = "eyJhbGciOiJIUzI1NiJ9.fixture.sig"
+    list_html = f"""<html><body>
+      <div id="allList"><ul>
+        <li onclick="window.open('/jyxxgcgs/9215835?cExt={tok}&isIndex=')">
+          <span class="cs-span2">合肥路217号保障性租赁住房项目</span><span>2026-12-11</span>
+        </li>
+      </ul></div>
+      <script>var showCount = 25;</script>
+    </body></html>""".encode("utf-8")
+    page = h.parse_list("works", FetchResponse(200, "text/html", list_html, req1.url))
+    assert page.has_next is True
+    ref = page.refs[0]
+    assert ref.source_key == "jyxxgcgs:9215835"
+    assert f"cExt={tok}" in ref.source_url
+    (df,) = h.detail_fetches("works", ref)
+    assert df.request.url == ref.source_url
+
+    no_tok = DetailRef("jyxxgcgs:9215835", "https://www.shggzy.com/jyxxgcgs/9215835", DAY, "x")
+    with pytest.raises(ValueError, match="cExt"):
+        h.detail_fetches("works", no_tok)
+
+    detail_html = """<html><body>
+      <div class="login-box"><input type="text" placeholder="单位登录"/></div>
+      <div class="content-box">
+        <div class="article_steps">1 招标 2 中标</div>
+        <div class="content"><p>招标项目名称：合肥路217号保障性租赁住房项目</p><p>代理机构：上海沪港建设咨询有限公司</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    h.check_detail(FetchResponse(200, "text/html", detail_html, ref.source_url))
+    cleaned = shanghai_ggzy_html(detail_html)
+    assert "合肥路217号保障性租赁住房项目" in cleaned
+    assert "article_steps" not in cleaned
+
+
+def test_sjtu_cg_list_detail_pdf_attachment_and_cap():
+    h = SjtuCg()
+    assert h.max_attachment_bytes == 15 * 1024 * 1024
+    req1 = h.list_request("gg", WIN, 1)
+    assert req1.url == "https://pboffice.sjtu.edu.cn/sfw_cms/e"
+    guid = "15ee9f97-4561-4ea2-b732-93a6f1021ead"
+    rec_id = "4a1d7195aeb201e5e2feef68686b4211"
+    list_payload = {
+        "count": 2,
+        "resultset": [
+            {
+                "id": rec_id,
+                "subject": "[招设2026A00214]服务器主机中标公告",
+                "tenderNo": "招设2026A00214",
+                "beginTime": "2026-12-11 17:14:37",
+                "baseDepName": "设备科",
+                "url": f"https://ebidding.sjtu.edu.cn/ProjectMgr/GetPDFViewerJG?guid={guid}&zbdjid=8193",
+            },
+            {
+                "id": "abcdef0123456789abcdef0123456789",
+                "subject": "2027年1月采购意向",
+                "beginTime": "2026-12-11 17:00:00",
+                "url": None,
+            },
+        ],
+    }
+    page = h.parse_list(
+        "gg",
+        FetchResponse(200, "text/html", json.dumps(list_payload).encode("utf-8"), req1.url),
+    ).for_request(1, window=WIN)
+    assert page.has_next is False
+    assert len(page.refs) == 1
+    ref = page.refs[0]
+    assert ref.source_key == f"{rec_id}:{guid}"
+    (df,) = h.detail_fetches("gg", ref)
+    assert ("keywords", ref.title) in df.request.form
+
+    detail_bytes = json.dumps({"count": 1, "resultset": [list_payload["resultset"][0]]}).encode("utf-8")
+    detail_resp = FetchResponse(200, "text/html", detail_bytes, req1.url)
+    h.check_detail(detail_resp)
+    rendered = sjtu_cg_html(detail_bytes)
+    assert "<h1>[招设2026A00214]服务器主机中标公告</h1>" in rendered
+    assert "采购人：上海交通大学" in rendered
+
+    (att,) = h.attachment_fetches("gg", ref, detail_resp)
+    assert att.kind == "attachment"
+    assert att.request.url == f"https://file-ebidding.sjtu.edu.cn/api/v1/file/openfile?fileguid={guid}"
+
+
+def test_sysu_cg_zero_based_pagination_and_article_body():
+    h = SysuCg()
+    req1 = h.list_request("notice", WIN, 1)
+    assert req1.url == "https://bidding.sysu.edu.cn/information/notice?page=0"
+    list_html = """<html><body>
+      <ul>
+        <li><a href="/article/19294">中山大学附属第一医院核磁共振维保项目中标公告</a><span>2026-12-11</span></li>
+        <li><a href="/article/19294">more</a></li>
+      </ul>
+      <div class="pager"><a href="/information/notice?page=1">下一页</a></div>
+    </body></html>""".encode("utf-8")
+    page = h.parse_list("notice", FetchResponse(200, "text/html", list_html, req1.url))
+    assert page.has_next is True
+    ref = page.refs[0]
+    assert ref.source_key == "article:19294"
+    (df,) = h.detail_fetches("notice", ref)
+    assert df.request.url == "https://bidding.sysu.edu.cn/article/19294"
+
+    detail_html = """<html><body><article>
+      <div class="breadcrumb">首页 &gt; 采购信息</div>
+      <h1>中山大学附属第一医院核磁共振维保项目中标公告</h1>
+      <p>发布日期：2026-12-11</p>
+      <p>中标供应商：上海联影医疗科技股份有限公司</p>
+    </article></body></html>""".encode("utf-8")
+    h.check_detail(FetchResponse(200, "text/html", detail_html, ref.source_url))
+    cleaned = sysu_cg_html(detail_html)
+    assert "breadcrumb" not in cleaned
+    assert "中山大学附属第一医院核磁共振维保项目中标公告" in cleaned
