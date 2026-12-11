@@ -199,6 +199,10 @@ class _JiangsuEpointBase:
         return heading
 
     @classmethod
+    def _extra_suffix_html(cls, doc: HtmlElement) -> str:
+        return ""
+
+    @classmethod
     def _extract_body(cls, doc: HtmlElement) -> str:
         body: HtmlElement | None = None
         for token in cls.body_class_tokens:
@@ -225,6 +229,7 @@ class _JiangsuEpointBase:
                 if heading:
                     break
             if heading:
+                raw_norm_head = "".join(heading.split())
                 heading = cls._normalize_heading(doc, heading)
                 if cls.always_prepend_heading:
                     norm_head = "".join(heading.split())
@@ -233,6 +238,7 @@ class _JiangsuEpointBase:
                         htxt = "".join(visible_text(hnode).split())
                         if htxt and (
                             htxt == norm_head
+                            or htxt == raw_norm_head
                             or norm_head.endswith(htxt)
                             or (
                                 strip_marker
@@ -262,7 +268,10 @@ class _JiangsuEpointBase:
                 if body_parts_suffix:
                     break
 
-        return f"<html><body>{''.join(body_parts_prefix)}{serialize(body, with_tail=False)}{''.join(body_parts_suffix)}</body></html>"
+        return (
+            f"<html><body>{''.join(body_parts_prefix)}{serialize(body, with_tail=False)}"
+            f"{''.join(body_parts_suffix)}{cls._extra_suffix_html(doc)}</body></html>"
+        )
 
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)
@@ -315,6 +324,12 @@ class ZhejiangGgzy(_JiangsuEpointBase):
     sort_field = "infodate"
     date_fields = ("infodate", "webdate")
     body_class_tokens = ("article-info",)
+    always_prepend_heading = True
+    heading_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-info ')]//h1",
+        "//h1",
+        "//h2",
+    )
     strip_extra_xpaths = (
         ".//div[contains(concat(' ', normalize-space(@class), ' '), ' info-sources-right ')]",
     )
@@ -325,21 +340,46 @@ class ZhejiangGgzy(_JiangsuEpointBase):
         "works-amendments": "002001006",
         "works-contracts": "002001009",
     }
+    _VIEW_GUID_STAGES = {
+        "002001001": "招标公告",
+        "002001002": "资格预审公告",
+        "002001004": "中标候选人公示",
+        "002001005": "中标结果公告",
+        "002001006": "更正公告",
+        "002001009": "合同订立信息",
+    }
 
     @classmethod
     def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
         if classify_title_text(heading) is not None:
             return heading
         stage = ""
-        for node in doc.xpath(
-            "//*[contains(@class,'route') or contains(@class,'ewb-location') "
-            "or contains(@class,'pos') or contains(@class,'crumb')]"
-        ):
-            txt = visible_text(node).strip()
-            if ">" in txt:
-                seg = txt.rsplit(">", 1)[-1].strip()
-                if 2 <= len(seg) <= 20 and re.search(r"公告|公示|合同订立信息", seg):
-                    stage = seg
+        for dv in doc.xpath("//*[@id='viewGuid']/@data-value"):
+            cand_stage = cls._VIEW_GUID_STAGES.get(str(dv).strip(), "")
+            if cand_stage:
+                stage = cand_stage
+                break
+        if not stage:
+            for node in doc.xpath(
+                "//*[contains(@class,'route') or contains(@class,'ewb-location') "
+                "or contains(@class,'pos') or contains(@class,'crumb')]"
+            ):
+                txt = visible_text(node).strip()
+                if ">" in txt:
+                    seg = txt.rsplit(">", 1)[-1].strip()
+                    if 2 <= len(seg) <= 20 and re.search(r"公告|公示|合同订立信息", seg):
+                        stage = seg
+                        break
+        if not stage:
+            for anchor in doc.xpath(".//a[@href]"):
+                raw_href = (anchor.get("href") or "").strip()
+                if "/zhejiang/" in raw_href and raw_href.lower().endswith(".pdf"):
+                    atxt = visible_text(anchor).strip()
+                    for kw in ("中标候选人公示", "中标结果公告", "中标公告", "更正公告", "变更公告", "招标公告"):
+                        if kw in atxt:
+                            stage = kw
+                            break
+                if stage:
                     break
         if not stage:
             return heading
@@ -562,10 +602,43 @@ class DalianGgzy(_JiangsuEpointBase):
         ".//img[starts-with(@src, 'data:')]",
     )
     heading_xpaths = (
-        "//h1",
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]/h2",
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]/h1",
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-top ')]//*[self::h1 or self::h2 or self::h3]",
         "//h2",
-        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]//*[self::h1 or self::h2 or self::h3]",
+        "//h1",
     )
+
+    @classmethod
+    def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
+        if re.match(r"^(?:[一二三四五六七八九十]+|\d+)[.．、]", heading):
+            for xp in (
+                "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]//*[self::h1 or self::h2 or self::h3]",
+                "//title",
+            ):
+                for node in doc.xpath(xp):
+                    cand = visible_text(node).strip()
+                    if cand and not re.match(r"^(?:[一二三四五六七八九十]+|\d+)[.．、]", cand) and len(cand) >= 4:
+                        heading = cand
+                        break
+                if not re.match(r"^(?:[一二三四五六七八九十]+|\d+)[.．、]", heading):
+                    break
+        if classify_title_text(heading) is not None:
+            return heading
+        for node in doc.xpath(
+            "//*[contains(@class,'location') or contains(@class,'crumb') or contains(@class,'pos')]"
+        ):
+            txt = visible_text(node).strip()
+            if ">" in txt:
+                seg = txt.rsplit(">", 1)[-1].strip()
+                if 2 <= len(seg) <= 16 and classify_title_text(f"{heading}{seg}") is not None:
+                    return f"{heading}{seg}"
+        body_txt = visible_text(doc)[:600]
+        if m := re.search(r"潜在(?:投标人|供应商)应在.{2,60}获取(?:(招标)|(采购|磋商|谈判|询价))文件", body_txt):
+            suffix = "招标公告" if m.group(1) else "采购公告"
+            if classify_title_text(f"{heading}{suffix}") is not None:
+                return f"{heading}{suffix}"
+        return heading
     info_xpaths = (
         "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-sources ')]",
         "//*[self::div or self::p][contains(.,'信息时间') and string-length(normalize-space(.)) < 220]",
@@ -603,7 +676,7 @@ class GuangxiGgzy(_JiangsuEpointBase):
     source_id = "guangxi-ggzy"
     origin = "http://ggzy.jgswj.gxzf.gov.cn"
     cnum = ""
-    page_size = 15
+    page_size = 30
     list_path = "/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew"
     detail_prefix = "/gxggzy/jyxx"
     time_field = "infodate"
@@ -624,6 +697,40 @@ class GuangxiGgzy(_JiangsuEpointBase):
         "works": "001001",
         "gp": "001002",
     }
+
+    @classmethod
+    def _crumb_text(cls, doc: HtmlElement) -> str:
+        for node in doc.xpath(
+            "//*[contains(@class,'location') or contains(@class,'crumb') "
+            "or contains(@class,'position') or contains(@class,'route')]"
+        ):
+            txt = visible_text(node).strip()
+            if ">" in txt and any(k in txt for k in ("工程建设", "政府采购", "招标", "更正", "中标", "合同")):
+                return txt
+        return ""
+
+    @classmethod
+    def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
+        if classify_title_text(heading) is not None:
+            return heading
+        crumb = cls._crumb_text(doc)
+        if ">" in crumb:
+            seg = crumb.rsplit(">", 1)[-1].strip()
+            if 2 <= len(seg) <= 20:
+                if "控制价" in seg or "最高限价" in seg:
+                    cand = f"{heading}招标控制价公告"
+                else:
+                    cand = f"{heading}{seg}"
+                if classify_title_text(cand) is not None:
+                    return cand
+        return heading
+
+    @classmethod
+    def _extra_suffix_html(cls, doc: HtmlElement) -> str:
+        crumb = cls._crumb_text(doc)
+        if crumb and ("工程建设" in crumb or "政府采购" in crumb):
+            return f"<p>{escape(crumb)}</p>"
+        return ""
 
     def detail_address(self, href: str, channel: str | None = None) -> SplitResult | None:
         if isinstance(href, str) and href.startswith("/jyxx/"):

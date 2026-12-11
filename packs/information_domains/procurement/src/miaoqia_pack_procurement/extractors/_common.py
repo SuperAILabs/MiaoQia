@@ -93,6 +93,10 @@ BUYER_LABELS = [
     "甲方",
     "预算单位",
     "公示单位",
+    "项目业主",
+    "业主单位",
+    "招标人（项目业主）",
+    "招标人(项目业主)",
 ]
 AGENCY_LABELS = [
     "采购代理机构名称",
@@ -567,10 +571,14 @@ def extract_buyer(doc: Document) -> Span | None:
 
 
 _NARRATIVE_BUYER_RE = re.compile(
-    r"(?:本(?:次|招标|采购)?项目(?:的)?)?(?:招标人|采购人|发包人)(?:名称)?为\s*[：:]?\s*([^\n，,。；;]{3,80}?)(?=[，,。；;\n]|$)"
+    r"(?:本(?:次|招标|采购)?项目(?:的)?)?(?:招标人|采购人|发包人|项目业主)"
+    r"(?:[（(](?:项目业主|建设单位|业主|甲方|发包人|采购单位|代建单位)[）)])?(?:名称)?为\s*[：:]?\s*([^\n，,。；;]{3,80}?)(?=[，,。；;\n]|$)"
 )
 _ENTRUSTED_BUYER_RE = re.compile(
-    r"(?:^|[，,；;。\s])受([^\n，,。；;（）()]{4,60}?(?:有限公司|有限责任公司|集团|公司|局|院|大学|医院|中心|政府|厅|委|部|署|站|所))(?:的)?委托"
+    r"(?:^|[，,；;。\s）)])受\s*"
+    r"([^\n，,。；;（）()]{2,50}?(?:[（(][^）)\n]{1,12}[）)][^\n，,。；;（）()]{1,30}?)?"
+    r"(?:有限公司(?:[^\n，,。；;（）()]{0,16}?分公司)?|有限责任公司(?:[^\n，,。；;（）()]{0,16}?分公司)?|集团|公司|局|院|大学|医院|中心|政府|厅|委|部|署|站|所))"
+    r"(?:[（(][^）)\n]{1,24}[）)])?(?:的)?委托"
 )
 
 
@@ -725,6 +733,12 @@ def _narrow_money_span(
     return None, None
 
 
+_QUAL_THRESHOLD_BACK_RE = re.compile(
+    r"(?:完成过|类似业绩|业绩|单项合同|合同额|不低于|不少于|超过|达到)\S{0,10}$"
+)
+_QUAL_THRESHOLD_FWD_RE = re.compile(r"^\s*(?:及?以上|及?以下|以内|[~～至-]\s*[0-9])")
+
+
 def find_labeled_money(
     doc: Document,
     labels: list[str],
@@ -735,17 +749,20 @@ def find_labeled_money(
     """查找带可选括号单位（如“预算金额（元）：”）的金额字段；仅当取值无显式单位时返回 default_unit。"""
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
     inline = re.compile(
-        rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473(（【\[])"
+        rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473(（【\[]|(?:本项目|本标段|本包|相应)(?:的)?)"
         rf"(?:{alt})\s*(?:"
-        rf"[（(]\s*(?:最高限额|暂估价|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*人民币)?\s*[)）]"
-        rf"|[（(][^（）()\n]{{1,24}}[)）](?=\s*[：:])"
+        rf"[（(]\s*(?:最高限额|暂估价|控制价|不含税|含税|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*人民币)?\s*[)）]"
+        rf"|[（(][^（）()\n]{{1,24}}[)）]"
         rf")?"
-        rf"(?:\s*[：:]|\s*(?:为|共)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9]))"
+        rf"(?:\s*[：:]|\s*(?:约为?|共计|共|为)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9])|\s+(?=(?:人民币|￥|¥|RMB)?\s*[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元)))"
     )
     for unit in doc.units():
         for m in inline.finditer(unit.text):
             raw_unit = m.group(1)
             header_unit = raw_unit if raw_unit in ZH_UNITS else None
+            back_ctx = unit.text[max(0, m.start() - 20) : m.start()]
+            if _QUAL_THRESHOLD_BACK_RE.search(back_ctx):
+                continue
             start = m.end()
             end = len(unit.text)
             if (nxt := _NEXT_LABELED_FIELD_RE.search(unit.text[start:])):
@@ -761,6 +778,9 @@ def find_labeled_money(
                     unit, start, end, header_unit, allow_multi_lot=allow_multi_lot,
                 )
                 if found is not None:
+                    fwd_ctx = unit.text[found.char_end : min(len(unit.text), found.char_end + 12)]
+                    if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
+                        continue
                     return found, eff_unit
             elif allow_next_block and unit.row is None and unit.block + 1 < len(doc.blocks):
                 nxt_blk = doc.blocks[unit.block + 1]
@@ -777,10 +797,13 @@ def find_labeled_money(
                             nunit, ns, ne, header_unit, allow_multi_lot=False,
                         )
                         if found is not None:
+                            fwd_ctx = ntext[found.char_end : min(len(ntext), found.char_end + 12)]
+                            if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
+                                continue
                             return found, eff_unit
 
     exact_table = re.compile(
-        rf"^\s*(?:\d+\s*[.．、]?\s*)?(?:{alt})\s*(?:[（(]\s*(?:最高限额|暂估价|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*[)）])?\s*[：:]?\s*$"
+        rf"^\s*(?:\d+\s*[.．、]?\s*)?(?:{alt})\s*(?:[（(]\s*(?:最高限额|暂估价|控制价|不含税|含税|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*(?:人民币|控制价|不含税|含税))?\s*[)）])?\s*[：:]?\s*$"
     )
     for b in doc.blocks:
         if b["kind"] != "table":
@@ -997,6 +1020,79 @@ def attach_title_subject_categories(
     fact["subject_categories"] = items
 
 
+_PCAT_LABELS = [
+    "采购类别", "采购品目", "品目类型", "招标类型", "项目类型",
+    "采购类型", "标的类别", "标的物类别", "交易类型", "工程类别",
+]
+_PCAT_GOODS_LBL_RE = re.compile(r"货物|物资|设备采购|器材")
+_PCAT_GOODS_EXC_RE = re.compile(r"工程|施工|服务")
+_PCAT_SVC_LBL_RE = re.compile(r"服务|监理|勘察|设计|咨询|运维|物业|代理|检测|测绘|审计")
+_PCAT_SVC_EXC_RE = re.compile(r"工程总承包|施工总承包|施工")
+_PCAT_WORKS_LBL_RE = re.compile(r"工程总承包|施工总承包|施工|房建|市政|水利|交通|建筑工程|建设工程|工程类|工程")
+_PCAT_WORKS_EXC_RE = re.compile(r"工程咨询|工程监理|工程设计|工程勘察|工程检测|工程造价")
+_PCAT_BODY_WORKS_RE = re.compile(
+    r"建安工程造价|建筑安装工程费|建筑安装工程造价|交易公告\s*/\s*建设工程"
+    r"|工程建设\s*>\s*(?:房建市政|交通工程|水利工程|其他工程)|施工总承包|工程总承包|施工图预算|工程量清单"
+)
+_PCAT_BODY_GOODS_RE = re.compile(r"货物类|交货期[：:]|供货期[：:]|交货地点[：:]")
+_PCAT_BODY_SVC_RE = re.compile(r"服务类|服务期限[：:]|服务期[：:]|服务内容[：:]")
+
+
+def extract_procurement_category(
+    doc: Document,
+    title_text: str = "",
+    subject_categories: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    """Deterministically infer procurement_category via explicit labels -> title -> unambiguous body cues."""
+    raw_cat: str | None = None
+    for sp in iter_labeled(doc, _PCAT_LABELS, skip_horizontal_table_headers=True):
+        val = re.sub(r"\s+", "", sp.text)
+        if not val or PLACEHOLDER_TEXT.fullmatch(val):
+            continue
+        if _PCAT_GOODS_LBL_RE.search(val) and not _PCAT_GOODS_EXC_RE.search(val):
+            raw_cat = "goods"
+            break
+        if _PCAT_SVC_LBL_RE.search(val) and not _PCAT_SVC_EXC_RE.search(val):
+            raw_cat = "services"
+            break
+        if _PCAT_WORKS_LBL_RE.search(val) and not _PCAT_WORKS_EXC_RE.search(val):
+            raw_cat = "works"
+            break
+    if raw_cat is None:
+        title_cat = normalize_procurement_category(None, title_text, subject_categories)
+        if title_cat is not None:
+            return title_cat
+        hay = "\n".join(u.text for u in doc.units())[:4000]
+        if _PCAT_BODY_WORKS_RE.search(hay):
+            raw_cat = "works"
+        elif _PCAT_BODY_GOODS_RE.search(hay) and not re.search(r"施工|工程", hay[:400]):
+            raw_cat = "goods"
+        elif _PCAT_BODY_SVC_RE.search(hay) and not re.search(r"施工总承包|建安工程造价", hay):
+            raw_cat = "services"
+    return normalize_procurement_category(raw_cat, title_text, subject_categories)
+
+
+def attach_procurement_category(
+    doc: Document,
+    fact: dict,
+    title_span: Span | None,
+) -> None:
+    """Populate fact['procurement_category'] deterministically if missing."""
+    if fact.get("procurement_category") in ("goods", "works", "services"):
+        return
+    title_text = title_span.text if title_span is not None else (
+        fact["title"].get("value", "") if isinstance(fact.get("title"), dict) else ""
+    )
+    cats = [
+        c["category"]["code"]
+        for c in (fact.get("subject_categories") or ())
+        if isinstance(c, dict) and isinstance(c.get("category"), dict) and isinstance(c["category"].get("code"), str)
+    ]
+    cat = extract_procurement_category(doc, title_text, cats)
+    if cat in ("goods", "works", "services"):
+        fact["procurement_category"] = cat
+
+
 def attach_common_metadata(
     doc: Document,
     ctx: ExtractionContext,
@@ -1006,6 +1102,7 @@ def attach_common_metadata(
     title_span: Span | None = None,
 ) -> None:
     attach_title_subject_categories(ctx, fact, title_span)
+    attach_procurement_category(doc, fact, title_span)
     if (code := extract_project_code(doc)) is not None:
         fact["project_code"] = ctx.text(code)
     buyer_span = extract_buyer(doc)

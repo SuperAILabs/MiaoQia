@@ -15,6 +15,7 @@ from ._common import (
     MAX_ORG_NAME_BYTES,
     _iter_lines_with_offsets,
     attach_org_uscc,
+    attach_procurement_category,
     attach_title_subject_categories,
     clean_org_span,
     extract_narrative_buyer,
@@ -27,8 +28,15 @@ from ._common import (
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
-BUDGET_LABELS = ["预算总金额", "预算金额", "采购预算", "项目预算", "项目概算", "工程概算", "估算价", "项目估算价", "预计采购金额", "概算总投资", "预算审核价"]
-MAX_PRICE_LABELS = ["最高限价", "招标控制价", "最高投标限价", "最高报价限价", "控制价", "最高控制价"]
+BUDGET_LABELS = [
+    "预算总金额", "预算金额", "采购预算", "项目预算",
+    "本标段概算投资", "标段概算投资", "合同估算价", "项目估算价", "招标估算价", "估算价",
+    "招标建安工程造价", "建安工程造价", "工程概算", "项目概算", "概算投资", "投资估算",
+    "预计采购金额", "概算总投资", "预算审核价",
+]
+MAX_PRICE_LABELS = [
+    "最高投标限价", "最高报价限价", "最高总价限价", "最高限价", "招标控制价", "最高控制价", "控制价",
+]
 PUBLISHED_LABELS = ["公告时间", "发布时间", "发布日期", "公示时间", "公告日期", "公告发布时间", "信息时间"]
 BRACKETED_CODE = re.compile(
     rf"[（(]\s*(?:{'|'.join(NOTICE_CODE_LABELS)})\s*[：:]\s*([A-Za-z0-9][A-Za-z0-9_./-]*)\s*[）)]"
@@ -80,6 +88,7 @@ class TenderNoticeExtractor:
             return res
         fact: dict = {"notice_type": "tender", "title": ctx.text(title)}
         attach_title_subject_categories(ctx, fact, title)
+        attach_procurement_category(doc, fact, title)
         if self._valid_code(code := self._notice_code(doc)):
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:
@@ -162,17 +171,13 @@ class TenderNoticeExtractor:
         fact["lots"] = self._lots(doc, ctx, res)
         if "budget" not in fact:
             # Derive notice-level budget from confirmed lot-table budgets if top-level budget absent.
-            lot_budgets = [lt["budget"] for lt in fact["lots"] if isinstance(lt.get("budget"), dict) and lt["budget"].get("currency") == "CNY"]
-            if len(lot_budgets) == len(fact["lots"]) and lot_budgets:
-                from decimal import Decimal
-                total_lot_bgt = sum(Decimal(str(lb["value"])) for lb in lot_budgets)
-                if total_lot_bgt > 0:
-                    val_str = format(total_lot_bgt.normalize(), "f")
-                    if "." in val_str:
-                        val_str = val_str.rstrip("0").rstrip(".") or "0"
-                    derived_bgt = {"value": val_str, "currency": "CNY", "prov": lot_budgets[0]["prov"]}
-                    if not is_implausible_service_budget(derived_bgt, title.text, max_price_obj):
-                        fact["budget"] = derived_bgt
+            derived_bgt = self._sum_cny_lot_money(fact["lots"], "budget")
+            if derived_bgt is not None and not is_implausible_service_budget(derived_bgt, title.text, max_price_obj):
+                fact["budget"] = derived_bgt
+        if "max_price" not in fact:
+            derived_mp = self._sum_cny_lot_money(fact["lots"], "max_price")
+            if derived_mp is not None and not is_implausible_service_budget(derived_mp, title.text):
+                fact["max_price"] = derived_mp
         contacts = self._contacts(doc, ctx)
         if contacts:
             fact["contacts"] = contacts
@@ -394,6 +399,21 @@ class TenderNoticeExtractor:
         return out
 
     @staticmethod
+    def _sum_cny_lot_money(lots: list[dict], field_name: str) -> dict | None:
+        from decimal import Decimal
+
+        vals = [lt[field_name] for lt in lots if isinstance(lt.get(field_name), dict) and lt[field_name].get("currency") == "CNY"]
+        if not vals or len(vals) != len(lots):
+            return None
+        total = sum(Decimal(str(v["value"])) for v in vals)
+        if total <= 0:
+            return None
+        val_str = format(total.normalize(), "f")
+        if "." in val_str:
+            val_str = val_str.rstrip("0").rstrip(".") or "0"
+        return {"value": val_str, "currency": "CNY", "prov": vals[0]["prov"]}
+
+    @staticmethod
     def _consortium_allowed(doc: Document) -> bool | None:
         answers = set()
         for unit in doc.units():
@@ -413,19 +433,31 @@ class TenderNoticeExtractor:
             grid = doc.table_grid(b["index"])
             header = [s.text if s else "" for s in grid[0]]
             col = {name: i for i, name in enumerate(header)}
-            key_col = col.get("包件号", col.get("标包号", col.get("包号")))
-            item_name_col = col.get("物资名称", col.get("标的名称", col.get("包名称")))
+            item_name_col = next(
+                (col[k] for k in ("物资名称", "标的名称", "包名称", "采购内容", "标段名称", "分包名称", "项目名称") if k in col),
+                None,
+            )
+            if item_name_col is None:
+                item_name_col = next(
+                    (i for i, h in enumerate(header) if any(k in h for k in ("物资名称", "标的名称", "包名称", "采购内容", "标段名称", "分包名称"))),
+                    None,
+                )
+            key_col = next((col[k] for k in ("包件号", "标包号", "包号", "标段号", "分包号") if k in col), None)
+            if key_col is None and "序号" in col and any(
+                k in header[item_name_col] for k in ("物资名称", "标的名称", "包名称", "采购内容", "标段名称", "分包名称")
+            ) if item_name_col is not None else False:
+                key_col = col["序号"]
             if key_col is None or item_name_col is None:
                 continue
             fee_col = next((i for i, h in enumerate(header) if "招标文件售价" in h), None)
             bond_col = next((i for i, h in enumerate(header) if "投标保证金" in h), None)
             bond_unit = "万元" if bond_col is not None and "万元" in header[bond_col] else "元"
-            lot_budget_col = next((i for i, h in enumerate(header) if any(k in h for k in ("标包金额", "预算金额", "预计金额", "采购金额"))), None)
+            lot_budget_col = next((i for i, h in enumerate(header) if any(k in h for k in ("标包金额", "预算金额", "预计金额", "采购金额", "采购预算", "估算价", "概算"))), None)
             lot_budget_unit = (
                 "亿元" if lot_budget_col is not None and "亿元" in header[lot_budget_col]
                 else ("万元" if lot_budget_col is not None and "万元" in header[lot_budget_col] else ("元" if lot_budget_col is not None and "元" in header[lot_budget_col] else None))
             )
-            lot_mp_col = next((i for i, h in enumerate(header) if "最高限价" in h or "控制价" in h), None)
+            lot_mp_col = next((i for i, h in enumerate(header) if any(k in h for k in ("最高限价", "控制价", "最高总价限价", "最高投标限价", "限价金额"))), None)
             lot_mp_unit = (
                 "亿元" if lot_mp_col is not None and "亿元" in header[lot_mp_col]
                 else ("万元" if lot_mp_col is not None and "万元" in header[lot_mp_col] else ("元" if lot_mp_col is not None and "元" in header[lot_mp_col] else None))

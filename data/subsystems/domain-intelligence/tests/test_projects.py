@@ -588,6 +588,8 @@ def test_wave4b_confirmed_project_lots_budget_location_and_round_isolation(plane
     ]
 
     amd_multi = copy.deepcopy(list(tender.facts))
+    amd_multi[0].pop("budget", None)
+    amd_multi[0].pop("max_price", None)
     amd_multi[0]["notice_type"] = "amendment"
     amd_multi[0]["project_code"]["value"] = "W4B-MULTI-LOTS"
     amd_multi[0]["title"]["value"] = "某市政道路工程更正公告"
@@ -1687,7 +1689,10 @@ def test_wave14b_migration_0008_upgrade_downgrade_roundtrip(pg_factory):
     db.migrate(dsns["owner"], mig_dir)
     cfg = Config()
     cfg.set_main_option("script_location", mig_dir)
-    cfg.set_main_option("sqlalchemy.url", dsns["owner"].replace("postgresql://", "postgresql+psycopg://"))
+    cfg.set_main_option(
+        "sqlalchemy.url",
+        dsns["owner"].replace("postgresql://", "postgresql+psycopg://").replace("postgres://", "postgresql+psycopg://"),
+    )
 
     with psycopg.connect(dsns["owner"]) as conn:
         assert conn.execute("SELECT to_regclass('public.dom_project_key_aliases')").fetchone()[0] == "dom_project_key_aliases"

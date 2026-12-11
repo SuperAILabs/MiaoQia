@@ -24,6 +24,7 @@ from miaoqia.sdk.zh import parse_money
 from ._common import (
     MAX_ORG_NAME_BYTES,
     attach_org_uscc,
+    attach_procurement_category,
     attach_title_subject_categories,
     clean_org_span,
     clean_org_spans_from_cell,
@@ -225,6 +226,7 @@ class ResultNoticeExtractor:
             framework = False
         fact: dict = {"notice_type": "candidate" if candidate else "award", "title": ctx.text(title)}
         attach_title_subject_categories(ctx, fact, title)
+        attach_procurement_category(doc, fact, title)
         code = extract_project_code(doc)
         if code is None or len(code.text) > 128:
             code = self._first(doc, CODE)

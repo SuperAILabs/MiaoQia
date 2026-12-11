@@ -460,5 +460,27 @@ def test_wave16c_prefix_aliases_dash_guard_and_ge_brand_context():
 
     assert extract_brands_from_text("General text GE interface", is_medical=False, strong_only=True) == []
     assert "GE" in extract_brands_from_text("64排CT及GE彩超采购", is_medical=True, strong_only=True)
-    assert "GE" in extract_brands_from_text("GE医疗设备维护项目", is_medical=False, strong_only=True)
+    assert extract_brands_from_text("GE医疗设备维护项目", is_medical=False, strong_only=True) == ["GE"] or "GE" in extract_brands_from_text("GE医疗设备维护项目", is_medical=False, strong_only=True)
     assert "GE" in extract_brands_from_text("通用电气监测系统采购", is_medical=False, strong_only=True)
+
+    # Wave 16A-4 procurement_category additions & idempotence
+    for title, expected_cat in (
+        ("邵岙水库扩容工程（二标段）招标公告", "works"),
+        ("东滨村污水完善工程（施工）的竞争性磋商公告", "works"),
+        ("合肥路217号保障性租赁住房项目中标结果公示", "works"),
+        ("机舱分段预舾装工场项目中标结果公示", "works"),
+        ("2025年高标准设施菜田建设项目招标公告", "works"),
+        ("基础力学试验装置(第二次)中标公告", "goods"),
+        ("深海弱光潜标系统中标公告", "goods"),
+        ("大连市消防救援支队救生类器材采购项目招标公告", "goods"),
+        ("上海交通大学工会生日蛋糕采购项目中标公告", "goods"),
+        ("2027Wiley电子期刊数据库中标公告", "services"),
+        ("三林前滩区域交通辅警服务的竞争性磋商公告", "services"),
+        ("瓦房店市城乡养老服务设施抗震安全鉴定采购项目更正公告", "services"),
+        ("福建省分公司全省清分机设备维护服务公开询比公告", "services"),
+        ("某单位医疗设备维护项目", "services"),
+        ("2027年食堂米、面、油定点供应商项目", "goods"),
+    ):
+        got = normalize_procurement_category(None, title)
+        assert got == expected_cat, title
+        assert normalize_procurement_category(got, title) == expected_cat, title

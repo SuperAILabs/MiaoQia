@@ -749,3 +749,79 @@ def test_wave16c_attach_org_uscc_verbatim_and_zero_orphan_evidence():
     assert rf["buyer"]["uscc"] == "12340100485000123A"
     assert rf["lots"][0]["bid_results"][0]["bidder"]["uscc"] == "91210100702000123D"
     assert {ev for _, ev in evidence_links(rf)} == set(r_ctx.evidence)
+
+
+def test_wave16a4_prose_money_entrusted_buyer_and_procurement_category_fallback():
+    from miaoqia_pack_procurement.extractors.intent_notice import IntentNoticeExtractor
+    from miaoqia_pack_procurement.extractors.notice_title import classify_title_text
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+
+    # 1. Notice title kinds: [不见面开标], 采前公示 -> intent, 招标控制价/答疑 -> amendment/clarification
+    assert classify_title_text("梧州市城市污水管网改造施工招标公告 [不见面开标]") == "tender"
+    assert classify_title_text("【中邮保险江苏分公司户外广告投放项目】采前公示") == "intent"
+    assert classify_title_text("某道路工程招标控制价及考核单价公告") == "amendment"
+    assert classify_title_text("某铁路工程最高投标限价公告") == "amendment"
+    assert classify_title_text("某铁路技术服务招标文件答疑") == "amendment"
+
+    # 2. Prose budget/max_price + qualification-threshold guard + narrative/entrusted buyer + Tier-3 works fallback
+    zj_doc = _doc(
+        "<h1>淳政工出【2026】1号临岐村共富工坊项目招标公告[A3300000090013029001001]</h1>"
+        "<p>2.1 项目概况：本项目投资估算 617.897900 万元，工程概算 520.573100 万元，本次招标建安工程造价 520.573100 万元。</p>"
+        "<p>2.3 本标段概算投资在1亿元及以上的水利工程方可投标，合同估算价在500万元及以上业绩有效。</p>"
+        "<p>招标人（项目业主）为淳安县红岐实业有限公司。</p>"
+        "<p>最高投标限价：498.5万元，但单价：192.00元/平方米不采纳。</p>"
+    )
+    zj_res, _ = _run_and_validate(TenderNoticeExtractor(), zj_doc)
+    zf = zj_res.facts[0]
+    assert zf["buyer"]["name_raw"] == "淳安县红岐实业有限公司"
+    assert zf["budget"]["value"] == "6178979"
+    assert zf["max_price"]["value"] == "4985000"
+    assert zf["procurement_category"] == "works"
+
+    # Qualification-threshold negative guard: only threshold numbers present -> no budget hallucinated
+    thresh_doc = _doc(
+        "<h1>某水利工程施工招标公告</h1>"
+        "<p>招标人：某水投公司</p>"
+        "<p>资质要求：标段概算投资在1亿元及以上，投标人完成过类似业绩合同估算价5000万元及以上。</p>"
+    )
+    th_res, _ = _run_and_validate(TenderNoticeExtractor(), thresh_doc)
+    assert "budget" not in th_res.facts[0]
+
+    # 3. China Post entrusted buyer with parens + 分公司 + 约为/共计 + lot max_price sum -> notice max_price
+    cp_doc = _doc(
+        "<h1>【中邮信科2027-2029年摆渡班车租赁服务】询比公告</h1>"
+        "<p>中邮通建设咨询有限公司（以下简称“采购代理”）受中国邮政集团有限公司山东省分公司委托。</p>"
+        "<p>本项目预算总金额约为 6000 万元。</p>"
+        "<table>"
+        "<tr><td>包号</td><td>采购内容（地市）</td><td>年最高限价金额（万元）</td></tr>"
+        "<tr><td>包1</td><td>济南班车服务</td><td>120</td></tr>"
+        "<tr><td>包2</td><td>青岛班车服务</td><td>80</td></tr>"
+        "</table>"
+    )
+    cp_res, _ = _run_and_validate(TenderNoticeExtractor(), cp_doc)
+    cpf = cp_res.facts[0]
+    assert cpf["buyer"]["name_raw"] == "中国邮政集团有限公司山东省分公司"
+    assert cpf["budget"]["value"] == "60000000"
+    assert cpf["max_price"]["value"] == "2000000"
+    assert cpf["procurement_category"] == "services"
+
+    # 4. 采前公示 routes to IntentNoticeExtractor and classifies category cleanly
+    intent_doc = _doc(
+        "<h1>【中邮保险江苏分公司户外广告投放项目】采前公示</h1>"
+        "<p>中邮保险公司委托，本项目受中邮人寿保险股份有限公司江苏分公司（以下简称“采购人”）委托进行直接采购。</p>"
+    )
+    assert IntentNoticeExtractor().applies(intent_doc, {"source_id": "china-post-cg"})
+    ires, _ = _run_and_validate(IntentNoticeExtractor(), intent_doc)
+    assert ires.facts[0]["notice_type"] == "intent"
+    assert ires.facts[0]["procurement_category"] == "services"
+
+    # 5. Tier-1 explicit label + ResultNoticeExtractor procurement_category
+    sj_award = _doc(
+        "<h1>[招设2026A00201(第二次)]基础力学试验装置(第二次)中标公告</h1>"
+        "<p>采购类别：货物</p>"
+        "<p>采购人：上海交通大学</p>"
+        "<p>中标供应商：上海某仪器有限公司</p>"
+        "<p>中标金额：580000元</p>"
+    )
+    sres, _ = _run_and_validate(ResultNoticeExtractor(), sj_award)
+    assert sres.facts[0]["procurement_category"] == "goods"

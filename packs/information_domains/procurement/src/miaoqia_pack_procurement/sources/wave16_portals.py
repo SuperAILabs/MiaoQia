@@ -25,6 +25,7 @@ _SHGGZY_ONCLICK_RE = re.compile(
 )
 _SHGGZY_DETAIL_PATH_RE = re.compile(r"^/(?P<board>jyxx[a-z]+)/(?P<notice_id>\d+)$")
 _SHGGZY_SHOW_COUNT_RE = re.compile(r"\bvar\s+showCount\s*=\s*(\d+)\s*;")
+_SHGGZY_SECTION_HEAD_RE = re.compile(r"^(?:[一二三四五六七八九十]+|\d+)[.．、]")
 
 _SJTU_GUID_URL_RE = re.compile(
     r"^https://ebidding\.sjtu\.edu\.cn/[^?#]+\?[^#]*\bguid="
@@ -153,20 +154,61 @@ class ShanghaiGgzy:
                     parent.remove(unwanted)
         if not visible_text(body):
             raise ValueError(f"empty {cls.source_id} notice body container")
+
+        crumb_nodes = doc.xpath("//div[contains(concat(' ', normalize-space(@class), ' '), ' crumbs_top ')]")
+        crumb_text = next((visible_text(n).strip() for n in crumb_nodes if visible_text(n).strip()), "")
+        stage_text = ""
+        for n in doc.xpath(
+            "//div[@class='content']//p[contains(concat(' ', normalize-space(@class), ' '), ' cs-detailTxtP ')]"
+        ):
+            ptxt = visible_text(n).strip()
+            if ptxt and re.search(r"(?:公告|公示|合同)", ptxt) and "相关标段" not in ptxt and ptxt != "招标公告和资格预审公告":
+                stage_text = ptxt
+                break
+        if not stage_text and crumb_text:
+            for seg in (s.strip() for s in crumb_text.split("/")):
+                if seg and re.search(r"(?:公告|公示|合同)", seg) and "交易公告" not in seg:
+                    stage_text = "招标公告" if seg == "招标公告和资格预审公告" else seg
+                    break
+
         prefix_parts: list[str] = []
-        if not body.xpath(".//h1|.//h2"):
-            stage_nodes = doc.xpath(
-                "//div[@class='content']//p[contains(concat(' ', normalize-space(@class), ' '), ' cs-detailTxtP ')]"
-            )
-            stage_text = next((visible_text(n).strip() for n in stage_nodes if visible_text(n).strip()), "")
+        inner_title_divs = [
+            n
+            for n in body.xpath(".//*[contains(concat(' ', normalize-space(@class), ' '), ' title ')]")
+            if visible_text(n).strip() and not _SHGGZY_SECTION_HEAD_RE.match(visible_text(n).strip())
+        ]
+        inner_headings = [
+            n
+            for n in body.xpath(".//h1|.//h2")
+            if visible_text(n).strip() and not _SHGGZY_SECTION_HEAD_RE.match(visible_text(n).strip())
+        ]
+        if inner_headings and not inner_title_divs:
+            first_h = inner_headings[0]
+            heading = visible_text(first_h).strip()
+            if heading and classify_title_text(heading) is None and stage_text:
+                cand = f"{heading}{stage_text}"
+                if classify_title_text(cand) is not None:
+                    hp = first_h.getparent()
+                    if hp is not None:
+                        hp.remove(first_h)
+                    prefix_parts.append(f"<h1>{escape(cand)}</h1>")
+        elif not inner_headings:
             for xp in (
                 "//div[@id='detail_content']//div[contains(concat(' ', normalize-space(@class), ' '), ' title ')]",
+                "//div[@class='content-box']//div[contains(concat(' ', normalize-space(@class), ' '), ' title ')]",
                 "//div[@class='content-box']/*[1]",
                 "//h1",
                 "//h2",
             ):
                 nodes = doc.xpath(xp)
-                heading = next((visible_text(n).strip() for n in nodes if visible_text(n).strip()), "")
+                heading = next(
+                    (
+                        visible_text(n).strip()
+                        for n in nodes
+                        if visible_text(n).strip() and not _SHGGZY_SECTION_HEAD_RE.match(visible_text(n).strip())
+                    ),
+                    "",
+                )
                 if heading:
                     if classify_title_text(heading) is None and stage_text:
                         cand = f"{heading}{stage_text}"
@@ -174,7 +216,8 @@ class ShanghaiGgzy:
                             heading = cand
                     prefix_parts.append(f"<h1>{escape(heading)}</h1>")
                     break
-        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+        suffix_html = f"<p>{escape(crumb_text)}</p>" if crumb_text and "交易公告" in crumb_text else ""
+        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}{suffix_html}</body></html>"
 
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)
@@ -316,9 +359,20 @@ class SjtuCg:
         tender_no = str(rec.get("tenderNo") or "").strip()
         pub_time = str(rec.get("beginTime") or rec.get("syncTime") or "").strip()
         dept = str(rec.get("baseDepName") or "").strip()
+        catalog = str(rec.get("catalog") or "").strip().upper()
+        cat_label = {"A": "货物", "B": "工程", "C": "服务"}.get(catalog, "")
+        if not cat_label:
+            if tender_no.startswith("招设"):
+                cat_label = "货物"
+            elif tender_no.startswith("招工"):
+                cat_label = "工程"
+            elif tender_no.startswith("招服"):
+                cat_label = "服务"
         parts = [f"<h1>{escape(subject)}</h1>"]
         if tender_no:
             parts.append(f"<p>项目编号：{escape(tender_no)}</p>")
+        if cat_label:
+            parts.append(f"<p>采购类别：{escape(cat_label)}</p>")
         parts.append("<p>采购人：上海交通大学</p>")
         if dept:
             parts.append(f"<p>采购部门：{escape(dept)}</p>")
@@ -576,7 +630,9 @@ class ChinaPostCg:
     @classmethod
     def _extract_body(cls, doc: HtmlElement) -> str:
         heading = ""
+        site_banner = "中国邮政电子采购与物资供应平台"
         for xp in (
+            "//div[contains(concat(' ', normalize-space(@class), ' '), ' topTitle ')]//*[self::h1 or self::h2 or self::h3]",
             "//h1",
             "//h2",
             "//*[contains(concat(' ', normalize-space(@class), ' '), ' title ') or contains(concat(' ', normalize-space(@class), ' '), ' tt ')]",
@@ -584,15 +640,27 @@ class ChinaPostCg:
         ):
             for node in doc.xpath(xp):
                 cand = visible_text(node).strip()
-                if len(cand) > 6 and classify_title_text(cand) is not None:
+                if len(cand) > 6 and cand != site_banner and classify_title_text(cand) is not None:
                     heading = cand
                     break
             if heading:
                 break
         if not heading:
-            for xp in ("//h1", "//h2", "//title"):
+            for xp in (
+                "//div[contains(concat(' ', normalize-space(@class), ' '), ' topTitle ')]//*[self::h1 or self::h2 or self::h3]",
+                "//h1",
+                "//h2",
+                "//title",
+            ):
                 nodes = doc.xpath(xp)
-                cand = next((visible_text(n).strip() for n in nodes if len(visible_text(n).strip()) > 6), "")
+                cand = next(
+                    (
+                        visible_text(n).strip()
+                        for n in nodes
+                        if len(visible_text(n).strip()) > 6 and visible_text(n).strip() != site_banner
+                    ),
+                    "",
+                )
                 if cand:
                     heading = cand
                     break

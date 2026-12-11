@@ -1354,6 +1354,7 @@ def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatc
                     "buyer_quote": "某三甲医院",
                     "budget_quote": "350万元",
                     "procurement_category": "services",
+                    "trading_system": "government_procurement",
                     "subject_categories": [{"code": "it_software", "evidence_quote": "信息化系统"}],
                     "flexible_attributes": [{"key": "质保期", "value": "3年全免费质保", "evidence_quote": "原厂3年全免费质保"}],
                     "semantic_tags": [{"tag": "三甲医院", "evidence_quote": "某三甲医院"}, {"tag": "智慧医疗", "evidence_quote": "信息化系统"}],

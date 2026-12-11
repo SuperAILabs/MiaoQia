@@ -333,3 +333,96 @@ def test_sysu_cg_zero_based_pagination_and_article_body():
     cleaned = sysu_cg_html(detail_html)
     assert "breadcrumb" not in cleaned
     assert "中山大学附属第一医院核磁共振维保项目中标公告" in cleaned
+
+
+def test_wave16a4_portal_adapter_fixes():
+    # 1. Zhejiang viewGuid fallback (when route/breadcrumb absent) & zero duplicate h1
+    zj_html = """<html><body>
+      <a class="step-item" id="cate002001001"><span id="viewGuid" data-value="002001001"></span>招标公告</a>
+      <div class="article-info">
+        <h1>某智城EPC工程总承包[A3301050100531881001211]</h1>
+        <p>信息发布时间：2026-12-11 17:10:00</p>
+        <p>招标人：浙江某公司</p>
+      </div>
+    </body></html>""".encode("utf-8")
+    zj_out = zhejiang_ggzy_html(zj_html)
+    assert zj_out.count("<h1>") == 1
+    assert "<h1>某智城EPC工程总承包招标公告[A3301050100531881001211]</h1>" in zj_out
+
+    # 2. Dalian skips section h1 ("二、申请人的资格要求：") and infers tender suffix from MOF opener
+    dl_html = """<html><body>
+      <div class="article">
+        <div class="article-top"><h2>大连市消防救援支队救生类器材采购项目</h2></div>
+        <h1>二、申请人的资格要求：</h1>
+        <div class="article-info"><p>大连市消防救援支队救生类器材采购项目的潜在投标人应在大连市公共资源交易平台获取招标文件。</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    dl_out = dalian_ggzy_html(dl_html)
+    assert "<h1>大连市消防救援支队救生类器材采购项目招标公告</h1>" in dl_out
+
+    # 3. Guangxi uses page_size=30, appends crumb stage, and preserves crumb domain text
+    assert GuangxiGgzy().page_size == 30
+    gx_html = """<html><body>
+      <div class="ewb-location">首页 &gt; 交易信息 &gt; 工程建设 &gt; 房建市政 &gt; 招标项目计划</div>
+      <div class="ewb-page-main">
+        <div class="ewb-details-title">凭祥市地下管网配套设施建设工程初步设计编制服务费</div>
+        <div class="ewb-details-info"><p>招标人：凭祥市住建局</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    gx_out = guangxi_ggzy_html(gx_html)
+    assert "<h1>凭祥市地下管网配套设施建设工程初步设计编制服务费招标项目计划</h1>" in gx_out
+    assert "工程建设" in gx_out
+
+    # 4. Shanghai works replaces inner <h2> inside content-box and keeps crumbs_top domain cue
+    sh_html = """<html><body>
+      <div class="crumbs_top">首页 / 交易公告 / 建设工程 / 中标结果公示 / 详情信息</div>
+      <div class="content-box">
+        <h2>合肥路217号保障性租赁住房项目</h2>
+        <div class="content">
+          <p class="cs-detailTxtP">相关标段 收起</p>
+          <p class="cs-detailTxtP">中标结果公示</p>
+          <p>招标人：上海百联电器科技服务有限公司，中标人：上海市基础工程集团有限公司，中标价：1923.3573万元</p>
+        </div>
+      </div>
+    </body></html>""".encode("utf-8")
+    sh_out = shanghai_ggzy_html(sh_html)
+    assert "<h1>合肥路217号保障性租赁住房项目中标结果公示</h1>" in sh_out
+    assert "<h2>合肥路217号保障性租赁住房项目</h2>" not in sh_out
+    assert "建设工程" in sh_out
+
+    sh_section_html = """<html><body>
+      <div class="crumbs_top">首页 / 交易公告 / 建设工程 / 中标结果公示 / 详情信息</div>
+      <div class="content-box">
+        <div class="title">某保障房建设工程</div>
+        <div class="content">
+          <p class="cs-detailTxtP">中标结果公示</p>
+          <h2>一、项目基本情况</h2>
+          <p>招标人：上海某建设公司</p>
+        </div>
+      </div>
+    </body></html>""".encode("utf-8")
+    sh_section_out = shanghai_ggzy_html(sh_section_html)
+    assert "<h1>某保障房建设工程中标结果公示</h1>" in sh_section_out
+    assert "<h2>一、项目基本情况</h2>" in sh_section_out
+
+    # 5. SJTU emits 采购类别 from catalog code A/B/C
+    sj_bytes = json.dumps({
+        "count": 1,
+        "resultset": [{
+            "id": "5f72668aaeffcc0b58e029cd0a762396",
+            "subject": "[招设2026A00201]深海潜标系统中标公告",
+            "tenderNo": "招设2026A00201",
+            "catalog": "A",
+            "beginTime": "2026-12-11 16:54:33",
+        }],
+    }).encode("utf-8")
+    assert "<p>采购类别：货物</p>" in sjtu_cg_html(sj_bytes)
+
+    # 6. ChinaPost picks .topTitle heading over site-chrome banner
+    cp_html = """<html><body>
+      <div class="banner"><h1>中国邮政电子采购与物资供应平台</h1></div>
+      <div class="topTitle"><h3>【中邮保险江苏分公司户外广告投放项目】采前公示</h3></div>
+      <p>发布日期：2026-12-11</p>
+    </body></html>""".encode("utf-8")
+    cp_out = china_post_cg_html(cp_html)
+    assert "<h1>【中邮保险江苏分公司户外广告投放项目】采前公示</h1>" in cp_out
