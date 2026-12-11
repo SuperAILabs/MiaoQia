@@ -1973,4 +1973,88 @@ def test_wave16b_framework_shortlist_stage_and_consortium_and_lot_match(plane):
     assert any(w["bidder"]["name_raw"] == "中铁四局集团有限公司" for w in lots_by_k["标段二"]["winners"])
 
 
+def test_tier4_orig_ref_title_fallback_queries_real_pg(plane, monkeypatch):
+    """Regression: Tier 4 orig_ref_title canonical-key queries must run in PostgreSQL (no SELECT DISTINCT ORDER BY 42P10)."""
+    from miaoqia.domain_intelligence.application import clusters
+    from miaoqia.domain_intelligence.application.backfill import relink_pending_notices
+    from miaoqia.kernel import ids
+    from test_facts import CORPUS
+    from miaoqia.evidence.replay import corpus_artifact
+
+    src = "anhui-ggzy-construction"
+    pub_tags = (f"public:{src}",)
+    art = dataclasses.replace(
+        corpus_artifact(CORPUS / "official-building-tender-20261026"),
+        source_id=src,
+        source_key="tier4-tender-1",
+        rights_tags=list(pub_tags),
+    )
+    with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+        res = plane[2].ingest(conn, art)
+    tender = plane[3].extractions.revision(res.revisions[0])
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # First ingest an amendment BEFORE the tender exists so it stays pending_buyer in dom_notice_links
+    # and exercises relink_pending_notices end-to-end once dom_notice_canonical_keys is populated.
+    orig_ref = "安徽省某示范大学附属医院综合医疗大楼智能化工程项目A"
+    amd_rev_facts = copy.deepcopy(list(tender.facts))
+    amd_rev_facts[0]["notice_type"] = "amendment"
+    amd_rev_facts[0].pop("project_code", None)
+    amd_rev_facts[0].pop("notice_code", None)
+    amd_rev_facts[0].pop("buyer", None)
+    amd_rev_facts[0]["title"] = {"value": "关于某工程项目的更正澄清公告", "prov": prov}
+    amd_rev_facts[0]["amendment"] = {
+        "original_reference": {"value": orig_ref, "prov": prov},
+        "amends_notice_ids": [],
+        "changes": [],
+    }
+    amd_rev = dataclasses.replace(tender, id=ids.new("exr"), source_key="t4-amd-pending", facts=tuple(amd_rev_facts))
+    orig_get_rev = plane[3].extractions.revision
+    monkeypatch.setattr(plane[3].extractions, "revision", lambda rid: amd_rev if rid == amd_rev.id else orig_get_rev(rid))
+    _materialize(plane, amd_rev)
+
+    t_facts = copy.deepcopy(list(tender.facts))
+    t_facts[0]["notice_type"] = "tender"
+    t_facts[0]["project_code"] = {"value": "T4-PG-2026-001", "prov": prov}
+    t_facts[0]["buyer"] = {"name_raw": "安徽省某示范大学附属医院", "prov": prov}
+    t_facts[0]["title"] = {"value": "安徽省某示范大学附属医院综合医疗大楼智能化工程项目", "prov": prov}
+    _materialize(plane, dataclasses.replace(tender, id=ids.new("exr"), source_key="t4-tender", facts=tuple(t_facts)))
+
+    (proj,) = _projects(plane)
+    # Populate dom_notice_canonical_keys so use_ck=True is active.
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1])
+
+    # Amendment without code whose original_reference slightly differs from tender title so Dice fallback runs.
+    # Branch A: pending_project_code + buyer present -> buyer_bqs non-empty (t4_queries[1])
+    amd_with_buyer = copy.deepcopy(list(tender.facts))
+    amd_with_buyer[0]["id"] = ids.new("ntc")
+    amd_with_buyer[0]["notice_type"] = "amendment"
+    amd_with_buyer[0]["classification"] = "public"
+    amd_with_buyer[0]["rights_tags"] = list(pub_tags)
+    amd_with_buyer[0].pop("project_code", None)
+    amd_with_buyer[0].pop("notice_code", None)
+    amd_with_buyer[0]["buyer"] = {"name_raw": "安徽省某示范大学附属医院", "prov": prov}
+    amd_with_buyer[0]["title"] = {"value": "关于智能化工程项目的更正公告", "prov": prov}
+    amd_with_buyer[0]["amendment"] = {"original_reference": {"value": orig_ref, "prov": prov}}
+
+    # Branch B: pending_buyer + no buyer -> buyer_bqs empty (t4_queries else branch)
+    amd_no_buyer = copy.deepcopy(amd_with_buyer)
+    amd_no_buyer[0]["id"] = ids.new("ntc")
+    amd_no_buyer[0].pop("buyer", None)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        hit_a = projects._resolve_fallback_project_id(conn, src, amd_with_buyer[0], "pending_project_code")
+        hit_b = projects._resolve_fallback_project_id(conn, src, amd_no_buyer[0], "pending_buyer")
+    assert hit_a == (proj["id"], "explicit_reference", 0.90, "tier4_amendment_orig_title")
+    assert hit_b == (proj["id"], "explicit_reference", 0.90, "tier4_amendment_orig_title")
+
+    # End-to-end relink_pending_notices must resolve the pending amendment via Tier 4 without 42P10.
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        summary = relink_pending_notices(plane[1], plane[3].extractions, batch_size=10)
+    assert summary["confirmed"] >= 1
+    (proj_after,) = _projects(plane)
+    assert len(proj_after["notice_ids"]) == 2
+
+
 

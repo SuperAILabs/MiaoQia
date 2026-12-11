@@ -2356,7 +2356,7 @@ def _resolve_fallback_project_id(
                 if buyer_bqs:
                     t4_queries.append((
                         """
-                        SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id,
+                        SELECT COALESCE(k.project_id, cur.project_id) AS project_id,
                                cur.title, cur.buyer_name, k.core_title_norm, k.buyer_equiv_key
                         FROM dom_notice_canonical_keys k
                         LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
@@ -2381,7 +2381,7 @@ def _resolve_fallback_project_id(
                 else:
                     t4_queries.append((
                         """
-                        SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id,
+                        SELECT COALESCE(k.project_id, cur.project_id) AS project_id,
                                cur.title, cur.buyer_name, k.core_title_norm, k.buyer_equiv_key
                         FROM dom_notice_canonical_keys k
                         LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
