@@ -491,3 +491,35 @@ def test_wave16a5_dalian_h3_and_china_tower_cg():
     assert "<h1>[公开比选]中国铁塔黑龙江省分公司维保服务项目变更公告</h1>" in cleaned
     assert "43.215万元" in cleaned
     assert classify_title_text("[公开比选]中国铁塔黑龙江省分公司维保服务项目变更公告") == "amendment"
+
+
+def test_wave16a6_shanghai_contract_stage_suffix():
+    # Heading already ends in 合同 + stage_text 采购合同 -> ...合同公告
+    sh_ctr_end_html = """<html><body>
+      <div class="crumbs_top">首页 / 交易公告 / 政府采购 / 采购合同 / 详情信息</div>
+      <div class="content-box">
+        <h2>关于打印/复印纸的框架协议合同</h2>
+        <div class="content">
+          <p class="cs-detailTxtP">采购合同</p>
+          <p>采购人名称:同济大学附属七一中学</p>
+        </div>
+      </div>
+    </body></html>""".encode("utf-8")
+    out1 = shanghai_ggzy_html(sh_ctr_end_html)
+    assert "<h1>关于打印/复印纸的框架协议合同公告</h1>" in out1
+    assert classify_title_text("关于打印/复印纸的框架协议合同公告") == "contract"
+
+    # Heading does not end in 合同 + stage_text 采购合同 -> ...合同公告
+    sh_ctr_plain_html = """<html><body>
+      <div class="crumbs_top">首页 / 交易公告 / 政府采购 / 采购合同 / 详情信息</div>
+      <div class="content-box">
+        <div class="title">某实验室仪器采购协议</div>
+        <div class="content">
+          <p class="cs-detailTxtP">采购合同</p>
+          <p>采购人名称:上海某高校</p>
+        </div>
+      </div>
+    </body></html>""".encode("utf-8")
+    out2 = shanghai_ggzy_html(sh_ctr_plain_html)
+    assert "<h1>某实验室仪器采购协议合同公告</h1>" in out2
+    assert classify_title_text("某实验室仪器采购协议合同公告") == "contract"

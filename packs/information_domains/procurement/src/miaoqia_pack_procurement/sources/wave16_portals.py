@@ -27,6 +27,19 @@ _SHGGZY_DETAIL_PATH_RE = re.compile(r"^/(?P<board>jyxx[a-z]+)/(?P<notice_id>\d+)
 _SHGGZY_SHOW_COUNT_RE = re.compile(r"\bvar\s+showCount\s*=\s*(\d+)\s*;")
 _SHGGZY_SECTION_HEAD_RE = re.compile(r"^(?:[一二三四五六七八九十]+|\d+)[.．、]")
 
+
+def _shggzy_apply_stage_suffix(heading: str, stage_text: str) -> str:
+    if not heading or not stage_text or classify_title_text(heading) is not None:
+        return heading
+    if stage_text.endswith("合同"):
+        candidates = [f"{heading}公告", f"{heading}合同公告"] if heading.endswith("合同") else [f"{heading}合同公告"]
+    else:
+        candidates = [f"{heading}{stage_text}"]
+    for cand in candidates:
+        if classify_title_text(cand) is not None:
+            return cand
+    return heading
+
 _SJTU_GUID_URL_RE = re.compile(
     r"^https://ebidding\.sjtu\.edu\.cn/[^?#]+\?[^#]*\bguid="
     r"(?P<guid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
@@ -185,13 +198,12 @@ class ShanghaiGgzy:
         if inner_headings and not inner_title_divs:
             first_h = inner_headings[0]
             heading = visible_text(first_h).strip()
-            if heading and classify_title_text(heading) is None and stage_text:
-                cand = f"{heading}{stage_text}"
-                if classify_title_text(cand) is not None:
-                    hp = first_h.getparent()
-                    if hp is not None:
-                        hp.remove(first_h)
-                    prefix_parts.append(f"<h1>{escape(cand)}</h1>")
+            cand = _shggzy_apply_stage_suffix(heading, stage_text)
+            if cand != heading:
+                hp = first_h.getparent()
+                if hp is not None:
+                    hp.remove(first_h)
+                prefix_parts.append(f"<h1>{escape(cand)}</h1>")
         elif not inner_headings:
             for xp in (
                 "//div[@id='detail_content']//div[contains(concat(' ', normalize-space(@class), ' '), ' title ')]",
@@ -210,10 +222,7 @@ class ShanghaiGgzy:
                     "",
                 )
                 if heading:
-                    if classify_title_text(heading) is None and stage_text:
-                        cand = f"{heading}{stage_text}"
-                        if classify_title_text(cand) is not None:
-                            heading = cand
+                    heading = _shggzy_apply_stage_suffix(heading, stage_text)
                     prefix_parts.append(f"<h1>{escape(heading)}</h1>")
                     break
         suffix_html = f"<p>{escape(crumb_text)}</p>" if crumb_text and "交易公告" in crumb_text else ""

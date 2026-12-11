@@ -862,3 +862,26 @@ def test_wave16a5_entrusted_pdf_wraps_heading_buyer_and_china_tower_budget():
     assert cf["buyer"]["name_raw"] == "中国铁塔股份有限公司遂宁市分公司"
     assert cf["budget"]["value"] == "432150"
     assert cf["procurement_category"] == "services"
+
+
+def test_wave16a6_shanghai_contract_block_pair_and_signed_time():
+    from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+
+    ctr_doc = _doc(
+        "<h1>关于打印/复印纸的框架协议合同公告</h1>"
+        "<p>采购项目编号:2291201000000353165</p>"
+        "<ul>"
+        "<li>合同名称:</li><li>关于打印/复印纸的框架协议合同</li>"
+        "<li>采购人名称:</li><li>同济大学附属七一中学</li>"
+        "<li>中标供应商:</li><li>上海北木经贸发展有限公司</li>"
+        "<li>合同金额:</li><li>160948(元)</li>"
+        "<li>合同签署时间:</li><li>2026-12-11 20:40:26</li>"
+        "</ul>"
+    )
+    res, _ = _run_and_validate(ContractNoticeExtractor(), ctr_doc)
+    fact = res.facts[0]
+    assert fact["notice_type"] == "contract"
+    assert fact["buyer"]["name_raw"] == "同济大学附属七一中学"
+    assert fact["contract"]["supplier"]["name_raw"] == "上海北木经贸发展有限公司"
+    assert fact["contract"]["amount"]["value"] == "160948"
+    assert fact["contract"]["signed_at"]["value"] == "2026-12-11T12:40:26Z"
