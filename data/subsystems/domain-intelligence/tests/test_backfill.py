@@ -561,3 +561,41 @@ def test_wave16c_consolidate_split_projects_blocks_cross_project_false_merges_re
         ).scalars().all()
         assert len(unmerged_pids) == 6
 
+
+def test_refresh_projects_same_rule_body_change_no_derivation_key_collision_real_pg(plane, monkeypatch):
+    """Regression: refresh_projects under unchanged RULE and member versions must not hit UniqueViolation on dom_fact_versions."""
+    from miaoqia.domain_intelligence.application import backfill as bf, projects as pj
+    from miaoqia.kernel import ids
+    from test_projects import _materialize, _revisions
+
+    tender, _ = _revisions(plane)
+    t_f = copy.deepcopy(list(tender.facts))
+    t_f[0]["project_code"]["value"] = "W16A9-REFR-001"
+    rev_t = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="w16a9-refr-1", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(t_f),
+    )
+    _materialize(plane, rev_t)
+    (proj_v1,) = _projects(plane)
+    assert proj_v1["version"] == 1
+
+    orig_build = pj._build_project_body
+    new_cat = "services" if proj_v1.get("procurement_category") != "services" else "goods"
+
+    def _patched_build(members, project_id, prev=None):
+        body = orig_build(members, project_id, prev=prev)
+        body["procurement_category"] = new_cat
+        return body
+
+    monkeypatch.setattr(bf, "_build_project_body", _patched_build)
+    monkeypatch.setattr(pj, "_build_project_body", _patched_build)
+    ext_reader = types.SimpleNamespace(revision=lambda ref: rev_t if ref == rev_t.id else plane[3].extractions.revision(ref))
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        first = bf.refresh_projects(plane[1], ext_reader, batch_size=50)
+        assert first["updated"] == 1
+        second = bf.refresh_projects(plane[1], ext_reader, batch_size=50)
+        assert second["updated"] == 0
+    (proj_v2,) = _projects(plane)
+    assert proj_v2["version"] == 2
+
+

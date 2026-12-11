@@ -16,6 +16,7 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.derivation import fingerprint
 from miaoqia.sdk.fingerprint import (
     classify_project_scope,
     dice_3gram,
@@ -3041,8 +3042,12 @@ def _write_project(conn, revision, notice, project_id, members, prev, source_id,
     )
     body = _build_project_body(members, project_id, prev=prev)
     rights = sorted({tag for n in members for tag in n["rights_tags"]})
-    derivation = hashlib.sha256(json.dumps([RULE, [(n["id"], n["version"]) for n in members]],
-                                          sort_keys=True).encode()).hexdigest()
+    derivation = hashlib.sha256(
+        json.dumps(
+            [RULE, [(n["id"], n["version"]) for n in members], fingerprint({"body": body, "rights_tags": rights})],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
     project = write_version(conn, revision, body, fact_id=project_id, version=prev["version"] if prev else 0,
                             prev=prev, object_type=PROJECT_TYPE, model=models.ProcurementProject,
                             schema_version="1.4.0", source_id=source_id, source_key=source_key,
