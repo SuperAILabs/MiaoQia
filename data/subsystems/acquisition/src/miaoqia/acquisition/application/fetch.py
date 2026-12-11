@@ -990,7 +990,9 @@ class Fetcher:
         if isinstance(result, _Failure):
             return result
         response = result.response
-        if (not 1 <= len(response.body) <= MAX_BODY or not 1 <= len(response.media_type) <= 128
+        handler_cap = getattr(src.handler, "max_attachment_bytes", MAX_BODY)
+        max_att_bytes = min(MAX_BODY, handler_cap) if isinstance(handler_cap, int) and handler_cap > 0 else MAX_BODY
+        if (not 1 <= len(response.body) <= max_att_bytes or not 1 <= len(response.media_type) <= 128
                 or response.media_type in ("text/html", "application/xhtml+xml", "application/json")):
             self._reject_capture(run, result)
             return _Failure("invalid_attachment_content", False)

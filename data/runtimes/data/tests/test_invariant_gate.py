@@ -533,7 +533,7 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                     ec.commit()
 
                 # INV-06: leaked staged source in OpenSearch fails
-                seeded["state"]["leaked_sources"] = {"zhejiang-ggzy": 12}
+                seeded["state"]["leaked_sources"] = {"scbid-zbxx": 12}
                 r6 = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, opensearch_url=srv.url)
                 assert r6["status"] == "FAIL"
 

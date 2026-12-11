@@ -518,7 +518,7 @@ def test_wave10b_shenzhen_ggzy_adapter_and_extraction():
     req = sz.list_request("gp", Window(DAY, DAY), 1)
     assert req.method == "POST"
     assert urlsplit(req.url).path == ShenzhenGgzy.list_path
-    assert json.loads(req.json_body) == {"page": 1, "size": 20, "channelId": 2850, "siteCode": "szggzy"}
+    assert json.loads(req.json_body) == {"page": 1, "size": 50, "channelId": 2850, "siteCode": "szggzy"}
 
     list_payload = {
         "code": 200,
@@ -595,9 +595,10 @@ def test_wave10b_zhejiang_ggzy_epoint_and_exclusion():
     from miaoqia_pack_procurement.sources.jiangsu_epoint import ZhejiangGgzy, zhejiang_ggzy_html
 
     entry = sources.catalog(PACKS)[ZhejiangGgzy.source_id]
-    assert entry.admission == "staged"
+    assert entry.admission == "active"
     zj = entry.declaration.handler
     assert isinstance(zj, ZhejiangGgzy)
+    assert zj.max_attachment_bytes == 15 * 1024 * 1024
     assert "002002" not in zj.channel_categories.values()
 
     req = zj.list_request("works-tenders", Window(DAY, DAY), 1)
@@ -668,6 +669,27 @@ def test_wave10b_zhejiang_ggzy_epoint_and_exclusion():
         zj.parse_list("works-tenders", FetchResponse(200, "application/json", json.dumps(gp_payload).encode(), req.url))
     with pytest.raises(SourceBlocked):
         zj.parse_list("works-tenders", FetchResponse(403, "text/html", b"denied", req.url))
+
+    # Wave 16A: attachment_fetches extracts & encodes priority notice PDFs, skips noisy/foreign/traversal links, caps at 3
+    nid = "26df45ec-5d36-45fa-a094-a00b13fe598a"
+    att_html = (
+        "<html><body><div class='article-info'>"
+        f"<a href='/zhejiang/{nid}/f111/公平竞争审查表.pdf'>公平竞争审查表.pdf</a>"
+        f"<a href='/zhejiang/{nid}/f222/附件A.pdf'>附件A</a>"
+        f"<a href='/zhejiang/{nid}/f333/招标公告.pdf'>招标公告.pdf</a>"
+        f"<a href='/zhejiang/{nid}/f444/施工图纸.pdf'>施工图纸.pdf</a>"
+        f"<a href='/zhejiang/{nid}/f555/补充通知.pdf'>补充通知.pdf</a>"
+        f"<a href='/zhejiang/{nid}/f666/其他材料.pdf'>其他材料.pdf</a>"
+        f"<a href='/zhejiang/{nid}/f333/招标公告.pdf'>重复链接</a>"
+        "<a href='/zhejiang/other-notice-id/f777/中标结果公告.pdf'>他条公告</a>"
+        f"<a href='https://evil.example/zhejiang/{nid}/f888/外域.pdf'>外域.pdf</a>"
+        f"<a href='/zhejiang/{nid}/../other/f999/越权.pdf'>越权.pdf</a>"
+        "</div></body></html>"
+    ).encode("utf-8")
+    atts = zj.attachment_fetches("works-tenders", page.refs[0], FetchResponse(200, "text/html", att_html, df.request.url))
+    assert [a.artifact_key for a in atts] == ["f333", "f222", "f555"]
+    assert atts[0].request.url == f"https://ggzy.zj.gov.cn/zhejiang/{nid}/f333/%E6%8B%9B%E6%A0%87%E5%85%AC%E5%91%8A.pdf"
+    assert atts[0].kind == "attachment" and atts[0].name == "招标公告.pdf"
 
 
 def test_wave10b_beijing_ccgp_adapter_and_extraction():

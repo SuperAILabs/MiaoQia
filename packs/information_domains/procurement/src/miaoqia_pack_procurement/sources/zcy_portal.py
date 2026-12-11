@@ -60,10 +60,11 @@ class _ZcyPortalBase:
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         if channel not in self.channels or type(page) is not int or not re.fullmatch(_ALLOWED_PAGE, str(page)):
             raise ValueError(f"invalid {self.source_id} listing request")
-        return FetchRequest.post_json(
-            self.origin + self._list_path(),
-            {"categoryCode": channel, "pageNo": page, "pageSize": self.page_size},
-        )
+        payload = {"categoryCode": channel, "pageNo": page, "pageSize": self.page_size}
+        if self.windowed:
+            payload["publishDateBegin"] = window.since.isoformat()
+            payload["publishDateEnd"] = window.until.isoformat()
+        return FetchRequest.post_json(self.origin + self._list_path(), payload)
 
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
         if channel not in self.channels:
@@ -133,6 +134,8 @@ class ShanghaiGovernmentProcurement(_ZcyPortalBase):
     source_id = "shanghai-government-procurement"
     origin = "https://www.zfcg.sh.gov.cn"
     list_variant = "portal"
+    windowed = True
+    page_size = 50
     channels = ("ZcyAnnouncement2", "ZcyAnnouncement3", "ZcyAnnouncement4", "ZcyAnnouncement5", "ZcyAnnouncement1")
 
 
@@ -158,6 +161,8 @@ class ShanxiGovernmentProcurement(_ZcyPortalBase):
     source_id = "shanxi-government-procurement"
     origin = "http://www.ccgp-shanxi.gov.cn"
     list_variant = "front_es"
+    windowed = True
+    page_size = 50
     channels = ("ZcyAnnouncement1", "ZcyAnnouncement2", "ZcyAnnouncement3", "ZcyAnnouncement4", "ZcyAnnouncement5")
 
 
@@ -167,6 +172,8 @@ class GuizhouGovernmentProcurement(_ZcyPortalBase):
     source_id = "guizhou-government-procurement"
     origin = "http://www.ccgp-guizhou.gov.cn"
     list_variant = "front_es"
+    windowed = True
+    page_size = 50
     channels = ("ZcyAnnouncement3", "ZcyAnnouncement4", "ZcyAnnouncement5", "ZcyAnnouncement6", "ZcyAnnouncement3012")
 
 
@@ -176,4 +183,6 @@ class ZhejiangGovernmentProcurement(_ZcyPortalBase):
     source_id = "zhejiang-government-procurement"
     origin = "https://zfcg.czt.zj.gov.cn"
     list_variant = "portal"
+    windowed = True
+    page_size = 50
     channels = ("110-188043", "110-684034", "110-511933", "110-631167", "110-220627")

@@ -22,6 +22,7 @@ FULL_TENDER_TITLE = re.compile(rf"\S{{4,}}(?:{TENDER_SUFFIX})\s*{EDITION}\s*{TRA
 NOT_TENDER = re.compile(
     rf"(?:更正|变更|澄清|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同|结果|中标|成交|候选(?:人|供应商))"
     rf"(?:开标|评审|评标|结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函|纪要)"
+    r"|合同(?:公开信息|信息公开|备案|订立信息)"
     r"|入围(?:结果)?(?:公告|公示|通知)"
     r"|采购意向|招标计划(?:公开|公告|公示)?"
 )
@@ -46,7 +47,7 @@ TERMINATION_TITLE = re.compile(
     rf"(?:采购项目|项目)?(?:的)?(?:结果)?(?:{TENDER_METHOD})?(?:处理)?(?:公告|公示|通知){EDITION}{TRAILING_CODE}$"
 )
 CONTRACT_TITLE = re.compile(
-    rf"(?:采购|政府采购|工程|服务|货物)?合同(?:结果)?(?:公告|公示|公开|信息公开){EDITION}{TRAILING_CODE}$"
+    rf"(?:采购|政府采购|工程|服务|货物)?合同(?:结果)?(?:公告|公示|公开|信息公开|公开信息|备案|订立信息){EDITION}{TRAILING_CODE}$"
 )
 INTENT_TITLE = re.compile(
     rf"(?:采购意向(?:公开|公告|公示)?|招标计划(?:公开|公告|公示)?){EDITION}{TRAILING_CODE}$"

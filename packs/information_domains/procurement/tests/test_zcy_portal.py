@@ -44,7 +44,15 @@ def test_zcy_portal_list_detail_and_adapter(cls, channel, expected_path, sample_
 
     req = handler.list_request(channel, Window(DAY, DAY), 2)
     assert urlsplit(req.url).path == expected_path
-    assert json.loads(req.json_body) == {"categoryCode": channel, "pageNo": 2, "pageSize": 15}
+    expected_body = {"categoryCode": channel, "pageNo": 2, "pageSize": handler.page_size}
+    if handler.windowed:
+        expected_body["publishDateBegin"] = DAY.isoformat()
+        expected_body["publishDateEnd"] = DAY.isoformat()
+    assert json.loads(req.json_body) == expected_body
+    if cls is GuangxiGovernmentProcurement:
+        assert handler.windowed is False and handler.page_size == 15
+    else:
+        assert handler.windowed is True and handler.page_size == 50
 
     row = {"articleId": sample_id, "publishDate": PUB_MS, "title": "<em>测试</em>医疗设备采购公开招标公告"}
     if cls.list_variant == "portal":
@@ -151,7 +159,14 @@ def test_zhejiang_zcy_portal_adapter_and_award_extract():
 
     req = handler.list_request("110-188043", Window(DAY, DAY), 1)
     assert urlsplit(req.url).path == "/portal/category"
-    assert json.loads(req.json_body) == {"categoryCode": "110-188043", "pageNo": 1, "pageSize": 15}
+    assert handler.windowed is True and handler.page_size == 50
+    assert json.loads(req.json_body) == {
+        "categoryCode": "110-188043",
+        "pageNo": 1,
+        "pageSize": 50,
+        "publishDateBegin": DAY.isoformat(),
+        "publishDateEnd": DAY.isoformat(),
+    }
 
     aid = "38AA6aC/zKonbSpD3JmYmg=="
     page = handler.parse_list(

@@ -38,7 +38,6 @@ def test_new_sources_with_handlers_have_an_explicit_parsing_decision():
         "shaanxi-government-procurement",
         "luzhou-ggzy-tzgg",
         "m2-bid-list",
-        "zhejiang-ggzy",
     }
     for source_id, entry in sources.catalog(PACKS).items():
         if entry.declaration is None or source_id in legacy_live or source_id in staged:

@@ -63,7 +63,7 @@ class ShenzhenGgzy:
     contract_version = 2
     windowed = False
     ordered_by_publication = True
-    page_size = 20
+    page_size = 50
     list_path = "/cms/api/v1/trade/content/page"
     detail_path = "/cms/api/v1/trade/content/detail"
     channel_ids: dict[str, int] = {

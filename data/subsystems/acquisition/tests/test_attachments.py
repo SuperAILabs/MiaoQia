@@ -479,3 +479,18 @@ def test_freeze_binds_available_attachment_to_its_observation(env, source):
         frozen = FrozenBatch.parse(service.freeze((available,)).dto())
         assert frozen.items[0].ref.part_key == "results"
         assert service.read(frozen, 0) == PDF
+
+
+@pytest.mark.parametrize(("cap_offset", "expected_archived", "expected_reason"), [
+    (-1, 1, "invalid_attachment_content"),
+    (0, 2, None),
+])
+def test_handler_max_attachment_bytes_cap_rejects_oversized_pdf(env, source, cap_offset, expected_archived, expected_reason):
+    class _CappedHandler(type(source.handler)):
+        max_attachment_bytes = len(PDF) + cap_offset
+
+    capped_source = replace(source, handler=_CappedHandler())
+    collector, _ = fetcher(env, {LIST: [page()], BODY: [body()], FILE: [file_response(200)]})
+    report = collector.run(capped_source, Window(DAY, DAY), max_pages=1)
+    assert report.archived == expected_archived
+    assert [gap["reason"] for gap in report.gaps] == ([expected_reason] if expected_reason else [])

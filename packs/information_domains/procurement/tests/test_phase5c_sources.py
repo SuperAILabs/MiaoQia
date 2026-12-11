@@ -446,3 +446,49 @@ def test_phase5c_title_and_untyped_heading_fallbacks():
         "3. 项目名称：某局政务云采购需求论证项目",
         "4. 采购方式：公开招标",
     ]
+
+
+def test_wave16a_epoint_lifecycle_expansion_and_contract_titles():
+    from miaoqia_pack_procurement.extractors.notice_title import classify_title_text
+
+    gz = GuangzhouGgzy()
+    expected_fl = {
+        "works-tenders": "01",
+        "works-candidates": "03",
+        "works-awards": "05",
+        "works-award-notices": "06",
+        "works-contracts": "07",
+    }
+    for ch, fl in expected_fl.items():
+        body = json.loads(gz.list_request(ch, Window(DAY, DAY), 1).json_body)
+        assert {"fieldName": "jsgcggfl", "equal": fl} in [
+            {"fieldName": c["fieldName"], "equal": c["equal"]} for c in body["condition"]
+        ]
+    assert set(gz.channels) >= set(expected_fl) | {"gov-procurement"}
+
+    yt = YantaiGgzy()
+    for ch, code in (
+        ("gp-contracts", "003002006"),
+        ("gp-amendments", "003002003"),
+        ("gp-terminations", "003002005"),
+        ("works-tenders", "003001003"),
+    ):
+        body = json.loads(yt.list_request(ch, Window(DAY, DAY), 1).json_body)
+        assert body["condition"][0]["equal"] == code
+
+    zz = ZhangzhouGgzy()
+    for ch, code in (
+        ("works-amendments", "001001002"),
+        ("works-candidates", "001001005"),
+        ("works-awards", "001001006"),
+        ("works-contracts", "001001007"),
+    ):
+        body = json.loads(zz.list_request(ch, Window(DAY, DAY), 1).json_body)
+        assert body["condition"][0]["equal"] == code
+
+    for title in (
+        "广州市花都区合进美创园项目-监理及项目管理合同公开信息",
+        "漳浦县中医院住院部一楼改造工程合同备案",
+        "嘉兴大学平湖校区扩容提质工程合同订立信息",
+    ):
+        assert classify_title_text(title) == "contract"

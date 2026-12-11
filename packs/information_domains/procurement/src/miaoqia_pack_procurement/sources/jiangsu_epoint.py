@@ -5,7 +5,7 @@ from datetime import date
 from html import escape
 import json
 import re
-from urllib.parse import SplitResult
+from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit
 
 from miaoqia.acquisition.api.handlers import (
     DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, OffsetPage, Window,
@@ -20,6 +20,12 @@ from .regional_works import _date, _json_object, _json_response, _json_rows
 
 _NOTICE_ID = r"[0-9A-Za-z_-]{4,80}"
 _PUB_TIME_RE = re.compile(r"发布时间\s*[：:]?\s*(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)")
+_ZJ_PDF_PATH_RE = re.compile(
+    r"^/zhejiang/(?P<notice_id>[0-9a-fA-F-]+)/(?P<file_id>[0-9a-fA-F-]+)/(?P<filename>[^/?#\\]+\.pdf)$",
+    re.IGNORECASE,
+)
+_ZJ_NOISY_PDF_RE = re.compile(r"公平竞争审查表|图纸|工程量清单|投标文件|标底|控制价")
+_ZJ_PRIORITY_PDF_RE = re.compile(r"公告|公示|结果|中标|候选人|合同|更正")
 
 
 def _clean_epoint_title(raw: object) -> str:
@@ -292,12 +298,13 @@ class ChangzhouGgzy(_JiangsuEpointBase):
 
 
 class ZhejiangGgzy(_JiangsuEpointBase):
-    """浙江省公共资源交易服务平台（工程建设 Epoint ES 检索与正文，排除 002002 政采以免重复）。"""
+    """浙江省公共资源交易服务平台（工程建设 Epoint ES 检索与正文，含 <=15MB 同源 PDF 附件拉取）。"""
 
     source_id = "zhejiang-ggzy"
     origin = "https://ggzy.zj.gov.cn"
     cnum = "001"
     page_size = 20
+    max_attachment_bytes = 15 * 1024 * 1024
     detail_prefix = "/jyxxgk"
     time_field = "infodate"
     sort_field = "infodate"
@@ -314,9 +321,68 @@ class ZhejiangGgzy(_JiangsuEpointBase):
         "works-contracts": "002001009",
     }
 
+    def attachment_fetches(self, channel: str, ref: DetailRef, body: FetchResponse) -> tuple[DetailFetch, ...]:
+        self._category_code(channel)
+        if not ref.source_key:
+            return ()
+        require_official(self.origin, body)
+        root = response_html(body)
+        origin_parts = urlsplit(self.origin)
+        notice_id_low = ref.source_key.lower()
+        candidates: list[tuple[int, int, DetailFetch]] = []
+        seen_files: set[str] = set()
+        for idx, anchor in enumerate(root.xpath(".//a[@href]")):
+            raw_href = (anchor.get("href") or "").strip()
+            if (
+                not raw_href
+                or "#" in raw_href
+                or "?" in raw_href
+                or "\\" in raw_href
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_href)
+            ):
+                continue
+            try:
+                resolved = urlsplit(urljoin(body.url, raw_href))
+            except ValueError:
+                continue
+            if (resolved.scheme, resolved.netloc) != (origin_parts.scheme, origin_parts.netloc) or resolved.query or resolved.fragment:
+                continue
+            decoded_path = unquote(resolved.path)
+            if ".." in decoded_path.split("/") or "\\" in decoded_path:
+                continue
+            match = _ZJ_PDF_PATH_RE.fullmatch(decoded_path)
+            if match is None or match.group("notice_id").lower() != notice_id_low:
+                continue
+            file_uuid = match.group("file_id")
+            if file_uuid.lower() in seen_files:
+                continue
+            filename = match.group("filename")
+            link_text = visible_text(anchor)
+            label_hay = f"{filename} {link_text}"
+            if _ZJ_NOISY_PDF_RE.search(label_hay):
+                continue
+            seen_files.add(file_uuid.lower())
+            prio = 0 if _ZJ_PRIORITY_PDF_RE.search(label_hay) else 1
+            safe_name = link_text or filename
+            if not safe_name or len(safe_name) > 512 or re.search(r"[/\\\x00-\x1f\x7f]", safe_name):
+                safe_name = filename if 0 < len(filename) <= 512 and not re.search(r"[/\\\x00-\x1f\x7f]", filename) else None
+            encoded_path = quote(decoded_path, safe="/")
+            candidates.append((
+                prio,
+                idx,
+                DetailFetch(
+                    artifact_key=file_uuid,
+                    request=FetchRequest("GET", self.origin + encoded_path),
+                    kind="attachment",
+                    name=safe_name,
+                ),
+            ))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        return tuple(item[2] for item in candidates[:3])
+
 
 class GuangzhouGgzy(_JiangsuEpointBase):
-    """广州公共资源交易中心 / 广州交易集团（Epoint ES 检索与正文）。"""
+    """广州公共资源交易中心 / 广州交易集团（Epoint ES 检索与正文，覆盖全流程 jsgcggfl 分类）。"""
 
     source_id = "guangzhou-ggzy"
     origin = "https://ywtb.gzggzy.cn"
@@ -345,17 +411,33 @@ class GuangzhouGgzy(_JiangsuEpointBase):
     )
     channel_categories = {
         "works-tenders": "002001001",
+        "works-candidates": "002001001",
+        "works-awards": "002001001",
+        "works-award-notices": "002001001",
+        "works-contracts": "002001001",
         "gov-procurement": "002002001003",
     }
     channel_extra_conditions = {
         "works-tenders": (
             {"fieldName": "jsgcggfl", "equal": "01", "notEqual": None, "equalList": None, "notEqualList": None, "isLike": True, "likeType": 2},
         ),
+        "works-candidates": (
+            {"fieldName": "jsgcggfl", "equal": "03", "notEqual": None, "equalList": None, "notEqualList": None, "isLike": True, "likeType": 2},
+        ),
+        "works-awards": (
+            {"fieldName": "jsgcggfl", "equal": "05", "notEqual": None, "equalList": None, "notEqualList": None, "isLike": True, "likeType": 2},
+        ),
+        "works-award-notices": (
+            {"fieldName": "jsgcggfl", "equal": "06", "notEqual": None, "equalList": None, "notEqualList": None, "isLike": True, "likeType": 2},
+        ),
+        "works-contracts": (
+            {"fieldName": "jsgcggfl", "equal": "07", "notEqual": None, "equalList": None, "notEqualList": None, "isLike": True, "likeType": 2},
+        ),
     }
 
 
 class YantaiGgzy(_JiangsuEpointBase):
-    """烟台市公共资源交易网（Epoint ES 检索与正文；已验证政府采购采购/结果公告频道）。"""
+    """烟台市公共资源交易网（Epoint ES 检索与正文；覆盖政采与工程交易全生命阶段）。"""
 
     source_id = "yantai-ggzy"
     origin = "https://ggzyjy.yantai.gov.cn"
@@ -384,7 +466,11 @@ class YantaiGgzy(_JiangsuEpointBase):
     )
     channel_categories = {
         "gp-tenders": "003002002",
+        "gp-amendments": "003002003",
         "gp-awards": "003002004",
+        "gp-terminations": "003002005",
+        "gp-contracts": "003002006",
+        "works-tenders": "003001003",
     }
 
 
@@ -422,6 +508,10 @@ class ZhangzhouGgzy(_JiangsuEpointBase):
     )
     channel_categories = {
         "works-tenders": "001001001",
+        "works-amendments": "001001002",
+        "works-candidates": "001001005",
+        "works-awards": "001001006",
+        "works-contracts": "001001007",
     }
 
 

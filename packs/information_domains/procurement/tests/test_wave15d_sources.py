@@ -180,18 +180,26 @@ def test_wave15d_region_fallback_and_thin_province_backfill_config():
     by_id = {s["source_id"]: s for s in raw_sources["sources"]}
     assert by_id["hebei-ccgp"]["admission"] == "active"
     assert by_id["hebei-ccgp"]["schedule"]["backfill_max_pages"] == 10
+    assert by_id["zhejiang-ggzy"]["admission"] == "active"
+    assert by_id["zhejiang-ggzy"]["schedule"]["backfill_max_pages"] == 20
     for sid, min_backfill in (
-        ("guangzhou-ggzy", 15),
+        ("guangzhou-ggzy", 30),
         ("shenzhen-ggzy", 20),
-        ("yantai-ggzy", 15),
-        ("zhangzhou-ggzy", 15),
-        ("sanming-ggzy", 15),
-        ("zhejiang-government-procurement", 25),
-        ("shanghai-government-procurement", 20),
+        ("yantai-ggzy", 30),
+        ("zhangzhou-ggzy", 25),
+        ("sanming-ggzy", 25),
+        ("zhejiang-government-procurement", 40),
+        ("shanghai-government-procurement", 40),
         ("fudan-cggg", 15),
         ("shijiazhuang-ggzy-construction", 15),
-        ("beijing-ggzy", 20),
-        ("beijing-ccgp", 20),
+        ("beijing-ggzy", 35),
+        ("beijing-ccgp", 35),
         ("wuhan-ggzy", 10),
+        ("jiangsu-ggzy-construction", 25),
+        ("nanjing-ggzy", 30),
+        ("sichuan-ggzy-construction", 25),
+        ("hunan-government-procurement", 15),
+        ("shanxi-government-procurement", 20),
+        ("guizhou-government-procurement", 20),
     ):
         assert by_id[sid]["schedule"]["backfill_max_pages"] == min_backfill
