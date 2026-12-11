@@ -559,6 +559,38 @@ def section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
     return None
 
 
+_BUYER_HEADING_RE = re.compile(r"^\s*[一二三四五六七八九十]+[、.．]\s*(?:采购单位|采购人|招标人|建设单位)\s*$")
+
+
+def _extract_heading_next_line_buyer(doc: Document) -> Span | None:
+    """提取“一、采购单位\\nXXX公司”形态（同块换行或相邻段落）的采购主体。"""
+    for idx, b in enumerate(doc.blocks):
+        if b["kind"] == "table":
+            continue
+        text = b.get("text", "")
+        if "\n" in text:
+            lines_with_off = list(_iter_lines_with_offsets(text))
+            for li, (off, line) in enumerate(lines_with_off):
+                if _BUYER_HEADING_RE.match(line) and li + 1 < len(lines_with_off):
+                    n_off, n_line = lines_with_off[li + 1]
+                    stripped = n_line.strip()
+                    if stripped and not re.match(r"^\s*[一二三四五六七八九十]+[、.．]", stripped) and not stripped.endswith(("：", ":")):
+                        ls = len(n_line) - len(n_line.lstrip())
+                        le = len(n_line.rstrip())
+                        cand = clean_org_span(TextUnit(text, b["index"]).span(n_off + ls, n_off + le))
+                        if cand is not None and not is_buyer_header_noise(cand.text) and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+                            return cand
+        elif _BUYER_HEADING_RE.match(text) and idx + 1 < len(doc.blocks):
+            nxt_b = doc.blocks[idx + 1]
+            if nxt_b["kind"] != "table":
+                ntext = nxt_b.get("text", "")
+                if "\n" not in ntext and ntext.strip() and not ntext.strip().endswith(("：", ":")):
+                    cand = clean_org_span(doc.block_span(nxt_b["index"]))
+                    if cand is not None and not is_buyer_header_noise(cand.text) and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+                        return cand
+    return None
+
+
 def extract_buyer(doc: Document) -> Span | None:
     for raw_cand in iter_labeled(doc, BUYER_LABELS, skip_horizontal_table_headers=True):
         found = clean_org_span(raw_cand)
@@ -567,6 +599,8 @@ def extract_buyer(doc: Document) -> Span | None:
     sec = section_org(doc, r"采购人信息|招标人信息", r"代理机构信息|项目联系方式|联系方法")
     if sec is not None and not is_buyer_header_noise(sec.text):
         return sec
+    if (hdr_buyer := _extract_heading_next_line_buyer(doc)) is not None:
+        return hdr_buyer
     return extract_narrative_buyer(doc)
 
 
@@ -575,10 +609,10 @@ _NARRATIVE_BUYER_RE = re.compile(
     r"(?:[（(](?:项目业主|建设单位|业主|甲方|发包人|采购单位|代建单位)[）)])?(?:名称)?为\s*[：:]?\s*([^\n，,。；;]{3,80}?)(?=[，,。；;\n]|$)"
 )
 _ENTRUSTED_BUYER_RE = re.compile(
-    r"(?:^|[，,；;。\s）)])受\s*"
-    r"([^\n，,。；;（）()]{2,50}?(?:[（(][^）)\n]{1,12}[）)][^\n，,。；;（）()]{1,30}?)?"
-    r"(?:有限公司(?:[^\n，,。；;（）()]{0,16}?分公司)?|有限责任公司(?:[^\n，,。；;（）()]{0,16}?分公司)?|集团|公司|局|院|大学|医院|中心|政府|厅|委|部|署|站|所))"
-    r"(?:[（(][^）)\n]{1,24}[）)])?(?:的)?委托"
+    r"(?:^|[，,；;。\s）)]|(?:有限|有限责任)?公司|中心|研究院|设计院|事务所|代理机构|招标代理)受(?:[ \t\u3000]*|\n)"
+    r"([^\n，,。；;（）()]{2,45}?(?:\n[^\n，,。；;（）()]{1,40}?)?(?:[（(][^）)\n]{1,12}[）)][^\n，,。；;（）()]{0,30}?)?"
+    r"(?:有\s?限\s?公\s?司(?:[^\n，,。；;（）()]{0,16}?\s?分公司)?|有\s?限\s?责\s?任\s?公\s?司(?:[^\n，,。；;（）()]{0,16}?\s?分公司)?|集团|公司|局|院|大学|医院|中心|政府|厅|委|部|署|站|所))"
+    r"[ \t]*(?:[（(][^）)\n]{1,24}[）)])?[ \t]*(?:的)?\s*委\s?托"
 )
 
 
@@ -600,7 +634,33 @@ def extract_narrative_buyer(doc: Document) -> Span | None:
                     and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
                 ):
                     return cand
-    return None
+    entrusted_tail_re = re.compile(
+        r"(?:^|[，,；;。\s）)]|(?:有限|有限责任)?公司|中心|研究院|设计院|事务所|代理机构|招标代理)受\s*$"
+    )
+    next_entrusted_org_re = re.compile(
+        r"^\s*([^\n，,。；;（）()]{2,45}?(?:[（(][^）)\n]{1,12}[）)][^\n，,。；;（）()]{0,30}?)?"
+        r"(?:有限公司(?:[^\n，,。；;（）()]{0,16}?分公司)?|有限责任公司(?:[^\n，,。；;（）()]{0,16}?分公司)?|集团|公司|局|院|大学|医院|中心|政府|厅|委|部|署|站|所))"
+        r"[ \t]*(?:[（(][^）)\n]{1,24}[）)])?[ \t]*(?:的)?(?:委\s*托|委$|$)"
+    )
+    for idx in range(len(doc.blocks) - 1):
+        cur, nxt = doc.blocks[idx], doc.blocks[idx + 1]
+        if cur["kind"] == "table" or nxt["kind"] == "table":
+            continue
+        if not entrusted_tail_re.search(cur.get("text", "")):
+            continue
+        ntext = nxt.get("text", "")
+        if (nm := next_entrusted_org_re.match(ntext)):
+            after = ntext[nm.end():].strip()
+            has_entrust = "委" in ntext[nm.end(1):] or (
+                idx + 2 < len(doc.blocks)
+                and doc.blocks[idx + 2]["kind"] != "table"
+                and doc.blocks[idx + 2].get("text", "").lstrip().startswith(("托", "委托", "的委托"))
+            )
+            if has_entrust and not after:
+                cand = clean_org_span(TextUnit(ntext, nxt["index"]).span(nm.start(1), nm.end(1)))
+                if cand is not None and not is_buyer_header_noise(cand.text) and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+                    return cand
+    return _extract_heading_next_line_buyer(doc)
 
 
 _MULTI_LOT_MARKER_RE = re.compile(
@@ -754,7 +814,7 @@ def find_labeled_money(
         rf"[（(]\s*(?:最高限额|暂估价|控制价|不含税|含税|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*人民币)?\s*[)）]"
         rf"|[（(][^（）()\n]{{1,24}}[)）]"
         rf")?"
-        rf"(?:\s*[：:]|\s*(?:约为?|共计|共|为)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9])|\s+(?=(?:人民币|￥|¥|RMB)?\s*[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元)))"
+        rf"(?:\s*[：:]|\s*(?:约为?|共计|共|为)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9])|\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元)))"
     )
     for unit in doc.units():
         for m in inline.finditer(unit.text):
@@ -1035,7 +1095,7 @@ _PCAT_BODY_WORKS_RE = re.compile(
     r"|工程建设\s*>\s*(?:房建市政|交通工程|水利工程|其他工程)|施工总承包|工程总承包|施工图预算|工程量清单"
 )
 _PCAT_BODY_GOODS_RE = re.compile(r"货物类|交货期[：:]|供货期[：:]|交货地点[：:]")
-_PCAT_BODY_SVC_RE = re.compile(r"服务类|服务期限[：:]|服务期[：:]|服务内容[：:]")
+_PCAT_BODY_SVC_RE = re.compile(r"服务类|服务期限[：:]|服务期[：:]|服务内容[：:]|服务地点[：:]|服务标准[：:]|合同期限[（(]服务期[)）][：:]")
 
 
 def extract_procurement_category(

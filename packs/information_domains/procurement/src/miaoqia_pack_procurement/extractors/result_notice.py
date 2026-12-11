@@ -31,6 +31,7 @@ from ._common import (
     extract_buyer,
     extract_project_code,
     extract_published_at,
+    find_labeled_money,
     is_buyer_header_noise,
     is_unit_rate_price,
     iter_labeled,
@@ -89,7 +90,22 @@ CANDIDATE_LINE = re.compile(
 CANDIDATE_USCC = re.compile(
     r"[（(]\s*(?:统一社会)?信用代码\s*[：:]\s*([0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10})\s*[）)]"
 )
-CANDIDATE_PRICE = re.compile(r"^\s*(?:投标报价|响应报价|报价)[：:]\s*(?:人民币)?\s*(.+?)\s*$")
+CANDIDATE_PRICE = re.compile(r"^\s*(?:[（(]\d+[)）]\s*|\d+[.．、]\s*)?(?:投标报价|响应报价|投标价格|报价)[：:]\s*(?:人民币)?\s*(.+?)\s*$")
+_CANDIDATE_BLOCK_HEAD_RE = re.compile(
+    r"^\s*(?:\d+[.．、]\s*)?第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)\s*[：:]?\s*$"
+)
+_CANDIDATE_BLOCK_ORG_RE = re.compile(
+    r"^\s*(?:[（(]\d+[)）]\s*|\d+[.．、]\s*)?(?:单位名称|企业名称|供应商名称|候选人名称|中标候选人名称|名称)\s*[：:]\s*(.+?)\s*$"
+)
+_CANDIDATE_INLINE_RE = re.compile(
+    r"(?:^|[\s\u3000，,；;。：:])第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?\s*[：:]\s*([^\n，,；;。]{3,80}?)(?=[，,；;。\n]|$)"
+)
+_CANDIDATE_INLINE_PRICE_RE = re.compile(
+    r"^\s*[，,]?\s*(?:投标报价|响应报价|投标价格|报价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
+)
+_EXPLICIT_CNY_TAX_TAIL_RE = re.compile(
+    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))(?=\s*(?:[，,;；]?\s*(?:增值税)?税率|$))"
+)
 KV_AWARD_WINNER = re.compile(
     r"^(?:拟中标人|中标人名称|中标人|中标单位名称|中标单位|中标供应商名称|中标供应商|成交供应商名称|成交供应商|成交人|成交单位)$"
 )
@@ -533,6 +549,7 @@ class ResultNoticeExtractor:
         *,
         default_unit: str | None = None,
         header: str = "",
+        force_unit: bool = False,
     ) -> None:
         val_text = price_span.text.strip()
         if self._PERCENT_OR_RATE_RE.search(val_text):
@@ -543,7 +560,7 @@ class ResultNoticeExtractor:
         if "/" in header and is_unit_rate_price(val_text):
             return
         clean_header = re.sub(r"[/／]\s*[%％]", "", header)
-        is_unit = is_unit_rate_price(val_text, header=clean_header)
+        is_unit = force_unit or is_unit_rate_price(val_text, header=clean_header)
         if (money := self._money(ctx, price_span, default_unit=default_unit)) is not None:
             if dual_rate_header and Decimal(money["value"]) < Decimal(1000):
                 return
@@ -561,6 +578,8 @@ class ResultNoticeExtractor:
             self._award_pdf_lines(doc, ctx, lots, warnings)
         if not lots:
             self._award_kv_tables(doc, ctx, lots, fact, warnings)
+        if not lots:
+            self._award_inline_labeled(doc, ctx, lots, fact, warnings)
         self._consortium(doc, ctx, lots)
         self._voided(doc, ctx, lots)
         self._attach_awarded_item_manufacturers(doc, ctx, lots)
@@ -857,6 +876,136 @@ class ResultNoticeExtractor:
                 break
         if unit_sum:
             warnings.append({"code": "UNIT_SUM_NOT_TOTAL", "message": "报价为年单价合计，不能当项目总额或累加为总成交额"})
+
+    def _award_inline_labeled(
+        self,
+        doc: Document,
+        ctx: ExtractionContext,
+        lots: dict[str, dict],
+        fact: dict,
+        warnings: list[dict],
+    ) -> None:
+        """Fallback for inline prose/block-pair award labels (e.g. 上海公资 公示内容：...，中标人：X，中标价：Y)."""
+        winner_labels = [
+            "中标人名称", "中标供应商名称", "成交供应商名称", "中标单位名称",
+            "中标人", "中标单位", "成交供应商", "成交人",
+        ]
+        price_labels = [
+            "中标（成交）金额", "中标(成交)金额", "中标金额", "成交金额",
+            "中标价", "中标价格", "成交价", "中标总价",
+        ]
+        for raw_span in iter_labeled(doc, winner_labels, skip_horizontal_table_headers=True):
+            if PENDING.search(raw_span.text):
+                fact["result_details_pending"] = True
+                warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
+                mp_span, mp_unit = find_labeled_money(doc, price_labels, allow_next_block=True)
+                if mp_span is not None and not is_unit_rate_price(mp_span.text) and "award_amount" not in fact:
+                    if (money := self._money(ctx, mp_span, default_unit=mp_unit)) is not None:
+                        fact["award_amount"] = money
+                return
+
+            org_spans = [
+                s
+                for s in clean_org_spans_from_cell(raw_span, max_bytes=MAX_ORG_NAME_BYTES)
+                if not PENDING.search(s.text)
+                and not PLACEHOLDER_ORG.fullmatch(s.text)
+                and not _is_header_noise_org(s.text)
+            ]
+            if len(org_spans) <= 1 and raw_span.block_end is None and any(sep in raw_span.text for sep in (",", "，", "、")):
+                split_cands: list[Span] = []
+                all_valid = True
+                for m in re.finditer(r"[^,，、]+", raw_span.text):
+                    s_off, e_off = m.span()
+                    while s_off < e_off and raw_span.text[s_off] in " \t\u3000":
+                        s_off += 1
+                    while e_off > s_off and raw_span.text[e_off - 1] in " \t\u3000。；;":
+                        e_off -= 1
+                    if e_off <= s_off:
+                        continue
+                    part_span = Span(
+                        text=raw_span.text[s_off:e_off],
+                        block=raw_span.block,
+                        char_start=raw_span.char_start + s_off,
+                        char_end=raw_span.char_start + e_off,
+                        row=raw_span.row,
+                        col=raw_span.col,
+                    )
+                    cleaned = clean_org_span(part_span)
+                    if (
+                        cleaned is None
+                        or not _within_org_bytes(cleaned)
+                        or _is_header_noise_org(cleaned.text)
+                        or not _is_valid_legal_manufacturer(cleaned.text)
+                    ):
+                        all_valid = False
+                        break
+                    split_cands.append(cleaned)
+                if all_valid and len(split_cands) >= 2:
+                    org_spans = split_cands
+
+            if not org_spans:
+                continue
+
+            lot = lots.setdefault("1", {"lot_key": "1"})
+            results = lot.setdefault("bid_results", [])
+            created = self._append_cell_org_results(
+                ctx,
+                "1",
+                "award",
+                results,
+                org_spans,
+                raw_span.text,
+                result_kind="contract_award",
+                is_winner=True,
+                force_consortium=(len(org_spans) > 1),
+            )
+            first_res = created[0]
+            p_span, p_unit = find_labeled_money(doc, price_labels, allow_next_block=True)
+            if p_span is not None and not self._PERCENT_OR_RATE_RE.search(p_span.text):
+                is_unit = is_unit_rate_price(p_span.text)
+                if (money := self._money(ctx, p_span, default_unit=p_unit)) is not None:
+                    first_res["price"] = money
+                    first_res["price_kind"] = "unit" if is_unit else "total"
+                    first_res["price_kind_prov"] = money["prov"]
+            if len(org_spans) == 1 and "uscc" not in first_res["bidder"]:
+                attached_uscc = False
+                for u_span in iter_labeled(
+                    doc,
+                    ["中标人代码", "中标人统一社会信用代码", "中标供应商统一社会信用代码", "成交供应商统一社会信用代码"],
+                ):
+                    matches = list(USCC_EXACT.finditer(u_span.text))
+                    if len(matches) == 1:
+                        um = matches[0]
+                        exact_span = Span(
+                            text=um.group(0),
+                            block=u_span.block,
+                            char_start=u_span.char_start + um.start(),
+                            char_end=u_span.char_start + um.end(),
+                            row=u_span.row,
+                            col=u_span.col,
+                        )
+                        try:
+                            if doc.quote(exact_span.locator()) == exact_span.text:
+                                first_res["bidder"]["uscc"] = exact_span.text
+                                first_res["bidder"]["uscc_prov"] = ctx.prov(exact_span, 0.95)
+                                attached_uscc = True
+                                break
+                        except (IndexError, KeyError, TypeError):
+                            pass
+                if not attached_uscc:
+                    nl_uscc_re = re.compile(
+                        r"(?:中标人代码|中标人统一社会信用代码|中标供应商统一社会信用代码|成交供应商统一社会信用代码)\s*[：:]\s*\n\s*([^\n]+)"
+                    )
+                    for u in doc.units():
+                        if (nm := nl_uscc_re.search(u.text)):
+                            matches = list(USCC_EXACT.finditer(nm.group(1)))
+                            if len(matches) == 1:
+                                um = matches[0]
+                                exact_span = u.span(nm.start(1) + um.start(), nm.start(1) + um.end())
+                                first_res["bidder"]["uscc"] = exact_span.text
+                                first_res["bidder"]["uscc_prov"] = ctx.prov(exact_span, 0.95)
+                                break
+            return
 
     def _award_kv_tables(self, doc: Document, ctx: ExtractionContext, lots: dict[str, dict],
                          fact: dict, warnings: list[dict]) -> None:
@@ -1361,9 +1510,41 @@ class ResultNoticeExtractor:
         return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
 
     def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
-        """段落形态的候选人公示：第一成交候选供应商：X（信用代码：...） / 第一中标候选人：X。"""
+        """段落形态的候选人公示：第一成交候选供应商：X / 分行编号块 / 内联候选人句子。"""
         results: list[dict] = []
         pending_result: dict | None = None
+        pending_rank: int | None = None
+
+        def _add_candidate(unit: TextUnit, rank: int, val_start: int, val_end: int) -> dict | None:
+            uscc_span: Span | None = None
+            if (uscc_m := CANDIDATE_USCC.search(unit.text, val_start, val_end)):
+                uscc_span = unit.span(uscc_m.start(1), uscc_m.end(1))
+                name_end = uscc_m.start()
+            else:
+                name_end = val_end
+            name_start = val_start
+            while name_start < name_end and unit.text[name_start].isspace():
+                name_start += 1
+            while name_end > name_start and unit.text[name_end - 1] in " \t\u3000。；;，,.":
+                name_end -= 1
+            if name_end <= name_start:
+                return None
+            name_span = clean_org_span(unit.span(name_start, name_end))
+            if (
+                name_span is None
+                or PENDING.search(name_span.text)
+                or _is_header_noise_org(name_span.text)
+                or not _within_org_bytes(name_span)
+            ):
+                return None
+            result = self._result(ctx, "1", "candidate", name_span, len(results), attach_uscc=(uscc_span is None))
+            result["rank"] = rank
+            if "uscc" not in result["bidder"] and uscc_span is not None:
+                result["bidder"]["uscc"] = uscc_span.text
+                result["bidder"]["uscc_prov"] = ctx.prov(uscc_span, 0.95)
+            results.append(result)
+            return result
+
         for b in doc.blocks:
             if b["kind"] == "table":
                 continue
@@ -1372,41 +1553,55 @@ class ResultNoticeExtractor:
             offset = 0
             for raw_line in text.splitlines(keepends=True):
                 line = raw_line.rstrip("\r\n")
-                if (m := CANDIDATE_LINE.match(line)):
+                if (m := CANDIDATE_LINE.match(line)) and not re.search(
+                    r"[，,；;]\s*(?:投标报价|响应报价|投标价格|报价|得分|评分|工期|质量|第\s*[一二三四五六七八九十\d]+\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商))",
+                    m.group(2),
+                ):
                     rank = _parse_rank(m.group(1), len(results) + 1)
-                    val_start, val_end = offset + m.start(2), offset + m.end(2)
-                    uscc_span: Span | None = None
-                    if (uscc_m := CANDIDATE_USCC.search(text, val_start, val_end)):
-                        uscc_span = unit.span(uscc_m.start(1), uscc_m.end(1))
-                        name_end = uscc_m.start()
-                    else:
-                        name_end = val_end
-                    name_start = val_start
-                    while name_start < name_end and text[name_start].isspace():
-                        name_start += 1
-                    while name_end > name_start and text[name_end - 1] in " \t\u3000。；;，,.":
-                        name_end -= 1
-                    if name_end > name_start:
-                        name_span = clean_org_span(unit.span(name_start, name_end))
-                        if name_span is not None and not PENDING.search(name_span.text) and not _is_header_noise_org(name_span.text) and _within_org_bytes(name_span):
-                            result = self._result(ctx, "1", "candidate", name_span, len(results), attach_uscc=(uscc_span is None))
-                            result["rank"] = rank
-                            if "uscc" not in result["bidder"] and uscc_span is not None:
-                                result["bidder"]["uscc"] = uscc_span.text
-                                result["bidder"]["uscc_prov"] = ctx.prov(uscc_span, 0.95)
-                            results.append(result)
-                            pending_result = result
-                        else:
-                            pending_result = None
-                    else:
-                        pending_result = None
+                    pending_result = _add_candidate(unit, rank, offset + m.start(2), offset + m.end(2))
+                    pending_rank = None
+                elif (hm := _CANDIDATE_BLOCK_HEAD_RE.match(line)):
+                    pending_rank = _parse_rank(hm.group(1), len(results) + 1)
+                    pending_result = None
+                elif pending_rank is not None and (om := _CANDIDATE_BLOCK_ORG_RE.match(line)):
+                    pending_result = _add_candidate(unit, pending_rank, offset + om.start(1), offset + om.end(1))
+                    pending_rank = None
                 elif pending_result is not None and "price" not in pending_result and (pm := CANDIDATE_PRICE.match(line)):
                     p_start, p_end = offset + pm.start(1), offset + pm.end(1)
                     while p_end > p_start and text[p_end - 1] in " \t\u3000。；;，,":
                         p_end -= 1
                     if p_end > p_start:
-                        self._attach_candidate_price(ctx, pending_result, unit.span(p_start, p_end), header=line)
+                        price_span = unit.span(p_start, p_end)
+                        raw_val = price_span.text
+                        if (tm := _EXPLICIT_CNY_TAX_TAIL_RE.search(raw_val)) and not is_unit_rate_price(raw_val, end_pos=tm.end(1), header=line):
+                            price_span = unit.span(p_start + tm.start(1), p_start + tm.end(1))
+                        self._attach_candidate_price(ctx, pending_result, price_span, header=line)
                 offset += len(raw_line)
+
+        if not results:
+            for b in doc.blocks:
+                if b["kind"] == "table":
+                    continue
+                text = b.get("text", "")
+                unit = TextUnit(text, b["index"])
+                for im in _CANDIDATE_INLINE_RE.finditer(text):
+                    rank = _parse_rank(im.group(1), len(results) + 1)
+                    res = _add_candidate(unit, rank, im.start(2), im.end(2))
+                    if res is None:
+                        continue
+                    tail = text[im.end(2) : min(len(text), im.end(2) + 60)]
+                    if (pm := _CANDIDATE_INLINE_PRICE_RE.match(tail)):
+                        ps = im.end(2) + pm.start(1)
+                        pe = im.end(2) + pm.end(1)
+                        is_unit = is_unit_rate_price(tail, end_pos=pm.end(1), header=pm.group(0))
+                        self._attach_candidate_price(
+                            ctx,
+                            res,
+                            unit.span(ps, pe),
+                            header=pm.group(0),
+                            force_unit=is_unit,
+                        )
+
         return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
 
 

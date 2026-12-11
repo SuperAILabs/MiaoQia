@@ -144,6 +144,7 @@ _FALLBACK_PROCUREMENT_SOURCE_IDS = (
     "sjtu-cg",
     "sysu-cg",
     "china-post-cg",
+    "china-tower-cg",
 )
 
 

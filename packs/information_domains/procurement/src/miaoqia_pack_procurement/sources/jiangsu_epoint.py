@@ -602,9 +602,11 @@ class DalianGgzy(_JiangsuEpointBase):
         ".//img[starts-with(@src, 'data:')]",
     )
     heading_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]/h3",
         "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]/h2",
         "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]/h1",
         "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-top ')]//*[self::h1 or self::h2 or self::h3]",
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' article ')]//*[self::h3 or self::h2 or self::h1]",
         "//h2",
         "//h1",
     )
@@ -738,6 +740,47 @@ class GuangxiGgzy(_JiangsuEpointBase):
         return super().detail_address(href, channel)
 
 
+class ChinaTowerCg(_JiangsuEpointBase):
+    """中国铁塔电子采购平台（Epoint ES 检索与静态 HTML 正文）。"""
+
+    source_id = "china-tower-cg"
+    origin = "https://ebid.chinatowercom.cn"
+    cnum = "001"
+    page_size = 15
+    detail_prefix = "/gggs"
+    time_field = "infodate"
+    sort_field = "infodate"
+    date_fields = ("infodate", "webdate")
+    body_class_tokens = ("ewb-trade-info",)
+    always_prepend_heading = True
+    heading_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-trade-title ')]",
+        "//h1",
+        "//h2",
+    )
+    info_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' ewb-article-sources ')]",
+        "//*[self::div or self::p][contains(.,'信息时间') and string-length(normalize-space(.)) < 220]",
+    )
+    channel_categories = {
+        "tenders": "003001",
+        "candidates": "003003",
+    }
+
+    @classmethod
+    def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
+        if classify_title_text(heading) is not None:
+            return heading
+        stripped = re.sub(
+            r"\[(?:采购公告|变更公告|候选人公示|结果公示|招标公告)\]\s*$",
+            "",
+            heading,
+        ).strip()
+        if stripped and classify_title_text(stripped) is not None:
+            return stripped
+        return heading
+
+
 jiangsu_ggzy_html = JiangsuGgzy().to_html
 changzhou_ggzy_html = ChangzhouGgzy().to_html
 zhejiang_ggzy_html = ZhejiangGgzy().to_html
@@ -746,3 +789,4 @@ yantai_ggzy_html = YantaiGgzy().to_html
 zhangzhou_ggzy_html = ZhangzhouGgzy().to_html
 dalian_ggzy_html = DalianGgzy().to_html
 guangxi_ggzy_html = GuangxiGgzy().to_html
+china_tower_cg_html = ChinaTowerCg().to_html

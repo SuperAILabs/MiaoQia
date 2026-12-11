@@ -308,7 +308,7 @@ portals:
     verticals: [telecom, it_security, general_goods_services]
     primary_domain: cg.11185.cn
     alt_domains: []
-    status: active
+    status: staged
     linked_source_id: china-post-cg
     tech:
       engine_family: custom_html
@@ -318,12 +318,12 @@ portals:
     probes:
       last_probed_at: "2026-12-12"
       local_mac_result: "homepage 200 (909 links); detail 200 (421 chars shell, body JS-loaded)"
-      cn_vps_result: "STRICT TLS HTTP 200 bulletinList?dates=300&categoryId=88&page=N + iframe openFileById same-origin PDF (%PDF-1.7, 5,251 chars)"
+      cn_vps_result: "mq-source-admit REJECT (tender_budget=10%, buyer=42%, pcat=76%); PDF-flattened budget tables need layout-aware PDF parser"
       detail_verified: true
-      blocker_reason: null
-      recheck_after: null
+      blocker_reason: "pdf_flattened_table_budget_needs_layout_parser"
+      recheck_after: "2027-02-01"
     priority: P1
-    notes: "详情页通过同源 iframe 加载 openFileById 原版 PDF（5KB+ 纯文本），已接入 active（china-post-cg）。"
+    notes: "详情页为 openFileById 原版 PDF，pypdf 将跨栏预算表拍平为无列分隔纯文本行，暂调回 staged 等版面感知 PDF 表格解析就绪再准入。"
 
   - portal_id: soe-china-tower
     name: 中国铁塔在线商务平台
@@ -333,22 +333,27 @@ portals:
     verticals: [telecom, it_security, construction_epc, energy_power]
     primary_domain: ebid.chinatowercom.cn
     alt_domains: [www.tower.com.cn]
-    status: partial_needs_1step
-    linked_source_id: null
+    status: active
+    linked_source_id: china-tower-cg
     tech:
       engine_family: epoint_webbuilder
-      access_mode: homepage_html
-      channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }
-      endpoints: { home_url: "https://ebid.chinatowercom.cn/", list_url: "https://ebid.chinatowercom.cn/zgtt/gggs/003001/detailpage.html", list_method: GET, detail_url_pattern: null, sample_detail_url: null }
+      access_mode: http_json
+      channels: { tender: true, award: null, candidate: true, contract: null, amendment: null, termination: null }
+      endpoints:
+        home_url: "https://ebid.chinatowercom.cn/"
+        list_url: "https://ebid.chinatowercom.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew"
+        list_method: POST
+        detail_url_pattern: "https://ebid.chinatowercom.cn/gggs/{cat}/YYYYMMDD/{uuid}.html"
+        sample_detail_url: "https://ebid.chinatowercom.cn/gggs/003001/20261211/ab2c1730-3653-4be3-abd1-62551ded4365.html"
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-12"
       local_mac_result: "ebid home 200 (117 links); list page 200 shell (Epoint JS)"
-      cn_vps_result: null
-      detail_verified: false
-      blocker_reason: "needs_epoint_list_api"
+      cn_vps_result: "STRICT TLS HTTP 200 Epoint ES getFullTextDataNew (003001=109k tenders + 003003=69k candidates) + clean HTML ewb-trade-info"
+      detail_verified: true
+      blocker_reason: null
       recheck_after: null
-    priority: P2
-    notes: "典型 EpointWebBuilder 架构（003001–003005）。"
+    priority: P0
+    notes: "已接入 active（china-tower-cg），同源 Epoint ES 检索 + 静态 HTML 正文。"
 
   - portal_id: soe-ceec
     name: 中国能源建设集团电子采购平台

@@ -13,8 +13,8 @@ from miaoqia.domain_intelligence.domain.notice_projection import effective_regio
 from miaoqia.evidence.extensions.packs import load_documents
 from miaoqia_pack_procurement.extractors.notice_title import classify_title_text
 from miaoqia_pack_procurement.sources.jiangsu_epoint import (
-    DalianGgzy, GuangxiGgzy, ZhejiangGgzy,
-    dalian_ggzy_html, guangxi_ggzy_html, zhejiang_ggzy_html,
+    ChinaTowerCg, DalianGgzy, GuangxiGgzy, ZhejiangGgzy,
+    china_tower_cg_html, dalian_ggzy_html, guangxi_ggzy_html, zhejiang_ggzy_html,
 )
 from miaoqia_pack_procurement.sources.wave16_portals import (
     ChinaPostCg, ShanghaiGgzy, SjtuCg, SysuCg,
@@ -35,10 +35,11 @@ def test_wave16a2_registry_documents_and_region_fallbacks():
         "guangxi-ggzy": "450000",
         "shanghai-ggzy": "310000",
         "sjtu-cg": "310000",
-        "china-post-cg": "100000",
+        "china-tower-cg": "100000",
     }
     assert len(loaded) == 52
     assert "sysu-cg" not in loaded
+    assert "china-post-cg" not in loaded
     for sid, region_code in expected.items():
         assert sid in loaded, sid
         assert sid in docs and docs[sid].live_parse is True, sid
@@ -426,3 +427,67 @@ def test_wave16a4_portal_adapter_fixes():
     </body></html>""".encode("utf-8")
     cp_out = china_post_cg_html(cp_html)
     assert "<h1>【中邮保险江苏分公司户外广告投放项目】采前公示</h1>" in cp_out
+
+
+def test_wave16a5_dalian_h3_and_china_tower_cg():
+    # 1. Dalian live layout uses direct div.article/h3 for the announcement title
+    dl_h3_html = """<html><body>
+      <div class="article">
+        <h3>甘井子区环境卫生作业服务项目招标公告</h3>
+        <div class="article-sources">信息时间：2026-12-11</div>
+        <div class="article-info"><p>招标人：大连市甘井子区城管局</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    dl_h3_out = dalian_ggzy_html(dl_h3_html)
+    assert "<h1>甘井子区环境卫生作业服务项目招标公告</h1>" in dl_h3_out
+    assert "<p>信息时间：2026-12-11</p>" in dl_h3_out
+
+    # 2. ChinaTowerCg list/detail/HTML/heading adapter
+    h = ChinaTowerCg()
+    req = h.list_request("tenders", WIN, 1)
+    assert req.url == "https://ebid.chinatowercom.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew"
+    payload = json.loads(req.json_body)
+    assert payload["cnum"] == "001"
+    assert payload["condition"][0]["equal"] == "003001"
+    assert payload["time"][0]["fieldName"] == "infodate"
+
+    uuid = "ab2c1730-3653-4be3-abd1-62551ded4365"
+    list_resp = FetchResponse(
+        200,
+        "text/html",
+        json.dumps({
+            "result": {
+                "totalcount": 1,
+                "records": [{
+                    "title": "[公开比选]中国铁塔股份有限公司东方市分公司物业服务外包采购项目公开询比（比选）公告",
+                    "categorynum": "003001",
+                    "infodate": "2026-12-11 23:19:00",
+                    "linkurl": f"/gggs/003001/20261211/{uuid}.html",
+                }],
+            }
+        }).encode("utf-8"),
+        req.url,
+    )
+    page = h.parse_list("tenders", list_resp).for_request(1, window=WIN)
+    assert len(page.refs) == 1
+    assert page.has_next is False
+    ref = page.refs[0]
+    assert ref.source_key == uuid
+    (df,) = h.detail_fetches("tenders", ref)
+    assert df.request.url == f"https://ebid.chinatowercom.cn/gggs/003001/20261211/{uuid}.html"
+
+    detail_html = """<html><body>
+      <div class="ewb-gov-wrap">
+        <div class="ewb-trade-title">[公开比选]中国铁塔黑龙江省分公司维保服务项目变更公告[变更公告]</div>
+        <div class="ewb-article-sources"><p>【信息时间：2026-12-11 阅读次数：】 【我要打印】</p></div>
+        <div class="ewb-trade-info">
+          <p>1.2 采购人：中国铁塔股份有限公司黑龙江省分公司</p>
+          <p>2.2 采购预算：本项目预估不含税总金额43.215万元。</p>
+        </div>
+      </div>
+    </body></html>""".encode("utf-8")
+    h.check_detail(FetchResponse(200, "text/html", detail_html, df.request.url))
+    cleaned = china_tower_cg_html(detail_html)
+    assert "<h1>[公开比选]中国铁塔黑龙江省分公司维保服务项目变更公告</h1>" in cleaned
+    assert "43.215万元" in cleaned
+    assert classify_title_text("[公开比选]中国铁塔黑龙江省分公司维保服务项目变更公告") == "amendment"

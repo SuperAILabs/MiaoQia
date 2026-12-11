@@ -592,3 +592,11 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: china-tower-cg
+  name: 中国铁塔电子采购平台
+  base_url: https://ebid.chinatowercom.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0

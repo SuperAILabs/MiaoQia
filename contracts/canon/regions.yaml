@@ -1494,6 +1494,7 @@ source_default_regions:
   bfjsjt-tender: '650000'
   ccgp-central-public-tenders: '100000'
   china-post-cg: '100000'
+  china-tower-cg: '100000'
   china-tender-soe: '100000'
   chnenergy-bidding: '100000'
   cncecyc-ywgg1gc: '100000'

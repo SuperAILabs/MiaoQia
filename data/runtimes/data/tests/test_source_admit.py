@@ -523,3 +523,62 @@ def test_source_admit_from_live_fetches_dynamic_attachment_pdfs(monkeypatch):
     assert len(samples) == 1
     assert [a.part_key for a in samples[0].attachments] == ["notice-pdf"]
     assert samples[0].attachment_bytes == {"notice-pdf": pdf_bytes}
+
+
+def test_source_admit_from_live_balances_multi_channel_quota(monkeypatch):
+    from miaoqia.acquisition.api.handlers import DetailFetch, DetailRef, FetchResponse, ListPage
+
+    class _MultiChannelHandler:
+        channels = ("works", "gp")
+        windowed = False
+
+        def list_request(self, ch, win, page):
+            return FetchRequest(method="GET", url=f"https://example.invalid/list/{ch}?p={page}")
+
+        def parse_list(self, ch, resp):
+            refs = tuple(
+                DetailRef(f"{ch}:{i}", f"https://example.invalid/detail/{ch}/{i}", date(2026, 12, 11), f"{ch} 招标公告 {i}")
+                for i in range(1, 16)
+            )
+            return ListPage(refs, False)
+
+        def detail_fetches(self, ch, ref):
+            return (DetailFetch(ref.source_key, FetchRequest("GET", ref.source_url)),)
+
+        def check_detail(self, resp):
+            return None
+
+    class _FakeTransport:
+        def send(self, req, timeout, **kwargs):
+            return FetchResponse(200, "text/html", b"<html><body><h1>\xe6\x8b\x9b\xe6\xa0\x87\xe5\x85\xac\xe5\x91\x8a</h1></body></html>", req.url)
+
+    declared = DeclaredSource(
+        source_id="multi-ch-test",
+        handler_ref="m:M",
+        handler=_MultiChannelHandler(),
+        access=AccessContract(min_interval_seconds=1, throttle_backoff_seconds=2, max_attempts=1, timeout_seconds=5),
+    )
+    entry = CatalogSource(
+        source_id="multi-ch-test",
+        readiness="ready",
+        access_mode="http_html",
+        declaration=declared,
+        admission="staged",
+    )
+    monkeypatch.setattr(source_admit.acq_sources, "for_validation", lambda packs, sid: (entry, declared))
+    monkeypatch.setattr(source_admit, "UrllibTransport", _FakeTransport)
+
+    samples, inv_list, inv_content, blocker = source_admit._load_samples_from_live(
+        "multi-ch-test",
+        PACKS_DIR,
+        channel=None,
+        since=date(2026, 12, 11),
+        until=date(2026, 12, 11),
+        max_pages=2,
+        limit=10,
+    )
+    assert blocker is None and inv_list == 0 and inv_content == 0
+    assert len(samples) == 10
+    works_cnt = sum(1 for s in samples if s.source_key.startswith("works:"))
+    gp_cnt = sum(1 for s in samples if s.source_key.startswith("gp:"))
+    assert works_cnt == 5 and gp_cnt == 5

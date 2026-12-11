@@ -1665,3 +1665,111 @@ def test_wave16b_award_kv_sublabel_consortium_fold_and_junk_brand_filter():
     aitems = jfact["lots"][0]["bid_results"][0]["awarded_items"]
     assert len(aitems) == 1
     assert aitems[0]["name"]["value"] == "监护仪" and aitems[0]["brand"]["value"] == "迈瑞"
+
+
+def test_wave16a5_shanghai_inline_awards_candidates_and_china_tower_blocks():
+    """Wave 16A-5: Shanghai inline awards/candidates, China Tower multi-line candidates + tax-rate tail."""
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    # (a) Shanghai jyxxgcgs inline solo winner + price + block-pair USCC
+    sh_solo_html = (
+        "<h1>中国电信临港信息园区二期项目（2.2期）中标结果公告</h1>"
+        "<p>公示内容:\n报建编号：25LGPD0012，标段号：F02，招标方式：公开招标，招标类型：监理招标，"
+        "招标项目名称：中国电信临港信息园区二期项目（2.2期），招标人：临港算力（上海）科技有限公司，"
+        "招标代理机构：上海信产管理咨询有限公司，中标人：中邮通建设咨询有限公司，中标价：570.5704万元，"
+        "中标日期：2026年12月11日。</p>"
+        "<p>中标人名称:</p><p>中邮通建设咨询有限公司</p>"
+        "<p>中标人代码:</p><p>91320111135368160F</p>"
+    )
+    doc_a = Document(html_to_document(sh_solo_html, "snp_" + "c" * 26))
+    fact_a, ev_a = _run(doc_a)
+    assert set(ev_a) == {ref for _, ref in evidence_links([fact_a])}
+    assert fact_a["procurement_category"] == "services"
+    assert fact_a["buyer"]["name_raw"] == "临港算力（上海）科技有限公司"
+    br_a = fact_a["lots"][0]["bid_results"]
+    assert len(br_a) == 1
+    assert br_a[0]["bidder"]["name_raw"] == "中邮通建设咨询有限公司"
+    assert br_a[0]["bidder"]["uscc"] == "91320111135368160F"
+    assert br_a[0]["price"]["value"] == "5705704"
+
+    # (b) Shanghai jyxxgcgs inline comma-separated consortium + multi-USCC list must NOT be mis-zipped
+    sh_cons_html = (
+        "<h1>合肥路217号保障性租赁住房项目中标结果公告</h1>"
+        "<p>公示内容:\n招标项目名称：合肥路217号保障性租赁住房项目，招标人：上海百联电器科技服务有限公司，"
+        "中标人：上海市基础工程集团有限公司,上海建筑设计研究院有限公司，中标价：1923.3573万元。</p>"
+        "<p>中标人名称:</p><p>上海市基础工程集团有限公司;上海建筑设计研究院有限公司</p>"
+        "<p>中标人代码:</p><p>913101066315603621;91310000132414600T</p>"
+    )
+    doc_b = Document(html_to_document(sh_cons_html, "snp_" + "d" * 26))
+    fact_b, ev_b = _run(doc_b)
+    assert set(ev_b) == {ref for _, ref in evidence_links([fact_b])}
+    br_b = fact_b["lots"][0]["bid_results"]
+    assert len(br_b) == 1
+    assert br_b[0]["bidder"]["name_raw"] == "上海市基础工程集团有限公司"
+    assert [m["name_raw"] for m in br_b[0]["consortium_members"]] == ["上海建筑设计研究院有限公司"]
+    assert "uscc" not in br_b[0]["bidder"]
+    assert br_b[0]["price"]["value"] == "19233573"
+
+    # (c) Shanghai jyxxgchx inline candidates: same-rank folding + never hallucinate unitless price
+    sh_cand_html = (
+        "<h1>南站市政设施更新及交通改善工程中标候选人公示</h1>"
+        "<p>公示内容:第一中标候选人：上海徐汇市政养护工程有限公司，投标价格：1385.0000，得分/投票：合格；"
+        "第一中标候选人：上海市政交通设计研究院有限公司，投标价格：1385.0000，得分/投票：合格；"
+        "第二中标候选人：上海静安市政工程有限公司，投标价格：1389.8036万元，得分/投票：合格；</p>"
+    )
+    doc_c = Document(html_to_document(sh_cand_html, "snp_" + "e" * 26))
+    fact_c, ev_c = _run(doc_c)
+    assert set(ev_c) == {ref for _, ref in evidence_links([fact_c])}
+    br_c = fact_c["lots"][0]["bid_results"]
+    assert len(br_c) == 2
+    assert br_c[0]["rank"] == 1
+    assert br_c[0]["bidder"]["name_raw"] == "上海徐汇市政养护工程有限公司"
+    assert [m["name_raw"] for m in br_c[0]["consortium_members"]] == ["上海市政交通设计研究院有限公司"]
+    assert "price" not in br_c[0]  # unitless 1385.0000 must NOT be guessed
+    assert br_c[1]["rank"] == 2
+    assert br_c[1]["bidder"]["name_raw"] == "上海静安市政工程有限公司"
+    assert br_c[1]["price"]["value"] == "13898036"
+
+    # (d) China Tower 003003 multi-line candidate blocks with USCC + tax-rate tail
+    ct_cand_html = (
+        "<h1>中国铁塔通辽等3个分公司车辆采购项目成交候选供应商公示</h1>"
+        "<p>华信咨询设计研究院有限公司受中国铁塔股份有限公司内蒙古自治区分公司委托，对评审结果进行公示。</p>"
+        "<p>（二）成交候选供应商情况</p>"
+        "<p>1.第一成交候选供应商</p>"
+        "<p>（1）单位名称：宁夏宁北汽车贸易集团有限公司阿拉善左旗分公司（统一社会信用代码：91152921070112227X）;</p>"
+        "<p>（2）响应报价：不含税总价报价169026.55元，税率13%；</p>"
+        "<p>2.第二成交候选供应商</p>"
+        "<p>（1）单位名称：内蒙古世通瑞宇汽车销售服务有限公司（统一社会信用代码：91152921MABYKGL20J）;</p>"
+        "<p>（2）响应报价：不含税总价报价176106.19元，税率13%；</p>"
+    )
+    doc_d = Document(html_to_document(ct_cand_html, "snp_" + "f" * 26))
+    rex = ResultNoticeExtractor()
+    ctx_d = ExtractionContext(doc_d, f"{rex.id}@{rex.version}")
+    res_d = rex.extract(doc_d, ctx_d)
+    assert not validate_extraction(doc_d, res_d.facts, ctx_d.evidence, semantic_validator=procurement_validate)
+    assert set(ctx_d.evidence) == {ref for _, ref in evidence_links(res_d.facts)}
+    fd = res_d.facts[0]
+    assert fd["buyer"]["name_raw"] == "中国铁塔股份有限公司内蒙古自治区分公司"
+    br_d = fd["lots"][0]["bid_results"]
+    assert len(br_d) == 2
+    assert br_d[0]["rank"] == 1
+    assert br_d[0]["bidder"]["name_raw"] == "宁夏宁北汽车贸易集团有限公司阿拉善左旗分公司"
+    assert br_d[0]["bidder"]["uscc"] == "91152921070112227X"
+    assert br_d[0]["price"]["value"] == "169026.55"
+    assert br_d[1]["rank"] == 2
+    assert br_d[1]["price"]["value"] == "176106.19"
+
+    # (e) Inline candidate unit-rate quote must be marked price_kind="unit", NEVER "total"
+    unit_cand_html = (
+        "<h1>某园区物业保洁服务中标候选人公示</h1>"
+        "<p>第一中标候选人：某某物业服务有限公司，投标价格：150元/平方米，得分：92；"
+        "第二中标候选人：乙物业有限公司，投标价格：160元/年，得分：89；</p>"
+    )
+    doc_e = Document(html_to_document(unit_cand_html, "snp_" + "g" * 26))
+    fact_e, ev_e = _run(doc_e)
+    assert set(ev_e) == {ref for _, ref in evidence_links([fact_e])}
+    br_e = fact_e["lots"][0]["bid_results"]
+    assert len(br_e) == 2
+    assert br_e[0]["price"]["value"] == "150" and br_e[0]["price_kind"] == "unit"
+    assert br_e[1]["price"]["value"] == "160" and br_e[1]["price_kind"] == "unit"

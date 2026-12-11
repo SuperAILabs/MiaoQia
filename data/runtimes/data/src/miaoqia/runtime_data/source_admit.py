@@ -384,27 +384,32 @@ def _load_samples_from_live(
     invalid_list = 0
     invalid_content = 0
     seen_keys: set[str] = set()
+    ch_next_page: dict[str, int] = {ch: 1 for ch in channels}
+    ch_exhausted: set[str] = set()
 
-    for ch in channels:
-        if len(samples) >= limit:
-            break
+    def _collect_channel(ch: str, target_total: int) -> str | None:
+        nonlocal invalid_list, invalid_content
         cur_win = window
-        for page in range(1, max_pages + 1):
-            if len(samples) >= limit:
-                break
+        start_page = ch_next_page[ch]
+        for page in range(start_page, max_pages + 1):
+            if len(samples) >= target_total or len(samples) >= limit:
+                ch_next_page[ch] = page
+                return None
             try:
                 req = handler.list_request(ch, cur_win, page)
                 resp = send(req)
                 listing = handler.parse_list(ch, resp).for_request(page, window=cur_win if handler.windowed else None)
             except SourceBlocked as exc:
-                return samples, invalid_list, invalid_content, exc.code
+                return exc.code
             except Exception:  # noqa: BLE001
                 invalid_list += 1
-                break
+                ch_exhausted.add(ch)
+                return None
 
             for ref in listing.refs:
-                if len(samples) >= limit:
-                    break
+                if len(samples) >= target_total or len(samples) >= limit:
+                    ch_next_page[ch] = page
+                    return None
                 skey = ref.source_key or ref.source_url
                 if skey in seen_keys:
                     continue
@@ -470,11 +475,43 @@ def _load_samples_from_live(
                         attachment_bytes=att_bytes or None,
                     ))
                 except SourceBlocked as exc:
-                    return samples, invalid_list, invalid_content, exc.code
+                    return exc.code
                 except Exception:  # noqa: BLE001
                     invalid_content += 1
+            ch_next_page[ch] = page + 1
             if not listing.has_next:
+                ch_exhausted.add(ch)
+                return None
+        ch_exhausted.add(ch)
+        return None
+
+    if len(channels) > 1 and channel is None:
+        for ch_idx, ch in enumerate(channels):
+            if len(samples) >= limit:
                 break
+            rem_total = limit - len(samples)
+            rem_channels = len(channels) - ch_idx
+            quota = (rem_total + rem_channels - 1) // rem_channels
+            blocked = _collect_channel(ch, len(samples) + quota)
+            if blocked is not None:
+                return samples, invalid_list, invalid_content, blocked
+        while len(samples) < limit:
+            progressed = False
+            for ch in channels:
+                if ch in ch_exhausted or len(samples) >= limit:
+                    continue
+                before = len(samples)
+                blocked = _collect_channel(ch, limit)
+                if blocked is not None:
+                    return samples, invalid_list, invalid_content, blocked
+                if len(samples) > before:
+                    progressed = True
+            if not progressed:
+                break
+    else:
+        blocked = _collect_channel(channels[0], limit)
+        if blocked is not None:
+            return samples, invalid_list, invalid_content, blocked
 
     return samples, invalid_list, invalid_content, None
 

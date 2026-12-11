@@ -825,3 +825,40 @@ def test_wave16a4_prose_money_entrusted_buyer_and_procurement_category_fallback(
     )
     sres, _ = _run_and_validate(ResultNoticeExtractor(), sj_award)
     assert sres.facts[0]["procurement_category"] == "goods"
+
+
+def test_wave16a5_entrusted_pdf_wraps_heading_buyer_and_china_tower_budget():
+    from miaoqia_pack_procurement.extractors.intent_notice import IntentNoticeExtractor
+
+    # 1. PDF wrapped entrusted buyer after 有限公司 + split across newline
+    wrapped_doc = _doc(
+        "<h1>中国邮政江西省分公司信息网设备维护服务询比公告</h1>"
+        "<p>江西国政招标咨询有限公司 （以下简称“代理机构”）受\n"
+        "中国邮政集团有限公司江西省分公司 （以下简称“采购人”）委\n托，"
+        "就本项目进行国内公开询比。</p>"
+        "<p>服务地点：南昌。</p>"
+    )
+    w_res, _ = _run_and_validate(TenderNoticeExtractor(), wrapped_doc)
+    assert w_res.facts[0]["buyer"]["name_raw"] == "中国邮政集团有限公司江西省分公司"
+    assert w_res.facts[0]["procurement_category"] == "services"
+
+    # 2. Section heading next-line buyer ("一、采购单位\nXXX") in multiline block
+    hdr_doc = _doc(
+        "<h1>中邮保险江苏分公司户外广告投放项目采前公示</h1>"
+        "<p>一、采购单位\n中邮人寿保险股份有限公司江苏分公司\n二、项目名称\n户外广告投放项目</p>"
+    )
+    h_res, _ = _run_and_validate(IntentNoticeExtractor(), hdr_doc)
+    assert h_res.facts[0]["buyer"]["name_raw"] == "中邮人寿保险股份有限公司江苏分公司"
+
+    # 3. China Tower prose budget without colon/space + service cues
+    ct_doc = _doc(
+        "<h1>中国铁塔遂宁市分公司监管技术服务采购项目公开询比公告</h1>"
+        "<p>1.2 采购人：中国铁塔股份有限公司遂宁市分公司。</p>"
+        "<p>本项目预估不含税总金额43.215万元，适用增值税税率6%，预估含税总金额45.8079万元。</p>"
+        "<p>合同期限（服务期）：自合同签订之日起1年。</p>"
+    )
+    c_res, _ = _run_and_validate(TenderNoticeExtractor(), ct_doc)
+    cf = c_res.facts[0]
+    assert cf["buyer"]["name_raw"] == "中国铁塔股份有限公司遂宁市分公司"
+    assert cf["budget"]["value"] == "432150"
+    assert cf["procurement_category"] == "services"
