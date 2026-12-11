@@ -195,6 +195,10 @@ class _JiangsuEpointBase:
         return (DetailFetch(ref.source_key, FetchRequest("GET", address.geturl())),)
 
     @classmethod
+    def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
+        return heading
+
+    @classmethod
     def _extract_body(cls, doc: HtmlElement) -> str:
         body: HtmlElement | None = None
         for token in cls.body_class_tokens:
@@ -221,6 +225,7 @@ class _JiangsuEpointBase:
                 if heading:
                     break
             if heading:
+                heading = cls._normalize_heading(doc, heading)
                 if cls.always_prepend_heading:
                     norm_head = "".join(heading.split())
                     strip_marker = classify_title_text(heading) is not None
@@ -320,6 +325,30 @@ class ZhejiangGgzy(_JiangsuEpointBase):
         "works-amendments": "002001006",
         "works-contracts": "002001009",
     }
+
+    @classmethod
+    def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
+        if classify_title_text(heading) is not None:
+            return heading
+        stage = ""
+        for node in doc.xpath(
+            "//*[contains(@class,'route') or contains(@class,'ewb-location') "
+            "or contains(@class,'pos') or contains(@class,'crumb')]"
+        ):
+            txt = visible_text(node).strip()
+            if ">" in txt:
+                seg = txt.rsplit(">", 1)[-1].strip()
+                if 2 <= len(seg) <= 20 and re.search(r"公告|公示|合同订立信息", seg):
+                    stage = seg
+                    break
+        if not stage:
+            return heading
+        match = re.match(r"^(?P<stem>.+?)(?P<code>(?:\[[A-Z0-9_-]{5,32}\]|[（(][A-Z0-9_-]{5,32}[)）]))$", heading)
+        if match:
+            cand = f"{match.group('stem')}{stage}{match.group('code')}"
+            if classify_title_text(cand) is not None:
+                return cand
+        return f"{heading}{stage}"
 
     def attachment_fetches(self, channel: str, ref: DetailRef, body: FetchResponse) -> tuple[DetailFetch, ...]:
         self._category_code(channel)
@@ -553,12 +582,26 @@ class DalianGgzy(_JiangsuEpointBase):
         "gp-contracts": "002002001005",
     }
 
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        page = super().parse_list(channel, response)
+        if channel != "gp-tenders":
+            return page
+        kept = tuple(ref for ref in page.refs if "计划公示" not in ref.title)
+        return ListPage(
+            kept,
+            page.has_next,
+            coverage_gap=page.coverage_gap,
+            ordered_by_publication=page.ordered_by_publication,
+            reported_page=page.reported_page,
+            offset=page.offset,
+        )
+
 
 class GuangxiGgzy(_JiangsuEpointBase):
     """广西壮族自治区公共资源交易平台（Epoint ES 检索与正文）。"""
 
     source_id = "guangxi-ggzy"
-    origin = "https://ggzy.jgswj.gxzf.gov.cn"
+    origin = "http://ggzy.jgswj.gxzf.gov.cn"
     cnum = ""
     page_size = 15
     list_path = "/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew"

@@ -1,15 +1,18 @@
 """Wave 16 verified public portal adapters (Shanghai GGZY, SJTU, SYSU)."""
 from __future__ import annotations
 
+from datetime import date
 from html import escape
 import json
 import re
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from miaoqia.acquisition.api.handlers import (
     DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, OffsetPage, Window,
 )
 from miaoqia.sdk.source_html import HtmlElement, serialize
+
+from ..extractors.notice_title import classify_title_text
 
 from . import html_text
 from .ccgp_http import (
@@ -32,6 +35,8 @@ _SJTU_KEY_RE = re.compile(
     r"^[0-9A-Za-z_-]{8,64}:(?P<guid>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 )
 _SYSU_DETAIL_PATH_RE = re.compile(r"^/article/(?P<notice_id>\d+)$")
+_CHINAPOST_DETAIL_PATH_RE = re.compile(r"^/biddingBulletin/(?P<day>20\d{2}-\d{2}-\d{2})/(?P<notice_id>\d+)\.html$")
+_CHINAPOST_FILE_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
 
 
 class ShanghaiGgzy:
@@ -150,6 +155,10 @@ class ShanghaiGgzy:
             raise ValueError(f"empty {cls.source_id} notice body container")
         prefix_parts: list[str] = []
         if not body.xpath(".//h1|.//h2"):
+            stage_nodes = doc.xpath(
+                "//div[@class='content']//p[contains(concat(' ', normalize-space(@class), ' '), ' cs-detailTxtP ')]"
+            )
+            stage_text = next((visible_text(n).strip() for n in stage_nodes if visible_text(n).strip()), "")
             for xp in (
                 "//div[@id='detail_content']//div[contains(concat(' ', normalize-space(@class), ' '), ' title ')]",
                 "//div[@class='content-box']/*[1]",
@@ -159,6 +168,10 @@ class ShanghaiGgzy:
                 nodes = doc.xpath(xp)
                 heading = next((visible_text(n).strip() for n in nodes if visible_text(n).strip()), "")
                 if heading:
+                    if classify_title_text(heading) is None and stage_text:
+                        cand = f"{heading}{stage_text}"
+                        if classify_title_text(cand) is not None:
+                            heading = cand
                     prefix_parts.append(f"<h1>{escape(heading)}</h1>")
                     break
         return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
@@ -449,6 +462,159 @@ class SysuCg:
         return self._extract_body(checked_html(raw.decode("utf-8")))
 
 
+class ChinaPostCg:
+    """中国邮政电子采购与物资供应平台（CMS 分页列表 + iframe 同源 PDF 原件）。"""
+
+    source_id = "china-post-cg"
+    origin = "https://cg.11185.cn"
+    max_attachment_bytes = 15 * 1024 * 1024
+    contract_version = 2
+    windowed = False
+    page_size = 10
+    channels = ("bulletins",)
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        if channel != "bulletins":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        if type(page) is not int or page < 1:
+            raise ValueError(f"invalid page {page!r} for {self.source_id}")
+        url = (
+            f"{self.origin}/zgyzcms/category/bulletinList.html"
+            f"?dates=300&categoryId=88&page={page}"
+        )
+        return FetchRequest("GET", url)
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        if channel != "bulletins":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        address = require_official(self.origin, response)
+        if address.path != "/zgyzcms/category/bulletinList.html":
+            raise ValueError(f"response outside {self.source_id} listing route")
+        doc = checked_html(html_text(response))
+        refs: dict[str, DetailRef] = {}
+        for link in doc.xpath(".//a[@href]"):
+            if link.xpath("ancestor-or-self::*[@hidden or @aria-hidden='true']"):
+                continue
+            resolved = official_url(self.origin, response.url, link.get("href", ""))
+            if resolved is None or resolved.query or resolved.fragment:
+                continue
+            match = _CHINAPOST_DETAIL_PATH_RE.fullmatch(resolved.path)
+            if match is None:
+                continue
+            day = match.group("day")
+            notice_id = match.group("notice_id")
+            key = f"{day}:{notice_id}"
+            title = (link.get("title") or "").strip()
+            if not title:
+                for xp in (
+                    "ancestor::li[1]//*[@title]",
+                    "ancestor::tr[1]//*[@title]",
+                    "ancestor::li[1]",
+                    "ancestor::tr[1]",
+                ):
+                    for cand_node in link.xpath(xp):
+                        cand_title = (cand_node.get("title") or visible_text(cand_node)).strip()
+                        if cand_title:
+                            title = cand_title
+                            break
+                    if title:
+                        break
+            if not title:
+                title = visible_text(link).strip()
+            if not title:
+                continue
+            published = date.fromisoformat(day)
+            refs.setdefault(key, DetailRef(key, resolved.geturl(), published, title))
+        if not refs:
+            raise ValueError(f"no announcement links recognized on {self.source_id}")
+        has_more = len(refs) >= self.page_size
+        return ListPage(tuple(refs.values()), has_more)
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        if channel != "bulletins":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        resolved = official_url(self.origin, self.origin, ref.source_url)
+        if resolved is None or resolved.query or resolved.fragment:
+            raise ValueError(f"invalid {self.source_id} detail reference")
+        match = _CHINAPOST_DETAIL_PATH_RE.fullmatch(resolved.path)
+        if match is None or f"{match.group('day')}:{match.group('notice_id')}" != ref.source_key:
+            raise ValueError(f"invalid {self.source_id} detail key")
+        return (DetailFetch(ref.source_key, FetchRequest("GET", resolved.geturl())),)
+
+    def attachment_fetches(self, channel: str, ref: DetailRef, body: FetchResponse) -> tuple[DetailFetch, ...]:
+        if channel != "bulletins":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        require_official(self.origin, body)
+        doc = response_html(body)
+        for node in doc.xpath("//iframe[@id='pdfContainer' or contains(@src, 'openFileById')]"):
+            src = (node.get("src") or "").strip()
+            if not src:
+                continue
+            file_vals = parse_qs(urlsplit(src).query).get("file") or []
+            if not file_vals:
+                continue
+            resolved = official_url(self.origin, self.origin, unquote(file_vals[0]))
+            if resolved is None or resolved.path != "/dzzb/cgUploadController.do":
+                continue
+            if "openFileById" not in resolved.query:
+                continue
+            file_id = (parse_qs(resolved.query).get("id") or [""])[0].strip()
+            if not file_id:
+                file_id = (parse_qs(urlsplit(src).query).get("id") or [""])[0].strip()
+            if not _CHINAPOST_FILE_ID_RE.fullmatch(file_id):
+                continue
+            return (
+                DetailFetch(
+                    artifact_key="notice-pdf",
+                    request=FetchRequest("GET", f"{self.origin}/dzzb/cgUploadController.do?openFileById&id={file_id}"),
+                    kind="attachment",
+                    name=f"{file_id}.pdf",
+                ),
+            )
+        return ()
+
+    @classmethod
+    def _extract_body(cls, doc: HtmlElement) -> str:
+        heading = ""
+        for xp in (
+            "//h1",
+            "//h2",
+            "//*[contains(concat(' ', normalize-space(@class), ' '), ' title ') or contains(concat(' ', normalize-space(@class), ' '), ' tt ')]",
+            "//title",
+        ):
+            for node in doc.xpath(xp):
+                cand = visible_text(node).strip()
+                if len(cand) > 6 and classify_title_text(cand) is not None:
+                    heading = cand
+                    break
+            if heading:
+                break
+        if not heading:
+            for xp in ("//h1", "//h2", "//title"):
+                nodes = doc.xpath(xp)
+                cand = next((visible_text(n).strip() for n in nodes if len(visible_text(n).strip()) > 6), "")
+                if cand:
+                    heading = cand
+                    break
+        if not heading:
+            raise ValueError(f"missing {cls.source_id} notice title")
+        parts = [f"<h1>{escape(heading)}</h1>"]
+        text_all = visible_text(doc)
+        if (m := re.search(r"(?:发布(?:日期|时间)|时间)\s*[：:]?\s*(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", text_all)):
+            parts.append(f"<p>发布时间：{escape(m.group(1))}</p>")
+        return f"<html><body><article>{''.join(parts)}</article></body></html>"
+
+    def check_detail(self, response: FetchResponse) -> None:
+        address = require_official(self.origin, response)
+        if address.query or address.fragment or _CHINAPOST_DETAIL_PATH_RE.fullmatch(address.path) is None:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._extract_body(response_html(response))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._extract_body(checked_html(raw.decode("utf-8")))
+
+
 shanghai_ggzy_html = ShanghaiGgzy().to_html
 sjtu_cg_html = SjtuCg().to_html
 sysu_cg_html = SysuCg().to_html
+china_post_cg_html = ChinaPostCg().to_html

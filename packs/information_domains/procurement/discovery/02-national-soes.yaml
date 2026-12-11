@@ -308,22 +308,22 @@ portals:
     verticals: [telecom, it_security, general_goods_services]
     primary_domain: cg.11185.cn
     alt_domains: []
-    status: partial_needs_1step
-    linked_source_id: null
+    status: active
+    linked_source_id: china-post-cg
     tech:
       engine_family: custom_html
-      access_mode: homepage_html
-      channels: { tender: true, award: true, candidate: null, contract: null, amendment: null, termination: null }
-      endpoints: { home_url: "https://cg.11185.cn/", list_url: "https://cg.11185.cn/zgyzcms/category/bulletinList.html", list_method: GET, detail_url_pattern: "https://cg.11185.cn/biddingBulletin/YYYY-MM-DD/{id}.html", sample_detail_url: "https://cg.11185.cn/biddingBulletin/2026-12-04/145206.html" }
+      access_mode: http_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
+      endpoints: { home_url: "https://cg.11185.cn/", list_url: "https://cg.11185.cn/zgyzcms/category/bulletinList.html", list_method: GET, detail_url_pattern: "https://cg.11185.cn/biddingBulletin/YYYY-MM-DD/{id}.html", sample_detail_url: "https://cg.11185.cn/biddingBulletin/2026-12-11/145962.html" }
     probes:
-      last_probed_at: "2026-12-06"
+      last_probed_at: "2026-12-12"
       local_mac_result: "homepage 200 (909 links); detail 200 (421 chars shell, body JS-loaded)"
-      cn_vps_result: null
-      detail_verified: false
-      blocker_reason: "detail_body_js_loaded"
+      cn_vps_result: "STRICT TLS HTTP 200 bulletinList?dates=300&categoryId=88&page=N + iframe openFileById same-origin PDF (%PDF-1.7, 5,251 chars)"
+      detail_verified: true
+      blocker_reason: null
       recheck_after: null
-    priority: P2
-    notes: "详情页正文区块通过 JS 拉取，待查详情 XHR 接口。"
+    priority: P1
+    notes: "详情页通过同源 iframe 加载 openFileById 原版 PDF（5KB+ 纯文本），已接入 active（china-post-cg）。"
 
   - portal_id: soe-china-tower
     name: 中国铁塔在线商务平台

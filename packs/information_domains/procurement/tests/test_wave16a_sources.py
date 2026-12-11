@@ -11,11 +11,14 @@ from miaoqia.acquisition.api.handlers import DetailRef, FetchResponse, Window
 from miaoqia.acquisition.application import sources
 from miaoqia.domain_intelligence.domain.notice_projection import effective_region_code
 from miaoqia.evidence.extensions.packs import load_documents
+from miaoqia_pack_procurement.extractors.notice_title import classify_title_text
 from miaoqia_pack_procurement.sources.jiangsu_epoint import (
-    DalianGgzy, GuangxiGgzy, dalian_ggzy_html, guangxi_ggzy_html,
+    DalianGgzy, GuangxiGgzy, ZhejiangGgzy,
+    dalian_ggzy_html, guangxi_ggzy_html, zhejiang_ggzy_html,
 )
 from miaoqia_pack_procurement.sources.wave16_portals import (
-    ShanghaiGgzy, SjtuCg, SysuCg, shanghai_ggzy_html, sjtu_cg_html, sysu_cg_html,
+    ChinaPostCg, ShanghaiGgzy, SjtuCg, SysuCg,
+    china_post_cg_html, shanghai_ggzy_html, sjtu_cg_html, sysu_cg_html,
 )
 
 REPO = Path(__file__).resolve().parents[4]
@@ -32,9 +35,10 @@ def test_wave16a2_registry_documents_and_region_fallbacks():
         "guangxi-ggzy": "450000",
         "shanghai-ggzy": "310000",
         "sjtu-cg": "310000",
-        "sysu-cg": "440100",
+        "china-post-cg": "100000",
     }
     assert len(loaded) == 52
+    assert "sysu-cg" not in loaded
     for sid, region_code in expected.items():
         assert sid in loaded, sid
         assert sid in docs and docs[sid].live_parse is True, sid
@@ -88,10 +92,57 @@ def test_dalian_ggzy_epoint_list_and_body():
     assert "信息时间：2026-12-11" in cleaned
 
 
+def test_dalian_ggzy_skips_plan_notices_in_gp_tenders():
+    h = DalianGgzy()
+    req = h.list_request("gp-tenders", WIN, 1)
+    u1 = "310a1d89-bdf7-4f80-86bc-3f54b9066d3f"
+    u2 = "cefd8832-db66-5e1a-8666-2e5cba05f6aa"
+    resp = FetchResponse(
+        200,
+        "text/html",
+        json.dumps({
+            "result": {
+                "totalcount": 2,
+                "records": [
+                    {
+                        "title": "国家税务总局大连市税务局餐饮服务项目计划公示",
+                        "categorynum": "002002001003",
+                        "webdate": "2026-12-11 10:00:00",
+                        "linkurl": f"/jyxx/002002/002002001/002002001003/20261211/{u1}.html",
+                    },
+                    {
+                        "title": "甘井子区环境卫生作业服务项目招标公告",
+                        "categorynum": "002002001003",
+                        "webdate": "2026-12-11 18:02:00",
+                        "linkurl": f"/jyxx/002002/002002001/002002001003/20261211/{u2}.html",
+                    },
+                ],
+            }
+        }).encode("utf-8"),
+        req.url,
+    )
+    page = h.parse_list("gp-tenders", resp).for_request(1, window=WIN)
+    assert [r.source_key for r in page.refs] == [u2]
+    assert classify_title_text("某单位餐饮服务项目计划公示") == "intent"
+
+
+def test_zhejiang_ggzy_bracket_code_and_breadcrumb_heading():
+    html = """<html><body>
+      <div class="ewb-location">首页 &gt; 交易信息公开 &gt; 工程建设 &gt; 招标公告</div>
+      <div class="ewb-trade-main">
+        <h1>浙建银龄智慧康养中心设计-采购-施工(EPC)工程总承包[A3301050100531881001211]</h1>
+        <div class="article-info"><p>信息发布时间：2026-12-11 17:10:00</p><p>招标人：浙江建投银龄公司</p></div>
+      </div>
+    </body></html>""".encode("utf-8")
+    cleaned = zhejiang_ggzy_html(html)
+    assert "<h1>浙建银龄智慧康养中心设计-采购-施工(EPC)工程总承包招标公告[A3301050100531881001211]</h1>" in cleaned
+    assert classify_title_text("浙建银龄智慧康养中心设计-采购-施工(EPC)工程总承包招标公告[A3301050100531881001211]") == "tender"
+
+
 def test_guangxi_ggzy_prefix_rewrite_and_body():
     h = GuangxiGgzy()
     req = h.list_request("works", WIN, 1)
-    assert req.url == "https://ggzy.jgswj.gxzf.gov.cn/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew"
+    assert req.url == "http://ggzy.jgswj.gxzf.gov.cn/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew"
     uuid = "4ca3bdc8-0dba-4c7a-bc7b-7fc19a12111f"
     list_resp = FetchResponse(
         200,
@@ -111,7 +162,7 @@ def test_guangxi_ggzy_prefix_rewrite_and_body():
     )
     page = h.parse_list("works", list_resp).for_request(1, window=WIN)
     ref = page.refs[0]
-    assert ref.source_url == f"https://ggzy.jgswj.gxzf.gov.cn/gxggzy/jyxx/001001/001001001/001001001001/20261211/{uuid}.html"
+    assert ref.source_url == f"http://ggzy.jgswj.gxzf.gov.cn/gxggzy/jyxx/001001/001001001/001001001001/20261211/{uuid}.html"
     (df,) = h.detail_fetches("works", ref)
     assert df.request.url == ref.source_url
 
@@ -159,14 +210,16 @@ def test_shanghai_ggzy_cext_enforcement_and_body():
     detail_html = """<html><body>
       <div class="login-box"><input type="text" placeholder="单位登录"/></div>
       <div class="content-box">
+        <div class="title">合肥路217号保障性租赁住房项目</div>
         <div class="article_steps">1 招标 2 中标</div>
-        <div class="content"><p>招标项目名称：合肥路217号保障性租赁住房项目</p><p>代理机构：上海沪港建设咨询有限公司</p></div>
+        <div class="content"><p class="cs-detailTxtP">中标结果公示</p><p>招标项目名称：合肥路217号保障性租赁住房项目</p><p>代理机构：上海沪港建设咨询有限公司</p></div>
       </div>
     </body></html>""".encode("utf-8")
     h.check_detail(FetchResponse(200, "text/html", detail_html, ref.source_url))
     cleaned = shanghai_ggzy_html(detail_html)
-    assert "合肥路217号保障性租赁住房项目" in cleaned
+    assert "<h1>合肥路217号保障性租赁住房项目中标结果公示</h1>" in cleaned
     assert "article_steps" not in cleaned
+    assert classify_title_text("合肥路217号保障性租赁住房项目中标结果公示") == "award"
 
 
 def test_sjtu_cg_list_detail_pdf_attachment_and_cap():
@@ -216,6 +269,40 @@ def test_sjtu_cg_list_detail_pdf_attachment_and_cap():
     (att,) = h.attachment_fetches("gg", ref, detail_resp)
     assert att.kind == "attachment"
     assert att.request.url == f"https://file-ebidding.sjtu.edu.cn/api/v1/file/openfile?fileguid={guid}"
+
+
+def test_china_post_cg_list_detail_iframe_pdf_and_html():
+    h = ChinaPostCg()
+    assert h.max_attachment_bytes == 15 * 1024 * 1024
+    req1 = h.list_request("bulletins", WIN, 1)
+    assert req1.url == "https://cg.11185.cn/zgyzcms/category/bulletinList.html?dates=300&categoryId=88&page=1"
+    list_html = """<html><body><ul>
+      <li>
+        <span title="中国邮政集团有限公司山东省分公司委办运输外包项目招标公告"></span>
+        <a href="https://cg.11185.cn/biddingBulletin/2026-12-11/145962.html"> </a>
+      </li>
+    </ul></body></html>""".encode("utf-8")
+    page = h.parse_list("bulletins", FetchResponse(200, "text/html", list_html, req1.url))
+    assert page.has_next is False
+    ref = page.refs[0]
+    assert ref.source_key == "2026-12-11:145962"
+    (df,) = h.detail_fetches("bulletins", ref)
+    assert df.request.url == "https://cg.11185.cn/biddingBulletin/2026-12-11/145962.html"
+
+    file_id = "8a8462fca254e73d01a2645c374c2668"
+    detail_html = f"""<html><body>
+      <h2>中国邮政集团有限公司山东省分公司委办运输外包项目招标公告</h2>
+      <p>发布日期：2026-12-11</p>
+      <iframe id="pdfContainer" src="https://cg.11185.cn/resource/site_1/gxyz/css/pdfjs/web/viewer.html?file=https://cg.11185.cn/dzzb/cgUploadController.do?openFileById%26id%3D{file_id}&page=1"></iframe>
+    </body></html>""".encode("utf-8")
+    dresp = FetchResponse(200, "text/html", detail_html, ref.source_url)
+    h.check_detail(dresp)
+    cleaned = china_post_cg_html(detail_html)
+    assert "<h1>中国邮政集团有限公司山东省分公司委办运输外包项目招标公告</h1>" in cleaned
+    assert "发布时间：2026-12-11" in cleaned
+    (att,) = h.attachment_fetches("bulletins", ref, dresp)
+    assert att.kind == "attachment"
+    assert att.request.url == f"https://cg.11185.cn/dzzb/cgUploadController.do?openFileById&id={file_id}"
 
 
 def test_sysu_cg_zero_based_pagination_and_article_body():

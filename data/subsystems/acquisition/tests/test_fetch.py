@@ -401,7 +401,7 @@ def test_repository_declarations_load():
         "shenzhen-ggzy", "beijing-ccgp", "fudan-cggg", "nanjing-ggzy",
         "guangzhou-ggzy", "yantai-ggzy", "zhangzhou-ggzy", "sanming-ggzy", "wuhan-ggzy",
         "hebei-ccgp", "zhejiang-ggzy", "dalian-ggzy", "guangxi-ggzy", "shanghai-ggzy",
-        "sjtu-cg", "sysu-cg",
+        "sjtu-cg", "china-post-cg",
     }
     assert declared["anhui-government-procurement-spa"].access.min_interval_seconds >= 10
 

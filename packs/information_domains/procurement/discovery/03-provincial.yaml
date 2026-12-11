@@ -677,8 +677,8 @@ portals:
     alt_domains: []
     status: active
     linked_source_id: guangxi-ggzy
-    tech: { engine_family: epoint_webbuilder, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://ggzy.jgswj.gxzf.gov.cn/gxggzy/", list_url: "https://ggzy.jgswj.gxzf.gov.cn/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "https://ggzy.jgswj.gxzf.gov.cn/gxggzy/jyxx/{cat}/{date}/{uuid}.html", sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-12", local_mac_result: "HTTP 200 Mustache template (/gxggzy/jyxx/tradeInfo.html)", cn_vps_result: "HTTP 200 /inteligentsearchgxes ES (601K works + 777K GP) + /gxggzy/jyxx/... detail HTML 14KB", detail_verified: true, blocker_reason: null, recheck_after: null }
+    tech: { engine_family: epoint_webbuilder, access_mode: http_json, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "http://ggzy.jgswj.gxzf.gov.cn/gxggzy/", list_url: "http://ggzy.jgswj.gxzf.gov.cn/inteligentsearchgxes/rest/esinteligentsearch/getFullTextDataNew", list_method: POST, detail_url_pattern: "http://ggzy.jgswj.gxzf.gov.cn/gxggzy/jyxx/{cat}/{date}/{uuid}.html", sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-12", local_mac_result: "HTTP 200 Mustache template (/gxggzy/jyxx/tradeInfo.html)", cn_vps_result: "HTTP 200 /inteligentsearchgxes ES via http:// (HTTPS cert SAN bound to 202.103.240.162) + /gxggzy/jyxx/... detail HTML 14KB", detail_verified: true, blocker_reason: null, recheck_after: null }
     priority: P1
     notes: "覆盖全区及 14 地市，Epoint ES + /gxggzy/jyxx 静态正文，已接入 active（guangxi-ggzy）。"
 

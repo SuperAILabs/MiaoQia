@@ -9,7 +9,7 @@ from miaoqia.sdk import Document
 from miaoqia.sdk.document import Span
 
 EDITION = r"(?:[(（](?:第\S{1,3}次|二次|三次|重新招标|重招|预采购(?:项目)?|(?:采购包|包|标段)[A-Za-z0-9、,，-]+|[A-Za-z0-9]+包|[一二三四五六七八九十\d]+)[)）]|\[\d{4}\]|【(?:电子标|电子化|重新招标|二次|三次|预采购)】)*"
-TRAILING_CODE = r"(?:[(（]?[A-Z0-9][A-Z0-9_-]{5,30}[)）]?)?"
+TRAILING_CODE = r"(?:[(（\[]?[A-Z0-9][A-Z0-9_-]{5,30}[)）\]]?)?"
 TENDER_MARK = re.compile(r"^(招标公告|施工招标公告|采购公告|招标采购公告|公开招标公告)$")
 TENDER_METHOD = r"(?:公开招标|邀请招标|竞争性磋商|竞争性谈判|单一来源|询比采购|询比|比选|竞价|遴选|磋商|谈判|询价|征集|招标|采购)"
 TENDER_SUFFIX = (
@@ -24,7 +24,7 @@ NOT_TENDER = re.compile(
     rf"(?:开标|评审|评标|结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知|函|纪要)"
     r"|合同(?:公开信息|信息公开|备案|订立信息)"
     r"|入围(?:结果)?(?:公告|公示|通知)"
-    r"|采购意向|招标计划(?:公开|公告|公示)?"
+    r"|采购意向|(?:采购|招标|项目)?计划(?:公开|公告|公示)?"
 )
 RESULT_MARK = r"中标|成交|入围"
 RESULT_SUFFIX = r"(?:结果)?(?:公告|公示)"
@@ -50,7 +50,7 @@ CONTRACT_TITLE = re.compile(
     rf"(?:采购|政府采购|工程|服务|货物)?合同(?:结果)?(?:公告|公示|公开|信息公开|公开信息|备案|订立信息){EDITION}{TRAILING_CODE}$"
 )
 INTENT_TITLE = re.compile(
-    rf"(?:采购意向(?:公开|公告|公示)?|招标计划(?:公开|公告|公示)?){EDITION}{TRAILING_CODE}$"
+    rf"(?:采购意向(?:公开|公告|公示)?|(?:采购|招标|项目)?计划(?:公开|公告|公示)?){EDITION}{TRAILING_CODE}$"
 )
 OTHER_TITLE = re.compile(
     rf"(?:验收)(?:结果)?(?:{TENDER_METHOD})?(?:公告|公示|通知){EDITION}{TRAILING_CODE}$"

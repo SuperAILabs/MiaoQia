@@ -30,7 +30,7 @@ import yaml
 from miaoqia.acquisition.api.handlers import SourceBlocked, Window, checked_detail_ref, resolve_detail_request
 from miaoqia.acquisition.application import sources as acq_sources
 from miaoqia.acquisition.application.fetch import SystemClock, china_today
-from miaoqia.acquisition.infrastructure.transport import UrllibTransport
+from miaoqia.acquisition.infrastructure.transport import MAX_BODY, UrllibTransport
 from miaoqia.domain_intelligence.domain.notice_projection import extract_notice_current
 from miaoqia.evidence.application.pipeline import Artifact, Attachment, Pipeline
 from miaoqia.evidence.domain.snapshot import raw_hash
@@ -421,13 +421,31 @@ def _load_samples_from_live(
                     assert dreq is not None
                     dresp = send(dreq)
                     checked_ref = checked_detail_ref(handler, ref, dresp)
+                    att_parts = [p for p in parts if p.kind == "attachment" and p.request is not None]
+                    seen_att_keys = {p.artifact_key for p in att_parts}
+                    if hasattr(handler, "attachment_fetches"):
+                        for ap in handler.attachment_fetches(ch, checked_ref, dresp):
+                            if ap.kind == "attachment" and ap.request is not None and ap.artifact_key not in seen_att_keys:
+                                att_parts.append(ap)
+                                seen_att_keys.add(ap.artifact_key)
+                    handler_cap = getattr(handler, "max_attachment_bytes", None)
+                    max_att_bytes = (
+                        min(MAX_BODY, handler_cap)
+                        if isinstance(handler_cap, int) and handler_cap > 0
+                        else MAX_BODY
+                    )
                     atts: list[Attachment] = []
                     att_bytes: dict[str, bytes] = {}
-                    for ap in parts:
-                        if ap.kind != "attachment" or ap.request is None:
-                            continue
+                    for ap in att_parts:
+                        assert ap.request is not None
                         try:
                             aresp = send(ap.request)
+                            if (
+                                aresp.status != 200
+                                or not 1 <= len(aresp.body) <= max_att_bytes
+                                or aresp.media_type in ("text/html", "application/xhtml+xml", "application/json")
+                            ):
+                                continue
                             atts.append(Attachment(
                                 part_key=ap.artifact_key,
                                 required=ap.required,

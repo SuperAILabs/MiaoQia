@@ -312,7 +312,13 @@ sources:
              attachment_origins: [https://file-ebidding.sjtu.edu.cn]}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 15}
   - source_id: sysu-cg
-    admission: active
+    # cg1.sysu.edu.cn requires SSO; public /information/notice holds sparse non-budget bank/agency notices.
+    admission: staged
     handler: miaoqia_pack_procurement.sources.wave16_portals:SysuCg
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 5}
+  - source_id: china-post-cg
+    admission: active
+    handler: miaoqia_pack_procurement.sources.wave16_portals:ChinaPostCg
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}

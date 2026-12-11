@@ -554,7 +554,7 @@ sources:
   priority: P0
 - source_id: guangxi-ggzy
   name: 广西壮族自治区公共资源交易平台
-  base_url: https://ggzy.jgswj.gxzf.gov.cn/gxggzy/
+  base_url: http://ggzy.jgswj.gxzf.gov.cn/gxggzy/
   reference_access_mode: public
   reference_enabled: true
   readiness: capability_verified
@@ -579,6 +579,14 @@ sources:
 - source_id: sysu-cg
   name: 中山大学政府采购与招投标管理中心
   base_url: https://bidding.sysu.edu.cn/
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0
+- source_id: china-post-cg
+  name: 中国邮政电子采购与物资供应平台
+  base_url: https://cg.11185.cn/
   reference_access_mode: public
   reference_enabled: true
   readiness: capability_verified

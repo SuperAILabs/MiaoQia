@@ -452,3 +452,74 @@ def test_source_admit_from_db_with_phase5b_attachment(tmp_path):
             for nm in (evd_name, acq_name):
                 c.execute(f"DROP DATABASE IF EXISTS {nm} WITH (FORCE)")
                 c.execute(f"DROP ROLE IF EXISTS {nm}_owner")
+
+
+def test_source_admit_from_live_fetches_dynamic_attachment_pdfs(monkeypatch):
+    from miaoqia.acquisition.api.handlers import DetailFetch, DetailRef, FetchResponse, ListPage
+
+    pdf_bytes = _make_simple_pdf(["采购人：上海交通大学测试采购人", "设备名称：高精度显微镜", "中标（成交）金额：1200000元"])
+
+    class _DynAttHandler:
+        source_id = "dyn-att-test"
+        channels = ("gg",)
+        windowed = False
+        max_attachment_bytes = len(pdf_bytes) + 128
+
+        def list_request(self, ch, win, page):
+            return FetchRequest("GET", f"https://example.invalid/list?page={page}")
+
+        def parse_list(self, ch, resp):
+            ref = DetailRef("n1", "https://example.invalid/detail/n1", date(2026, 12, 11), "高精度显微镜中标公告")
+            return ListPage((ref,), False)
+
+        def detail_fetches(self, ch, ref):
+            return (DetailFetch(ref.source_key, FetchRequest("GET", ref.source_url)),)
+
+        def check_detail(self, resp):
+            return None
+
+        def attachment_fetches(self, ch, ref, body_resp):
+            return (
+                DetailFetch("notice-pdf", FetchRequest("GET", "https://example.invalid/att/n1.pdf"), kind="attachment", name="n1.pdf"),
+                DetailFetch("bad-html", FetchRequest("GET", "https://example.invalid/att/err.html"), kind="attachment", name="err.html"),
+            )
+
+    class _FakeTransport:
+        def send(self, req, timeout, **kwargs):
+            if req.url.endswith(".pdf"):
+                return FetchResponse(200, "application/pdf", pdf_bytes, req.url)
+            if req.url.endswith("err.html"):
+                return FetchResponse(200, "text/html", b"<html>404</html>", req.url)
+            if "detail" in req.url:
+                return FetchResponse(200, "text/html", b"<html><body><h1>\xe9\xab\x98\xe7\xb2\xbe\xe5\xba\xa6\xe6\x98\xbe\xe5\xbe\xae\xe9\x95\x9c\xe4\xb8\xad\xe6\xa0\x87\xe5\x85\xac\xe5\x91\x8a</h1></body></html>", req.url)
+            return FetchResponse(200, "text/html", b"<html>list</html>", req.url)
+
+    declared = DeclaredSource(
+        source_id="dyn-att-test",
+        handler_ref="m:D",
+        handler=_DynAttHandler(),
+        access=AccessContract(min_interval_seconds=1, throttle_backoff_seconds=2, max_attempts=1, timeout_seconds=5),
+    )
+    entry = CatalogSource(
+        source_id="dyn-att-test",
+        readiness="ready",
+        access_mode="http_html",
+        declaration=declared,
+        admission="staged",
+    )
+    monkeypatch.setattr(source_admit.acq_sources, "for_validation", lambda packs, sid: (entry, declared))
+    monkeypatch.setattr(source_admit, "UrllibTransport", _FakeTransport)
+
+    samples, inv_list, inv_content, blocker = source_admit._load_samples_from_live(
+        "dyn-att-test",
+        PACKS_DIR,
+        channel="gg",
+        since=date(2026, 12, 11),
+        until=date(2026, 12, 11),
+        max_pages=1,
+        limit=1,
+    )
+    assert blocker is None and inv_list == 0 and inv_content == 0
+    assert len(samples) == 1
+    assert [a.part_key for a in samples[0].attachments] == ["notice-pdf"]
+    assert samples[0].attachment_bytes == {"notice-pdf": pdf_bytes}
