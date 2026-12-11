@@ -80,6 +80,7 @@ type PublicQuery struct {
 	Agency                string     `json:"agency,omitempty"`
 	ProjectOwner          string     `json:"project_owner,omitempty"`
 	Winner                string     `json:"winner,omitempty"`
+	Candidate             string     `json:"candidate,omitempty"`
 	SingleSourceSupplier  string     `json:"single_source_supplier,omitempty"`
 	FundingSource         string     `json:"funding_source,omitempty"`
 	Brand                 string     `json:"brand,omitempty"`

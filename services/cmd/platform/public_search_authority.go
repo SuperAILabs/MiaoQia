@@ -3012,18 +3012,27 @@ func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicR
 		return false
 	}
 	if q.Winner != "" {
-		cands := f.candidates()
-		competitors := make([]string, 0, len(winnerNames)+len(cands))
-		competitors = append(competitors, winnerNames...)
-		competitors = append(competitors, cands...)
 		winnerMatched := false
 		for _, alias := range search.ExpandOrgFilterAliases(q.Winner) {
-			if tokensMatchAny(competitors, alias) {
+			if tokensMatchAny(winnerNames, alias) {
 				winnerMatched = true
 				break
 			}
 		}
 		if !winnerMatched {
+			return false
+		}
+	}
+	if q.Candidate != "" {
+		cands := f.candidates()
+		candMatched := false
+		for _, alias := range search.ExpandOrgFilterAliases(q.Candidate) {
+			if tokensMatchAny(cands, alias) {
+				candMatched = true
+				break
+			}
+		}
+		if !candMatched {
 			return false
 		}
 	}

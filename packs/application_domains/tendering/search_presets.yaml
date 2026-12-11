@@ -84,7 +84,7 @@ search_presets:
     - id: SP-TENDER-COMPETITOR-INTEL
       order: 5
       name: 竞对中标与单一来源
-      say: 追踪近 90 天指定竞争对手的中标结果、候选人公示、合同成交及单一来源独占项目（请填入竞对企业名）
+      say: 追踪近 90 天指定竞争对手的中标结果与合同成交项目（请填入竞对企业名；查候选人公示请使用 query.candidate）
       objective: APP-TENDER.B03
       roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
       tier: primary
@@ -93,7 +93,7 @@ search_presets:
       query:
         kind: notice
         domain: INF-PROC
-        notice_types: [award, candidate, contract, single_source]
+        notice_types: [award, contract]
       time_windows:
         from_offset_days: -90
       required_slots: [winner]

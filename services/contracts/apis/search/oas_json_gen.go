@@ -2290,6 +2290,12 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Candidate.Set {
+			e.FieldStart("candidate")
+			s.Candidate.Encode(e)
+		}
+	}
+	{
 		if s.SingleSourceSupplier.Set {
 			e.FieldStart("single_source_supplier")
 			s.SingleSourceSupplier.Encode(e)
@@ -2493,7 +2499,7 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsRequestQuery = [56]string{
+var jsonFieldsNameOfPublicAnalyticsRequestQuery = [57]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -2519,37 +2525,38 @@ var jsonFieldsNameOfPublicAnalyticsRequestQuery = [56]string{
 	22: "agency",
 	23: "project_owner",
 	24: "winner",
-	25: "single_source_supplier",
-	26: "funding_source",
-	27: "brand",
-	28: "requirement",
-	29: "sme_policy",
-	30: "tag",
-	31: "tags",
-	32: "evaluation_method",
-	33: "evaluation_methods",
-	34: "consortium_allowed",
-	35: "authorization_required",
-	36: "sme_reserved",
-	37: "exclude_sme_reserved",
-	38: "min_budget_cny",
-	39: "max_budget_cny",
-	40: "min_max_price_cny",
-	41: "max_max_price_cny",
-	42: "min_award_cny",
-	43: "max_award_cny",
-	44: "min_amount_cny",
-	45: "max_amount_cny",
-	46: "from",
-	47: "before",
-	48: "deadline_from",
-	49: "deadline_before",
-	50: "doc_obtain_from",
-	51: "doc_obtain_before",
-	52: "project_id",
-	53: "project_stage",
-	54: "project_stages",
-	55: "exclude_project_stages",
+	25: "candidate",
+	26: "single_source_supplier",
+	27: "funding_source",
+	28: "brand",
+	29: "requirement",
+	30: "sme_policy",
+	31: "tag",
+	32: "tags",
+	33: "evaluation_method",
+	34: "evaluation_methods",
+	35: "consortium_allowed",
+	36: "authorization_required",
+	37: "sme_reserved",
+	38: "exclude_sme_reserved",
+	39: "min_budget_cny",
+	40: "max_budget_cny",
+	41: "min_max_price_cny",
+	42: "max_max_price_cny",
+	43: "min_award_cny",
+	44: "max_award_cny",
+	45: "min_amount_cny",
+	46: "max_amount_cny",
+	47: "from",
+	48: "before",
+	49: "deadline_from",
+	50: "deadline_before",
+	51: "doc_obtain_from",
+	52: "doc_obtain_before",
+	53: "project_id",
+	54: "project_stage",
+	55: "project_stages",
+	56: "exclude_project_stages",
 }
 
 // Decode decodes PublicAnalyticsRequestQuery from json.
@@ -2908,6 +2915,16 @@ func (s *PublicAnalyticsRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winner\"")
+			}
+		case "candidate":
+			if err := func() error {
+				s.Candidate.Reset()
+				if err := s.Candidate.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"candidate\"")
 			}
 		case "single_source_supplier":
 			if err := func() error {
@@ -6630,6 +6647,12 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Candidate.Set {
+			e.FieldStart("candidate")
+			s.Candidate.Encode(e)
+		}
+	}
+	{
 		if s.SingleSourceSupplier.Set {
 			e.FieldStart("single_source_supplier")
 			s.SingleSourceSupplier.Encode(e)
@@ -6833,7 +6856,7 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [56]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [57]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -6859,37 +6882,38 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [56]string{
 	22: "agency",
 	23: "project_owner",
 	24: "winner",
-	25: "single_source_supplier",
-	26: "funding_source",
-	27: "brand",
-	28: "requirement",
-	29: "sme_policy",
-	30: "tag",
-	31: "tags",
-	32: "evaluation_method",
-	33: "evaluation_methods",
-	34: "consortium_allowed",
-	35: "authorization_required",
-	36: "sme_reserved",
-	37: "exclude_sme_reserved",
-	38: "min_budget_cny",
-	39: "max_budget_cny",
-	40: "min_max_price_cny",
-	41: "max_max_price_cny",
-	42: "min_award_cny",
-	43: "max_award_cny",
-	44: "min_amount_cny",
-	45: "max_amount_cny",
-	46: "from",
-	47: "before",
-	48: "deadline_from",
-	49: "deadline_before",
-	50: "doc_obtain_from",
-	51: "doc_obtain_before",
-	52: "project_id",
-	53: "project_stage",
-	54: "project_stages",
-	55: "exclude_project_stages",
+	25: "candidate",
+	26: "single_source_supplier",
+	27: "funding_source",
+	28: "brand",
+	29: "requirement",
+	30: "sme_policy",
+	31: "tag",
+	32: "tags",
+	33: "evaluation_method",
+	34: "evaluation_methods",
+	35: "consortium_allowed",
+	36: "authorization_required",
+	37: "sme_reserved",
+	38: "exclude_sme_reserved",
+	39: "min_budget_cny",
+	40: "max_budget_cny",
+	41: "min_max_price_cny",
+	42: "max_max_price_cny",
+	43: "min_award_cny",
+	44: "max_award_cny",
+	45: "min_amount_cny",
+	46: "max_amount_cny",
+	47: "from",
+	48: "before",
+	49: "deadline_from",
+	50: "deadline_before",
+	51: "doc_obtain_from",
+	52: "doc_obtain_before",
+	53: "project_id",
+	54: "project_stage",
+	55: "project_stages",
+	56: "exclude_project_stages",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -7248,6 +7272,16 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winner\"")
+			}
+		case "candidate":
+			if err := func() error {
+				s.Candidate.Reset()
+				if err := s.Candidate.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"candidate\"")
 			}
 		case "single_source_supplier":
 			if err := func() error {

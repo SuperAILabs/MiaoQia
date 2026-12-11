@@ -295,8 +295,11 @@ func TestSearchPresetsLoadProfileResolutionAndStrictSearchParity(t *testing.T) {
 			}
 		}
 		if p.ID == "SP-TENDER-COMPETITOR-INTEL" {
-			if !slices.Contains(p.Request.Query.NoticeTypes, "candidate") || p.Request.Sort != string(searchapi.PublicSortResearch) {
-				t.Fatalf("expected SP-TENDER-COMPETITOR-INTEL to include candidate and sort=research, got types=%+v sort=%q", p.Request.Query.NoticeTypes, p.Request.Sort)
+			if slices.Contains(p.Request.Query.NoticeTypes, "candidate") ||
+				!slices.Contains(p.Request.Query.NoticeTypes, "award") ||
+				!slices.Contains(p.Request.Query.NoticeTypes, "contract") ||
+				p.Request.Sort != string(searchapi.PublicSortResearch) {
+				t.Fatalf("expected SP-TENDER-COMPETITOR-INTEL to include [award contract] without candidate and sort=research, got types=%+v sort=%q", p.Request.Query.NoticeTypes, p.Request.Sort)
 			}
 		}
 		if p.ID == "SP-TENDER-LARGE-BID" {

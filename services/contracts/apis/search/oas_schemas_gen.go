@@ -2047,6 +2047,7 @@ type PublicAnalyticsRequestQuery struct {
 	Agency                OptString                          `json:"agency"`
 	ProjectOwner          OptString                          `json:"project_owner"`
 	Winner                OptString                          `json:"winner"`
+	Candidate             OptString                          `json:"candidate"`
 	SingleSourceSupplier  OptString                          `json:"single_source_supplier"`
 	FundingSource         OptString                          `json:"funding_source"`
 	Brand                 OptString                          `json:"brand"`
@@ -2203,6 +2204,11 @@ func (s *PublicAnalyticsRequestQuery) GetProjectOwner() OptString {
 // GetWinner returns the value of Winner.
 func (s *PublicAnalyticsRequestQuery) GetWinner() OptString {
 	return s.Winner
+}
+
+// GetCandidate returns the value of Candidate.
+func (s *PublicAnalyticsRequestQuery) GetCandidate() OptString {
+	return s.Candidate
 }
 
 // GetSingleSourceSupplier returns the value of SingleSourceSupplier.
@@ -2483,6 +2489,11 @@ func (s *PublicAnalyticsRequestQuery) SetProjectOwner(val OptString) {
 // SetWinner sets the value of Winner.
 func (s *PublicAnalyticsRequestQuery) SetWinner(val OptString) {
 	s.Winner = val
+}
+
+// SetCandidate sets the value of Candidate.
+func (s *PublicAnalyticsRequestQuery) SetCandidate(val OptString) {
+	s.Candidate = val
 }
 
 // SetSingleSourceSupplier sets the value of SingleSourceSupplier.
@@ -4279,6 +4290,7 @@ type PublicSearchRequestQuery struct {
 	Agency                OptString                       `json:"agency"`
 	ProjectOwner          OptString                       `json:"project_owner"`
 	Winner                OptString                       `json:"winner"`
+	Candidate             OptString                       `json:"candidate"`
 	SingleSourceSupplier  OptString                       `json:"single_source_supplier"`
 	FundingSource         OptString                       `json:"funding_source"`
 	Brand                 OptString                       `json:"brand"`
@@ -4435,6 +4447,11 @@ func (s *PublicSearchRequestQuery) GetProjectOwner() OptString {
 // GetWinner returns the value of Winner.
 func (s *PublicSearchRequestQuery) GetWinner() OptString {
 	return s.Winner
+}
+
+// GetCandidate returns the value of Candidate.
+func (s *PublicSearchRequestQuery) GetCandidate() OptString {
+	return s.Candidate
 }
 
 // GetSingleSourceSupplier returns the value of SingleSourceSupplier.
@@ -4715,6 +4732,11 @@ func (s *PublicSearchRequestQuery) SetProjectOwner(val OptString) {
 // SetWinner sets the value of Winner.
 func (s *PublicSearchRequestQuery) SetWinner(val OptString) {
 	s.Winner = val
+}
+
+// SetCandidate sets the value of Candidate.
+func (s *PublicSearchRequestQuery) SetCandidate(val OptString) {
+	s.Candidate = val
 }
 
 // SetSingleSourceSupplier sets the value of SingleSourceSupplier.

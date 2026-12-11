@@ -1411,8 +1411,11 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	beforeCut := obsTime.Add(time.Hour)
 	obsRef := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
 	obsDisc := map[string]bool{"public:anhui": true}
-	if !obsFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Winner: "山西一建集团有限公司", From: &fromCut, Before: &beforeCut}, obsRef, obsDisc) {
-		t.Fatal("expected Slice 4A winner match on candidate notice and observed_at From/Before fallback")
+	if obsFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Winner: "山西一建集团有限公司", From: &fromCut, Before: &beforeCut}, obsRef, obsDisc) {
+		t.Fatal("expected strict Winner query NOT to match candidate-only notice")
+	}
+	if !obsFields.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Candidate: "山西一建集团有限公司", From: &fromCut, Before: &beforeCut}, obsRef, obsDisc) {
+		t.Fatal("expected Candidate query to match candidate notice with observed_at From/Before fallback")
 	}
 	obsHit := buildNoticeHit(obsRef, obsFields)
 	if obsHit.Summary == nil || obsHit.Summary.PublishedAt == nil || !obsHit.Summary.PublishedAt.Equal(obsFields.ObservedAt.UTC()) ||
@@ -1919,11 +1922,17 @@ func TestPublicSearchAuthorityWave4AParity(t *testing.T) {
 		"lots":`+lotJSON+`
 	}`), &candFact)
 
-	if !candFact.matches(searchapi.PublicQuery{Winner: "中铁勘察所"}, ref, discAll) {
-		t.Fatalf("expected candidate consortium member >10 rank to match Winner query")
+	if candFact.matches(searchapi.PublicQuery{Winner: "中铁勘察所"}, ref, discAll) {
+		t.Fatalf("expected candidate consortium member NOT to match strict Winner query")
 	}
-	if !candFact.matches(searchapi.PublicQuery{Winner: "上海设计分院"}, ref, discAll) {
-		t.Fatalf("expected candidate consortium member to match Winner query")
+	if candFact.matches(searchapi.PublicQuery{Winner: "上海设计分院"}, ref, discAll) {
+		t.Fatalf("expected candidate consortium member NOT to match strict Winner query")
+	}
+	if !candFact.matches(searchapi.PublicQuery{Candidate: "中铁勘察所"}, ref, discAll) {
+		t.Fatalf("expected candidate consortium member >10 rank to match Candidate query")
+	}
+	if !candFact.matches(searchapi.PublicQuery{Candidate: "上海设计分院"}, ref, discAll) {
+		t.Fatalf("expected candidate consortium member to match Candidate query")
 	}
 	hit := buildNoticeHit(ref, candFact)
 	if len(hit.Summary.Candidates) != 10 {
@@ -3435,6 +3444,100 @@ func TestWave16BPrimarySubjectAndOutlierParity(t *testing.T) {
 		got := f.categoryCodes()
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("categoryCodes(%q, %v) = %v, want %v", tc.title, tc.cats, got, tc.want)
+		}
+	}
+}
+
+func TestWave16DDomainValidationAnalyticsLabelsAndStrictWinner(t *testing.T) {
+	userCtx := reqctx.With(t.Context(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u_w16d", Kind: "user"},
+		Tenant:    "tnt_w16d",
+		Cell:      "cell-1",
+		Purpose:   "interactive",
+	})
+	var lastReq searchapi.PublicSearchRequest
+	searchSrv := publicSearchHandler(stubPublicSearcher(func(_ context.Context, req searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
+		lastReq = req
+		return searchapi.PublicSearchPage{
+			Hits: []searchapi.PublicHit{},
+			Facets: &searchapi.PublicSearchFacets{
+				SemanticTags: []searchapi.PublicFacetBucket{{Value: "医疗器械采购", Count: 3}},
+			},
+		}, nil
+	}))
+
+	// 1. query.domain allowlist + alias normalization
+	badDom := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"domain":"INVALID-DOM","text":"CT"}}`)).WithContext(userCtx)
+	badDom.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(badRec, badDom)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on INVALID-DOM, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	procDom := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"domain":"procurement","text":"CT"}}`)).WithContext(userCtx)
+	procDom.Header.Set("Content-Type", "application/json")
+	procRec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(procRec, procDom)
+	if procRec.Code != http.StatusOK || lastReq.Query.Domain != "INF-PROC" {
+		t.Fatalf("expected procurement -> INF-PROC 200, got code=%d domain=%q body=%s", procRec.Code, lastReq.Query.Domain, procRec.Body.String())
+	}
+	var pageOut searchapi.PublicSearchPage
+	if err := json.Unmarshal(procRec.Body.Bytes(), &pageOut); err != nil || pageOut.Facets == nil || pageOut.Facets.SemanticTags[0].Label != "医疗器械采购" {
+		t.Fatalf("expected facets.semantic_tags[].label populated, got %+v err=%v", pageOut.Facets, err)
+	}
+
+	orgDom := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"domain":"org","text":"迈瑞"}}`)).WithContext(userCtx)
+	orgDom.Header.Set("Content-Type", "application/json")
+	orgRec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(orgRec, orgDom)
+	if orgRec.Code != http.StatusOK || lastReq.Query.Domain != "INF-ORG" || lastReq.Query.Kind != "" || lastReq.GroupBy != "" {
+		t.Fatalf("expected org -> INF-ORG without forcing kind/group_by, got code=%d req=%+v body=%s", orgRec.Code, lastReq, orgRec.Body.String())
+	}
+
+	// 2. Analytics domain rejection + bucket label population & UTF-8-safe 512B truncation
+	longName := strings.Repeat("测", 200) // 600 UTF-8 bytes
+	anSrv := publicAnalyticsHandler(stubPublicAnalyzer(func(_ context.Context, req searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsResponse, error) {
+		return searchapi.PublicAnalyticsResponse{
+			TopBuyers:       []searchapi.PublicAnalyticsBucket{{Value: longName, NoticeCount: 5}},
+			TopWinners:      []searchapi.PublicAnalyticsBucket{{Value: "甲中标公司", NoticeCount: 4}},
+			TopCandidates:   []searchapi.PublicAnalyticsBucket{{Value: "乙候选公司", NoticeCount: 3}},
+			TopAgencies:     []searchapi.PublicAnalyticsBucket{{Value: "丙招标代理公司", NoticeCount: 2}},
+			TopBrands:       []searchapi.PublicAnalyticsBucket{{Value: "迈瑞", NoticeCount: 2}},
+			TopSemanticTags: []searchapi.PublicAnalyticsBucket{{Value: "急诊急救设备", NoticeCount: 2}},
+		}, nil
+	}))
+	badAn := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(`{"query":{"domain":"INF-ORG"}}`)).WithContext(userCtx)
+	badAn.Header.Set("Content-Type", "application/json")
+	badAnRec := httptest.NewRecorder()
+	anSrv.ServeHTTP(badAnRec, badAn)
+	if badAnRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected analytics INF-ORG -> 400, got %d body=%s", badAnRec.Code, badAnRec.Body.String())
+	}
+
+	okAn := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(`{"query":{"domain":"procurement"}}`)).WithContext(userCtx)
+	okAn.Header.Set("Content-Type", "application/json")
+	okAnRec := httptest.NewRecorder()
+	anSrv.ServeHTTP(okAnRec, okAn)
+	if okAnRec.Code != http.StatusOK {
+		t.Fatalf("expected analytics procurement -> 200, got %d body=%s", okAnRec.Code, okAnRec.Body.String())
+	}
+	var anOut searchapi.PublicAnalyticsResponse
+	if err := json.Unmarshal(okAnRec.Body.Bytes(), &anOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(anOut.TopBuyers[0].Label) > 512 || len(anOut.TopBuyers[0].Label) == 0 || !strings.HasPrefix(longName, anOut.TopBuyers[0].Label) {
+		t.Fatalf("expected UTF-8 truncated <=512B buyer label, got len=%d label=%q", len(anOut.TopBuyers[0].Label), anOut.TopBuyers[0].Label)
+	}
+	for name, val := range map[string]string{
+		"TopWinners":      anOut.TopWinners[0].Label,
+		"TopCandidates":   anOut.TopCandidates[0].Label,
+		"TopAgencies":     anOut.TopAgencies[0].Label,
+		"TopBrands":       anOut.TopBrands[0].Label,
+		"TopSemanticTags": anOut.TopSemanticTags[0].Label,
+	} {
+		if val == "" {
+			t.Fatalf("expected %s label populated", name)
 		}
 	}
 }

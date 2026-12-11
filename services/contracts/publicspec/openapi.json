@@ -856,6 +856,10 @@
                 "maxLength": 512,
                 "type": "string"
               },
+              "candidate": {
+                "maxLength": 512,
+                "type": "string"
+              },
               "categories": {
                 "items": {
                   "maxLength": 512,
@@ -1804,6 +1808,10 @@
                 "type": "string"
               },
               "buyer": {
+                "maxLength": 512,
+                "type": "string"
+              },
+              "candidate": {
                 "maxLength": 512,
                 "type": "string"
               },

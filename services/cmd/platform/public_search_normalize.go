@@ -38,7 +38,13 @@ func toHalfwidthASCII(s string) string {
 // procurement domain enums/aliases into canonical query codes.
 func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, string) {
 	q.Identifier = strings.TrimSpace(search.ToHalfwidthASCII(q.Identifier))
-	q.Domain = strings.TrimSpace(q.Domain)
+	q.Domain = strings.ToUpper(strings.TrimSpace(q.Domain))
+	switch q.Domain {
+	case "PROCUREMENT":
+		q.Domain = "INF-PROC"
+	case "ORGANIZATION", "ORG":
+		q.Domain = "INF-ORG"
+	}
 	q.KeywordsAny = search.NormalizeKeywordSlice(q.KeywordsAny)
 	var conflictDetail string
 	if len(q.KeywordsAny) > 0 && !slices.Contains(q.KeywordsAny, "") {
@@ -150,7 +156,7 @@ func singlePluralDisjoint(single string, list []string) bool {
 func normalizePublicSearchRequest(req searchapi.PublicSearchRequest) (searchapi.PublicSearchRequest, string) {
 	q, conflictDetail := normalizePublicQuery(req.Query)
 	req.GroupBy = searchapi.PublicGroupBy(strings.TrimSpace(string(req.GroupBy)))
-	if req.GroupBy == "" && (q.Kind == "" || q.Kind == searchapi.PublicNotice) && q.ProjectID == "" && q.Identifier == "" {
+	if req.GroupBy == "" && (q.Kind == "" || q.Kind == searchapi.PublicNotice) && q.ProjectID == "" && q.Identifier == "" && q.Domain != "INF-ORG" {
 		req.GroupBy = searchapi.PublicGroupByProject
 		q.Kind = searchapi.PublicNotice
 	} else if req.GroupBy == searchapi.PublicGroupByProject && q.Kind == "" {
@@ -259,6 +265,9 @@ func validatePublicAnalyticsRequestDetail(req searchapi.PublicAnalyticsRequest) 
 	if req.Query.Kind != "" && req.Query.Kind != searchapi.PublicNotice {
 		return "POST /v1/search/analytics 仅支持 query.kind=\"notice\""
 	}
+	if req.Query.Domain != "" && req.Query.Domain != "INF-PROC" {
+		return `POST /v1/search/analytics 仅支持 query.domain="INF-PROC"`
+	}
 	return validatePublicQueryDetail(req.Query)
 }
 
@@ -315,7 +324,7 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 		{"query.method", q.Method}, {"query.trading_system", q.TradingSystem},
 		{"query.project_id", q.ProjectID}, {"query.project_stage", q.ProjectStage},
 		{"query.buyer", q.Buyer}, {"query.agency", q.Agency}, {"query.project_owner", q.ProjectOwner},
-		{"query.winner", q.Winner}, {"query.single_source_supplier", q.SingleSourceSupplier},
+		{"query.winner", q.Winner}, {"query.candidate", q.Candidate}, {"query.single_source_supplier", q.SingleSourceSupplier},
 		{"query.funding_source", q.FundingSource}, {"query.brand", q.Brand},
 		{"query.requirement", q.Requirement}, {"query.sme_policy", q.SMEPolicy},
 		{"query.tag", q.Tag}, {"query.evaluation_method", q.EvaluationMethod},
@@ -323,6 +332,9 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 		if len(f.val) > 512 || !utf8.ValidString(f.val) {
 			return fmt.Sprintf("%s 必须为有效 UTF-8 字符串且长度不超过 512 字节", f.name)
 		}
+	}
+	if q.Domain != "" && q.Domain != "INF-PROC" && q.Domain != "INF-ORG" {
+		return fmt.Sprintf("query.domain=%q 无效，支持: INF-PROC, INF-ORG", q.Domain)
 	}
 	if q.ProjectID != "" && !projectIDPattern.MatchString(q.ProjectID) {
 		return fmt.Sprintf("query.project_id=%q 无效，须为 pp_ 开头的项目标识", q.ProjectID)
@@ -401,9 +413,13 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 func labelFacetBuckets(buckets []searchapi.PublicFacetBucket, lookup func(string) string) {
 	for i := range buckets {
 		if buckets[i].Label == "" {
-			if label := lookup(buckets[i].Value); label != "" {
-				buckets[i].Label = label
+			if lookup != nil {
+				if label := lookup(buckets[i].Value); label != "" {
+					buckets[i].Label = label
+					continue
+				}
 			}
+			buckets[i].Label = truncateUTF8Bytes(buckets[i].Value, 512)
 		}
 	}
 }
@@ -417,14 +433,19 @@ func enrichPublicSearchPageLabels(page *searchapi.PublicSearchPage) {
 	labelFacetBuckets(page.Facets.ProcurementCategories, func(v string) string { return search.ProcurementCategoryCodeLabels[v] })
 	labelFacetBuckets(page.Facets.Categories, func(v string) string { return search.SubjectCategoryCodeLabels[v] })
 	labelFacetBuckets(page.Facets.ProjectStages, func(v string) string { return search.ProjectStageCodeLabels[v] })
+	labelFacetBuckets(page.Facets.SemanticTags, nil)
 }
 
 func labelAnalyticsBuckets(buckets []searchapi.PublicAnalyticsBucket, lookup func(string) string) {
 	for i := range buckets {
 		if buckets[i].Label == "" {
-			if label := lookup(buckets[i].Value); label != "" {
-				buckets[i].Label = label
+			if lookup != nil {
+				if label := lookup(buckets[i].Value); label != "" {
+					buckets[i].Label = label
+					continue
+				}
 			}
+			buckets[i].Label = truncateUTF8Bytes(buckets[i].Value, 512)
 		}
 	}
 }
@@ -438,4 +459,10 @@ func enrichPublicAnalyticsLabels(resp *searchapi.PublicAnalyticsResponse) {
 	labelAnalyticsBuckets(resp.TopCategories, func(v string) string { return search.SubjectCategoryCodeLabels[v] })
 	labelAnalyticsBuckets(resp.StageBreakdown, func(v string) string { return search.ProjectStageCodeLabels[v] })
 	labelAnalyticsBuckets(resp.NoticeTypeBreakdown, func(v string) string { return search.NoticeTypeCodeLabels[v] })
+	labelAnalyticsBuckets(resp.TopBuyers, nil)
+	labelAnalyticsBuckets(resp.TopWinners, nil)
+	labelAnalyticsBuckets(resp.TopCandidates, nil)
+	labelAnalyticsBuckets(resp.TopAgencies, nil)
+	labelAnalyticsBuckets(resp.TopBrands, nil)
+	labelAnalyticsBuckets(resp.TopSemanticTags, nil)
 }

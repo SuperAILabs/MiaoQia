@@ -23,7 +23,7 @@ import (
 
 const (
 	publicQueryTimeout   = 8 * time.Second
-	publicCursorTTL      = 55 * time.Second
+	publicCursorTTL      = 15 * time.Minute
 	maxPublicCursor      = 16384
 	minPublicAuthChunk   = 8
 	maxPublicAmountCNY   = 1e15
@@ -296,11 +296,23 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	if q.Winner != "" {
 		winnerAliases := ExpandOrgFilterAliases(q.Winner)
-		should := make([]any, 0, len(winnerAliases)*2)
+		should := make([]any, 0, len(winnerAliases))
 		for _, wa := range winnerAliases {
 			should = append(should,
 				map[string]any{"match": map[string]any{"winners": map[string]any{"query": wa, "operator": "and"}}},
-				map[string]any{"match": map[string]any{"candidates": map[string]any{"query": wa, "operator": "and"}}},
+			)
+		}
+		must = append(must, map[string]any{"bool": map[string]any{
+			"should":               should,
+			"minimum_should_match": 1,
+		}})
+	}
+	if q.Candidate != "" {
+		candidateAliases := ExpandOrgFilterAliases(q.Candidate)
+		should := make([]any, 0, len(candidateAliases))
+		for _, ca := range candidateAliases {
+			should = append(should,
+				map[string]any{"match": map[string]any{"candidates": map[string]any{"query": ca, "operator": "and"}}},
 			)
 		}
 		must = append(must, map[string]any{"bool": map[string]any{
@@ -369,12 +381,11 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			if groupBy != api.PublicGroupByProject {
 				return map[string]any{"terms": termsSpec}
 			}
-			termsSpec["order"] = map[string]string{"project_count": "desc"}
-			termsSpec["shard_size"] = max(size*4, 100)
+			termsSpec["collect_mode"] = "breadth_first"
 			return map[string]any{
 				"terms": termsSpec,
 				"aggs": map[string]any{
-					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
 				},
 			}
 		}
@@ -755,7 +766,6 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			"functions": []any{
 				map[string]any{"field_value_factor": map[string]any{"field": "effective_amount_cny", "factor": 0.0001, "modifier": "sqrt", "missing": 100}},
 				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "7d", "scale": "45d", "decay": 0.7}}},
-				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "effective_published_at"}}}}}, "weight": 0.3},
 			},
 		}}
 	default:
@@ -811,14 +821,16 @@ type publicSearcher struct {
 }
 
 type publicPageToken struct {
-	BoundTo    [32]byte
-	Generation string
-	Activation string
-	Expires    time.Time
-	AnchoredAt *time.Time `json:"anchored_at,omitempty"`
-	PIT        string
-	After      []json.RawMessage
-	Offset     int `json:"offset,omitempty"`
+	BoundTo       [32]byte
+	Generation    string
+	Activation    string
+	Expires       time.Time
+	AnchoredAt    *time.Time `json:"anchored_at,omitempty"`
+	PIT           string
+	After         []json.RawMessage
+	Offset        int    `json:"offset,omitempty"`
+	TotalHits     *int64 `json:"total_hits,omitempty"`
+	TotalRelation string `json:"total_relation,omitempty"`
 }
 
 func NewPublicSearcher(index *PublicOpenSearch, authority api.PublicAuthority, cursorKey []byte) (api.PublicSearcher, error) {
@@ -842,6 +854,7 @@ func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
 	q.Agency = strings.TrimSpace(q.Agency)
 	q.ProjectOwner = strings.TrimSpace(q.ProjectOwner)
 	q.Winner = strings.TrimSpace(q.Winner)
+	q.Candidate = strings.TrimSpace(q.Candidate)
 	q.SingleSourceSupplier = strings.TrimSpace(q.SingleSourceSupplier)
 	q.FundingSource = strings.TrimSpace(q.FundingSource)
 	q.Brand = strings.TrimSpace(q.Brand)
@@ -941,7 +954,17 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	}
 	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, allowedSources)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
-		return api.PublicSearchPage{}, api.ErrPublicCursor
+		freshPIT, pitErr := s.index.openPIT(ctx, current.Generation)
+		if pitErr != nil {
+			return api.PublicSearchPage{}, api.ErrPublicCursor
+		}
+		found, err = s.index.find(ctx, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, allowedSources)
+		if errors.Is(err, errPublicPIT) {
+			return api.PublicSearchPage{}, api.ErrPublicCursor
+		}
+		if err == nil {
+			token.PIT = freshPIT
+		}
 	}
 	if err != nil {
 		return api.PublicSearchPage{}, api.ErrPublicUnavailable
@@ -991,7 +1014,7 @@ func validPublicQueryFilters(q api.PublicQuery) bool {
 		q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType,
 		q.ProcurementCategory, q.Category, q.Method, q.TradingSystem,
 		q.ProjectID, q.ProjectStage,
-		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.SingleSourceSupplier,
+		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.Candidate, q.SingleSourceSupplier,
 		q.FundingSource, q.Brand, q.Requirement, q.SMEPolicy, q.Tag, q.EvaluationMethod,
 	} {
 		if len(value) > 512 || !utf8.ValidString(value) {
@@ -1034,6 +1057,11 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		TotalHits:     found.TotalHits,
 		TotalRelation: found.TotalRelation,
 		Facets:        found.Facets,
+	}
+	if request.Cursor != "" && request.GroupBy == api.PublicGroupByProject && page.TotalHits == nil && token.TotalHits != nil {
+		th := *token.TotalHits
+		page.TotalHits = &th
+		page.TotalRelation = token.TotalRelation
 	}
 	if len(candidates) == 0 {
 		// Preserve single-call authority check even when OpenSearch returns zero candidates.
@@ -1105,6 +1133,15 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 					stripUnverifiedAggs()
 					return page, nil
 				}
+				if withheldAny {
+					token.TotalHits = nil
+					token.TotalRelation = ""
+				} else if page.TotalHits != nil {
+					th := *page.TotalHits
+					token.TotalHits = &th
+					token.TotalRelation = page.TotalRelation
+				}
+				token.Expires = time.Now().Add(publicCursorTTL).UTC()
 				// The next request checks this lookahead again under current rights.
 				page.NextCursor, err = s.encode(token)
 				if err != nil {

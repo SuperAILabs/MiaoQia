@@ -230,6 +230,7 @@ components:
             agency: *queryString
             project_owner: *queryString
             winner: *queryString
+            candidate: *queryString
             single_source_supplier: *queryString
             funding_source: *queryString
             brand: *queryString

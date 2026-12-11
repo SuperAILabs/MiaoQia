@@ -919,7 +919,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		},
 		{
 			sort:    api.PublicSortHighValue,
-			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":100,"modifier":"sqrt"}`, `"effective_published_at":{"decay":0.7,"offset":"7d"`, `"exists":{"field":"effective_published_at"}`, `"scale":"45d"`},
+			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":100,"modifier":"sqrt"}`, `"effective_published_at":{"decay":0.7,"offset":"7d"`, `"scale":"45d"`},
 		},
 		{
 			sort:    api.PublicSortRelevance,
@@ -1011,7 +1011,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		t.Fatalf("keyword query should preserve keyword must without match_all: %s", dsl)
 	}
 
-	// 5. Winner filter matches both winners and candidates in OpenSearch DSL.
+	// 5. Winner filter matches ONLY winners in OpenSearch DSL; Candidate filter matches ONLY candidates.
 	beforeLen = len(capturedBodies)
 	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
 		PageSize: 2,
@@ -1021,8 +1021,20 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		t.Fatalf("winner search failed: %v", err)
 	}
 	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"winners":{"operator":"and","query":"山西一建集团有限公司"}`)) ||
-		!bytes.Contains(dsl, []byte(`"candidates":{"operator":"and","query":"山西一建集团有限公司"}`)) {
-		t.Fatalf("winner search missing dual winners/candidates should clause: %s", dsl)
+		bytes.Contains(dsl, []byte(`"candidates":`)) {
+		t.Fatalf("winner search should match winners only without candidates clause: %s", dsl)
+	}
+	beforeLen = len(capturedBodies)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 2,
+		Sort:     api.PublicSortResearch,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Candidate: "某候选建工集团"},
+	}); err != nil {
+		t.Fatalf("candidate search failed: %v", err)
+	}
+	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"candidates":{"operator":"and","query":"某候选建工集团"}`)) ||
+		bytes.Contains(dsl, []byte(`"winners":`)) {
+		t.Fatalf("candidate search should match candidates only without winners clause: %s", dsl)
 	}
 }
 
@@ -1146,8 +1158,8 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 	if len(page2.Hits) != 1 || page2.Hits[0].Ref.ID != "ntc_3" || page2.NextCursor != "" {
 		t.Fatalf("unexpected page2: %+v", page2)
 	}
-	if page2.TotalHits != nil || page2.TotalRelation != "" {
-		t.Fatalf("expected page2 collapse search to omit uncollapsed TotalHits/TotalRelation, got %v %q", page2.TotalHits, page2.TotalRelation)
+	if page2.TotalHits == nil || *page2.TotalHits != *page1.TotalHits || page2.TotalRelation != page1.TotalRelation {
+		t.Fatalf("expected page2 collapse search to preserve TotalHits=%d TotalRelation=%q, got %v %q", *page1.TotalHits, page1.TotalRelation, page2.TotalHits, page2.TotalRelation)
 	}
 	dsl2, _ := json.Marshal(searchRequests[1])
 	if !bytes.Contains(dsl2, []byte(`"from":2`)) || bytes.Contains(dsl2, []byte(`"search_after"`)) {
@@ -1663,8 +1675,9 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 	if err != nil || projPage.Facets == nil || len(projPage.Facets.Regions) != 1 || projPage.Facets.Regions[0].Count != 2 {
 		t.Fatalf("expected project_count=2 on collapsed facet, got %+v err=%v", projPage.Facets, err)
 	}
-	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key"}}`) {
-		t.Fatalf("expected project_count sub-agg in collapsed DSL: %s", capturedBodies[0])
+	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":100}}`) ||
+		!strings.Contains(capturedBodies[0], `"collect_mode":"breadth_first"`) {
+		t.Fatalf("expected breadth_first facet with precision_threshold=100 in collapsed DSL: %s", capturedBodies[0])
 	}
 
 	// 2. Explicit group_by='none' uncollapsed search omits collapse and uses doc_count.
@@ -1678,5 +1691,123 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 	}
 	if strings.Contains(capturedBodies[1], `"collapse"`) {
 		t.Fatalf("expected group_by='none' to omit collapse: %s", capturedBodies[1])
+	}
+}
+
+func TestWave16DPITRefreshAndCursorSlide(t *testing.T) {
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u_w16d", Kind: "user"},
+		Tenant:    "tenant-w16d",
+		Cell:      "cell-1",
+		Purpose:   "interactive",
+	})
+	docs := []publicDocument{
+		{Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_1", Version: "1"}, ProjectGroupKey: "pp_1", Title: "P1"},
+		{Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_2", Version: "1"}, ProjectGroupKey: "pp_2", Title: "P2"},
+		{Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_3", Version: "1"}, ProjectGroupKey: "pp_3", Title: "P3"},
+		{Ref: api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_4", Version: "1"}, ProjectGroupKey: "pp_4", Title: "P4"},
+	}
+	for i := range docs {
+		docs[i].Key = publicKey(docs[i].Ref)
+	}
+	var pitSeq atomic.Int64
+	var expireOldPIT atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "_alias"):
+			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "_search/point_in_time"):
+			n := pitSeq.Add(1)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"pit_id":"pit-old-1","_shards":{"failed":0}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"pit_id":"pit-fresh-2","_shards":{"failed":0}}`))
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+			var req struct {
+				From int `json:"from"`
+				PIT  struct {
+					ID string `json:"id"`
+				} `json:"pit"`
+				Aggs map[string]any `json:"aggs"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if expireOldPIT.Load() && req.PIT.ID == "pit-old-1" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			hits := make([]map[string]any, 0)
+			for i := req.From; i < len(docs); i++ {
+				hits = append(hits, map[string]any{
+					"_source": map[string]any{"ref": docs[i].Ref},
+					"sort":    []any{float64(10 - i), docs[i].Key},
+				})
+			}
+			resp := map[string]any{
+				"_shards": map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 4, "relation": "eq"},
+					"hits":  hits,
+				},
+			}
+			if len(req.Aggs) > 0 {
+				resp["aggregations"] = map[string]any{
+					"project_groups": map[string]any{"value": 4},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "t", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searcherIface, err := NewPublicSearcher(idx, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r, Title: r.ID})
+		}
+		return out, nil
+	}), bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := searcherIface.(*publicSearcher)
+	req1 := api.PublicSearchRequest{
+		PageSize: 1,
+		GroupBy:  api.PublicGroupByProject,
+		Sort:     api.PublicSortRelevance,
+		Query:    api.PublicQuery{Domain: "INF-PROC"},
+	}
+	page1, err := searcherIface.Search(ctx, req1)
+	if err != nil || page1.NextCursor == "" || page1.TotalHits == nil || *page1.TotalHits != 4 {
+		t.Fatalf("page1 failed: %+v err=%v", page1, err)
+	}
+	tok1, err := ps.decode(page1.NextCursor)
+	if err != nil || tok1.PIT != "pit-old-1" {
+		t.Fatalf("expected pit-old-1 in page1 token, got %+v err=%v", tok1, err)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	expireOldPIT.Store(true)
+	req2 := req1
+	req2.Cursor = page1.NextCursor
+	page2, err := searcherIface.Search(ctx, req2)
+	if err != nil || len(page2.Hits) != 1 || page2.Hits[0].Ref.ID != "ntc_2" || page2.NextCursor == "" {
+		t.Fatalf("page2 PIT transparent refresh failed: %+v err=%v", page2, err)
+	}
+	if page2.TotalHits == nil || *page2.TotalHits != 4 || page2.TotalRelation != "eq" {
+		t.Fatalf("expected preserved page2 TotalHits=4 eq, got %v %q", page2.TotalHits, page2.TotalRelation)
+	}
+	tok2, err := ps.decode(page2.NextCursor)
+	if err != nil || tok2.PIT != "pit-fresh-2" {
+		t.Fatalf("expected refreshed pit-fresh-2 in page2 token, got %+v err=%v", tok2, err)
+	}
+	if !tok2.Expires.After(tok1.Expires) {
+		t.Fatalf("expected sliding cursor expiry (%v > %v)", tok2.Expires, tok1.Expires)
 	}
 }
