@@ -8,7 +8,13 @@ import re
 from sqlalchemy import text
 
 from miaoqia.contracts import models
-from miaoqia.sdk.fingerprint import classify_project_scope, extract_subproject_or_lot_token, normalize_project_code
+from miaoqia.sdk.fingerprint import (
+    classify_project_scope,
+    dice_3gram,
+    extract_subproject_or_lot_token,
+    normalize_core_title,
+    normalize_project_code,
+)
 
 from .source import validate_source
 from ..domain.notice_projection import extract_search_metadata_fields, has_junk_project_code
@@ -393,6 +399,58 @@ def refresh_projects(
     }
 
 
+_TITLE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,}[A-Za-z0-9\-_/]{4,}[0-9](?![A-Za-z0-9])")
+_REBID_MARK_RE = re.compile(r"(?:第?[2-9二三四五六七八九]次|重新(?:招标|采购)|二次|三次|四次)")
+_SHORT_LOT_RE = re.compile(r"(?:施工|采购|监理|设计|第)?([0-9]+|[一二三四五六七八九十]+|[A-Za-z])(?:标段|标包|标|包)(?![准志明识的])")
+
+
+def _is_same_project_for_consolidation(
+    target_prev: dict,
+    nc: dict,
+    *,
+    notice_core_title: str | None,
+    match_rule: str | None,
+) -> bool:
+    """Require same-project identity or high core-title similarity before consolidating cluster splits."""
+    t_title = ((target_prev.get("title") or {}).get("value") or "").strip()
+    n_title = ((nc.get("title") or {}).get("value") or "").strip()
+    t_raw_code = ((target_prev.get("project_code") or {}).get("value") or "").strip()
+    n_raw_code = ((nc.get("project_code") or {}).get("value") or (nc.get("notice_code") or {}).get("value") or "").strip()
+    t_cn, t_cb, _, t_he = normalize_project_code(t_raw_code)
+    n_cn, n_cb, _, n_he = normalize_project_code(n_raw_code)
+    t_ct = normalize_core_title(t_title)
+    n_ct = (notice_core_title or "").strip() or normalize_core_title(n_title)
+
+    same_code = bool(t_cn and n_cn and t_cn == n_cn)
+    has_titles = len(t_ct) >= 6 and len(n_ct) >= 6
+    d = dice_3gram(t_ct, n_ct) if has_titles else 0.0
+    contained = bool(t_ct and n_ct and min(len(t_ct), len(n_ct)) >= 10 and (t_ct in n_ct or n_ct in t_ct))
+
+    t_tc = {m.group(0).upper() for m in _TITLE_CODE_RE.finditer(t_title)}
+    n_tc = {m.group(0).upper() for m in _TITLE_CODE_RE.finditer(n_title)}
+    rebid = bool(_REBID_MARK_RE.search(t_title) or _REBID_MARK_RE.search(n_title))
+    if t_tc and n_tc and t_tc.isdisjoint(n_tc) and not (t_cb and n_cb and t_cb == n_cb and rebid):
+        return False
+
+    t_lots = {m.group(1).upper() for m in _SHORT_LOT_RE.finditer(t_title)}
+    n_lots = {m.group(1).upper() for m in _SHORT_LOT_RE.finditer(n_title)}
+    if len(t_lots) == 1 and len(n_lots) == 1 and t_lots != n_lots and not same_code:
+        return False
+
+    if same_code and (not t_ct or not n_ct or (has_titles and d >= 0.40) or contained):
+        return True
+    if has_titles and d >= 0.90:
+        return True
+    if contained and (
+        not (t_he and n_he and t_cn != n_cn)
+        or (t_cb and n_cb and t_cb == n_cb)
+        or (t_cn and n_cn and (t_cn in n_cn or n_cn in t_cn))
+        or match_rule in ("same_source_stage_dual_code", "award_contract_winner_amount")
+    ):
+        return True
+    return False
+
+
 def consolidate_split_projects(
     database,
     extractions,
@@ -454,8 +512,9 @@ def consolidate_split_projects(
             member_rows = conn.execute(
                 text("""
                     SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, k.project_id,
-                           k.effective_pub_at, k.subproject_token,
-                           df.current_version AS notice_version, mv.content AS notice_content
+                           k.effective_pub_at, k.subproject_token, k.core_title_norm,
+                           m.match_rule, df.current_version AS notice_version,
+                           mv.content AS notice_content
                     FROM dom_project_cluster_members m
                     JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                     JOIN dom_facts df ON df.id = k.fact_id
@@ -553,6 +612,13 @@ def consolidate_split_projects(
                         if isinstance(t_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and t_bgt > 0 and n_bgt > 0:
                             if max(t_bgt, n_bgt) / min(t_bgt, n_bgt) > 2.5:
                                 continue
+                        if not _is_same_project_for_consolidation(
+                            target_prev,
+                            nc,
+                            notice_core_title=r["core_title_norm"],
+                            match_rule=r["match_rule"],
+                        ):
+                            continue
                         to_move.append(r)
                         moved_from_pids.add(src_pid)
 

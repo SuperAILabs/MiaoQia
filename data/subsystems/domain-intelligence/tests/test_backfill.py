@@ -478,3 +478,86 @@ def test_wave16c_consolidate_split_projects_append_only_real_pg(plane):
         proj_fact = [p for p in _projects(plane) if p["id"] == target_pid][0]
         assert set(proj_fact["notice_ids"]) == {f_t["id"], f_a["id"]}
         assert proj_fact["stage"] == "awarded"
+
+
+def test_wave16c_consolidate_split_projects_blocks_cross_project_false_merges_real_pg(plane):
+    """Ensure consolidate_split_projects blocks false merges across buyer_code_base, title-code, and short-lot siblings while allowing drifted-code same-project splits."""
+    from miaoqia.domain_intelligence.application.backfill import consolidate_split_projects
+    from miaoqia.kernel import ids
+    from test_projects import _materialize, _revisions
+
+    tender, award = _revisions(plane)
+    src = "anhui-ggzy-construction"
+    rights = (f"public:{src}",)
+    prov = tender.facts[0]["title"]["prov"]
+
+    def _mk(rev_tpl, key, code, title, buyer, pub_at):
+        f = copy.deepcopy(list(rev_tpl.facts))
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(rev_tpl, id=ids.new("exr"), source_id=src, source_key=key, rights_tags=rights, facts=tuple(f))
+        fact = _materialize(plane, rev)[0]
+        return rev, fact
+
+    def _put_cluster(f1, f2, rule):
+        with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+            cid = ids.new("pcl")
+            conn.execute(text("""
+                INSERT INTO dom_project_clusters (cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id, cluster_stage)
+                VALUES (:cid, :ck, 'main', '34', true, 2, :rep, 'awarded')
+            """), {"cid": cid, "ck": f"guard:{cid}", "rep": f1["id"]})
+            conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"), {"fids": [f1["id"], f2["id"]]})
+            conn.execute(text("""
+                INSERT INTO dom_project_cluster_members (cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup)
+                VALUES (:cid, :a, :src, 2, :rule, 0.94, false),
+                       (:cid, :b, :src, 2, :rule, 0.94, false)
+            """), {"cid": cid, "a": f1["id"], "b": f2["id"], "src": src, "rule": rule})
+
+    revs = {}
+    # 1) Sequential buyer_code_base unrelated projects: must NOT merge (distinct initial buyers force split pp_ projects)
+    r1, f1 = _mk(tender, "g-seq-1", "TTGZ-QNCG-2026-40", "某省分公司综合后勤事务服务外包采购项目询比公告", "某通信铁塔省分公司", "2026-08-01T08:00:00Z")
+    r2, f2 = _mk(tender, "g-seq-2", "TTGZ-QNCG-2026-30", "某省分公司林火预警技术支撑服务采购项目询比公告", "代建单位seq", "2026-08-02T08:00:00Z")
+    revs[r1.id], revs[r2.id] = r1, r2
+    _put_cluster(f1, f2, "buyer_code_base")
+
+    # 2) High-dice conflicting title codes: must NOT merge
+    r3, f3 = _mk(tender, "g-tc-1", "ZWK20261104-1", "某电信泰州分公司数字化集成项目（ICT）（ZWK20261104-1）-招标公告", "某电信泰州分公司", "2026-08-03T08:00:00Z")
+    r4, f4 = _mk(tender, "g-tc-2", "ZWK20261104-2", "某电信泰州分公司数字化集成项目（ICT）（ZWK20261104-2）-招标公告", "代建单位tc", "2026-08-04T08:00:00Z")
+    revs[r3.id], revs[r4.id] = r3, r4
+    _put_cluster(f3, f4, "buyer_code_base")
+
+    # 3) Differing short lot tokens: must NOT merge
+    r5, f5 = _mk(tender, "g-lot-1", "FY2026SL300301-01", "阜南县2026年高标准农田建设项目施工三标中标候选人公示", "某县农业农村局", "2026-08-05T08:00:00Z")
+    r6, f6 = _mk(award, "g-lot-2", "FY2026SL300301-02", "阜南县2026年高标准农田建设项目施工四标中标结果公示", "代建单位lot", "2026-08-06T08:00:00Z")
+    revs[r5.id], revs[r6.id] = r5, r6
+    _put_cluster(f5, f6, "high_entropy_code")
+
+    # 4) Positive control: same project with 1-char drifted project_code (潜山电子铜箔) MUST merge
+    r7, f7 = _mk(tender, "g-ok-1", "H3GC26A01G062", "安徽省潜山市电子铜箔数实融合智能工厂建设项目招标公告", "某铜箔科技公司", "2026-08-07T08:00:00Z")
+    r8, f8 = _mk(award, "g-ok-2", "H3GC26A08G062", "安徽省潜山市电子铜箔数实融合智能工厂建设项目中标结果公示", "代建单位ok", "2026-08-20T08:00:00Z")
+    revs[r7.id], revs[r8.id] = r7, r8
+    _put_cluster(f7, f8, "high_entropy_code")
+
+    assert len(_projects(plane)) == 8
+    ext_reader = types.SimpleNamespace(revision=lambda ref: revs.get(ref) or plane[3].extractions.revision(ref))
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        dry = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=True)
+        assert dry["eligible_groups"] == 4
+        assert dry["moved_notices"] == 1
+        live = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=False)
+        assert live["moved_notices"] == 1
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        merged_pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [f7["id"], f8["id"]]},
+        ).scalars().all()
+        assert len(merged_pids) == 1
+        unmerged_pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [f1["id"], f2["id"], f3["id"], f4["id"], f5["id"], f6["id"]]},
+        ).scalars().all()
+        assert len(unmerged_pids) == 6
+
