@@ -1207,6 +1207,8 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
     raw_names = [
         "imcAccessCo.,Ltd.",
         "EBSCO International,Inc.",
+        "HK KUNYI INTERNATIONAL TRADE CO.,LIMITED",
+        "Vibronix, Inc.",
         "青海嘉洋建设工程有限公司(评审总得分:93.16分,综合排序第一)",
         "北京中图智维数字科技有限公司,最终",
         "新疆新易线缆有限公司,拟中标价:10489380.46元",
@@ -1216,6 +1218,22 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
         "投标报价:人民币叁佰肆拾壹万元整(小写:￥3,410,000.00)",
         "广州市越秀区白云路27号,省交通大厦2512室",
         "曲梁镇下辖草岗村、黄台村等18个行政村,约7.2万口人的垃圾清运服务",
+        "中化商务有限公司中化商务有限公司(章)中化项目经理签名",
+        "投标人名称:广东佳堡建筑工程有限公司",
+        "北京花情缘花卉有限公司:评标综合得分: 92分",
+        "国网浙江省电力有限公司温州供电公司第二名称:温州电力局",
+        "墨竹工卡县住房和城乡建设局115401277419328176",
+        "新宁县一渡水镇敬老院、湖南省邵阳市新宁县一渡水镇敬老院、肖鹏、13975940543",
+        "隆回县第二中学、湖南省 ·邵阳市 · 隆回县 · 隆回县花门街道澄水路 438 号、肖佐凡、13349699888",
+        "辽宁能源煤电产业股份有限公司隔绝式化学氧自救器联系人:杨晓莹电话:13591672818招标代理机构:辽宁省能源产业控股集团集采中心有限公司",
+        "中建三局集团有限公司联系人:杨晓莹电话:13591672818",
+        "中国建筑第五工程局有限公司辽宁分公司联系人:张三电话:13800138000",
+        "某集团医院管理有限公司联系人:李四13912345678",
+        "综合得分:98.39分",
+        "中标金额(%",
+        "某部队,某部",
+        "(盖章)代理机构(盖章)监督部门",
+        "姚先生、阚小姐",
     ]
     fact = {
         "id": "ntc_" + "5" * 26,
@@ -1236,6 +1254,8 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
     names = {m.name_raw for m in mentions}
     assert "imcAccessCo.,Ltd." in names
     assert "EBSCO International,Inc." in names
+    assert "HK KUNYI INTERNATIONAL TRADE CO.,LIMITED" in names
+    assert "Vibronix, Inc." in names
     assert "青海嘉洋建设工程有限公司" in names
     assert "北京中图智维数字科技有限公司" in names
     assert "新疆新易线缆有限公司" in names
@@ -1243,5 +1263,20 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
     assert "宁波市北仑区新碶街道社区卫生服务中心" in names
     assert "宁波市北仑区中医院(宁波市北仑区中医院医疗健康服务集团总院)" in names
     assert {"中衡设计集团股份有限公司", "VALODE ET PISTRE ARCHITECTES", "北京市勘察设计研究院有限公司"} <= names
-    assert not any("投标报价" in n or "2512室" in n or "垃圾清运服务" in n or "拟中标价" in n for n in names), names
+    assert "中化商务有限公司" in names
+    assert "广东佳堡建筑工程有限公司" in names
+    assert "北京花情缘花卉有限公司" in names
+    assert "国网浙江省电力有限公司温州供电公司" in names
+    assert "墨竹工卡县住房和城乡建设局" in names
+    assert {"新宁县一渡水镇敬老院", "湖南省邵阳市新宁县一渡水镇敬老院"} <= names
+    assert "隆回县第二中学" in names
+    assert "辽宁能源煤电产业股份有限公司" in names
+    assert "中建三局集团有限公司" in names
+    assert "中国建筑第五工程局有限公司辽宁分公司" in names
+    assert "某集团医院管理有限公司" in names
+    assert not any(
+        bad in n
+        for n in names
+        for bad in ("投标报价", "2512室", "垃圾清运服务", "拟中标价", "签名", "投标人名称", "综合得分", "中标金额", "13975940543", "13349699888", "某部队", "盖章", "姚先生", "第二名称", "77419328176")
+    ), names
 

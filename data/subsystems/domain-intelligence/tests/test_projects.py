@@ -792,7 +792,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.5.0"
+    assert projects.RULE == "procurement-project@1.5.1"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -2207,7 +2207,10 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
         f[0]["notice_type"] = ntype
         f[0]["classification"] = "public"
         f[0]["rights_tags"] = [f"public:{src_id}"]
-        f[0]["project_code"] = {"value": code, "prov": prov}
+        if code:
+            f[0]["project_code"] = {"value": code, "prov": prov}
+        else:
+            f[0].pop("project_code", None)
         if drop_buyer:
             f[0].pop("buyer", None)
         else:
@@ -2268,6 +2271,25 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
     assert len(p_ml["lots"]) == 13
     all_lot = next(l for l in p_ml["lots"] if l["lot_key"] == "all")
     assert len(all_lot["candidates"]) == 10
+
+    # 3. Buyerless codeless cross-portal cluster sibling adopts public-only pp_ cleanly on relink
+    n_cl_orig = _mk("tender", src_origin, "w17e-cl-t", ntype="tender", code="ZJGGZY-2026-CL09", buyer="平阳县人民医院医共体", title="平阳县人民医院医共体服务能力提升工程招标公告")
+    n_cl_agg = _mk("award", src_agg, "w17e-cl-c", ntype="candidate", code="", buyer="", drop_buyer=True, title="平阳县人民医院医共体服务能力提升工程中标候选人公示", pub_at="2026-11-26T08:00:00Z")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cl_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_cl_orig["id"]}).scalar_one()
+        cid_shared = conn.execute(text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :id"), {"id": n_cl_orig["id"]}).scalar_one_or_none()
+        if cid_shared is None:
+            cid_shared = ids.new("pcl")
+            conn.execute(text("INSERT INTO dom_project_clusters(cluster_id, scope, province_prefix, title_norm, member_count) VALUES (:c, 'main', '34', '平阳县人民医院医共体服务能力提升工程', 2) ON CONFLICT DO NOTHING"), {"c": cid_shared})
+            conn.execute(text("INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_rule, confidence) VALUES (:c, :f1, :s1, 'manual', 1.0), (:c, :f2, :s2, 'title', 0.95) ON CONFLICT DO NOTHING"), {"c": cid_shared, "f1": n_cl_orig["id"], "s1": src_origin, "f2": n_cl_agg["id"], "s2": src_agg})
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        backfill_clusters(plane[1], batch_size=50)
+        n_cl_agg_no_loc = copy.deepcopy(n_cl_agg)
+        n_cl_agg_no_loc.pop("project_code", None)
+        n_cl_agg_no_loc.pop("location", None)
+        with plane[1].tx() as conn:
+            fb_cl = projects._resolve_fallback_project_id(conn, src_agg, n_cl_agg_no_loc, "pending_buyer")
+    assert fb_cl is not None and fb_cl[0] == cl_pid and fb_cl[3] == "tier2_cross_source_cluster_sibling"
 
 
 

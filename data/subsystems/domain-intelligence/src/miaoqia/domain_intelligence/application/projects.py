@@ -55,7 +55,7 @@ from ..domain.notice_projection import (
 from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.5.0"
+RULE = "procurement-project@1.5.1"
 
 
 def _is_public_only_project(proj: dict | None) -> bool:
@@ -2596,8 +2596,8 @@ def _is_project_compatible_for_stitch(
     return True
 
 
-def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict) -> list[str]:
-    """Return distinct confirmed project_ids from same-source sibling notices in the same cluster."""
+def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict, *, same_source: bool = True) -> list[str]:
+    """Return distinct confirmed project_ids from same-source or cross-source sibling notices in the same cluster."""
     if not conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one():
         return []
     has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
@@ -2615,6 +2615,7 @@ def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict) -> 
                         LIMIT 1
                     )"""
     )
+    src_op = "=" if same_source else "<>"
     rows = conn.execute(
         text(
             f"""
@@ -2635,7 +2636,7 @@ def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict) -> 
             LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m2.fact_id
             WHERE m1.fact_id = :fid
               AND m2.fact_id <> :fid
-              AND m2.source_id = :sid
+              AND m2.source_id {src_op} :sid
             LIMIT 16
             """
         ),
@@ -2994,6 +2995,20 @@ def _resolve_fallback_project_id(
     if (cluster_pids := resolve_same_source_cluster_siblings(conn, source_id, notice)):
         if (pid := _pick_unique(cluster_pids, max_days=365.0)) is not None:
             return pid, "attribute_match", 0.95, "tier2_same_source_cluster_sibling"
+
+    # Tier 2a-cross: Pure-public buyerless notice sharing a cluster with a unique public-only pp_
+    if (
+        use_ck
+        and not ((buyer.get("name_raw") or "").strip() and buyer.get("prov"))
+        and (len(core_title) >= 12 or is_he)
+    ):
+        cross_cl_pids = [
+            p
+            for p in resolve_same_source_cluster_siblings(conn, source_id, notice, same_source=False)
+            if _is_public_only_project(fact_version(conn, p))
+        ]
+        if (pid := _pick_unique(cross_cl_pids, max_days=365.0, allow_cross_source_public=True)) is not None:
+            return pid, "attribute_match", 0.92, "tier2_cross_source_cluster_sibling"
 
     # Tier 3: Missing project_code + same buyer + long normalized title (len >= 10)
     if status == "pending_project_code" and (buyer.get("name_raw") or "").strip() and buyer.get("prov"):
@@ -3589,14 +3604,14 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             raw_code = (notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value")
             code_norm, _, sub_tok, _ = normalize_project_code(raw_code)
             notice_sub = sub_tok or extract_subproject_or_lot_token(code_norm, title_val)
-            max_days = 365.0 if cand_method == "project_code" or cand_rule == "tier4_amendment_orig_code" else 180.0
+            max_days = 365.0 if cand_method == "project_code" or cand_rule in ("tier4_amendment_orig_code", "tier2_cross_source_cluster_sibling") else 180.0
             if proj_row and _is_project_compatible_for_stitch(
                 prev,
                 notice,
                 notice_scope=classify_project_scope(title_val),
                 notice_sub=notice_sub,
                 max_days=max_days,
-                allow_cross_source_public=(cand_rule in ("tier2_cross_source_high_entropy_code", "tier2b_cross_source_title_for_pending_buyer")),
+                allow_cross_source_public=(cand_rule in ("tier2_cross_source_high_entropy_code", "tier2b_cross_source_title_for_pending_buyer", "tier2_cross_source_cluster_sibling")),
             ) and _no_conflicting_uscc(conn, fb_pid, notice):
                 members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
                     JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version

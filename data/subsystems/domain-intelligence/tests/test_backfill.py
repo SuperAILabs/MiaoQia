@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.5.0"
+    assert projects.RULE == "procurement-project@1.5.1"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.5.0"
+    assert first["rule"] == "procurement-project@1.5.1"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -386,12 +386,12 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane, mon
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = relink_pending_notices(plane[1], reader, batch_size=10)
 
-    assert summary["rule"] == "procurement-project@1.5.0"
+    assert summary["rule"] == "procurement-project@1.5.1"
     assert summary["confirmed"] >= 1
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         st, pid, reason = conn.execute(text("""
             SELECT status, project_id, reason FROM dom_notice_link_resolutions
-            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.0'
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.1'
         """), {"n": aid}).one()
         assert st == "confirmed" and pid == proj_before["id"]
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"

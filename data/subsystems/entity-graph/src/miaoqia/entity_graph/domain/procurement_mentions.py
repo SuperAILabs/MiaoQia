@@ -107,19 +107,36 @@ class PublicOrgProfile:
 
 
 _NON_ORG_PROSE_START_RE = re.compile(
-    r"^(?:投标报价|通过初评的投标人|与评审有关的时间|④?证明材料|[①-⑩])"
+    r"^(?:投标报价|通过初评的投标人|与评审有关的时间|④?证明材料|[①-⑩]|综合得分|评审得分|评标得分|中标金额|招标失败|某(?:部队|部|单位|公司|医院)(?:[,，\s]|$))"
 )
 _NON_ORG_PROSE_END_RE = re.compile(r"(?:垃圾清运服务|大厦\d+室)$")
 _ADDR_NUMBER_COMMA_RE = re.compile(r"\d+号\s*[,，]")
+_LEADING_ROLE_PREFIX_RE = re.compile(
+    r"^(?:投标人名称|采购人名称|招标人名称|中标人名称|供应商名称)\s*[:：]\s*"
+)
+_PERSON_TITLE_LIST_RE = re.compile(
+    r"^(?:[\u4e00-\u9fff]{1,2}(?:先生|女士|小姐|工|老师|主任|经理|总))"
+    r"(?:[、,，\s]+[\u4e00-\u9fff]{1,2}(?:先生|女士|小姐|工|老师|主任|经理|总))*$"
+)
 _TRAILING_SCORE_PAREN_RE = re.compile(r"\s*[(（](?:评审总得分|综合排序|得分)[^)）]*[)）]\s*$")
+_TRAILING_SCORE_COLON_RE = re.compile(r"\s*[:：]\s*(?:评标)?(?:综合)?得分.*$")
+_TRAILING_STAMP_TAIL_RE = re.compile(r"[(（]\s*盖?章\s*[)）].*$")
+_TRAILING_ALT_NAME_RE = re.compile(r"\s*第二名称\s*[:：].*$")
+_TRAILING_USCC_RE = re.compile(r"\s*[0-9A-HJ-NPQRTUWXY]{2}\d{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+_DOUBLED_ORG_NAME_RE = re.compile(r"^(.{4,32}?)\1$")
 _TRAILING_COMMA_META_RE = re.compile(
     r"\s*[,，]\s*(?:拟中标价|投标总|最终|三年期[^\n]{0,20}报价|含税报价|税率|资质等级|评审|综合).*$"
 )
 _TRAILING_PERSON_LIST_RE = re.compile(
     r"^(.+?(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所|医院|大学|中心|集团|局|委))\s*[,，]\s*[\u4e00-\u9fff]{2,4}(?:[、,，][\u4e00-\u9fff]{2,4}){0,4}$"
 )
+_PHONE_NUM_RE = re.compile(r"1[3-9]\d{9}")
+_CONTACT_TAIL_SPLIT_RE = re.compile(r"\s*(?:联系人|联系电话|电话)\s*[:：]|\s+(?=1[3-9]\d{9}\b)")
+_CONTACT_ORG_LEAD_RE = re.compile(
+    r"^(.+(?:分公司|子公司|有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所|医院|大学|中心|集团|局|委|中学|小学|敬老院|政府|公司))"
+)
 _CORP_COMMA_SAFE_RE = re.compile(
-    r"(?i),\s*(?=(?:Co\.?\s*,?\s*)?Ltd\b|Inc\b|LLC\b|Co\.?(?:\b|$)|Corp\b|PLC\b|GmbH\b)"
+    r"(?i),\s*(?=(?:Co\.?\s*,?\s*)?Ltd\b|LIMITED\b|Inc\b|LLC\b|Co\.?(?:\b|$)|Corp\b|PLC\b|GmbH\b)"
 )
 _ORDINAL_PAREN_TAIL_RE = re.compile(r"\s*[(（]\d{1,2}[)）]\s*$")
 
@@ -131,12 +148,35 @@ def _sanitize_mention_org_names(raw: str) -> list[str]:
         return []
     if _NON_ORG_PROSE_START_RE.search(s) or _NON_ORG_PROSE_END_RE.search(s) or _ADDR_NUMBER_COMMA_RE.search(s):
         return []
+    s = _LEADING_ROLE_PREFIX_RE.sub("", s).strip()
+    s = _TRAILING_STAMP_TAIL_RE.sub("", s).strip()
     s = _TRAILING_SCORE_PAREN_RE.sub("", s).strip()
+    s = _TRAILING_SCORE_COLON_RE.sub("", s).strip()
+    s = _TRAILING_ALT_NAME_RE.sub("", s).strip()
+    s = _TRAILING_USCC_RE.sub("", s).strip()
     s = _TRAILING_COMMA_META_RE.sub("", s).strip()
+    s = _DOUBLED_ORG_NAME_RE.sub(r"\1", s).strip()
     if m_per := _TRAILING_PERSON_LIST_RE.match(s):
         s = m_per.group(1).strip()
-    if not s:
+    if not s or _NON_ORG_PROSE_START_RE.search(s) or _PERSON_TITLE_LIST_RE.fullmatch(s):
         return []
+    if _PHONE_NUM_RE.search(s) or re.search(r"(?:联系人|联系电话|电话)\s*[:：]", s):
+        if "、" in s:
+            kept: list[str] = []
+            seen_k: set[str] = set()
+            for part in (p.strip() for p in s.split("、") if p.strip()):
+                if _PHONE_NUM_RE.search(part) or "·" in part or re.search(r"\d+号", part):
+                    continue
+                cand = clean_org_name(part)
+                if cand and has_real_org_suffix(cand) and not is_junk_org(cand) and cand not in seen_k:
+                    seen_k.add(cand)
+                    kept.append(cand)
+            return kept
+        head = _CONTACT_TAIL_SPLIT_RE.split(s, maxsplit=1)[0].strip()
+        if m_org := _CONTACT_ORG_LEAD_RE.match(head):
+            s = m_org.group(1).strip()
+        else:
+            return []
 
     sentinel = "\x00CORP_COMMA\x00"
     protected = _CORP_COMMA_SAFE_RE.sub(lambda m: m.group(0).replace(",", sentinel, 1), s)
