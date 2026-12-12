@@ -792,7 +792,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.4.0"
+    assert projects.RULE == "procurement-project@1.5.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -2181,6 +2181,93 @@ def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(
     assert len(p_isol_pub["notice_ids"]) == 1
     assert p_isol_pub["classification"] == "public"
     assert p_isol_pub["rights_tags"] == [f"public:{src}"]
+
+
+def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(plane):
+    """Wave 17E: cross-source HE linking (fallback & adopt), public-only guard, and Pass 2c multi-lot consolidated candidates."""
+    from miaoqia.domain_intelligence.application.clusters import backfill_clusters
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import ids, reqctx
+
+    src_origin = "anhui-ggzy-construction"
+    src_agg = "national-public-resources"
+    sample_revs = {}
+    def _mk(rev_kind, src_id, key, *, ntype, code, buyer, title, lots=None, drop_buyer=False, pub_at="2026-11-10T08:00:00Z"):
+        art = dataclasses.replace(
+            corpus_artifact(CORPUS / f"official-building-{rev_kind}-20261026"),
+            source_id=src_id,
+            source_key=key,
+            rights_tags=(f"public:{src_id}",),
+        )
+        with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+            res = plane[2].ingest(conn, art)
+        rev_tpl = plane[3].extractions.revision(res.revisions[0])
+        prov = copy.deepcopy(rev_tpl.facts[0]["title"]["prov"])
+        f = copy.deepcopy(list(rev_tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{src_id}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        if drop_buyer:
+            f[0].pop("buyer", None)
+        else:
+            f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+        if lots is not None:
+            f[0]["lots"] = lots
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(rev_tpl, facts=tuple(f))
+        sample_revs["prov"] = prov
+        return _materialize(plane, rev)[0]
+
+    # 1. Origin tender creates pp_*; build canonical keys; buyerless aggregator award adopts immediately,
+    #    while drifted-buyer mirror creates a second pp_* on ingest until consolidate_split_projects unifies them.
+    n_t = _mk("tender", src_origin, "w17e-orig-t", ntype="tender", code="2026BFFAZ51573", buyer="合肥城建投资控股有限公司", title="某公园绿地提升工程招标公告")
+    prov = sample_revs["prov"]
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        backfill_clusters(plane[1], batch_size=50)
+    n_agg_no_buyer = _mk(
+        "award", src_agg, "w17e-agg-nb", ntype="award", code="2026BFFAZ51573", buyer="",
+        drop_buyer=True, title="某公园绿地提升工程中标结果公告", pub_at="2026-11-20T08:00:00Z",
+    )
+    n_agg_drift = _mk(
+        "award", "hefei-ggzy-engineer", "w17e-hefei-aw", ntype="award", code="2026BFFAZ51573",
+        buyer="合肥城建投资控股有限公司(项目办)", title="某公园绿地提升工程补充中标公告", pub_at="2026-11-22T08:00:00Z",
+    )
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pid_orig = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_t["id"]}).scalar_one()
+        pid_agg = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_agg_no_buyer["id"]}).scalar_one()
+        pid_hf = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_agg_drift["id"]}).scalar_one()
+    assert pid_orig is not None and pid_agg == pid_orig and pid_hf is not None and pid_hf != pid_orig
+    from miaoqia.domain_intelligence.application import backfill
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        backfill_clusters(plane[1], batch_size=50)
+        backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pid_hf_after = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_agg_drift["id"]}).scalar_one()
+    assert pid_hf_after == pid_orig
+
+    # 2. Multi-lot tender (12 lots) + single consolidated candidate notice (10 candidates, 1 lot) -> Pass 2c retains lot "all" with 10 candidates
+    multi_lots = [{"lot_key": str(i), "name": {"value": f"标段{i}", "prov": prov}} for i in range(1, 13)]
+    cand_results = [
+        {"id": ids.new("bdr"), "stage": "candidate", "rank": i, "bidder": {"name_raw": f"候选供应商{i}有限公司", "prov": prov}}
+        for i in range(1, 11)
+    ]
+    _mk(
+        "tender", src_origin, "w17e-ml-t", ntype="tender", code="GZDW-2026-ML01", buyer="某省电网有限公司",
+        title="某电网2026年第三批技术服务公开招标公告", lots=multi_lots,
+    )
+    _mk(
+        "award", src_origin, "w17e-ml-c", ntype="candidate", code="GZDW-2026-ML01", buyer="某省电网有限公司",
+        title="某电网2026年第三批技术服务公开招标中标候选人公示",
+        lots=[{"lot_key": "1", "bid_results": cand_results}],
+        pub_at="2026-11-25T08:00:00Z",
+    )
+    p_ml = next(p for p in _projects(plane) if p.get("project_code", {}).get("value") == "GZDW-2026-ML01")
+    assert len(p_ml["lots"]) == 13
+    all_lot = next(l for l in p_ml["lots"] if l["lot_key"] == "all")
+    assert len(all_lot["candidates"]) == 10
 
 
 

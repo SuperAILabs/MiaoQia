@@ -55,7 +55,15 @@ from ..domain.notice_projection import (
 from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.4.0"
+RULE = "procurement-project@1.5.0"
+
+
+def _is_public_only_project(proj: dict | None) -> bool:
+    """Return True iff project is strictly public-classified with non-empty public:* rights tags."""
+    if not isinstance(proj, dict) or proj.get("classification") != "public":
+        return False
+    tags = proj.get("rights_tags")
+    return bool(tags) and all(isinstance(t, str) and t.startswith("public:") for t in tags)
 PROJECT_TYPE = "tendering.procurement_project"
 MAX_PROJECT_CODE_BYTES = 160
 MAX_BUYER_NAME_BYTES = 256
@@ -1214,6 +1222,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     keys.add(_normalize_buyer_key_name(sn))
             return keys
 
+        matched_unconfirmed_ids: set[str] = set()
         for m, l in list(unconfirmed_single_lots):
             if m.get("notice_type") not in ("candidate", "award", "contract"):
                 continue
@@ -1231,6 +1240,63 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     shared_member_budgets=shared_member_budgets,
                     member_disc=single_lot_discs.get(m["id"]),
                 )
+                matched_unconfirmed_ids.add(m["id"])
+
+        # Pass 2c: retain consolidated single-lot candidate/award/contract results when multi-lot tender
+        # lacks matching bidder names in tender lots (e.g., 12-lot tender + 1 consolidated candidate notice).
+        cand_num_counts: dict[str, list[str]] = {}
+        for gk, ge in grouped.items():
+            raw_lk = str(ge.get("lot_key") or "").strip()
+            nk = _normalize_lot_num(raw_lk.split(":", 1)[1] if ":" in raw_lk else raw_lk)
+            if nk:
+                cand_num_counts.setdefault(nk, []).append(gk)
+        unique_num_gkeys = {nk: gks[0] for nk, gks in cand_num_counts.items() if len(gks) == 1}
+
+        for m, l in list(unconfirmed_single_lots):
+            if m["id"] in matched_unconfirmed_ids:
+                continue
+            m_nt = m.get("notice_type")
+            if m_nt not in ("candidate", "award", "contract"):
+                continue
+            has_results = bool(l.get("bid_results")) or (
+                m_nt == "contract" and isinstance(m.get("contract"), dict)
+            )
+            if not has_results:
+                continue
+            m_disc = single_lot_discs.get(m["id"])
+            matched_gk: str | None = None
+            if isinstance(m_disc, str) and m_disc:
+                m_val = m_disc.split(":", 1)[1] if ":" in m_disc else m_disc
+                for cand_gk in (f"k:{m_disc}", f"k:{m_val}"):
+                    if cand_gk in grouped:
+                        matched_gk = cand_gk
+                        break
+                if matched_gk is None:
+                    matched_gk = unique_num_gkeys.get(_normalize_lot_num(m_val))
+            if matched_gk is not None:
+                _merge_lot_member_fields(
+                    grouped[matched_gk],
+                    touching[matched_gk],
+                    m,
+                    l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=m_disc,
+                )
+                matched_unconfirmed_ids.add(m["id"])
+                continue
+            need_cand_fb = m_nt == "candidate" and not any(ge.get("_candidates") for ge in grouped.values())
+            need_win_fb = m_nt in ("award", "contract") and not any(ge.get("_winners") for ge in grouped.values())
+            if need_cand_fb or need_win_fb:
+                unscoped = _get_or_create_group("k:all", "all", None)
+                _merge_lot_member_fields(
+                    unscoped,
+                    touching["k:all"],
+                    m,
+                    l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=None,
+                )
+                matched_unconfirmed_ids.add(m["id"])
 
     # Pass 3: if all confirmed lot structures live on default-1 single-lot amendments while the
     # underlying tender omitted lot_name, synthesize one canonical lot "1" instead of returning lots=[].
@@ -2466,6 +2532,7 @@ def _is_project_compatible_for_stitch(
     notice_scope: str,
     notice_sub: str | None,
     max_days: float,
+    allow_cross_source_public: bool = False,
 ) -> bool:
     if prev is None:
         return False
@@ -2483,7 +2550,16 @@ def _is_project_compatible_for_stitch(
         prev_pub_sources = {t for t in prev_tags if t.startswith("public:")}
         new_pub_sources = {t for t in new_tags if t.startswith("public:")}
         if prev_pub_sources != new_pub_sources:
-            return False
+            both_public_only = (
+                prev_cls == "public"
+                and new_cls == "public"
+                and not prev_restricted
+                and not new_restricted
+                and bool(prev_pub_sources)
+                and bool(new_pub_sources)
+            )
+            if not (both_public_only and (allow_cross_source_public or new_pub_sources.issubset(prev_pub_sources))):
+                return False
     prev_code = ((prev.get("project_code") or {}).get("value") or "").strip()
     prev_title = ((prev.get("title") or {}).get("value") or "").strip()
     if prev_code:
@@ -2589,8 +2665,16 @@ def _resolve_fallback_project_id(
     notice_uscc = (buyer.get("uscc") or "").strip()
     fid = notice["id"]
     core_title = normalize_core_title(title_val)
+    reg_code = effective_region_code(notice)
+    province_prefix = reg_code[:2] if reg_code and len(reg_code) >= 2 and reg_code != "000000" else ""
 
-    def _pick_unique(candidate_pids: list[str], *, max_days: float, require_whole_vs_lot_base: bool = False) -> str | None:
+    def _pick_unique(
+        candidate_pids: list[str],
+        *,
+        max_days: float,
+        require_whole_vs_lot_base: bool = False,
+        allow_cross_source_public: bool = False,
+    ) -> str | None:
         seen: list[str] = []
         for pid in candidate_pids:
             if pid and pid not in seen:
@@ -2605,6 +2689,7 @@ def _resolve_fallback_project_id(
                     notice_scope=notice_scope,
                     notice_sub=notice_sub,
                     max_days=max_days,
+                    allow_cross_source_public=allow_cross_source_public,
                 )
                 and _no_conflicting_uscc(conn, pid, notice)
             ):
@@ -2729,6 +2814,35 @@ def _resolve_fallback_project_id(
                     ]
                 if (pid := _pick_unique(list(base_pids), max_days=365.0, require_whole_vs_lot_base=True)) is not None:
                     return pid, "project_code", 0.93, "tier2_same_source_he_code_base"
+            if use_ck and len(code_norm) >= 8 and province_prefix:
+                cross_pids = [
+                    pid_c
+                    for pid_c in conn.execute(
+                        text("""
+                            SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id
+                            FROM dom_notice_canonical_keys k
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                            WHERE k.source_id <> :sid
+                              AND k.province_prefix = :prov
+                              AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                              AND k.fact_id <> :fid
+                              AND k.scope = :scope
+                              AND k.code_high_entropy IS TRUE
+                              AND k.code_norm = :cn
+                            LIMIT 32
+                        """),
+                        {
+                            "sid": source_id,
+                            "prov": province_prefix,
+                            "fid": fid,
+                            "scope": notice_scope,
+                            "cn": code_norm,
+                        },
+                    ).scalars().all()
+                    if _is_public_only_project(fact_version(conn, pid_c))
+                ]
+                if (pid := _pick_unique(cross_pids, max_days=365.0, allow_cross_source_public=True)) is not None:
+                    return pid, "project_code", 0.95, "tier2_cross_source_high_entropy_code"
 
     ref_dt = _member_order_dt(notice) or datetime.now(timezone.utc)
     win_low = ref_dt - timedelta(days=185)
@@ -3013,6 +3127,35 @@ def _resolve_fallback_project_id(
             t2b_pids.append(r.project_id)
         if (pid := _pick_unique(t2b_pids, max_days=180.0)) is not None:
             return pid, "attribute_match", 0.90, "tier2b_same_source_title_for_pending_buyer"
+        if use_ck and province_prefix:
+            t2b_cross_rows = conn.execute(
+                text("""
+                    SELECT COALESCE(k.project_id, cur.project_id) AS project_id,
+                           k.core_title_norm, cur.title, cur.project_code
+                    FROM dom_notice_canonical_keys k
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                    WHERE k.source_id <> :sid
+                      AND k.province_prefix = :prov
+                      AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                      AND k.fact_id <> :fid
+                      AND k.scope = :scope
+                      AND k.core_title_norm = :ct
+                    LIMIT 32
+                """),
+                {"sid": source_id, "prov": province_prefix, "fid": fid, "scope": notice_scope, "ct": core_title},
+            ).all()
+            t2b_cross_pids: list[str] = []
+            for r in t2b_cross_rows:
+                rt = getattr(r, "core_title_norm", None) or normalize_core_title(r.title)
+                if len(rt) < 12 or not (rt == core_title or dice_3gram(rt, core_title) >= 0.90):
+                    continue
+                rc_cn, rc_cb, _, rc_he = normalize_project_code(getattr(r, "project_code", None))
+                if is_he and rc_he and code_norm != rc_cn and (not code_base_norm or code_base_norm != rc_cb):
+                    continue
+                if _is_public_only_project(fact_version(conn, r.project_id)):
+                    t2b_cross_pids.append(r.project_id)
+            if (pid := _pick_unique(t2b_cross_pids, max_days=180.0, allow_cross_source_public=True)) is not None:
+                return pid, "attribute_match", 0.90, "tier2b_cross_source_title_for_pending_buyer"
 
     return None
 
@@ -3453,6 +3596,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                 notice_scope=classify_project_scope(title_val),
                 notice_sub=notice_sub,
                 max_days=max_days,
+                allow_cross_source_public=(cand_rule in ("tier2_cross_source_high_entropy_code", "tier2b_cross_source_title_for_pending_buyer")),
             ) and _no_conflicting_uscc(conn, fb_pid, notice):
                 members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
                     JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version

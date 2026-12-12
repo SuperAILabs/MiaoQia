@@ -148,6 +148,8 @@ def test_national_list_and_detail():
      "national_detail_metadata_only"),
     ("<span>发布时间</span><div id='mycontent'><div class='detail_content'><script>window.shell=1</script></div></div>",
      "detail body missing"),
+    ("<span>发布时间</span><div id='mycontent'><div class='detail_content'>无公告内容</div></div>",
+     "detail body missing"),
     ("<h4>示例公告</h4><p>暂无</p>", "detail body missing"),
 ])
 def test_national_rejects_missing_body_with_specific_diagnostic(body, reason, caplog):

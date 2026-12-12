@@ -1198,3 +1198,50 @@ def test_wave17c1_lookup_profiles_ranking_aliases_and_case_insensitive_real_pg(e
         assert "Mindray Medical Technology Co Ltd" in hits_ascii, hits_ascii
         assert "深圳迈瑞生物医疗电子股份有限公司" in hits_ascii, hits_ascii
 
+
+def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
+    """Wave 17E: strip score/quote/qual/person tails & prose, split comma-glued CJK orgs, preserve Co.,Ltd. / ,Inc."""
+    from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+
+    prov = {"evidence_ref": "ev_" + "5" * 26, "confidence": 0.95, "method": "rule"}
+    raw_names = [
+        "imcAccessCo.,Ltd.",
+        "EBSCO International,Inc.",
+        "青海嘉洋建设工程有限公司(评审总得分:93.16分,综合排序第一)",
+        "北京中图智维数字科技有限公司,最终",
+        "新疆新易线缆有限公司,拟中标价:10489380.46元",
+        "河北隽勤工程项目管理有限公司,郜磊、田周",
+        "宁波市北仑区新碶街道社区卫生服务中心(1),宁波市北仑区中医院(宁波市北仑区中医院医疗健康服务集团总院)(2)",
+        "中衡设计集团股份有限公司,VALODE ET PISTRE ARCHITECTES,北京市勘察设计研究院有限公司",
+        "投标报价:人民币叁佰肆拾壹万元整(小写:￥3,410,000.00)",
+        "广州市越秀区白云路27号,省交通大厦2512室",
+        "曲梁镇下辖草岗村、黄台村等18个行政村,约7.2万口人的垃圾清运服务",
+    ]
+    fact = {
+        "id": "ntc_" + "5" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "observed_at": "2026-12-10T08:00:00Z",
+        "recorded_at": "2026-12-10T08:00:00Z",
+        "title": {"value": "测试项目结果公告", "prov": prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": nm, "prov": prov}}
+                for nm in raw_names
+            ],
+        }],
+    }
+    mentions = extract_procurement_org_mentions(fact, source_id="zhejiang-ggzy")
+    names = {m.name_raw for m in mentions}
+    assert "imcAccessCo.,Ltd." in names
+    assert "EBSCO International,Inc." in names
+    assert "青海嘉洋建设工程有限公司" in names
+    assert "北京中图智维数字科技有限公司" in names
+    assert "新疆新易线缆有限公司" in names
+    assert "河北隽勤工程项目管理有限公司" in names
+    assert "宁波市北仑区新碶街道社区卫生服务中心" in names
+    assert "宁波市北仑区中医院(宁波市北仑区中医院医疗健康服务集团总院)" in names
+    assert {"中衡设计集团股份有限公司", "VALODE ET PISTRE ARCHITECTES", "北京市勘察设计研究院有限公司"} <= names
+    assert not any("投标报价" in n or "2512室" in n or "垃圾清运服务" in n or "拟中标价" in n for n in names), names
+

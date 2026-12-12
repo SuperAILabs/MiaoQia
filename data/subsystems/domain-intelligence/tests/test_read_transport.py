@@ -2397,3 +2397,64 @@ def test_wave17c2_real_pg_brand_channel_summary_and_uscc_ev(plane):
     assert batch[f_direct]["_uscc_evidence_refs"][uscc_val] == ev_uscc
 
 
+def test_wave17e_cross_portal_project_link_admission_in_get_fact_and_batch():
+    """Wave 17E: get_fact & get_facts_batch admit extra public sources on cross-portal pp_* and omit on denial."""
+    from miaoqia.domain_intelligence.api import Basis
+
+    class CrossFacts(Facts):
+        def prepare_read(self, select, *, deadline=None):
+            return FactRead(Basis("current"), {"id": "ntc_00000000000000000000000001", "version": 1, "rights_tags": ["public:portal-a"]}), (GROUP,)
+
+        def prepare_read_batch(self, items, *, deadline=None):
+            return [({"id": fid, "version": ver, "rights_tags": ["public:portal-a"]}, [{"source_id": "portal-a", "tags": ["public:portal-a"]}]) for fid, ver in items]
+
+        def project_link_sources_batch(self, items, *, deadline=None):
+            return {"portal-a", "portal-b"}
+
+        def project_links_batch(self, items, *, approved_sources=None, deadline=None):
+            if approved_sources is None or "portal-b" not in approved_sources:
+                return {}
+            return {
+                f["id"]: {"project_id": "pp_00000000000000000000000002", "stage": "awarded", "notice_count": 2}
+                for f in items
+            }
+
+    confirmed_sids: list[str] = []
+
+    def _admit(denied: set[str]):
+        def admit(operation, inputs, deadline):
+            sids = [g["source_id"] if isinstance(g, dict) else g.source_id for g in inputs]
+            if any(s in denied for s in sids):
+                raise PermissionError("denied")
+            return lambda remaining, _s=sids: confirmed_sids.extend(_s)
+
+        return admit
+
+    ctx = reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")
+    basis = {"view": "current", "recorded_cutoff": None}
+
+    # 1. Both portal-a and portal-b admitted -> get_fact & get_facts_batch attach unified project_link and confirm portal-b
+    h_allow = routes(CrossFacts(), Evidence(), admit=_admit(set()), evidence_groups=lambda ref, deadline: INPUTS)
+    _, fn_get = h_allow["/internal/v1/data/get-fact"]
+    _, fn_batch = h_allow["/internal/v1/data/get-facts-batch"]
+    with reqctx.use(ctx):
+        r_single = fn_get({"fact_id": "ntc_00000000000000000000000001", "basis": basis, "version": None}, 10.0)
+        r_single.before_send(10.0)
+        r_batch = fn_batch({"basis": basis, "items": [{"fact_id": "ntc_00000000000000000000000001", "version": 1}]}, 10.0)
+        r_batch.before_send(10.0)
+    assert r_single.payload["project_link"]["project_id"] == "pp_00000000000000000000000002"
+    assert r_batch.payload["project_links"]["ntc_00000000000000000000000001"]["project_id"] == "pp_00000000000000000000000002"
+    assert confirmed_sids.count("portal-b") >= 2
+
+    # 2. portal-b denied -> notice still returns cleanly without leaking project_link
+    h_deny = routes(CrossFacts(), Evidence(), admit=_admit({"portal-b"}), evidence_groups=lambda ref, deadline: INPUTS)
+    _, fn_get_d = h_deny["/internal/v1/data/get-fact"]
+    _, fn_batch_d = h_deny["/internal/v1/data/get-facts-batch"]
+    with reqctx.use(ctx):
+        r_single_d = fn_get_d({"fact_id": "ntc_00000000000000000000000001", "basis": basis, "version": None}, 10.0)
+        r_batch_d = fn_batch_d({"basis": basis, "items": [{"fact_id": "ntc_00000000000000000000000001", "version": 1}]}, 10.0)
+    assert "project_link" not in r_single_d.payload
+    assert "project_links" not in r_batch_d.payload
+
+
+

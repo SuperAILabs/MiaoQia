@@ -618,6 +618,49 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             _dto,
             deadline,
         )
+        if (
+            basis.view == "current"
+            and resp.payload is not None
+            and isinstance(resp.payload.get("fact"), dict)
+            and fact_id.startswith("ntc_")
+            and "project_link" not in resp.payload
+            and hasattr(facts, "project_link_sources_batch")
+            and hasattr(facts, "project_links_batch")
+        ):
+            notice_fact = resp.payload["fact"]
+            own_pub_sources = {
+                t[len("public:"):]
+                for t in (notice_fact.get("rights_tags") or ())
+                if isinstance(t, str) and t.startswith("public:")
+            }
+            try:
+                pl_sources = facts.project_link_sources_batch([notice_fact], deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+            extra_pl_sids = pl_sources - own_pub_sources
+            if extra_pl_sids:
+                admit_pl_map, pl_confirms = _admit_sources_batched("data.get_fact", extra_pl_sids, deadline)
+                admitted_pl_sids = {s for s, ok in admit_pl_map.items() if ok}
+                if admitted_pl_sids:
+                    try:
+                        pl = facts.project_links_batch(
+                            [notice_fact],
+                            approved_sources=frozenset(own_pub_sources | admitted_pl_sids),
+                            deadline=deadline,
+                        ).get(fact_id)
+                    except (ValueError, TypeError):
+                        raise Problem(503) from None
+                    if pl is not None:
+                        resp.payload["project_link"] = pl
+                        if pl_confirms:
+                            base_confirm = resp.before_send
+
+                            def _confirm_pl(final_deadline, _base=base_confirm, _fns=pl_confirms):
+                                _base(final_deadline)
+                                for fn in _fns:
+                                    fn(final_deadline)
+
+                            resp = PreparedResponse(resp.payload, _confirm_pl)
         if not include_related or resp.payload is None or not fact_id.startswith("pp_") or not hasattr(facts, "related_project_candidates"):
             return resp
         try:
@@ -760,27 +803,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             for i in range(0, len(unique_groups), 64)
         ]
 
-        project_links: dict[str, dict] = {}
-        if loaded and hasattr(facts, "project_links_batch"):
-            try:
-                project_links = facts.project_links_batch([fact for fact, _ in loaded], deadline=deadline)
-            except (ValueError, TypeError):
-                raise Problem(503) from None
-
-        notice_temporals: dict[str, dict] = {}
-        if loaded and hasattr(facts, "notice_temporals_batch"):
-            try:
-                notice_temporals = facts.notice_temporals_batch([fact for fact, _ in loaded], deadline=deadline)
-            except (ValueError, TypeError):
-                raise Problem(503) from None
-
-        notice_clusters: dict[str, dict] = {}
-        if (
-            loaded
-            and hasattr(facts, "cluster_sibling_sources_batch")
+        loaded_facts = [fact for fact, _ in loaded]
+        has_pl_sources = hasattr(facts, "project_link_sources_batch")
+        has_cluster_sibs = (
+            hasattr(facts, "cluster_sibling_sources_batch")
             and hasattr(facts, "notice_clusters_batch")
-        ):
-            loaded_facts = [fact for fact, _ in loaded]
+        )
+        verified_sources: set[str] | None = None
+        if loaded and (has_pl_sources or has_cluster_sibs):
             admitted_public_sources = {
                 g["source_id"]
                 for g in unique_groups
@@ -789,11 +819,18 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             verified_sources = set(admitted_public_sources)
             if requested_approved is not None:
                 verified_sources &= requested_approved
-            try:
-                sibling_sources = facts.cluster_sibling_sources_batch(loaded_facts, deadline=deadline)
-            except (ValueError, TypeError):
-                raise Problem(503) from None
-            candidate_extra = sibling_sources - admitted_public_sources
+            extra_candidate_sources: set[str] = set()
+            if has_cluster_sibs:
+                try:
+                    extra_candidate_sources.update(facts.cluster_sibling_sources_batch(loaded_facts, deadline=deadline))
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+            if has_pl_sources:
+                try:
+                    extra_candidate_sources.update(facts.project_link_sources_batch(loaded_facts, deadline=deadline))
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+            candidate_extra = extra_candidate_sources - admitted_public_sources
             if requested_approved is not None:
                 candidate_extra &= requested_approved
             for sid in sorted(candidate_extra):
@@ -807,6 +844,30 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     continue
                 confirmations.append(extra_confirm)
                 verified_sources.add(sid)
+
+        project_links: dict[str, dict] = {}
+        if loaded and hasattr(facts, "project_links_batch"):
+            try:
+                if has_pl_sources and verified_sources is not None:
+                    project_links = facts.project_links_batch(
+                        loaded_facts,
+                        approved_sources=frozenset(verified_sources),
+                        deadline=deadline,
+                    )
+                else:
+                    project_links = facts.project_links_batch(loaded_facts, deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+
+        notice_temporals: dict[str, dict] = {}
+        if loaded and hasattr(facts, "notice_temporals_batch"):
+            try:
+                notice_temporals = facts.notice_temporals_batch(loaded_facts, deadline=deadline)
+            except (ValueError, TypeError):
+                raise Problem(503) from None
+
+        notice_clusters: dict[str, dict] = {}
+        if loaded and has_cluster_sibs and verified_sources is not None:
             try:
                 notice_clusters = facts.notice_clusters_batch(
                     loaded_facts,

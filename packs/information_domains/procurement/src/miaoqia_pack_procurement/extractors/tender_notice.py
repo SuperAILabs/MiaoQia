@@ -20,6 +20,7 @@ from ._common import (
     clean_org_span,
     extract_narrative_buyer,
     extract_published_at,
+    extract_title_bracket_project_code,
     find_labeled_money,
     is_implausible_service_budget,
     is_unit_rate_price,
@@ -70,7 +71,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.9"
+    version = "0.5.10"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -101,8 +102,11 @@ class TenderNoticeExtractor:
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:
             fact["method"] = method
-        if self._valid_code(s := doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"])):
-            fact["project_code"] = ctx.text(s)
+        code_span = doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"])
+        if not self._valid_code(code_span):
+            code_span = extract_title_bracket_project_code(doc)
+        if self._valid_code(code_span):
+            fact["project_code"] = ctx.text(code_span)
         buyer_span: Span | None = None
         for key, labels, summary_label, sec_start, sec_stop in (
             (

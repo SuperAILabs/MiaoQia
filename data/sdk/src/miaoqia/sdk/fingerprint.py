@@ -48,6 +48,9 @@ _LOT_SUFFIX_RE = re.compile(
 _WRAP_CHARS_RE = re.compile(r"^[《〈「『\[【(\"'\s]+|[》〉」』\]】)\"'\s]+$")
 _DASH_UNIFY_RE = re.compile(r"[—–－―‐]+")
 _YEAR_DATE_8_RE = re.compile(r"^(?:19|20)\d{6}$")
+_CODE_TRAILING_REMARK_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9._/-]{5,})\s*[（(][^）)]*(?:编号|任务书|标段|分包|计划|备案|序号|批复)[^）)]*[）)]?$"
+)
 
 _CORE_TITLE_BRACKET_RE = re.compile(
     r"【[^】]*】|\[[^\]]*\]"
@@ -305,6 +308,8 @@ def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str
         return None, None, None, False
     work = _WRAP_CHARS_RE.sub("", _canon.to_halfwidth_ascii(raw).strip())
     work = _DASH_UNIFY_RE.sub("-", work)
+    if m_remark := _CODE_TRAILING_REMARK_RE.match(work):
+        work = m_remark.group(1).strip()
     work = "".join(work.split()).upper()
     if is_junk_project_code(work):
         return None, None, None, False

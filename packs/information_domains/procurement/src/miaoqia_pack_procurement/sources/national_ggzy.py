@@ -25,6 +25,7 @@ CAPTCHA, REFINE = 829, 804
 RESULT_CAP = 1000
 DETAIL_METADATA_ONLY = "national_detail_metadata_only"
 _PROVINCE_CODE_RE = re.compile(r"^[1-6]\d0000$")
+_EMPTY_DETAIL_STUB_RE = re.compile(r"^(?:无公告内容|暂无公告内容|暂无内容|无内容|公示内容|公告内容|原文链接地址|\s)+$")
 log = logging.getLogger(__name__)
 
 
@@ -106,8 +107,10 @@ class NationalPublicResources:
     def check_detail(self, response: FetchResponse) -> None:
         root = checked_html(html_text(response))
         content = root.xpath("//*[@id='mycontent']//*[contains(concat(' ', normalize-space(@class), ' '), ' detail_content ')]")
-        if len(content) == 1 and visible_text(content[0]):
-            return
+        if len(content) == 1:
+            txt = visible_text(content[0]).strip()
+            if txt and not _EMPTY_DETAIL_STUB_RE.fullmatch(txt):
+                return
         if root.xpath("//*[@id='mycontent']//table[.//tr[th and td]]"):
             log.warning("source=%s reason=%s", self.source_id, DETAIL_METADATA_ONLY)
             raise ValueError(DETAIL_METADATA_ONLY)

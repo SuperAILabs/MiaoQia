@@ -619,3 +619,46 @@ def test_wave17d_yantai_sanming_channels_and_qilu_hospital():
         qh.check_detail(FetchResponse(200, "text/html", detail_html, "https://www.qiluhospital.cn/xxgkx/zbcg.htm"))
     with pytest.raises(ValueError, match="content container"):
         qilu_hospital_html(b"<html><body><h1>empty</h1></body></html>")
+
+
+def test_wave17e_zhejiang_pdf_buyer_and_bracketed_code_extraction():
+    """Wave 17E: extract 项目法人为, adjacent (招标人)的, 需求单位, and title [A3300...] code cleanly."""
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    t_ext = TenderNoticeExtractor()
+    html_t = """<html><body>
+      <p>2026年平阳县腾蛟镇北溪村等11村高标准农田建设项目招标公告[A3300000090013589001001]</p>
+      <p>发布时间：2026-12-12 13:46:08</p>
+      <p>项目法人为 平阳县国有资产投资经营有限公司 ，建设资金来自自有资金。</p>
+      <p>投标截止时间：2026-12-28 09:30</p>
+    </body></html>"""
+    doc_t = Document(html_to_document(html_t, "snp_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+    res_t = t_ext.extract(doc_t, ExtractionContext(doc_t, f"{t_ext.id}@{t_ext.version}"))
+    assert res_t.facts[0]["buyer"]["name_raw"] == "平阳县国有资产投资经营有限公司"
+    assert res_t.facts[0]["project_code"]["value"] == "A3300000090013589001001"
+
+    html_cand = """<html><body>
+      <p>浙大二院萧山院区一期室外配套工程标段二中标候选人公示[A3300000090006437002001]</p>
+      <p>信息发布时间：2026-12-12 10:36:51</p>
+      <p>杭州市萧山区卫生健康局（杭州市萧山区疾病预防控制局）</p>
+      <p>（招标人）的 浙大二院萧山院区一期室外配套工程标段二</p>
+      <p>第一中标候选人：杭州金溢建设集团有限公司 投标报价：64445122.95元</p>
+    </body></html>"""
+    doc_c = Document(html_to_document(html_cand, "snp_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+    r_ext = ResultNoticeExtractor()
+    res_c = r_ext.extract(doc_c, ExtractionContext(doc_c, f"{r_ext.id}@{r_ext.version}"))
+    assert res_c.facts[0]["buyer"]["name_raw"] == "杭州市萧山区卫生健康局（杭州市萧山区疾病预防控制局）"
+    assert res_c.facts[0]["project_code"]["value"] == "A3300000090006437002001"
+
+    html_bf = """<html><body>
+      <p>第三师45团水利工程施工砂砾石采购任务招标公告</p>
+      <p>招标编号：CGRW-2026-003648-01</p>
+      <p>需求单位：中建三局喀什分公司</p>
+      <p>发布时间：2026-12-12</p>
+    </body></html>"""
+    doc_b = Document(html_to_document(html_bf, "snp_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+    res_b = t_ext.extract(doc_b, ExtractionContext(doc_b, f"{t_ext.id}@{t_ext.version}"))
+    assert res_b.facts[0]["buyer"]["name_raw"] == "中建三局喀什分公司"

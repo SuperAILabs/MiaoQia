@@ -668,7 +668,97 @@ class Queries:
             out.append((repair_fact_money_fields(fact), groups))
         return out
 
-    def project_links_batch(self, items: list[dict], *, deadline=None) -> dict[str, dict]:
+    def _resolve_project_link_rows(self, conn, notices: list[dict]) -> list:
+        """Resolve latest confirmed/fallback ProcurementProject content rows for a batch of notice facts."""
+        notice_ids = [f["id"] for f in notices]
+        notice_versions = [f["version"] for f in notices]
+        has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+        has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+        has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+        res_expr = (
+            "(SELECT r.project_id FROM dom_notice_link_resolutions r "
+            "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
+            "AND r.status = 'confirmed' ORDER BY r.recorded_at DESC LIMIT 1)"
+            if has_res else "CAST(NULL AS text)"
+        )
+        curr_expr = (
+            "(SELECT c.project_id FROM dom_proc_notices_current c "
+            "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL LIMIT 1)"
+            if has_curr else "CAST(NULL AS text)"
+        )
+        sibling_pp_expr = (
+            "(SELECT c2.project_id "
+            "FROM dom_project_cluster_members m1 "
+            "JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id "
+            "JOIN dom_proc_notices_current c1 ON c1.fact_id = m1.fact_id "
+            "JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id "
+            "WHERE m1.fact_id = t.notice_id "
+            "  AND c2.project_id IS NOT NULL "
+            "  AND c2.source_id = c1.source_id "
+            "ORDER BY c2.project_id ASC "
+            "LIMIT 1)"
+            if (has_clusters and has_curr) else "CAST(NULL AS text)"
+        )
+        return conn.execute(
+            text(f"""
+                WITH targets AS (
+                    SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
+                        AS t(notice_id, notice_version)
+                ),
+                resolved AS (
+                    SELECT t.notice_id,
+                           COALESCE(
+                               {res_expr},
+                               (SELECT l.project_id FROM dom_notice_links l
+                                WHERE l.notice_id = t.notice_id AND l.notice_version = t.notice_version
+                                  AND l.status = 'confirmed' LIMIT 1),
+                               {curr_expr},
+                               {sibling_pp_expr}
+                           ) AS project_id
+                    FROM targets t
+                )
+                SELECT res.notice_id, res.project_id, pv.content
+                FROM resolved res
+                JOIN dom_facts pf ON pf.id = res.project_id
+                JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
+                WHERE res.project_id IS NOT NULL
+            """),
+            {"ids": notice_ids, "vers": notice_versions},
+        ).all()
+
+    def project_link_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
+        """Return public source_ids referenced by linked ProcurementProjects so read transport can admit them."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int)
+        ]
+        if not notices:
+            return set()
+        sources: set[str] = set()
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            for _, _, content in self._resolve_project_link_rows(conn, notices):
+                if not isinstance(content, dict) or content.get("classification") != "public":
+                    continue
+                if has_junk_project_code(content):
+                    continue
+                proj_rights = content.get("rights_tags") or ()
+                if proj_rights and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights):
+                    sources.update(t[len("public:"):] for t in proj_rights)
+        return sources
+
+    def project_links_batch(
+        self,
+        items: list[dict],
+        *,
+        approved_sources: frozenset[str] | None = None,
+        deadline=None,
+    ) -> dict[str, dict]:
         """Resolve public-safe project links for a batch of notice facts in one read-only roundtrip."""
         context = reqctx.current()
         context.validate()
@@ -682,63 +772,13 @@ class Queries:
         if not notices:
             return {}
         notice_rights = {f["id"]: set(f.get("rights_tags") or ()) for f in notices}
-        notice_ids = [f["id"] for f in notices]
-        notice_versions = [f["version"] for f in notices]
+        approved_public_tags = (
+            {f"public:{s}" for s in approved_sources if isinstance(s, str) and s}
+            if approved_sources is not None else None
+        )
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-            has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-            has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-            res_expr = (
-                "(SELECT r.project_id FROM dom_notice_link_resolutions r "
-                "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
-                "AND r.status = 'confirmed' ORDER BY r.recorded_at DESC LIMIT 1)"
-                if has_res else "CAST(NULL AS text)"
-            )
-            curr_expr = (
-                "(SELECT c.project_id FROM dom_proc_notices_current c "
-                "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL LIMIT 1)"
-                if has_curr else "CAST(NULL AS text)"
-            )
-            sibling_pp_expr = (
-                "(SELECT c2.project_id "
-                "FROM dom_project_cluster_members m1 "
-                "JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id "
-                "JOIN dom_proc_notices_current c1 ON c1.fact_id = m1.fact_id "
-                "JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id "
-                "WHERE m1.fact_id = t.notice_id "
-                "  AND c2.project_id IS NOT NULL "
-                "  AND c2.source_id = c1.source_id "
-                "ORDER BY c2.project_id ASC "
-                "LIMIT 1)"
-                if (has_clusters and has_curr) else "CAST(NULL AS text)"
-            )
-            rows = conn.execute(
-                text(f"""
-                    WITH targets AS (
-                        SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
-                            AS t(notice_id, notice_version)
-                    ),
-                    resolved AS (
-                        SELECT t.notice_id,
-                               COALESCE(
-                                   {res_expr},
-                                   (SELECT l.project_id FROM dom_notice_links l
-                                    WHERE l.notice_id = t.notice_id AND l.notice_version = t.notice_version
-                                      AND l.status = 'confirmed' LIMIT 1),
-                                   {curr_expr},
-                                   {sibling_pp_expr}
-                               ) AS project_id
-                        FROM targets t
-                    )
-                    SELECT res.notice_id, res.project_id, pv.content
-                    FROM resolved res
-                    JOIN dom_facts pf ON pf.id = res.project_id
-                    JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
-                    WHERE res.project_id IS NOT NULL
-                """),
-                {"ids": notice_ids, "vers": notice_versions},
-            ).all()
+            rows = self._resolve_project_link_rows(conn, notices)
 
             eligible_projects: dict[str, tuple[str, dict]] = {}
             member_ref_pairs: set[tuple[str, int]] = set()
@@ -748,7 +788,14 @@ class Queries:
                 if has_junk_project_code(content):
                     continue
                 proj_rights = set(content.get("rights_tags") or ())
-                if not proj_rights or not proj_rights <= notice_rights.get(notice_id, set()):
+                allowed_rights = notice_rights.get(notice_id, set())
+                if (
+                    approved_public_tags is not None
+                    and proj_rights
+                    and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights)
+                ):
+                    allowed_rights = allowed_rights | approved_public_tags
+                if not proj_rights or not proj_rights <= allowed_rights:
                     continue
                 stage = content.get("stage")
                 if not isinstance(stage, str) or not stage:

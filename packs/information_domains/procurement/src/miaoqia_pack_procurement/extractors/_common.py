@@ -559,6 +559,21 @@ def extract_lot_key_from_title(title_text: str) -> str | None:
     return raw
 
 
+_TRAILING_TITLE_BRACKET_CODE_RE = re.compile(r"\[([A-Z]\d{15,25})\]\s*$")
+
+
+def extract_title_bracket_project_code(doc: Document) -> Span | None:
+    for b in doc.blocks[:2]:
+        if b["kind"] == "table":
+            continue
+        btext = b.get("text", "")
+        if m := _TRAILING_TITLE_BRACKET_CODE_RE.search(btext):
+            span = TextUnit(btext, b["index"]).span(m.start(1), m.end(1))
+            if valid_code(span):
+                return span
+    return None
+
+
 def extract_project_code(doc: Document) -> Span | None:
     code = doc.find_labeled(PROJECT_CODE_LABELS)
     if valid_code(code):
@@ -568,7 +583,7 @@ def extract_project_code(doc: Document) -> Span | None:
             span = unit.span(*match.span(1))
             if valid_code(span):
                 return span
-    return None
+    return extract_title_bracket_project_code(doc)
 
 
 def section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
@@ -655,11 +670,18 @@ def extract_buyer(doc: Document) -> Span | None:
     narr = extract_narrative_buyer(doc)
     if narr is not None and (has_real_org_suffix(narr.text) or weak_fallback is None):
         return narr
+    for raw_cand in iter_labeled(doc, ["需求单位"], skip_horizontal_table_headers=True, unwrap_org=True):
+        found = clean_org_span(raw_cand)
+        if found is not None and not is_buyer_header_noise(found.text) and len(found.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
+            if has_real_org_suffix(found.text):
+                return found
+            if weak_fallback is None:
+                weak_fallback = found
     return weak_fallback
 
 
 _NARRATIVE_BUYER_RE = re.compile(
-    r"(?:本(?:次|招标|采购)?项目(?:的)?)?(?:招标人|采购人|发包人|项目业主)"
+    r"(?:本(?:次|招标|采购)?项目(?:的)?)?(?:招标人|采购人|发包人|项目业主|项目法人)"
     r"(?:[（(](?:项目业主|建设单位|业主|甲方|发包人|采购单位|代建单位)[）)])?(?:名称)?为\s*[：:]?\s*([^\n，,。；;]{3,80}?)(?=[，,。；;\n]|$)"
 )
 _ENTRUSTED_BUYER_RE = re.compile(
@@ -714,7 +736,27 @@ def extract_narrative_buyer(doc: Document) -> Span | None:
                 cand = clean_org_span(TextUnit(ntext, nxt["index"]).span(nm.start(1), nm.end(1)))
                 if cand is not None and not is_buyer_header_noise(cand.text) and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
                     return cand
-    return _extract_heading_next_line_buyer(doc)
+    if (hdr := _extract_heading_next_line_buyer(doc)) is not None:
+        return hdr
+    for idx in range(len(doc.blocks) - 1):
+        cur_b, nxt_b = doc.blocks[idx], doc.blocks[idx + 1]
+        if cur_b["kind"] == "table" or nxt_b["kind"] == "table":
+            continue
+        nxt_txt = nxt_b.get("text", "").lstrip()
+        if not re.match(r"^[（(]?\s*招标人\s*[）)]?\s*的", nxt_txt):
+            continue
+        cur_txt = cur_b.get("text", "").strip()
+        if "\n" in cur_txt or not (2 <= len(cur_txt) <= 60):
+            continue
+        cand = clean_org_span(doc.block_span(cur_b["index"]))
+        if (
+            cand is not None
+            and has_real_org_suffix(cand.text)
+            and not is_buyer_header_noise(cand.text)
+            and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES
+        ):
+            return cand
+    return None
 
 
 _MULTI_LOT_MARKER_RE = re.compile(

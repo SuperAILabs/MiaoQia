@@ -144,3 +144,7 @@ def test_wave17b_alphanum_engineering_lot_codes_and_guards():
     assert extract_subproject_or_lot_token("2026BFFAZ51573", "某项目(2026BFFAZ51573)采购公告") is None
     lc, lb, _, _ = normalize_project_code("AHJT-2026-SG01")
     assert lc == "AHJT-2026-SG01" and lb == "AHJT-2026"
+
+    c_rem, b_rem, _, he_rem = normalize_project_code("WH100GL26SG0792 （ 任务书编号：FS34022120260439号）")
+    assert c_rem == "WH100GL26SG0792" and b_rem == "WH100GL26SG0792" and he_rem is True
+    assert normalize_project_code("11000026210200166233-XM007")[0] == "11000026210200166233-XM007"

@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.4.0"
+    assert projects.RULE == "procurement-project@1.5.0"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.4.0"
+    assert first["rule"] == "procurement-project@1.5.0"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -386,12 +386,12 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane, mon
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = relink_pending_notices(plane[1], reader, batch_size=10)
 
-    assert summary["rule"] == "procurement-project@1.4.0"
+    assert summary["rule"] == "procurement-project@1.5.0"
     assert summary["confirmed"] >= 1
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         st, pid, reason = conn.execute(text("""
             SELECT status, project_id, reason FROM dom_notice_link_resolutions
-            WHERE notice_id = :n AND rule_version = 'procurement-project@1.4.0'
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.0'
         """), {"n": aid}).one()
         assert st == "confirmed" and pid == proj_before["id"]
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"
@@ -716,6 +716,73 @@ def test_relink_pending_notices_reverse_link_earlier_ulid_and_multibatch_real_pg
         e["data"].get("notice_id") == s2_id and e["data"].get("project_id") == pid_b
         for e in _events(plane[1], "tendering.result.published.v1")
     )
+
+
+def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane):
+    """Wave 17E: Pass 2 consolidates cross-portal HE splits in same cluster & province and respects partial source revocation."""
+    from miaoqia import domain_intelligence
+    from miaoqia.domain_intelligence.api import Basis
+    from miaoqia.domain_intelligence.application import backfill, clusters
+    from miaoqia.kernel import ids, reqctx
+    from test_projects import _materialize, _projects, _revisions
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def _mk(tpl, src_id, key, *, ntype, code, buyer, title, pub_at):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{src_id}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(tpl, source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    # Materialize two separate pp_* across different portals BEFORE canonical keys exist (simulating historical split)
+    n1 = _mk(tender, "anhui-ggzy-construction", "w17e-cp-1", ntype="tender", code="TLGC20260231", buyer="铜陵金启新能源科技发展有限公司", title="铜陵某光伏园区工程招标公告", pub_at="2026-10-01T08:00:00Z")
+    n2 = _mk(award, "national-public-resources", "w17e-cp-2", ntype="award", code="TLGC20260231", buyer="铜陵金启新能源科技发展有限公司(联合)", title="铜陵某光伏园区工程中标结果公告", pub_at="2026-10-20T08:00:00Z")
+
+    before_pids = {p["id"] for p in _projects(plane)}
+    assert len(before_pids) == 2
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        summary = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+        again = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+    assert summary["consolidated_projects"] >= 1 and summary["moved_notices"] >= 1
+    assert again["consolidated_projects"] == 0 and again["moved_notices"] == 0
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [n1["id"], n2["id"]]},
+        ).scalars().all()
+    assert len(pids) == 1 and pids[0] is not None
+    unified_pid = pids[0]
+
+    # Partial source revocation & admission guard:
+    # - Both public portals allowed -> get_fact and project_links_batch resolve unified_pid for both n1 and n2
+    # - Only one portal allowed -> denied get_fact & project_links_batch reject unified_pid (zero provenance leak)
+    reader_all = domain_intelligence.queries(plane[1], allowed=lambda tags, purpose: True)
+    reader_partial = domain_intelligence.queries(
+        plane[1],
+        allowed=lambda tags, purpose: all(t == "public:anhui-ggzy-construction" for t in tags),
+    )
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        assert reader_all.get_fact(unified_pid, Basis("current")) is not None
+        links_both = reader_all.project_links_batch(
+            [n1, n2],
+            approved_sources=frozenset({"anhui-ggzy-construction", "national-public-resources"}),
+        )
+        assert links_both[n1["id"]]["project_id"] == unified_pid
+        assert links_both[n2["id"]]["project_id"] == unified_pid
+        assert reader_partial.get_fact(unified_pid, Basis("current")) is None
+        assert reader_partial.project_links_batch([n1], approved_sources=frozenset({"anhui-ggzy-construction"})) == {}
+        assert reader_all.project_links_batch([n1]) == {}
 
 
 

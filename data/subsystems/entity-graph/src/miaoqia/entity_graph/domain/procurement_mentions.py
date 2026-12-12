@@ -16,6 +16,7 @@ from miaoqia.sdk.canon import (
     extract_brands_from_text,
     filter_blocked_categories,
     has_explicit_consortium_cue,
+    has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_junk_org,
     split_consortium_orgs,
@@ -103,6 +104,57 @@ class PublicOrgProfile:
     @property
     def canonical_org_id(self) -> str:
         return self.linked_org_id or self.public_org_id
+
+
+_NON_ORG_PROSE_START_RE = re.compile(
+    r"^(?:投标报价|通过初评的投标人|与评审有关的时间|④?证明材料|[①-⑩])"
+)
+_NON_ORG_PROSE_END_RE = re.compile(r"(?:垃圾清运服务|大厦\d+室)$")
+_ADDR_NUMBER_COMMA_RE = re.compile(r"\d+号\s*[,，]")
+_TRAILING_SCORE_PAREN_RE = re.compile(r"\s*[(（](?:评审总得分|综合排序|得分)[^)）]*[)）]\s*$")
+_TRAILING_COMMA_META_RE = re.compile(
+    r"\s*[,，]\s*(?:拟中标价|投标总|最终|三年期[^\n]{0,20}报价|含税报价|税率|资质等级|评审|综合).*$"
+)
+_TRAILING_PERSON_LIST_RE = re.compile(
+    r"^(.+?(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所|医院|大学|中心|集团|局|委))\s*[,，]\s*[\u4e00-\u9fff]{2,4}(?:[、,，][\u4e00-\u9fff]{2,4}){0,4}$"
+)
+_CORP_COMMA_SAFE_RE = re.compile(
+    r"(?i),\s*(?=(?:Co\.?\s*,?\s*)?Ltd\b|Inc\b|LLC\b|Co\.?(?:\b|$)|Corp\b|PLC\b|GmbH\b)"
+)
+_ORDINAL_PAREN_TAIL_RE = re.compile(r"\s*[(（]\d{1,2}[)）]\s*$")
+
+
+def _sanitize_mention_org_names(raw: str) -> list[str]:
+    """Sanitize noisy tails/prose and split comma-glued multi-org strings while preserving English corporate suffixes."""
+    s = (raw or "").strip()
+    if not s:
+        return []
+    if _NON_ORG_PROSE_START_RE.search(s) or _NON_ORG_PROSE_END_RE.search(s) or _ADDR_NUMBER_COMMA_RE.search(s):
+        return []
+    s = _TRAILING_SCORE_PAREN_RE.sub("", s).strip()
+    s = _TRAILING_COMMA_META_RE.sub("", s).strip()
+    if m_per := _TRAILING_PERSON_LIST_RE.match(s):
+        s = m_per.group(1).strip()
+    if not s:
+        return []
+
+    sentinel = "\x00CORP_COMMA\x00"
+    protected = _CORP_COMMA_SAFE_RE.sub(lambda m: m.group(0).replace(",", sentinel, 1), s)
+    raw_segs = [seg.replace(sentinel, ",").strip() for seg in re.split(r"[,，]+", protected) if seg.strip()]
+    if len(raw_segs) >= 2:
+        cleaned_segs: list[str] = []
+        valid_split = True
+        for seg in raw_segs:
+            cand = _ORDINAL_PAREN_TAIL_RE.sub("", seg).strip()
+            cand = clean_org_name(cand)
+            if not cand or len(cand) < 4 or is_junk_org(cand) or is_bare_generic_org_suffix(cand):
+                valid_split = False
+                break
+            cleaned_segs.append(cand)
+        if valid_split and sum(1 for c in cleaned_segs if has_real_org_suffix(c)) >= max(1, len(cleaned_segs) - 1):
+            return cleaned_segs
+
+    return [s]
 
 
 def normalize_org_name(name: str) -> str:
@@ -275,7 +327,11 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
         if not isinstance(evidence_ref, str) or not EV_ID_RE.fullmatch(evidence_ref):
             return
 
-        parts = split_consortium_orgs(name_raw)
+        parts = [
+            sub
+            for raw_part in split_consortium_orgs(name_raw)
+            for sub in _sanitize_mention_org_names(raw_part)
+        ]
         if not parts:
             return
         raw_uscc = org.get("uscc")
