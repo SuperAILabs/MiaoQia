@@ -65,7 +65,17 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 					"top_winners":           map[string]any{"buckets": []map[string]any{{"key": "中标医疗公司", "doc_count": 6, "project_count": map[string]any{"value": 5}, "amount_sum": map[string]any{"value": 980000.0}}}},
 					"top_candidates":        map[string]any{"buckets": []map[string]any{{"key": "候选人公司", "doc_count": 4, "project_count": map[string]any{"value": 4}, "amount_sum": map[string]any{"value": 0.0}}}},
 					"top_agencies":          map[string]any{"buckets": []map[string]any{{"key": "安徽省招标集团", "doc_count": 12, "project_count": map[string]any{"value": 10}, "amount_sum": map[string]any{"value": 4500000.0}}}},
-					"top_brands":            map[string]any{"buckets": []map[string]any{{"key": "迈瑞", "doc_count": 7, "project_count": map[string]any{"value": 7}, "amount_sum": map[string]any{"value": 5929600.0}}}},
+					"top_brands": map[string]any{
+						"brands": map[string]any{
+							"buckets": []map[string]any{
+								{
+									"key":        "迈瑞",
+									"notices":    map[string]any{"doc_count": 7, "project_count": map[string]any{"value": 7}},
+									"amount_sum": map[string]any{"value": 5929600.0},
+								},
+							},
+						},
+					},
 					"top_provinces":         map[string]any{"buckets": []map[string]any{{"key": "340000", "doc_count": 45, "project_count": map[string]any{"value": 40}, "amount_sum": map[string]any{"value": 8000000.0}}}},
 					"top_cities":            map[string]any{"buckets": []map[string]any{{"key": "340100", "doc_count": 20, "project_count": map[string]any{"value": 18}, "amount_sum": map[string]any{"value": 4000000.0}}}},
 					"top_categories":        map[string]any{"buckets": []map[string]any{{"key": "medical_equipment", "doc_count": 120, "project_count": map[string]any{"value": 95}, "amount_sum": map[string]any{"value": 20000044.44}}}},
@@ -136,7 +146,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
 		`"order":{"amount_sum":"desc"}`, `"shard_size":100`, `"size":5`,
 		`"超声"`, `"彩超"`, `"维保"`,
-		`"arr":"winners.raw"`, `"arr":"brands.raw"`,
+		`"arr":"winners.raw"`, `"nested":{"path":"brand_entries"}`, `"field":"brand_entries.brand"`, `"field":"brand_entries.award_amount_cny"`,
 		`"nested":{"path":"bid_entries"}`, `"term":{"bid_entries.rank":1}`, `"field":"bid_entries.bidder_name"`,
 		`"reverse_nested":{}`, `"field":"bid_entries.price_cny"`,
 		`"precision_threshold":100`,
@@ -161,6 +171,9 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	}
 	if len(resp.TopBuyers) != 1 || resp.TopBuyers[0].ProjectCount != 10 || resp.TopBuyers[0].AmountSumCNY != 1234567.89 {
 		t.Fatalf("expected blank buyer filtered and project_count clamped to 10, got %+v", resp.TopBuyers)
+	}
+	if len(resp.TopBrands) != 1 || resp.TopBrands[0].Value != "迈瑞" || resp.TopBrands[0].NoticeCount != 7 || resp.TopBrands[0].ProjectCount != 7 || resp.TopBrands[0].AmountSumCNY != 5929600.0 {
+		t.Fatalf("unexpected nested top_brands parsing: %+v", resp.TopBrands)
 	}
 	if len(resp.Trend) != 1 || resp.Trend[0].ProjectCount != 50 || resp.Trend[0].AmountSumCNY != 12000000.12 {
 		t.Fatalf("unexpected trend point: %+v", resp.Trend)
@@ -566,5 +579,13 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	respRawCount, err := an2.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{NoticeType: "award"}, DedupMode: api.PublicDedupModeRaw})
 	if err != nil || respRawCount.TotalNotices != 16921 {
 		t.Fatalf("expected raw TotalNotices=16921, got %d (err=%v)", respRawCount.TotalNotices, err)
+	}
+
+	// Wave 17C-2: verify convertBrandAnalyticsBuckets supports both nested brand_entries and legacy flat buckets fallback.
+	legacyBrands := convertBrandAnalyticsBuckets(&rawBrandAgg{
+		Buckets: []rawAnalyticsBucket{{Key: "华为", DocCount: 3}},
+	})
+	if len(legacyBrands) != 1 || legacyBrands[0].Value != "华为" || legacyBrands[0].NoticeCount != 3 {
+		t.Fatalf("expected legacy flat brand fallback, got %+v", legacyBrands)
 	}
 }

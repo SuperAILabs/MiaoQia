@@ -3728,3 +3728,35 @@ func TestWave17C1WinnerHoistCap10AndSplitBuyerMatching(t *testing.T) {
 		t.Fatalf("expected queried secondary buyer hoisted in summary.Buyer, got %q", aliasHoistHit.Summary.Buyer)
 	}
 }
+
+func TestWave17C2BrandEntriesMutationValidation(t *testing.T) {
+	aw := 8000000.0
+	neg := -1.0
+	if !validMutationBrandEntries([]searchapi.PublicBrandEntry{
+		{Brand: "迈瑞", AttributionBasis: "item", AwardAmountCNY: &aw, EffectiveAmountCNY: &aw},
+	}) {
+		t.Fatal("expected valid brand_entries to pass")
+	}
+	if validMutationBrandEntries([]searchapi.PublicBrandEntry{
+		{Brand: " ", AttributionBasis: "item"},
+	}) {
+		t.Fatal("expected empty brand rejected")
+	}
+	if validMutationBrandEntries([]searchapi.PublicBrandEntry{
+		{Brand: "迈瑞", AttributionBasis: "bogus"},
+	}) {
+		t.Fatal("expected invalid attribution_basis rejected")
+	}
+	if validMutationBrandEntries([]searchapi.PublicBrandEntry{
+		{Brand: "迈瑞", AttributionBasis: "item", AwardAmountCNY: &neg},
+	}) {
+		t.Fatal("expected negative amount rejected")
+	}
+	tooMany := make([]searchapi.PublicBrandEntry, 17)
+	for i := range tooMany {
+		tooMany[i] = searchapi.PublicBrandEntry{Brand: "迈瑞", AttributionBasis: "equal_split"}
+	}
+	if validMutationBrandEntries(tooMany) {
+		t.Fatal("expected >16 brand_entries rejected")
+	}
+}

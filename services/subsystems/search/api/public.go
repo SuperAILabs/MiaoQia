@@ -234,6 +234,17 @@ type PublicBidEntry struct {
 	PriceKind  string   `json:"price_kind,omitempty"`
 }
 
+// PublicBrandEntry represents a per-brand attributed amount row indexed in OpenSearch.
+type PublicBrandEntry struct {
+	Brand                   string   `json:"brand"`
+	AttributionBasis        string   `json:"attribution_basis,omitempty"`
+	BudgetCNY               *float64 `json:"budget_cny,omitempty"`
+	MaxPriceCNY             *float64 `json:"max_price_cny,omitempty"`
+	AwardAmountCNY          *float64 `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY      *float64 `json:"effective_amount_cny,omitempty"`
+	CandidateRank1AmountCNY *float64 `json:"candidate_rank1_amount_cny,omitempty"`
+}
+
 type PublicAnalyticsInterval string
 
 const (

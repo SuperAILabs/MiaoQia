@@ -10,7 +10,7 @@ from miaoqia.evidence.api import Unbound
 from miaoqia.evidence.api.chunks import MAX_NOTICE_CHUNKS
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, PreparedResponse, Problem, closed
-from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, extract_brands_from_text, strip_cjk_inner_spaces
+from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, extract_brands_from_text, owner_brands_for_org, strip_cjk_inner_spaces
 from miaoqia.sdk.fingerprint import dice_3gram, region_compatible
 
 from ..api import Basis
@@ -20,6 +20,7 @@ _NOTICE_ID = re.compile(r"ntc_[0-9A-HJKMNP-TV-Z]{26}")
 _ORG_ID = re.compile(r"org_[0-9A-HJKMNP-TV-Z]{26}")
 _USCC_ID = re.compile(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}")
 _EVIDENCE_ID = re.compile(r"ev_[A-Za-z0-9_-]{1,128}")
+_STRICT_EV_ID = re.compile(r"ev_[0-9A-HJKMNP-TV-Z]{26}")
 _INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", re.ASCII | re.IGNORECASE)
 _MAX_INT64 = (1 << 63) - 1
 _MAX_RIGHTS_INPUTS = 64
@@ -1274,6 +1275,63 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         }
         if uscc_val is not None:
             payload["uscc"] = uscc_val
+            uscc_ev: str | None = None
+            if reg_read is not None:
+                cand_ev = reg_read.organization.fields[1].evidence_ref
+                if isinstance(cand_ev, str) and _STRICT_EV_ID.fullmatch(cand_ev):
+                    uscc_ev = cand_ev
+            if uscc_ev is None:
+                for m in sorted(
+                    verified_mentions,
+                    key=lambda item: (item.observed_at, item.recorded_at, item.fact_id),
+                    reverse=True,
+                ):
+                    fmeta = fact_map.get(m.fact_id) or {}
+                    ev_map = fmeta.get("_uscc_evidence_refs")
+                    cand_ev = ev_map.get(uscc_val) if isinstance(ev_map, dict) else None
+                    if isinstance(cand_ev, str) and _STRICT_EV_ID.fullmatch(cand_ev):
+                        uscc_ev = cand_ev
+                        break
+                    if getattr(m, "uscc", None) == uscc_val and isinstance(m.evidence_ref, str) and _STRICT_EV_ID.fullmatch(m.evidence_ref):
+                        uscc_ev = m.evidence_ref
+                        break
+            if (
+                uscc_ev is None
+                and profile is not None
+                and profile.uscc == uscc_val
+                and admitted_profile_sources
+                and org_profiles is not None
+            ):
+                try:
+                    uscc_ms, _ = org_profiles.profile_mentions(
+                        profile,
+                        allowed_sources=frozenset(admitted_profile_sources),
+                        recorded_cutoff=cutoff,
+                        limit=1,
+                        deadline=deadline,
+                    )
+                except (ValueError, TypeError):
+                    uscc_ms = []
+                if uscc_ms:
+                    um = uscc_ms[0]
+                    try:
+                        um_map = facts.org_mention_facts_batch(
+                            [(um.fact_id, um.fact_version)],
+                            allowed_sources=frozenset(admitted_profile_sources),
+                            recorded_cutoff=cutoff,
+                            deadline=deadline,
+                        )
+                    except (ValueError, TypeError):
+                        um_map = {}
+                    if um.fact_id in um_map:
+                        ev_map = um_map[um.fact_id].get("_uscc_evidence_refs")
+                        cand_ev = ev_map.get(uscc_val) if isinstance(ev_map, dict) else None
+                        if isinstance(cand_ev, str) and _STRICT_EV_ID.fullmatch(cand_ev):
+                            uscc_ev = cand_ev
+                        elif getattr(um, "uscc", None) == uscc_val and isinstance(um.evidence_ref, str) and _STRICT_EV_ID.fullmatch(um.evidence_ref):
+                            uscc_ev = um.evidence_ref
+            if uscc_ev is not None:
+                payload["uscc_evidence_ref"] = uscc_ev
         if as_of_iso := _isoformat_utc(as_of_dt):
             payload["as_of"] = as_of_iso
 
@@ -1388,13 +1446,19 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     deadline=deadline,
                 )
 
+            owner_brands = owner_brands_for_org(display_name)
             brand_acc: dict[str, dict] = {}
             seen_notice_brand: set[tuple[str, str]] = set()
+            direct_fact_ids: set[str] = set()
             for m in eligible_brand_mentions:
                 fmeta = fact_map[m.fact_id]
                 latest_ts = fmeta.get("published_at") or _isoformat_utc(m.observed_at)
                 eff_brands = _mention_brands(m, fmeta, pp_tender_brands)
+                if not eff_brands and owner_brands and m.role in _WON_HISTORY_ROLES:
+                    eff_brands = owner_brands
                 for brand in eff_brands:
+                    if brand in owner_brands:
+                        direct_fact_ids.add(m.fact_id)
                     if (m.fact_id, brand) in seen_notice_brand:
                         continue
                     seen_notice_brand.add((m.fact_id, brand))
@@ -1403,6 +1467,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         brand_acc[brand] = {
                             "brand": brand,
                             "notice_count": 1,
+                            "direct_notice_count": 1,
+                            "channel_notice_count": 0,
+                            "attribution_mode": "direct",
                             "latest_at": latest_ts,
                             "sample_notice_id": m.fact_id,
                             "sample_evidence_ref": m.evidence_ref,
@@ -1410,6 +1477,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         }
                     else:
                         rec["notice_count"] += 1
+                        rec["direct_notice_count"] += 1
                         for c_code in fmeta.get("categories") or ():
                             if c_code not in rec["categories"]:
                                 rec["categories"].append(c_code)
@@ -1417,6 +1485,82 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             rec["latest_at"] = latest_ts
                             rec["sample_notice_id"] = m.fact_id
                             rec["sample_evidence_ref"] = m.evidence_ref
+            if owner_brands and cutoff is None and hasattr(facts, "brand_channel_summary"):
+                raw_ch_rows = facts.brand_channel_summary(
+                    owner_brands,
+                    exclude_fact_ids=sorted(direct_fact_ids),
+                    deadline=deadline,
+                )
+                ch_sources = {
+                    r["source_id"]
+                    for r in raw_ch_rows
+                    if isinstance(r.get("source_id"), str) and r["source_id"]
+                }
+                if requested_approved is not None:
+                    ch_sources &= requested_approved
+                new_ch_sources = {s for s in ch_sources if s not in admit_cache}
+                if new_ch_sources:
+                    ch_admit, ch_confirms = _admit_sources_batched(
+                        _GET_ORGANIZATION_DOSSIER,
+                        new_ch_sources,
+                        deadline,
+                        current_verified=True,
+                    )
+                    admit_cache.update(ch_admit)
+                    extra_confirms.extend(ch_confirms)
+                    confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+                admitted_channel_sources: set[str] = set()
+                for row in raw_ch_rows:
+                    sid = row.get("source_id")
+                    if not isinstance(sid, str) or admit_cache.get(sid) is not True:
+                        continue
+                    if requested_approved is not None and sid not in requested_approved:
+                        continue
+                    brand = row.get("brand")
+                    sample_nid = row.get("sample_notice_id")
+                    sample_ev = row.get("sample_evidence_ref")
+                    ch_cnt = int(row.get("notice_count") or 0)
+                    raw_ts = row.get("latest_at")
+                    ch_ts = _isoformat_utc(raw_ts) if isinstance(raw_ts, datetime) else (str(raw_ts) if raw_ts else "")
+                    if (
+                        not isinstance(brand, str)
+                        or not brand
+                        or ch_cnt <= 0
+                        or not isinstance(sample_nid, str)
+                        or not isinstance(sample_ev, str)
+                        or not _STRICT_EV_ID.fullmatch(sample_ev)
+                        or not ch_ts
+                    ):
+                        continue
+                    admitted_channel_sources.add(sid)
+                    rec = brand_acc.get(brand)
+                    if rec is None:
+                        brand_acc[brand] = {
+                            "brand": brand,
+                            "notice_count": ch_cnt,
+                            "direct_notice_count": 0,
+                            "channel_notice_count": ch_cnt,
+                            "attribution_mode": "oem_channel",
+                            "latest_at": ch_ts,
+                            "sample_notice_id": sample_nid,
+                            "sample_evidence_ref": sample_ev,
+                            "categories": list(row.get("categories") or ()),
+                        }
+                    else:
+                        rec["channel_notice_count"] += ch_cnt
+                        rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
+                        rec["attribution_mode"] = "direct_and_channel" if rec["direct_notice_count"] > 0 else "oem_channel"
+                        for c_code in row.get("categories") or ():
+                            if c_code not in rec["categories"]:
+                                rec["categories"].append(c_code)
+                        if ch_ts > rec["latest_at"]:
+                            rec["latest_at"] = ch_ts
+                            rec["sample_notice_id"] = sample_nid
+                            rec["sample_evidence_ref"] = sample_ev
+                if admitted_channel_sources:
+                    payload["rights_tags"] = sorted(
+                        {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
+                    )
             brands_out = sorted(
                 brand_acc.values(),
                 key=lambda b: (-b["notice_count"], b["brand"]),
@@ -1489,6 +1633,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             consortium_award_cny = round(
                 sum(
                     float(it["award_amount_cny"])
+                    for it in deduped_won_items
+                    if isinstance(it.get("award_amount_cny"), (int, float)) and it.get("is_consortium")
+                ),
+                2,
+            )
+            consortium_award_pro_rata_cny = round(
+                sum(
+                    float(it["award_amount_cny"]) / max(2, int(it.get("consortium_member_count") or 2))
                     for it in deduped_won_items
                     if isinstance(it.get("award_amount_cny"), (int, float)) and it.get("is_consortium")
                 ),
@@ -1567,6 +1719,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 "total_award_cny": total_award,
                 "solo_award_cny": solo_award_cny,
                 "consortium_award_cny": consortium_award_cny,
+                "consortium_award_pro_rata_cny": consortium_award_pro_rata_cny,
+                "consortium_attribution_mode": "full_contract_value",
                 "total_budget_cny": round(total_budget, 2),
                 "roles_breakdown": {r: len(cids) for r, cids in sorted(role_clusters.items())},
                 "top_regions": [k for k, _ in sorted(reg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],

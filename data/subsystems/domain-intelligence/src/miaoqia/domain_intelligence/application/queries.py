@@ -38,6 +38,105 @@ from ..domain.notice_projection import (
 from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
 
+_STRICT_EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+def _record_org_uscc_ev(org: object, dst: dict[str, str]) -> None:
+    if not isinstance(org, dict):
+        return
+    uscc = org.get("uscc")
+    if not isinstance(uscc, str) or not uscc.strip():
+        return
+    uscc_clean = uscc.strip().upper()
+    u_prov = org.get("uscc_prov")
+    ev = u_prov.get("evidence_ref") if isinstance(u_prov, dict) else None
+    if not (isinstance(ev, str) and _STRICT_EV_ID_RE.fullmatch(ev)):
+        prov = org.get("prov")
+        ev = prov.get("evidence_ref") if isinstance(prov, dict) else None
+    if isinstance(ev, str) and _STRICT_EV_ID_RE.fullmatch(ev):
+        dst.setdefault(uscc_clean, ev)
+
+
+def _prov_ev_ref(obj: object) -> str | None:
+    if not isinstance(obj, dict):
+        return None
+    prov = obj.get("prov")
+    if not isinstance(prov, dict):
+        return None
+    ev = prov.get("evidence_ref")
+    if isinstance(ev, str) and _STRICT_EV_ID_RE.fullmatch(ev):
+        return ev
+    return None
+
+
+def _item_matches_brand(item: dict, brand: str, *, is_medical: bool) -> bool:
+    for key in ("brand", "brand_required", "model", "model_required", "name"):
+        val_obj = item.get(key)
+        raw = val_obj.get("value") if isinstance(val_obj, dict) else None
+        if isinstance(raw, str) and raw.strip():
+            if brand.lower() in raw.lower():
+                return True
+            if _canon.classify_brand(raw, is_medical=is_medical).canonical == brand:
+                return True
+            if brand in _canon.extract_brands_from_text(raw, is_medical=is_medical, strong_only=False):
+                return True
+    mfr = item.get("manufacturer")
+    if isinstance(mfr, dict) and isinstance(mfr.get("name_raw"), str):
+        raw_m = mfr["name_raw"]
+        if brand.lower() in raw_m.lower() or brand in _canon.extract_brands_from_text(raw_m, is_medical=is_medical, strong_only=False):
+            return True
+    return False
+
+
+def _extract_brand_sample_evidence_ref(fact: dict, brand: str) -> str | None:
+    if not isinstance(fact, dict):
+        return None
+    is_med = any(
+        isinstance(sc, dict) and isinstance(sc.get("category"), dict) and sc["category"].get("code") == "medical_equipment"
+        for sc in (fact.get("subject_categories") or ())
+    )
+    lots = fact.get("lots") if isinstance(fact.get("lots"), list) else []
+    candidate_items: list[dict] = []
+    for lot in lots:
+        if not isinstance(lot, dict):
+            continue
+        for key in ("bid_results", "winners"):
+            for br in lot.get(key) or ():
+                if isinstance(br, dict):
+                    for ai in br.get("awarded_items") or ():
+                        if isinstance(ai, dict):
+                            candidate_items.append(ai)
+        for it in lot.get("items") or ():
+            if isinstance(it, dict):
+                candidate_items.append(it)
+    ctr = fact.get("contract")
+    if isinstance(ctr, dict):
+        for ci in ctr.get("items") or ():
+            if isinstance(ci, dict):
+                candidate_items.append(ci)
+
+    for it in candidate_items:
+        if not _item_matches_brand(it, brand, is_medical=is_med):
+            continue
+        for k in ("brand", "brand_required", "manufacturer", "model", "model_required", "name"):
+            if ev := _prov_ev_ref(it.get(k)):
+                return ev
+
+    for k in ("title", "buyer"):
+        if ev := _prov_ev_ref(fact.get(k)):
+            return ev
+    if isinstance(ctr, dict):
+        if ev := _prov_ev_ref(ctr.get("supplier")):
+            return ev
+    for lot in lots:
+        if not isinstance(lot, dict):
+            continue
+        for br in lot.get("bid_results") or ():
+            if isinstance(br, dict):
+                if ev := _prov_ev_ref(br.get("bidder")):
+                    return ev
+    return None
+
 
 class Queries:
     def __init__(self, database: db.Database, allowed: Callable[[tuple[str, ...], str], bool] | None = None, *, authorize=None, provenance=None):
@@ -1133,6 +1232,11 @@ class Queries:
 
             br_meta: dict[str, dict] = {}
             notice_winner_count = 0
+            uscc_ev_refs: dict[str, str] = {}
+            for top_org_key in ("buyer", "agency", "project_owner", "single_source_supplier"):
+                _record_org_uscc_ev(fact.get(top_org_key), uscc_ev_refs)
+            if isinstance(fact.get("contract"), dict):
+                _record_org_uscc_ev(fact["contract"].get("supplier"), uscc_ev_refs)
             is_medical = "medical_equipment" in (extracted.get("categories") or ())
             raw_lots = fact.get("lots")
             if isinstance(raw_lots, list):
@@ -1146,6 +1250,10 @@ class Queries:
                     for b_idx, br in enumerate(brs):
                         if not isinstance(br, dict):
                             continue
+                        _record_org_uscc_ev(br.get("bidder"), uscc_ev_refs)
+                        if isinstance(br.get("consortium_members"), list):
+                            for cm in br["consortium_members"]:
+                                _record_org_uscc_ev(cm, uscc_ev_refs)
                         b_stage = br.get("stage")
                         b_is_win = br.get("is_winner")
                         b_rk = br.get("result_kind")
@@ -1212,6 +1320,8 @@ class Queries:
             buyer_obj = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
             item["_buyer_norm"] = normalize_buyer_equiv_name(buyer_obj.get("name_raw"))
             item["_core_title"] = normalize_core_title(item["title"])
+            if uscc_ev_refs:
+                item["_uscc_evidence_refs"] = uscc_ev_refs
             out[fid] = item
         return out
 
@@ -1442,4 +1552,131 @@ class Queries:
             if brand in matched_alias_by_brand and matched_alias_by_brand[brand] != entry["brand"]:
                 entry["matched_alias"] = matched_alias_by_brand[brand]
             out.append(entry)
+        return out
+
+    def brand_channel_summary(
+        self,
+        brands: list[str] | tuple[str, ...],
+        *,
+        exclude_fact_ids: list[str] | tuple[str, ...] = (),
+        deadline=None,
+    ) -> list[dict]:
+        """Aggregate channel award/contract/single-source notices for canonical OEM owner brands."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("未装配来源权利判定或缺少用途")
+
+        brand_list: list[str] = []
+        seen_brands: set[str] = set()
+        for raw_b in brands:
+            if isinstance(raw_b, str) and raw_b.strip():
+                clean_b = raw_b.strip()
+                if clean_b not in seen_brands:
+                    seen_brands.add(clean_b)
+                    brand_list.append(clean_b)
+                    if len(brand_list) >= 16:
+                        break
+        if not brand_list:
+            return []
+
+        excl_ids = [fid for fid in dict.fromkeys(exclude_fact_ids) if isinstance(fid, str) and fid.startswith("ntc_")]
+        excl_sql = "AND NOT (c.fact_id = ANY(CAST(:exclude_ids AS text[])))" if excl_ids else ""
+        params: dict = {"brands": brand_list}
+        if excl_ids:
+            params["exclude_ids"] = excl_ids
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_brands_col = conn.execute(
+                text("""
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'dom_proc_notices_current'
+                      AND column_name = 'brands'
+                """)
+            ).scalar_one_or_none()
+            if has_brands_col is None:
+                return []
+            rows = conn.execute(
+                text(f"""
+                    SELECT
+                        b.brand AS brand,
+                        c.source_id AS source_id,
+                        count(DISTINCT c.fact_id)::bigint AS notice_count,
+                        max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
+                        (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
+                        jsonb_agg(c.categories) AS cat_lists
+                    FROM dom_proc_notices_current c
+                    JOIN dom_facts df ON df.id = c.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
+                    WHERE c.brands && CAST(:brands AS text[])
+                      AND b.brand = ANY(CAST(:brands AS text[]))
+                      AND c.notice_type IN ('award', 'contract', 'single_source')
+                      AND df.info_domain = 'INF-PROC'
+                      AND df.object_type = 'tendering.notice'
+                      AND dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                      {excl_sql}
+                    GROUP BY b.brand, c.source_id
+                    ORDER BY notice_count DESC, b.brand ASC, c.source_id ASC
+                """),
+                params,
+            ).mappings().all()
+
+            sample_ids = sorted({
+                r["sample_notice_id"]
+                for r in rows
+                if isinstance(r["sample_notice_id"], str) and r["sample_notice_id"].startswith("ntc_")
+            })
+            fact_contents: dict[str, dict] = {}
+            if sample_ids:
+                s_rows = conn.execute(
+                    text("""
+                        SELECT df.id AS fact_id, dv.content AS content
+                        FROM dom_facts df
+                        JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                        WHERE df.id = ANY(CAST(:ids AS text[]))
+                          AND df.info_domain = 'INF-PROC'
+                          AND df.object_type = 'tendering.notice'
+                          AND dv.content->>'classification' = 'public'
+                          AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                    """),
+                    {"ids": sample_ids},
+                ).mappings().all()
+                for sr in s_rows:
+                    if isinstance(sr["fact_id"], str) and isinstance(sr["content"], dict):
+                        fact_contents[sr["fact_id"]] = sr["content"]
+
+        out: list[dict] = []
+        for row in rows:
+            brand = row["brand"]
+            sample_id = row["sample_notice_id"]
+            if not isinstance(brand, str) or not brand.strip() or not isinstance(sample_id, str):
+                continue
+            sample_ev = _extract_brand_sample_evidence_ref(fact_contents.get(sample_id) or {}, brand.strip())
+            if not sample_ev:
+                continue
+            cats: list[str] = []
+            seen_cats: set[str] = set()
+            for cat_arr in row["cat_lists"] or ():
+                if isinstance(cat_arr, list):
+                    for c_code in cat_arr:
+                        if isinstance(c_code, str) and c_code.strip() and c_code not in seen_cats:
+                            seen_cats.add(c_code)
+                            cats.append(c_code.strip())
+                            if len(cats) >= 32:
+                                break
+                if len(cats) >= 32:
+                    break
+            out.append({
+                "brand": brand.strip()[:128],
+                "source_id": row["source_id"],
+                "notice_count": int(row["notice_count"] or 0),
+                "latest_at": row["latest_at"],
+                "sample_notice_id": sample_id,
+                "sample_evidence_ref": sample_ev,
+                "categories": cats,
+            })
         return out

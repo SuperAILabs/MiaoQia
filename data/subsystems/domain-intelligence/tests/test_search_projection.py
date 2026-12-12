@@ -2844,3 +2844,126 @@ def test_wave17a_amount_outliers_emall_taxonomy_and_region_hints():
     assert jcur["buyer_name"] == "成都天投健康产业投资有限公司"
 
 
+def test_wave17c2_brand_entries_3_tier_attribution_and_caps():
+    """Wave 17C-2: brand_entries attributes amounts via item -> bid_result/lot -> equal_split without inflation."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    # Tier 1 (item-level): 迈瑞 = 1 * 8,000,000, GE = 2 * 1,000,000 (total 10,000,000)
+    tier1_fact = {
+        "id": "ntc_01W17C20000000000000000001",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医院医疗设备采购中标结果公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "award_amount": {"value": "10000000", "currency": "CNY"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "price": {"value": "10000000", "currency": "CNY"},
+                "bidder": {"name_raw": "某医疗代理有限公司"},
+                "awarded_items": [
+                    {
+                        "name": {"value": "迈瑞超声诊断仪"},
+                        "brand": {"value": "迈瑞"},
+                        "quantity": {"value": "1"},
+                        "unit_price": {"value": "8000000", "currency": "CNY"},
+                    },
+                    {
+                        "name": {"value": "GE监护仪"},
+                        "brand": {"value": "GE"},
+                        "quantity": {"value": "2"},
+                        "unit_price": {"value": "1000000", "currency": "CNY"},
+                    },
+                ],
+            }],
+        }],
+    }
+    m1 = extract_search_metadata_fields(tier1_fact)
+    by_b1 = {e["brand"]: e for e in m1["brand_entries"]}
+    assert by_b1["迈瑞"]["attribution_basis"] == "item"
+    assert by_b1["迈瑞"]["award_amount_cny"] == 8000000.0
+    assert by_b1["迈瑞"]["effective_amount_cny"] == 8000000.0
+    assert by_b1["GE"]["award_amount_cny"] == 2000000.0
+
+    # Tier 2 (bid_result/lot-level): no unit_price, two lots/winners with distinct prices & brands
+    tier2_fact = {
+        "id": "ntc_01W17C20000000000000000002",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医院影像设备分包采购中标公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "7000000", "currency": "CNY"},
+                    "bidder": {"name_raw": "经销商甲有限公司"},
+                    "awarded_items": [{"name": {"value": "3.0T磁共振"}, "brand": {"value": "联影"}}],
+                }],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "3000000", "currency": "CNY"},
+                    "bidder": {"name_raw": "经销商乙有限公司"},
+                    "awarded_items": [{"name": {"value": "螺旋CT"}, "brand": {"value": "西门子"}}],
+                }],
+            },
+        ],
+    }
+    m2 = extract_search_metadata_fields(tier2_fact)
+    by_b2 = {e["brand"]: e for e in m2["brand_entries"]}
+    assert by_b2["联影"]["attribution_basis"] == "bid_result"
+    assert by_b2["联影"]["award_amount_cny"] == 7000000.0
+    assert by_b2["西门子"]["award_amount_cny"] == 3000000.0
+
+    # Tier 1 >1.05x overflow guard falls back cleanly to Tier 3 equal_split
+    overflow_fact = {
+        "id": "ntc_01W17C20000000000000000003",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医院迈瑞与飞利浦设备采购中标公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "award_amount": {"value": "1000000", "currency": "CNY"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "某代理有限公司"},
+                "awarded_items": [{
+                    "name": {"value": "迈瑞彩超"},
+                    "brand": {"value": "迈瑞"},
+                    "quantity": {"value": "5"},
+                    "unit_price": {"value": "800000", "currency": "CNY"},
+                }],
+            }],
+        }],
+    }
+    m3 = extract_search_metadata_fields(overflow_fact)
+    by_b3 = {e["brand"]: e for e in m3["brand_entries"]}
+    assert by_b3["迈瑞"]["attribution_basis"] == "equal_split"
+    assert by_b3["迈瑞"]["award_amount_cny"] == 500000.0
+    assert by_b3["飞利浦"]["award_amount_cny"] == 500000.0
+
+    # Unpriced brand notice still emits brand_entries so nested counts never drop unpriced docs
+    unpriced_fact = {
+        "id": "ntc_01W17C20000000000000000004",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "华为交换机采购招标公告"},
+    }
+    m4 = extract_search_metadata_fields(unpriced_fact)
+    assert m4["brand_entries"] == [{"brand": "华为", "attribution_basis": "equal_split"}]
+
+
+

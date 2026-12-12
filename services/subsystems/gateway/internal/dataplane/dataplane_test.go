@@ -2194,6 +2194,100 @@ func TestWave17C1CleanOrgDisplayFieldsWithoutMutatingRawOrExtraRPCs(t *testing.T
 	}
 }
 
+func TestWave17C2OrganizationDossierAttributionProRataUSCCEvAndSectionAvailability(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_w17c2")
+	orgID := "org_01W17C20000000000000000001"
+	f.orgEnabled = true
+	f.orgDossiers = map[string]func(map[string]any) (int, any){
+		orgID: func(body map[string]any) (int, any) {
+			sec, _ := body["section"].(string)
+			resp := map[string]any{
+				"basis":              body["basis"],
+				"org_id":             orgID,
+				"requested_org_id":   orgID,
+				"name":               "上海联影医疗科技股份有限公司",
+				"uscc":               "913101145852509248",
+				"uscc_evidence_ref":  "ev_01W17C20000000000000000002",
+				"identity_basis":     "uscc",
+				"registry_confirmed": false,
+				"source_coverage":    "public_procurement_notice",
+				"rights_tags":        []string{"public:shanghai-zfcg", "public:zhejiang-zcy"},
+			}
+			switch sec {
+			case "supplied_brands":
+				resp["supplied_brands"] = []any{
+					map[string]any{
+						"brand":                "联影",
+						"notice_count":         5,
+						"direct_notice_count":  2,
+						"channel_notice_count": 3,
+						"attribution_mode":     "direct_and_channel",
+						"latest_at":            t2.Format(time.RFC3339),
+						"sample_notice_id":     ntc1,
+						"sample_evidence_ref":  "ev_01JAAAAAAAAAAAAAAAAAAAAAAA",
+						"categories":           []string{"medical_equipment"},
+					},
+				}
+			case "statistics":
+				resp["statistics"] = map[string]any{
+					"mention_count":                 4,
+					"distinct_notice_count":         3,
+					"award_count":                   2,
+					"buyer_count":                   0,
+					"agency_count":                  0,
+					"candidate_count":               0,
+					"supplier_count":                0,
+					"total_award_cny":               57860000.0,
+					"solo_award_cny":                47860000.0,
+					"consortium_award_cny":          10000000.0,
+					"consortium_award_pro_rata_cny": 5000000.0,
+					"consortium_attribution_mode":   "full_contract_value",
+					"total_budget_cny":              0.0,
+					"roles_breakdown":               map[string]any{"winner": 2},
+					"top_regions":                   []string{"310000"},
+					"top_categories":                []string{"medical_equipment"},
+				}
+			}
+			return 200, resp
+		},
+	}
+
+	obj := api.Object{ID: orgID, Type: "organization", InfoDomain: "INF-ENTREG"}
+	sbSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "supplied_brands", Basis: current, Limit: 20})
+	if err != nil || len(sbSec.Items) != 1 {
+		t.Fatalf("supplied_brands failed: %+v err=%v", sbSec, err)
+	}
+	if sbSec.Items[0]["attribution_mode"] != "direct_and_channel" ||
+		sbSec.Items[0]["direct_notice_count"] != int64(2) ||
+		sbSec.Items[0]["channel_notice_count"] != int64(3) {
+		t.Fatalf("unexpected supplied_brands attribution fields: %+v", sbSec.Items[0])
+	}
+
+	stSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "statistics", Basis: current, Limit: 20})
+	if err != nil || len(stSec.Items) != 1 {
+		t.Fatalf("statistics failed: %+v err=%v", stSec, err)
+	}
+	stItem := stSec.Items[0]
+	if stItem["consortium_award_pro_rata_cny"] != 5000000.0 ||
+		stItem["consortium_attribution_mode"] != "full_contract_value" ||
+		stItem["uscc_evidence_ref"] != "ev_01W17C20000000000000000002" {
+		t.Fatalf("unexpected statistics Wave 17C-2 fields: %+v", stItem)
+	}
+	avail, _ := stItem["section_availability"].(map[string]string)
+	if avail["registration"] != "not_connected" || avail["credit"] != "not_connected" || avail["supplied_brands"] != "available" {
+		t.Fatalf("unexpected section_availability: %+v", avail)
+	}
+
+	// registration/people/credit stay honestly not_connected when registry_confirmed=false
+	for _, secName := range []string{"registration", "people", "credit"} {
+		r, rErr := p.Section(ctx, api.SectionRequest{Object: obj, Section: secName, Basis: current, Limit: 20})
+		if rErr != nil || r.Status != "not_connected" {
+			t.Fatalf("expected not_connected for %s, got %+v err=%v", secName, r, rErr)
+		}
+	}
+}
+
 func anyToStrings(raw any) []string {
 	arr, _ := raw.([]any)
 	out := make([]string, 0, len(arr))

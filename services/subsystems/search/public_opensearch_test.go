@@ -541,3 +541,30 @@ func TestWave17C1MultiBuyerDocumentJSONArrayAndSingleBuyerScalar(t *testing.T) {
 		t.Fatalf("expected fallback split JSON array buyer, got %s", rawSplit)
 	}
 }
+
+func TestWave17C2BrandEntriesMappingAndSerialization(t *testing.T) {
+	aw1 := 8000000.0
+	aw2 := 2000000.0
+	ref := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01W17C200000000000000001", Version: "1"}
+	mut := PublicMutation{
+		Ref:      ref,
+		Revision: 1,
+		Brands:   []string{"迈瑞", "GE"},
+		BrandEntries: []api.PublicBrandEntry{
+			{Brand: "迈瑞", AttributionBasis: "item", AwardAmountCNY: &aw1, EffectiveAmountCNY: &aw1},
+			{Brand: "GE", AttributionBasis: "item", AwardAmountCNY: &aw2, EffectiveAmountCNY: &aw2},
+		},
+		Title: "Brand Entries Serialization Test",
+	}
+	doc, err := mut.document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"brand_entries":[{"brand":"迈瑞","attribution_basis":"item"`) {
+		t.Fatalf("expected brand_entries in serialized OpenSearch doc, got %s", raw)
+	}
+}

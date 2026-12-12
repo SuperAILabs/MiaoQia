@@ -301,6 +301,31 @@ func validMutationBidEntries(entries []searchapi.PublicBidEntry) bool {
 	return true
 }
 
+func validMutationBrandEntries(entries []searchapi.PublicBrandEntry) bool {
+	if len(entries) > 16 {
+		return false
+	}
+	for _, entry := range entries {
+		b := strings.TrimSpace(entry.Brand)
+		if b == "" || len(b) > 256 {
+			return false
+		}
+		switch entry.AttributionBasis {
+		case "", "item", "bid_result", "equal_split":
+		default:
+			return false
+		}
+		if !validMutationAmount(entry.BudgetCNY) ||
+			!validMutationAmount(entry.MaxPriceCNY) ||
+			!validMutationAmount(entry.AwardAmountCNY) ||
+			!validMutationAmount(entry.EffectiveAmountCNY) ||
+			!validMutationAmount(entry.CandidateRank1AmountCNY) {
+			return false
+		}
+	}
+	return true
+}
+
 func validMutationDedupRoles(roles []string) bool {
 	if len(roles) > 8 {
 		return false
@@ -357,7 +382,8 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			LotNames                []string                `json:"lot_names"`
 			ItemNames               []string                `json:"item_names"`
 			ItemSpecs               []string                `json:"item_specs"`
-			Brands                  []string                `json:"brands"`
+			Brands                  []string                     `json:"brands"`
+			BrandEntries            []searchapi.PublicBrandEntry `json:"brand_entries"`
 			Requirements            []string                `json:"requirements"`
 			Scopes                  []string                `json:"scopes"`
 			SMEPolicies             []string                `json:"sme_policies"`
@@ -413,7 +439,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			row.Buyer != "" || row.Agency != "" || row.ProjectOwner != "" ||
 			len(row.Winners) != 0 || len(row.Candidates) != 0 || len(row.Rank1Candidates) != 0 || len(row.BidEntries) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
 			len(row.LotNames) != 0 || len(row.ItemNames) != 0 || len(row.ItemSpecs) != 0 ||
-			len(row.Brands) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
+			len(row.Brands) != 0 || len(row.BrandEntries) != 0 || len(row.Requirements) != 0 || len(row.Scopes) != 0 ||
 			len(row.SMEPolicies) != 0 || len(row.EvaluationMethods) != 0 ||
 			len(row.SemanticTags) != 0 || len(row.SearchKeywords) != 0 || len(row.FlexibleAttributes) != 0 || row.DecisionBrief != "" ||
 			row.ConsortiumAllowed != nil || row.AuthorizationRequired != nil || row.SMEReserved != nil ||
@@ -424,7 +450,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			row.Revision < 1 || row.Withdrawn == nil ||
 			(!*row.Withdrawn && !validMutationSourceIDs(row.SourceIDs)) ||
 			(*row.Withdrawn && len(row.SourceIDs) != 0) ||
-			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 || len(row.Rank1Candidates) > 32 || !validMutationBidEntries(row.BidEntries) ||
+			len(row.Identifiers) > 65 || len(row.Categories) > 64 || len(row.Winners) > 64 || len(row.Candidates) > 64 || len(row.Rank1Candidates) > 32 || !validMutationBidEntries(row.BidEntries) || !validMutationBrandEntries(row.BrandEntries) ||
 			len(row.ProjectID) > 128 || len(row.ProjectGroupKey) > 128 || len(row.ProjectStage) > 64 ||
 			(row.ClusterID != "" && !publicClusterID.MatchString(row.ClusterID)) || !validMutationDedupRoles(row.DedupRoles) ||
 			(row.ProjectNoticeCount != nil && *row.ProjectNoticeCount < 1) ||
@@ -481,6 +507,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			ItemNames:               row.ItemNames,
 			ItemSpecs:               row.ItemSpecs,
 			Brands:                  row.Brands,
+			BrandEntries:            row.BrandEntries,
 			Requirements:            row.Requirements,
 			Scopes:                  row.Scopes,
 			SMEPolicies:             row.SMEPolicies,

@@ -773,6 +773,9 @@ components:
         categories:
           type: array
           items: *nonempty
+        attribution_mode: {type: string, enum: [direct, oem_channel, direct_and_channel]}
+        direct_notice_count: {type: integer, format: int64, minimum: 0}
+        channel_notice_count: {type: integer, format: int64, minimum: 0}
         is_consortium: {type: boolean}
         consortium_role: {type: string, enum: [lead, member]}
         consortium_member_count: {type: integer, minimum: 1}
@@ -789,6 +792,9 @@ components:
         categories:
           type: array
           items: *nonempty
+        attribution_mode: {type: string, enum: [direct, oem_channel, direct_and_channel]}
+        direct_notice_count: {type: integer, format: int64, minimum: 0}
+        channel_notice_count: {type: integer, format: int64, minimum: 0}
     OrganizationRegistrationInfo:
       type: object
       additionalProperties: false
@@ -798,6 +804,7 @@ components:
         version: *publicOrgVersion
         name: *nonempty
         uscc: *publicUSCC
+        uscc_evidence_ref: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
         name_evidence_ref: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
         identifier_evidence_ref: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
         source_id: *nonempty
@@ -816,6 +823,8 @@ components:
         total_award_cny: {type: number, minimum: 0}
         solo_award_cny: {type: number, minimum: 0}
         consortium_award_cny: {type: number, minimum: 0}
+        consortium_award_pro_rata_cny: {type: number, minimum: 0}
+        consortium_attribution_mode: {type: string, enum: [full_contract_value]}
         total_budget_cny: {type: number, minimum: 0}
         first_seen_at: {type: string, format: date-time}
         last_seen_at: {type: string, format: date-time}
@@ -839,6 +848,7 @@ components:
         requested_org_id: *publicOrgID
         name: {type: string, minLength: 1, maxLength: 1024}
         uscc: *publicUSCC
+        uscc_evidence_ref: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
         identity_basis: {type: string, enum: [uscc, name_only]}
         registry_confirmed: {type: boolean}
         source_coverage: *nonempty
@@ -866,6 +876,7 @@ components:
         query: {type: string, minLength: 1, maxLength: 256}
         name: {type: string, minLength: 1, maxLength: 256}
         uscc: *publicUSCC
+        uscc_evidence_ref: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
         limit: {type: integer, minimum: 1, maximum: 50}
         approved_sources:
           type: array
@@ -881,6 +892,7 @@ components:
         org_id: *publicOrgID
         name: {type: string, minLength: 1, maxLength: 1024}
         uscc: *publicUSCC
+        uscc_evidence_ref: {type: string, pattern: '^ev_[0-9A-HJKMNP-TV-Z]{26}$'}
         identity_basis: {type: string, enum: [uscc, name_only]}
         registry_confirmed: {type: boolean}
         mention_count: {type: integer, format: int64, minimum: 0}

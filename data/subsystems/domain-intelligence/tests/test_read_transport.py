@@ -2103,3 +2103,297 @@ def test_wave17c1_lookup_organizations_resorts_after_sibling_consolidation_and_p
     assert resp.payload["items"][0]["award_count"] == 11
     assert resp.payload["items"][1]["award_count"] == 11
 
+
+def test_wave17c2_oem_supplied_brands_direct_fallback_consortium_pro_rata_and_uscc_ev():
+    """Wave 17C-2: OEM own-brand direct fallback, fail-closed channel rollup, historical isolation, consortium pro-rata, and USCC ev_* grounding."""
+    import time
+    from miaoqia.domain_intelligence.application.read_transport import routes
+
+    t0 = datetime(2026, 11, 10, 8, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
+    src_direct = "shanghai-zfcg"
+    src_ch_ok = "zhejiang-zcy"
+    src_ch_bad = "unadmitted-portal"
+    org_uih = "org_01W17C20EM0000000000000001"
+    uscc_uih = "913101145852509248"
+    ev_direct = "ev_01W17C20000000000000000001"
+    ev_uscc = "ev_01W17C20000000000000000002"
+    ev_consort = "ev_01W17C20000000000000000003"
+    ev_ch_ok = "ev_01W17C20000000000000000004"
+    ev_ch_bad = "ev_01W17C20000000000000000005"
+    ntc_direct = "ntc_01W17C20000000000000000001"
+    ntc_consort = "ntc_01W17C20000000000000000002"
+    ntc_ch_ok = "ntc_01W17C20000000000000000003"
+    ntc_ch_bad = "ntc_01W17C20000000000000000004"
+
+    p_uih = _FakeOrgProfile(
+        profile_key=f"uscc:{uscc_uih}",
+        identity_basis="uscc",
+        display_name="上海联影医疗科技股份有限公司",
+        name_norm="上海联影医疗科技股份有限公司",
+        uscc=uscc_uih,
+        source_coverage="public_procurement_notice",
+        mention_count=2,
+        award_count=2,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t1,
+        linked_org_id=None,
+        public_org_id=org_uih,
+    )
+    mentions = [
+        _FakeOrgMention(
+            fact_id=ntc_direct, fact_version=1, source_id=src_direct, role="winner",
+            name_raw="上海联影医疗科技股份有限公司", name_norm="上海联影医疗科技股份有限公司",
+            uscc=uscc_uih, evidence_ref=ev_direct, field_path="/lots/0/bid_results/0/bidder",
+            observed_at=t1, recorded_at=t1,
+        ),
+        _FakeOrgMention(
+            fact_id=ntc_consort, fact_version=1, source_id=src_direct, role="winner",
+            name_raw="上海联影医疗科技股份有限公司", name_norm="上海联影医疗科技股份有限公司",
+            uscc=uscc_uih, evidence_ref=ev_consort, field_path="/lots/0/bid_results/0/bidder",
+            observed_at=t0, recorded_at=t0,
+        ),
+    ]
+    fact_meta = {
+        # Title omits brand "联影" intentionally to exercise OEM own-brand direct fallback
+        ntc_direct: {
+            "source_id": src_direct,
+            "recorded_at": t1,
+            "dto": {
+                "title": "某三甲医院5.0T超高场临床科研磁共振系统采购中标结果公告",
+                "notice_type": "award",
+                "published_at": "2026-12-05T08:00:00Z",
+                "procurement_project_id": "pp_01W17C20000000000000000001",
+                "cluster_id": "pcl_w17c2_1",
+                "award_amount_cny": 47860000.0,
+                "effective_amount_cny": 47860000.0,
+                "categories": ["medical_equipment"],
+                "_uscc_evidence_refs": {uscc_uih: ev_uscc},
+                "_bid_results_meta": {
+                    "0:0": {"stage": "award", "is_winner": True, "result_kind": "contract_award", "price_cny": 47860000.0, "is_consortium": False},
+                },
+            },
+        },
+        ntc_consort: {
+            "source_id": src_direct,
+            "recorded_at": t0,
+            "dto": {
+                "title": "某区域影像中心联合体设备采购中标公告",
+                "notice_type": "award",
+                "published_at": "2026-11-10T08:00:00Z",
+                "procurement_project_id": "pp_01W17C20000000000000000002",
+                "cluster_id": "pcl_w17c2_2",
+                "award_amount_cny": 10000000.0,
+                "effective_amount_cny": 10000000.0,
+                "categories": ["medical_equipment"],
+                "_uscc_evidence_refs": {uscc_uih: ev_uscc},
+                "_bid_results_meta": {
+                    "0:0": {"stage": "award", "is_winner": True, "result_kind": "contract_award", "price_cny": 10000000.0, "is_consortium": True, "consortium_member_count": 2},
+                },
+            },
+        },
+    }
+
+    class _OEMFacts(_OrgFacts):
+        def brand_channel_summary(self, brands, *, exclude_fact_ids=(), deadline=None):
+            assert list(brands) == ["联影"]
+            assert ntc_direct in exclude_fact_ids
+            assert ntc_consort in exclude_fact_ids
+            return [
+                {
+                    "brand": "联影",
+                    "source_id": src_ch_ok,
+                    "notice_count": 3,
+                    "latest_at": datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc),
+                    "sample_notice_id": ntc_ch_ok,
+                    "sample_evidence_ref": ev_ch_ok,
+                    "categories": ["medical_equipment"],
+                },
+                {
+                    "brand": "联影",
+                    "source_id": src_ch_bad,
+                    "notice_count": 99,
+                    "latest_at": datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc),
+                    "sample_notice_id": ntc_ch_bad,
+                    "sample_evidence_ref": ev_ch_bad,
+                    "categories": ["medical_equipment"],
+                },
+            ]
+
+    confirmed_batches: list[list[str]] = []
+
+    def _admit_with_denial(op, sources, deadline, current_verified=False):
+        srcs = sorted(s["source_id"] if isinstance(s, dict) else s for s in sources)
+        if src_ch_bad in srcs:
+            raise PermissionError("denied")
+        confirmed_batches.append(srcs)
+        return lambda rem: None
+
+    profiles_stub = _FakeOrgProfiles([p_uih], {p_uih.profile_key: {src_direct}}, {p_uih.profile_key: mentions})
+    handlers = routes(
+        _OEMFacts(fact_meta),
+        None,
+        admit=_admit_with_denial,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=profiles_stub,
+    )
+    fn_sec = handlers["/internal/v1/data/get-organization-dossier"][1]
+    ctx = reqctx.Context(reqctx.Principal("u_w17c2", "user"), "tnt_1", "cell", "interactive")
+    dl = time.monotonic() + 10.0
+
+    with reqctx.use(ctx):
+        res_brands = fn_sec({"org_id": org_uih, "section": "supplied_brands", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+        res_brands.before_send(10.0)
+        res_hist = fn_sec({"org_id": org_uih, "section": "supplied_brands", "basis": {"view": "known_at", "recorded_cutoff": "2026-12-06T00:00:00Z"}, "limit": 20}, dl)
+        res_stats = fn_sec({"org_id": org_uih, "section": "statistics", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+
+    sb = res_brands.payload["supplied_brands"]
+    assert len(sb) == 1
+    assert sb[0]["brand"] == "联影"
+    assert sb[0]["direct_notice_count"] == 2
+    assert sb[0]["channel_notice_count"] == 3
+    assert sb[0]["notice_count"] == 5
+    assert sb[0]["attribution_mode"] == "direct_and_channel"
+    assert sb[0]["sample_notice_id"] == ntc_ch_ok
+    assert sb[0]["sample_evidence_ref"] == ev_ch_ok
+    assert f"public:{src_ch_bad}" not in res_brands.payload["rights_tags"]
+    assert f"public:{src_ch_ok}" in res_brands.payload["rights_tags"]
+    assert [src_ch_ok] in confirmed_batches
+
+    # Historical known_at must NOT include oem_channel rollup
+    sb_hist = res_hist.payload["supplied_brands"]
+    assert len(sb_hist) == 1 and sb_hist[0]["attribution_mode"] == "direct" and sb_hist[0]["notice_count"] == 2
+
+    # Statistics: consortium pro-rata & grounded USCC evidence_ref
+    assert res_stats.payload["uscc_evidence_ref"] == ev_uscc
+    st = res_stats.payload["statistics"]
+    assert st["solo_award_cny"] == 47860000.0
+    assert st["consortium_award_cny"] == 10000000.0
+    assert st["consortium_award_pro_rata_cny"] == 5000000.0
+    assert st["consortium_attribution_mode"] == "full_contract_value"
+
+
+def test_wave17c2_real_pg_brand_channel_summary_and_uscc_ev(plane):
+    """Wave 17C-2: real-PG verification of Queries.brand_channel_summary & org_mention_facts_batch USCC evidence grounding."""
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application.queries import Queries
+
+    _, dom_db, _, _, _ = plane
+    src = "zhejiang-zcy"
+    now = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+    f_direct = "ntc_01W17C2PG00000000000000001"
+    f_ch_contract = "ntc_01W17C2PG00000000000000002"
+    f_ch_tender = "ntc_01W17C2PG00000000000000003"
+    ev_brand = "ev_01W17C2PG00000000000000002"
+    ev_uscc = "ev_01W17C2PG00000000000000009"
+    uscc_val = "913101145852509248"
+
+    content_direct = {
+        "id": f_direct,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "rights_tags": [f"public:{src}"],
+        "notice_type": "award",
+        "title": {"value": "联影5.0T磁共振直投中标公告", "prov": {"evidence_ref": "ev_01W17C2PG00000000000000001", "method": "rule", "confidence": 0.9}},
+        "buyer": {"name_raw": "某市人民医院", "uscc": uscc_val, "prov": {"evidence_ref": "ev_01W17C2PG00000000000000008", "method": "rule", "confidence": 0.9}, "uscc_prov": {"evidence_ref": ev_uscc, "method": "rule", "confidence": 0.95}},
+        "observed_at": now.isoformat().replace("+00:00", "Z"),
+        "recorded_at": now.isoformat().replace("+00:00", "Z"),
+    }
+    content_contract = {
+        "id": f_ch_contract,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "rights_tags": [f"public:{src}"],
+        "notice_type": "contract",
+        "title": {"value": "代理商联影CT合同公告", "prov": {"evidence_ref": "ev_01W17C2PG00000000000000003", "method": "rule", "confidence": 0.9}},
+        "contract": {
+            "supplier": {"name_raw": "杭州某经销商有限公司", "prov": {"evidence_ref": "ev_01W17C2PG00000000000000004", "method": "rule", "confidence": 0.9}},
+            "items": [{
+                "name": {"value": "联影螺旋CT", "prov": {"evidence_ref": "ev_01W17C2PG00000000000000005", "method": "rule", "confidence": 0.9}},
+                "brand": {"value": "联影", "prov": {"evidence_ref": ev_brand, "method": "rule", "confidence": 0.95}},
+            }],
+        },
+        "observed_at": now.isoformat().replace("+00:00", "Z"),
+        "recorded_at": now.isoformat().replace("+00:00", "Z"),
+    }
+    content_tender = {
+        "id": f_ch_tender,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "rights_tags": [f"public:{src}"],
+        "notice_type": "tender",
+        "title": {"value": "联影设备招标公告（非成交）", "prov": {"evidence_ref": "ev_01W17C2PG00000000000000006", "method": "rule", "confidence": 0.9}},
+        "observed_at": now.isoformat().replace("+00:00", "Z"),
+        "recorded_at": now.isoformat().replace("+00:00", "Z"),
+    }
+
+    import json
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        for idx, (fid, nt, payload) in enumerate((
+            (f_direct, "award", content_direct),
+            (f_ch_contract, "contract", content_contract),
+            (f_ch_tender, "tender", content_tender),
+        ), start=1):
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version, created_at)
+                    VALUES (:id, 'INF-PROC', 'tendering.notice', :src, :skey, 0, 1, :ts)
+                """),
+                {"id": fid, "src": src, "skey": fid, "ts": now},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (
+                        fact_id, version, content, value_hash, schema_version,
+                        snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at
+                    ) VALUES (
+                        :fid, 1, CAST(:content AS jsonb), :vhash, '1.0.0',
+                        :sref, :rref, '["title"]'::jsonb, CAST(:rtags AS jsonb), :ts, :ts
+                    )
+                """),
+                {
+                    "fid": fid,
+                    "content": json.dumps(payload),
+                    "vhash": f"sha256:{idx:064x}",
+                    "sref": f"snp_01W17C2PG0000000000000000{idx}",
+                    "rref": f"exr_01W17C2PG0000000000000000{idx}",
+                    "rtags": json.dumps([f"public:{src}"]),
+                    "ts": now,
+                },
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_proc_notices_current (
+                        fact_id, current_version, source_id, notice_type, title,
+                        published_at, observed_at, recorded_at,
+                        published_at_source, published_at_estimated, first_observed_at,
+                        categories, brands
+                    ) VALUES (
+                        :fid, 1, :src, :nt, :title,
+                        :ts, :ts, :ts, 'notice_body', false, :ts,
+                        ARRAY['medical_equipment']::text[], ARRAY['联影']::text[]
+                    )
+                """),
+                {"fid": fid, "src": src, "nt": nt, "title": payload["title"]["value"], "ts": now},
+            )
+
+    q = Queries(dom_db, allowed=lambda *args: True)
+    ctx = reqctx.Context(reqctx.Principal("u_w17c2_pg", "user"), "tnt_1", "cell", "interactive")
+    with reqctx.use(ctx):
+        rows = q.brand_channel_summary(["联影"], exclude_fact_ids=[f_direct])
+        batch = q.org_mention_facts_batch([(f_direct, 1)], allowed_sources=frozenset({src}))
+
+    assert len(rows) == 1
+    assert rows[0]["sample_notice_id"] == f_ch_contract
+    assert rows[0]["notice_count"] == 1  # Excludes f_direct and tender notice f_ch_tender
+    assert rows[0]["sample_evidence_ref"] == ev_brand
+    assert batch[f_direct]["_uscc_evidence_refs"][uscc_val] == ev_uscc
+
+

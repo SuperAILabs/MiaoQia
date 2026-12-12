@@ -2935,7 +2935,7 @@
         "type": "string"
       },
       "SectionName": {
-        "description": "采购项目：summary 概要、lots 标包与中标结果、bid_schedule 投标日程与递交条件、eligibility 资格与评审条件、 parent_projects 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： registration 登记信息、people 主要人员与出资人（只读文本）、won_history 作为中标方、supplied_brands 供过的品牌与归属、 procured_history 作为采购人、statistics 汇总统计与画像、credit 信用（INF-CRED）",
+        "description": "采购项目：summary 概要、lots 标包与中标结果、bid_schedule 投标日程与递交条件、eligibility 资格与评审条件、 parent_projects 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： registration 工商登记信息（需接入外部工商源 INF-ENTREG；未接入时返回 not_connected，绝不从采购公告伪造登记记录；采购公告披露的统一社会信用代码与溯源见 statistics 分区的 uscc 与 uscc_evidence_ref）、 people 主要人员与出资人（需接入外部工商源 INF-ENTREG，未接入时返回 not_connected）、 won_history 作为中标方、 supplied_brands 供过的品牌与归属（含直中标品牌与已收录原厂品牌的渠道汇总 attribution_mode）、 procured_history 作为采购人、 statistics 汇总统计与画像（含 uscc_evidence_ref、consortium_award_pro_rata_cny 与 section_availability）、 credit 信用记录（需接入外部信用源 INF-CRED，未接入时返回 not_connected）",
         "enum": [
           "summary",
           "lots",

@@ -4865,6 +4865,52 @@ func (o OptOrganizationDossierSection) Or(d OrganizationDossierSection) Organiza
 	return d
 }
 
+// NewOptOrganizationHistoryItemAttributionMode returns new OptOrganizationHistoryItemAttributionMode with value set to v.
+func NewOptOrganizationHistoryItemAttributionMode(v OrganizationHistoryItemAttributionMode) OptOrganizationHistoryItemAttributionMode {
+	return OptOrganizationHistoryItemAttributionMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationHistoryItemAttributionMode is optional OrganizationHistoryItemAttributionMode.
+type OptOrganizationHistoryItemAttributionMode struct {
+	Value OrganizationHistoryItemAttributionMode
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationHistoryItemAttributionMode was set.
+func (o OptOrganizationHistoryItemAttributionMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationHistoryItemAttributionMode) Reset() {
+	var v OrganizationHistoryItemAttributionMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationHistoryItemAttributionMode) SetTo(v OrganizationHistoryItemAttributionMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationHistoryItemAttributionMode) Get() (v OrganizationHistoryItemAttributionMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationHistoryItemAttributionMode) Or(d OrganizationHistoryItemAttributionMode) OrganizationHistoryItemAttributionMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptOrganizationHistoryItemConsortiumRole returns new OptOrganizationHistoryItemConsortiumRole with value set to v.
 func NewOptOrganizationHistoryItemConsortiumRole(v OrganizationHistoryItemConsortiumRole) OptOrganizationHistoryItemConsortiumRole {
 	return OptOrganizationHistoryItemConsortiumRole{
@@ -5003,6 +5049,98 @@ func (o OptOrganizationStatistics) Or(d OrganizationStatistics) OrganizationStat
 	return d
 }
 
+// NewOptOrganizationStatisticsConsortiumAttributionMode returns new OptOrganizationStatisticsConsortiumAttributionMode with value set to v.
+func NewOptOrganizationStatisticsConsortiumAttributionMode(v OrganizationStatisticsConsortiumAttributionMode) OptOrganizationStatisticsConsortiumAttributionMode {
+	return OptOrganizationStatisticsConsortiumAttributionMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationStatisticsConsortiumAttributionMode is optional OrganizationStatisticsConsortiumAttributionMode.
+type OptOrganizationStatisticsConsortiumAttributionMode struct {
+	Value OrganizationStatisticsConsortiumAttributionMode
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationStatisticsConsortiumAttributionMode was set.
+func (o OptOrganizationStatisticsConsortiumAttributionMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationStatisticsConsortiumAttributionMode) Reset() {
+	var v OrganizationStatisticsConsortiumAttributionMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationStatisticsConsortiumAttributionMode) SetTo(v OrganizationStatisticsConsortiumAttributionMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationStatisticsConsortiumAttributionMode) Get() (v OrganizationStatisticsConsortiumAttributionMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationStatisticsConsortiumAttributionMode) Or(d OrganizationStatisticsConsortiumAttributionMode) OrganizationStatisticsConsortiumAttributionMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptOrganizationSuppliedBrandAttributionMode returns new OptOrganizationSuppliedBrandAttributionMode with value set to v.
+func NewOptOrganizationSuppliedBrandAttributionMode(v OrganizationSuppliedBrandAttributionMode) OptOrganizationSuppliedBrandAttributionMode {
+	return OptOrganizationSuppliedBrandAttributionMode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationSuppliedBrandAttributionMode is optional OrganizationSuppliedBrandAttributionMode.
+type OptOrganizationSuppliedBrandAttributionMode struct {
+	Value OrganizationSuppliedBrandAttributionMode
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationSuppliedBrandAttributionMode was set.
+func (o OptOrganizationSuppliedBrandAttributionMode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationSuppliedBrandAttributionMode) Reset() {
+	var v OrganizationSuppliedBrandAttributionMode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationSuppliedBrandAttributionMode) SetTo(v OrganizationSuppliedBrandAttributionMode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationSuppliedBrandAttributionMode) Get() (v OrganizationSuppliedBrandAttributionMode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationSuppliedBrandAttributionMode) Or(d OrganizationSuppliedBrandAttributionMode) OrganizationSuppliedBrandAttributionMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -5058,6 +5196,7 @@ type OrganizationDossierRead struct {
 	RequestedOrgID    string                               `json:"requested_org_id"`
 	Name              string                               `json:"name"`
 	Uscc              OptString                            `json:"uscc"`
+	UsccEvidenceRef   OptString                            `json:"uscc_evidence_ref"`
 	IdentityBasis     OrganizationDossierReadIdentityBasis `json:"identity_basis"`
 	RegistryConfirmed bool                                 `json:"registry_confirmed"`
 	SourceCoverage    string                               `json:"source_coverage"`
@@ -5094,6 +5233,11 @@ func (s *OrganizationDossierRead) GetName() string {
 // GetUscc returns the value of Uscc.
 func (s *OrganizationDossierRead) GetUscc() OptString {
 	return s.Uscc
+}
+
+// GetUsccEvidenceRef returns the value of UsccEvidenceRef.
+func (s *OrganizationDossierRead) GetUsccEvidenceRef() OptString {
+	return s.UsccEvidenceRef
 }
 
 // GetIdentityBasis returns the value of IdentityBasis.
@@ -5174,6 +5318,11 @@ func (s *OrganizationDossierRead) SetName(val string) {
 // SetUscc sets the value of Uscc.
 func (s *OrganizationDossierRead) SetUscc(val OptString) {
 	s.Uscc = val
+}
+
+// SetUsccEvidenceRef sets the value of UsccEvidenceRef.
+func (s *OrganizationDossierRead) SetUsccEvidenceRef(val OptString) {
+	s.UsccEvidenceRef = val
 }
 
 // SetIdentityBasis sets the value of IdentityBasis.
@@ -5403,24 +5552,27 @@ func (s *OrganizationDossierSection) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/OrganizationHistoryItem
 type OrganizationHistoryItem struct {
-	NoticeID              string                                   `json:"notice_id"`
-	NoticeVersion         int64                                    `json:"notice_version"`
-	ProcurementProjectID  OptString                                `json:"procurement_project_id"`
-	Role                  OrganizationHistoryItemRole              `json:"role"`
-	Title                 string                                   `json:"title"`
-	NoticeType            string                                   `json:"notice_type"`
-	SourceID              string                                   `json:"source_id"`
-	EvidenceRef           string                                   `json:"evidence_ref"`
-	ObservedAt            time.Time                                `json:"observed_at"`
-	PublishedAt           OptDateTime                              `json:"published_at"`
-	Region                OptString                                `json:"region"`
-	BudgetCny             OptFloat64                               `json:"budget_cny"`
-	AwardAmountCny        OptFloat64                               `json:"award_amount_cny"`
-	EffectiveAmountCny    OptFloat64                               `json:"effective_amount_cny"`
-	Categories            []string                                 `json:"categories"`
-	IsConsortium          OptBool                                  `json:"is_consortium"`
-	ConsortiumRole        OptOrganizationHistoryItemConsortiumRole `json:"consortium_role"`
-	ConsortiumMemberCount OptInt                                   `json:"consortium_member_count"`
+	NoticeID              string                                    `json:"notice_id"`
+	NoticeVersion         int64                                     `json:"notice_version"`
+	ProcurementProjectID  OptString                                 `json:"procurement_project_id"`
+	Role                  OrganizationHistoryItemRole               `json:"role"`
+	Title                 string                                    `json:"title"`
+	NoticeType            string                                    `json:"notice_type"`
+	SourceID              string                                    `json:"source_id"`
+	EvidenceRef           string                                    `json:"evidence_ref"`
+	ObservedAt            time.Time                                 `json:"observed_at"`
+	PublishedAt           OptDateTime                               `json:"published_at"`
+	Region                OptString                                 `json:"region"`
+	BudgetCny             OptFloat64                                `json:"budget_cny"`
+	AwardAmountCny        OptFloat64                                `json:"award_amount_cny"`
+	EffectiveAmountCny    OptFloat64                                `json:"effective_amount_cny"`
+	Categories            []string                                  `json:"categories"`
+	AttributionMode       OptOrganizationHistoryItemAttributionMode `json:"attribution_mode"`
+	DirectNoticeCount     OptInt64                                  `json:"direct_notice_count"`
+	ChannelNoticeCount    OptInt64                                  `json:"channel_notice_count"`
+	IsConsortium          OptBool                                   `json:"is_consortium"`
+	ConsortiumRole        OptOrganizationHistoryItemConsortiumRole  `json:"consortium_role"`
+	ConsortiumMemberCount OptInt                                    `json:"consortium_member_count"`
 }
 
 // GetNoticeID returns the value of NoticeID.
@@ -5496,6 +5648,21 @@ func (s *OrganizationHistoryItem) GetEffectiveAmountCny() OptFloat64 {
 // GetCategories returns the value of Categories.
 func (s *OrganizationHistoryItem) GetCategories() []string {
 	return s.Categories
+}
+
+// GetAttributionMode returns the value of AttributionMode.
+func (s *OrganizationHistoryItem) GetAttributionMode() OptOrganizationHistoryItemAttributionMode {
+	return s.AttributionMode
+}
+
+// GetDirectNoticeCount returns the value of DirectNoticeCount.
+func (s *OrganizationHistoryItem) GetDirectNoticeCount() OptInt64 {
+	return s.DirectNoticeCount
+}
+
+// GetChannelNoticeCount returns the value of ChannelNoticeCount.
+func (s *OrganizationHistoryItem) GetChannelNoticeCount() OptInt64 {
+	return s.ChannelNoticeCount
 }
 
 // GetIsConsortium returns the value of IsConsortium.
@@ -5588,6 +5755,21 @@ func (s *OrganizationHistoryItem) SetCategories(val []string) {
 	s.Categories = val
 }
 
+// SetAttributionMode sets the value of AttributionMode.
+func (s *OrganizationHistoryItem) SetAttributionMode(val OptOrganizationHistoryItemAttributionMode) {
+	s.AttributionMode = val
+}
+
+// SetDirectNoticeCount sets the value of DirectNoticeCount.
+func (s *OrganizationHistoryItem) SetDirectNoticeCount(val OptInt64) {
+	s.DirectNoticeCount = val
+}
+
+// SetChannelNoticeCount sets the value of ChannelNoticeCount.
+func (s *OrganizationHistoryItem) SetChannelNoticeCount(val OptInt64) {
+	s.ChannelNoticeCount = val
+}
+
 // SetIsConsortium sets the value of IsConsortium.
 func (s *OrganizationHistoryItem) SetIsConsortium(val OptBool) {
 	s.IsConsortium = val
@@ -5601,6 +5783,54 @@ func (s *OrganizationHistoryItem) SetConsortiumRole(val OptOrganizationHistoryIt
 // SetConsortiumMemberCount sets the value of ConsortiumMemberCount.
 func (s *OrganizationHistoryItem) SetConsortiumMemberCount(val OptInt) {
 	s.ConsortiumMemberCount = val
+}
+
+type OrganizationHistoryItemAttributionMode string
+
+const (
+	OrganizationHistoryItemAttributionModeDirect           OrganizationHistoryItemAttributionMode = "direct"
+	OrganizationHistoryItemAttributionModeOemChannel       OrganizationHistoryItemAttributionMode = "oem_channel"
+	OrganizationHistoryItemAttributionModeDirectAndChannel OrganizationHistoryItemAttributionMode = "direct_and_channel"
+)
+
+// AllValues returns all OrganizationHistoryItemAttributionMode values.
+func (OrganizationHistoryItemAttributionMode) AllValues() []OrganizationHistoryItemAttributionMode {
+	return []OrganizationHistoryItemAttributionMode{
+		OrganizationHistoryItemAttributionModeDirect,
+		OrganizationHistoryItemAttributionModeOemChannel,
+		OrganizationHistoryItemAttributionModeDirectAndChannel,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationHistoryItemAttributionMode) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationHistoryItemAttributionModeDirect:
+		return []byte(s), nil
+	case OrganizationHistoryItemAttributionModeOemChannel:
+		return []byte(s), nil
+	case OrganizationHistoryItemAttributionModeDirectAndChannel:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationHistoryItemAttributionMode) UnmarshalText(data []byte) error {
+	switch OrganizationHistoryItemAttributionMode(data) {
+	case OrganizationHistoryItemAttributionModeDirect:
+		*s = OrganizationHistoryItemAttributionModeDirect
+		return nil
+	case OrganizationHistoryItemAttributionModeOemChannel:
+		*s = OrganizationHistoryItemAttributionModeOemChannel
+		return nil
+	case OrganizationHistoryItemAttributionModeDirectAndChannel:
+		*s = OrganizationHistoryItemAttributionModeDirectAndChannel
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type OrganizationHistoryItemConsortiumRole string
@@ -5725,6 +5955,7 @@ type OrganizationLookupItem struct {
 	OrgID             string                              `json:"org_id"`
 	Name              string                              `json:"name"`
 	Uscc              OptString                           `json:"uscc"`
+	UsccEvidenceRef   OptString                           `json:"uscc_evidence_ref"`
 	IdentityBasis     OrganizationLookupItemIdentityBasis `json:"identity_basis"`
 	RegistryConfirmed bool                                `json:"registry_confirmed"`
 	MentionCount      int64                               `json:"mention_count"`
@@ -5747,6 +5978,11 @@ func (s *OrganizationLookupItem) GetName() string {
 // GetUscc returns the value of Uscc.
 func (s *OrganizationLookupItem) GetUscc() OptString {
 	return s.Uscc
+}
+
+// GetUsccEvidenceRef returns the value of UsccEvidenceRef.
+func (s *OrganizationLookupItem) GetUsccEvidenceRef() OptString {
+	return s.UsccEvidenceRef
 }
 
 // GetIdentityBasis returns the value of IdentityBasis.
@@ -5797,6 +6033,11 @@ func (s *OrganizationLookupItem) SetName(val string) {
 // SetUscc sets the value of Uscc.
 func (s *OrganizationLookupItem) SetUscc(val OptString) {
 	s.Uscc = val
+}
+
+// SetUsccEvidenceRef sets the value of UsccEvidenceRef.
+func (s *OrganizationLookupItem) SetUsccEvidenceRef(val OptString) {
+	s.UsccEvidenceRef = val
 }
 
 // SetIdentityBasis sets the value of IdentityBasis.
@@ -5906,6 +6147,7 @@ type OrganizationLookupRequest struct {
 	Query           OptString `json:"query"`
 	Name            OptString `json:"name"`
 	Uscc            OptString `json:"uscc"`
+	UsccEvidenceRef OptString `json:"uscc_evidence_ref"`
 	Limit           OptInt    `json:"limit"`
 	ApprovedSources []string  `json:"approved_sources"`
 }
@@ -5923,6 +6165,11 @@ func (s *OrganizationLookupRequest) GetName() OptString {
 // GetUscc returns the value of Uscc.
 func (s *OrganizationLookupRequest) GetUscc() OptString {
 	return s.Uscc
+}
+
+// GetUsccEvidenceRef returns the value of UsccEvidenceRef.
+func (s *OrganizationLookupRequest) GetUsccEvidenceRef() OptString {
+	return s.UsccEvidenceRef
 }
 
 // GetLimit returns the value of Limit.
@@ -5950,6 +6197,11 @@ func (s *OrganizationLookupRequest) SetUscc(val OptString) {
 	s.Uscc = val
 }
 
+// SetUsccEvidenceRef sets the value of UsccEvidenceRef.
+func (s *OrganizationLookupRequest) SetUsccEvidenceRef(val OptString) {
+	s.UsccEvidenceRef = val
+}
+
 // SetLimit sets the value of Limit.
 func (s *OrganizationLookupRequest) SetLimit(val OptInt) {
 	s.Limit = val
@@ -5962,13 +6214,14 @@ func (s *OrganizationLookupRequest) SetApprovedSources(val []string) {
 
 // Ref: #/components/schemas/OrganizationRegistrationInfo
 type OrganizationRegistrationInfo struct {
-	OrgID                 string `json:"org_id"`
-	Version               int64  `json:"version"`
-	Name                  string `json:"name"`
-	Uscc                  string `json:"uscc"`
-	NameEvidenceRef       string `json:"name_evidence_ref"`
-	IdentifierEvidenceRef string `json:"identifier_evidence_ref"`
-	SourceID              string `json:"source_id"`
+	OrgID                 string    `json:"org_id"`
+	Version               int64     `json:"version"`
+	Name                  string    `json:"name"`
+	Uscc                  string    `json:"uscc"`
+	UsccEvidenceRef       OptString `json:"uscc_evidence_ref"`
+	NameEvidenceRef       string    `json:"name_evidence_ref"`
+	IdentifierEvidenceRef string    `json:"identifier_evidence_ref"`
+	SourceID              string    `json:"source_id"`
 }
 
 // GetOrgID returns the value of OrgID.
@@ -5989,6 +6242,11 @@ func (s *OrganizationRegistrationInfo) GetName() string {
 // GetUscc returns the value of Uscc.
 func (s *OrganizationRegistrationInfo) GetUscc() string {
 	return s.Uscc
+}
+
+// GetUsccEvidenceRef returns the value of UsccEvidenceRef.
+func (s *OrganizationRegistrationInfo) GetUsccEvidenceRef() OptString {
+	return s.UsccEvidenceRef
 }
 
 // GetNameEvidenceRef returns the value of NameEvidenceRef.
@@ -6026,6 +6284,11 @@ func (s *OrganizationRegistrationInfo) SetUscc(val string) {
 	s.Uscc = val
 }
 
+// SetUsccEvidenceRef sets the value of UsccEvidenceRef.
+func (s *OrganizationRegistrationInfo) SetUsccEvidenceRef(val OptString) {
+	s.UsccEvidenceRef = val
+}
+
 // SetNameEvidenceRef sets the value of NameEvidenceRef.
 func (s *OrganizationRegistrationInfo) SetNameEvidenceRef(val string) {
 	s.NameEvidenceRef = val
@@ -6043,22 +6306,24 @@ func (s *OrganizationRegistrationInfo) SetSourceID(val string) {
 
 // Ref: #/components/schemas/OrganizationStatistics
 type OrganizationStatistics struct {
-	MentionCount        int64                                `json:"mention_count"`
-	DistinctNoticeCount int64                                `json:"distinct_notice_count"`
-	AwardCount          int64                                `json:"award_count"`
-	BuyerCount          int64                                `json:"buyer_count"`
-	AgencyCount         int64                                `json:"agency_count"`
-	CandidateCount      int64                                `json:"candidate_count"`
-	SupplierCount       int64                                `json:"supplier_count"`
-	TotalAwardCny       float64                              `json:"total_award_cny"`
-	SoloAwardCny        OptFloat64                           `json:"solo_award_cny"`
-	ConsortiumAwardCny  OptFloat64                           `json:"consortium_award_cny"`
-	TotalBudgetCny      float64                              `json:"total_budget_cny"`
-	FirstSeenAt         OptDateTime                          `json:"first_seen_at"`
-	LastSeenAt          OptDateTime                          `json:"last_seen_at"`
-	RolesBreakdown      OrganizationStatisticsRolesBreakdown `json:"roles_breakdown"`
-	TopRegions          []string                             `json:"top_regions"`
-	TopCategories       []string                             `json:"top_categories"`
+	MentionCount              int64                                              `json:"mention_count"`
+	DistinctNoticeCount       int64                                              `json:"distinct_notice_count"`
+	AwardCount                int64                                              `json:"award_count"`
+	BuyerCount                int64                                              `json:"buyer_count"`
+	AgencyCount               int64                                              `json:"agency_count"`
+	CandidateCount            int64                                              `json:"candidate_count"`
+	SupplierCount             int64                                              `json:"supplier_count"`
+	TotalAwardCny             float64                                            `json:"total_award_cny"`
+	SoloAwardCny              OptFloat64                                         `json:"solo_award_cny"`
+	ConsortiumAwardCny        OptFloat64                                         `json:"consortium_award_cny"`
+	ConsortiumAwardProRataCny OptFloat64                                         `json:"consortium_award_pro_rata_cny"`
+	ConsortiumAttributionMode OptOrganizationStatisticsConsortiumAttributionMode `json:"consortium_attribution_mode"`
+	TotalBudgetCny            float64                                            `json:"total_budget_cny"`
+	FirstSeenAt               OptDateTime                                        `json:"first_seen_at"`
+	LastSeenAt                OptDateTime                                        `json:"last_seen_at"`
+	RolesBreakdown            OrganizationStatisticsRolesBreakdown               `json:"roles_breakdown"`
+	TopRegions                []string                                           `json:"top_regions"`
+	TopCategories             []string                                           `json:"top_categories"`
 }
 
 // GetMentionCount returns the value of MentionCount.
@@ -6109,6 +6374,16 @@ func (s *OrganizationStatistics) GetSoloAwardCny() OptFloat64 {
 // GetConsortiumAwardCny returns the value of ConsortiumAwardCny.
 func (s *OrganizationStatistics) GetConsortiumAwardCny() OptFloat64 {
 	return s.ConsortiumAwardCny
+}
+
+// GetConsortiumAwardProRataCny returns the value of ConsortiumAwardProRataCny.
+func (s *OrganizationStatistics) GetConsortiumAwardProRataCny() OptFloat64 {
+	return s.ConsortiumAwardProRataCny
+}
+
+// GetConsortiumAttributionMode returns the value of ConsortiumAttributionMode.
+func (s *OrganizationStatistics) GetConsortiumAttributionMode() OptOrganizationStatisticsConsortiumAttributionMode {
+	return s.ConsortiumAttributionMode
 }
 
 // GetTotalBudgetCny returns the value of TotalBudgetCny.
@@ -6191,6 +6466,16 @@ func (s *OrganizationStatistics) SetConsortiumAwardCny(val OptFloat64) {
 	s.ConsortiumAwardCny = val
 }
 
+// SetConsortiumAwardProRataCny sets the value of ConsortiumAwardProRataCny.
+func (s *OrganizationStatistics) SetConsortiumAwardProRataCny(val OptFloat64) {
+	s.ConsortiumAwardProRataCny = val
+}
+
+// SetConsortiumAttributionMode sets the value of ConsortiumAttributionMode.
+func (s *OrganizationStatistics) SetConsortiumAttributionMode(val OptOrganizationStatisticsConsortiumAttributionMode) {
+	s.ConsortiumAttributionMode = val
+}
+
 // SetTotalBudgetCny sets the value of TotalBudgetCny.
 func (s *OrganizationStatistics) SetTotalBudgetCny(val float64) {
 	s.TotalBudgetCny = val
@@ -6221,6 +6506,40 @@ func (s *OrganizationStatistics) SetTopCategories(val []string) {
 	s.TopCategories = val
 }
 
+type OrganizationStatisticsConsortiumAttributionMode string
+
+const (
+	OrganizationStatisticsConsortiumAttributionModeFullContractValue OrganizationStatisticsConsortiumAttributionMode = "full_contract_value"
+)
+
+// AllValues returns all OrganizationStatisticsConsortiumAttributionMode values.
+func (OrganizationStatisticsConsortiumAttributionMode) AllValues() []OrganizationStatisticsConsortiumAttributionMode {
+	return []OrganizationStatisticsConsortiumAttributionMode{
+		OrganizationStatisticsConsortiumAttributionModeFullContractValue,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationStatisticsConsortiumAttributionMode) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationStatisticsConsortiumAttributionModeFullContractValue:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationStatisticsConsortiumAttributionMode) UnmarshalText(data []byte) error {
+	switch OrganizationStatisticsConsortiumAttributionMode(data) {
+	case OrganizationStatisticsConsortiumAttributionModeFullContractValue:
+		*s = OrganizationStatisticsConsortiumAttributionModeFullContractValue
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 type OrganizationStatisticsRolesBreakdown map[string]int64
 
 func (s *OrganizationStatisticsRolesBreakdown) init() OrganizationStatisticsRolesBreakdown {
@@ -6234,12 +6553,15 @@ func (s *OrganizationStatisticsRolesBreakdown) init() OrganizationStatisticsRole
 
 // Ref: #/components/schemas/OrganizationSuppliedBrand
 type OrganizationSuppliedBrand struct {
-	Brand             string    `json:"brand"`
-	NoticeCount       int64     `json:"notice_count"`
-	LatestAt          time.Time `json:"latest_at"`
-	SampleNoticeID    string    `json:"sample_notice_id"`
-	SampleEvidenceRef string    `json:"sample_evidence_ref"`
-	Categories        []string  `json:"categories"`
+	Brand              string                                      `json:"brand"`
+	NoticeCount        int64                                       `json:"notice_count"`
+	LatestAt           time.Time                                   `json:"latest_at"`
+	SampleNoticeID     string                                      `json:"sample_notice_id"`
+	SampleEvidenceRef  string                                      `json:"sample_evidence_ref"`
+	Categories         []string                                    `json:"categories"`
+	AttributionMode    OptOrganizationSuppliedBrandAttributionMode `json:"attribution_mode"`
+	DirectNoticeCount  OptInt64                                    `json:"direct_notice_count"`
+	ChannelNoticeCount OptInt64                                    `json:"channel_notice_count"`
 }
 
 // GetBrand returns the value of Brand.
@@ -6272,6 +6594,21 @@ func (s *OrganizationSuppliedBrand) GetCategories() []string {
 	return s.Categories
 }
 
+// GetAttributionMode returns the value of AttributionMode.
+func (s *OrganizationSuppliedBrand) GetAttributionMode() OptOrganizationSuppliedBrandAttributionMode {
+	return s.AttributionMode
+}
+
+// GetDirectNoticeCount returns the value of DirectNoticeCount.
+func (s *OrganizationSuppliedBrand) GetDirectNoticeCount() OptInt64 {
+	return s.DirectNoticeCount
+}
+
+// GetChannelNoticeCount returns the value of ChannelNoticeCount.
+func (s *OrganizationSuppliedBrand) GetChannelNoticeCount() OptInt64 {
+	return s.ChannelNoticeCount
+}
+
 // SetBrand sets the value of Brand.
 func (s *OrganizationSuppliedBrand) SetBrand(val string) {
 	s.Brand = val
@@ -6300,6 +6637,69 @@ func (s *OrganizationSuppliedBrand) SetSampleEvidenceRef(val string) {
 // SetCategories sets the value of Categories.
 func (s *OrganizationSuppliedBrand) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// SetAttributionMode sets the value of AttributionMode.
+func (s *OrganizationSuppliedBrand) SetAttributionMode(val OptOrganizationSuppliedBrandAttributionMode) {
+	s.AttributionMode = val
+}
+
+// SetDirectNoticeCount sets the value of DirectNoticeCount.
+func (s *OrganizationSuppliedBrand) SetDirectNoticeCount(val OptInt64) {
+	s.DirectNoticeCount = val
+}
+
+// SetChannelNoticeCount sets the value of ChannelNoticeCount.
+func (s *OrganizationSuppliedBrand) SetChannelNoticeCount(val OptInt64) {
+	s.ChannelNoticeCount = val
+}
+
+type OrganizationSuppliedBrandAttributionMode string
+
+const (
+	OrganizationSuppliedBrandAttributionModeDirect           OrganizationSuppliedBrandAttributionMode = "direct"
+	OrganizationSuppliedBrandAttributionModeOemChannel       OrganizationSuppliedBrandAttributionMode = "oem_channel"
+	OrganizationSuppliedBrandAttributionModeDirectAndChannel OrganizationSuppliedBrandAttributionMode = "direct_and_channel"
+)
+
+// AllValues returns all OrganizationSuppliedBrandAttributionMode values.
+func (OrganizationSuppliedBrandAttributionMode) AllValues() []OrganizationSuppliedBrandAttributionMode {
+	return []OrganizationSuppliedBrandAttributionMode{
+		OrganizationSuppliedBrandAttributionModeDirect,
+		OrganizationSuppliedBrandAttributionModeOemChannel,
+		OrganizationSuppliedBrandAttributionModeDirectAndChannel,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationSuppliedBrandAttributionMode) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationSuppliedBrandAttributionModeDirect:
+		return []byte(s), nil
+	case OrganizationSuppliedBrandAttributionModeOemChannel:
+		return []byte(s), nil
+	case OrganizationSuppliedBrandAttributionModeDirectAndChannel:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationSuppliedBrandAttributionMode) UnmarshalText(data []byte) error {
+	switch OrganizationSuppliedBrandAttributionMode(data) {
+	case OrganizationSuppliedBrandAttributionModeDirect:
+		*s = OrganizationSuppliedBrandAttributionModeDirect
+		return nil
+	case OrganizationSuppliedBrandAttributionModeOemChannel:
+		*s = OrganizationSuppliedBrandAttributionModeOemChannel
+		return nil
+	case OrganizationSuppliedBrandAttributionModeDirectAndChannel:
+		*s = OrganizationSuppliedBrandAttributionModeDirectAndChannel
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/Problem

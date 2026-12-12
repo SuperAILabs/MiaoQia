@@ -3424,6 +3424,15 @@ func orgSuppliedBrandToMap(it dataapi.OrganizationSuppliedBrand) map[string]any 
 	if len(it.Categories) > 0 {
 		m["categories"] = append([]string{}, it.Categories...)
 	}
+	if v, ok := it.AttributionMode.Get(); ok && string(v) != "" {
+		m["attribution_mode"] = string(v)
+	}
+	if v, ok := it.DirectNoticeCount.Get(); ok {
+		m["direct_notice_count"] = v
+	}
+	if v, ok := it.ChannelNoticeCount.Get(); ok {
+		m["channel_notice_count"] = v
+	}
 	return m
 }
 
@@ -3598,8 +3607,30 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		if v, ok := st.ConsortiumAwardCny.Get(); ok {
 			item["consortium_award_cny"] = v
 		}
+		if v, ok := st.ConsortiumAwardProRataCny.Get(); ok {
+			item["consortium_award_pro_rata_cny"] = v
+		}
+		if v, ok := st.ConsortiumAttributionMode.Get(); ok && string(v) != "" {
+			item["consortium_attribution_mode"] = string(v)
+		}
 		if u, ok := res.Uscc.Get(); ok {
 			item["uscc"] = u
+		}
+		if ev, ok := res.UsccEvidenceRef.Get(); ok && ev != "" {
+			item["uscc_evidence_ref"] = ev
+		}
+		regAvail := "not_connected"
+		if res.RegistryConfirmed {
+			regAvail = "available"
+		}
+		item["section_availability"] = map[string]string{
+			"registration":     regAvail,
+			"people":           "not_connected",
+			"credit":           "not_connected",
+			"won_history":      "available",
+			"procured_history": "available",
+			"supplied_brands":  "available",
+			"statistics":       "available",
 		}
 		if len(res.Aliases) > 0 {
 			item["aliases"] = append([]string{}, res.Aliases...)

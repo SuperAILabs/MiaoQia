@@ -849,24 +849,26 @@ def collect_canonical_brands_from_parts(
     return brands_out, specs_out
 
 
-def extract_awarded_item_brands(awarded_items: object, *, is_medical: bool = False) -> list[str]:
-    """Extract canonical Tier-A brands for a single bid_result's awarded_items list."""
-    if not isinstance(awarded_items, list) or not awarded_items:
+def _extract_items_brands(items: object, *, is_medical: bool = False, is_awarded: bool = True) -> list[str]:
+    """Extract canonical Tier-A brands from a list of awarded/contract or requirement items."""
+    if not isinstance(items, list) or not items:
         return []
     raw_brand_parts: list[str] = []
     item_names: list[str] = []
     raw_model_parts: list[str] = []
-    for item in awarded_items:
+    brand_key = "brand" if is_awarded else "brand_required"
+    model_key = "model" if is_awarded else "model_required"
+    for item in items:
         if not isinstance(item, dict):
             continue
         if iname := _text_value(item.get("name")):
             item_names.append(iname)
-        if bval := _text_value(item.get("brand")):
+        if bval := _text_value(item.get(brand_key)):
             raw_brand_parts.extend(_split_brands_safe(bval))
         mfr_obj = item.get("manufacturer")
         if isinstance(mfr_obj, dict) and isinstance(mfr_obj.get("name_raw"), str) and mfr_obj["name_raw"].strip():
             raw_brand_parts.extend(_split_brands_safe(mfr_obj["name_raw"].strip()))
-        if mval := _text_value(item.get("model")):
+        if mval := _text_value(item.get(model_key)):
             raw_model_parts.append(mval)
     brands_out, _ = collect_canonical_brands_from_parts(
         raw_brand_parts=raw_brand_parts,
@@ -875,6 +877,11 @@ def extract_awarded_item_brands(awarded_items: object, *, is_medical: bool = Fal
         is_medical=is_medical,
     )
     return brands_out
+
+
+def extract_awarded_item_brands(awarded_items: object, *, is_medical: bool = False) -> list[str]:
+    """Extract canonical Tier-A brands for a single bid_result's awarded_items list."""
+    return _extract_items_brands(awarded_items, is_medical=is_medical, is_awarded=True)
 
 
 def _mask_org_names(text: str, org_names: tuple[str, ...]) -> str:
@@ -1321,6 +1328,31 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         if bid_entries:
             out["bid_entries"] = bid_entries
 
+    if out.get("brands"):
+        raw_brand_entries = extract_brand_entries(
+            fact,
+            brands=out["brands"],
+            is_medical=is_medical,
+            budget_val=budget_val,
+            max_price_val=max_price_val,
+            award_val=award_val,
+            effective_val=effective_val,
+            cand_rank1_val=cand_rank1_val,
+        )
+        if raw_brand_entries:
+            brand_entries: list[dict] = []
+            brand_bytes = 0
+            for entry in raw_brand_entries:
+                if len(brand_entries) >= 16:
+                    break
+                esize = len(entry["brand"].encode("utf-8")) + 96
+                if brand_bytes + esize > 2048:
+                    continue
+                brand_entries.append(entry)
+                brand_bytes += esize
+            if brand_entries:
+                out["brand_entries"] = brand_entries
+
     if bid_submission_at is not None and bid_submission_at.tzinfo is not None:
         out["bid_submission_at"] = bid_submission_at
     if doc_obtain_end_at is not None and doc_obtain_end_at.tzinfo is not None:
@@ -1716,6 +1748,255 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
     if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_budget_mismatch_tiny_amount(total, fact):
         return None
     return total
+
+
+def _positive_decimal(raw: object) -> Decimal | None:
+    val = raw.get("value") if isinstance(raw, dict) else raw
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        dec = Decimal(str(val).strip())
+    except Exception:
+        return None
+    if not dec.is_finite() or dec <= Decimal(0):
+        return None
+    return dec
+
+
+def _finalize_tier_map(
+    raw_map: dict[str, Decimal],
+    target_brands: list[str],
+    total_dec: Decimal,
+) -> dict[str, float] | None:
+    if not raw_map or total_dec <= Decimal(0):
+        return None
+    tier_sum = sum(raw_map.values(), Decimal(0))
+    if tier_sum <= Decimal(0) or tier_sum > total_dec * Decimal("1.05"):
+        return None
+    scale = (total_dec / tier_sum) if tier_sum > total_dec else Decimal(1)
+    dec_out: dict[str, Decimal] = {}
+    for b, amt in raw_map.items():
+        dec_out[b] = amt * scale
+    uncovered = [b for b in target_brands if b not in dec_out]
+    if uncovered:
+        covered_sum = sum(dec_out.values(), Decimal(0))
+        residual = max(Decimal(0), total_dec - covered_sum)
+        per_uncovered = residual / Decimal(len(uncovered))
+        for b in uncovered:
+            dec_out[b] = per_uncovered
+    quant_out: dict[str, float] = {}
+    for b in target_brands:
+        q = _quantize_cny(dec_out.get(b, Decimal(0)))
+        quant_out[b] = q if q is not None else 0.0
+    return quant_out
+
+
+def extract_brand_entries(
+    fact: dict,
+    *,
+    brands: list[str],
+    is_medical: bool,
+    budget_val: float | None,
+    max_price_val: float | None,
+    award_val: float | None,
+    effective_val: float | None,
+    cand_rank1_val: float | None,
+) -> list[dict]:
+    """Attribute notice amounts across extracted brands in 3 tiers: item -> bid_result/lot -> equal_split."""
+    target_brands: list[str] = []
+    seen_tb: set[str] = set()
+    for b in brands:
+        if isinstance(b, str) and b.strip() and b.strip() not in seen_tb:
+            seen_tb.add(b.strip())
+            target_brands.append(b.strip())
+            if len(target_brands) >= 16:
+                break
+    if not target_brands:
+        return []
+    target_set = set(target_brands)
+    lots = fact.get("lots") if isinstance(fact.get("lots"), list) else []
+
+    def _attribute_items_tier(items_list: list[dict], *, is_awarded: bool) -> dict[str, Decimal]:
+        acc: dict[str, Decimal] = {}
+        for it in items_list:
+            if not isinstance(it, dict):
+                continue
+            unit_p = _cny_decimal(it.get("unit_price"), allow_multi_lot=True)
+            qty = _positive_decimal(it.get("quantity"))
+            if unit_p is None or qty is None:
+                continue
+            it_total = unit_p * qty
+            if it_total <= Decimal(0):
+                continue
+            it_brands = [b for b in _extract_items_brands([it], is_medical=is_medical, is_awarded=is_awarded) if b in target_set]
+            if not it_brands:
+                continue
+            share = it_total / Decimal(len(it_brands))
+            for b in it_brands:
+                acc[b] = acc.get(b, Decimal(0)) + share
+        return acc
+
+    def _collect_awarded_items() -> list[dict]:
+        collected: list[dict] = []
+        if fact.get("notice_type") == "contract" and isinstance(fact.get("contract"), dict):
+            for ci in fact["contract"].get("items") or ():
+                if isinstance(ci, dict):
+                    collected.append(ci)
+        for lot in lots:
+            if not isinstance(lot, dict):
+                continue
+            for br in lot.get("bid_results") or ():
+                if (
+                    isinstance(br, dict)
+                    and br.get("stage") == "award"
+                    and br.get("result_kind") != "framework_shortlist"
+                    and br.get("is_winner") is not False
+                ):
+                    for ai in br.get("awarded_items") or ():
+                        if isinstance(ai, dict):
+                            collected.append(ai)
+            for win in lot.get("winners") or ():
+                if isinstance(win, dict):
+                    for ai in win.get("awarded_items") or ():
+                        if isinstance(ai, dict):
+                            collected.append(ai)
+        return collected
+
+    def _collect_req_items() -> list[dict]:
+        collected: list[dict] = []
+        for lot in lots:
+            if isinstance(lot, dict):
+                for it in lot.get("items") or ():
+                    if isinstance(it, dict):
+                        collected.append(it)
+        return collected
+
+    def _attribute_award_bid_result_tier() -> dict[str, Decimal]:
+        acc: dict[str, Decimal] = {}
+        for lot in lots:
+            if not isinstance(lot, dict):
+                continue
+            win_brs = [
+                br for br in (lot.get("bid_results") or ())
+                if isinstance(br, dict)
+                and br.get("stage") == "award"
+                and br.get("result_kind") != "framework_shortlist"
+                and br.get("is_winner") is not False
+            ]
+            lot_aw = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)
+            lot_fallback_brands: list[str] = []
+            if len(win_brs) <= 1:
+                raw_fb: list[str] = []
+                if lname := _text_value(lot.get("name")):
+                    raw_fb.extend(_canon.extract_brands_from_text(lname, is_medical=is_medical, strong_only=True))
+                raw_fb.extend(_extract_items_brands(lot.get("items"), is_medical=is_medical, is_awarded=False))
+                lot_fallback_brands = [b for b in dict.fromkeys(raw_fb) if b in target_set]
+            for br in win_brs:
+                br_price = _cny_decimal(br.get("price"), allow_multi_lot=True) if br.get("price_kind") == "total" else None
+                if br_price is None and len(win_brs) == 1:
+                    br_price = lot_aw
+                if br_price is None or br_price <= Decimal(0):
+                    continue
+                br_brands = [b for b in extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical) if b in target_set]
+                if not br_brands and len(win_brs) == 1:
+                    br_brands = lot_fallback_brands
+                if not br_brands:
+                    continue
+                share = br_price / Decimal(len(br_brands))
+                for b in br_brands:
+                    acc[b] = acc.get(b, Decimal(0)) + share
+            if not win_brs and lot_aw is not None and lot_aw > Decimal(0) and lot_fallback_brands:
+                share = lot_aw / Decimal(len(lot_fallback_brands))
+                for b in lot_fallback_brands:
+                    acc[b] = acc.get(b, Decimal(0)) + share
+        return acc
+
+    def _attribute_lot_field_tier(field_name: str) -> dict[str, Decimal]:
+        acc: dict[str, Decimal] = {}
+        for lot in lots:
+            if not isinstance(lot, dict):
+                continue
+            lot_amt = _cny_decimal(lot.get(field_name), allow_multi_lot=True)
+            if lot_amt is None or lot_amt <= Decimal(0):
+                continue
+            raw_fb: list[str] = []
+            if lname := _text_value(lot.get("name")):
+                raw_fb.extend(_canon.extract_brands_from_text(lname, is_medical=is_medical, strong_only=True))
+            raw_fb.extend(_extract_items_brands(lot.get("items"), is_medical=is_medical, is_awarded=False))
+            lot_brands = [b for b in dict.fromkeys(raw_fb) if b in target_set]
+            if not lot_brands:
+                continue
+            share = lot_amt / Decimal(len(lot_brands))
+            for b in lot_brands:
+                acc[b] = acc.get(b, Decimal(0)) + share
+        return acc
+
+    def _attribute_amount_by_tiers(total_val: float | None, *, mode: str) -> tuple[dict[str, float], str]:
+        if total_val is None:
+            return {}, "equal_split"
+        total_dec = _cny_decimal({"value": str(total_val), "currency": "CNY"}, allow_multi_lot=True)
+        if total_dec is None or total_dec <= Decimal(0):
+            return {b: 0.0 for b in target_brands}, "equal_split"
+        if mode == "award":
+            t1_raw = _attribute_items_tier(_collect_awarded_items(), is_awarded=True)
+            t1_fin = _finalize_tier_map(t1_raw, target_brands, total_dec)
+            if t1_fin is not None:
+                return ({target_brands[0]: float(total_val)}, "item") if len(target_brands) == 1 else (t1_fin, "item")
+            t2_raw = _attribute_award_bid_result_tier()
+            t2_fin = _finalize_tier_map(t2_raw, target_brands, total_dec)
+            if t2_fin is not None:
+                return ({target_brands[0]: float(total_val)}, "bid_result") if len(target_brands) == 1 else (t2_fin, "bid_result")
+        elif mode in ("budget", "max_price"):
+            t1_raw = _attribute_items_tier(_collect_req_items(), is_awarded=False)
+            t1_fin = _finalize_tier_map(t1_raw, target_brands, total_dec)
+            if t1_fin is not None:
+                return ({target_brands[0]: float(total_val)}, "item") if len(target_brands) == 1 else (t1_fin, "item")
+            t2_raw = _attribute_lot_field_tier(mode)
+            t2_fin = _finalize_tier_map(t2_raw, target_brands, total_dec)
+            if t2_fin is not None:
+                return ({target_brands[0]: float(total_val)}, "bid_result") if len(target_brands) == 1 else (t2_fin, "bid_result")
+
+        if len(target_brands) == 1:
+            return {target_brands[0]: float(total_val)}, "equal_split"
+        eq_val = _quantize_cny(total_dec / Decimal(len(target_brands)))
+        return {b: (eq_val if eq_val is not None else 0.0) for b in target_brands}, "equal_split"
+
+    award_map, award_basis = _attribute_amount_by_tiers(award_val, mode="award")
+    budget_map, budget_basis = _attribute_amount_by_tiers(budget_val, mode="budget")
+    max_price_map, max_price_basis = _attribute_amount_by_tiers(max_price_val, mode="max_price")
+
+    if effective_val is None:
+        eff_map, eff_basis = {}, "equal_split"
+    elif fact.get("notice_type") in ("award", "contract") and effective_val == award_val and award_map:
+        eff_map, eff_basis = award_map, award_basis
+    elif effective_val == budget_val and budget_map:
+        eff_map, eff_basis = budget_map, budget_basis
+    elif effective_val == max_price_val and max_price_map:
+        eff_map, eff_basis = max_price_map, max_price_basis
+    else:
+        eff_map, eff_basis = _attribute_amount_by_tiers(effective_val, mode="equal")
+
+    cand_map, _ = _attribute_amount_by_tiers(cand_rank1_val, mode="equal")
+    primary_basis = eff_basis if effective_val is not None else (award_basis if award_map else (budget_basis if budget_map else max_price_basis))
+
+    entries: list[dict] = []
+    for b in target_brands:
+        entry: dict = {
+            "brand": b,
+            "attribution_basis": primary_basis,
+        }
+        if b in budget_map:
+            entry["budget_cny"] = budget_map[b]
+        if b in max_price_map:
+            entry["max_price_cny"] = max_price_map[b]
+        if b in award_map:
+            entry["award_amount_cny"] = award_map[b]
+        if b in eff_map:
+            entry["effective_amount_cny"] = eff_map[b]
+        if b in cand_map:
+            entry["candidate_rank1_amount_cny"] = cand_map[b]
+        entries.append(entry)
+    return entries
 
 
 def extract_notice_current(

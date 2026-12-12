@@ -94,6 +94,7 @@ type PublicMutation struct {
 	ItemNames               []string
 	ItemSpecs               []string
 	Brands                  []string
+	BrandEntries            []api.PublicBrandEntry
 	Requirements            []string
 	Scopes                  []string
 	SMEPolicies             []string
@@ -149,10 +150,11 @@ type publicDocument struct {
 	SingleSourceSupplier    string               `json:"single_source_supplier,omitempty"`
 	FundingSource           string               `json:"funding_source,omitempty"`
 	LotNames                []string             `json:"lot_names,omitempty"`
-	ItemNames               []string             `json:"item_names,omitempty"`
-	ItemSpecs               []string             `json:"item_specs,omitempty"`
-	Brands                  []string             `json:"brands,omitempty"`
-	Requirements            []string             `json:"requirements,omitempty"`
+	ItemNames               []string               `json:"item_names,omitempty"`
+	ItemSpecs               []string               `json:"item_specs,omitempty"`
+	Brands                  []string               `json:"brands,omitempty"`
+	BrandEntries            []api.PublicBrandEntry `json:"brand_entries,omitempty"`
+	Requirements            []string               `json:"requirements,omitempty"`
 	Scopes                  []string             `json:"scopes,omitempty"`
 	SMEPolicies             []string             `json:"sme_policies,omitempty"`
 	EvaluationMethods       []string             `json:"evaluation_methods,omitempty"`
@@ -328,6 +330,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.ItemNames = m.ItemNames
 		doc.ItemSpecs = m.ItemSpecs
 		doc.Brands = m.Brands
+		doc.BrandEntries = m.BrandEntries
 		doc.Requirements = m.Requirements
 		doc.Scopes = m.Scopes
 		doc.SMEPolicies = m.SMEPolicies
@@ -432,6 +435,18 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	          "bidder_uscc": {"type": "keyword"},
 	          "price_cny": {"type": "double"},
 	          "price_kind": {"type": "keyword"}
+	        }
+	      },
+	      "brand_entries": {
+	        "type": "nested",
+	        "properties": {
+	          "brand": {"type": "keyword"},
+	          "attribution_basis": {"type": "keyword"},
+	          "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "candidate_rank1_amount_cny": {"type": "double"}
 	        }
 	      },
 	      "published_at": {"type": "date"},
