@@ -211,3 +211,37 @@ def test_golden_bench_offline_corpus_mode(tmp_path):
     assert card["verdict"] == "PASS"
     assert card["sample_size"] >= 20
     assert card["axis_scores"]["evidence_valid"] == 1.0
+
+
+def test_golden_bench_excludes_staged_sources(bench_dbs, tmp_path):
+    """Wave 16E-2: mq-golden-bench excludes staged/revoked sources so public search corpus isn't diluted by hidden stubs."""
+    dom_dsn, evd_dsn = bench_dbs
+    _seed_stratified_db(dom_dsn, evd_dsn, count=40)
+    with psycopg.connect(dom_dsn) as dc:
+        # Mark half of the notices as coming from staged sources with missing buyer/category fields.
+        rows = dc.execute("SELECT fact_id FROM dom_proc_notices_current ORDER BY fact_id ASC LIMIT 16").fetchall()
+        staged_ids = [r[0] for r in rows]
+        dc.execute(
+            "UPDATE dom_proc_notices_current SET source_id = 'china-post-cg', buyer_name = NULL, procurement_category = NULL WHERE fact_id = ANY(%s)",
+            (staged_ids[:8],),
+        )
+        dc.execute(
+            "UPDATE dom_proc_notices_current SET source_id = 'scbid-zbxx', buyer_name = NULL, procurement_category = NULL WHERE fact_id = ANY(%s)",
+            (staged_ids[8:],),
+        )
+        dc.commit()
+
+    out = tmp_path / "active_only.json"
+    rc = cli_main([
+        "--dom-dsn", dom_dsn,
+        "--evd-dsn", evd_dsn,
+        "--packs", str(PACKS_DIR),
+        "--seed", "fixed",
+        "--min-score", "95.5",
+        "--out", str(out),
+    ])
+    assert rc == 0
+    card = json.loads(out.read_text(encoding="utf-8"))
+    assert card["sample_size"] == 24
+    assert set(card["sample_ids"]).isdisjoint(set(staged_ids))
+    assert card["composite_score"] == 100.0

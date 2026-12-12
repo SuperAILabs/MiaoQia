@@ -39,6 +39,7 @@ from .quality_common import (
     check_org_list_hygiene,
     collect_ev_refs,
     is_junk_procurement_org,
+    load_source_catalog_sets,
     open_pg_database,
     peak_rss_mb,
 )
@@ -300,6 +301,8 @@ def run_db_benchmark(
     *,
     dom_dsn: str,
     evd_dsn: str | None = None,
+    packs_dir: str | Path | None = None,
+    acq_dsn: str | None = None,
     seed_mode: str = "fixed",
     seed_value: int | None = None,
     sample_size: int | None = None,
@@ -310,6 +313,28 @@ def run_db_benchmark(
         seed_value = FIXED_SEED if seed_mode == "fixed" else secrets.randbits(32)
     if sample_size is None:
         sample_size = 200 if seed_mode == "fixed" else 100
+
+    excluded_sources: set[str] = set()
+    if packs_dir is not None and Path(packs_dir).exists():
+        _active_sources, staged_sources = load_source_catalog_sets(packs_dir)
+        excluded_sources.update(staged_sources)
+    if acq_dsn:
+        acq_db = open_pg_database(acq_dsn)
+        try:
+            with reqctx.use(reqctx.service("mq-golden-bench")), acq_db.tx() as aconn:
+                aconn.execute(text("SET TRANSACTION READ ONLY"))
+                has_state = bool(
+                    aconn.execute(text("SELECT to_regclass('acq_rights.public_source_state') IS NOT NULL")).scalar_one()
+                )
+                if has_state:
+                    excluded_sources.update(
+                        r[0]
+                        for r in aconn.execute(
+                            text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                        ).all()
+                    )
+        finally:
+            acq_db.close()
 
     dom_db = open_pg_database(dom_dsn)
     evd_db = open_pg_database(evd_dsn) if evd_dsn else None
@@ -339,22 +364,28 @@ def run_db_benchmark(
             # Stream lightweight candidate metadata in batches of 500
             pool: list[CandidateMeta] = []
             cursor = ""
+            excl_list = sorted(excluded_sources)
             while True:
                 with dom_db.tx() as dconn:
                     dconn.execute(text("SET TRANSACTION READ ONLY"))
+                    where_sql = "c.fact_id > :after"
+                    params: dict[str, Any] = {"after": cursor, "limit": BATCH_SIZE}
+                    if excl_list:
+                        where_sql = "c.fact_id > :after AND NOT (c.source_id = ANY(:excluded_sources))"
+                        params["excluded_sources"] = excl_list
                     rows = dconn.execute(
-                        text("""
+                        text(f"""
                             SELECT c.fact_id, c.notice_type, c.source_id,
                                    COALESCE(NULLIF(substring(c.region_code from 1 for 2), ''), '00'),
                                    c.procurement_category, c.categories, dv.snapshot_ref
                             FROM dom_proc_notices_current c
                             JOIN dom_fact_versions dv
                               ON dv.fact_id = c.fact_id AND dv.version = c.current_version
-                            WHERE c.fact_id > :after
+                            WHERE {where_sql}
                             ORDER BY c.fact_id ASC
                             LIMIT :limit
                         """),
-                        {"after": cursor, "limit": BATCH_SIZE},
+                        params,
                     ).all()
                 if not rows:
                     break
@@ -626,6 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mq-golden-bench", description=__doc__)
     ap.add_argument("--dom-dsn", default=os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN"))
     ap.add_argument("--evd-dsn", default=os.environ.get("MIAOQIA_EVIDENCE_DB_DSN"))
+    ap.add_argument("--acq-dsn", default=os.environ.get("MIAOQIA_ACQUISITION_RIGHTS_READER_DSN"))
     ap.add_argument("--corpus-dir", type=Path, help="Offline corpus directory mode")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     ap.add_argument("--seed", default="fixed", help="'fixed', 'random', or explicit integer seed")
@@ -670,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
             card = run_db_benchmark(
                 dom_dsn=args.dom_dsn,
                 evd_dsn=args.evd_dsn,
+                packs_dir=args.packs,
+                acq_dsn=args.acq_dsn,
                 seed_mode=seed_mode,
                 seed_value=seed_val,
                 sample_size=args.sample_size,
