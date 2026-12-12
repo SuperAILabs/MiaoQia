@@ -1078,42 +1078,63 @@ def check_inv07_parity_replay_and_smoke(
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        pg_active_count = int(
-            conn.execute(
-                text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
-                filt_params,
-            ).scalar_one()
-        )
-        pg_effective_content_dups = 0
         if _safe_table_exists(conn, "public.dom_project_cluster_members"):
-            # Mirror Commit 3B elect_cluster_representatives: per (cluster_id, notice_type),
+            # Mirror Commit 3B elect_cluster_representatives in one snapshot query: per (cluster_id, notice_type),
             # if at least one active member is non-dup, all active is_content_dup=true members
             # are suppressed; if every active member is marked is_content_dup=true (canonical sibling
             # excluded/staged), 1 survivor is promoted so only (dup_cnt - 1) remain suppressed.
-            pg_effective_content_dups = int(
-                conn.execute(
-                    text(f"""
+            row = conn.execute(
+                text(f"""
+                    WITH active AS (
+                        SELECT
+                            c.fact_id,
+                            m.cluster_id,
+                            m.is_content_dup,
+                            COALESCE(NULLIF(c.notice_type, ''), 'tender') AS norm_notice_type,
+                            c.notice_type
+                        FROM dom_proc_notices_current c
+                        LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
+                        WHERE {filt_sql}
+                    ),
+                    dups AS (
                         SELECT COALESCE(SUM(
                             CASE WHEN has_non_dup THEN dup_cnt ELSE GREATEST(dup_cnt - 1, 0) END
-                        ), 0)
+                        ), 0) AS effective_content_dups
                         FROM (
-                            SELECT m.cluster_id, c.notice_type,
-                                   bool_or(NOT m.is_content_dup) AS has_non_dup,
-                                   count(*) FILTER (WHERE m.is_content_dup) AS dup_cnt
-                            FROM dom_proc_notices_current c
-                            JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
-                            WHERE {filt_sql}
-                            GROUP BY m.cluster_id, c.notice_type
+                            SELECT cluster_id, notice_type,
+                                   bool_or(NOT is_content_dup) AS has_non_dup,
+                                   count(*) FILTER (WHERE is_content_dup) AS dup_cnt
+                            FROM active
+                            WHERE cluster_id IS NOT NULL
+                            GROUP BY cluster_id, notice_type
                         ) g
-                    """),
+                    )
+                    SELECT
+                        (SELECT count(*) FROM active) AS pg_active,
+                        (SELECT effective_content_dups FROM dups) AS effective_content_dups,
+                        (SELECT count(DISTINCT (COALESCE(cluster_id, fact_id), norm_notice_type)) FROM active) AS pg_stage_deduped
+                """),
+                filt_params,
+            ).one()
+            pg_active_count = int(row[0])
+            pg_effective_content_dups = int(row[1])
+            pg_stage_deduped_count = int(row[2])
+        else:
+            pg_active_count = int(
+                conn.execute(
+                    text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
                     filt_params,
                 ).scalar_one()
             )
+            pg_effective_content_dups = 0
+            pg_stage_deduped_count = pg_active_count
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     failures: list[str] = []
     os_active_count: int | None = None
+    os_stage_rep_count: int | None = None
     gw_active_count: int | None = None
+    gw_stage_deduped_count: int | None = None
     replay_conflicts: int | None = None
     historical_replay_conflicts: int | None = None
     replay_gaps: int | None = None
@@ -1186,6 +1207,29 @@ def check_inv07_parity_replay_and_smoke(
             if abs(os_active_count - pg_active_count) > max_parity_drift:
                 failures.append(f"PG ({pg_active_count}) != OpenSearch ({os_active_count})")
 
+        st_os_stage, os_stage_body = http_json(
+            "POST",
+            f"{opensearch_url.rstrip('/')}/{opensearch_index}/_count",
+            payload={
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"ref.kind": "notice"}},
+                            {"term": {"withdrawn": False}},
+                            {"term": {"dedup_roles": "stage_rep"}},
+                        ]
+                    }
+                }
+            },
+            ssl_context=opensearch_ssl,
+        )
+        if st_os_stage != 200 or not isinstance(os_stage_body, dict) or "count" not in os_stage_body:
+            failures.append(f"OpenSearch stage_rep _count HTTP {st_os_stage}")
+        else:
+            os_stage_rep_count = int(os_stage_body["count"])
+            if abs(os_stage_rep_count - pg_stage_deduped_count) > max_parity_drift:
+                failures.append(f"PG stage_deduped ({pg_stage_deduped_count}) != OpenSearch stage_rep ({os_stage_rep_count})")
+
     cross_checked = 0
     null_total_hits = 0
     if gateway_url and bearer:
@@ -1200,9 +1244,25 @@ def check_inv07_parity_replay_and_smoke(
         if st_an != 200 or not isinstance(an_body, dict):
             failures.append(f"/v1/search/analytics HTTP {st_an}")
         else:
-            gw_active_count = int(an_body.get("total_notices") or 0)
-            if abs(gw_active_count - pg_deduped_count) > max_parity_drift:
-                failures.append(f"PG deduped ({pg_deduped_count}) != Gateway analytics ({gw_active_count})")
+            gw_stage_deduped_count = int(an_body.get("total_notices") or 0)
+            if abs(gw_stage_deduped_count - pg_stage_deduped_count) > max_parity_drift:
+                failures.append(
+                    f"PG stage_deduped ({pg_stage_deduped_count}) != Gateway analytics auto ({gw_stage_deduped_count})"
+                )
+
+        st_an_raw, an_raw_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search/analytics",
+            payload={"query": {"kind": "notice"}, "dedup_mode": "raw", "top_n": 10},
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
+        if st_an_raw != 200 or not isinstance(an_raw_body, dict):
+            failures.append(f"/v1/search/analytics dedup_mode=raw HTTP {st_an_raw}")
+        else:
+            gw_active_count = int(an_raw_body.get("total_notices") or 0)
+            if abs(gw_active_count - pg_active_count) > max_parity_drift:
+                failures.append(f"PG active ({pg_active_count}) != Gateway analytics raw ({gw_active_count})")
 
         # 1) Cross-surface consistency on up to cross_surface_samples hits (0 total_hits: null)
         cursor_tok: str | None = None
@@ -1374,8 +1434,11 @@ def check_inv07_parity_replay_and_smoke(
             "pg_active_notices": pg_active_count,
             "pg_effective_content_dups": pg_effective_content_dups,
             "pg_deduped_notices": pg_deduped_count,
+            "pg_stage_deduped_notices": pg_stage_deduped_count,
             "opensearch_active_notices": os_active_count,
+            "opensearch_stage_rep_notices": os_stage_rep_count,
             "gateway_active_notices": gw_active_count,
+            "gateway_stage_deduped_notices": gw_stage_deduped_count,
             "replay_conflicts": replay_conflicts,
             "historical_replay_conflicts": historical_replay_conflicts,
             "replay_gaps": replay_gaps,

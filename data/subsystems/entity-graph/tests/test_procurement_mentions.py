@@ -21,7 +21,11 @@ from miaoqia.entity_graph.api.procurement_mentions import (
     public_org_id_for,
 )
 from miaoqia.entity_graph.application.procurement_mentions import ProcurementMentionHarvester
-from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+from miaoqia.entity_graph.domain.procurement_mentions import (
+    clean_org_name,
+    extract_procurement_org_mentions,
+    split_consortium_orgs,
+)
 from miaoqia.kernel import db, ids, reqctx
 from miaoqia.kernel.runtime import Env
 
@@ -1261,7 +1265,7 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
     assert "新疆新易线缆有限公司" in names
     assert "河北隽勤工程项目管理有限公司" in names
     assert "宁波市北仑区新碶街道社区卫生服务中心" in names
-    assert "宁波市北仑区中医院(宁波市北仑区中医院医疗健康服务集团总院)" in names
+    assert {"宁波市北仑区中医院", "宁波市北仑区中医院医疗健康服务集团总院"} <= names
     assert {"中衡设计集团股份有限公司", "VALODE ET PISTRE ARCHITECTES", "北京市勘察设计研究院有限公司"} <= names
     assert "中化商务有限公司" in names
     assert "广东佳堡建筑工程有限公司" in names
@@ -1279,4 +1283,7 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
         for n in names
         for bad in ("投标报价", "2512室", "垃圾清运服务", "拟中标价", "签名", "投标人名称", "综合得分", "中标金额", "13975940543", "13349699888", "某部队", "盖章", "姚先生", "第二名称", "77419328176")
     ), names
+    for n in names:
+        assert clean_org_name(n) == n, n
+        assert split_consortium_orgs(n) == [n], n
 

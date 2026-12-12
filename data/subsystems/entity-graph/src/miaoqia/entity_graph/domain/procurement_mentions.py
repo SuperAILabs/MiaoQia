@@ -367,11 +367,17 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
         if not isinstance(evidence_ref, str) or not EV_ID_RE.fullmatch(evidence_ref):
             return
 
-        parts = [
-            sub
-            for raw_part in split_consortium_orgs(name_raw)
-            for sub in _sanitize_mention_org_names(raw_part)
-        ]
+        parts: list[str] = []
+        for raw_part in split_consortium_orgs(name_raw):
+            for sub in _sanitize_mention_org_names(raw_part):
+                for leaf in split_consortium_orgs(sub):
+                    cleaned_leaf = clean_org_name(leaf)
+                    if not cleaned_leaf:
+                        continue
+                    for final_part in split_consortium_orgs(cleaned_leaf):
+                        final_clean = clean_org_name(final_part)
+                        if final_clean:
+                            parts.append(final_clean)
         if not parts:
             return
         raw_uscc = org.get("uscc")

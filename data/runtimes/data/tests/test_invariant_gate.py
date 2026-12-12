@@ -923,36 +923,43 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
         with reqctx.use(reqctx.service("test-inv07-dup")):
             now = datetime.now(timezone.utc)
             dup1_id = ids.new("ntc")
+            same_stage_sibling = ids.new("ntc")
             promo_cluster_id = ids.new("pcl")
             promo_a = ids.new("ntc")
             promo_b = ids.new("ntc")
 
             with psycopg.connect(gate_dbs["dom"]) as c:
-                # 1) Add 1 active duplicate to the seeded cluster (total 2 in cluster: 1 non-dup, 1 dup -> 1 suppressed).
+                # 1) Add 1 active duplicate to seeded cluster plus 1 non-dup same-stage cross-portal sibling
+                #    (total in seeded cluster: 3 award notices -> 1 content_dup suppressed, 2 non-content-dup, 1 stage_rep).
                 c.execute(
                     "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
-                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kdup1', 0, 1)",
-                    (dup1_id,),
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kdup1', 0, 1), "
+                    "       (%s, 'INF-PROC', 'tendering.notice', 'nanjing-ggzy', 'ksib1', 0, 1)",
+                    (dup1_id, same_stage_sibling),
                 )
                 c.execute(
                     "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
-                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
-                    (dup1_id, "sha256:" + "c" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s), "
+                    "       (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:nanjing-ggzy\"]'::jsonb, %s, %s)",
+                    (dup1_id, "sha256:" + "c" * 64, seeded["snp_id"], ids.new("exr"), now, now,
+                     same_stage_sibling, "sha256:" + "f" * 64, seeded["snp_id"], ids.new("exr"), now, now),
                 )
                 c.execute(
                     "INSERT INTO dom_proc_notices_current("
                     "fact_id, current_version, source_id, notice_type, procurement_category, title, "
                     "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
-                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'award', 'goods', '深圳市医疗器械采购中标公告', '深圳市人民医院', '440305', %s, %s, %s, %s, 'notice_body', false)",
-                    (dup1_id, now, now, now, now),
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'award', 'goods', '深圳市医疗器械采购中标公告', '深圳市人民医院', '440305', %s, %s, %s, %s, 'notice_body', false), "
+                    "         (%s, 1, 'nanjing-ggzy', 'award', 'goods', '深圳市医疗器械采购中标结果转发', '深圳市人民医院', '440305', %s, %s, %s, %s, 'notice_body', false)",
+                    (dup1_id, now, now, now, now, same_stage_sibling, now, now, now, now),
                 )
                 c.execute(
                     "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
-                    "VALUES (%s, %s, 'shenzhen-ggzy', 1, 'exact_body_sha256', 1.0, true)",
-                    (seeded["pcl_id"], dup1_id),
+                    "VALUES (%s, %s, 'shenzhen-ggzy', 1, 'exact_body_sha256', 1.0, true), "
+                    "       (%s, %s, 'nanjing-ggzy', 2, 'high_entropy_code', 0.95, false)",
+                    (seeded["pcl_id"], dup1_id, seeded["pcl_id"], same_stage_sibling),
                 )
 
-                # 2) Separate cluster where BOTH active rows have is_content_dup=true -> 1 survivor promoted, 1 suppressed.
+                # 2) Separate cluster where BOTH active rows have is_content_dup=true -> 1 survivor promoted, 1 suppressed, 1 stage_rep.
                 c.execute(
                     "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
                     "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kpa', 0, 1), "
@@ -987,7 +994,8 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                 )
                 c.commit()
 
-            # Total active = 4 (seeded + dup1 + promo_a + promo_b); effective content dups = 2; deduped = 2.
+            # Total active = 5 (seeded + dup1 + same_stage_sibling + promo_a + promo_b);
+            # effective content dups = 2 -> deduped = 3; stage_deduped = 2.
             class DupParityMock(BaseHTTPRequestHandler):
                 def log_message(self, fmt, *args):  # noqa: ARG002
                     return
@@ -1008,9 +1016,9 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
 
                 def do_POST(self):  # noqa: N802
                     n = int(self.headers.get("Content-Length") or "0")
-                    _ = json.loads(self.rfile.read(n).decode()) if n else {}
+                    body = json.loads(self.rfile.read(n).decode()) if n else {}
                     if self.path == "/v1/search/analytics":
-                        out = {"total_notices": analytics_total}
+                        out = {"total_notices": analytics_raw_total if body.get("dedup_mode") == "raw" else analytics_auto_total}
                     elif self.path == "/v1/search":
                         out = {"total_hits": 2, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
                     elif self.path == "/v1/search/watches":
@@ -1022,7 +1030,8 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                         self.wfile.write(raw)
                         return
                     elif self.path.endswith("/_count"):
-                        out = {"count": 4}
+                        is_stage = "stage_rep" in json.dumps(body)
+                        out = {"count": os_stage_total if is_stage else os_raw_total}
                     else:
                         out = {}
                     raw = json.dumps(out).encode()
@@ -1044,7 +1053,10 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                     self.send_response(204)
                     self.end_headers()
 
-            analytics_total = 2
+            os_raw_total = 5
+            os_stage_total = 2
+            analytics_raw_total = 5
+            analytics_auto_total = 2
             srv = ThreadingHTTPServer(("127.0.0.1", 0), DupParityMock)
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
@@ -1054,16 +1066,37 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                     dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
                 )
                 assert r_ok["status"] == "PASS", r_ok
-                assert r_ok["metrics"]["pg_active_notices"] == 4
+                assert r_ok["metrics"]["pg_active_notices"] == 5
                 assert r_ok["metrics"]["pg_effective_content_dups"] == 2
-                assert r_ok["metrics"]["pg_deduped_notices"] == 2
+                assert r_ok["metrics"]["pg_deduped_notices"] == 3
+                assert r_ok["metrics"]["pg_stage_deduped_notices"] == 2
+                assert r_ok["metrics"]["opensearch_active_notices"] == 5
+                assert r_ok["metrics"]["opensearch_stage_rep_notices"] == 2
+                assert r_ok["metrics"]["gateway_active_notices"] == 5
+                assert r_ok["metrics"]["gateway_stage_deduped_notices"] == 2
 
-                analytics_total = 4
+                analytics_auto_total = 3
+                r_bad_auto = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
+                )
+                assert r_bad_auto["status"] == "FAIL"
+                assert any("PG stage_deduped (2) != Gateway analytics auto (3)" in f for f in r_bad_auto["failures"])
+
+                analytics_auto_total = 2
+                analytics_raw_total = 3
                 r_bad_raw = check_inv07_parity_replay_and_smoke(
                     dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
                 )
                 assert r_bad_raw["status"] == "FAIL"
-                assert any("PG deduped (2) != Gateway analytics (4)" in f for f in r_bad_raw["failures"])
+                assert any("PG active (5) != Gateway analytics raw (3)" in f for f in r_bad_raw["failures"])
+
+                analytics_raw_total = 5
+                os_stage_total = 3
+                r_bad_os_stage = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
+                )
+                assert r_bad_os_stage["status"] == "FAIL"
+                assert any("PG stage_deduped (2) != OpenSearch stage_rep (3)" in f for f in r_bad_os_stage["failures"])
             finally:
                 srv.shutdown()
                 srv.server_close()
