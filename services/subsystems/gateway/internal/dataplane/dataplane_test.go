@@ -1974,3 +1974,192 @@ func TestWave17B1NonConsortiumMultiWinnerPreservedAsIndependentWinners(t *testin
 		t.Fatalf("expected explicit consortium preserved with consortium_members: %+v", w2)
 	}
 }
+
+func TestWave17B2ProjectDossierSectionsAndAmendsIDs(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_w17b2")
+	obj := api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"}
+	nR1 := "ntc_01W17B20000000000000000001"
+	nTerm := "ntc_01W17B20000000000000000002"
+	nR2T := "ntc_01W17B20000000000000000003"
+	nR2A := "ntc_01W17B20000000000000000004"
+	nR2C := "ntc_01W17B20000000000000000005"
+
+	f.versions[nR1] = []map[string]any{{
+		"id": nR1, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-01T08:00:00Z",
+		"notice_type": "tender", "published_at": map[string]any{"value": "2026-11-01T08:00:00Z"},
+		"title": text("某三甲医院磁共振设备采购招标公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"deadlines": []any{
+				map[string]any{"type": "bid_submission", "at": map[string]any{"value": "2026-11-20T01:00:00Z"}},
+			},
+			"requirements": []any{
+				map[string]any{"kind": "qualification", "text": map[string]any{"value": "Round1旧资格要求"}},
+			},
+		}},
+	}}
+	f.versions[nTerm] = []map[string]any{{
+		"id": nTerm, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-21T08:00:00Z",
+		"notice_type": "termination", "published_at": map[string]any{"value": "2026-11-21T08:00:00Z"},
+		"title": text("某三甲医院磁共振设备采购流标公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+	}}
+	f.versions[nR2T] = []map[string]any{{
+		"id": nR2T, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-01T08:00:00Z",
+		"notice_type": "tender", "published_at": map[string]any{"value": "2026-12-01T08:00:00Z"},
+		"title": text("某三甲医院磁共振设备采购（第二次）招标公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"items":   []any{map[string]any{"name": map[string]any{"value": "3.0T磁共振"}, "brand_required": map[string]any{"value": "西门子"}}},
+			"deadlines": []any{
+				map[string]any{"type": "doc_obtain_end", "at": map[string]any{"value": "2026-12-10T09:00:00Z"}},
+				map[string]any{"type": "bid_submission", "at": map[string]any{"value": "2026-12-22T01:00:00Z"}},
+			},
+			"requirements": []any{
+				map[string]any{"kind": "qualification", "text": map[string]any{"value": "（2）人员资格要求："}},
+				map[string]any{"kind": "qualification", "text": map[string]any{"value": "本项目的特定资格要求：/;"}},
+				map[string]any{"kind": "qualification", "text": map[string]any{"value": "具有医疗器械生产或经营许可证"}},
+			},
+		}},
+	}}
+	f.versions[nR2A] = []map[string]any{{
+		"id": nR2A, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-05T08:00:00Z",
+		"notice_type": "amendment", "published_at": map[string]any{"value": "2026-12-05T08:00:00Z"},
+		"title": text("某三甲医院磁共振设备采购（第二次）更正公告"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"project_id": pp,
+		"amendment":  map[string]any{"amends_notice_ids": []any{}, "reason": "投标截止顺延至12月28日"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"deadlines": []any{
+				map[string]any{"type": "bid_submission", "at": map[string]any{"value": "2026-12-28T01:00:00Z"}},
+			},
+		}},
+	}}
+	f.versions[nR2C] = []map[string]any{{
+		"id": nR2C, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-29T08:00:00Z",
+		"notice_type": "candidate", "published_at": map[string]any{"value": "2026-12-29T08:00:00Z"},
+		"title": text("某三甲医院磁共振设备采购（第二次）中标候选人公示"), "rights_tags": []any{"public:sichuan-ggzy"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"bid_results": []any{
+				map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "联影医疗科技股份有限公司"}, "price": map[string]any{"value": "19800000", "currency": "CNY"}},
+			},
+		}},
+	}}
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 3, "info_domain": "INF-PROC", "recorded_at": "2026-12-05T08:00:00Z",
+		"rights_tags": []any{"public:sichuan-ggzy"}, "classification": "public",
+		"stage": "amended", "title": text("某三甲医院磁共振设备采购"),
+		"subject_categories": []any{map[string]any{"category": map[string]any{"code": "medical_equipment"}}},
+		"notice_refs": []any{
+			map[string]any{"id": nR1, "version": 1},
+			map[string]any{"id": nTerm, "version": 1},
+			map[string]any{"id": nR2T, "version": 1},
+			map[string]any{"id": nR2A, "version": 1},
+		},
+		"lots": []any{map[string]any{
+			"lot_key": "seg:1",
+			"deadlines": []any{
+				map[string]any{"type": "bid_submission", "at": map[string]any{"value": "2026-12-22T01:00:00Z"}},
+			},
+			"requirements": []any{
+				map[string]any{"kind": "qualification", "text": map[string]any{"value": "具有医疗器械生产或经营许可证"}},
+			},
+		}},
+	}}
+
+	// 1. summary.deadline & doc_obtain_end + Round-2 active bid_schedule + amendment supersession + lot_key dedup + eligibility stub scrub + decision_brief.amendment.amends_notice_ids
+	sum, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || len(sum.Items) != 1 {
+		t.Fatalf("summary failed: %+v err=%v", sum, err)
+	}
+	s0 := sum.Items[0]
+	if ddl, _ := s0["deadline"].(map[string]any); ddl == nil || ddl["value"] != "2026-12-28T01:00:00Z" {
+		t.Fatalf("expected amended summary.deadline 2026-12-28T01:00:00Z, got %+v", s0["deadline"])
+	}
+	if docEnd, _ := s0["doc_obtain_end"].(map[string]any); docEnd == nil || docEnd["value"] != "2026-12-10T09:00:00Z" {
+		t.Fatalf("expected summary.doc_obtain_end 2026-12-10T09:00:00Z, got %+v", s0["doc_obtain_end"])
+	}
+	if db, _ := s0["decision_brief"].(map[string]any); db == nil {
+		t.Fatal("expected decision_brief")
+	} else if amd, _ := db["amendment"].(map[string]any); amd == nil || !slices.Equal(anyToStrings(amd["amends_notice_ids"]), []string{nR2T}) {
+		t.Fatalf("expected amends_notice_ids=[%s] on decision_brief.amendment, got %+v", nR2T, db["amendment"])
+	}
+
+	sched, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "bid_schedule", Basis: current, Limit: 20})
+	if err != nil || len(sched.Items) != 2 {
+		t.Fatalf("expected exactly 2 Round-2 deduplicated/superseded bid_schedule rows (doc_obtain_end + amended bid_submission), got %d: %+v err=%v", len(sched.Items), sched.Items, err)
+	}
+	if sched.Items[1]["lot_key"] != "seg:1" || sched.Items[1]["notice_id"] != nR2A || sched.Items[1]["at"].(map[string]any)["value"] != "2026-12-28T01:00:00Z" {
+		t.Fatalf("expected amended seg:1 bid_submission row, got %+v", sched.Items[1])
+	}
+
+	elig, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "eligibility", Basis: current, Limit: 20})
+	if err != nil || len(elig.Items) != 1 || elig.Items[0]["lot_key"] != "seg:1" {
+		t.Fatalf("expected 1 canonical seg:1 eligibility lot without Round-1 or duplicate '1' row, got %+v err=%v", elig, err)
+	}
+	if reqs, _ := elig.Items[0]["requirements"].([]any); len(reqs) != 1 {
+		t.Fatalf("expected empty heading stubs scrubbed leaving 1 requirement, got %+v", reqs)
+	}
+
+	tl, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Limit: 20})
+	if err != nil || len(tl.Items) != 4 {
+		t.Fatalf("timeline failed: %+v err=%v", tl, err)
+	}
+	if tlAmd, _ := tl.Items[3]["amendment"].(map[string]any); tlAmd == nil || !slices.Equal(anyToStrings(tlAmd["amends_notice_ids"]), []string{nR2T}) {
+		t.Fatalf("expected Round-2 timeline amendment amends_notice_ids=[%s], got %+v", nR2T, tl.Items[3]["amendment"])
+	}
+
+	// ReadNotice on amendment resolves amends_notice_ids and fails open if pp_ denied
+	nd, err := p.ReadNotice(ctx, nR2A, current)
+	if err != nil {
+		t.Fatalf("ReadNotice failed: %v", err)
+	}
+	if rAmd, _ := nd.Notice["amendment"].(map[string]any); rAmd == nil || !slices.Equal(anyToStrings(rAmd["amends_notice_ids"]), []string{nR2T}) {
+		t.Fatalf("expected ReadNotice amends_notice_ids=[%s], got %+v", nR2T, nd.Notice["amendment"])
+	}
+	f.deny[pp] = "tnt_w17b2"
+	ndOpen, err := p.ReadNotice(ctx, nR2A, current)
+	if err != nil || ndOpen.ID != nR2A {
+		t.Fatalf("ReadNotice must remain available if linked project is denied: %+v err=%v", ndOpen, err)
+	}
+	delete(f.deny, pp)
+
+	// 2. Candidate-stage single-lot stub backfills candidates + fallback name + lots.brands in sections/lots
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 4, "info_domain": "INF-PROC", "recorded_at": "2026-12-29T08:00:00Z",
+		"rights_tags": []any{"public:sichuan-ggzy"}, "classification": "public",
+		"stage": "candidate_published", "title": text("某三甲医院3.0T磁共振设备采购（第二次）"),
+		"subject_categories": []any{map[string]any{"category": map[string]any{"code": "medical_equipment"}}},
+		"notice_refs": []any{
+			map[string]any{"id": nR2T, "version": 1},
+			map[string]any{"id": nR2C, "version": 1},
+		},
+		"lots": []any{map[string]any{"lot_key": "1", "status": "open"}},
+	}}
+	lotsSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
+	if err != nil || len(lotsSec.Items) != 1 {
+		t.Fatalf("lots section failed: %+v err=%v", lotsSec, err)
+	}
+	l0 := lotsSec.Items[0]
+	if extractLotNameText(l0["name"]) == "" {
+		t.Fatalf("expected fallback lot name populated from project title, got %+v", l0)
+	}
+	if cands, _ := l0["candidates"].([]any); len(cands) != 1 {
+		t.Fatalf("expected backfilled candidates on stub lot, got %+v", l0["candidates"])
+	}
+	if brands, _ := l0["brands"].([]string); !slices.Contains(brands, "西门子") {
+		t.Fatalf("expected canonical lot brands to include 西门子, got %+v", l0["brands"])
+	}
+}
+
+func anyToStrings(raw any) []string {
+	arr, _ := raw.([]any)
+	out := make([]string, 0, len(arr))
+	for _, x := range arr {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}

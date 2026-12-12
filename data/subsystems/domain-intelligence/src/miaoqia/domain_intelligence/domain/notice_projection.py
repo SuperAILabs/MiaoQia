@@ -16,6 +16,7 @@ from miaoqia.sdk.fingerprint import (
     EPC_TAIL_SERVICE_RE as _EPC_TAIL_SERVICE_RE,
     JOINT_WORKS_SUP_RE as _JOINT_WORKS_SUP_RE,
     WORKS_CONSTRUCTION_EXEMPT_RE as _WORKS_CONSTRUCTION_EXEMPT_RE,
+    extract_subproject_or_lot_token,
     is_junk_project_code,
 )
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
@@ -227,13 +228,103 @@ TERMINAL_DEADLINE_NOTICE_TYPES = frozenset({
 })
 
 
+_DEADLINE_REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
+_DEADLINE_ACTIVE_REOPEN_TYPES = frozenset({
+    "tender", "prequalification", "inquiry", "consultation",
+    "negotiation", "single_source", "framework", "price_limit",
+    "amendment", "clarification", "candidate",
+})
+_DEADLINE_TENDER_STAGE_TYPES = frozenset({
+    "tender", "prequalification", "inquiry", "consultation",
+    "negotiation", "single_source", "framework", "price_limit",
+})
+
+
+def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) -> list[dict]:
+    """Isolate the active round chronologically so expired Round-1 deadlines never leak after re-tenders."""
+    valid = [m for m in members if isinstance(m, dict)]
+    if len(valid) <= 1:
+        return valid
+
+    def _order_dt(m: dict) -> datetime | None:
+        obs = _instant_dt(m.get("observed_at"))
+        pub = sanitize_published_at(_instant_dt(m.get("published_at")), obs)
+        return pub or obs
+
+    chron = sorted(
+        valid,
+        key=lambda n: (_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), str(n.get("id") or "")),
+    )
+    round_start = 0
+    last_term_idx = -1
+    last_term_dt: datetime | None = None
+    last_term_obs: datetime | None = None
+    last_tender_dt: datetime | None = None
+    last_tender_title = ""
+    last_tender_is_rebid = False
+    seen_tender_discs: set[str] = set()
+    for idx, m in enumerate(chron):
+        nt = m.get("notice_type")
+        mdt = _order_dt(m)
+        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        is_rebid = bool(_DEADLINE_REBID_TITLE_RE.search(title))
+        raw_code = ((m.get("project_code") or {}).get("value") or "").strip() if isinstance(m.get("project_code"), dict) else ""
+        disc = extract_subproject_or_lot_token(raw_code or None, title)
+        if nt in ("termination", "failure") and mdt is not None:
+            last_term_idx = idx
+            last_term_dt = mdt
+            last_term_obs = _instant_dt(m.get("observed_at"))
+        elif last_term_idx >= 0 and last_term_dt is not None and nt in _DEADLINE_ACTIVE_REOPEN_TYPES and mdt is not None:
+            m_obs = _instant_dt(m.get("observed_at"))
+            same_day_rebid = bool(
+                mdt.date() == last_term_dt.date()
+                and is_rebid
+                and not (mdt == last_term_dt and m_obs is not None and last_term_obs is not None and m_obs < last_term_obs)
+            )
+            if mdt > last_term_dt or same_day_rebid:
+                round_start = last_term_idx + 1
+                last_term_idx = -1
+                last_term_dt = None
+                last_term_obs = None
+                last_tender_dt = None
+                last_tender_title = ""
+                last_tender_is_rebid = False
+                seen_tender_discs = set()
+                if nt in _DEADLINE_TENDER_STAGE_TYPES:
+                    last_tender_dt = mdt
+                    last_tender_title = title
+                    last_tender_is_rebid = is_rebid
+                    if disc is not None:
+                        seen_tender_discs.add(disc)
+                continue
+        if nt in _DEADLINE_TENDER_STAGE_TYPES and mdt is not None:
+            if (
+                last_tender_dt is not None
+                and is_rebid
+                and mdt > last_tender_dt
+                and (disc is None or disc in seen_tender_discs)
+                and (not last_tender_is_rebid or title != last_tender_title)
+            ):
+                round_start = idx
+                last_term_idx = -1
+                last_term_dt = None
+                seen_tender_discs = set()
+            last_tender_dt = mdt
+            last_tender_title = title
+            last_tender_is_rebid = is_rebid
+            if disc is not None:
+                seen_tender_discs.add(disc)
+    return chron[round_start:] or chron
+
+
 def derive_project_effective_deadlines(stage: str | None, members: list[dict] | tuple[dict, ...]) -> dict[str, str]:
     """Compute canonical project-level effective deadlines (RFC3339 UTC) for active non-terminal projects."""
     if not stage or stage in TERMINAL_PROJECT_STAGES or not members:
         return {}
+    active_members = _active_round_members_for_deadlines(members)
     candidates: list[tuple[object, bool, datetime, str, datetime | None, datetime | None]] = []
     min_dt = datetime(1970, 1, 1, tzinfo=timezone.utc)
-    for m in members:
+    for m in active_members:
         if not isinstance(m, dict) or m.get("notice_type") in TERMINAL_DEADLINE_NOTICE_TYPES:
             continue
         is_amend = m.get("notice_type") in ("amendment", "clarification")

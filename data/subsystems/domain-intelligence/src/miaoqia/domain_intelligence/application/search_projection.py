@@ -19,6 +19,7 @@ from ..domain.clustering import elect_cluster_representatives, project_stage_ran
 from ..domain.notice_projection import (
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
+    _instant_dt,
     derive_fallback_project_stage,
     derive_project_effective_deadlines,
     effective_region_code,
@@ -683,10 +684,16 @@ class Projection:
                     mutation.update(proj_meta)
                     if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES:
                         prefer_amended = proj_meta.get("project_stage") == "amended"
-                        if eff_bid and (prefer_amended or "bid_submission_at" not in mutation):
-                            mutation["bid_submission_at"] = eff_bid
-                        if eff_doc and (prefer_amended or "doc_obtain_end_at" not in mutation):
-                            mutation["doc_obtain_end_at"] = eff_doc
+                        if eff_bid:
+                            eff_bid_dt = _instant_dt(eff_bid)
+                            cur_bid_dt = _instant_dt(mutation.get("bid_submission_at"))
+                            if prefer_amended or cur_bid_dt is None or (eff_bid_dt is not None and eff_bid_dt > cur_bid_dt):
+                                mutation["bid_submission_at"] = eff_bid
+                        if eff_doc:
+                            eff_doc_dt = _instant_dt(eff_doc)
+                            cur_doc_dt = _instant_dt(mutation.get("doc_obtain_end_at"))
+                            if prefer_amended or cur_doc_dt is None or (eff_doc_dt is not None and eff_doc_dt > cur_doc_dt):
+                                mutation["doc_obtain_end_at"] = eff_doc
                 else:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:

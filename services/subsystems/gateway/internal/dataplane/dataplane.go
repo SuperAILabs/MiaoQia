@@ -520,6 +520,11 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 			projID = pid
 		}
 	}
+	if nt, _ := notice["notice_type"].(string); (nt == "amendment" || nt == "clarification") && projID != "" {
+		if resolved := resolveAmendsNoticeIDsFromProject(ctx, p, b, id, notice, projID); len(resolved) > 0 {
+			notice["amendment"] = overlayAmendsNoticeIDs(notice["amendment"], resolved)
+		}
+	}
 	var reg string
 	if loc, ok := f.raw["location"].(map[string]any); ok {
 		if code, _ := loc["code"].(string); region.MatchString(code) {
@@ -720,8 +725,17 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		if brief := extractDecisionBrief(f, members); len(brief) > 0 {
 			item["decision_brief"] = brief
 		}
-		if sched := extractBidSchedule(f, members); len(sched) > 0 {
+		sched := extractBidSchedule(f, members)
+		if len(sched) > 0 {
 			item["bid_schedule"] = sched
+		}
+		if ddl, docEnd, ok := deriveSummaryDeadlines(item["stage"], sched); ok {
+			if ddl != nil {
+				item["deadline"] = ddl
+			}
+			if docEnd != nil {
+				item["doc_obtain_end"] = docEnd
+			}
 		}
 		if elig := extractEligibility(f, members); len(elig) > 0 {
 			item["eligibility"] = elig
@@ -759,11 +773,15 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			}
 			all = append(all, normalizeLotBidders(lot))
 		}
+		var members []*fact
+		membersLoaded := false
 		if len(lots) == 0 {
-			members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
+			var memErr error
+			members, memErr = p.readProjectMembersIfPresent(ctx, req.Basis, f)
 			if memErr != nil {
 				return nil, memErr
 			}
+			membersLoaded = true
 			if synth := synthesizeUnpartitionedLotFromMembers(f.raw, members); synth != nil {
 				if len(req.Categories) == 0 || slices.ContainsFunc(lotCategories(synth), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
 					all = append(all, normalizeLotBidders(synth))
@@ -776,24 +794,55 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		if len(all) == 1 {
 			onlyLot := all[0]
 			onlyWinners, _ := onlyLot["winners"].([]any)
+			onlyCands, _ := onlyLot["candidates"].([]any)
 			projStage, _ := f.raw["stage"].(string)
-			if len(onlyWinners) == 0 && (projStage == "awarded" || projStage == "contracted") {
-				members, memErr := p.readProjectMembersIfPresent(ctx, req.Basis, f)
-				if memErr != nil {
-					return nil, memErr
+			needWinners := len(onlyWinners) == 0 && (projStage == "awarded" || projStage == "contracted")
+			needCands := len(onlyWinners) == 0 && len(onlyCands) == 0 && (projStage == "candidate_published" || projStage == "awarded" || projStage == "contracted")
+			needName := extractLotNameText(onlyLot["name"]) == ""
+			if needWinners || needCands || needName {
+				if !membersLoaded {
+					var memErr error
+					members, memErr = p.readProjectMembersIfPresent(ctx, req.Basis, f)
+					if memErr != nil {
+						return nil, memErr
+					}
+					membersLoaded = true
 				}
 				if synth := synthesizeUnpartitionedLotFromMembers(f.raw, members); synth != nil {
 					normSynth := normalizeLotBidders(synth)
-					if sw, _ := normSynth["winners"].([]any); len(sw) > 0 {
-						all[0]["winners"] = sw
+					if needWinners {
+						if sw, _ := normSynth["winners"].([]any); len(sw) > 0 {
+							all[0]["winners"] = sw
+						}
+						if sa, hasSA := normSynth["award_amount"]; hasSA {
+							if _, hasA := all[0]["award_amount"]; !hasA {
+								all[0]["award_amount"] = sa
+							}
+						}
 					}
-					if sa, hasSA := normSynth["award_amount"]; hasSA {
-						if _, hasA := all[0]["award_amount"]; !hasA {
-							all[0]["award_amount"] = sa
+					if needCands {
+						if sc, _ := normSynth["candidates"].([]any); len(sc) > 0 {
+							all[0]["candidates"] = sc
+						}
+					}
+					if needName {
+						if sn, ok := normSynth["name"]; ok && extractLotNameText(sn) != "" {
+							all[0]["name"] = sn
+						}
+					}
+					for _, fillKey := range []string{"items", "budget", "max_price", "deadlines"} {
+						if _, hasKey := all[0][fillKey]; !hasKey {
+							if fv, ok := normSynth[fillKey]; ok && fv != nil {
+								all[0][fillKey] = fv
+							}
 						}
 					}
 				}
 			}
+		}
+		isSingleLot := len(all) == 1
+		for idx, lot := range all {
+			all[idx] = attachLotBrands(lot, f.raw, members, isSingleLot)
 		}
 		if len(all) == 0 {
 			out.Status, out.ReasonCode = "empty", "no_confirmed_lots"
@@ -885,7 +934,473 @@ var (
 	dpOEMAuthReqNegRe      = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
 	eligConsortiumRuleCueRe = regexp.MustCompile(`不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标`)
 	eligOrgRosterRe         = regexp.MustCompile(`(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)`)
+	dpRebidTitleRe          = regexp.MustCompile(`二次|三次|第[二三四五2-9]次|重新招标|重招|再次`)
+	emptyEligibilityStubRe  = regexp.MustCompile(`^(?:[（(]\s*\d+\s*[）)]\s*)?[^：:\n]{1,24}[：:]\s*[/／;；。、,，\-—_无暂无略详见附件\s]*$`)
+	emptyEligibilityPuncRe  = regexp.MustCompile(`^[/／;；。、,，\-—_无暂无略\s]*$`)
+	dpMedicalCategorySet    = map[string]bool{
+		"medical_equipment":  true,
+		"medical_consumable": true,
+		"medical_device":     true,
+		"laboratory_testing": true,
+	}
 )
+
+func isTenderStageNoticeType(nt string) bool {
+	switch nt {
+	case "tender", "prequalification", "inquiry", "consultation", "negotiation", "single_source", "framework", "price_limit":
+		return true
+	default:
+		return false
+	}
+}
+
+func isActiveReopenNoticeType(nt string) bool {
+	if isTenderStageNoticeType(nt) {
+		return true
+	}
+	switch nt {
+	case "amendment", "clarification", "candidate":
+		return true
+	default:
+		return false
+	}
+}
+
+func isEmptyEligibilityStub(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len([]rune(trimmed)) <= 1 {
+		return true
+	}
+	return emptyEligibilityPuncRe.MatchString(trimmed) || emptyEligibilityStubRe.MatchString(trimmed)
+}
+
+func extractLotNameText(v any) string {
+	switch tv := v.(type) {
+	case map[string]any:
+		s, _ := tv["value"].(string)
+		return strings.TrimSpace(s)
+	case string:
+		return strings.TrimSpace(tv)
+	default:
+		return ""
+	}
+}
+
+func stripLotKeyPrefix(k string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(k))
+	for _, pref := range []string{"seg:", "lot:", "phase:"} {
+		trimmed = strings.TrimPrefix(trimmed, pref)
+	}
+	if trimmed != "" {
+		allDigits := true
+		for _, r := range trimmed {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			if n, err := strconv.Atoi(trimmed); err == nil {
+				return strconv.Itoa(n)
+			}
+		}
+	}
+	return trimmed
+}
+
+func canonicalLotKeyForProject(rawKey string, ppLots []any) string {
+	trimmed := strings.TrimSpace(rawKey)
+	if len(ppLots) == 1 {
+		if onlyLot, ok := ppLots[0].(map[string]any); ok {
+			soleKey, _ := onlyLot["lot_key"].(string)
+			soleKey = strings.TrimSpace(soleKey)
+			if soleKey != "" {
+				low := strings.ToLower(trimmed)
+				if trimmed == "" || low == "1" || low == "01" || low == "default" || low == "unpartitioned" || trimmed == "默认" {
+					return soleKey
+				}
+				if stripLotKeyPrefix(trimmed) == stripLotKeyPrefix(soleKey) {
+					return soleKey
+				}
+			}
+		}
+	}
+	if len(ppLots) >= 2 && trimmed != "" {
+		stripped := stripLotKeyPrefix(trimmed)
+		matchedKey := ""
+		matchedCount := 0
+		for _, lr := range ppLots {
+			lm, ok := lr.(map[string]any)
+			if !ok {
+				continue
+			}
+			lk, _ := lm["lot_key"].(string)
+			lk = strings.TrimSpace(lk)
+			if lk == "" {
+				continue
+			}
+			if lk == trimmed {
+				return lk
+			}
+			if stripped != "" && stripLotKeyPrefix(lk) == stripped {
+				matchedKey = lk
+				matchedCount++
+			}
+		}
+		if matchedCount == 1 {
+			return matchedKey
+		}
+	}
+	return trimmed
+}
+
+func effectiveMemberTime(m *fact) (time.Time, bool) {
+	if m == nil {
+		return time.Time{}, false
+	}
+	obs, hasObs := parseGatewayInstant(m.raw["observed_at"])
+	if !hasObs && !m.at.IsZero() {
+		obs, hasObs = m.at, true
+	}
+	pub, hasPub := parseGatewayInstant(m.raw["published_at"])
+	if hasPub && !pub.Before(gatewayMinValidPublishedAt) {
+		if !hasObs || !pub.After(obs.Add(24*time.Hour)) {
+			return pub.UTC(), true
+		}
+	}
+	if hasObs {
+		return obs.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func splitMembersIntoRounds(members []*fact) [][]*fact {
+	var valid []*fact
+	for _, m := range members {
+		if m != nil {
+			valid = append(valid, m)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	if len(valid) == 1 {
+		return [][]*fact{valid}
+	}
+	chron := slices.Clone(valid)
+	sort.SliceStable(chron, func(i, j int) bool {
+		ti, oki := effectiveMemberTime(chron[i])
+		tj, okj := effectiveMemberTime(chron[j])
+		if oki != okj {
+			return oki
+		}
+		if oki && !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		return chron[i].meta.ID < chron[j].meta.ID
+	})
+	var rounds [][]*fact
+	roundStart := 0
+	lastTermIdx := -1
+	var lastTermDt time.Time
+	hasLastTermDt := false
+	var lastTermObs time.Time
+	hasLastTermObs := false
+	var lastTenderDt time.Time
+	hasLastTenderDt := false
+	lastTenderTitle := ""
+	lastTenderIsRebid := false
+	for idx, m := range chron {
+		nt, _ := m.raw["notice_type"].(string)
+		mdt, hasMdt := effectiveMemberTime(m)
+		title := extractLotNameText(m.raw["title"])
+		isRebid := dpRebidTitleRe.MatchString(title)
+		if (nt == "termination" || nt == "failure") && hasMdt {
+			lastTermIdx = idx
+			lastTermDt = mdt
+			hasLastTermDt = true
+			lastTermObs, hasLastTermObs = parseGatewayInstant(m.raw["observed_at"])
+			continue
+		}
+		if lastTermIdx >= 0 && hasLastTermDt && isActiveReopenNoticeType(nt) && hasMdt {
+			mObs, hasMObs := parseGatewayInstant(m.raw["observed_at"])
+			sameDayRebid := isRebid && mdt.Format("2006-01-02") == lastTermDt.Format("2006-01-02") &&
+				!(mdt.Equal(lastTermDt) && hasMObs && hasLastTermObs && mObs.Before(lastTermObs))
+			if mdt.After(lastTermDt) || sameDayRebid {
+				if lastTermIdx+1 > roundStart {
+					rounds = append(rounds, chron[roundStart:lastTermIdx+1])
+				}
+				roundStart = lastTermIdx + 1
+				lastTermIdx = -1
+				hasLastTermDt = false
+				hasLastTermObs = false
+				hasLastTenderDt = false
+				lastTenderTitle = ""
+				lastTenderIsRebid = false
+				if isTenderStageNoticeType(nt) {
+					lastTenderDt = mdt
+					hasLastTenderDt = true
+					lastTenderTitle = title
+					lastTenderIsRebid = isRebid
+				}
+				continue
+			}
+		}
+		if isTenderStageNoticeType(nt) && hasMdt {
+			if hasLastTenderDt && isRebid && mdt.After(lastTenderDt) && (!lastTenderIsRebid || title != lastTenderTitle) {
+				if idx > roundStart {
+					rounds = append(rounds, chron[roundStart:idx])
+				}
+				roundStart = idx
+				lastTermIdx = -1
+				hasLastTermDt = false
+				hasLastTermObs = false
+			}
+			lastTenderDt = mdt
+			hasLastTenderDt = true
+			lastTenderTitle = title
+			lastTenderIsRebid = isRebid
+		}
+	}
+	if roundStart < len(chron) {
+		rounds = append(rounds, chron[roundStart:])
+	}
+	return rounds
+}
+
+func activeRoundMembers(members []*fact) []*fact {
+	rounds := splitMembersIntoRounds(members)
+	if len(rounds) == 0 {
+		return nil
+	}
+	return rounds[len(rounds)-1]
+}
+
+func noticeRoundMembers(targetID string, members []*fact) []*fact {
+	rounds := splitMembersIntoRounds(members)
+	if len(rounds) == 0 {
+		return nil
+	}
+	for _, r := range rounds {
+		for _, m := range r {
+			if m != nil && m.meta.ID == targetID {
+				return r
+			}
+		}
+	}
+	return rounds[len(rounds)-1]
+}
+
+func resolveAmendsNoticeIDs(targetID string, targetRaw map[string]any, roundMembers []*fact, fallbackPriorIDs []string) []string {
+	nt, _ := targetRaw["notice_type"].(string)
+	if nt != "amendment" && nt != "clarification" {
+		return nil
+	}
+	if am, ok := targetRaw["amendment"].(map[string]any); ok {
+		if existing, okE := am["amends_notice_ids"].([]any); okE && len(existing) > 0 {
+			return nil
+		}
+	}
+	var tenderIDs []string
+	var amendIDs []string
+	for _, m := range roundMembers {
+		if m == nil {
+			continue
+		}
+		if m.meta.ID == targetID {
+			break
+		}
+		mnt, _ := m.raw["notice_type"].(string)
+		if isTenderStageNoticeType(mnt) {
+			tenderIDs = append(tenderIDs, m.meta.ID)
+		} else if mnt == "amendment" || mnt == "clarification" {
+			amendIDs = append(amendIDs, m.meta.ID)
+		}
+	}
+	if len(tenderIDs) > 0 {
+		return tenderIDs
+	}
+	if len(amendIDs) > 0 {
+		return amendIDs
+	}
+	if len(fallbackPriorIDs) > 0 {
+		return slices.Clone(fallbackPriorIDs)
+	}
+	return nil
+}
+
+func overlayAmendsNoticeIDs(rawAmd any, resolved []string) map[string]any {
+	out := map[string]any{}
+	if existing, ok := rawAmd.(map[string]any); ok {
+		for k, v := range existing {
+			out[k] = v
+		}
+	}
+	ids := make([]any, 0, len(resolved))
+	for _, id := range resolved {
+		if strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	out["amends_notice_ids"] = ids
+	return out
+}
+
+func resolveAmendsNoticeIDsFromProject(ctx context.Context, p PublicData, b api.Basis, noticeID string, notice map[string]any, projID string) []string {
+	if am, ok := notice["amendment"].(map[string]any); ok {
+		if existing, okE := am["amends_notice_ids"].([]any); okE && len(existing) > 0 {
+			return nil
+		}
+	}
+	pf, err := p.project(ctx, projID, b)
+	if err != nil {
+		return nil
+	}
+	members, err := p.readProjectMembersIfPresent(ctx, b, pf)
+	if err != nil || len(members) == 0 {
+		return nil
+	}
+	round := noticeRoundMembers(noticeID, members)
+	return resolveAmendsNoticeIDs(noticeID, notice, round, nil)
+}
+
+func deriveSummaryDeadlines(stageAny any, sched []map[string]any) (any, any, bool) {
+	if len(sched) == 0 {
+		return nil, nil, false
+	}
+	st, _ := stageAny.(string)
+	switch st {
+	case "awarded", "contracted", "accepted", "acceptance_failed", "partially_accepted", "terminated", "failed", "candidate_published":
+		return nil, nil, false
+	}
+	var bidSub, docEnd any
+	for _, row := range sched {
+		typ, _ := row["type"].(string)
+		if typ == "bid_submission" && bidSub == nil {
+			bidSub = row["at"]
+		} else if typ == "doc_obtain_end" && docEnd == nil {
+			docEnd = row["at"]
+		}
+		if bidSub != nil && docEnd != nil {
+			break
+		}
+	}
+	return bidSub, docEnd, bidSub != nil || docEnd != nil
+}
+
+func isMedicalContext(lot map[string]any, ppRaw map[string]any, lotName, projTitle string) bool {
+	for _, src := range []any{lot["subject_categories"], ppRaw["subject_categories"]} {
+		cats, _ := src.([]any)
+		for _, c := range cats {
+			cm, _ := c.(map[string]any)
+			catObj, _ := cm["category"].(map[string]any)
+			code, _ := catObj["code"].(string)
+			if dpMedicalCategorySet[code] {
+				return true
+			}
+		}
+	}
+	return strings.Contains(lotName, "医") || strings.Contains(lotName, "彩超") || strings.Contains(lotName, "CT") ||
+		strings.Contains(projTitle, "医院") || strings.Contains(projTitle, "医疗") || strings.Contains(projTitle, "卫健")
+}
+
+func attachLotBrands(lot map[string]any, ppRaw map[string]any, members []*fact, isSingleLot bool) map[string]any {
+	if existing, ok := lot["brands"].([]any); ok && len(existing) > 0 {
+		return lot
+	}
+	if existingStr, ok := lot["brands"].([]string); ok && len(existingStr) > 0 {
+		return lot
+	}
+	lotName := extractLotNameText(lot["name"])
+	projTitle := extractLotNameText(ppRaw["title"])
+	isMedical := isMedicalContext(lot, ppRaw, lotName, projTitle)
+	seen := map[string]bool{}
+	var brands []string
+	addBrand := func(raw string, strongOnly bool) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if !strongOnly {
+			if norm := canon.NormalizeBrandWithContext(trimmed, isMedical); norm != "" && !canon.IsJunkBrand(norm, isMedical) {
+				if !seen[norm] {
+					seen[norm] = true
+					brands = append(brands, norm)
+				}
+			}
+		}
+		for _, extracted := range canon.ExtractBrandsFromText(trimmed, strongOnly, isMedical) {
+			if extracted != "" && !seen[extracted] {
+				seen[extracted] = true
+				brands = append(brands, extracted)
+			}
+		}
+	}
+	if items, ok := lot["items"].([]any); ok {
+		for _, itRaw := range items {
+			it, okIt := itRaw.(map[string]any)
+			if !okIt {
+				continue
+			}
+			if br := extractLotNameText(it["brand_required"]); br != "" {
+				addBrand(br, false)
+			}
+			if nm := extractLotNameText(it["name"]); nm != "" {
+				addBrand(nm, true)
+			}
+			if sp := extractLotNameText(it["spec"]); sp != "" {
+				addBrand(sp, true)
+			}
+		}
+	}
+	for _, listKey := range []string{"winners", "candidates"} {
+		rows, _ := lot[listKey].([]any)
+		for _, rowRaw := range rows {
+			rm, okR := rowRaw.(map[string]any)
+			if !okR {
+				continue
+			}
+			ai, _ := rm["awarded_items"].([]any)
+			for _, itRaw := range ai {
+				it, okIt := itRaw.(map[string]any)
+				if !okIt {
+					continue
+				}
+				if b := extractLotNameText(it["brand"]); b != "" {
+					addBrand(b, false)
+				}
+				if nm := extractLotNameText(it["name"]); nm != "" {
+					addBrand(nm, true)
+				}
+				if md := extractLotNameText(it["model"]); md != "" {
+					addBrand(md, true)
+				}
+			}
+		}
+	}
+	if lotName != "" {
+		addBrand(lotName, true)
+	}
+	if isSingleLot {
+		if projTitle != "" {
+			addBrand(projTitle, true)
+		}
+		for _, m := range activeRoundMembers(members) {
+			if m != nil {
+				addBrand(extractLotNameText(m.raw["title"]), true)
+			}
+		}
+	}
+	if len(brands) == 0 {
+		return lot
+	}
+	out := make(map[string]any, len(lot)+1)
+	for k, v := range lot {
+		out[k] = v
+	}
+	out["brands"] = brands
+	return out
+}
 
 func isWinningConsortiumRoster(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
@@ -1968,6 +2483,10 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 	if len(members) == 0 {
 		return nil
 	}
+	active := activeRoundMembers(members)
+	if len(active) == 0 {
+		active = members
+	}
 	synth := map[string]any{
 		"lot_key":       "1",
 		"unpartitioned": true,
@@ -2009,7 +2528,7 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 			substantive = true
 		}
 	}
-	for _, m := range members {
+	for _, m := range active {
 		if m == nil {
 			continue
 		}
@@ -2069,12 +2588,17 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 	if !substantive {
 		return nil
 	}
+	if extractLotNameText(synth["name"]) == "" {
+		if titleObj, ok := ppRaw["title"].(map[string]any); ok && extractLotNameText(titleObj) != "" {
+			synth["name"] = titleObj
+		}
+	}
 	if _, hasSC := synth["subject_categories"]; !hasSC {
 		if sc, ok := ppRaw["subject_categories"].([]any); ok && len(sc) > 0 {
 			synth["subject_categories"] = sc
 		}
 	}
-	if err := enrichSummaryFromNoticeRefsWithMembers(synth, members); err != nil {
+	if err := enrichSummaryFromNoticeRefsWithMembers(synth, active); err != nil {
 		return nil
 	}
 	for _, copyKey := range []string{"budget", "max_price"} {
@@ -2147,11 +2671,17 @@ func extractDecisionBrief(f *fact, members []*fact) map[string]any {
 		out["amendment"] = am
 	} else {
 		for i := len(members) - 1; i >= 0; i-- {
-			if members[i] == nil {
+			m := members[i]
+			if m == nil {
 				continue
 			}
-			if am, ok := members[i].raw["amendment"].(map[string]any); ok {
-				out["amendment"] = am
+			if am, ok := m.raw["amendment"].(map[string]any); ok {
+				round := noticeRoundMembers(m.meta.ID, members)
+				if resolved := resolveAmendsNoticeIDs(m.meta.ID, m.raw, round, nil); len(resolved) > 0 {
+					out["amendment"] = overlayAmendsNoticeIDs(am, resolved)
+				} else {
+					out["amendment"] = am
+				}
 				break
 			}
 		}
@@ -2169,11 +2699,18 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		hasAt  bool
 		key    string
 	}
+	ppLots, _ := f.raw["lots"].([]any)
 	rows := map[string]schedRow{}
-	addDeadline := func(ddlMap map[string]any, lotKey, lotName, noticeID, noticeType string, conds map[string]any, bodyPubAt time.Time, hasBodyPub bool) {
+	slotKeys := map[string][]string{}
+	addDeadline := func(ddlMap map[string]any, lotKey, lotName, noticeID, noticeType string, conds map[string]any, bodyPubAt time.Time, hasBodyPub, isFromProject bool, clearedThisMember map[string]bool) {
 		dtype, _ := ddlMap["type"].(string)
 		dtype = strings.TrimSpace(dtype)
 		if dtype == "" {
+			return
+		}
+		canonLK := canonicalLotKeyForProject(lotKey, ppLots)
+		slotKey := dtype + "|" + canonLK
+		if isFromProject && len(slotKeys[slotKey]) > 0 {
 			return
 		}
 		atObj := ddlMap["at"]
@@ -2199,13 +2736,37 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		} else if sAt, ok := atObj.(string); ok {
 			atKey = strings.TrimSpace(sAt)
 		}
-		dedupeKey := dtype + "|" + atKey + "|" + lotKey
+		if (noticeType == "amendment" || noticeType == "clarification") && !clearedThisMember[slotKey] {
+			clearedThisMember[slotKey] = true
+			for _, oldKey := range slotKeys[slotKey] {
+				delete(rows, oldKey)
+			}
+			delete(slotKeys, slotKey)
+			if canonLK == "" && len(ppLots) <= 1 {
+				prefix := dtype + "|"
+				for sk, keys := range slotKeys {
+					if strings.HasPrefix(sk, prefix) {
+						for _, okKey := range keys {
+							delete(rows, okKey)
+						}
+						delete(slotKeys, sk)
+					}
+				}
+			} else if canonLK != "" && len(ppLots) <= 1 {
+				topSlot := dtype + "|"
+				for _, okKey := range slotKeys[topSlot] {
+					delete(rows, okKey)
+				}
+				delete(slotKeys, topSlot)
+			}
+		}
+		dedupeKey := dtype + "|" + atKey + "|" + canonLK
 		item := map[string]any{
 			"type": dtype,
 			"at":   atObj,
 		}
-		if lotKey != "" {
-			item["lot_key"] = lotKey
+		if canonLK != "" {
+			item["lot_key"] = canonLK
 		}
 		if lotName != "" {
 			item["lot_name"] = lotName
@@ -2252,17 +2813,19 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			return
 		}
 		rows[dedupeKey] = schedRow{item: item, atTime: atTime, hasAt: okTime, key: dedupeKey}
+		slotKeys[slotKey] = append(slotKeys[slotKey], dedupeKey)
 	}
-	collectFromRaw := func(raw map[string]any, noticeID, noticeType string) {
+	collectFromRaw := func(raw map[string]any, noticeID, noticeType string, isFromProject bool) {
 		if raw == nil {
 			return
 		}
+		clearedThisMember := map[string]bool{}
 		bodyPubAt, hasBodyPub := parseGatewayInstant(raw["published_at"])
 		topConds, _ := raw["conditions"].(map[string]any)
 		if topDDLs, ok := raw["deadlines"].([]any); ok {
 			for _, dr := range topDDLs {
 				if dm, ok := dr.(map[string]any); ok {
-					addDeadline(dm, "", "", noticeID, noticeType, topConds, bodyPubAt, hasBodyPub)
+					addDeadline(dm, "", "", noticeID, noticeType, topConds, bodyPubAt, hasBodyPub, isFromProject, clearedThisMember)
 				}
 			}
 		}
@@ -2284,19 +2847,20 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			ddls, _ := lot["deadlines"].([]any)
 			for _, dr := range ddls {
 				if dm, ok := dr.(map[string]any); ok {
-					addDeadline(dm, lk, strings.TrimSpace(ln), noticeID, noticeType, lConds, bodyPubAt, hasBodyPub)
+					addDeadline(dm, lk, strings.TrimSpace(ln), noticeID, noticeType, lConds, bodyPubAt, hasBodyPub, isFromProject, clearedThisMember)
 				}
 			}
 		}
 	}
-	collectFromRaw(f.raw, "", "")
-	for _, m := range members {
+	active := activeRoundMembers(members)
+	for _, m := range active {
 		if m == nil {
 			continue
 		}
 		nt, _ := m.raw["notice_type"].(string)
-		collectFromRaw(m.raw, m.meta.ID, nt)
+		collectFromRaw(m.raw, m.meta.ID, nt, false)
 	}
+	collectFromRaw(f.raw, "", "", len(active) > 0)
 	if len(rows) == 0 {
 		return nil
 	}
@@ -2321,10 +2885,11 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 }
 
 func extractEligibility(f *fact, members []*fact) []map[string]any {
+	ppLots, _ := f.raw["lots"].([]any)
 	byLot := map[string]map[string]any{}
 	lotOrder := []string{}
 	ensureLot := func(lotKey, lotName string) map[string]any {
-		key := lotKey
+		key := canonicalLotKeyForProject(lotKey, ppLots)
 		if key == "" {
 			key = "1"
 		}
@@ -2347,11 +2912,25 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 		if nm, ok := lot["name"].(map[string]any); ok {
 			ln, _ = nm["value"].(string)
 		}
-		hasSignal := false
-		reqs, _ := lot["requirements"].([]any)
-		if len(reqs) > 0 {
-			hasSignal = true
+		rawReqs, _ := lot["requirements"].([]any)
+		var cleanReqs []any
+		for _, rr := range rawReqs {
+			rm, ok := rr.(map[string]any)
+			if !ok {
+				continue
+			}
+			tv := ""
+			if tx, ok := rm["text"].(map[string]any); ok {
+				tv, _ = tx["value"].(string)
+			} else if ts, ok := rm["text"].(string); ok {
+				tv = ts
+			}
+			if isEmptyEligibilityStub(tv) {
+				continue
+			}
+			cleanReqs = append(cleanReqs, rm)
 		}
+		hasSignal := len(cleanReqs) > 0
 		if _, ok := lot["consortium_allowed"].(bool); ok {
 			hasSignal = true
 		}
@@ -2394,7 +2973,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			return
 		}
 		entry := ensureLot(lk, strings.TrimSpace(ln))
-		if len(reqs) > 0 {
+		if len(cleanReqs) > 0 {
 			existingReqs, _ := entry["requirements"].([]any)
 			seenText := map[string]bool{}
 			for _, er := range existingReqs {
@@ -2406,7 +2985,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 					}
 				}
 			}
-			for _, rr := range reqs {
+			for _, rr := range cleanReqs {
 				if rm, ok := rr.(map[string]any); ok {
 					tv := ""
 					if tx, ok := rm["text"].(map[string]any); ok {
@@ -2502,16 +3081,17 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			}
 		}
 	}
-	for i := len(members) - 1; i >= 0; i-- {
-		if members[i] == nil {
+	active := activeRoundMembers(members)
+	for i := len(active) - 1; i >= 0; i-- {
+		if active[i] == nil {
 			continue
 		}
-		nt, _ := members[i].raw["notice_type"].(string)
+		nt, _ := active[i].raw["notice_type"].(string)
 		switch nt {
 		case "award", "candidate", "contract", "acceptance", "termination", "failure":
 			continue
 		}
-		if lots, ok := members[i].raw["lots"].([]any); ok {
+		if lots, ok := active[i].raw["lots"].([]any); ok {
 			for _, lr := range lots {
 				if lm, ok := lr.(map[string]any); ok {
 					absorbLot(lm)
@@ -2569,7 +3149,16 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range items {
+	offset := 0
+	if req.Cursor != "" {
+		offset, _ = strconv.Atoi(req.Cursor)
+	}
+	var priorPageIDs []string
+	for idx := 0; idx < offset && idx < len(refs); idx++ {
+		priorPageIDs = append(priorPageIDs, refs[idx].ID)
+	}
+	pageFacts := make([]*fact, 0, len(items))
+	for i, item := range items {
 		id, version := item["notice_id"].(string), item["version"].(int)
 		n, err := p.read(ctx, id, basis, &version)
 		if err != nil {
@@ -2581,10 +3170,17 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 		if n.meta.InfoDomain != procDomain {
 			return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
 		}
+		pageFacts = append(pageFacts, n)
 		for k, v := range pick(n.raw, noticeFields) {
 			item[k] = v
 		}
 		normalizeNoticeTemporalFields(n.raw, item, n.temporal)
+		if nt, _ := n.raw["notice_type"].(string); nt == "amendment" || nt == "clarification" {
+			round := noticeRoundMembers(id, pageFacts[:i+1])
+			if resolved := resolveAmendsNoticeIDs(id, n.raw, round, priorPageIDs); len(resolved) > 0 {
+				item["amendment"] = overlayAmendsNoticeIDs(item["amendment"], resolved)
+			}
+		}
 	}
 	out.Status, out.Items, out.NextCursor = "ok", items, next
 	if req.Basis.View == api.ViewSignalTime {

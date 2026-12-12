@@ -26,6 +26,7 @@ from .projects import (
     RULE,
     _active_round_members_for,
     _build_project_body,
+    _effective_buyer_opt,
     _emit,
     _is_project_compatible_for_stitch,
     _member_order_dt,
@@ -169,13 +170,28 @@ def relink_pending_notices(
                 validate_source(notice, row, rev)
                 pending.append((notice, rev))
 
+            pending.sort(key=lambda pair: (0 if _effective_buyer_opt(pair[0]) is not None else 1, pair[0]["id"]))
             lock_identities(conn, *(rev for _, rev in pending))
             for notice, rev in pending:
-                aggregate_notice(conn, rev, notice, resolution_rule=RULE)
+                already_in_tx = conn.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM dom_notice_links WHERE notice_id = :n AND status = 'confirmed'
+                            UNION ALL
+                            SELECT 1 FROM dom_notice_link_resolutions
+                            WHERE notice_id = :n AND status = 'confirmed'
+                        )
+                    """),
+                    {"n": notice["id"]},
+                ).scalar_one()
+                if not already_in_tx:
+                    aggregate_notice(conn, rev, notice, resolution_rule=RULE)
                 res_row = conn.execute(
                     text("""
                         SELECT status, project_id FROM dom_notice_link_resolutions
-                        WHERE notice_id = :n AND notice_version = :v AND rule_version = :rule
+                        WHERE notice_id = :n AND notice_version = :v
+                        ORDER BY (status = 'confirmed') DESC, (rule_version = :rule) DESC
+                        LIMIT 1
                     """),
                     {"n": notice["id"], "v": notice["version"], "rule": RULE},
                 ).first()
@@ -437,7 +453,17 @@ def _is_same_project_for_consolidation(
     if len(t_lots) == 1 and len(n_lots) == 1 and t_lots != n_lots and not same_code:
         return False
 
-    if same_code and (not t_ct or not n_ct or (has_titles and d >= 0.40) or contained):
+    same_he_base_whole_vs_lot = bool(
+        t_he
+        and n_he
+        and t_cb
+        and n_cb
+        and len(t_cb) >= 8
+        and t_cb == n_cb
+        and (t_cn == t_cb or n_cn == n_cb)
+        and not (len(t_lots) == 1 and len(n_lots) == 1 and t_lots != n_lots)
+    )
+    if (same_code or same_he_base_whole_vs_lot) and (not t_ct or not n_ct or (has_titles and d >= 0.40) or contained):
         return True
     if has_titles and d >= 0.90:
         return True

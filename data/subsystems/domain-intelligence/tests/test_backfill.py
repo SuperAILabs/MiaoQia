@@ -252,7 +252,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.3.0"
+    assert projects.RULE == "procurement-project@1.4.0"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -280,7 +280,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.3.0"
+    assert first["rule"] == "procurement-project@1.4.0"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -386,12 +386,12 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane, mon
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = relink_pending_notices(plane[1], reader, batch_size=10)
 
-    assert summary["rule"] == "procurement-project@1.3.0"
+    assert summary["rule"] == "procurement-project@1.4.0"
     assert summary["confirmed"] >= 1
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         st, pid, reason = conn.execute(text("""
             SELECT status, project_id, reason FROM dom_notice_link_resolutions
-            WHERE notice_id = :n AND rule_version = 'procurement-project@1.3.0'
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.4.0'
         """), {"n": aid}).one()
         assert st == "confirmed" and pid == proj_before["id"]
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"
@@ -540,14 +540,20 @@ def test_wave16c_consolidate_split_projects_blocks_cross_project_false_merges_re
     revs[r7.id], revs[r8.id] = r7, r8
     _put_cluster(f7, f8, "high_entropy_code")
 
-    assert len(_projects(plane)) == 8
+    # 5) Positive control: same-project whole-vs-lot code_base_norm split (310105... vs 310105...-01) with distinct agency/buyer name MUST merge
+    r9, f9 = _mk(tender, "g-wl-1", "310105000260812128414-05374517", "某大学综合实验大楼升级改造工程项目招标公告", "某大学", "2026-08-09T08:00:00Z")
+    r10, f10 = _mk(award, "g-wl-2", "310105000260812128414-05374517-01", "某大学综合实验大楼改造工程结果公示", "代建单位wl", "2026-08-22T08:00:00Z")
+    revs[r9.id], revs[r10.id] = r9, r10
+    _put_cluster(f9, f10, "high_entropy_code_base")
+
+    assert len(_projects(plane)) == 10
     ext_reader = types.SimpleNamespace(revision=lambda ref: revs.get(ref) or plane[3].extractions.revision(ref))
     with reqctx.use(reqctx.service("domain-intelligence")):
         dry = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=True)
-        assert dry["eligible_groups"] == 4
-        assert dry["moved_notices"] == 1
+        assert dry["eligible_groups"] == 5
+        assert dry["moved_notices"] == 2
         live = consolidate_split_projects(plane[1], ext_reader, batch_size=50, dry_run=False)
-        assert live["moved_notices"] == 1
+        assert live["moved_notices"] == 2
 
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         merged_pids = conn.execute(
@@ -555,6 +561,11 @@ def test_wave16c_consolidate_split_projects_blocks_cross_project_false_merges_re
             {"fids": [f7["id"], f8["id"]]},
         ).scalars().all()
         assert len(merged_pids) == 1
+        wl_pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [f9["id"], f10["id"]]},
+        ).scalars().all()
+        assert len(wl_pids) == 1
         unmerged_pids = conn.execute(
             text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
             {"fids": [f1["id"], f2["id"], f3["id"], f4["id"], f5["id"], f6["id"]]},
@@ -597,5 +608,114 @@ def test_refresh_projects_same_rule_body_change_no_derivation_key_collision_real
         assert second["updated"] == 0
     (proj_v2,) = _projects(plane)
     assert proj_v2["version"] == 2
+
+
+def test_relink_pending_notices_reverse_link_earlier_ulid_and_multibatch_real_pg(plane, monkeypatch):
+    """P1-1 regression: pending_buyer before anchor (same-batch ULID order AND prior RULE resolution) must confirm resolutions, canonical keys, and outbox."""
+    import time
+
+    from miaoqia.domain_intelligence.application import projects
+    from miaoqia.domain_intelligence.application.backfill import relink_pending_notices
+    from miaoqia.kernel import ids
+    from test_projects import _materialize, _revisions
+
+    tender, award = _revisions(plane)
+    src = tender.source_id
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    revs: dict[str, object] = {}
+
+    def _mk_rev(tpl, key, *, code, title, drop_buyer=False):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        if drop_buyer:
+            f[0].pop("buyer", None)
+        rev = dataclasses.replace(
+            tpl, id=ids.new("exr"), source_id=src, source_key=key,
+            rights_tags=(f"public:{src}",), facts=tuple(f),
+        )
+        revs[rev.id] = rev
+        return rev
+
+    ext_reader = types.SimpleNamespace(revision=lambda ref: revs.get(ref) or plane[3].extractions.revision(ref))
+
+    # Scenario A: same-batch relink where pending_buyer ULID < anchor ULID
+    rev_s = _mk_rev(award, "p1-sb-s", code="W17B2-P1A-2026-01", title="某水厂智慧改造工程结果公示", drop_buyer=True)
+    rev_t = _mk_rev(tender, "p1-sb-t", code="W17B2-P1A-2026", title="某水厂智慧改造工程招标公告", drop_buyer=False)
+    monkeypatch.delitem(projects.NAMESPACES, src, raising=False)
+    n_s = _materialize(plane, rev_s)[0]
+    time.sleep(0.005)
+    n_t = _materialize(plane, rev_t)[0]
+    s_id, t_id = n_s["id"], n_t["id"]
+    assert s_id < t_id
+
+    monkeypatch.setitem(projects.NAMESPACES, src, f"{src}:buyer-project-code")
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        summary = relink_pending_notices(plane[1], ext_reader, batch_size=10)
+    assert summary["confirmed"] == 2
+    assert summary["by_status"] == {"confirmed": 2}
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        again = relink_pending_notices(plane[1], ext_reader, batch_size=10)
+    assert again["scanned"] == 0 and again["processed"] == 0
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pid_a = conn.execute(
+            text("SELECT project_id FROM dom_notice_link_resolutions WHERE notice_id = :n AND status = 'confirmed'"),
+            {"n": s_id},
+        ).scalar_one()
+        assert conn.execute(
+            text("SELECT project_id FROM dom_notice_canonical_keys WHERE fact_id = :n"),
+            {"n": s_id},
+        ).scalar_one() == pid_a
+    linked_a = {
+        e["data"]["notice_id"]
+        for e in _events(plane[1], "tendering.project.linked.v1")
+        if e["data"].get("project_id") == pid_a
+    }
+    assert {s_id, t_id}.issubset(linked_a)
+
+    # Scenario B: prior pending_buyer already recorded under RULE before anchor runs under RULE -> must confirm via #reverse
+    rev_s2 = _mk_rev(award, "p1-mb-s", code="W17B2-P1B-2026-01", title="某园区地下管廊二期结果公示", drop_buyer=True)
+    rev_t2 = _mk_rev(tender, "p1-mb-t", code="W17B2-P1B-2026", title="某园区地下管廊二期招标公告", drop_buyer=False)
+    n_s2 = _materialize(plane, rev_s2)[0]
+    s2_id = n_s2["id"]
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        batch1 = relink_pending_notices(plane[1], ext_reader, batch_size=10)
+    assert batch1["by_status"].get("pending_buyer") == 1
+
+    monkeypatch.delitem(projects.NAMESPACES, src, raising=False)
+    time.sleep(0.005)
+    _materialize(plane, rev_t2)
+    monkeypatch.setitem(projects.NAMESPACES, src, f"{src}:buyer-project-code")
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        batch2 = relink_pending_notices(plane[1], ext_reader, batch_size=10)
+    assert batch2["confirmed"] == 1
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        batch3 = relink_pending_notices(plane[1], ext_reader, batch_size=10)
+    assert batch3["scanned"] == 0 and batch3["processed"] == 0
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        res_rows = conn.execute(
+            text("""
+                SELECT rule_version, status, project_id FROM dom_notice_link_resolutions
+                WHERE notice_id = :n ORDER BY rule_version
+            """),
+            {"n": s2_id},
+        ).all()
+        assert any(r.status == "confirmed" and r.rule_version == f"{projects.RULE}#reverse" and r.project_id for r in res_rows)
+        pid_b = next(r.project_id for r in res_rows if r.status == "confirmed")
+        assert conn.execute(
+            text("SELECT project_id FROM dom_notice_canonical_keys WHERE fact_id = :n"),
+            {"n": s2_id},
+        ).scalar_one() == pid_b
+    assert any(
+        e["data"].get("notice_id") == s2_id and e["data"].get("project_id") == pid_b
+        for e in _events(plane[1], "tendering.project.linked.v1")
+    )
+    assert any(
+        e["data"].get("notice_id") == s2_id and e["data"].get("project_id") == pid_b
+        for e in _events(plane[1], "tendering.result.published.v1")
+    )
+
 
 

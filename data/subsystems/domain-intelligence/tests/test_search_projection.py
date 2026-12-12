@@ -2797,4 +2797,31 @@ def test_wave17a_amount_outliers_emall_taxonomy_and_region_hints():
     assert emeta["categories"] == ["medical_equipment"]
     assert effective_region_code(emall_med, source_id="national-public-resources") == "331081"
 
+    # Wave 17B-2: intelligent-building works promotion + Round-2 active deadline isolation
+    intel_works = {
+        "id": "ntc_01W17B200000000000000005",
+        "version": 1,
+        "notice_type": "tender",
+        "procurement_category": "goods",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "title": {"value": "合肥体育运动学校新校区建设项目智能化工程招标公告（评定分离）"},
+        "subject_categories": [{"category": {"code": "security_weak_current"}}],
+        "published_at": {"value": "2026-12-01T08:00:00Z"},
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-10T01:00:00Z"}}]}],
+    }
+    imeta = extract_search_metadata_fields(intel_works)
+    assert imeta["procurement_category"] == "works"
+
+    rebid_r2 = {
+        "id": "ntc_01W17B200000000000000006",
+        "version": 1,
+        "notice_type": "tender",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "title": {"value": "合肥体育运动学校新校区建设项目智能化工程（第二次）招标公告"},
+        "published_at": {"value": "2026-12-12T08:00:00Z"},
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-28T01:00:00Z"}}]}],
+    }
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_deadlines
+    assert derive_project_effective_deadlines("announced", [intel_works, rebid_r2])["bid_submission_at"] == "2026-12-28T01:00:00Z"
+
 

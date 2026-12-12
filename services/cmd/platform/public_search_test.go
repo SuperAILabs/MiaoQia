@@ -3651,3 +3651,35 @@ func TestWave17AAmountOutliersExcludeMethodsAndTaxonomyParity(t *testing.T) {
 		t.Fatalf("unexpected agency-prefix/region hit summary: %+v", eh.Summary)
 	}
 }
+
+func TestWave17B2IntelligentWorksAndRebidDeadlineSupersession(t *testing.T) {
+	if got := normalizeProcurementCategory("goods", "合肥体育运动学校新校区建设项目智能化工程招标公告（评定分离）", []string{"security_weak_current"}); got != "works" {
+		t.Fatalf("expected works for 智能化工程, got %q", got)
+	}
+	if got := normalizeProcurementCategory("goods", "某医院新建工程CT设备采购招标公告", []string{"medical_equipment"}); got != "goods" {
+		t.Fatalf("expected goods for explicit CT设备采购, got %q", got)
+	}
+	r2Deadline, err := time.Parse(time.RFC3339, "2026-12-20T01:30:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:national-public-resources"],
+		"notice_type":"tender","title":{"value":"某系统采购项目招标公告"},
+		"published_at":{"value":"2026-11-01T00:00:00Z"},
+		"lots":[{"lot_key":"1","deadlines":[{"type":"bid_submission","at":{"value":"2026-11-25T01:30:00Z"}}]}]
+	}`), &f); err != nil {
+		t.Fatal(err)
+	}
+	f.ProjectLink = &dataapi.FactProjectLink{
+		ProjectID:       "pp_01JAAAAAAAAAAAAAAAAAAAAA01",
+		Stage:           "announced",
+		NoticeCount:     2,
+		BidSubmissionAt: dataapi.NewOptDateTime(r2Deadline),
+	}
+	got, ok := f.earliestDeadline("bid_submission")
+	if !ok || !got.Equal(r2Deadline) {
+		t.Fatalf("expected later Round-2 project deadline %s to supersede Round-1, got %v ok=%v", r2Deadline, got, ok)
+	}
+}

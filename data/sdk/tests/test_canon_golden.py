@@ -557,3 +557,15 @@ def test_wave17a_agency_prefix_taxonomy_and_region_self_heal():
     assert has_explicit_consortium_cue("甲公司（主）乙公司（成）") is True
     assert has_explicit_consortium_cue("华为技术有限公司；联想（北京）有限公司") is False
     assert has_explicit_consortium_cue("华为技术有限公司、中兴通讯股份有限公司") is False
+
+    # Wave 17B-2: intelligent-building works promotion when source mislabels works as goods
+    assert normalize_procurement_category(
+        "goods",
+        "合肥体育运动学校新校区建设项目智能化工程招标公告（评定分离）",
+        ["security_weak_current"],
+    ) == "works"
+    assert normalize_procurement_category(
+        "goods",
+        "某医院新建工程CT设备采购招标公告",
+        ["medical_equipment"],
+    ) == "goods"

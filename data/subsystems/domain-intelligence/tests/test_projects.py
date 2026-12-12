@@ -792,7 +792,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.3.0"
+    assert projects.RULE == "procurement-project@1.4.0"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -2055,6 +2055,133 @@ def test_tier4_orig_ref_title_fallback_queries_real_pg(plane, monkeypatch):
     assert summary["confirmed"] >= 1
     (proj_after,) = _projects(plane)
     assert len(proj_after["notice_ids"]) == 2
+
+
+def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(plane):
+    """Wave 17B-2: project_owner fallback, sub-lot suffix codes, forward+reverse pending_buyer linking, drifted-buyer adoption, DCS-TJ-SG01/02 lot split, candidate Pass 2/2b merge, and consultation rebid deadlines."""
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_deadlines
+    from miaoqia.kernel import ids
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    src = "anhui-ggzy-construction"
+    rights = (f"public:{src}",)
+
+    def _mk(rev_tpl, key, *, ntype=None, code=None, buyer=None, project_owner=None, title="", lots=None, pub_at="2026-10-10T08:00:00Z", drop_buyer=False, drop_code=False):
+        f = copy.deepcopy(list(rev_tpl.facts))
+        if ntype is not None:
+            f[0]["notice_type"] = ntype
+        if drop_code:
+            f[0].pop("project_code", None)
+        elif code is not None:
+            f[0]["project_code"] = {"value": code, "prov": prov}
+        if drop_buyer:
+            f[0].pop("buyer", None)
+        elif buyer is not None:
+            f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        if project_owner is not None:
+            f[0]["project_owner"] = {"name_raw": project_owner, "prov": prov}
+        if title:
+            f[0]["title"] = {"value": title, "prov": prov}
+        if lots is not None:
+            f[0]["lots"] = lots
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(rev_tpl, id=ids.new("exr"), source_id=src, source_key=key, rights_tags=rights, facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    # 1. project_owner fallback + lot sub-code ("2026ABC-01" under "2026ABC")
+    n_po = _mk(
+        tender, "w17b2-po-1", code="2026ABC", drop_buyer=True, project_owner="某市城市更新建设中心",
+        title="某市城市更新配套路网建设工程招标公告",
+        lots=[{"lot_key": "1", "project_code": {"value": "2026ABC-01", "prov": prov}}],
+    )
+    assert any(p["project_code"]["value"] == "2026ABC" and p["buyer"]["name_raw"] == "某市城市更新建设中心" for p in _projects(plane))
+
+    # 2. Reverse-linking: pending_buyer candidate BEFORE tender, AND pending_buyer award AFTER tender
+    n_cand_pre = _mk(
+        award, "w17b2-rev-cand", ntype="candidate", drop_buyer=True, code="W17B2-REV-2026-01",
+        title="某园区智慧管网二期工程评标结果候选人公示",
+        pub_at="2026-10-08T08:00:00Z",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{"id": ids.new("bdr"), "stage": "candidate", "rank": 1, "bidder": {"name_raw": "中建某局集团有限公司", "prov": prov}}],
+        }],
+    )
+    n_tender_rev = _mk(
+        tender, "w17b2-rev-t", code="W17B2-REV-2026", buyer="某高新区管委会",
+        title="某园区智慧管网二期工程施工招标公告",
+        pub_at="2026-10-01T08:00:00Z",
+        lots=[{"lot_key": "seg:1", "name": {"value": "管网施工第一标段", "prov": prov}}],
+    )
+    n_award_post = _mk(
+        award, "w17b2-rev-aw", ntype="award", drop_buyer=True, drop_code=True,
+        title="某园区智慧管网二期工程施工中标结果公告",
+        pub_at="2026-10-15T08:00:00Z",
+        lots=[{"lot_key": "1", "bid_results": [{"id": ids.new("bdr"), "stage": "award", "is_winner": True, "bidder": {"name_raw": "中建某局集团有限公司", "prov": prov}}]}],
+    )
+    # 3. Drifted buyer / whole-vs-lot same-source adoption (different buyer string but substring/high-dice + same code_base_norm)
+    n_award_drift = _mk(
+        award, "w17b2-rev-drift", ntype="award", code="W17B2-REV-2026-01", buyer="某高新区管委会(基建办)",
+        title="某园区智慧管网二期工程施工合同结果补充公告",
+        pub_at="2026-10-18T08:00:00Z",
+        lots=[{"lot_key": "1"}],
+    )
+    p_rev = next(p for p in _projects(plane) if p["project_code"]["value"] == "W17B2-REV-2026")
+    assert set(p_rev["notice_ids"]) == {n_tender_rev["id"], n_cand_pre["id"], n_award_post["id"], n_award_drift["id"]}
+    assert len(p_rev["lots"]) == 1
+    assert p_rev["lots"][0]["candidates"][0]["bidder"]["name_raw"] == "中建某局集团有限公司"
+
+    # 4. Alphanumeric lot codes (DCS-TJ-SG01 & DCS-TJ-SG02) must NOT fold under lot_key="1"
+    _mk(
+        tender, "w17b2-sg01", code="SG-SPLIT-2026", buyer="某高铁建设公司",
+        title="某铁路工程（DCS-TJ-SG01）施工招标公告", pub_at="2026-10-01T08:00:00Z",
+        lots=[{"lot_key": "1"}],
+    )
+    _mk(
+        tender, "w17b2-sg02", code="SG-SPLIT-2026", buyer="某高铁建设公司",
+        title="某铁路工程（DCS-TJ-SG02）施工招标公告", pub_at="2026-10-02T08:00:00Z",
+        lots=[{"lot_key": "1"}],
+    )
+    p_sg = next(p for p in _projects(plane) if p["project_code"]["value"] == "SG-SPLIT-2026")
+    assert {l["lot_key"] for l in p_sg["lots"]} == {"DCS-TJ-SG01", "DCS-TJ-SG02"}
+
+    # 5. Implicit consultation rebid ("第二次") isolates Round 2 in both stage and derive_project_effective_deadlines
+    m1 = {
+        "id": ids.new("ntc"), "notice_type": "consultation", "title": {"value": "某系统升级改造项目竞争性磋商公告"},
+        "published_at": {"value": "2026-11-01T08:00:00Z"},
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-11-10T01:00:00Z"}}]}],
+    }
+    m2 = {
+        "id": ids.new("ntc"), "notice_type": "consultation", "title": {"value": "某系统升级改造项目（第二次）竞争性磋商公告"},
+        "published_at": {"value": "2026-11-15T08:00:00Z"},
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-11-28T01:00:00Z"}}]}],
+    }
+    r_idx, active_m = projects._active_round_members([m1, m2])
+    assert r_idx == 1 and [m["id"] for m in active_m] == [m2["id"]]
+    assert derive_project_effective_deadlines("announced", [m1, m2])["bid_submission_at"] == "2026-11-28T01:00:00Z"
+
+    # 6. Classification / rights_tags provenance boundary: restricted notice sharing HE base code must NOT taint public pp_*
+    _mk(
+        tender, "w17b2-isol-pub", code="W17B2-ISOL-2026", buyer="某公立医院",
+        title="某公立医院CT设备采购招标公告", pub_at="2026-10-01T08:00:00Z",
+    )
+    f_rest = copy.deepcopy(list(award.facts))
+    f_rest[0]["notice_type"] = "award"
+    f_rest[0]["classification"] = "restricted"
+    f_rest[0]["rights_tags"] = ["internal:secret"]
+    f_rest[0]["project_code"] = {"value": "W17B2-ISOL-2026-01", "prov": prov}
+    f_rest[0]["buyer"] = {"name_raw": "某公立医院(内控)", "prov": prov}
+    f_rest[0]["title"] = {"value": "某公立医院CT设备采购结果公告", "prov": prov}
+    rev_rest = dataclasses.replace(
+        award, id=ids.new("exr"), source_id=src, source_key="w17b2-isol-rest",
+        rights_tags=("internal:secret",), facts=tuple(f_rest),
+    )
+    _materialize(plane, rev_rest)
+    p_isol_pub = next(p for p in _projects(plane) if p["project_code"]["value"] == "W17B2-ISOL-2026")
+    assert len(p_isol_pub["notice_ids"]) == 1
+    assert p_isol_pub["classification"] == "public"
+    assert p_isol_pub["rights_tags"] == [f"public:{src}"]
+
 
 
 

@@ -1536,3 +1536,57 @@ def test_wave16c_cross_stage_dual_code_matching_and_related_projects(plane):
         p_a = q.get_fact(pid_a, Basis("current")).fact
         rels = q.related_project_candidates(p_a, Basis("current"))
         assert any(rp["id"] == pid_b and rtype == "same_cluster" for rp, rtype, _ in rels)
+
+
+def test_wave17b2_high_entropy_code_base_cluster_whole_vs_lot_only():
+    """Tier 1b high_entropy_code_base merges whole-project with -01 lot suffix across portals while blocking -40 vs -30."""
+    from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
+
+    base = {
+        "fact_id": "ntc_01W17B200000000000000001",
+        "source_id": "shanghai-ggzy",
+        "source_tier": 1,
+        "scope": "main",
+        "stage_bucket": "opportunity",
+        "region_code": "310105",
+        "province_prefix": "31",
+        "code_norm": "310105000260812128414-05374517",
+        "code_base_norm": "310105000260812128414-05374517",
+        "subproject_token": None,
+        "code_high_entropy": True,
+        "buyer_equiv_key": "name:某区教育局",
+        "core_title_norm": "某区校园修缮工程",
+        "body_sha256": "a" * 64,
+        "body_simhash": 0,
+        "effective_pub_at": "2026-10-01T00:00:00Z",
+    }
+    lot1 = {
+        **base,
+        "fact_id": "ntc_01W17B200000000000000002",
+        "source_id": "national-public-resources",
+        "source_tier": 3,
+        "stage_bucket": "result",
+        "code_norm": "310105000260812128414-05374517-01",
+        "body_sha256": "b" * 64,
+        "effective_pub_at": "2026-10-20T00:00:00Z",
+    }
+    ev = evaluate_cluster_match(base, lot1)
+    assert ev is not None and ev[0] == 1 and ev[1] == "high_entropy_code_base"
+
+    seq40 = {
+        **base,
+        "fact_id": "ntc_01W17B200000000000000003",
+        "code_norm": "TTGZ-QNCG-2026-40",
+        "code_base_norm": "TTGZ-QNCG-2026",
+        "core_title_norm": "某省后勤外包采购",
+    }
+    seq30 = {
+        **base,
+        "fact_id": "ntc_01W17B200000000000000004",
+        "code_norm": "TTGZ-QNCG-2026-30",
+        "code_base_norm": "TTGZ-QNCG-2026",
+        "buyer_equiv_key": "name:其他采购人",
+        "core_title_norm": "某省林火预警服务采购",
+        "body_sha256": "c" * 64,
+    }
+    assert evaluate_cluster_match(seq40, seq30) is None

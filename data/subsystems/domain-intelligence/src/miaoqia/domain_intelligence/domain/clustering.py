@@ -370,7 +370,9 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     # Tier 1: High-entropy canonical project_code across any tiers/portals
     t_code = target.get("code_norm")
     c_code = candidate.get("code_norm")
-    if t_code and c_code and target.get("code_high_entropy") and candidate.get("code_high_entropy") and t_code == c_code:
+    t_base = target.get("code_base_norm")
+    c_base = candidate.get("code_base_norm")
+    if t_code and c_code and target.get("code_high_entropy") and candidate.get("code_high_entropy"):
         same_reg = region_compatible(
             target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True
         )
@@ -379,12 +381,24 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and target.get("province_prefix") == candidate.get("province_prefix")
         )
         same_real_buyer = bool(t_buyer and c_buyer and _buyers_compatible(t_buyer, c_buyer))
-        if (pub_days is None or pub_days <= 365.0) and (
+        if t_code == c_code and (pub_days is None or pub_days <= 365.0) and (
             (same_reg and (_buyers_compatible(t_buyer, c_buyer) or title_dice >= 0.35))
             or (same_real_buyer and title_dice >= 0.50)
             or (same_prov and _buyers_compatible(t_buyer, c_buyer) and title_dice >= 0.65)
         ):
             return (1, "high_entropy_code", 0.98)
+        if (
+            t_base
+            and c_base
+            and len(t_base) >= 8
+            and t_base == c_base
+            and (t_code == t_base or c_code == c_base)
+            and not (t_sub and c_sub and t_sub != c_sub)
+            and same_reg
+            and (pub_days is None or pub_days <= 365.0)
+            and (_buyers_compatible(t_buyer, c_buyer) or title_dice >= 0.55)
+        ):
+            return (1, "high_entropy_code_base", 0.96)
 
     # Tier 2: (buyer_equiv_key, code_norm or code_base_norm)
     if (

@@ -429,7 +429,7 @@ _WORKS_INFER_TITLE_RE = re.compile(
     r"|建设工程(?!咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)"
     r"|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工"
     r"|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设"
-    r"|提升工程|治理工程|整治工程|修复工程|除险加固|雨污分流|生态修复|基坑支护|土石方工程|绿化工程|景观工程|照明工程|消防工程|机电工程|安装工程|排水工程|给排水工程|供水工程|污水处理工程|防洪工程|电力工程|变电工程|输变电工程|暖通工程|弱电工程|幕墙工程|钢结构工程|桩基工程|农田建设"
+    r"|提升工程|治理工程|整治工程|修复工程|除险加固|雨污分流|生态修复|基坑支护|土石方工程|绿化工程|景观工程|照明工程|消防工程|机电工程|安装工程|排水工程|给排水工程|供水工程|污水处理工程|防洪工程|电力工程|变电工程|输变电工程|暖通工程|弱电工程|智能化工程|幕墙工程|钢结构工程|桩基工程|农田建设"
     r"|老旧小区|配套基础设施|基础设施改造|基础设施升级|拆迁重建|(?:用房|房屋|建筑|屋面|外墙|道路|桥梁|管网|校舍|教学楼|办公楼|宿舍楼|食堂)维修|维修改造|局部更新改造|无障碍设施(?:提升|改造)"
     r"|装修改造|智能化改造|保护提升|改造提升|压缩中转站|和美乡村|周转房改造|公寓改造|燃气管网|室外配套工程|零星工程|改造更新工程|施工总价承包"
     r"|提升改造|配套提升|美化工程|养护工程|实验室改造|项目施工"
@@ -518,6 +518,16 @@ def normalize_procurement_category(
         return "goods"
     if cat == "goods" and is_pure_eng_svc and not _EXPLICIT_GOODS_PURCHASE_RE.search(t_work):
         return "services"
+    t_goods = t.replace("无服务器", "")
+    if (
+        cat == "goods"
+        and not is_pure_eng_svc
+        and not is_packaged_sw
+        and _WORKS_INFER_TITLE_RE.search(t_work)
+        and not _EXPLICIT_GOODS_PURCHASE_RE.search(t_work)
+        and not _GOODS_INFER_TITLE_RE.search(t_goods)
+    ):
+        return "works"
     if cat in ("goods", "works", "services"):
         return cat
     if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):
@@ -526,7 +536,6 @@ def normalize_procurement_category(
         return "works"
     if is_packaged_sw:
         return "goods"
-    t_goods = t.replace("无服务器", "")
     t_exc = _INSTITUTIONAL_BUYER_SUFFIX_RE.sub(
         "",
         _AGENCY_ABOUT_PREFIX_RE.sub("", t)
