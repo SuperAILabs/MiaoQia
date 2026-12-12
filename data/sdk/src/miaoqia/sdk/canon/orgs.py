@@ -462,6 +462,18 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
     return out
 
 
+_EXPLICIT_CONSORTIUM_CUE_RE = re.compile(
+    r"联合体|牵头|成员|组成的|主办方|主标人|共同投标|[（(]\s*(?:主|成)\s*[）)]|联合(?:投标|中标|承包)"
+)
+
+
+def has_explicit_consortium_cue(raw: str | None) -> bool:
+    """Return True only when raw explicitly declares a joint venture / consortium rather than multi-winner separators."""
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    return bool(_EXPLICIT_CONSORTIUM_CUE_RE.search(raw))
+
+
 def expand_org_aliases(raw: str | None) -> list[str]:
     """Expand an organization query string into curated known aliases for bidirectional search."""
     if not isinstance(raw, str):

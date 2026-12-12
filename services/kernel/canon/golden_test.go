@@ -524,4 +524,10 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 	if got := EffectiveRegionCodeWithHints("", "", []string{"public:national-public-resources"}, RegionHints{ProjectOwnerUSCC: "91370600MA3ABCD123"}); got != "370600" {
 		t.Errorf("EffectiveRegionCodeWithHints(owner USCC) = %q, want 370600", got)
 	}
+	if !HasExplicitConsortiumCue("牵头人：甲公司（成员：乙公司）") || !HasExplicitConsortiumCue("甲公司（主）乙公司（成）") {
+		t.Errorf("expected HasExplicitConsortiumCue=true on consortium cue strings")
+	}
+	if HasExplicitConsortiumCue("华为技术有限公司；联想（北京）有限公司") || HasExplicitConsortiumCue("华为技术有限公司、中兴通讯股份有限公司") {
+		t.Errorf("expected HasExplicitConsortiumCue=false on plain multi-winner separators")
+	}
 }

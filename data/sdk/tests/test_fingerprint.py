@@ -135,3 +135,12 @@ def test_core_title_buyer_token_dice_and_region_compatibility():
     for junk_title in ("一、项目概况与询价范围", "2. 采购需求", "项目基本情况", "中标公告"):
         assert is_junk_core_title(junk_title) is True, junk_title
         assert normalize_core_title(junk_title) == "", junk_title
+
+
+def test_wave17b_alphanum_engineering_lot_codes_and_guards():
+    assert extract_subproject_or_lot_token("2026ABC001", "XX高速公路DCS-TJ-SG01标段施工招标公告") == "code:DCS-TJ-SG01"
+    assert extract_subproject_or_lot_token("2026ABC001", "XX高速公路DCS-TJ-SG02标段施工招标公告") == "code:DCS-TJ-SG02"
+    assert extract_subproject_or_lot_token("TLGC20260231", "铜陵某工程(TLGC20260231)招标公告") is None
+    assert extract_subproject_or_lot_token("2026BFFAZ51573", "某项目(2026BFFAZ51573)采购公告") is None
+    lc, lb, _, _ = normalize_project_code("AHJT-2026-SG01")
+    assert lc == "AHJT-2026-SG01" and lb == "AHJT-2026"

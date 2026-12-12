@@ -2329,3 +2329,71 @@ def test_wave16b_quantity_slice_consortium_guard_and_rate_check():
     assert lot0["items"][0]["quantity"]["value"] == "1"
     assert lot0["items"][0]["quantity"]["unit_raw"] == "套"
     assert "price" not in lot0["bid_results"][0]
+
+
+def test_wave17b1_reject_empty_req_stub_and_amendment_changes():
+    """Wave 17B-1: reject bare/placeholder eligibility heading stubs and populate/merge grounded amendment changes."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    doc = Document(prod_html(
+        "<h1>某信息平台更正公告</h1>"
+        "<p>采购人：某市大数据局</p>"
+        "<p>更正内容：投标截止时间顺延至2026年12月28日09:30</p>"
+        "<p>（2）人员资格要求：</p>"
+        "<p>（3）业绩要求：/</p>"
+        "<p>（4）资质要求：具备CMMI三级以上资质</p>",
+        "snp_" + "w" * 26,
+    ))
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.7.0")
+    res = verify_model_extraction(doc, ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "amendment",
+        "title_quote": "某信息平台更正公告",
+        "buyer_quote": "某市大数据局",
+        "amendment_summary_quote": "投标截止时间顺延至2026年12月28日09:30",
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [{"type": "bid_submission", "at_quote": "2026年12月28日09:30"}],
+            "requirements": [
+                {"kind": "personnel", "text_quote": "（2）人员资格要求："},
+                {"kind": "performance", "text_quote": "（3）业绩要求：/"},
+                {"kind": "qualification", "text_quote": "（4）资质要求：具备CMMI三级以上资质"},
+            ],
+        }],
+    })
+    assert len(res.facts) == 1
+    fact = res.facts[0]
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links([fact])}
+    reqs = fact["lots"][0]["requirements"]
+    assert [r["text"]["value"] for r in reqs] == ["（4）资质要求：具备CMMI三级以上资质"]
+    assert any(c["field_path"] == "/lots/0/deadlines/0/at" for c in fact["amendment"]["changes"])
+
+    # Merging LLM amendment onto base amendment preserves summary and union-merges changes cleanly.
+    base_doc = doc
+    base_ctx = ExtractionContext(base_doc, "proc.amendment-notice@0.1.8")
+    t_span = base_doc.block_span(0)
+    base_fact = {
+        "notice_type": "amendment",
+        "title": base_ctx.text(t_span, method="rule"),
+        "amendment": {"amends_notice_ids": [], "original_reference": base_ctx.text(t_span, method="rule"), "changes": []},
+    }
+    merged, merged_ev, added = merge_verified_fact(base_fact, base_ctx.evidence, fact, ctx.evidence, doc=doc)
+    assert "amendment.changes" in added
+    assert set(merged_ev) >= {ref for _, ref in evidence_links([merged])}
+    assert len(merged["amendment"]["changes"]) >= 1
+
+    # Overlay extraction must strip rule-sourced amendment.changes while keeping model-sourced entries.
+    from miaoqia_pack_procurement.extractors.llm_verified import extract_model_only_overlay
+    mixed_rev = {
+        "notice_type": "amendment",
+        "amendment": {
+            "amends_notice_ids": [],
+            "changes": [
+                {"id": "amd_" + "1" * 26, "field_path": "/amendment/summary", "after": {"value": "rule"}, "prov": {"evidence_ref": "ev_" + "1" * 26, "confidence": 0.9, "method": "rule"}},
+                copy.deepcopy(fact["amendment"]["changes"][0]),
+            ],
+        },
+    }
+    overlay = extract_model_only_overlay(mixed_rev, base_fact=base_fact, doc=doc, llm_evidence=ctx.evidence)
+    assert len(overlay["amendment"]["changes"]) == 1
+    assert overlay["amendment"]["changes"][0]["prov"]["method"] == "model"

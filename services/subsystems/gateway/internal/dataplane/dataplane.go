@@ -1109,6 +1109,32 @@ func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any, ke
 		if !ok {
 			continue
 		}
+		if !keyByRankPrice {
+			bidder, _ := entry["bidder"].(map[string]any)
+			nameRaw, _ := bidder["name_raw"].(string)
+			trimmed := strings.TrimSpace(nameRaw)
+			rawMembers, _ := entry["consortium_members"].([]any)
+			if len(rawMembers) == 0 && trimmed != "" && !canon.HasExplicitConsortiumCue(trimmed) {
+				if names := splitConsortiumOrgNames(trimmed); len(names) > 1 {
+					for _, name := range names {
+						if name == "" || seen[name] {
+							continue
+						}
+						seen[name] = true
+						cloned := make(map[string]any, len(entry))
+						for k, v := range entry {
+							if k == "consortium_members" || k == "price" || k == "price_kind" || k == "price_kind_prov" {
+								continue
+							}
+							cloned[k] = v
+						}
+						cloned["bidder"] = cloneBidderWithCleanedName(bidder, name, true)
+						dst = append(dst, cloned)
+					}
+					continue
+				}
+			}
+		}
 		leadName, normalized, hasNamed := normalizeBidRow(entry)
 		if !hasNamed {
 			dst = append(dst, entry)

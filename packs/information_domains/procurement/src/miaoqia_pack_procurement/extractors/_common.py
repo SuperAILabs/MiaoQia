@@ -17,6 +17,7 @@ from miaoqia.sdk.canon import (
     normalize_procurement_category,
 )
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.zh import UNITS as ZH_UNITS, parse_money, parse_multi_lot_money
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
@@ -143,6 +144,9 @@ _CONSORTIUM_LINE_PREFIX_RE = re.compile(
 )
 _CONSORTIUM_LINE_SUFFIX_RE = re.compile(
     r"\s*(?:[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*[）)]|组成的(?:联合体)?)\s*$"
+)
+_INLINE_CONSORTIUM_ROLE_SPLIT_RE = re.compile(
+    r"(?:[、，,\s]+)(?=(?:联合体\s*)?(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:[（(][^）)]{1,12}[）)])?\s*(?:名称)?\s*[：:])"
 )
 
 
@@ -374,7 +378,18 @@ def clean_org_spans_from_cell(span: Span | None, *, max_bytes: int = MAX_ORG_NAM
     def _collect_segments(line: str, line_offset: int, out: list[Span], seen: set[str]) -> None:
         if not line.strip() or _CELL_META_LINE_RE.match(line):
             return
-        seg_ranges = [(m.start(), m.end()) for m in re.finditer(r"[^；;]+", line)] or [(0, len(line))]
+        seg_ranges: list[tuple[int, int]] = []
+        for sem_m in re.finditer(r"[^；;]+", line):
+            pos = sem_m.start()
+            sem_end = sem_m.end()
+            for role_m in _INLINE_CONSORTIUM_ROLE_SPLIT_RE.finditer(line, pos, sem_end):
+                if role_m.start() > pos:
+                    seg_ranges.append((pos, role_m.start()))
+                pos = role_m.end()
+            if pos < sem_end:
+                seg_ranges.append((pos, sem_end))
+        if not seg_ranges:
+            seg_ranges = [(0, len(line))]
         for seg_s, seg_e in seg_ranges:
             sub_start, sub_end = seg_s, seg_e
             while sub_start < sub_end and line[sub_start] in " \t\u3000":
@@ -416,7 +431,7 @@ def clean_org_spans_from_cell(span: Span | None, *, max_bytes: int = MAX_ORG_NAM
                         out.append(cleaned)
 
     if "\n" not in raw and "\r" not in raw:
-        if ("；" in raw or ";" in raw) and span.block_end is None:
+        if ("；" in raw or ";" in raw or _INLINE_CONSORTIUM_ROLE_SPLIT_RE.search(raw)) and span.block_end is None:
             multi: list[Span] = []
             _collect_segments(raw, 0, multi, set())
             if len(multi) >= 2:
@@ -505,6 +520,8 @@ def extract_title_span(doc: Document, expected_kind: TitleKind) -> Span | None:
 
 
 def extract_lot_key_from_title(title_text: str) -> str | None:
+    if am := ALPHANUM_LOT_CODE_RE.search(title_text or ""):
+        return am.group(1)
     m = TITLE_LOT_RE.search(title_text)
     if not m:
         return None

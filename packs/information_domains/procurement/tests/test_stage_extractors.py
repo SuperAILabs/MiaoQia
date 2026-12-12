@@ -885,3 +885,57 @@ def test_wave16a6_shanghai_contract_block_pair_and_signed_time():
     assert fact["contract"]["supplier"]["name_raw"] == "上海北木经贸发展有限公司"
     assert fact["contract"]["amount"]["value"] == "160948"
     assert fact["contract"]["signed_at"]["value"] == "2026-12-11T12:40:26Z"
+
+
+def test_wave17b1_doc_obtain_end_eligibility_stubs_and_amendment_paired_changes():
+    """Wave 17B-1: full-width/multiline doc_obtain_end, empty eligibility stub skip vs join, and paired amendment changes[]."""
+    # 1. Tender doc_obtain_end with ～ & multi-line continuation, plus empty vs multi-block eligibility requirements
+    tender_doc = _doc(
+        "<h1>某医院医疗设备采购招标公告</h1>"
+        "<p>采购人：某市人民医院</p>"
+        "<p>三、获取招标文件</p>"
+        "<p>时间：2026年04月01日至</p>"
+        "<p>2026年04月08日，每天上午09:00至12:00</p>"
+        "<p>四、申请人的资格要求</p>"
+        "<p>（1）一般资格要求：具有独立承担民事责任的能力</p>"
+        "<p>（2）人员资格要求：</p>"
+        "<p>（3）业绩要求：/</p>"
+        "<p>（4）特定资格要求：</p>"
+        "<p>4.1 具备医疗器械经营许可证</p>"
+    )
+    t_res, _ = _run_and_validate(TenderNoticeExtractor(), tender_doc)
+    tfact = t_res.facts[0]
+    ddls = {d["type"]: d["at"]["value"] for d in tfact["lots"][0]["deadlines"]}
+    assert ddls["doc_obtain_end"] == "2026-04-07T16:00:00Z"
+    reqs = [r["text"]["value"] for r in tfact["lots"][0]["requirements"]]
+    assert len(reqs) == 2
+    assert "一般资格要求：具有独立承担民事责任的能力" in reqs[0]
+    assert "4.1 具备医疗器械经营许可证" in reqs[1]
+    assert all("人员资格要求：" not in r and "业绩要求：/" not in r for r in reqs)
+
+    # 2. Start-only doc_obtain line must not emit start date as doc_obtain_end
+    start_only_doc = _doc(
+        "<h1>某设备采购招标公告</h1>"
+        "<p>采购人：某学校</p>"
+        "<p>三、获取招标文件</p>"
+        "<p>时间：2026年04月01日09:00起发售</p>"
+    )
+    so_res, _ = _run_and_validate(TenderNoticeExtractor(), start_only_doc)
+    assert not any(d["type"] == "doc_obtain_end" for d in so_res.facts[0]["lots"][0].get("deadlines", []))
+
+    # 3. Amendment paired changes[] across inline, block pair, and table + postponed deadline
+    amd_doc = _doc(
+        "<h1>某信息系统采购更正公告</h1>"
+        "<p>采购人：某省财政厅</p>"
+        "<p>原公告内容：投标截止时间为2026年05月10日09:00；现更正为：2026年05月20日14:30</p>"
+        "<table>"
+        "<tr><th>更正事项</th><th>原内容</th><th>更正后</th></tr>"
+        "<tr><td>质保期</td><td>质保期一年</td><td>质保期三年免费上门维保</td></tr>"
+        "</table>"
+    )
+    a_res, _ = _run_and_validate(AmendmentNoticeExtractor(), amd_doc)
+    afact = a_res.facts[0]
+    amd_sec = afact["amendment"]
+    assert len(amd_sec["changes"]) >= 2
+    assert any(d["type"] == "bid_submission" and d["at"]["value"] == "2026-05-20T06:30:00Z" for d in afact["lots"][0].get("deadlines", []))
+    assert any(ch.get("after", {}).get("value") == "质保期三年免费上门维保" for ch in amd_sec["changes"])

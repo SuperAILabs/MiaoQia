@@ -16,8 +16,9 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
-from miaoqia.sdk.canon import clean_org_name, is_junk_brand, is_junk_org, load_bundle
+from miaoqia.sdk.canon import clean_org_name, has_explicit_consortium_cue, is_junk_brand, is_junk_org, load_bundle
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import parse_money
 
@@ -179,7 +180,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.17"
+    version = "0.2.18"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -270,6 +271,8 @@ class ResultNoticeExtractor:
             lots = self._candidates(doc, ctx)
         elif framework:
             lots = self._framework(doc, ctx)
+            if not lots:
+                lots = self._awards(doc, ctx, fact, warnings)
         else:
             lots = self._awards(doc, ctx, fact, warnings)
         if not any(lot.get("bid_results") for lot in lots) and not fact.get("result_details_pending"):
@@ -351,7 +354,7 @@ class ResultNoticeExtractor:
         common_buyer = clean_org_span(extract_buyer(doc))
         if common_buyer is not None and not is_buyer_header_noise(common_buyer.text) and _within_org_bytes(common_buyer):
             return common_buyer
-        label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|采\s*购\s*人|建\s*设\s*单\s*位)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
+        label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|招\s*标\s*单\s*位|采\s*购\s*人|采\s*购\s*单\s*位|建\s*设\s*单\s*位|发\s*包\s*人|项\s*目\s*业\s*主|业\s*主\s*单\s*位)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
         for u in doc.units():
             if (m := label.search(u.text)):
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
@@ -362,7 +365,7 @@ class ResultNoticeExtractor:
             text = b.get("text", "")
             if b["kind"] == "table":
                 continue
-            if re.search(r"采购人信息", text):
+            if re.search(r"采购人信息|招标人信息|建设单位信息|发包人信息|业主信息", text):
                 section = True
                 continue
             if section:
@@ -374,14 +377,15 @@ class ResultNoticeExtractor:
                     break
         # 表格排版的采购人信息：文本单元保留换行，仍按小节边界读取。
         for u in doc.units():
-            m = re.search(r"采购人信息\s+名\s*称[：:]\s*([^\n]+)", u.text)
+            m = re.search(r"(?:采购人信息|招标人信息|建设单位信息)\s+(?:单位)?名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
                 if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
                     return cand
         for raw_cand in iter_labeled(doc, [
             "招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位",
-            "发包人", "建设单位", "建设单位名称", "公示单位",
+            "发包人", "发包人名称", "建设单位", "建设单位名称", "公示单位",
+            "项目业主", "业主单位", "招标人（项目业主）", "招标人(项目业主)",
         ], skip_horizontal_table_headers=True):
             found = clean_org_span(raw_cand)
             if found is not None and not is_buyer_header_noise(found.text) and _within_org_bytes(found):
@@ -436,7 +440,9 @@ class ResultNoticeExtractor:
     _PERCENT_OR_RATE_RE = re.compile(
         r"[%％]|费率|折扣|下浮|让利|折率|系数|比例|比率|优惠率|报价率|取费率|收费率|得分|评标得分"
     )
-    _CONSORTIUM_CELL_CUE_RE = re.compile(r"联合体|牵头|成员|组成的|主办方|主标人|[；;]")
+    _CONSORTIUM_CELL_CUE_RE = re.compile(
+        r"联合体|牵头|成员|组成的|主办方|主标人|共同投标|[（(]\s*(?:主|成)\s*[）)]|联合(?:投标|中标|承包)"
+    )
 
     def _fold_same_rank_candidate_consortiums(self, results: list[dict]) -> list[dict]:
         """Fold same-rank multi-row candidate entries sharing blank prices or consortium cues into lead + consortium_members."""
@@ -598,13 +604,26 @@ class ResultNoticeExtractor:
                 title_text,
             )
         ):
+            alnum_matches = list(ALPHANUM_LOT_CODE_RE.finditer(title_text))
+            if len(alnum_matches) == 1:
+                alnum_lot = alnum_matches[0].group(1)
+                if alnum_lot in lots and lots[alnum_lot].get("bid_results"):
+                    lots = {alnum_lot: lots[alnum_lot]}
+                    fact.pop("award_amount", None)
             matches = list(_SINGLE_AWARD_TITLE_LOT_RE.finditer(title_text))
-            if len(matches) == 1:
+            if len(matches) == 1 and len(lots) >= 2:
                 tok = next((g for g in matches[0].groups() if g), None)
                 title_lot = _lot_key(tok) if tok else None
                 if title_lot and title_lot in lots and lots[title_lot].get("bid_results"):
                     lots = {title_lot: lots[title_lot]}
                     fact.pop("award_amount", None)
+        if len(lots) == 1 and "1" in lots and title_text:
+            alnum_matches = list(ALPHANUM_LOT_CODE_RE.finditer(title_text))
+            if len(alnum_matches) == 1:
+                alnum_lot = alnum_matches[0].group(1)
+                only = lots.pop("1")
+                only["lot_key"] = alnum_lot
+                lots[alnum_lot] = only
         if fact.get("result_details_pending"):
             lots.setdefault("1", {"lot_key": "1"})
         return list(lots.values())
@@ -628,16 +647,23 @@ class ResultNoticeExtractor:
                     warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将“详见附件”当作组织"})
                     pending_result = None
                     continue
-                supplier_span = clean_org_span(unit.span(m.start(1), m.end(1)))
-                if not _within_org_bytes(supplier_span):
+                raw_sup_span = unit.span(m.start(1), m.end(1))
+                org_spans = [
+                    s
+                    for s in clean_org_spans_from_cell(raw_sup_span, max_bytes=MAX_ORG_NAME_BYTES)
+                    if not PLACEHOLDER_ORG.fullmatch(s.text) and not _is_header_noise_org(s.text)
+                ]
+                if not org_spans:
                     pending_result = None
                     continue
                 key = current or "1"
                 lot = lots.setdefault(key, {"lot_key": key})
                 results = lot.setdefault("bid_results", [])
-                pending_result = self._result(ctx, key, "award", supplier_span, len(results))
-                pending_result.update(result_kind="contract_award", is_winner=True)
-                results.append(pending_result)
+                created = self._append_cell_org_results(
+                    ctx, key, "award", results, org_spans, raw_sup_span.text,
+                    result_kind="contract_award", is_winner=True, force_consortium=False,
+                )
+                pending_result = created[0] if len(created) == 1 else None
                 continue
             if (m := AMOUNT.match(text)):
                 span = unit.span(m.start(1), m.end(1))
@@ -647,7 +673,10 @@ class ResultNoticeExtractor:
                         pending_result["price"] = money
                         pending_result["price_kind"] = "unit" if is_unit else "total"
                         pending_result["price_kind_prov"] = money["prov"]
-                elif fact.get("result_details_pending") and "award_amount" not in fact and not is_unit:
+                elif not is_unit and "award_amount" not in fact and (
+                    fact.get("result_details_pending")
+                    or len((lots.get(current or "1") or {}).get("bid_results") or []) > 1
+                ):
                     if (money := self._money(ctx, span)) is not None:
                         fact["award_amount"] = money
 
@@ -822,9 +851,12 @@ class ResultNoticeExtractor:
                                 fact["award_amount"] = money
                         non_rate_lots.add(key)
                     elif (money := self._money(ctx, p, default_unit=eff_unit)):
-                        first_res["price"] = money
-                        first_res["price_kind"] = "unit" if is_unit else "total"
-                        first_res["price_kind_prov"] = money["prov"]
+                        if len(created) == 1:
+                            first_res["price"] = money
+                            first_res["price_kind"] = "unit" if is_unit else "total"
+                            first_res["price_kind_prov"] = money["prov"]
+                        elif fact is not None and "award_amount" not in fact and not is_unit:
+                            fact["award_amount"] = money
                         non_rate_lots.add(key)
                     elif re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", p.text.strip()):
                         rate_spans.setdefault(key, []).append(p)
@@ -948,6 +980,8 @@ class ResultNoticeExtractor:
 
             lot = lots.setdefault("1", {"lot_key": "1"})
             results = lot.setdefault("bid_results", [])
+            title_str = (fact.get("title") or {}).get("value", "") if isinstance(fact.get("title"), dict) else ""
+            is_framework_or_multi = bool(re.search(r"框架|入围|框采|多名|多家|份额", title_str))
             created = self._append_cell_org_results(
                 ctx,
                 "1",
@@ -957,16 +991,19 @@ class ResultNoticeExtractor:
                 raw_span.text,
                 result_kind="contract_award",
                 is_winner=True,
-                force_consortium=(len(org_spans) > 1),
+                force_consortium=(len(org_spans) > 1 and not is_framework_or_multi and ";" not in raw_span.text and "；" not in raw_span.text),
             )
             first_res = created[0]
             p_span, p_unit = find_labeled_money(doc, price_labels, allow_next_block=True)
             if p_span is not None and not self._PERCENT_OR_RATE_RE.search(p_span.text):
                 is_unit = is_unit_rate_price(p_span.text)
                 if (money := self._money(ctx, p_span, default_unit=p_unit)) is not None:
-                    first_res["price"] = money
-                    first_res["price_kind"] = "unit" if is_unit else "total"
-                    first_res["price_kind_prov"] = money["prov"]
+                    if len(created) == 1:
+                        first_res["price"] = money
+                        first_res["price_kind"] = "unit" if is_unit else "total"
+                        first_res["price_kind_prov"] = money["prov"]
+                    elif not is_unit and "award_amount" not in fact:
+                        fact["award_amount"] = money
             if len(org_spans) == 1 and "uscc" not in first_res["bidder"]:
                 attached_uscc = False
                 for u_span in iter_labeled(
@@ -1021,6 +1058,52 @@ class ResultNoticeExtractor:
                 continue
             pending_result: dict | None = None
             for r, row in enumerate(grid):
+                # Vertically-merged rowspan winner group header at col=0 (e.g. 中标单位 rowspan=2 + 名称/联合体成员 sub-labels at col=1).
+                if (
+                    len(row) >= 3
+                    and row[0] is not None
+                    and row[0].row < r
+                    and row[0].col == 0
+                    and KV_AWARD_WINNER.fullmatch(_clean_kv_label(row[0].text))
+                ):
+                    sub_cell = row[1]
+                    if sub_cell is not None and sub_cell.row == r and sub_cell.col == 1:
+                        sub_label = _clean_kv_label(sub_cell.text)
+                        if sub_label in _CANDIDATE_SUB_LABELS:
+                            val = _next_row_value(row, 1, sub_cell)
+                            if val is not None and PENDING.search(val.text):
+                                fact["result_details_pending"] = True
+                                warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
+                                pending_result = None
+                                continue
+                            if val is not None:
+                                org_spans = [
+                                    s
+                                    for s in clean_org_spans_from_cell(val, max_bytes=MAX_ORG_NAME_BYTES)
+                                    if not PLACEHOLDER_ORG.fullmatch(s.text) and not _is_header_noise_org(s.text)
+                                ]
+                                if org_spans:
+                                    lot = lots.setdefault(current_lot, {"lot_key": current_lot})
+                                    results = lot.setdefault("bid_results", [])
+                                    if "成员" in sub_label and pending_result is not None:
+                                        lead_n = ((pending_result.get("bidder") or {}).get("name_raw") or "").strip()
+                                        seen_m = {(clean_org_name(lead_n) or lead_n).lower(), lead_n}
+                                        m_list = pending_result.setdefault("consortium_members", [])
+                                        for existing_m in m_list:
+                                            emn = (existing_m.get("name_raw") or "").strip()
+                                            seen_m.update(((clean_org_name(emn) or emn).lower(), emn))
+                                        for sp in org_spans:
+                                            sp_key = (clean_org_name(sp.text) or sp.text.strip()).lower()
+                                            if sp_key not in seen_m and sp.text.strip() not in seen_m:
+                                                seen_m.update((sp_key, sp.text.strip()))
+                                                m_list.append(ctx.org(sp))
+                                    else:
+                                        created = self._append_cell_org_results(
+                                            ctx, current_lot, "award", results, org_spans, f"{sub_cell.text}：{val.text}",
+                                            result_kind="contract_award", is_winner=True,
+                                        )
+                                        pending_result = created[0] if len(created) == 1 else (None if created else pending_result)
+                                continue
                 for c, cell in enumerate(row):
                     if cell is None or cell.row != r or cell.col != c:
                         continue
@@ -1035,8 +1118,11 @@ class ResultNoticeExtractor:
                         continue
                     if KV_AWARD_WINNER.fullmatch(label):
                         val = _next_row_value(row, c, cell)
+                        raw_ctx_text = val.text if val is not None else ""
                         if val is not None and _clean_kv_label(val.text) in _CANDIDATE_SUB_LABELS:
+                            sub_lbl_txt = val.text
                             val = _next_row_value(row, val.col, val)
+                            raw_ctx_text = f"{sub_lbl_txt}：{val.text}" if val is not None else ""
                         if val is None:
                             continue
                         if PENDING.search(val.text):
@@ -1055,24 +1141,34 @@ class ResultNoticeExtractor:
                         lot = lots.setdefault(current_lot, {"lot_key": current_lot})
                         results = lot.setdefault("bid_results", [])
                         created = self._append_cell_org_results(
-                            ctx, current_lot, "award", results, org_spans, val.text,
+                            ctx, current_lot, "award", results, org_spans, raw_ctx_text,
                             result_kind="contract_award", is_winner=True,
                         )
-                        pending_result = created[0] if created else None
+                        pending_result = created[0] if len(created) == 1 else None
                     elif (pm := KV_AWARD_PRICE.fullmatch(label)):
                         needs_winner_price = pending_result is not None and "price" not in pending_result
-                        needs_award_amount = bool(fact.get("result_details_pending")) and "award_amount" not in fact
+                        needs_award_amount = "award_amount" not in fact and (
+                            bool(fact.get("result_details_pending"))
+                            or len((lots.get(current_lot) or {}).get("bid_results") or []) > 1
+                        )
                         if not (needs_winner_price or needs_award_amount):
                             continue
                         val = _next_row_value(row, c, cell)
                         if val is None:
                             continue
+                        sub_unit_unit = None
+                        val_clean_lbl = _clean_kv_label(val.text)
+                        if val_clean_lbl in ("元", "万元", "亿元", "人民币元", "人民币万元", "人民币(万元)", "人民币（万元）", "金额", "报价", "费率"):
+                            sub_unit_unit = "万元" if "万元" in val_clean_lbl else ("亿元" if "亿元" in val_clean_lbl else ("元" if "元" in val_clean_lbl else None))
+                            val = _next_row_value(row, val.col, val)
+                            if val is None:
+                                continue
                         val_text = val.text.strip()
                         if any(tok in val_text for tok in ("%", "％", "费率", "折扣", "下浮", "让利")):
                             continue
                         if "/" in label and is_unit_rate_price(val_text):
                             continue
-                        unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
+                        unit = sub_unit_unit or pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
                         clean_header = re.sub(r"[/／]\s*[%％]", "", label)
                         is_unit = is_unit_rate_price(val_text, header=clean_header)
                         if (money := self._money(ctx, val, default_unit=unit)) is not None:
@@ -1679,6 +1775,8 @@ class ResultNoticeExtractor:
 
 _CANDIDATE_SUB_LABELS = frozenset({
     "单位名称", "企业名称", "名称", "投标人名称", "候选人名称", "供应商名称", "中标人名称",
+    "中标单位名称", "联合体名称", "联合体牵头人", "牵头人", "牵头人名称", "牵头单位",
+    "联合体成员", "成员单位", "成员单位名称", "联合体成员名称",
 })
 _COLUMN_HEADER_WORDS = (
     "采购内容", "项目名称", "标段", "包号", "包件", "地址", "信用代码",
@@ -1786,6 +1884,13 @@ def _looks_like_horizontal_award_table(grid: list[list[Span | None]]) -> bool:
     """Return True when grid represents a multi-column horizontal award table (with or without banner row 0)."""
     if len(grid) < 2:
         return False
+    if len(grid[0]) >= 2 and grid[0][0] is not None and KV_AWARD_WINNER.fullmatch(_clean_kv_label(grid[0][0].text)):
+        if grid[1][0] is not None and grid[1][0].row == 0 and grid[1][0].col == 0:
+            return False
+        if len(grid[0]) >= 3 and grid[0][1] is not None:
+            sub0 = _clean_kv_label(grid[0][1].text)
+            if sub0 in _CANDIDATE_SUB_LABELS or sub0 in ("地址", "统一社会信用代码", "信用代码", "报价", "中标价", "金额"):
+                return False
     header_idx, header, from_winner_banner = _resolve_award_table_header(grid)
     if len(grid) < header_idx + 2:
         return False

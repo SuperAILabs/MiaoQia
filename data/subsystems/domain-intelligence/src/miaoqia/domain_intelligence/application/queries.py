@@ -1169,7 +1169,10 @@ class Queries:
                             if cmp and cmp not in seen_cm:
                                 seen_cm.add(cmp)
                                 cleaned_members.append(cmp)
-                        is_consortium = len(cleaned_members) > 1 or bool(raw_cm)
+                        is_consortium = bool(raw_cm) or (
+                            len(cleaned_members) > 1
+                            and (b_stage == "candidate" or _canon.has_explicit_consortium_cue(lead_raw))
+                        )
                         entry_meta = {
                             "stage": b_stage,
                             "is_winner": b_is_win,

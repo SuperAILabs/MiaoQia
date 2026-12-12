@@ -1932,3 +1932,45 @@ func TestWave16CSummaryParityAndConsortiumDossier(t *testing.T) {
 		t.Fatalf("expected solo+consortium award breakdown, got %+v", statsSec.Items[0])
 	}
 }
+
+func TestWave17B1NonConsortiumMultiWinnerPreservedAsIndependentWinners(t *testing.T) {
+	norm := normalizeLotBidders(map[string]any{
+		"lot_key": "1",
+		"winners": []any{
+			map[string]any{
+				"stage":       "award",
+				"result_kind": "contract_award",
+				"is_winner":   true,
+				"bidder":      map[string]any{"name_raw": "华为技术有限公司；联想（北京）有限公司"},
+				"price":       map[string]any{"value": "20000000", "currency": "CNY"},
+			},
+			map[string]any{
+				"stage":       "award",
+				"result_kind": "contract_award",
+				"is_winner":   true,
+				"bidder":      map[string]any{"name_raw": "牵头人：甲建筑有限公司（成员：乙设计院有限公司）"},
+				"price":       map[string]any{"value": "5000000", "currency": "CNY"},
+			},
+		},
+	})
+	wins, _ := norm["winners"].([]any)
+	if len(wins) != 3 {
+		t.Fatalf("expected 2 independent winners + 1 consortium lead = 3 rows, got %d (%+v)", len(wins), wins)
+	}
+	w0 := wins[0].(map[string]any)
+	w1 := wins[1].(map[string]any)
+	w2 := wins[2].(map[string]any)
+	if w0["bidder"].(map[string]any)["name_raw"] != "华为技术有限公司" || w1["bidder"].(map[string]any)["name_raw"] != "联想(北京)有限公司" {
+		t.Fatalf("unexpected split independent winners: %+v, %+v", w0, w1)
+	}
+	if _, hasCM := w0["consortium_members"]; hasCM {
+		t.Fatalf("independent multi-winner must not get consortium_members: %+v", w0)
+	}
+	if _, hasPrice := w0["price"]; hasPrice {
+		t.Fatalf("shared total price must not be duplicated across independent split winners: %+v", w0)
+	}
+	cm2, _ := w2["consortium_members"].([]any)
+	if w2["bidder"].(map[string]any)["name_raw"] != "甲建筑有限公司" || len(cm2) != 1 || cm2[0].(map[string]any)["name_raw"] != "乙设计院有限公司" {
+		t.Fatalf("expected explicit consortium preserved with consortium_members: %+v", w2)
+	}
+}

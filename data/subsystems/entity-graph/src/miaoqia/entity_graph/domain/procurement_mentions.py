@@ -15,6 +15,7 @@ from miaoqia.sdk.canon import (
     clean_org_name,
     extract_brands_from_text,
     filter_blocked_categories,
+    has_explicit_consortium_cue,
     is_bare_generic_org_suffix,
     is_junk_org,
     split_consortium_orgs,
@@ -279,6 +280,7 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             return
         raw_uscc = org.get("uscc")
         single_uscc = raw_uscc if len(parts) == 1 and isinstance(raw_uscc, str) and USCC_RE.fullmatch(raw_uscc) else None
+        is_explicit_consortium = has_explicit_consortium_cue(name_raw)
 
         for part_idx, part in enumerate(parts):
             cleaned_part = clean_org_name(part)
@@ -289,7 +291,11 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             name_norm = normalize_org_name(cleaned_part)
             if not name_norm or len(name_norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
                 continue
-            eff_role: PublicOrgRole = "consortium_member" if (role == "winner" and len(parts) > 1 and part_idx > 0) else role
+            eff_role: PublicOrgRole = (
+                "consortium_member"
+                if (role == "winner" and len(parts) > 1 and part_idx > 0 and is_explicit_consortium)
+                else role
+            )
             pk = (fact_id, fact_version, eff_role, field_path, cleaned_part)
             if pk in seen_keys:
                 continue

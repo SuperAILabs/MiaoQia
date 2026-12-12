@@ -57,24 +57,47 @@ _POSTPONE_DEADLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "bid_submission",
         re.compile(
-            r"(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间|截标时间|递交截止时间)"
-            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
+            r"(?:(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间|截标时间|递交截止时间)"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)"
+            r"|(?:原定于[^。\n]{0,40}?(?:投标|递交|提交)[^。\n]{0,30}?(?:现(?:调整为|延期至|变更为|更正为|顺延至|改期至|延迟至)))"
+            r"|原(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间)[^。\n]{0,35}(?:现|更正后|变更后|修改后|调整后)?\s*(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至))"
+            r"\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
     (
         "bid_opening",
         re.compile(
-            r"(?:开标时间|开启时间|评审时间)"
-            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
+            r"(?:(?:开标时间|开启时间|评审时间)"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)"
+            r"|(?:原定于[^。\n]{0,40}?(?:开标|开启)[^。\n]{0,30}?(?:现(?:调整为|延期至|变更为|更正为|顺延至|改期至|延迟至)))"
+            r"|原(?:开标|开启|评审)时间[^。\n]{0,35}(?:现|更正后|变更后|修改后|调整后)?\s*(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至))"
+            r"\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
     (
         "doc_obtain_end",
         re.compile(
             r"(?:(?:招标文件|采购文件|磋商文件|谈判文件)(?:获取|下载|发售|售卖)(?:截止)?时间|获取(?:招标|采购|磋商|谈判)文件(?:截止)?时间)"
-            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
+)
+
+_PAIR_INLINE_RE = re.compile(
+    r"(?:^|[\n；;。]\s*)(?:\d+[、.．]\s*|[（(]?\d+[）)]\s*)?"
+    r"(?:原(?:公告)?(?:内容|事项|条款|采购文件)|更正前(?:内容|事项)?|变更前(?:内容|事项)?|修改前(?:内容|事项)?|原为)\s*[：:]\s*"
+    r"([^\n]{2,180}?)\s*(?:[；;。]\s*)?(?:现?(?:更正为|变更为|更改为|修改为|调整为)|更正后(?:内容|事项)?|变更后(?:内容|事项)?|修改后(?:内容|事项)?)\s*[：:]\s*([^\n]{2,180})"
+)
+_PAIR_BEFORE_PREFIX_RE = re.compile(
+    r"^\s*(?:\d+[、.．]\s*|[（(]?\d+[）)]\s*)?(?:原(?:公告)?(?:内容|事项|条款)|更正前(?:内容|事项)?|变更前(?:内容|事项)?|修改前(?:内容|事项)?|原事项)\s*[：:]\s*(.+?)\s*$"
+)
+_PAIR_AFTER_PREFIX_RE = re.compile(
+    r"^\s*(?:现?(?:更正为|变更为|更改为|修改为|调整为)|更正后(?:内容|事项)?|变更后(?:内容|事项)?|修改后(?:内容|事项)?|现更正内容)\s*[：:]\s*(.+?)\s*$"
+)
+_PAIR_DDL_CUES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bid_submission", re.compile(r"投标(?:文件)?(?:递交|提交)?截止|响应文件(?:提交|递交)?截止|截标|递交截止")),
+    ("bid_opening", re.compile(r"开标|开启")),
+    ("doc_obtain_end", re.compile(r"(?:招标|采购|磋商|谈判)文件(?:获取|下载|发售|售卖)|获取(?:招标|采购|磋商|谈判)文件")),
 )
 
 
@@ -91,7 +114,7 @@ _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦�
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.7"
+    version = "0.1.8"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -122,7 +145,9 @@ class AmendmentNoticeExtractor:
 
         lot_entry: dict = {"lot_key": lot_key}
         changes: list[dict] = []
-        if deadlines := self._deadlines(doc, ctx, lot_key):
+        deadlines = self._deadlines(doc, ctx, lot_key)
+        found_ddl_types = {d["type"] for d in deadlines}
+        if deadlines:
             lot_entry["deadlines"] = deadlines
             for idx, ddl in enumerate(deadlines):
                 changes.append({
@@ -131,6 +156,7 @@ class AmendmentNoticeExtractor:
                     "after": copy.deepcopy(ddl["at"]),
                     "prov": copy.deepcopy(ddl["at"]["prov"]),
                 })
+        self._paired_changes(doc, ctx, lot_key, lot_entry, changes, found_ddl_types)
         amended_budget, amended_max_price = self._amended_amounts(doc, ctx)
         if amended_budget is not None:
             lot_entry["budget"] = dict(amended_budget)
@@ -346,3 +372,102 @@ class AmendmentNoticeExtractor:
         amended_budget = ctx.money(budget_span) if budget_span is not None else None
         amended_max_price = ctx.money(max_price_span) if max_price_span is not None else None
         return amended_budget, amended_max_price
+
+    @staticmethod
+    def _paired_changes(
+        doc: Document,
+        ctx: ExtractionContext,
+        lot_key: str,
+        lot_entry: dict,
+        changes: list[dict],
+        found_ddl_types: set[str],
+    ) -> None:
+        raw_pairs: list[tuple[Span | None, Span, str]] = []
+        blocks = doc.blocks
+        for b_idx, b in enumerate(blocks):
+            if b["kind"] == "table":
+                grid = doc.table_grid(b["index"])
+                if len(grid) < 2:
+                    continue
+                hdr = [re.sub(r"\s+", "", c.text) if c else "" for c in grid[0]]
+                before_col = next((i for i, h in enumerate(hdr) if re.search(r"原(?:公告)?(?:内容|信息|事项)|更正前|变更前|修改前", h)), None)
+                after_col = next((i for i, h in enumerate(hdr) if re.search(r"更正后|更正内容|变更后|变更内容|修改后|修改内容|调整后|更正为", h)), None)
+                label_col = next((i for i, h in enumerate(hdr) if re.search(r"更正事项|变更事项|修改事项|项目|事项", h) and i not in (before_col, after_col)), None)
+                if after_col is None:
+                    continue
+                for row in grid[1:]:
+                    if after_col >= len(row) or row[after_col] is None:
+                        continue
+                    a_sp = row[after_col]
+                    if PLACEHOLDER_TEXT.fullmatch(a_sp.text.strip()):
+                        continue
+                    b_sp = row[before_col] if (before_col is not None and before_col < len(row) and row[before_col] is not None and not PLACEHOLDER_TEXT.fullmatch(row[before_col].text.strip())) else None
+                    lbl_txt = row[label_col].text if (label_col is not None and label_col < len(row) and row[label_col] is not None) else ""
+                    raw_pairs.append((b_sp, a_sp, f"{lbl_txt} {b_sp.text if b_sp else ''}"))
+                continue
+
+            text = b.get("text", "")
+            stripped = text.strip()
+            if ATTACHMENT_LINE.match(stripped) or STOP_SECTION.match(stripped):
+                break
+            unit = TextUnit(text, b["index"])
+            for m in _PAIR_INLINE_RE.finditer(text):
+                b_raw, a_raw = m.group(1), m.group(2)
+                b_l = len(b_raw) - len(b_raw.lstrip())
+                b_r = len(b_raw.rstrip(" ；;。"))
+                a_l = len(a_raw) - len(a_raw.lstrip())
+                a_r = len(a_raw.rstrip(" ；;。"))
+                if a_r > a_l:
+                    b_sp = unit.span(m.start(1) + b_l, m.start(1) + b_r) if b_r > b_l else None
+                    a_sp = unit.span(m.start(2) + a_l, m.start(2) + a_r)
+                    raw_pairs.append((b_sp, a_sp, b_sp.text if b_sp else ""))
+            if (bm := _PAIR_BEFORE_PREFIX_RE.match(text)) and b_idx + 1 < len(blocks) and blocks[b_idx + 1]["kind"] != "table":
+                nb = blocks[b_idx + 1]
+                ntext = nb.get("text", "")
+                if (am := _PAIR_AFTER_PREFIX_RE.match(ntext)):
+                    b_sp = unit.span(bm.start(1), bm.end(1))
+                    a_sp = TextUnit(ntext, nb["index"]).span(am.start(1), am.end(1))
+                    raw_pairs.append((b_sp, a_sp, b_sp.text))
+
+        seen_pairs: set[tuple[str, str]] = set()
+        text_idx = 0
+        for b_sp, a_sp, cue_text in raw_pairs:
+            a_val = a_sp.text.strip()
+            b_val = b_sp.text.strip() if b_sp is not None else ""
+            if len(a_val) < 2 or PLACEHOLDER_TEXT.fullmatch(a_val) or a_val == b_val:
+                continue
+            pk = (b_val, a_val)
+            if pk in seen_pairs:
+                continue
+            seen_pairs.add(pk)
+            matched_typ = next((typ for typ, pat in _PAIR_DDL_CUES if pat.search(cue_text)), None)
+            if matched_typ and matched_typ not in found_ddl_types:
+                if (after_at := ctx.instant(a_sp, pick_last=True)) is not None:
+                    deadlines = lot_entry.setdefault("deadlines", [])
+                    ddl_idx = len(deadlines)
+                    deadlines.append({"id": ctx.new_id("ddl", lot_key, matched_typ), "type": matched_typ, "at": after_at})
+                    found_ddl_types.add(matched_typ)
+                    chg: dict = {
+                        "id": ctx.new_id("amd", lot_key, "pair_ddl", matched_typ, str(ddl_idx)),
+                        "field_path": f"/lots/0/deadlines/{ddl_idx}/at",
+                        "after": copy.deepcopy(after_at),
+                        "prov": copy.deepcopy(after_at["prov"]),
+                    }
+                    if b_sp is not None and not PLACEHOLDER_TEXT.fullmatch(b_val):
+                        before_val = ctx.instant(b_sp, pick_last=True) or ctx.text(b_sp, 0.9)
+                        chg["before"] = before_val
+                    changes.append(chg)
+                    continue
+            if text_idx >= 10:
+                continue
+            after_txt = ctx.text(a_sp, 0.9)
+            chg = {
+                "id": ctx.new_id("amd", lot_key, "pair", str(text_idx)),
+                "field_path": "/amendment/summary",
+                "after": after_txt,
+                "prov": copy.deepcopy(after_txt["prov"]),
+            }
+            if b_sp is not None and not PLACEHOLDER_TEXT.fullmatch(b_val):
+                chg["before"] = ctx.text(b_sp, 0.9)
+            changes.append(chg)
+            text_idx += 1

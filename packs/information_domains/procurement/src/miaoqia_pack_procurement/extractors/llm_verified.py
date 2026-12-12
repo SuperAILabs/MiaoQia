@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 from collections.abc import Callable
@@ -1106,6 +1107,11 @@ def _verify_lot_items(
     return out
 
 
+_EMPTY_REQ_STUB_RE = re.compile(
+    r"^[（(]?\s*\d+\s*[）)]?\s*[^：:\n]{1,20}[：:]\s*[/／;；。、,，\-—_无暂无略详见附件\s]*$"
+)
+
+
 def _verify_lot_requirements(
     doc: Document,
     ctx: ExtractionContext,
@@ -1126,11 +1132,21 @@ def _verify_lot_requirements(
         kind = item.get("kind")
         if kind not in VALID_REQUIREMENT_KINDS:
             continue
+        raw_rq = item.get("text_quote")
+        if isinstance(raw_rq, str) and _EMPTY_REQ_STUB_RE.fullmatch(raw_rq.strip()):
+            _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
+                  f"跳过空资格要求小节标题：{raw_rq!r}")
+            continue
         req_text = _verify_text(
-            doc, ctx, item.get("text_quote"), _hint_block(item, "text"),
+            doc, ctx, raw_rq, _hint_block(item, "text"),
             f"{req_path}/text", confidence, warnings,
         )
         if req_text is None:
+            continue
+        if _EMPTY_REQ_STUB_RE.fullmatch(req_text["value"].strip()):
+            ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
+            _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
+                  f"跳过空资格要求小节标题：{req_text['value']!r}")
             continue
         key = (kind, req_text["value"])
         if key in seen:
@@ -1542,6 +1558,37 @@ def _verify_decision_brief(
         _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要未在原文或已核验标题处锚定证据")
         return None
     return {"summary": summary, "prov": ctx.prov(span, confidence, method="model")}
+
+
+def _synthesize_llm_amendment_changes(fact: dict, ctx: ExtractionContext) -> list[dict]:
+    """Synthesize grounded schema-valid amendment changes from verified deadlines/money when empty."""
+    changes: list[dict] = []
+    for lot_idx, lot in enumerate(fact.get("lots") or ()):
+        if not isinstance(lot, dict):
+            continue
+        lot_key = str(lot.get("lot_key") or "1")
+        for ddl_idx, ddl in enumerate(lot.get("deadlines") or ()):
+            if not isinstance(ddl, dict) or not isinstance(ddl.get("at"), dict):
+                continue
+            prov = ddl["at"].get("prov")
+            if not isinstance(prov, dict):
+                continue
+            changes.append({
+                "id": ctx.new_id("amd", lot_key, "ddl", str(ddl.get("type") or ""), str(ddl_idx)),
+                "field_path": f"/lots/{lot_idx}/deadlines/{ddl_idx}/at",
+                "after": copy.deepcopy(ddl["at"]),
+                "prov": copy.deepcopy(prov),
+            })
+    for mf in ("budget", "max_price"):
+        val = fact.get(mf)
+        if isinstance(val, dict) and isinstance(val.get("prov"), dict):
+            changes.append({
+                "id": ctx.new_id("amd", "1", mf),
+                "field_path": f"/{mf}",
+                "after": copy.deepcopy(val),
+                "prov": copy.deepcopy(val["prov"]),
+            })
+    return changes
 
 
 def verify_model_extraction(
@@ -2141,6 +2188,9 @@ def verify_model_extraction(
             lots.append(lot_obj)
 
     fact["lots"] = lots or [{"lot_key": "1"}]
+    if isinstance(fact.get("amendment"), dict) and not fact["amendment"].get("changes"):
+        if syn_changes := _synthesize_llm_amendment_changes(fact, staged):
+            fact["amendment"]["changes"] = syn_changes
 
     if (flex_attrs := _verify_flexible_attributes(
         doc, staged, candidate.get("flexible_attributes"), confidence, warnings
@@ -2365,6 +2415,37 @@ def merge_verified_fact(
             merged["amendment"] = copy.deepcopy(llm_fact["amendment"])
             notice_type = llm_notice_type
             fields_added.append("notice_type")
+    if (
+        notice_type in ("amendment", "clarification")
+        and isinstance(merged.get("amendment"), dict)
+        and isinstance(llm_fact.get("amendment"), dict)
+    ):
+        base_amd = merged["amendment"]
+        llm_amd = llm_fact["amendment"]
+        if "summary" not in base_amd and isinstance(llm_amd.get("summary"), dict):
+            base_amd["summary"] = copy.deepcopy(llm_amd["summary"])
+            fields_added.append("amendment.summary")
+        llm_changes = llm_amd.get("changes")
+        if isinstance(llm_changes, list) and llm_changes:
+            base_changes = list(base_amd.get("changes") or [])
+            seen_ch = {
+                (ch.get("field_path"), json.dumps(ch.get("after"), sort_keys=True, ensure_ascii=False))
+                for ch in base_changes
+                if isinstance(ch, dict)
+            }
+            added_ch = False
+            for ch in llm_changes:
+                if not isinstance(ch, dict):
+                    continue
+                ck = (ch.get("field_path"), json.dumps(ch.get("after"), sort_keys=True, ensure_ascii=False))
+                if ck in seen_ch:
+                    continue
+                seen_ch.add(ck)
+                base_changes.append(copy.deepcopy(ch))
+                added_ch = True
+            if added_ch:
+                base_amd["changes"] = base_changes
+                fields_added.append("amendment.changes")
 
     for field in _MERGEABLE_SCALAR_FIELDS:
         if field not in merged and field in llm_fact:
@@ -3012,8 +3093,16 @@ def extract_model_only_overlay(
 
     if isinstance(llm_fact.get("amendment"), dict):
         amd = llm_fact["amendment"]
-        if isinstance(amd.get("summary"), dict) and _is_model_prov_obj(amd["summary"]):
-            amd_out = {"amends_notice_ids": [], "changes": [], "summary": copy.deepcopy(amd["summary"])}
+        changes_out = [
+            copy.deepcopy(c)
+            for c in (amd.get("changes") or ())
+            if isinstance(c, dict) and (_is_model_prov_obj(c) or _is_model_prov_obj(c.get("after")))
+        ]
+        has_summary = isinstance(amd.get("summary"), dict) and _is_model_prov_obj(amd["summary"])
+        if has_summary or changes_out:
+            amd_out: dict = {"amends_notice_ids": [], "changes": changes_out}
+            if has_summary:
+                amd_out["summary"] = copy.deepcopy(amd["summary"])
             if isinstance(amd.get("original_reference"), dict):
                 amd_out["original_reference"] = copy.deepcopy(amd["original_reference"])
             overlay["amendment"] = amd_out

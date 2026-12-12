@@ -596,6 +596,16 @@ func SplitConsortiumOrgs(raw string) []string {
 	return out
 }
 
+var explicitConsortiumCueRe = regexp.MustCompile(`联合体|牵头|成员|组成的|主办方|主标人|共同投标|[（(]\s*(?:主|成)\s*[）)]|联合(?:投标|中标|承包)`)
+
+// HasExplicitConsortiumCue reports whether raw explicitly signals a consortium rather than independent multi-winners.
+func HasExplicitConsortiumCue(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	return explicitConsortiumCueRe.MatchString(raw)
+}
+
 // ExpandOrgAliases expands an organization name into curated aliases for bidirectional search.
 func ExpandOrgAliases(raw string) []string {
 	ensureInit()

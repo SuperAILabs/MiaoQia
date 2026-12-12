@@ -38,8 +38,12 @@ _ANCILLARY_ANY_RE = re.compile(
 )
 
 _SUBPROJECT_CODE_RE = re.compile(r"(?:^|[-_/])(XM\d{1,6})(?:$|[-_/])")
+ALPHANUM_LOT_CODE_RE = re.compile(
+    r"(?<![A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)[0-9]{1,3}[A-Z]?"
+    r"|(?:SG|TJ|JL|BD|JD|LM|QL|SD)-?[0-9]{1,3}[A-Z]?)(?![A-Za-z0-9])"
+)
 _LOT_SUFFIX_RE = re.compile(
-    r"(?:-(?:0?[1-9]|[1-9]\d|BD\d{1,3}|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
+    r"(?:-(?:0?[1-9]|[1-9]\d|(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)0?\d{1,3}[A-Z]?|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
 )
 _WRAP_CHARS_RE = re.compile(r"^[《〈「『\[【(\"'\s]+|[》〉」』\]】)\"'\s]+$")
 _DASH_UNIFY_RE = re.compile(r"[—–－―‐]+")
@@ -348,6 +352,15 @@ def extract_subproject_or_lot_token(code_norm: str | None, title: str | None) ->
     t = _canon.to_halfwidth_ascii(title or "").upper()
     if t and (sub_m := _SUBPROJECT_CODE_RE.search(t)):
         return sub_m.group(1)
+    if t:
+        code_upper = _canon.to_halfwidth_ascii(code_norm).upper() if code_norm else ""
+        alnum_hits = {
+            m.group(1)
+            for m in ALPHANUM_LOT_CODE_RE.finditer(t)
+            if not (code_upper and m.group(1) == code_upper)
+        }
+        if len(alnum_hits) == 1:
+            return f"code:{next(iter(alnum_hits))}"
     seg_hits: set[str] = set()
     for pat in _LOT_SEG_PATTERNS:
         for match in pat.finditer(title or ""):

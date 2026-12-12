@@ -1131,3 +1131,29 @@ def test_wave16c_multi_org_winner_splits_lead_vs_consortium_member():
     assert role_by_name["润建股份有限公司"] == "winner"
     assert role_by_name["河南华兴勘测设计有限公司"] == "consortium_member"
 
+
+def test_wave17b1_non_consortium_multi_winner_assigns_independent_winner_roles():
+    """Wave 17B-1: semicolon/comma separated winners without consortium cues stay role='winner', never 'consortium_member'."""
+    from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+
+    prov = {"evidence_ref": "ev_" + "3" * 26, "confidence": 0.95, "method": "rule"}
+    fact = {
+        "id": "ntc_" + "3" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "observed_at": "2026-12-01T08:00:00Z",
+        "recorded_at": "2026-12-01T08:00:00Z",
+        "title": {"value": "中国南方电网有限责任公司框架招标结果公告", "prov": prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "华为技术有限公司；联想（北京）有限公司", "prov": prov},
+            }],
+        }],
+    }
+    mentions = extract_procurement_org_mentions(fact, source_id="csg-bidding")
+    roles = {m.name_raw: m.role for m in mentions}
+    assert roles == {"华为技术有限公司": "winner", "联想(北京)有限公司": "winner"}
+

@@ -39,6 +39,8 @@ def _upper_to_decimal(s: str) -> Decimal | None:
         cents += Decimal(DIGIT[m.group(1)]) / 10
     if m and m.group(2) in DIGIT:
         cents += Decimal(DIGIT[m.group(2)]) / 100
+    if not any(ch in DIGIT or ch in SMALL for ch in yuan_part) and cents == 0:
+        return None
     return Decimal(total) + cents
 
 
@@ -176,7 +178,8 @@ COMPACT_DATE = re.compile(r"(?<![A-Za-z0-9_-])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[1
 
 
 _RANGE_TAIL_MONTH_DAY_RE = re.compile(
-    r"^\s*(?:至|到|~|～|—|–|-)\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+    r"^\s*起?\s*(?:至|到|~|～|—|–|-)\s*"
+    r"(?:(\d{1,2})\s*月\s*(\d{1,2})\s*日?|(\d{1,2})\s*[-/.]\s*(\d{1,2}))"
     r"(?:\s*(上午|下午)?\s*(\d{1,2})\s*(?:时|点|:|：)\s*(\d{1,2})?\s*(?:分)?\s*(?:(?::|：)\s*(\d{1,2})\s*秒?)?)?"
 )
 
@@ -198,11 +201,14 @@ def parse_datetime(text: str, tz: str = "+08:00", *, pick_last: bool = False) ->
         if pick_last:
             tail = _RANGE_TAIL_MONTH_DAY_RE.match(text[m.end():])
             if tail:
-                end_mo, end_d = int(tail.group(1)), int(tail.group(2))
-                if (end_mo, end_d) < (mo, d):
-                    y += 1
-                mo, d = end_mo, end_d
-                ampm, hh, mm, ss = tail.group(3), tail.group(4), tail.group(5), tail.group(6)
+                mo_s = tail.group(1) or tail.group(3)
+                d_s = tail.group(2) or tail.group(4)
+                end_mo, end_d = int(mo_s), int(d_s)
+                if 1 <= end_mo <= 12 and 1 <= end_d <= 31:
+                    if (end_mo, end_d) < (mo, d):
+                        y += 1
+                    mo, d = end_mo, end_d
+                    ampm, hh, mm, ss = tail.group(5), tail.group(6), tail.group(7), tail.group(8)
     else:
         cm = None
         if pick_last:

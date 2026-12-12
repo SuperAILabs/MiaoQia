@@ -1893,3 +1893,70 @@ def test_wave17a_statistics_total_budget_excludes_agency_and_awards():
         res = fn_sec({"org_id": org_id, "section": "statistics", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, time.monotonic() + 10.0)
     assert res.payload["statistics"]["total_budget_cny"] == 1000000.0
 
+
+def test_wave17b1_non_consortium_multi_winner_is_consortium_false():
+    """Wave 17B-1: org_mention_facts_batch marks plain multi-winner strings is_consortium=False when no consortium cue/members exist."""
+    from contextlib import contextmanager
+    from miaoqia.domain_intelligence.application.queries import Queries
+
+    t0 = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+    prov = {"evidence_ref": "ev_01W17B10000000000000000001", "confidence": 0.95, "method": "rule"}
+    ntc_fw = "ntc_01W17B10000000000000000001"
+    ntc_c = "ntc_01W17B10000000000000000002"
+    rows = [
+        {
+            "fact_id": ntc_fw, "source_id": "csg-bidding", "fact_version": 1, "recorded_at": t0,
+            "content": {
+                "id": ntc_fw, "version": 1, "notice_type": "award", "title": {"value": "框架采购中标结果公告"},
+                "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "华为技术有限公司；联想（北京）有限公司", "prov": prov}}]}],
+            },
+            "project_id": None, "cur_published_at": None, "cur_pub_src": None, "cur_pub_est": None,
+            "cur_first_obs": None, "cluster_id": None, "source_tier": None, "is_content_dup": None, "completeness_score": None,
+        },
+        {
+            "fact_id": ntc_c, "source_id": "official-ahggzy", "fact_version": 1, "recorded_at": t0,
+            "content": {
+                "id": ntc_c, "version": 1, "notice_type": "award", "title": {"value": "EPC中标结果公告"},
+                "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "牵头人：甲公司（成员：乙公司）", "prov": prov}}]}],
+            },
+            "project_id": None, "cur_published_at": None, "cur_pub_src": None, "cur_pub_est": None,
+            "cur_first_obs": None, "cluster_id": None, "source_tier": None, "is_content_dup": None, "completeness_score": None,
+        },
+    ]
+
+    class _Res:
+        def __init__(self, scalar=None, items=()):
+            self._scalar = scalar
+            self._items = list(items)
+        def scalar_one(self):
+            return self._scalar
+        def mappings(self):
+            return self
+        def all(self):
+            return self._items
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "to_regclass" in sql:
+                return _Res(scalar=None)
+            if "FROM targets t" in sql:
+                return _Res(items=rows)
+            return _Res()
+
+    class _FakeDb:
+        @contextmanager
+        def tx(self, deadline=None):
+            yield _FakeConn()
+
+    q = Queries(_FakeDb())
+    ctx = reqctx.Context(reqctx.Principal("u_w17b1", "user"), "tnt_1", "cell", "interactive")
+    with reqctx.use(ctx):
+        meta = q.org_mention_facts_batch(
+            [(ntc_fw, 1), (ntc_c, 1)],
+            allowed_sources=frozenset({"csg-bidding", "official-ahggzy"}),
+        )
+    assert meta[ntc_fw]["_bid_results_meta"]["0:0"]["is_consortium"] is False
+    assert meta[ntc_c]["_bid_results_meta"]["0:0"]["is_consortium"] is True
+    assert meta[ntc_c]["_bid_results_meta"]["0:0"]["consortium_member_count"] == 2
+

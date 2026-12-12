@@ -77,3 +77,12 @@ def test_money_upper_vs_lowercase_wanyuan_typo_guard():
     assert parse_money("人民币肆拾伍万元整（小写：450000.00万元）") == ("450000", "CNY")
     # Consistent upper + lower figures preserve normal 万元 scaling
     assert parse_money("人民币壹佰万元整（小写：100.00万元）") == ("1000000", "CNY")
+    assert parse_money("万元") is None
+    assert parse_money("元") is None
+
+
+def test_parse_datetime_range_tails():
+    assert parse_datetime("2026年04月01日～2026年04月08日", pick_last=True)[:2] == ("2026-04-07T16:00:00Z", "day")
+    assert parse_datetime("2026年4月1日起至4月8日 17:00", pick_last=True)[:2] == ("2026-04-08T09:00:00Z", "minute")
+    assert parse_datetime("2026-04-01至04-08", pick_last=True)[:2] == ("2026-04-07T16:00:00Z", "day")
+    assert parse_datetime("2026.04.01-04.08", pick_last=True)[:2] == ("2026-04-07T16:00:00Z", "day")

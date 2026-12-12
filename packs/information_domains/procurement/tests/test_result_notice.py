@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.17"
+    assert ex.version == "0.2.18"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.17"
+    assert ex.version == "0.2.18"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1823,3 +1823,95 @@ def test_wave16e_multi_winner_zcy_awarded_items_brand_model_matching():
         "飞利浦(中国)投资有限公司": ("飞利浦（PHILIPS）", "Spectral CT Plus"),
         "西门子医疗系统有限公司": ("西门子", "SOMATOM Force"),
     }
+
+
+def test_wave17b1_rowspan_kv_framework_nonconsortium_lot_codes_and_buyer_labels():
+    """Wave 17B-1: rowspan KV winner table, inline role split, non-consortium multi-winner separation, DCS-TJ-SG01 lot key, and buyer aliases."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    # 1. Vertically-merged rowspan KV winner table (中标单位 rowspan=2 with 名称 & 联合体成员 rows) + single-line 、联合体成员： split
+    rowspan_html = """
+    <h1>某高速公路S01合同段施工DCS-TJ-SG01标段中标结果公告</h1>
+    <p>项目业主：安徽省交通投资集团有限责任公司</p>
+    <table>
+      <tr><td rowspan="2">中标单位</td><td>名称</td><td>安徽省交通控股集团有限公司</td></tr>
+      <tr><td>联合体成员</td><td>联合体成员：安徽交控建设工程集团有限公司、联合体成员：中铁四局集团有限公司</td></tr>
+      <tr><td>中标金额</td><td>万元</td><td>12500.5</td></tr>
+    </table>
+    """
+    rdoc = Document(prod_html(rowspan_html, "snp_" + "r" * 26))
+    rfact, rev = _run(rdoc)
+    assert set(rev) == {ref for _, ref in evidence_links([rfact])}
+    assert rfact["buyer"]["name_raw"] == "安徽省交通投资集团有限责任公司"
+    assert rfact["lots"][0]["lot_key"] == "DCS-TJ-SG01"
+    w0 = rfact["lots"][0]["bid_results"][0]
+    assert w0["bidder"]["name_raw"] == "安徽省交通控股集团有限公司"
+    assert [m["name_raw"] for m in w0["consortium_members"]] == [
+        "安徽交控建设工程集团有限公司",
+        "中铁四局集团有限公司",
+    ]
+    assert w0["price"]["value"] == "125005000"
+
+    # 2. Southern Grid multi-winner inline award without consortium wording -> separate independent winners (NOT consortium)
+    sg_html = """
+    <h1>中国南方电网有限责任公司2026年服务器框架招标项目中标结果公告</h1>
+    <p>招标人：中国南方电网有限责任公司</p>
+    <p>中标人：华为技术有限公司；联想（北京）有限公司</p>
+    <p>中标金额：2000万元</p>
+    """
+    sg_doc = Document(prod_html(sg_html, "snp_" + "s" * 26))
+    ex = ResultNoticeExtractor()
+    sg_ctx = ExtractionContext(sg_doc, f"{ex.id}@{ex.version}")
+    sg_res = ex.extract(sg_doc, sg_ctx)
+    assert not validate_extraction(sg_doc, sg_res.facts, sg_ctx.evidence, semantic_validator=procurement_validate)
+    assert set(sg_ctx.evidence) == {ref for _, ref in evidence_links(sg_res.facts)}
+    sg_brs = sg_res.facts[0]["lots"][0]["bid_results"]
+    assert [b["bidder"]["name_raw"] for b in sg_brs] == ["华为技术有限公司", "联想（北京）有限公司"]
+    assert all(b.get("is_winner") is True and "consortium_members" not in b and "price" not in b for b in sg_brs)
+    assert sg_res.facts[0]["award_amount"]["value"] == "20000000"
+
+    # 3. 招标人信息 section buyer extraction
+    sec_buyer_html = """
+    <h1>某市政工程DCS-TJ-SG02标段中标结果公告</h1>
+    <p>招标人信息</p>
+    <p>名称：合肥市城乡建设发展集团有限公司</p>
+    <table><tr><td>中标人</td><td>合肥建工集团有限公司</td></tr></table>
+    """
+    sb_doc = Document(prod_html(sec_buyer_html, "snp_" + "t" * 26))
+    sb_fact, sb_ev = _run(sb_doc)
+    assert set(sb_ev) == {ref for _, ref in evidence_links([sb_fact])}
+    assert sb_fact["buyer"]["name_raw"] == "合肥市城乡建设发展集团有限公司"
+    assert sb_fact["lots"][0]["lot_key"] == "DCS-TJ-SG02"
+
+    # 4. Non-consortium multi-winner in KV table & horizontal table routes shared total to award_amount, never to created[0].price
+    kv_mw_html = """
+    <h1>某通信框架采购中标结果公告</h1>
+    <p>招标人：某通信运营集团</p>
+    <table>
+      <tr><td>中标人</td><td>华为技术有限公司；联想（北京）有限公司</td></tr>
+      <tr><td>中标金额</td><td>2000万元</td></tr>
+    </table>
+    """
+    kmw_fact, kmw_ev = _run(Document(prod_html(kv_mw_html, "snp_" + "u" * 26)))
+    assert set(kmw_ev) == {ref for _, ref in evidence_links([kmw_fact])}
+    kmw_brs = kmw_fact["lots"][0]["bid_results"]
+    assert [b["bidder"]["name_raw"] for b in kmw_brs] == ["华为技术有限公司", "联想（北京）有限公司"]
+    assert all("consortium_members" not in b and "price" not in b for b in kmw_brs)
+    assert kmw_fact["award_amount"]["value"] == "20000000"
+
+    ht_mw_html = """
+    <h1>某服务器框架采购结果公告</h1>
+    <p>招标人：某数据中心</p>
+    <table>
+      <tr><th>包号</th><th>中标供应商名称</th><th>中标金额（万元）</th></tr>
+      <tr><td>1</td><td>华为技术有限公司；中兴通讯股份有限公司</td><td>1500</td></tr>
+    </table>
+    """
+    hmw_fact, hmw_ev = _run(Document(prod_html(ht_mw_html, "snp_" + "v" * 26)))
+    assert set(hmw_ev) == {ref for _, ref in evidence_links([hmw_fact])}
+    hmw_brs = hmw_fact["lots"][0]["bid_results"]
+    assert [b["bidder"]["name_raw"] for b in hmw_brs] == ["华为技术有限公司", "中兴通讯股份有限公司"]
+    assert all("consortium_members" not in b and "price" not in b for b in hmw_brs)
+    assert hmw_fact["award_amount"]["value"] == "15000000"

@@ -52,6 +52,12 @@ REQ_KINDS = [("营业范围", "qualification"), ("资质", "qualification"), ("�
 MOBILE = re.compile(r"1[3-9]\d{9}|0\d{2,3}-?\d{7,8}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
+_RANGE_SEPS = ("至", "到", "~", "～", "—", "–", "-")
+_EMPTY_REQ_TAIL_RE = re.compile(r"^[/／;；。、,，\-—_无暂无略详见附件\s]*$")
+_SUB_REQ_BLOCK_RE = re.compile(
+    r"^(?:\d+\.\d+(?:\.\d+)?|\d+[)）]|[\u2460-\u2473]|[a-zA-Z][)）.]|[（(][一二三四五六七八九十甲乙丙丁][）)])"
+)
+_TOP_REQ_HEADING_RE = re.compile(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]")
 
 
 def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit: str | None = None) -> dict | None:
@@ -64,7 +70,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.8"
+    version = "0.5.9"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -326,7 +332,7 @@ class TenderNoticeExtractor:
                 "谈判文件获取时间",
                 "询价文件获取时间",
             ]):
-                if any(sep in s.text for sep in ("至", "到", "~", "—")):
+                if any(sep in s.text for sep in _RANGE_SEPS):
                     if t := ctx.instant(s, pick_last=True):
                         out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                         found_types.add("doc_obtain_end")
@@ -334,12 +340,13 @@ class TenderNoticeExtractor:
         # MOF/CCGP section-scoped headings followed by bare "时间：..." blocks.
         section_mode: str | None = None
         section_has_opening = False
-        for b in doc.blocks:
+        for b_idx, b in enumerate(doc.blocks):
             if b["kind"] == "table":
                 continue
             text = b.get("text", "")
             unit = TextUnit(text, b["index"])
-            for offset_base, line in _iter_lines_with_offsets(text):
+            lines_with_off = list(_iter_lines_with_offsets(text))
+            for line_idx, (offset_base, line) in enumerate(lines_with_off):
                 stripped = line.strip()
                 if SECTION.match(stripped):
                     if re.search(r"获取(?:招标|采购|磋商|谈判|询价|竞价)文件", stripped):
@@ -352,11 +359,33 @@ class TenderNoticeExtractor:
                         section_mode = None
                         section_has_opening = False
                 if section_mode is not None and (tm := re.match(r"^\s*时间\s*[：:]\s*(.+?)\s*$", line)):
-                    val_span = unit.span(offset_base + tm.start(1), offset_base + tm.end(1))
+                    val_start = offset_base + tm.start(1)
+                    val_end = offset_base + tm.end(1)
+                    val_span = unit.span(val_start, val_end)
                     if section_mode == "doc_obtain":
                         if "doc_obtain_end" not in found_types:
-                            pick_last = any(sep in val_span.text for sep in ("至", "到", "~", "—", "-"))
-                            if t := ctx.instant(val_span, pick_last=pick_last):
+                            if tm.group(1).rstrip().endswith(("至", "到", "~", "～", "—", "–", "-")):
+                                if line_idx + 1 < len(lines_with_off):
+                                    nxt_off, nxt_line = lines_with_off[line_idx + 1]
+                                    nxt_trim = nxt_line.rstrip()
+                                    if nxt_trim and re.match(r"^\s*\d{4}\s*[年\-/.]", nxt_trim):
+                                        val_span = unit.span(val_start, nxt_off + len(nxt_trim))
+                                elif b_idx + 1 < len(doc.blocks) and doc.blocks[b_idx + 1]["kind"] != "table":
+                                    nb = doc.blocks[b_idx + 1]
+                                    nb_text = nb.get("text", "")
+                                    nb_trim = nb_text.rstrip()
+                                    if nb_trim and re.match(r"^\s*\d{4}\s*[年\-/.]", nb_trim):
+                                        val_span = Span(
+                                            text=text[val_start:] + nb_text[:len(nb_trim)],
+                                            block=b["index"],
+                                            char_start=val_start,
+                                            char_end=len(nb_trim),
+                                            block_end=nb["index"],
+                                        )
+                            has_range = any(sep in val_span.text for sep in _RANGE_SEPS)
+                            if not has_range and any(k in val_span.text for k in ("起", "开始", "发售开始")) and not any(k in val_span.text for k in ("止", "截止", "结束")):
+                                continue
+                            if t := ctx.instant(val_span, pick_last=has_range):
                                 out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                                 found_types.add("doc_obtain_end")
                     elif section_mode == "bid":
@@ -387,17 +416,47 @@ class TenderNoticeExtractor:
         if start is None:
             return []
         out = []
-        for b in doc.blocks[start + 1:]:
+        blocks = doc.blocks
+        idx = start + 1
+        while idx < len(blocks):
+            b = blocks[idx]
             text = b.get("text", "")
             if b["kind"] == "table" or SECTION.match(text):
                 break
             m = re.match(r"^[（(]\s*\d+\s*[）)]\s*([^：:]{2,10})[：:]", text)
             if not m:
+                idx += 1
                 continue
             label = m.group(1)
             kind = next((k for word, k in REQ_KINDS if word in label), "other")
-            out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
-                        "text": ctx.text(doc.block_span(b["index"]), confidence=0.9)})
+            tail = text[m.end():].strip()
+            if tail and not _EMPTY_REQ_TAIL_RE.fullmatch(tail):
+                out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                            "text": ctx.text(doc.block_span(b["index"]), confidence=0.9)})
+                idx += 1
+                continue
+            end_block = b["index"]
+            scan = idx + 1
+            while scan < len(blocks):
+                nb = blocks[scan]
+                ntext = nb.get("text", "")
+                if nb["kind"] == "table" or SECTION.match(ntext) or _TOP_REQ_HEADING_RE.match(ntext):
+                    break
+                nstripped = ntext.strip()
+                if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped):
+                    break
+                if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 8:
+                    end_block = nb["index"]
+                    scan += 1
+                else:
+                    break
+            if end_block > b["index"]:
+                joined_span = doc.join_blocks(b["index"], end_block)
+                out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                            "text": ctx.text(joined_span, confidence=0.88)})
+                idx = scan
+            else:
+                idx += 1
         return out
 
     @staticmethod
