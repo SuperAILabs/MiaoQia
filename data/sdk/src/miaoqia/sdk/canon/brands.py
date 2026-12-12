@@ -6,7 +6,7 @@ import re
 from typing import Literal
 
 from .bundle import load_bundle
-from .orgs import to_halfwidth_ascii
+from .orgs import strip_cjk_inner_spaces, to_halfwidth_ascii
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class _BrandPatternSpec:
     strong_aliases: tuple[str, ...]
     exclude_res: tuple[re.Pattern[str], ...]
     medical_context_aliases: tuple[str, ...]
+    owner_orgs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,8 @@ class _CompiledBrands:
     tier_a_exact: dict[str, str]
     tier_a_medical_exact: dict[str, str]
     tier_a_aliases_by_canonical: dict[str, tuple[str, ...]]
+    owner_orgs_by_canonical: dict[str, tuple[str, ...]]
+    owner_brands_by_org_key: dict[str, tuple[str, ...]]
     specs: tuple[_BrandPatternSpec, ...]
     noise_exact_folded: frozenset[str]
     noise_substrings: tuple[str, ...]
@@ -63,6 +66,8 @@ def _compiled() -> _CompiledBrands:
     tier_a_exact: dict[str, str] = {}
     tier_a_medical_exact: dict[str, str] = {}
     aliases_by_can: dict[str, tuple[str, ...]] = {}
+    owner_orgs_by_can: dict[str, tuple[str, ...]] = {}
+    owner_brands_tmp: dict[str, list[str]] = {}
     specs: list[_BrandPatternSpec] = []
 
     for item in cfg["tier_a_brands"]:
@@ -71,6 +76,15 @@ def _compiled() -> _CompiledBrands:
         strong = tuple(item["strong_text_aliases"])
         med_ctx = tuple((item.get("context_aliases") or {}).get("medical") or ())
         excludes = tuple(re.compile(p, re.IGNORECASE) for p in (item.get("exclude_patterns") or ()))
+        owners = tuple(str(o).strip() for o in (item.get("owner_orgs") or ()) if isinstance(o, str) and str(o).strip())
+        if owners:
+            owner_orgs_by_can[canonical] = owners
+            for owner in owners:
+                ok = strip_cjk_inner_spaces(owner).lower()
+                if ok:
+                    blist = owner_brands_tmp.setdefault(ok, [])
+                    if canonical not in blist:
+                        blist.append(canonical)
         ordered_unique: list[str] = []
         seen_out: set[str] = set()
         for a in (canonical, *aliases):
@@ -93,6 +107,7 @@ def _compiled() -> _CompiledBrands:
                 strong_aliases=tuple(sorted(strong, key=len, reverse=True)),
                 exclude_res=excludes,
                 medical_context_aliases=tuple(sorted(med_ctx, key=len, reverse=True)),
+                owner_orgs=owners,
             )
         )
 
@@ -104,6 +119,8 @@ def _compiled() -> _CompiledBrands:
         tier_a_exact=tier_a_exact,
         tier_a_medical_exact=tier_a_medical_exact,
         tier_a_aliases_by_canonical=aliases_by_can,
+        owner_orgs_by_canonical=owner_orgs_by_can,
+        owner_brands_by_org_key={k: tuple(v) for k, v in owner_brands_tmp.items()},
         specs=tuple(specs),
         noise_exact_folded=noise_folded,
         noise_substrings=tuple(x.lower() for x in cfg["tier_b_noise_substrings"]),
@@ -217,3 +234,23 @@ def expand_brand_aliases(raw: str, *, is_medical: bool = False) -> list[str]:
     if canonical in c.tier_a_aliases_by_canonical:
         return list(c.tier_a_aliases_by_canonical[canonical])
     return [cleaned]
+
+
+def brand_owner_orgs(brand_name: str | None, *, is_medical: bool = True) -> tuple[str, ...]:
+    """Return curated legal OEM organization names owning a Tier A brand."""
+    if not isinstance(brand_name, str) or not brand_name.strip():
+        return ()
+    c = _compiled()
+    canonical = normalize_brand(brand_name, is_medical=is_medical)
+    return c.owner_orgs_by_canonical.get(canonical, ())
+
+
+def owner_brands_for_org(org_name: str | None) -> tuple[str, ...]:
+    """Return canonical Tier A brands curated as owned by the given organization name."""
+    if not isinstance(org_name, str) or not org_name.strip():
+        return ()
+    c = _compiled()
+    key = strip_cjk_inner_spaces(org_name).lower()
+    if not key:
+        return ()
+    return c.owner_brands_by_org_key.get(key, ())

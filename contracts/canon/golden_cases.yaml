@@ -307,6 +307,13 @@ org_clean:
   - {id: oc_118, op: split_consortium, raw: "Cambridge University Press & Assessment", expected: ["Cambridge University Press & Assessment"]}
   - {id: oc_119, raw: "长兴县人民医院医共体集团牵头医院", exp_clean: "长兴县人民医院医共体集团牵头医院", exp_key: "长兴县人民医院医共体集团牵头医院", exp_junk: false}
   - {id: oc_120, raw: "联合体施工单位", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_121, op: split_consortium, raw: "(主)甲建设有限公司、(成)乙设计研究院有限公司", expected: ["甲建设有限公司", "乙设计研究院有限公司"]}
+  - {id: oc_122, raw: "浙江省中医院（电话", exp_clean: "浙江省中医院", exp_key: "浙江省中医院", exp_junk: false}
+  - {id: oc_123, raw: "浙江省中医院（电话）", exp_clean: "浙江省中医院", exp_key: "浙江省中医院", exp_junk: false}
+  - {id: oc_124, raw: "湖州南太湖", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_125, raw: "湖州南太湖新区管理委员会", exp_clean: "湖州南太湖新区管理委员会", exp_key: "湖州南太湖新区管理委员会", exp_junk: false}
+  - {id: oc_126, op: expand_aliases, raw: "浙大二院", exp_contains: ["浙江大学医学院附属第二医院", "浙大二院"]}
+  - {id: oc_127, op: expand_aliases, raw: "深圳迈瑞", exp_contains: ["深圳迈瑞生物医疗电子股份有限公司", "迈瑞医疗", "深圳迈瑞"]}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

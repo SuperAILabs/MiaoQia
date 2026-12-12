@@ -569,3 +569,27 @@ def test_wave17a_agency_prefix_taxonomy_and_region_self_heal():
         "某医院新建工程CT设备采购招标公告",
         ["medical_equipment"],
     ) == "goods"
+
+    # Wave 17C-1: hospital/OEM aliases, owner_orgs mapping, phone tail, bare-region guard, and (主)/(成)
+    from miaoqia.sdk.canon import brand_owner_orgs, owner_brands_for_org
+    for alias, full_name in (
+        ("浙大二院", "浙江大学医学院附属第二医院"),
+        ("深圳迈瑞", "深圳迈瑞生物医疗电子股份有限公司"),
+        ("协和", "中国医学科学院北京协和医院"),
+        ("华西", "四川大学华西医院"),
+        ("齐鲁", "山东大学齐鲁医院"),
+        ("深信服", "深信服科技股份有限公司"),
+        ("海康威视", "杭州海康威视数字技术股份有限公司"),
+        ("联想", "联想(北京)有限公司"),
+    ):
+        assert full_name in expand_org_aliases(alias), (alias, full_name)
+    assert owner_brands_for_org("上海联影医疗科技股份有限公司") == ("联影",)
+    assert "华为技术有限公司" in brand_owner_orgs("华为")
+    assert "深圳迈瑞生物医疗电子股份有限公司" in brand_owner_orgs("迈瑞")
+    assert split_consortium_orgs("(主)甲建设有限公司、(成)乙设计研究院有限公司") == ["甲建设有限公司", "乙设计研究院有限公司"]
+    assert clean_org_name("浙江省中医院（电话") == "浙江省中医院"
+    assert clean_org_name("浙江省中医院（电话）") == "浙江省中医院"
+    for junk in ("湖州南太湖", "杭州高新区", "浙江省"):
+        assert is_junk_org(junk) is True, junk
+    for valid in ("湖州南太湖新区管理委员会", "合肥一中", "深圳迈瑞"):
+        assert is_junk_org(valid) is False, valid

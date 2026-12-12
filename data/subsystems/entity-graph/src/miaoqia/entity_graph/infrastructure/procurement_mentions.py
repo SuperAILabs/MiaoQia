@@ -350,14 +350,20 @@ def lookup_profiles(
     *,
     uscc: str | None = None,
     exact_names: tuple[str, ...] = (),
+    prefix_names: tuple[str, ...] = (),
     contains_query: str | None = None,
     contains_queries: tuple[str, ...] = (),
     limit: int = 20,
 ) -> list[PublicOrgProfile]:
-    """Search public org profiles by USCC, normalized exact/alias names, and/or bounded OR LIKE terms."""
+    """Search public org profiles by USCC, normalized exact/alias names, and/or bounded OR ILIKE terms."""
     if uscc is not None and not USCC_RE.fullmatch(uscc):
         return []
     clean_exact = tuple(dict.fromkeys(n for n in exact_names if n))
+    clean_exact_lower = tuple(dict.fromkeys(n.lower() for n in clean_exact))
+    clean_prefixes = [
+        p for p in dict.fromkeys(prefix_names)
+        if p and len(p) >= 2 and (not p.isascii() or len(p) > 2)
+    ][:8]
     raw_contains: list[str] = []
     if contains_query:
         raw_contains.append(contains_query)
@@ -367,12 +373,12 @@ def lookup_profiles(
     clean_contains = [
         cq for cq in raw_contains
         if cq and len(cq) >= 2 and (not cq.isascii() or len(cq) > 2)
-    ][:6]
+    ][:8]
     if uscc is None and not clean_exact and not clean_contains:
         return []
 
     clauses: list[str] = []
-    params: dict[str, object] = {"limit": limit, "exact_names": list(clean_exact)}
+    params: dict[str, object] = {"limit": limit, "exact_names": list(clean_exact), "exact_names_lower": list(clean_exact_lower)}
     if uscc is not None:
         clauses.append("uscc = :uscc")
         params["uscc"] = uscc
@@ -382,19 +388,24 @@ def lookup_profiles(
         like_parts: list[str] = []
         for idx, term in enumerate(clean_contains):
             pkey = f"like_pat_{idx}"
-            like_parts.append(f"name_norm LIKE :{pkey} ESCAPE '\\'")
+            like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
             params[pkey] = f"%{_escape_like(term)}%"
         clauses.append("(" + " OR ".join(like_parts) + ")")
+
+    pref_parts: list[str] = []
+    for idx, pref in enumerate(clean_prefixes):
+        pkey = f"pref_pat_{idx}"
+        pref_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
+        params[pkey] = f"{_escape_like(pref)}%"
 
     where_sql = " OR ".join(clauses)
     rank_expr = "CASE "
     if uscc is not None:
         rank_expr += "WHEN uscc = :uscc THEN 0 "
-    rank_expr += (
-        "WHEN cardinality(CAST(:exact_names AS text[])) > 0 AND name_norm = ANY(:exact_names) "
-        "THEN (CASE WHEN identity_basis = 'uscc' THEN 1 ELSE 2 END) "
-        "ELSE (CASE WHEN identity_basis = 'uscc' THEN 3 ELSE 4 END) END"
-    )
+    rank_expr += "WHEN cardinality(CAST(:exact_names_lower AS text[])) > 0 AND lower(name_norm) = ANY(:exact_names_lower) THEN 1 "
+    if pref_parts:
+        rank_expr += f"WHEN ({' OR '.join(pref_parts)}) THEN 2 "
+    rank_expr += "ELSE 3 END"
     rows = conn.execute(
         text(f"""
             SELECT profile_key, identity_basis, display_name, name_norm, uscc,
@@ -402,7 +413,7 @@ def lookup_profiles(
                    first_seen_at, last_seen_at, linked_org_id, public_org_id
             FROM ent_public_org_profiles
             WHERE ({where_sql})
-            ORDER BY {rank_expr}, (award_count + buyer_count) DESC, mention_count DESC, last_seen_at DESC, profile_key ASC
+            ORDER BY {rank_expr}, (award_count + buyer_count) DESC, mention_count DESC, (identity_basis = 'uscc') DESC, last_seen_at DESC, profile_key ASC
             LIMIT :limit
         """),
         params,

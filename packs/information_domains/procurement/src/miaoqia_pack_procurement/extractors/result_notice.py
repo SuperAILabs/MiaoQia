@@ -354,12 +354,19 @@ class ResultNoticeExtractor:
         common_buyer = clean_org_span(extract_buyer(doc))
         if common_buyer is not None and not is_buyer_header_noise(common_buyer.text) and _within_org_bytes(common_buyer):
             return common_buyer
-        label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|招\s*标\s*单\s*位|采\s*购\s*人|采\s*购\s*单\s*位|建\s*设\s*单\s*位|发\s*包\s*人|项\s*目\s*业\s*主|业\s*主\s*单\s*位)[：:]\s*([^\s，,。；;：:]{4,60})", re.M)
+        label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|招\s*标\s*单\s*位|采\s*购\s*人|采\s*购\s*单\s*位|建\s*设\s*单\s*位|发\s*包\s*人|项\s*目\s*业\s*主|业\s*主\s*单\s*位)[：:]\s*([^\n，,。；;]{4,80})", re.M)
         for u in doc.units():
             if (m := label.search(u.text)):
-                cand = clean_org_span(u.span(m.start(1), m.end(1)))
-                if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
-                    return cand
+                bs, be = m.start(1), m.end(1)
+                seg = u.text[bs:be]
+                if cue := re.search(r"[\s　]+\S{2,12}[：:]|[（(]\s*(?:电话|联系电话|地址|联系地址|联系人|统一社会信用代码|信用代码)[：:]", seg):
+                    be = bs + cue.start()
+                while be > bs and u.text[be - 1] in " \t　:：":
+                    be -= 1
+                if be > bs:
+                    cand = clean_org_span(u.span(bs, be))
+                    if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
+                        return cand
         section = False
         for b in doc.blocks:
             text = b.get("text", "")
@@ -386,7 +393,7 @@ class ResultNoticeExtractor:
             "招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位",
             "发包人", "发包人名称", "建设单位", "建设单位名称", "公示单位",
             "项目业主", "业主单位", "招标人（项目业主）", "招标人(项目业主)",
-        ], skip_horizontal_table_headers=True):
+        ], skip_horizontal_table_headers=True, unwrap_org=True):
             found = clean_org_span(raw_cand)
             if found is not None and not is_buyer_header_noise(found.text) and _within_org_bytes(found):
                 return found

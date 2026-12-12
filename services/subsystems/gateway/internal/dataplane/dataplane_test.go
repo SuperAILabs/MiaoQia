@@ -2153,6 +2153,47 @@ func TestWave17B2ProjectDossierSectionsAndAmendsIDs(t *testing.T) {
 	}
 }
 
+func TestWave17C1CleanOrgDisplayFieldsWithoutMutatingRawOrExtraRPCs(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_w17c1")
+	nID := "ntc_01W17C10000000000000000001"
+	pID := "pp_01W17C10000000000000000001"
+	origBuyer := map[string]any{"name_raw": "浙江省中医院（电话"}
+	f.versions[nID] = []map[string]any{{
+		"id": nID, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-01T08:00:00Z",
+		"notice_type": "award", "title": text("某医院医疗设备采购结果公告"),
+		"buyer": origBuyer,
+		"rights_tags": []any{"public:zhejiang-zcy"},
+	}}
+	nd, err := p.ReadNotice(ctx, nID, current)
+	if err != nil {
+		t.Fatalf("ReadNotice failed: %v", err)
+	}
+	if bMap, _ := nd.Notice["buyer"].(map[string]any); bMap == nil || bMap["name_raw"] != "浙江省中医院" {
+		t.Fatalf("expected cleaned ReadNotice buyer=浙江省中医院, got %+v", nd.Notice["buyer"])
+	}
+	if origBuyer["name_raw"] != "浙江省中医院（电话" {
+		t.Fatalf("origBuyer raw map mutated in place: %+v", origBuyer)
+	}
+	f.versions[pID] = []map[string]any{{
+		"id": pID, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-01T08:00:00Z",
+		"rights_tags": []any{"public:zhejiang-zcy"}, "classification": "public",
+		"stage": "awarded", "title": text("某医院医疗设备采购项目"),
+		"buyer": origBuyer,
+	}}
+	callsBefore := len(f.calls)
+	sum, err := p.Section(ctx, api.SectionRequest{Object: api.Object{ID: pID, Type: "procurement_project", InfoDomain: "INF-PROC"}, Section: "summary", Basis: current, Limit: 20})
+	if err != nil {
+		t.Fatalf("summary failed: %v", err)
+	}
+	if bMap, _ := sum.Items[0]["buyer"].(map[string]any); bMap == nil || bMap["name_raw"] != "浙江省中医院" {
+		t.Fatalf("expected cleaned summary buyer=浙江省中医院, got %+v", sum.Items[0]["buyer"])
+	}
+	if len(f.calls)-callsBefore != 1 {
+		t.Fatalf("expected 1 RPC for summary without members, got %d", len(f.calls)-callsBefore)
+	}
+}
+
 func anyToStrings(raw any) []string {
 	arr, _ := raw.([]any)
 	out := make([]string, 0, len(arr))

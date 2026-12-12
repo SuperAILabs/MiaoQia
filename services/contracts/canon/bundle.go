@@ -50,6 +50,7 @@ type BrandSpec struct {
 	Aliases           []string            `json:"aliases"`
 	StrongTextAliases []string            `json:"strong_text_aliases"`
 	ExcludePatterns   []string            `json:"exclude_patterns"`
+	OwnerOrgs         []string            `json:"owner_orgs"`
 	ContextAliases    map[string][]string `json:"context_aliases"`
 }
 

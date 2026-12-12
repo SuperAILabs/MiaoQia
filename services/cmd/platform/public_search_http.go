@@ -345,6 +345,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			ProjectStage          string              `json:"project_stage"`
 			ProjectNoticeCount    *int64              `json:"project_notice_count"`
 			Buyer                 string              `json:"buyer"`
+			Buyers                []string            `json:"buyers"`
 			Agency                string              `json:"agency"`
 			ProjectOwner          string              `json:"project_owner"`
 			Winners                 []string                   `json:"winners"`
@@ -468,6 +469,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			ProjectStage:          row.ProjectStage,
 			ProjectNoticeCount:    row.ProjectNoticeCount,
 			Buyer:                 row.Buyer,
+			Buyers:                row.Buyers,
 			Agency:                row.Agency,
 			ProjectOwner:          row.ProjectOwner,
 			Winners:                 row.Winners,

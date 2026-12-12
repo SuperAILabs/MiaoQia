@@ -2824,4 +2824,23 @@ def test_wave17a_amount_outliers_emall_taxonomy_and_region_hints():
     from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_deadlines
     assert derive_project_effective_deadlines("announced", [intel_works, rebid_r2])["bid_submission_at"] == "2026-12-28T01:00:00Z"
 
+    # Wave 17C-1: glued multi-buyer splits into atomic buyer scalar + buyers list
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_notice_current
+    joint_buyer_fact = {
+        "id": "ntc_01W17C100000000000000007",
+        "version": 1,
+        "notice_type": "tender",
+        "rights_tags": ["public:sichuan-ggzy-construction"],
+        "title": {"value": "某片区市政基础设施联动采购招标公告"},
+        "buyer": {"name_raw": "成都天投健康产业投资有限公司、成都天投地产开发有限公司"},
+        "published_at": {"value": "2026-12-01T08:00:00Z"},
+        "observed_at": "2026-12-01T08:00:00Z",
+        "recorded_at": "2026-12-01T08:00:00Z",
+    }
+    jmeta = extract_search_metadata_fields(joint_buyer_fact)
+    assert jmeta["buyer"] == "成都天投健康产业投资有限公司"
+    assert jmeta["buyers"] == ["成都天投健康产业投资有限公司", "成都天投地产开发有限公司"]
+    jcur = extract_notice_current(joint_buyer_fact, source_id="sichuan-ggzy-construction")
+    assert jcur["buyer_name"] == "成都天投健康产业投资有限公司"
+
 

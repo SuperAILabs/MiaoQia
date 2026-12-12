@@ -56,6 +56,10 @@ var (
 	orgAliasGroupsByKey     map[string][]string
 	orgWriteAliasMap        map[string]string
 	orgWritePrefixRules     []orgPrefixAliasRule
+	orgRegionExactNames     map[string]bool
+	orgRegionPrefixes       []string
+	orgBareGeoZoneEndRe     = regexp.MustCompile(`(?:湖|山|河|江|海|湾|岛|港|镇|区|县|市|洲|城|园|谷|岭|坡|坝|桥|路|街|道|片区|新区|开发区|高新区|经开区|示范区|合作区|自贸区|度假区|风景名胜区|风景区|旅游区)$`)
+	orgValidShortPublicRe   = regexp.MustCompile(`(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$`)
 )
 
 type orgPrefixAliasRule struct {
@@ -213,6 +217,33 @@ func initOrgs(b *contractcanon.Bundle) {
 			})
 		}
 	}
+	orgRegionExactNames = make(map[string]bool, len(b.Regions.Provinces)+len(b.Regions.Cities)+len(b.Regions.Counties))
+	regPrefSet := make(map[string]bool, len(b.Regions.Provinces)+len(b.Regions.Cities))
+	for k := range b.Regions.Provinces {
+		orgRegionExactNames[k] = true
+		if utf8.RuneCountInString(k) >= 2 {
+			regPrefSet[k] = true
+		}
+	}
+	for k := range b.Regions.Cities {
+		orgRegionExactNames[k] = true
+		if utf8.RuneCountInString(k) >= 2 {
+			regPrefSet[k] = true
+		}
+	}
+	for k := range b.Regions.Counties {
+		orgRegionExactNames[k] = true
+	}
+	orgRegionPrefixes = make([]string, 0, len(regPrefSet))
+	for k := range regPrefSet {
+		orgRegionPrefixes = append(orgRegionPrefixes, k)
+	}
+	slices.SortFunc(orgRegionPrefixes, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
 }
 
 func matchingCloseByteIdx(s string, openCh, closeCh rune) int {
@@ -324,6 +355,18 @@ func isJunkOrgSurface(cleaned string) bool {
 	runeCount := utf8.RuneCountInString(cleaned)
 	if runeCount <= 16 && !orgRealOrgSuffixRe.MatchString(cleaned) && orgFieldLabelSuffixRe.MatchString(cleaned) {
 		return true
+	}
+	if runeCount <= 6 && !orgRealOrgSuffixRe.MatchString(cleaned) && !orgValidShortPublicRe.MatchString(cleaned) {
+		if orgRegionExactNames[cleaned] {
+			return true
+		}
+		if orgBareGeoZoneEndRe.MatchString(cleaned) {
+			for _, pref := range orgRegionPrefixes {
+				if strings.HasPrefix(cleaned, pref) && len(cleaned) > len(pref) {
+					return true
+				}
+			}
+		}
 	}
 	if runeCount > 80 && !orgEntityEndRe.MatchString(cleaned) {
 		return true

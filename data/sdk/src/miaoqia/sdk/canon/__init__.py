@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from .brands import (
     BrandClassification,
+    brand_owner_orgs,
     classify_brand,
     expand_brand_aliases,
     extract_brands_from_text,
     is_junk_brand,
     normalize_brand,
+    owner_brands_for_org,
 )
 from .bundle import load_bundle
 from .orgs import (
@@ -15,11 +17,13 @@ from .orgs import (
     clean_org_name,
     expand_org_aliases,
     has_explicit_consortium_cue,
+    has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_junk_org,
     org_match_key,
     split_consortium_orgs,
     strip_cjk_inner_spaces,
+    strip_glued_meta_tail,
     to_halfwidth_ascii,
 )
 from .regions import (

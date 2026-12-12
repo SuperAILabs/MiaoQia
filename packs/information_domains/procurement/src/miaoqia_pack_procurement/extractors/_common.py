@@ -8,6 +8,7 @@ from miaoqia.sdk.canon import (
     MAX_ORG_NAME_BYTES,
     classify_title_subject_categories,
     clean_org_name,
+    has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_junk_org,
@@ -15,6 +16,7 @@ from miaoqia.sdk.canon import (
     is_pure_guard_notice as is_blocked_security_or_it_title,
     load_bundle,
     normalize_procurement_category,
+    strip_glued_meta_tail,
 )
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
@@ -140,13 +142,13 @@ _CELL_META_LINE_RE = re.compile(
     r"^\s*(?:(?:统一社会)?信用代码|法定代表人|项目负责人|项目经理|联系人|联系?电话|手机|地址|邮编|邮箱|账号|开户行|投标报价|中标价|报价|金额|工期|质量)\s*[：:]"
 )
 _CONSORTIUM_LINE_PREFIX_RE = re.compile(
-    r"^\s*(?:\d+[、.．]\s*|[（(]?\s*)?(?:联合体\s*(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)|牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|中标供应商|成交供应商|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:（[^）]{1,12}）|\([^)]{1,12}\))?\s*(?:名称)?\s*[：:]\s*"
+    r"^\s*(?:\d+[、.．]\s*|[（(【\[]\s*(?:主|成|牵|主办|牵头|成员)\s*[）)】\]]\s*[：:]?\s*|[（(]?\s*(?:联合体\s*(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)|牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|中标供应商|成交供应商|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:（[^）]{1,12}）|\([^)]{1,12}\))?\s*(?:名称)?\s*[：:]\s*)"
 )
 _CONSORTIUM_LINE_SUFFIX_RE = re.compile(
-    r"\s*(?:[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*[）)]|组成的(?:联合体)?)\s*$"
+    r"\s*(?:[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*[）)]|[（(【\[]\s*(?:主|成|牵|主办|牵头|成员)\s*[）)】\]]|组成的(?:联合体)?)\s*$"
 )
 _INLINE_CONSORTIUM_ROLE_SPLIT_RE = re.compile(
-    r"(?:[、，,\s]+)(?=(?:联合体\s*)?(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:[（(][^）)]{1,12}[）)])?\s*(?:名称)?\s*[：:])"
+    r"(?:[、，,\s]+)(?=(?:(?:联合体\s*)?(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:[（(][^）)]{1,12}[）)])?\s*(?:名称)?\s*[：:]|[（(【\[]\s*(?:主|成|牵|主办|牵头|成员)\s*[）)】\]]))"
 )
 
 
@@ -159,6 +161,7 @@ def iter_labeled(
     labels: list[str],
     *,
     skip_horizontal_table_headers: bool = False,
+    unwrap_org: bool = False,
 ):
     """Yield candidate labeled Span objects in document order (inline -> KV tables -> block pairs)."""
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
@@ -173,7 +176,27 @@ def iter_labeled(
                 end = start + nxt.start()
             nl = u.text.find("\n", start)
             if 0 <= nl < end:
-                end = nl
+                extend_nl = False
+                if unwrap_org:
+                    nl2 = u.text.find("\n", nl + 1)
+                    line2_end = min(end, nl2) if nl2 >= 0 else end
+                    l1 = u.text[start:nl].strip()
+                    l2 = u.text[nl + 1 : line2_end].strip()
+                    if (
+                        l1
+                        and l2
+                        and len(l1) <= 40
+                        and len(l2) <= 40
+                        and not has_real_org_suffix(l1)
+                        and not re.search(r"[。；;！？：:]", l1 + l2)
+                        and not re.search(r"(?:联合体|牵头|成员|联系人|电话|地址|信用代码|报价|金额|标段)", l2)
+                        and has_real_org_suffix(l1 + l2)
+                        and len(l1 + l2) <= 64
+                    ):
+                        end = line2_end
+                        extend_nl = True
+                if not extend_nl:
+                    end = nl
             while start < end and u.text[start] in " \t　":
                 start += 1
             while end > start and u.text[end - 1] in " \t　。；;，,":
@@ -291,6 +314,7 @@ def _iter_lines_with_offsets(text: str):
 def strip_glued_org_tail(text: str) -> str:
     cleaned = _ESEAL_PLACEHOLDER_RE.sub("", text)
     cleaned = _GLUED_ORG_CLAUSE_RE.sub("", cleaned).strip()
+    cleaned = strip_glued_meta_tail(cleaned)
     if (cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith("＜") and cleaned.endswith("＞")):
         cleaned = cleaned[1:-1].strip()
     if _GLUED_PHONE_RE.search(cleaned):
@@ -609,16 +633,29 @@ def _extract_heading_next_line_buyer(doc: Document) -> Span | None:
 
 
 def extract_buyer(doc: Document) -> Span | None:
-    for raw_cand in iter_labeled(doc, BUYER_LABELS, skip_horizontal_table_headers=True):
+    weak_fallback: Span | None = None
+    for raw_cand in iter_labeled(doc, BUYER_LABELS, skip_horizontal_table_headers=True, unwrap_org=True):
         found = clean_org_span(raw_cand)
         if found is not None and not is_buyer_header_noise(found.text) and len(found.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-            return found
+            if has_real_org_suffix(found.text):
+                return found
+            if weak_fallback is None:
+                weak_fallback = found
     sec = section_org(doc, r"采购人信息|招标人信息", r"代理机构信息|项目联系方式|联系方法")
     if sec is not None and not is_buyer_header_noise(sec.text):
-        return sec
+        if has_real_org_suffix(sec.text):
+            return sec
+        if weak_fallback is None:
+            weak_fallback = sec
     if (hdr_buyer := _extract_heading_next_line_buyer(doc)) is not None:
-        return hdr_buyer
-    return extract_narrative_buyer(doc)
+        if has_real_org_suffix(hdr_buyer.text):
+            return hdr_buyer
+        if weak_fallback is None:
+            weak_fallback = hdr_buyer
+    narr = extract_narrative_buyer(doc)
+    if narr is not None and (has_real_org_suffix(narr.text) or weak_fallback is None):
+        return narr
+    return weak_fallback
 
 
 _NARRATIVE_BUYER_RE = re.compile(

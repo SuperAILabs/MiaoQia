@@ -1915,3 +1915,57 @@ def test_wave17b1_rowspan_kv_framework_nonconsortium_lot_codes_and_buyer_labels(
     assert [b["bidder"]["name_raw"] for b in hmw_brs] == ["华为技术有限公司", "中兴通讯股份有限公司"]
     assert all("consortium_members" not in b and "price" not in b for b in hmw_brs)
     assert hmw_fact["award_amount"]["value"] == "15000000"
+
+
+def test_wave17c1_buyer_phone_tail_wrapped_region_and_short_consortium_prefixes():
+    """Wave 17C-1: clean '（电话' tail, unwrap '湖州南太湖\\n新区管理委员会', reject bare '湖州南太湖' fallback, and split (主)/(成)."""
+    from miaoqia.sdk.canon import clean_org_name
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+
+    # 1. Glued phone paren tail on buyer must produce clean buyer.name_raw and valid verbatim provenance
+    phone_html = """
+    <h1>浙江省中医院医用内窥镜采购结果公告</h1>
+    <p>采购人：浙江省中医院（电话：0571-87071234）</p>
+    <p>中标人：杭州某医疗器械有限公司</p>
+    """
+    p_fact, p_ev = _run(Document(prod_html(phone_html, "snp_" + "w" * 26)))
+    assert set(p_ev) == {ref for _, ref in evidence_links([p_fact])}
+    assert p_fact["buyer"]["name_raw"] == "浙江省中医院"
+
+    # 2. Inline-space buyer ('湖州南太湖 新区管理委员会') must not truncate at first whitespace
+    space_html = """
+    <h1>南太湖新区智慧园区建设工程中标结果公告</h1>
+    <p>招标人：湖州南太湖 新区管理委员会</p>
+    <p>中标人：甲建筑集团有限公司</p>
+    """
+    s_fact, s_ev = _run(Document(prod_html(space_html, "snp_" + "z" * 26)))
+    assert set(s_ev) == {ref for _, ref in evidence_links([s_fact])}
+    assert clean_org_name(s_fact["buyer"]["name_raw"]) == "湖州南太湖新区管理委员会"
+
+    # 3. Single-block wrapped newline buyer ('湖州南太湖\\n新区管理委员会') & (主)/(成) consortium split
+    raw_nl = prod_html(
+        "<h1>南太湖新区智慧园区建设工程中标结果公告</h1>"
+        "<p>PLACEHOLDER</p>"
+        "<p>中标人：(主)中建三局集团有限公司、(成)某设计研究院有限公司</p>",
+        "snp_" + "x" * 26,
+    )
+    raw_nl["blocks"][1]["text"] = "招标人：湖州南太湖\n新区管理委员会"
+    w_fact, w_ev = _run(Document(raw_nl))
+    assert set(w_ev) == {ref for _, ref in evidence_links([w_fact])}
+    assert clean_org_name(w_fact["buyer"]["name_raw"]) == "湖州南太湖新区管理委员会"
+    w_brs = w_fact["lots"][0]["bid_results"]
+    assert w_brs[0]["bidder"]["name_raw"] == "中建三局集团有限公司"
+    assert [m["name_raw"] for m in w_brs[0]["consortium_members"]] == ["某设计研究院有限公司"]
+
+    # 4. Truncated bare header '湖州南太湖' must be skipped in favor of complete section buyer name
+    fallback_html = """
+    <h1>南太湖新区道路改造结果公告</h1>
+    <p>采购人：湖州南太湖</p>
+    <p>采购人信息</p>
+    <p>名称：湖州南太湖新区管理委员会</p>
+    <p>中标人：湖州某市政建设有限公司</p>
+    """
+    f_fact, f_ev = _run(Document(prod_html(fallback_html, "snp_" + "y" * 26)))
+    assert set(f_ev) == {ref for _, ref in evidence_links([f_fact])}
+    assert f_fact["buyer"]["name_raw"] == "湖州南太湖新区管理委员会"

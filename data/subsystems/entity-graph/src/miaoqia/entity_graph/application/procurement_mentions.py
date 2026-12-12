@@ -7,7 +7,7 @@ from sqlalchemy import Connection
 
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import classify_brand, expand_org_aliases
+from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, extract_brands_from_text
 
 from .canonical_aliases import record_unverified_brand_candidates
 from ..domain.canonical_aliases import normalize_alias_key
@@ -229,13 +229,15 @@ class OrganizationProfileReader:
         return True
 
     @classmethod
-    def _expand_lookup_terms(cls, conn, surface: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Collect normalized exact aliases and <=6 safe contains patterns across canon org/brand maps and DB."""
+    def _expand_lookup_terms(cls, conn, surface: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Collect normalized exact aliases, prefix boosts, and <=8 safe contains patterns across canon and DB."""
         exact_set: dict[str, None] = {}
+        prefix_list: list[str] = []
+        prefix_seen: set[str] = set()
         contains_list: list[str] = []
         contains_seen: set[str] = set()
 
-        def _add(raw: str | None) -> None:
+        def _add(raw: str | None, *, as_prefix: bool = True) -> None:
             if not isinstance(raw, str):
                 return
             cleaned = raw.strip()
@@ -245,14 +247,25 @@ class OrganizationProfileReader:
             if not nv or len(nv.encode("utf-8")) > MAX_ORG_NAME_BYTES:
                 return
             exact_set[nv] = None
-            if cls._usable_contains_term(nv) and nv not in contains_seen and len(contains_list) < 6:
-                contains_seen.add(nv)
-                contains_list.append(nv)
+            if nv.isascii() and len(nv) > 2:
+                exact_set[nv.lower()] = None
+                exact_set[nv.upper()] = None
+            if cls._usable_contains_term(nv):
+                if as_prefix and nv not in prefix_seen and len(prefix_list) < 8:
+                    prefix_seen.add(nv)
+                    prefix_list.append(nv)
+                if nv not in contains_seen and len(contains_list) < 8:
+                    contains_seen.add(nv)
+                    contains_list.append(nv)
 
-        def _add_with_org_aliases(raw: str) -> None:
-            _add(raw)
-            for expanded in expand_org_aliases(raw):
-                _add(expanded)
+        def _add_with_org_aliases(raw: str, *, expand_sub_contains: bool = True) -> None:
+            expanded = expand_org_aliases(raw)
+            if expanded:
+                # Curated canonical full name goes first so it never gets crowded out of [:8] slices.
+                _add(expanded[0], as_prefix=True)
+            _add(raw, as_prefix=True)
+            for item in expanded:
+                _add(item, as_prefix=(expand_sub_contains or len(item) >= 6))
 
         _add_with_org_aliases(surface)
         canon_brands: list[str] = []
@@ -260,7 +273,15 @@ class OrganizationProfileReader:
             bcls = classify_brand(surface, is_medical=is_med)
             if bcls.tier == "A" and bcls.canonical and bcls.canonical not in canon_brands:
                 canon_brands.append(bcls.canonical)
-                _add_with_org_aliases(bcls.canonical)
+        for is_med in (True, False):
+            for eb in extract_brands_from_text(surface, is_medical=is_med):
+                if eb not in canon_brands:
+                    canon_brands.append(eb)
+        for cb in canon_brands:
+            for owner in brand_owner_orgs(cb):
+                _add(owner, as_prefix=True)
+                _add_with_org_aliases(owner)
+            _add_with_org_aliases(cb, expand_sub_contains=False)
 
         seen_alias_keys: set[str] = set()
         for key_src in (surface, *canon_brands):
@@ -269,9 +290,9 @@ class OrganizationProfileReader:
                 continue
             seen_alias_keys.add(ak)
             for db_alias in store.list_org_aliases(conn, name_norm=ak):
-                _add(db_alias)
+                _add(db_alias, as_prefix=True)
 
-        return tuple(exact_set.keys()), tuple(contains_list)
+        return tuple(exact_set.keys()), tuple(prefix_list), tuple(contains_list)
 
     def lookup_profiles(
         self,
@@ -293,11 +314,12 @@ class OrganizationProfileReader:
         fetch_limit = max(limit * 3, 30)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            exact_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), ())
+            exact_names, prefix_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), (), ())
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
                 exact_names=exact_names,
+                prefix_names=prefix_names,
                 contains_queries=contains_queries,
                 limit=fetch_limit,
             )
@@ -327,11 +349,12 @@ class OrganizationProfileReader:
         fetch_limit = max(limit * 3, 40)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            exact_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), ())
+            exact_names, prefix_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), (), ())
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
                 exact_names=exact_names,
+                prefix_names=prefix_names,
                 contains_queries=contains_queries,
                 limit=fetch_limit,
             )

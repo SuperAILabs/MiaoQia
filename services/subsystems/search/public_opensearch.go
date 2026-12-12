@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
 
@@ -81,6 +82,7 @@ type PublicMutation struct {
 	ProjectStage          string
 	ProjectNoticeCount    *int64
 	Buyer                 string
+	Buyers                []string
 	Agency                string
 	ProjectOwner          string
 	Winners                 []string
@@ -137,7 +139,8 @@ type publicDocument struct {
 	ProjectGroupKey         string               `json:"project_group_key,omitempty"`
 	ProjectStage            string               `json:"project_stage,omitempty"`
 	ProjectNoticeCount      *int64               `json:"project_notice_count,omitempty"`
-	Buyer                   string               `json:"buyer,omitempty"`
+	Buyer                   string               `json:"-"`
+	BuyerField              any                  `json:"buyer,omitempty"`
 	Agency                  string               `json:"agency,omitempty"`
 	ProjectOwner            string               `json:"project_owner,omitempty"`
 	Winners                 []string             `json:"winners,omitempty"`
@@ -279,7 +282,41 @@ func (m PublicMutation) document() (publicDocument, error) {
 		}
 		doc.ProjectStage = m.ProjectStage
 		doc.ProjectNoticeCount = m.ProjectNoticeCount
-		doc.Buyer = m.Buyer
+		var buyers []string
+		seenBuyers := make(map[string]bool)
+		addBuyer := func(raw string) {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				return
+			}
+			low := strings.ToLower(trimmed)
+			if !seenBuyers[low] {
+				seenBuyers[low] = true
+				buyers = append(buyers, trimmed)
+			}
+		}
+		if len(m.Buyers) > 0 {
+			for _, b := range m.Buyers {
+				addBuyer(b)
+			}
+		} else if m.Buyer != "" {
+			split := canon.SplitConsortiumOrgs(m.Buyer)
+			if len(split) > 0 {
+				for _, b := range split {
+					addBuyer(b)
+				}
+			} else {
+				addBuyer(m.Buyer)
+			}
+		}
+		if len(buyers) > 0 {
+			doc.Buyer = buyers[0]
+			if len(buyers) == 1 {
+				doc.BuyerField = buyers[0]
+			} else {
+				doc.BuyerField = buyers
+			}
+		}
 		doc.Agency = m.Agency
 		doc.ProjectOwner = m.ProjectOwner
 		doc.Winners = m.Winners

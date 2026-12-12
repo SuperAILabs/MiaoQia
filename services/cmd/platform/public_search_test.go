@@ -2358,6 +2358,7 @@ func TestWave5BProjectionParityNormalizationAndGuards(t *testing.T) {
 		"中铁四局集团有限公司",
 		"中铁建工集团有限公司",
 		"中煤科工重庆设计研究院(集团)有限公司",
+		"合肥高新创业投资中心(有限合伙)",
 	}
 	if !slices.Equal(w7ah.Summary.Winners, wantWinners) {
 		t.Fatalf("unexpected Wave 7B winners: got %v, want %v", w7ah.Summary.Winners, wantWinners)
@@ -3681,5 +3682,49 @@ func TestWave17B2IntelligentWorksAndRebidDeadlineSupersession(t *testing.T) {
 	got, ok := f.earliestDeadline("bid_submission")
 	if !ok || !got.Equal(r2Deadline) {
 		t.Fatalf("expected later Round-2 project deadline %s to supersede Round-1, got %v ok=%v", r2Deadline, got, ok)
+	}
+}
+
+func TestWave17C1WinnerHoistCap10AndSplitBuyerMatching(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	discovery := map[string]bool{"public:anhui-ggzy-construction": true}
+	var f publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-ggzy-construction"],
+		"notice_type":"award","title":{"value":"某综合信息化项目多标段中标结果公告"},
+		"buyer":{"name_raw":"成都天投健康产业投资有限公司、成都天投地产开发有限公司"},
+		"lots":[{
+			"lot_key":"1",
+			"winners":[
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第01供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第02供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第03供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第04供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第05供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第06供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第07供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第08供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第09供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第10供应商有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"中国建筑第三工程局有限公司"}},
+				{"stage":"award","is_winner":true,"bidder":{"name_raw":"第12供应商有限公司"}}
+			]
+		}]
+	}`), &f); err != nil {
+		t.Fatal(err)
+	}
+	if !f.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Buyer: "成都天投地产开发有限公司"}, ref, discovery) {
+		t.Fatal("expected orgNameMatches to match secondary joint buyer")
+	}
+	baseHit := buildNoticeHit(ref, f)
+	if len(baseHit.Summary.Winners) != 10 {
+		t.Fatalf("expected 10 capped winners, got %d (%v)", len(baseHit.Summary.Winners), baseHit.Summary.Winners)
+	}
+	aliasHoistHit := buildNoticeHitForQuery(ref, f, searchapi.PublicQuery{Winner: "中建三局", Buyer: "成都天投地产开发有限公司"})
+	if len(aliasHoistHit.Summary.Winners) != 10 || aliasHoistHit.Summary.Winners[0] != "中国建筑第三工程局有限公司" {
+		t.Fatalf("expected 11th winner hoisted to index 0 via alias 中建三局, got %v", aliasHoistHit.Summary.Winners)
+	}
+	if !strings.HasPrefix(aliasHoistHit.Summary.Buyer, "成都天投地产开发有限公司") {
+		t.Fatalf("expected queried secondary buyer hoisted in summary.Buyer, got %q", aliasHoistHit.Summary.Buyer)
 	}
 }

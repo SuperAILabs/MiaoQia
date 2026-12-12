@@ -554,8 +554,35 @@ def _safe_org_name(org: object) -> str | None:
     return cleaned
 
 
+def _safe_org_names(org: object) -> list[str]:
+    if not isinstance(org, dict):
+        return []
+    raw = org.get("name_raw")
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in _canon.split_consortium_orgs(raw):
+        cleaned = _normalize_org_text(part)
+        if not cleaned or _is_junk_org_name(cleaned):
+            continue
+        if len(cleaned.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+            continue
+        k = cleaned.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(cleaned)
+    if out:
+        return out
+    cleaned = _normalize_org_text(raw)
+    if cleaned and not _is_junk_org_name(cleaned) and len(cleaned.encode("utf-8")) <= MAX_BUYER_NAME_BYTES:
+        return [cleaned]
+    return []
+
+
 def _safe_buyer_name(buyer: dict) -> str | None:
-    return _safe_org_name(buyer)
+    parts = _safe_org_names(buyer)
+    return parts[0] if parts else _safe_org_name(buyer)
 
 
 def _safe_code(obj: object) -> str | None:
@@ -1098,8 +1125,12 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if categories:
         out["categories"] = categories[:64]
 
+    buyer_parts = _safe_org_names(buyer)
+    if buyer_parts:
+        out["buyer"] = buyer_parts[0]
+        if len(buyer_parts) > 1:
+            out["buyers"] = buyer_parts[:16]
     for key, org in (
-        ("buyer", buyer),
         ("agency", agency),
         ("project_owner", project_owner),
         ("single_source_supplier", single_source),

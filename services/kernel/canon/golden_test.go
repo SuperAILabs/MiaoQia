@@ -530,4 +530,49 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 	if HasExplicitConsortiumCue("华为技术有限公司；联想（北京）有限公司") || HasExplicitConsortiumCue("华为技术有限公司、中兴通讯股份有限公司") {
 		t.Errorf("expected HasExplicitConsortiumCue=false on plain multi-winner separators")
 	}
+
+	// Wave 17C-1: OEM owner_orgs, hospital/OEM aliases, bare-region guard & phone tail cleanup
+	for _, tc := range []struct {
+		alias string
+		want  string
+	}{
+		{"浙大二院", "浙江大学医学院附属第二医院"},
+		{"深圳迈瑞", "深圳迈瑞生物医疗电子股份有限公司"},
+		{"协和", "中国医学科学院北京协和医院"},
+		{"华西", "四川大学华西医院"},
+		{"齐鲁", "山东大学齐鲁医院"},
+		{"深信服", "深信服科技股份有限公司"},
+		{"海康威视", "杭州海康威视数字技术股份有限公司"},
+		{"联想", "联想(北京)有限公司"},
+	} {
+		got := ExpandOrgAliases(tc.alias)
+		if !slices.Contains(got, tc.want) {
+			t.Errorf("ExpandOrgAliases(%q) missing %q in %v", tc.alias, tc.want, got)
+		}
+	}
+	if got := OwnerBrandsForOrg("上海联影医疗科技股份有限公司"); !slices.Equal(got, []string{"联影"}) {
+		t.Errorf("OwnerBrandsForOrg(联影) = %v, want [联影]", got)
+	}
+	if got := BrandOwnerOrgs("华为"); !slices.Contains(got, "华为技术有限公司") {
+		t.Errorf("BrandOwnerOrgs(华为) = %v, want 华为技术有限公司", got)
+	}
+	if got := SplitConsortiumOrgs("(主)甲建设有限公司、(成)乙设计研究院有限公司"); !slices.Equal(got, []string{"甲建设有限公司", "乙设计研究院有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs((主)/(成)) = %v", got)
+	}
+	if got := CleanOrgName("浙江省中医院（电话"); got != "浙江省中医院" {
+		t.Errorf("CleanOrgName(（电话) = %q", got)
+	}
+	if got := CleanOrgName("浙江省中医院（电话）"); got != "浙江省中医院" {
+		t.Errorf("CleanOrgName(（电话）) = %q", got)
+	}
+	for _, junk := range []string{"湖州南太湖", "杭州高新区", "浙江省"} {
+		if !IsJunkOrg(junk) {
+			t.Errorf("expected IsJunkOrg(%q)=true", junk)
+		}
+	}
+	for _, valid := range []string{"湖州南太湖新区管理委员会", "合肥一中", "深圳迈瑞"} {
+		if IsJunkOrg(valid) {
+			t.Errorf("expected IsJunkOrg(%q)=false", valid)
+		}
+	}
 }

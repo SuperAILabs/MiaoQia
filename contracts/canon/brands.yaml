@@ -16,85 +16,110 @@ tier_a_brands:
   - canonical: 华为
     aliases: [华为, 华为云, 华为海思, Huawei, "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为"]
     strong_text_aliases: [华为, 华为云, 华为海思, Huawei]
+    owner_orgs: [华为技术有限公司, 华为终端有限公司, 华为云计算技术有限公司]
   - canonical: 迈瑞
-    aliases: [迈瑞, 迈瑞医疗, Mindray]
-    strong_text_aliases: [迈瑞, 迈瑞医疗, Mindray]
+    aliases: [迈瑞, 迈瑞医疗, 深圳迈瑞, 迈瑞生物, Mindray]
+    strong_text_aliases: [迈瑞, 迈瑞医疗, 深圳迈瑞, 迈瑞生物, Mindray]
+    owner_orgs: [深圳迈瑞生物医疗电子股份有限公司]
   - canonical: 联影
     aliases: [联影, 联影医疗, 上海联影, UIH]
     strong_text_aliases: [联影, 联影医疗, 上海联影]
+    owner_orgs: [上海联影医疗科技股份有限公司]
   - canonical: 西门子
     aliases: [西门子, 西门子医疗, Siemens]
     strong_text_aliases: [西门子, 西门子医疗, Siemens]
+    owner_orgs: [西门子医疗系统有限公司, "西门子(中国)有限公司"]
   - canonical: 飞利浦
     aliases: [飞利浦, 飞利浦医疗, Philips]
     strong_text_aliases: [飞利浦, 飞利浦医疗, Philips]
+    owner_orgs: ["飞利浦(中国)投资有限公司"]
   - canonical: GE
     aliases: [GE, GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
     strong_text_aliases: [GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
+    owner_orgs: ["通用电气医疗系统贸易发展(上海)有限公司", "通用电气医疗系统(中国)有限公司"]
     context_aliases:
       medical: [GE]
   - canonical: 奥林巴斯
     aliases: [奥林巴斯, Olympus]
     strong_text_aliases: [奥林巴斯, Olympus]
+    owner_orgs: ["奥林巴斯(北京)销售服务有限公司"]
   - canonical: 富士
     aliases: [富士, 富士胶片, Fujifilm]
     strong_text_aliases: [富士胶片, Fujifilm]
+    owner_orgs: ["富士胶片(中国)投资有限公司"]
     exclude_patterns: ["富士(?:施乐|胶片商业创新)", "(?:富士胶片|FUJIFILM|Fujifilm|fujifilm)[\\s/\\-]*(?:商业创新|Apeos|DocuPrint|DocuCentre)"]
   - canonical: 富士施乐
     aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新, Apeos, ApeosPrint, ApeosPort, DocuPrint, DocuCentre]
     strong_text_aliases: [富士施乐, "Fuji Xerox", 富士胶片商业创新, Apeos, ApeosPrint, ApeosPort, DocuPrint, DocuCentre]
+    owner_orgs: ["富士胶片商业创新(中国)有限公司"]
   - canonical: 爱普生
     aliases: [爱普生, Epson]
     strong_text_aliases: [爱普生, Epson]
+    owner_orgs: ["爱普生(中国)有限公司"]
   - canonical: 理光
     aliases: [理光, Ricoh]
     strong_text_aliases: [理光, Ricoh]
+    owner_orgs: ["理光(中国)投资有限公司"]
   - canonical: 柯尼卡美能达
     aliases: [柯尼卡美能达, "Konica Minolta"]
     strong_text_aliases: [柯尼卡美能达, "Konica Minolta"]
+    owner_orgs: ["柯尼卡美能达办公系统(中国)有限公司"]
   - canonical: 东软医疗
     aliases: [东软医疗, 东软医疗系统, "Neusoft Medical"]
     strong_text_aliases: [东软医疗, 东软医疗系统, "Neusoft Medical"]
+    owner_orgs: [东软医疗系统股份有限公司]
     context_aliases:
       medical: [东软, Neusoft]
   - canonical: 海康威视
     aliases: [海康威视, 海康, 杭州海康, Hikvision]
     strong_text_aliases: [海康威视, 杭州海康, Hikvision]
+    owner_orgs: [杭州海康威视数字技术股份有限公司]
     exclude_patterns: ["海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)"]
   - canonical: 大华
     aliases: [大华, 大华股份, 浙江大华, Dahua]
     strong_text_aliases: [大华股份, 浙江大华, Dahua]
+    owner_orgs: [浙江大华技术股份有限公司]
   - canonical: 新华三
     aliases: [新华三, H3C, 紫光华智]
     strong_text_aliases: [新华三, H3C, 紫光华智]
+    owner_orgs: [新华三技术有限公司]
   - canonical: 锐捷
     aliases: [锐捷, 锐捷网络, Ruijie]
     strong_text_aliases: [锐捷网络, Ruijie]
+    owner_orgs: [锐捷网络股份有限公司]
   - canonical: 浪潮
     aliases: [浪潮, Inspur]
     strong_text_aliases: [Inspur]
+    owner_orgs: [浪潮电子信息产业股份有限公司, 浪潮软件科技有限公司]
   - canonical: 曙光
     aliases: [曙光, 中科曙光, Sugon]
     strong_text_aliases: [中科曙光, Sugon]
+    owner_orgs: [曙光信息产业股份有限公司]
     exclude_patterns: ["曙光(?:医院|路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|社区|小学|中学|学校|大学|农场|林场|水库|电站|大厦|广场|小区|新村|花园|门诊|院区)"]
   - canonical: 超聚变
     aliases: [超聚变, xFusion]
     strong_text_aliases: [超聚变, xFusion]
+    owner_orgs: [超聚变数字技术有限公司]
   - canonical: 深信服
     aliases: [深信服, Sangfor]
     strong_text_aliases: [深信服, Sangfor]
+    owner_orgs: [深信服科技股份有限公司]
   - canonical: 奇安信
     aliases: [奇安信]
     strong_text_aliases: [奇安信]
+    owner_orgs: ["奇安信网神信息技术(北京)股份有限公司", 奇安信科技集团股份有限公司]
   - canonical: 启明星辰
     aliases: [启明星辰]
     strong_text_aliases: [启明星辰]
+    owner_orgs: [启明星辰信息技术集团股份有限公司]
   - canonical: 绿盟
     aliases: [绿盟, 绿盟科技]
     strong_text_aliases: [绿盟科技]
+    owner_orgs: [绿盟科技集团股份有限公司, 北京神州绿盟科技有限公司]
   - canonical: 天融信
     aliases: [天融信]
     strong_text_aliases: [天融信]
+    owner_orgs: [天融信科技集团股份有限公司, 北京天融信网络安全技术有限公司]
   - canonical: 山石网科
     aliases: [山石网科]
     strong_text_aliases: [山石网科]
@@ -104,9 +129,11 @@ tier_a_brands:
   - canonical: 安恒
     aliases: [安恒, 安恒信息]
     strong_text_aliases: [安恒信息]
+    owner_orgs: [杭州安恒信息技术股份有限公司]
   - canonical: 联想
     aliases: [联想, Lenovo, 联想智慧, 联想智慧科技, 联想开天, 联想至像]
     strong_text_aliases: [Lenovo, 联想智慧, 联想开天, 联想至像]
+    owner_orgs: ["联想(北京)有限公司"]
   - canonical: 奔图
     aliases: [奔图, Pantum]
     strong_text_aliases: [奔图, Pantum]
@@ -131,6 +158,7 @@ tier_a_brands:
   - canonical: 宇视
     aliases: [宇视, 宇视科技, Uniview]
     strong_text_aliases: [宇视科技, Uniview]
+    owner_orgs: [浙江宇视科技有限公司]
   - canonical: 佳能
     aliases: [佳能, Canon]
     strong_text_aliases: [佳能, Canon]
@@ -155,6 +183,7 @@ tier_a_brands:
   - canonical: 开立
     aliases: [开立, 开立医疗, Sonoscape, 深圳开立, 开立生物]
     strong_text_aliases: [开立医疗, Sonoscape]
+    owner_orgs: [深圳开立生物医疗科技股份有限公司]
   - canonical: 理邦
     aliases: [理邦, 理邦医疗, Edan]
     strong_text_aliases: [理邦医疗, Edan]
@@ -164,9 +193,11 @@ tier_a_brands:
   - canonical: 万东
     aliases: [万东, 万东医疗, Wandong]
     strong_text_aliases: [万东医疗, Wandong]
+    owner_orgs: [北京万东医疗科技股份有限公司]
   - canonical: 新华医疗
     aliases: [新华医疗, Shinva]
     strong_text_aliases: [新华医疗, Shinva]
+    owner_orgs: [山东新华医疗器械股份有限公司]
   - canonical: 美敦力
     aliases: [美敦力, Medtronic]
     strong_text_aliases: [美敦力, Medtronic]
@@ -194,15 +225,19 @@ tier_a_brands:
   - canonical: 麒麟
     aliases: [银河麒麟, 麒麟软件, 麒麟系统, 麒麟操作系统, KylinOS]
     strong_text_aliases: [银河麒麟, 麒麟软件, 麒麟系统, 麒麟操作系统, KylinOS]
+    owner_orgs: [麒麟软件有限公司]
   - canonical: 统信
     aliases: [统信, 统信软件, UOS]
     strong_text_aliases: [统信软件, UOS]
+    owner_orgs: [统信软件技术有限公司]
   - canonical: 达梦
     aliases: [达梦, 达梦数据库]
     strong_text_aliases: [达梦数据库]
+    owner_orgs: [武汉达梦数据库股份有限公司]
   - canonical: 人大金仓
     aliases: [人大金仓]
     strong_text_aliases: [人大金仓]
+    owner_orgs: [北京人大金仓信息技术股份有限公司]
   - canonical: 格力
     aliases: [格力, "GREE格力", 格力电器, Gree]
     strong_text_aliases: ["GREE格力", 格力电器]
@@ -310,9 +345,11 @@ tier_a_brands:
   - canonical: 金山办公
     aliases: [金山办公, WPS]
     strong_text_aliases: [金山办公]
+    owner_orgs: [北京金山办公软件股份有限公司]
   - canonical: 科大讯飞
     aliases: [科大讯飞, iFLYTEK]
     strong_text_aliases: [科大讯飞, iFLYTEK]
+    owner_orgs: [科大讯飞股份有限公司]
   - canonical: 阿里云
     aliases: [阿里云, "Alibaba Cloud"]
     strong_text_aliases: [阿里云]

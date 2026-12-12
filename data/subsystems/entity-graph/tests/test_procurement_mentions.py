@@ -1157,3 +1157,44 @@ def test_wave17b1_non_consortium_multi_winner_assigns_independent_winner_roles()
     roles = {m.name_raw: m.role for m in mentions}
     assert roles == {"华为技术有限公司": "winner", "联想(北京)有限公司": "winner"}
 
+
+def test_wave17c1_lookup_profiles_ranking_aliases_and_case_insensitive_real_pg(ent_db):
+    """Wave 17C-1: match-specificity tiers rank exact/prefix OEMs & aliases ahead of unrelated USCC substrings, and ASCII lookup is case-insensitive."""
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, (org_name, uscc, role, count) in enumerate([
+            ("湖北迈瑞格科技发展有限公司", USCC_A, "winner", 3),
+            ("深圳迈瑞生物医疗电子股份有限公司", None, "winner", 2),
+            ("深圳迈瑞生物医疗电子股份有限公司华东分公司", None, "winner", 1),
+            ("浙江大学医学院附属第二医院", None, "buyer", 2),
+            ("Mindray Medical Technology Co Ltd", None, "winner", 1),
+        ]):
+            for n in range(count):
+                fact = _notice_base(notice_type="award", observed_at=f"2026-12-0{idx + 1}T0{n + 1}:00:00Z")
+                if role == "buyer":
+                    fact["buyer"] = _org(org_name, uscc=uscc)
+                else:
+                    fact["lots"] = [{
+                        "lot_key": "1",
+                        "bid_results": [{"stage": "award", "is_winner": True, "bidder": _org(org_name, uscc=uscc)}],
+                    }]
+                harvest_procurement_notice(conn, fact, source_id="zhejiang-zcy")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits_mr = [p.display_name for p, _ in reader.lookup_profiles(query="迈瑞", limit=10)]
+        assert hits_mr[0] == "深圳迈瑞生物医疗电子股份有限公司", hits_mr
+        assert "湖北迈瑞格科技发展有限公司" in hits_mr
+        assert hits_mr.index("深圳迈瑞生物医疗电子股份有限公司华东分公司") < hits_mr.index("湖北迈瑞格科技发展有限公司")
+        assert hits_mr.index("Mindray Medical Technology Co Ltd") < hits_mr.index("湖北迈瑞格科技发展有限公司")
+
+        hits_szmr = [p.display_name for p, _ in reader.lookup_profiles(query="深圳迈瑞", limit=10)]
+        assert hits_szmr[0] == "深圳迈瑞生物医疗电子股份有限公司", hits_szmr
+
+        hits_zdey = [p.display_name for p, _ in reader.lookup_profiles(query="浙大二院", limit=10)]
+        assert hits_zdey == ["浙江大学医学院附属第二医院"], hits_zdey
+
+        hits_ascii = [p.display_name for p, _ in reader.lookup_profiles(query="mindray", limit=10)]
+        assert "Mindray Medical Technology Co Ltd" in hits_ascii, hits_ascii
+        assert "深圳迈瑞生物医疗电子股份有限公司" in hits_ascii, hits_ascii
+

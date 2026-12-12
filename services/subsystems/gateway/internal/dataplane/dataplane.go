@@ -500,6 +500,9 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		return nil, fmt.Errorf("%w：信息领域", errInvalid)
 	}
 	notice := pick(f.raw, publicNoticeDetailFields)
+	for _, k := range []string{"buyer", "agency", "project_owner"} {
+		cleanOrgDisplayField(notice, k)
+	}
 	normalizeNoticeTemporalFields(f.raw, notice, f.temporal)
 	if rawLots, ok := notice["lots"].([]any); ok {
 		normLots := make([]any, 0, len(rawLots))
@@ -550,6 +553,27 @@ func pick(raw map[string]any, fields []string) map[string]any {
 		}
 	}
 	return out
+}
+
+func cleanOrgDisplayField(obj map[string]any, key string) {
+	rawOrg, ok := obj[key].(map[string]any)
+	if !ok {
+		return
+	}
+	nameRaw, _ := rawOrg["name_raw"].(string)
+	if strings.TrimSpace(nameRaw) == "" {
+		return
+	}
+	cleaned := canon.CleanOrgName(nameRaw)
+	if cleaned == "" || cleaned == nameRaw {
+		return
+	}
+	cloned := make(map[string]any, len(rawOrg))
+	for k, v := range rawOrg {
+		cloned[k] = v
+	}
+	cloned["name_raw"] = cleaned
+	obj[key] = cloned
 }
 
 // page 对固定的条目列表做偏移分页（游标为下一条的偏移）。
@@ -739,6 +763,9 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		}
 		if elig := extractEligibility(f, members); len(elig) > 0 {
 			item["eligibility"] = elig
+		}
+		for _, k := range []string{"buyer", "agency", "project_owner"} {
+			cleanOrgDisplayField(item, k)
 		}
 		all = []map[string]any{item}
 	case "bid_schedule":

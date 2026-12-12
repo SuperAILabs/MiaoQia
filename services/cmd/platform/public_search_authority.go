@@ -152,7 +152,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 									fields.NoticeCluster = &nc
 								}
 								if fields.matches(query, s.ref, a.discovery) {
-									return buildNoticeHit(s.ref, fields)
+									return buildNoticeHitForQuery(s.ref, fields, query)
 								}
 								return searchapi.PublicHit{}
 							}()
@@ -203,7 +203,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 					fields.NoticeCluster = &nc
 				}
 				if fields.matches(query, s.ref, a.discovery) {
-					hits[s.idx] = buildNoticeHit(s.ref, fields)
+					hits[s.idx] = buildNoticeHitForQuery(s.ref, fields, query)
 				}
 			}
 		})
@@ -323,7 +323,7 @@ func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.Publi
 	if fact, ok := publicFactRequest(ref); ok {
 		fields, allowed, err := a.confirmCandidate(ctx, q, ref, fact)
 		if allowed && err == nil {
-			return buildNoticeHit(ref, fields), nil
+			return buildNoticeHitForQuery(ref, fields, q), nil
 		}
 		return empty, err
 	}
@@ -2602,7 +2602,55 @@ func (f publicFactFields) firstEvaluationMethod() string {
 	return ""
 }
 
+func hoistMatchedOrgs(names []string, needles []string) []string {
+	if len(names) <= 1 || len(needles) == 0 {
+		return names
+	}
+	normNeedles := make([]string, 0, len(needles))
+	for _, n := range needles {
+		if nn := normalizeSearchText(n); nn != "" {
+			normNeedles = append(normNeedles, nn)
+		}
+	}
+	if len(normNeedles) == 0 {
+		return names
+	}
+	matched := make([]string, 0, len(names))
+	rest := make([]string, 0, len(names))
+	for _, name := range names {
+		nw := normalizeSearchText(name)
+		hit := false
+		for _, nn := range normNeedles {
+			if nn != "" && (strings.Contains(nw, nn) || (len([]rune(nw)) >= 4 && strings.Contains(nn, nw))) {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			matched = append(matched, name)
+		} else {
+			rest = append(rest, name)
+		}
+	}
+	if len(matched) == 0 {
+		return names
+	}
+	return append(matched, rest...)
+}
+
+func orgQueryNeedles(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	return search.ExpandOrgFilterAliases(trimmed)
+}
+
 func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.PublicHit {
+	return buildNoticeHitForQuery(ref, f, searchapi.PublicQuery{})
+}
+
+func buildNoticeHitForQuery(ref searchapi.PublicRef, f publicFactFields, query searchapi.PublicQuery) searchapi.PublicHit {
 	hit := searchapi.PublicHit{
 		Ref:   ref,
 		Title: strings.TrimSpace(f.Title.Value),
@@ -2617,11 +2665,27 @@ func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.Publi
 		EvaluationMethod:    f.firstEvaluationMethod(),
 		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
 	}
-	if buyerName := safeOrgName(f.Buyer); buyerName != "" {
-		summary.Buyer = truncateUTF8Bytes(buyerName, 512)
+	if f.Buyer != nil && strings.TrimSpace(f.Buyer.NameRaw) != "" {
+		buyerParts := canon.SplitConsortiumOrgs(f.Buyer.NameRaw)
+		if len(buyerParts) > 0 {
+			if query.Buyer != "" {
+				buyerParts = hoistMatchedOrgs(buyerParts, orgQueryNeedles(query.Buyer))
+			}
+			summary.Buyer = truncateUTF8Bytes(strings.Join(buyerParts, "、"), 512)
+		} else if buyerName := safeOrgName(f.Buyer); buyerName != "" {
+			summary.Buyer = truncateUTF8Bytes(buyerName, 512)
+		}
 	}
 	winnerNames, _ := f.winners()
-	summary.Winners = uniqueCappedStrings(winnerNames, 5, 512)
+	winnerNeedles := orgQueryNeedles(query.Winner)
+	if len(winnerNeedles) == 0 && strings.TrimSpace(query.Text) != "" {
+		for _, tok := range strings.Fields(query.Text) {
+			if len([]rune(tok)) >= 2 {
+				winnerNeedles = append(winnerNeedles, orgQueryNeedles(tok)...)
+			}
+		}
+	}
+	summary.Winners = uniqueCappedStrings(hoistMatchedOrgs(winnerNames, winnerNeedles), 10, 512)
 	summary.Candidates = uniqueCappedStrings(f.candidates(), 10, 512)
 	if eff, resolvedSource, estimated, ok := f.effectivePublishedAtWithProvenance(); ok {
 		t := eff.UTC()
@@ -2937,12 +3001,20 @@ func orgNameMatches(org *publicOrgField, needle string) bool {
 	if needle == "" {
 		return true
 	}
-	name := safeOrgName(org)
-	if name == "" {
+	if org == nil || strings.TrimSpace(org.NameRaw) == "" {
+		return false
+	}
+	names := canon.SplitConsortiumOrgs(org.NameRaw)
+	if len(names) == 0 {
+		if fallback := safeOrgName(org); fallback != "" {
+			names = []string{fallback}
+		}
+	}
+	if len(names) == 0 {
 		return false
 	}
 	for _, alias := range search.ExpandOrgFilterAliases(needle) {
-		if tokensMatchAny([]string{name}, alias) {
+		if tokensMatchAny(names, alias) {
 			return true
 		}
 	}

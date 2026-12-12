@@ -502,3 +502,42 @@ func TestPublicOpenSearchWarmup(t *testing.T) {
 		t.Fatalf("expected ErrPublicIndexUnpublished, got %v", err)
 	}
 }
+
+func TestWave17C1MultiBuyerDocumentJSONArrayAndSingleBuyerScalar(t *testing.T) {
+	ref := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01W17C100000000000000001", Version: "1"}
+	multi := PublicMutation{
+		Ref:      ref,
+		Revision: 1,
+		Buyers:   []string{"成都天投健康产业投资有限公司", "成都天投地产开发有限公司"},
+		Title:    "Joint Buyer Test",
+	}
+	docMulti, err := multi.document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docMulti.Buyer != "成都天投健康产业投资有限公司" {
+		t.Fatalf("expected scalar doc.Buyer first buyer, got %q", docMulti.Buyer)
+	}
+	rawMulti, err := json.Marshal(docMulti)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawMulti), `"buyer":["成都天投健康产业投资有限公司","成都天投地产开发有限公司"]`) {
+		t.Fatalf("expected JSON array buyer in serialized doc, got %s", rawMulti)
+	}
+
+	gluedFallback := PublicMutation{
+		Ref:      ref,
+		Revision: 1,
+		Buyer:    "甲人民医院、乙人民医院",
+		Title:    "Fallback Split Test",
+	}
+	docSplit, err := gluedFallback.document()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSplit, _ := json.Marshal(docSplit)
+	if !strings.Contains(string(rawSplit), `"buyer":["甲人民医院","乙人民医院"]`) {
+		t.Fatalf("expected fallback split JSON array buyer, got %s", rawSplit)
+	}
+}

@@ -173,6 +173,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
             "aliases": aliases,
             "strong_text_aliases": [str(a) for a in (item.get("strong_text_aliases") or ())],
             "exclude_patterns": [str(p) for p in (item.get("exclude_patterns") or ())],
+            "owner_orgs": [str(o) for o in (item.get("owner_orgs") or ())],
             "context_aliases": {
                 str(ctx_k): [str(v) for v in ctx_vals]
                 for ctx_k, ctx_vals in (item.get("context_aliases") or {}).items()

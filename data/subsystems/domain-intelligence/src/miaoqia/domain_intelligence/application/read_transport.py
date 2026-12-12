@@ -10,6 +10,7 @@ from miaoqia.evidence.api import Unbound
 from miaoqia.evidence.api.chunks import MAX_NOTICE_CHUNKS
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, PreparedResponse, Problem, closed
+from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, extract_brands_from_text, strip_cjk_inner_spaces
 from miaoqia.sdk.fingerprint import dice_3gram, region_compatible
 
 from ..api import Basis
@@ -1628,7 +1629,40 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         )
         confirmations = batch_confirms if (_read_authz is not None and batch_confirms) else [req_confirm, *batch_confirms]
 
-        items: list[dict] = []
+        clean_uscc_target = uscc_val.strip().upper() if isinstance(uscc_val, str) and uscc_val.strip() else None
+        if clean_uscc_target is None and isinstance(query_val, str) and _USCC_ID.fullmatch(query_val.strip().upper()):
+            clean_uscc_target = query_val.strip().upper()
+        lookup_exact_lower: set[str] = set()
+        lookup_prefixes_list: list[str] = []
+        lookup_prefixes_seen: set[str] = set()
+        for raw_term in search_terms:
+            for exp in [raw_term, *expand_org_aliases(raw_term)]:
+                low = strip_cjk_inner_spaces(exp).lower()
+                if low:
+                    lookup_exact_lower.add(low)
+                    if len(low) >= 2 and (not low.isascii() or len(low) > 2) and low not in lookup_prefixes_seen:
+                        lookup_prefixes_seen.add(low)
+                        lookup_prefixes_list.append(low)
+            b_cands: list[str] = []
+            for is_med in (True, False):
+                bc = classify_brand(raw_term, is_medical=is_med)
+                if bc.tier == "A" and bc.canonical and bc.canonical not in b_cands:
+                    b_cands.append(bc.canonical)
+                for eb in extract_brands_from_text(raw_term, is_medical=is_med):
+                    if eb not in b_cands:
+                        b_cands.append(eb)
+            for cb in b_cands:
+                for src_org in (*brand_owner_orgs(cb), cb):
+                    for exp in [src_org, *expand_org_aliases(src_org)]:
+                        low = strip_cjk_inner_spaces(exp).lower()
+                        if low:
+                            lookup_exact_lower.add(low)
+                            if len(low) >= 2 and (not low.isascii() or len(low) > 2) and low not in lookup_prefixes_seen:
+                                lookup_prefixes_seen.add(low)
+                                lookup_prefixes_list.append(low)
+        lookup_prefixes_lower = tuple(lookup_prefixes_list[:12])
+
+        scored_items: list[tuple[tuple[int, int, int, int, float, str], dict]] = []
         seen_org_ids: set[str] = set()
         suppressed_name_keys: set[str] = set()
         for profile, srcs in candidates:
@@ -1695,9 +1729,28 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 item["uscc"] = profile.uscc
             if ls := _isoformat_utc(last_dt):
                 item["last_seen_at"] = ls
-            items.append(item)
-            if len(items) >= limit:
-                break
+            norm_low = (profile.name_norm or strip_cjk_inner_spaces(profile.display_name)).lower()
+            if clean_uscc_target and profile.uscc == clean_uscc_target:
+                rank_tier = 0
+            elif norm_low in lookup_exact_lower:
+                rank_tier = 1
+            elif any(norm_low.startswith(pref) for pref in lookup_prefixes_lower):
+                rank_tier = 2
+            else:
+                rank_tier = 3
+            last_ts = last_dt.timestamp() if last_dt is not None else 0.0
+            sort_key = (
+                rank_tier,
+                -(a_cnt + b_cnt),
+                -m_cnt,
+                0 if profile.identity_basis == "uscc" else 1,
+                -last_ts,
+                profile.profile_key,
+            )
+            scored_items.append((sort_key, item))
+
+        scored_items.sort(key=lambda pair: pair[0])
+        items = [pair[1] for pair in scored_items[:limit]]
 
         brand_matches: list[dict] = []
         if raw_brand_rows:

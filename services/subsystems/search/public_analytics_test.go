@@ -141,7 +141,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		`"reverse_nested":{}`, `"field":"bid_entries.price_cny"`,
 		`"precision_threshold":100`,
 		`"doc[params.amt].size() == 0 ? 0.0 : doc[params.amt].value / Math.max(1, doc[params.arr].size())"`,
-		`"top_buyers":{"aggs":{"amount_sum":{"sum":{"field":"award_amount_cny"}}`,
+		`"arr":"buyer.raw"`,
 	} {
 		if !strings.Contains(string(rawJSON), want) {
 			t.Fatalf("missing %s in OpenSearch analytics request: %s", want, rawJSON)

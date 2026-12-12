@@ -1960,3 +1960,146 @@ def test_wave17b1_non_consortium_multi_winner_is_consortium_false():
     assert meta[ntc_c]["_bid_results_meta"]["0:0"]["is_consortium"] is True
     assert meta[ntc_c]["_bid_results_meta"]["0:0"]["consortium_member_count"] == 2
 
+
+def test_wave17c1_lookup_organizations_resorts_after_sibling_consolidation_and_prefix_tiers():
+    """Wave 17C-1: lookup_organizations consolidates siblings across all fetched candidates and re-sorts before slicing."""
+    from miaoqia.domain_intelligence.application.read_transport import routes
+    from miaoqia.domain_intelligence.api import Facts
+    from miaoqia.entity_graph.api.procurement_mentions import PublicOrgProfile
+
+    t_old = datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
+    t_new = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
+    # Candidate order from SQL before sibling consolidation:
+    # 1. unrelated Tier-3 '湖北迈瑞格科技发展有限公司' (uscc, 3 awards)
+    # 2. Tier-1 exact '深圳迈瑞生物医疗电子股份有限公司' (uscc sibling with only 1 award, paired with name_only sibling with 10 awards!)
+    p_noise = PublicOrgProfile(
+        profile_key="uscc:91420100MA4W17C1XX",
+        identity_basis="uscc",
+        display_name="湖北迈瑞格科技发展有限公司",
+        name_norm="湖北迈瑞格科技发展有限公司",
+        uscc="91420100MA4W17C1XX",
+        source_coverage=1,
+        mention_count=2,
+        award_count=2,
+        buyer_count=0,
+        first_seen_at=t_old,
+        last_seen_at=t_new,
+        linked_org_id=None,
+        public_org_id="org_01W17C10000000000000000001",
+    )
+    p_mindray_u = PublicOrgProfile(
+        profile_key="uscc:914403007084678371",
+        identity_basis="uscc",
+        display_name="深圳迈瑞生物医疗电子股份有限公司",
+        name_norm="深圳迈瑞生物医疗电子股份有限公司",
+        uscc="914403007084678371",
+        source_coverage=1,
+        mention_count=2,
+        award_count=1,
+        buyer_count=0,
+        first_seen_at=t_old,
+        last_seen_at=t_old,
+        linked_org_id=None,
+        public_org_id="org_01W17C10000000000000000002",
+    )
+    p_mindray_n = PublicOrgProfile(
+        profile_key="name:深圳迈瑞生物医疗电子股份有限公司",
+        identity_basis="name_only",
+        display_name="深圳迈瑞生物医疗电子股份有限公司",
+        name_norm="深圳迈瑞生物医疗电子股份有限公司",
+        uscc=None,
+        source_coverage=1,
+        mention_count=12,
+        award_count=10,
+        buyer_count=0,
+        first_seen_at=t_old,
+        last_seen_at=t_new,
+        linked_org_id=None,
+        public_org_id="org_01W17C10000000000000000003",
+    )
+    # 3. Two same-tier substring candidates where the second consolidates to higher award_count (11 > 3)
+    p_sub_low = PublicOrgProfile(
+        profile_key="uscc:91340100MA2W17C101",
+        identity_basis="uscc",
+        display_name="合肥迈瑞德科技有限公司",
+        name_norm="合肥迈瑞德科技有限公司",
+        uscc="91340100MA2W17C101",
+        source_coverage=1,
+        mention_count=3,
+        award_count=3,
+        buyer_count=0,
+        first_seen_at=t_old,
+        last_seen_at=t_new,
+        linked_org_id=None,
+        public_org_id="org_01W17C10000000000000000004",
+    )
+    p_sub_high_u = PublicOrgProfile(
+        profile_key="uscc:91340100MA2W17C102",
+        identity_basis="uscc",
+        display_name="安徽迈瑞思仪器有限公司",
+        name_norm="安徽迈瑞思仪器有限公司",
+        uscc="91340100MA2W17C102",
+        source_coverage=1,
+        mention_count=1,
+        award_count=1,
+        buyer_count=0,
+        first_seen_at=t_old,
+        last_seen_at=t_old,
+        linked_org_id=None,
+        public_org_id="org_01W17C10000000000000000005",
+    )
+    p_sub_high_n = PublicOrgProfile(
+        profile_key="name:安徽迈瑞思仪器有限公司",
+        identity_basis="name_only",
+        display_name="安徽迈瑞思仪器有限公司",
+        name_norm="安徽迈瑞思仪器有限公司",
+        uscc=None,
+        source_coverage=1,
+        mention_count=15,
+        award_count=10,
+        buyer_count=0,
+        first_seen_at=t_old,
+        last_seen_at=t_new,
+        linked_org_id=None,
+        public_org_id="org_01W17C10000000000000000006",
+    )
+
+    class _StubProfiles:
+        def lookup_profiles_with_siblings(self, **kwargs):
+            # Intentionally return unsorted / SQL-unmerged order so read_transport consolidation + re-sort must fix it.
+            return (
+                [
+                    (p_noise, {"zhejiang-zcy"}),
+                    (p_sub_low, {"zhejiang-zcy"}),
+                    (p_sub_high_u, {"zhejiang-zcy"}),
+                    (p_mindray_u, {"zhejiang-zcy"}),
+                ],
+                {
+                    p_mindray_u.profile_key: (p_mindray_n, {"zhejiang-zcy"}),
+                    p_sub_high_u.profile_key: (p_sub_high_n, {"zhejiang-zcy"}),
+                },
+            )
+
+    class _EmptyBrandFacts(Facts):
+        def brand_matches_summary(self, terms, *, limit=5, deadline=None):
+            return []
+
+    ctx = reqctx.Context(reqctx.Principal("u_w17c1", "user"), "tnt_1", "cell", "interactive")
+    handlers = routes(
+        _EmptyBrandFacts(),
+        None,
+        admit=lambda op, sources, deadline, current_verified=False: (lambda d: None),
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=_StubProfiles(),
+    )
+    with reqctx.use(ctx):
+        resp = handlers["/internal/v1/data/lookup-organizations"][1]({"query": "迈瑞", "limit": 3}, 10.0)
+    got_names = [it["name"] for it in resp.payload["items"]]
+    assert got_names == [
+        "深圳迈瑞生物医疗电子股份有限公司",
+        "安徽迈瑞思仪器有限公司",
+        "合肥迈瑞德科技有限公司",
+    ], resp.payload["items"]
+    assert resp.payload["items"][0]["award_count"] == 11
+    assert resp.payload["items"][1]["award_count"] == 11
+

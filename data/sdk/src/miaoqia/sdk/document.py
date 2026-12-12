@@ -105,7 +105,7 @@ class Document:
             out.append(line)
         return out
 
-    def find_labeled(self, labels: list[str]) -> Span | None:
+    def find_labeled(self, labels: list[str], *, unwrap_org: bool = False) -> Span | None:
         """查找“标签：取值”。依次尝试：同一文本单元内的冒号分隔；表格中标签单元格右侧相邻单元格。
 
         取值截止到行尾或下一个“标签：”之前，并去掉首尾空白与句末标点。
@@ -123,7 +123,29 @@ class Document:
                     end = start + nxt.start()
                 nl = u.text.find("\n", start)
                 if 0 <= nl < end:
-                    end = nl
+                    extend_nl = False
+                    if unwrap_org:
+                        from .canon.orgs import has_real_org_suffix
+
+                        nl2 = u.text.find("\n", nl + 1)
+                        line2_end = min(end, nl2) if nl2 >= 0 else end
+                        l1 = u.text[start:nl].strip()
+                        l2 = u.text[nl + 1 : line2_end].strip()
+                        if (
+                            l1
+                            and l2
+                            and len(l1) <= 40
+                            and len(l2) <= 40
+                            and not has_real_org_suffix(l1)
+                            and not re.search(r"[。；;！？：:]", l1 + l2)
+                            and not re.search(r"(?:联合体|牵头|成员|联系人|电话|地址|信用代码|报价|金额|标段)", l2)
+                            and has_real_org_suffix(l1 + l2)
+                            and len(l1 + l2) <= 64
+                        ):
+                            end = line2_end
+                            extend_nl = True
+                    if not extend_nl:
+                        end = nl
                 start, end = _trim(u.text, start, end)
                 if end > start:
                     span = u.span(start, end)

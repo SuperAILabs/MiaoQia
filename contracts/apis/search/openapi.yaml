@@ -335,7 +335,7 @@ components:
         buyer: {type: string, minLength: 1, maxLength: 512}
         winners:
           type: array
-          maxItems: 5
+          maxItems: 10
           items: {type: string, minLength: 1, maxLength: 512}
         candidates:
           type: array

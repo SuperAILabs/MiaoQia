@@ -28,6 +28,8 @@ var (
 	brandTierAExact         map[string]string
 	brandTierAMedicalExact  map[string]string
 	brandTierAAliasesByCan  map[string][]string
+	brandOwnerOrgsByCan     map[string][]string
+	brandOwnersByOrgKey     map[string][]string
 	brandSpecs              []compiledBrandSpec
 	brandNoiseExactFolded   map[string]bool
 	brandNoiseSubstrings    []string
@@ -67,9 +69,28 @@ func initBrands(b *contractcanon.Bundle) {
 	brandTierAExact = make(map[string]string, len(cfg.TierABrands)*4)
 	brandTierAMedicalExact = make(map[string]string, 8)
 	brandTierAAliasesByCan = make(map[string][]string, len(cfg.TierABrands))
+	brandOwnerOrgsByCan = make(map[string][]string, len(cfg.TierABrands))
+	brandOwnersByOrgKey = make(map[string][]string, len(cfg.TierABrands))
 	brandSpecs = make([]compiledBrandSpec, 0, len(cfg.TierABrands))
 
 	for _, item := range cfg.TierABrands {
+		if len(item.OwnerOrgs) > 0 {
+			owners := make([]string, 0, len(item.OwnerOrgs))
+			for _, o := range item.OwnerOrgs {
+				trimmed := strings.TrimSpace(o)
+				if trimmed == "" {
+					continue
+				}
+				owners = append(owners, trimmed)
+				ok := strings.ToLower(StripCJKInnerSpaces(trimmed))
+				if ok != "" && !slices.Contains(brandOwnersByOrgKey[ok], item.Canonical) {
+					brandOwnersByOrgKey[ok] = append(brandOwnersByOrgKey[ok], item.Canonical)
+				}
+			}
+			if len(owners) > 0 {
+				brandOwnerOrgsByCan[item.Canonical] = owners
+			}
+		}
 		ordered := make([]string, 0, len(item.Aliases)+1)
 		seen := make(map[string]bool, len(item.Aliases)+1)
 		for _, a := range append([]string{item.Canonical}, item.Aliases...) {
@@ -271,4 +292,31 @@ func ExpandBrandAliases(raw string, isMedical bool) []string {
 		return append([]string(nil), aliases...)
 	}
 	return []string{cleaned}
+}
+
+// BrandOwnerOrgs returns curated OEM legal entity names owning a Tier A brand.
+func BrandOwnerOrgs(brandName string) []string {
+	ensureInit()
+	cleaned := cleanBrandSurface(brandName)
+	if cleaned == "" {
+		return nil
+	}
+	canonical := NormalizeBrandWithContext(cleaned, true)
+	if owners, ok := brandOwnerOrgsByCan[canonical]; ok {
+		return append([]string(nil), owners...)
+	}
+	return nil
+}
+
+// OwnerBrandsForOrg returns canonical Tier A brands owned by the given organization name.
+func OwnerBrandsForOrg(orgName string) []string {
+	ensureInit()
+	key := strings.ToLower(StripCJKInnerSpaces(orgName))
+	if key == "" {
+		return nil
+	}
+	if brands, ok := brandOwnersByOrgKey[key]; ok {
+		return append([]string(nil), brands...)
+	}
+	return nil
 }

@@ -94,17 +94,43 @@ class _CompiledOrgs:
     alias_groups_by_key: dict[str, tuple[str, ...]]
     write_alias_map: dict[str, str]
     write_prefix_rules: tuple[tuple[str, tuple[str, ...]], ...]
+    region_exact_names: frozenset[str]
+    region_prefixes: tuple[str, ...]
 
 
 _CACHE: _CompiledOrgs | None = None
+_BARE_GEO_ZONE_END_RE = re.compile(
+    r"(?:湖|山|河|江|海|湾|岛|港|镇|区|县|市|洲|城|园|谷|岭|坡|坝|桥|路|街|道|片区|新区|开发区|高新区|经开区|示范区|合作区|自贸区|度假区|风景名胜区|风景区|旅游区)$"
+)
+_VALID_SHORT_PUBLIC_ORG_END_RE = re.compile(
+    r"(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$"
+)
+_UNCLOSED_META_PAREN_RE = re.compile(r"[（(]\s*$")
 
 
 def _compiled() -> _CompiledOrgs:
     global _CACHE
     if _CACHE is not None:
         return _CACHE
-    cfg = load_bundle()["orgs"]
+    bundle = load_bundle()
+    cfg = bundle["orgs"]
     pats = cfg["patterns"]
+    reg_cfg = bundle.get("regions") or {}
+    reg_exact = {
+        *(str(k) for k in (reg_cfg.get("provinces") or {})),
+        *(str(k) for k in (reg_cfg.get("cities") or {})),
+        *(str(k) for k in (reg_cfg.get("counties") or {})),
+    }
+    reg_prefs = tuple(
+        sorted(
+            {
+                *(str(k) for k in (reg_cfg.get("provinces") or {}) if len(str(k)) >= 2),
+                *(str(k) for k in (reg_cfg.get("cities") or {}) if len(str(k)) >= 2),
+            },
+            key=len,
+            reverse=True,
+        )
+    )
 
     def _c(key: str) -> re.Pattern[str]:
         return re.compile(pats[key])
@@ -182,6 +208,8 @@ def _compiled() -> _CompiledOrgs:
         alias_groups_by_key=alias_groups,
         write_alias_map=write_aliases,
         write_prefix_rules=tuple(prefix_rules),
+        region_exact_names=frozenset(reg_exact),
+        region_prefixes=reg_prefs,
     )
     return _CACHE
 
@@ -293,9 +321,43 @@ def is_junk_org(raw: str | None) -> bool:
         return True
     if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):
         return True
+    if (
+        len(cleaned) <= 6
+        and not c.real_org_suffix_re.search(cleaned)
+        and not _VALID_SHORT_PUBLIC_ORG_END_RE.search(cleaned)
+        and (
+            cleaned in c.region_exact_names
+            or (
+                _BARE_GEO_ZONE_END_RE.search(cleaned)
+                and any(cleaned.startswith(pref) and len(cleaned) > len(pref) for pref in c.region_prefixes)
+            )
+        )
+    ):
+        return True
     if len(cleaned) > 80 and not c.entity_end_re.search(cleaned):
         return True
     return False
+
+
+def strip_glued_meta_tail(text: str) -> str:
+    """Strip trailing glued contact/credit-code tails (including unclosed '（电话') while keeping prefix."""
+    if not isinstance(text, str) or not text:
+        return ""
+    c = _compiled()
+    out = c.glued_meta_tail_re.sub("", text).rstrip()
+    if m := _UNCLOSED_META_PAREN_RE.search(out):
+        head = out[: m.start()].rstrip()
+        if head and c.real_org_suffix_re.search(head):
+            out = head
+    return out
+
+
+def has_real_org_suffix(text: str | None) -> bool:
+    """Return True iff text ends with a canonical real organization suffix."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    c = _compiled()
+    return bool(c.real_org_suffix_re.search(text.strip()) or c.entity_end_re.search(text.strip()))
 
 
 def clean_org_name(raw: str | None) -> str:

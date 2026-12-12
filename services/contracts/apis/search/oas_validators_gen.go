@@ -3703,7 +3703,7 @@ func (s *PublicHitSummary) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    5,
+			MaxLength:    10,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.Winners)); err != nil {
 			return errors.Wrap(err, "array")
