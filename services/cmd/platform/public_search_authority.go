@@ -1750,7 +1750,7 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if cat == "goods" || cat == "works" || cat == "services" {
 		return cat
 	}
-	if pureEngSvc || consultingOnlySvc {
+	if pureEngSvc || (consultingOnlySvc && !isPackagedSW) {
 		return "services"
 	}
 	if worksInfer {

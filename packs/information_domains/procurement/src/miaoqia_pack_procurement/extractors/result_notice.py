@@ -179,7 +179,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.16"
+    version = "0.2.17"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -1159,9 +1159,37 @@ class ResultNoticeExtractor:
                 aitems.append({"name": ctx.text(item_cell), "manufacturer": ctx.org(mfr_span)})
 
     def _attach_awarded_items_by_lot(self, doc: Document, ctx: ExtractionContext, lots: dict[str, dict]) -> None:
-        """Attach item name/brand/model from non-winner item breakdown tables keyed by lot header."""
+        """Attach item name/brand/model from non-winner item breakdown tables keyed by lot or winner match."""
         if not lots:
             return
+
+        def _row_decimal(raw_s: str, default_scale: Decimal) -> Decimal | None:
+            cleaned = re.sub(r"[\s,，]", "", raw_s or "")
+            if not cleaned:
+                return None
+            scale = Decimal("10000") if "万元" in cleaned else default_scale
+            m_num = re.search(r"([0-9]+(?:\.[0-9]+)?)", cleaned)
+            if not m_num:
+                return None
+            try:
+                return Decimal(m_num.group(1)) * scale
+            except InvalidOperation:
+                return None
+
+        def _winner_price_dec(winner: dict) -> Decimal | None:
+            pval = (winner.get("price") or {}).get("value")
+            if pval is None:
+                return None
+            try:
+                return Decimal(str(pval))
+            except InvalidOperation:
+                return None
+
+        only_winners: list[dict] = []
+        if len(lots) == 1:
+            only_lot = next(iter(lots.values()))
+            only_winners = [x for x in (only_lot.get("bid_results") or []) if x.get("is_winner") is True]
+
         for b in doc.blocks:
             if b["kind"] != "table":
                 continue
@@ -1171,14 +1199,23 @@ class ResultNoticeExtractor:
             header = [s.text if s else "" for s in grid[0]]
             if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header):
                 continue
+            norm_headers = [re.sub(r"\s+", "", h) for h in header]
             item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
-            brand_col = next((i for i, h in enumerate(header) if "品牌" in re.sub(r"\s+", "", h)), None)
-            model_col = next((i for i, h in enumerate(header) if any(k in re.sub(r"\s+", "", h) for k in ("规格型号", "型号", "规格")) and "名称" not in re.sub(r"\s+", "", h)), None)
+            brand_col = next((i for i, h in enumerate(norm_headers) if "品牌" in h), None)
+            model_col = next((i for i, h in enumerate(norm_headers) if any(k in h for k in ("规格型号", "型号", "规格")) and "名称" not in h), None)
             if item_col is None or (brand_col is None and model_col is None):
                 continue
-            lot_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _LOT_HEADER_WORDS), None)
+            lot_col = next((i for i, h in enumerate(norm_headers) if h in _LOT_HEADER_WORDS), None)
             if lot_col is None and len(lots) > 1:
                 continue
+            seq_col = next((i for i, h in enumerate(norm_headers) if h == "序号"), None)
+            price_col = next(
+                (i for i, h in enumerate(norm_headers) if "数量" not in h and any(k in h for k in ("单价", "中标金额", "成交金额", "总价", "投标报价", "报价"))),
+                None,
+            )
+            price_scale = Decimal("10000") if (price_col is not None and "万元" in norm_headers[price_col]) else Decimal("1")
+
+            valid_rows: list[tuple[int, list, Span]] = []
             for r, row in enumerate(grid[1:], start=1):
                 item_cell = row[item_col] if item_col < len(row) else None
                 if (
@@ -1190,6 +1227,30 @@ class ResultNoticeExtractor:
                     or PENDING.search(item_cell.text)
                 ):
                     continue
+                valid_rows.append((r, row, item_cell))
+            if not valid_rows:
+                continue
+
+            seq_is_1_to_n = False
+            lot_is_1_to_n = False
+            if len(lots) == 1 and len(only_winners) > 1 and len(valid_rows) == len(only_winners):
+                expected_seq = [str(i) for i in range(1, len(only_winners) + 1)]
+                if seq_col is not None:
+                    seq_vals = [
+                        re.sub(r"\s+", "", row[seq_col].text)
+                        if seq_col < len(row) and row[seq_col] is not None else ""
+                        for _, row, _ in valid_rows
+                    ]
+                    seq_is_1_to_n = seq_vals == expected_seq
+                if lot_col is not None:
+                    lot_vals = [
+                        _lot_key(row[lot_col].text)
+                        if lot_col < len(row) and row[lot_col] is not None else ""
+                        for _, row, _ in valid_rows
+                    ]
+                    lot_is_1_to_n = lot_vals == expected_seq
+
+            for idx, (r, row, item_cell) in enumerate(valid_rows):
                 target_br: dict | None = None
                 if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
                     lk = _lot_key(row[lot_col].text)
@@ -1197,11 +1258,22 @@ class ResultNoticeExtractor:
                     winners = [x for x in l_brs if x.get("is_winner") is True]
                     if len(winners) == 1:
                         target_br = winners[0]
-                elif len(lots) == 1:
-                    only_lot = next(iter(lots.values()))
-                    winners = [x for x in (only_lot.get("bid_results") or []) if x.get("is_winner") is True]
-                    if len(winners) == 1:
-                        target_br = winners[0]
+                elif len(lots) == 1 and len(only_winners) == 1:
+                    target_br = only_winners[0]
+
+                if target_br is None and len(lots) == 1 and len(only_winners) > 1:
+                    if price_col is not None and price_col < len(row) and row[price_col] is not None:
+                        row_price = _row_decimal(row[price_col].text, price_scale)
+                        if row_price is not None:
+                            matched = [
+                                w for w in only_winners
+                                if (wp := _winner_price_dec(w)) is not None and abs(wp - row_price) <= Decimal("0.01")
+                            ]
+                            if len(matched) == 1:
+                                target_br = matched[0]
+                    if target_br is None and (seq_is_1_to_n or lot_is_1_to_n):
+                        target_br = only_winners[idx]
+
                 if target_br is None:
                     continue
                 aitems = target_br.setdefault("awarded_items", [])

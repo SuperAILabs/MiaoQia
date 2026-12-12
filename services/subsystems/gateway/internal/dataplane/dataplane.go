@@ -2728,7 +2728,6 @@ func orgHistoryItemToMap(it dataapi.OrganizationHistoryItem) map[string]any {
 		"role":           string(it.Role),
 		"title":          it.Title,
 		"notice_type":    it.NoticeType,
-		"source_id":      it.SourceID,
 		"evidence_ref":   it.EvidenceRef,
 		"observed_at":    it.ObservedAt.UTC().Format(time.RFC3339),
 	}
@@ -2865,7 +2864,6 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 			"uscc":                    reg.Uscc,
 			"name_evidence_ref":       reg.NameEvidenceRef,
 			"identifier_evidence_ref": reg.IdentifierEvidenceRef,
-			"source_id":               reg.SourceID,
 		}}
 	case "won_history", "procured_history":
 		out.TimeAxis = "observed"

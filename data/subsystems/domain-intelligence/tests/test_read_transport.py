@@ -1719,3 +1719,96 @@ def test_wave16c_consortium_dossier_reconciliation_and_tender_brands():
     assert set(brand_map) == {"GE", "迈瑞"}
     assert brand_map["GE"]["sample_notice_id"] == f_mem_aw
 
+
+def test_wave16e_multi_winner_supplied_brands_isolated_per_winner():
+    """Wave 16E: in multi-winner awards with per-winner awarded_items brands, each winner sees only its own brands."""
+    import time
+
+    src = "guangxi-government-procurement"
+    t0 = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    f_multi = "ntc_01W16EM0000000000000000001"
+    pp_multi = "pp_01W16EM0000000000000000001"
+
+    org_uih = "org_01W16E10000000000000000001"
+    org_ge = "org_01W16E20000000000000000002"
+    org_other = "org_01W16E30000000000000000003"
+
+    fact_meta = {
+        f_multi: {
+            "source_id": src,
+            "recorded_at": t0,
+            "dto": {
+                "title": "大型医用设备CT集中采购中标结果公告",
+                "notice_type": "award",
+                "published_at": "2026-12-10T08:00:00Z",
+                "procurement_project_id": pp_multi,
+                "cluster_id": "pcl_w16e_multi",
+                "categories": ["medical_equipment"],
+                "brands": ["联影", "GE"],
+                "_notice_winner_count": 3,
+                "_bid_results_meta": {
+                    "0:0": {"stage": "award", "is_winner": True, "result_kind": "contract_award", "price_cny": 24700000.0, "brands": ["联影"]},
+                    "0:1": {"stage": "award", "is_winner": True, "result_kind": "contract_award", "price_cny": 16950000.0, "brands": ["GE"]},
+                    "0:2": {"stage": "award", "is_winner": True, "result_kind": "contract_award", "price_cny": 15775000.0},
+                },
+            },
+        },
+    }
+
+    class _FactsMulti(_OrgFacts):
+        def project_tender_brands_batch(self, project_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+            return {pp_multi: ["西门子"]}
+
+    def _profile_and_mention(oid: str, name: str, idx: int):
+        p = _FakeOrgProfile(
+            profile_key=f"name:{name}", identity_basis="name_only", display_name=name,
+            name_norm=name, uscc=None, source_coverage="public_procurement_notice",
+            mention_count=1, award_count=1, buyer_count=0, first_seen_at=t0, last_seen_at=t0,
+            linked_org_id=None, public_org_id=oid,
+        )
+        m = _FakeOrgMention(
+            fact_id=f_multi, fact_version=1, source_id=src, role="winner",
+            name_raw=name, name_norm=name, uscc=None,
+            evidence_ref=f"ev_01W16EM000000000000000000{idx}",
+            field_path=f"/lots/0/bid_results/{idx}/bidder",
+            observed_at=t0, recorded_at=t0,
+        )
+        return p, m
+
+    p_uih, m_uih = _profile_and_mention(org_uih, "上海联影医疗科技股份有限公司", 0)
+    p_ge, m_ge = _profile_and_mention(org_ge, "通用电气医疗系统贸易发展(上海)有限公司", 1)
+    p_oth, m_oth = _profile_and_mention(org_other, "某第三方代理商有限公司", 2)
+
+    profiles_stub = _FakeOrgProfiles(
+        [p_uih, p_ge, p_oth],
+        {
+            p_uih.profile_key: {src},
+            p_ge.profile_key: {src},
+            p_oth.profile_key: {src},
+        },
+        {
+            p_uih.profile_key: [m_uih],
+            p_ge.profile_key: [m_ge],
+            p_oth.profile_key: [m_oth],
+        },
+    )
+    handlers = routes(
+        _FactsMulti(fact_meta),
+        None,
+        admit=_recording_auth([]).prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=profiles_stub,
+    )
+    fn_sec = handlers["/internal/v1/data/get-organization-dossier"][1]
+    ctx = reqctx.Context(reqctx.Principal("u_w16e", "user"), "tnt_1", "cell", "interactive")
+    dl = time.monotonic() + 10.0
+
+    with reqctx.use(ctx):
+        r_uih = fn_sec({"org_id": org_uih, "section": "supplied_brands", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+        r_ge = fn_sec({"org_id": org_ge, "section": "supplied_brands", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+        r_oth = fn_sec({"org_id": org_other, "section": "supplied_brands", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, dl)
+
+    assert [b["brand"] for b in r_uih.payload["supplied_brands"]] == ["联影"]
+    assert [b["brand"] for b in r_ge.payload["supplied_brands"]] == ["GE"]
+    assert r_oth.payload["supplied_brands"] == []
+

@@ -1398,8 +1398,11 @@ func TestOrganizationDossierResolveSectionsAndLookup(t *testing.T) {
 
 	// 2. All 7 organization sections
 	regSec, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "registration", Basis: current, Limit: 20})
-	if err != nil || regSec.Status != "ok" || len(regSec.Items) != 1 || regSec.Items[0]["source_id"] != "registry-samr" {
+	if err != nil || regSec.Status != "ok" || len(regSec.Items) != 1 || regSec.Items[0]["name"] != "聚光科技(杭州)股份有限公司" {
 		t.Fatalf("registration ok failed: %+v err=%v", regSec, err)
+	}
+	if _, leaked := regSec.Items[0]["source_id"]; leaked {
+		t.Fatalf("registration section must not leak internal source_id, got %+v", regSec.Items[0])
 	}
 	unconfirmedObj := api.Object{ID: orgUnconfirmed, Type: "organization", InfoDomain: "INF-ORG"}
 	regNotConn, err := p.Section(ctx, api.SectionRequest{Object: unconfirmedObj, Section: "registration", Basis: current, Limit: 20})
@@ -1418,6 +1421,9 @@ func TestOrganizationDossierResolveSectionsAndLookup(t *testing.T) {
 	wonPage1, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: current, Limit: 1})
 	if err != nil || wonPage1.Status != "ok" || len(wonPage1.Items) != 1 || wonPage1.NextCursor != "1" {
 		t.Fatalf("won_history page 1 failed: %+v err=%v", wonPage1, err)
+	}
+	if _, leaked := wonPage1.Items[0]["source_id"]; leaked {
+		t.Fatalf("won_history section must not leak internal source_id, got %+v", wonPage1.Items[0])
 	}
 	wonFiltered, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: current, Limit: 20, Categories: []string{"CAT-VALVE"}})
 	if err != nil || wonFiltered.Status != "ok" || len(wonFiltered.Items) != 1 || wonFiltered.Items[0]["notice_id"] != ntc1 {

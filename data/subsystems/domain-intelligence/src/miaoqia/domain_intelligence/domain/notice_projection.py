@@ -672,6 +672,77 @@ def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
     return tuple(names)
 
 
+def collect_canonical_brands_from_parts(
+    *,
+    raw_brand_parts: list[str] | tuple[str, ...] = (),
+    item_names: list[str] | tuple[str, ...] = (),
+    raw_model_parts: list[str] | tuple[str, ...] = (),
+    is_medical: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Canonicalize Tier-A brands and Tier-C specs identically for notice projection and per-winner dossier isolation."""
+    brands_out: list[str] = []
+    seen_b: set[str] = set()
+    specs_out: list[str] = []
+    seen_s: set[str] = set()
+
+    def _push_brand(b: str) -> None:
+        if b and b not in seen_b:
+            seen_b.add(b)
+            brands_out.append(b)
+
+    for part in raw_brand_parts:
+        cls = _canon.classify_brand(part, is_medical=is_medical)
+        if cls.tier == "A" and cls.canonical:
+            _push_brand(cls.canonical)
+        elif cls.tier == "C":
+            for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
+                _push_brand(parent)
+            cleaned_c = _canon.normalize_brand(part, is_medical=is_medical)
+            if cleaned_c and cleaned_c not in seen_s:
+                seen_s.add(cleaned_c)
+                specs_out.append(cleaned_c)
+        elif isinstance(part, str) and part.strip().endswith(("公司", "厂")):
+            for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
+                _push_brand(parent)
+    for iname in item_names:
+        for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
+            _push_brand(parent)
+    for m_val in raw_model_parts:
+        for parent in _canon.extract_brands_from_text(m_val, is_medical=is_medical, strong_only=True):
+            _push_brand(parent)
+    if not is_medical and "富士施乐" in brands_out and "富士" in brands_out:
+        brands_out = [b for b in brands_out if b != "富士"]
+    return brands_out, specs_out
+
+
+def extract_awarded_item_brands(awarded_items: object, *, is_medical: bool = False) -> list[str]:
+    """Extract canonical Tier-A brands for a single bid_result's awarded_items list."""
+    if not isinstance(awarded_items, list) or not awarded_items:
+        return []
+    raw_brand_parts: list[str] = []
+    item_names: list[str] = []
+    raw_model_parts: list[str] = []
+    for item in awarded_items:
+        if not isinstance(item, dict):
+            continue
+        if iname := _text_value(item.get("name")):
+            item_names.append(iname)
+        if bval := _text_value(item.get("brand")):
+            raw_brand_parts.extend(_split_brands_safe(bval))
+        mfr_obj = item.get("manufacturer")
+        if isinstance(mfr_obj, dict) and isinstance(mfr_obj.get("name_raw"), str) and mfr_obj["name_raw"].strip():
+            raw_brand_parts.extend(_split_brands_safe(mfr_obj["name_raw"].strip()))
+        if mval := _text_value(item.get("model")):
+            raw_model_parts.append(mval)
+    brands_out, _ = collect_canonical_brands_from_parts(
+        raw_brand_parts=raw_brand_parts,
+        item_names=item_names,
+        raw_model_parts=raw_model_parts,
+        is_medical=is_medical,
+    )
+    return brands_out
+
+
 def _mask_org_names(text: str, org_names: tuple[str, ...]) -> str:
     if not text or not org_names:
         return text
@@ -956,25 +1027,16 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if masked_title.strip():
         for parent in _canon.extract_brands_from_text(masked_title, is_medical=is_medical, strong_only=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-    for part in raw_brand_parts:
-        cls = _canon.classify_brand(part, is_medical=is_medical)
-        if cls.tier == "A" and cls.canonical:
-            _add_bounded_unique(brands, seen_brands, brands_bytes, cls.canonical, max_item_bytes=512)
-        elif cls.tier == "C":
-            for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
-                _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-            cleaned_c = _canon.normalize_brand(part, is_medical=is_medical)
-            if cleaned_c:
-                _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, cleaned_c)
-        elif part.strip().endswith(("公司", "厂")):
-            for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
-                _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-    for iname in item_names:
-        for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
-            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
-    for m_val in raw_model_parts:
-        for parent in _canon.extract_brands_from_text(m_val, is_medical=is_medical, strong_only=True):
-            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    canon_brands, canon_specs = collect_canonical_brands_from_parts(
+        raw_brand_parts=raw_brand_parts,
+        item_names=item_names,
+        raw_model_parts=raw_model_parts,
+        is_medical=is_medical,
+    )
+    for parent in canon_brands:
+        _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for cleaned_c in canon_specs:
+        _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, cleaned_c)
     # Wave 16C: search_keywords and decision_brief remain searchable via query.text and NEVER enter brands.
     search_kw_values = [
         sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])

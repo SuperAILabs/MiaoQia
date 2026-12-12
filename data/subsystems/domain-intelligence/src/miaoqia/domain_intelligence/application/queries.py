@@ -27,6 +27,7 @@ from ..domain.notice_projection import (
     _cny_decimal,
     derive_project_effective_deadlines,
     effective_region_code,
+    extract_awarded_item_brands,
     extract_search_metadata_fields,
     has_junk_project_code,
     is_junk_project_code,
@@ -1132,6 +1133,7 @@ class Queries:
 
             br_meta: dict[str, dict] = {}
             notice_winner_count = 0
+            is_medical = "medical_equipment" in (extracted.get("categories") or ())
             raw_lots = fact.get("lots")
             if isinstance(raw_lots, list):
                 for l_idx, lot in enumerate(raw_lots):
@@ -1177,6 +1179,9 @@ class Queries:
                         }
                         if is_consortium:
                             entry_meta["consortium_member_count"] = max(len(cleaned_members), 2)
+                        br_brands = extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical)
+                        if br_brands:
+                            entry_meta["brands"] = br_brands
                         br_meta[f"{l_idx}:{b_idx}"] = entry_meta
                         if b_stage == "award" and b_rk != "framework_shortlist" and b_is_win is not False:
                             lot_win_entries.append((b_idx, entry_meta, price_cny))

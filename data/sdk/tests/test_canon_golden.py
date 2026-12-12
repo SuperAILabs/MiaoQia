@@ -484,3 +484,13 @@ def test_wave16c_prefix_aliases_dash_guard_and_ge_brand_context():
         got = normalize_procurement_category(None, title)
         assert got == expected_cat, title
         assert normalize_procurement_category(got, title) == expected_cat, title
+
+    # Wave 16E: packaged software / database titles with consulting_design tag (e.g. from agency name)
+    for sw_title in (
+        "浙江求是招标代理有限公司关于浙江工业大学2027年图书馆数据库资源采购项目-ACS等6个数据库采购任务中标(成交)结果公告",
+        "浙江致信招标代理有限公司关于浙江中医药大学软件正版化升级服务中标(成交)结果公告",
+        "浙江科佳工程咨询有限公司关于浙江海洋大学2026年校园软件正版化服务中标(成交)结果公告",
+    ):
+        got_sw = normalize_procurement_category(None, sw_title, ["consulting_design"])
+        assert got_sw == "goods", sw_title
+        assert normalize_procurement_category(got_sw, sw_title, ["consulting_design"]) == "goods", sw_title

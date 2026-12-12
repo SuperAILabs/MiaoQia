@@ -440,7 +440,7 @@ def normalize_procurement_category(
         return "goods"
     if cat in ("goods", "works", "services"):
         return cat
-    if is_pure_eng_svc or is_consulting_only_svc:
+    if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):
         return "services"
     if _WORKS_INFER_TITLE_RE.search(t_work):
         return "works"

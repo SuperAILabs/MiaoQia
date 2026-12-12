@@ -288,6 +288,19 @@ org_clean:
   - {id: oc_105, op: split_consortium, raw: "中国电力技术装备有限公司-物资供应部", expected: ["中国电力技术装备有限公司-物资供应部"]}
   - {id: oc_106, op: split_consortium, raw: "某市卫生健康委员会（某市疾病预防控制中心）", expected: ["某市卫生健康委员会(某市疾病预防控制中心)"]}
   - {id: oc_107, op: split_consortium, raw: "某省设计研究院有限公司（某分院）", expected: ["某省设计研究院有限公司(某分院)"]}
+  - {id: oc_108, raw: "中国铁路通信信号上海工程局集团有限公司(牵头人,统一社会", exp_clean: "中国铁路通信信号上海工程局集团有限公司", exp_key: "中国铁路通信信号上海工程局集团有限公司", exp_junk: false}
+  - {id: oc_109, raw: "中国铁建电气化局集团有限公司(牵头人,统一社会", exp_clean: "中国铁建电气化局集团有限公司", exp_key: "中国铁建电气化局集团有限公司", exp_junk: false}
+  - {id: oc_110, op: split_consortium, raw: "润建股份有限公司联合体公司:华信咨询设计研究院有限公司", expected: ["润建股份有限公司", "华信咨询设计研究院有限公司"]}
+  - {id: oc_111, op: split_consortium, raw: "深圳市养老服务发展促进会(联合体供应商:深圳国家高技术产业创新中心)", expected: ["深圳市养老服务发展促进会", "深圳国家高技术产业创新中心"]}
+  - {id: oc_112, raw: "浙江碧扬环境工程技术有限公司&浙江恒亚林业勘察设计有限责任公司联合体的资格能力条件:满足招标文件要求", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_113, raw: "浙江碧扬环境工程技术有限公司&浙江恒亚林业勘察设计有限责任公司联合体的项目负责人:韩翀", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_114, raw: "联合体烟台上菱电梯工程有限公司", exp_clean: "烟台上菱电梯工程有限公司", exp_key: "烟台上菱电梯工程有限公司", exp_junk: false}
+  - {id: oc_115, raw: "(牵头)中国电建集团山东电力建设第一工程有限公司", exp_clean: "中国电建集团山东电力建设第一工程有限公司", exp_key: "中国电建集团山东电力建设第一工程有限公司", exp_junk: false}
+  - {id: oc_116, op: split_consortium, raw: "烟台市建筑设计研究股份有限公司&上海东大建筑设计研究院(集团)有限公司", expected: ["烟台市建筑设计研究股份有限公司", "上海东大建筑设计研究院(集团)有限公司"]}
+  - {id: oc_117, op: split_consortium, raw: "Taylor & Francis", expected: ["Taylor & Francis"]}
+  - {id: oc_118, op: split_consortium, raw: "Cambridge University Press & Assessment", expected: ["Cambridge University Press & Assessment"]}
+  - {id: oc_119, raw: "长兴县人民医院医共体集团牵头医院", exp_clean: "长兴县人民医院医共体集团牵头医院", exp_key: "长兴县人民医院医共体集团牵头医院", exp_junk: false}
+  - {id: oc_120, raw: "联合体施工单位", exp_clean: "", exp_key: "", exp_junk: true}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

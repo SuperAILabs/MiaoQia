@@ -1345,6 +1345,24 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             payload["later_count"] = later_count
 
         if section == "supplied_brands":
+            def _has_per_winner_brands(fmeta: dict) -> bool:
+                br_map = fmeta.get("_bid_results_meta")
+                return isinstance(br_map, dict) and any(
+                    isinstance(v, dict) and bool(v.get("brands")) for v in br_map.values()
+                )
+
+            def _mention_brands(m, fmeta: dict, tender_brands_by_pp: dict[str, list[str]]) -> list[str] | tuple[str, ...]:
+                br_map = fmeta.get("_bid_results_meta")
+                fpath = getattr(m, "field_path", "") or ""
+                if isinstance(br_map, dict):
+                    if match := _BID_RESULT_PATH_RE.match(fpath):
+                        brm = br_map.get(f"{match.group(1)}:{match.group(2)}")
+                        if isinstance(brm, dict) and (brm_brands := brm.get("brands")):
+                            return brm_brands
+                    if int(fmeta.get("_notice_winner_count") or 0) > 1 and _has_per_winner_brands(fmeta):
+                        return ()
+                return fmeta.get("brands") or tender_brands_by_pp.get(fmeta.get("procurement_project_id") or "") or ()
+
             eligible_brand_mentions: list = []
             missing_brand_pp_ids: list[str] = []
             seen_missing_pp: set[str] = set()
@@ -1353,7 +1371,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 if m.role in _WON_HISTORY_ROLES and not _is_confirmed_win_mention(m, fmeta):
                     continue
                 eligible_brand_mentions.append(m)
-                if not (fmeta.get("brands") or ()):
+                if not _mention_brands(m, fmeta, {}) and not (
+                    int(fmeta.get("_notice_winner_count") or 0) > 1 and _has_per_winner_brands(fmeta)
+                ):
                     pp_id = fmeta.get("procurement_project_id")
                     if isinstance(pp_id, str) and pp_id and pp_id not in seen_missing_pp:
                         seen_missing_pp.add(pp_id)
@@ -1372,7 +1392,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             for m in eligible_brand_mentions:
                 fmeta = fact_map[m.fact_id]
                 latest_ts = fmeta.get("published_at") or _isoformat_utc(m.observed_at)
-                eff_brands = fmeta.get("brands") or pp_tender_brands.get(fmeta.get("procurement_project_id") or "") or ()
+                eff_brands = _mention_brands(m, fmeta, pp_tender_brands)
                 for brand in eff_brands:
                     if (m.fact_id, brand) in seen_notice_brand:
                         continue

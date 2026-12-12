@@ -2884,6 +2884,19 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 	if got := normalizeProcurementCategory("", "浙江致信招标代理有限公司关于浙江中医药大学软件正版化升级服务中标(成交)结果公告", nil); got != "goods" {
 		t.Fatalf("expected missing-cat packaged software upgrade -> goods, got %q", got)
 	}
+	for _, swTitle := range []string{
+		"浙江求是招标代理有限公司关于浙江工业大学2027年图书馆数据库资源采购项目-ACS等6个数据库采购任务中标(成交)结果公告",
+		"浙江致信招标代理有限公司关于浙江中医药大学软件正版化升级服务中标(成交)结果公告",
+		"浙江科佳工程咨询有限公司关于浙江海洋大学2026年校园软件正版化服务中标(成交)结果公告",
+	} {
+		got := normalizeProcurementCategory("", swTitle, []string{"consulting_design"})
+		if got != "goods" {
+			t.Fatalf("Wave 16E packaged sw + consulting_design (%q) = %q, want goods", swTitle, got)
+		}
+		if idem := normalizeProcurementCategory(got, swTitle, []string{"consulting_design"}); idem != got {
+			t.Fatalf("Wave 16E idempotence (%q) = %q, want %q", swTitle, idem, got)
+		}
+	}
 	if got := normalizeProcurementCategory("", "浙江求是招标代理有限公司关于浙江省公安厅（本级）浙江公安浙警智治操作系统--超级搜图整合项目中标结果公告", nil); got != "services" {
 		t.Fatalf("expected integration project -> services, got %q", got)
 	}

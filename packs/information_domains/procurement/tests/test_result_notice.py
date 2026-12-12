@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.16"
+    assert ex.version == "0.2.17"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.16"
+    assert ex.version == "0.2.17"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -1773,3 +1773,53 @@ def test_wave16a5_shanghai_inline_awards_candidates_and_china_tower_blocks():
     assert len(br_e) == 2
     assert br_e[0]["price"]["value"] == "150" and br_e[0]["price_kind"] == "unit"
     assert br_e[1]["price"]["value"] == "160" and br_e[1]["price_kind"] == "unit"
+
+
+def test_wave16e_multi_winner_zcy_awarded_items_brand_model_matching():
+    """Wave 16E: ZCY multi-winner single-lot goods tables attach each brand/model strictly to its matching winner."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    html = """
+    <h1>广西壮族自治区公共资源交易中心关于2025-2026年度广西大型医用设备（X射线计算机体层摄影设备）集中采购（GXZC2026-G1-001002-JYZX）中标结果公告</h1>
+    <p>一、项目编号：GXZC2026-G1-001002-JYZX</p>
+    <p>二、项目名称：2025-2026年度广西大型医用设备（X射线计算机体层摄影设备）集中采购</p>
+    <p>三、中标（成交）信息</p>
+    <table>
+      <tr><th>序号</th><th>中标（成交）金额(元)</th><th>中标供应商名称</th><th>中标供应商地址</th></tr>
+      <tr><td>1</td><td>单价：24700000（元），总价：98800000（元）</td><td>上海联影医疗科技股份有限公司</td><td>上海市嘉定区</td></tr>
+      <tr><td>2</td><td>单价：22300000（元），总价：66900000（元）</td><td>东软医疗系统股份有限公司</td><td>沈阳市浑南区</td></tr>
+      <tr><td>3</td><td>单价：16950000（元），总价：67800000（元）</td><td>通用电气医疗系统贸易发展(上海)有限公司</td><td>上海市浦东新区</td></tr>
+      <tr><td>4</td><td>单价：16980000（元），总价：33960000（元）</td><td>飞利浦(中国)投资有限公司</td><td>上海市静安区</td></tr>
+      <tr><td>5</td><td>单价：15775000（元），总价：31550000（元）</td><td>西门子医疗系统有限公司</td><td>上海市浦东新区</td></tr>
+    </table>
+    <p>四、主要标的信息</p>
+    <table>
+      <tr><th>序号</th><th>标项名称</th><th>标的名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价(元)</th></tr>
+      <tr><td>1</td><td>X射线计算机体层摄影设备（分标1）</td><td>X射线计算机体层摄影设备</td><td>联影</td><td>uCT SiriuX</td><td>4</td><td>24700000</td></tr>
+      <tr><td>2</td><td>X射线计算机体层摄影设备（分标2）</td><td>X射线计算机体层摄影设备</td><td>东软医疗</td><td>NeuViz 1024</td><td>3</td><td>22300000</td></tr>
+      <tr><td>3</td><td>X射线计算机体层摄影设备（分标3）</td><td>X射线计算机体层摄影设备</td><td>GE医疗</td><td>Revolution Apex Expert</td><td>4</td><td>16950000</td></tr>
+      <tr><td>4</td><td>X射线计算机体层摄影设备（分标4）</td><td>X射线计算机体层摄影设备</td><td>飞利浦（PHILIPS）</td><td>Spectral CT Plus</td><td>2</td><td>16980000</td></tr>
+      <tr><td>5</td><td>X射线计算机体层摄影设备（分标5）</td><td>X射线计算机体层摄影设备</td><td>西门子</td><td>SOMATOM Force</td><td>2</td><td>15775000</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "h" * 26))
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=procurement_validate)
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+    brs = res.facts[0]["lots"][0]["bid_results"]
+    assert len(brs) == 5
+    got = {
+        b["bidder"]["name_raw"]: (b["awarded_items"][0]["brand"]["value"], b["awarded_items"][0]["model"]["value"])
+        for b in brs
+    }
+    assert got == {
+        "上海联影医疗科技股份有限公司": ("联影", "uCT SiriuX"),
+        "东软医疗系统股份有限公司": ("东软医疗", "NeuViz 1024"),
+        "通用电气医疗系统贸易发展(上海)有限公司": ("GE医疗", "Revolution Apex Expert"),
+        "飞利浦(中国)投资有限公司": ("飞利浦（PHILIPS）", "Spectral CT Plus"),
+        "西门子医疗系统有限公司": ("西门子", "SOMATOM Force"),
+    }
