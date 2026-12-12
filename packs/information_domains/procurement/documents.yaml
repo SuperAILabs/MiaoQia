@@ -252,3 +252,7 @@ documents:
     live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.jiangsu_epoint:china_tower_cg_html
+  - source_id: qilu-hospital
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.wave16_portals:qilu_hospital_html

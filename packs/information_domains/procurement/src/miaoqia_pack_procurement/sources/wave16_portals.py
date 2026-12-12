@@ -691,7 +691,131 @@ class ChinaPostCg:
         return self._extract_body(checked_html(raw.decode("utf-8")))
 
 
+_QILU_DETAIL_PATH_RE = re.compile(r"^/info/1674/(?P<notice_id>[0-9]{1,12})\.htm$")
+_QILU_LIST_DATE_RE = re.compile(r"^\s*(?P<d>\d{1,2})\s*/\s*(?P<m>\d{1,2})\s+(?P<y>20\d{2})\b")
+_QILU_DETAIL_DATE_RE = re.compile(
+    r"(?:日期|发布(?:日期|时间)|时间)\s*[：:]?\s*(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)"
+)
+
+
+class QiluHospital:
+    """山东大学齐鲁医院招标采购信息网（WebPlus 静态列表与 VSB 正文）。"""
+
+    source_id = "qilu-hospital"
+    origin = "https://www.qiluhospital.com"
+    contract_version = 2
+    windowed = False
+    page_size = 10
+    channels = ("zbcg",)
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        if channel != "zbcg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        if type(page) is not int or page != 1:
+            raise ValueError(f"unsupported page {page!r} for {self.source_id}")
+        return FetchRequest("GET", f"{self.origin}/xxgkx/zbcg.htm")
+
+    def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
+        if channel != "zbcg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        address = require_official(self.origin, response)
+        if address.path != "/xxgkx/zbcg.htm" or address.query or address.fragment:
+            raise ValueError(f"response outside {self.source_id} listing route")
+        doc = response_html(response)
+        refs: dict[str, DetailRef] = {}
+        for anchor in doc.xpath("//a[@href]"):
+            resolved = official_url(self.origin, response.url, anchor.get("href") or "")
+            if resolved is None or resolved.query or resolved.fragment:
+                continue
+            match = _QILU_DETAIL_PATH_RE.fullmatch(resolved.path)
+            if match is None:
+                continue
+            notice_id = match.group("notice_id")
+            raw_text = visible_text(anchor).strip()
+            published: date | None = None
+            title = ""
+            if m_date := _QILU_LIST_DATE_RE.match(raw_text):
+                try:
+                    published = date(int(m_date.group("y")), int(m_date.group("m")), int(m_date.group("d")))
+                except ValueError:
+                    published = None
+                title = re.sub(r"\s+", " ", raw_text[m_date.end():]).strip()
+            else:
+                title = re.sub(r"\s+", " ", (anchor.get("title") or raw_text)).strip()
+                for li in anchor.xpath("ancestor::li[1]"):
+                    li_text = visible_text(li).strip()
+                    if m_li := _QILU_LIST_DATE_RE.search(li_text):
+                        try:
+                            published = date(int(m_li.group("y")), int(m_li.group("m")), int(m_li.group("d")))
+                        except ValueError:
+                            published = None
+                    if published is None:
+                        published = publication_date(li_text)
+                    break
+            if published is None or not title:
+                raise ValueError(f"invalid {self.source_id} announcement row")
+            refs.setdefault(notice_id, DetailRef(notice_id, resolved.geturl(), published, title))
+        if not refs:
+            raise ValueError(f"no announcement links recognized on {self.source_id}")
+        return ListPage(tuple(refs.values()), False, coverage_gap="homepage_current_window")
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        if channel != "zbcg":
+            raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
+        resolved = official_url(self.origin, self.origin, ref.source_url)
+        if resolved is None or resolved.query or resolved.fragment:
+            raise ValueError(f"invalid {self.source_id} detail reference")
+        match = _QILU_DETAIL_PATH_RE.fullmatch(resolved.path)
+        if match is None or match.group("notice_id") != ref.source_key:
+            raise ValueError(f"invalid {self.source_id} detail key")
+        return (DetailFetch(ref.source_key, FetchRequest("GET", resolved.geturl())),)
+
+    @classmethod
+    def _extract_body(cls, doc: HtmlElement) -> str:
+        nodes = doc.xpath(
+            "//div[@id='vsb_content'] | //div[contains(concat(' ', normalize-space(@class), ' '), ' v_news_content ')]"
+        )
+        body = next((n for n in nodes if visible_text(n).strip()), None)
+        if body is None:
+            raise ValueError(f"missing {cls.source_id} notice content container")
+        for unwanted in list(body.xpath(".//script | .//style | .//iframe | .//title")):
+            parent = unwanted.getparent()
+            if parent is not None:
+                parent.remove(unwanted)
+        body_text = visible_text(body).strip()
+        if not body_text:
+            raise ValueError(f"empty {cls.source_id} notice content")
+        heading = next((visible_text(h).strip() for h in doc.xpath("//h1") if visible_text(h).strip()), "")
+        if not heading:
+            heading = next(
+                (visible_text(h).strip() for h in doc.xpath("//h2") if len(visible_text(h).strip()) > 6),
+                "",
+            )
+        if not heading:
+            raise ValueError(f"missing {cls.source_id} notice title")
+        pub_html = ""
+        if "发布时间" not in body_text:
+            for node in doc.xpath("//*[contains(@class,'date') or contains(@class,'time') or contains(@class,'info')]"):
+                if m := _QILU_DETAIL_DATE_RE.search(visible_text(node)):
+                    pub_html = f"<p>发布时间：{escape(m.group(1))}</p>"
+                    break
+        return (
+            f"<html><body><article><h1>{escape(heading)}</h1>"
+            f"{pub_html}{serialize(body, with_tail=False)}</article></body></html>"
+        )
+
+    def check_detail(self, response: FetchResponse) -> None:
+        address = require_official(self.origin, response)
+        if address.query or address.fragment or _QILU_DETAIL_PATH_RE.fullmatch(address.path) is None:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._extract_body(response_html(response))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._extract_body(checked_html(raw.decode("utf-8")))
+
+
 shanghai_ggzy_html = ShanghaiGgzy().to_html
 sjtu_cg_html = SjtuCg().to_html
 sysu_cg_html = SysuCg().to_html
 china_post_cg_html = ChinaPostCg().to_html
+qilu_hospital_html = QiluHospital().to_html

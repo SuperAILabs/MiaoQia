@@ -820,3 +820,34 @@ def test_hubei_candidate_and_award_channels_and_object_adapter():
     aw_detail = _response(aw_fetch.request.url, json.dumps({"object": {"guid": UUID, "bulletinName": "湖北中标结果", "bulletinContent": "<p>中标人：湖北建工</p>"}}), "application/json")
     handler.check_detail(aw_detail)
     assert "中标人：湖北建工" in hubei_works_html(aw_detail.body)
+
+
+def test_wave17d_jiangxi_gp_contracts_and_heading_normalization():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.normalize import html_to_document
+    from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+
+    handler = JiangxiAnnouncements()
+    assert {"gp-tenders", "gp-awards", "gp-contracts"} <= set(handler.channels)
+    req = handler.list_request("gp-contracts", WINDOW, 1)
+    assert json.loads(req.json_body)["condition"][0]["equal"] == "002006006"
+    path = f"/jyxx/002006/002006006/20261118/{UUID}.html"
+    row = {"title": "[JX-2026-01]某矿山生态修复项目", "infoid": UUID, "categorynum": "002006006", "linkurl": path, "webdate": "2026-11-18"}
+    resp = _response(req.url, json.dumps({"result": {"totalcount": 1, "records": [row]}}), "application/json")
+    (ref,) = handler.parse_list("gp-contracts", resp).refs
+    raw = (
+        f'<a id="viewGuid" value="cms_002006006_{UUID}"></a>'
+        '<div class="container"><div class="content"><p class="title">[JX-2026-01]某矿山生态修复项目</p>'
+        '<div class="text"><p>合同编号：HT-001</p><p>采购人（甲方）：定南县自然资源局</p>'
+        '<p>供应商（乙方）：中建岩土地质工程（深圳）有限公司</p><p>合同金额：1250000.00元</p></div></div></div>'
+    )
+    handler.check_detail(_response(ref.source_url, raw))
+    cleaned = jiangxi_works_html(raw.encode("utf-8"))
+    assert "<h1>[JX-2026-01]某矿山生态修复项目合同公告</h1>" in cleaned
+    doc = Document(html_to_document(cleaned, "snp_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+    ext = ContractNoticeExtractor()
+    assert ext.applies(doc, {}) is True
+    res = ext.extract(doc, ExtractionContext(doc, f"{ext.id}@{ext.version}"))
+    assert len(res.facts) == 1
+    assert res.facts[0]["contract"]["supplier"]["name_raw"] == "中建岩土地质工程（深圳）有限公司"
+    assert res.facts[0]["contract"]["amount"]["value"] == "1250000"

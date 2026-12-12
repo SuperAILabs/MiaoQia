@@ -21,6 +21,7 @@ from miaoqia.acquisition.api.handlers import (
     OffsetPage, SourceBlocked, Window,
 )
 
+from ..extractors.notice_title import classify_title_text
 from .ccgp_http import checked_html, official_url, publication_date, require_official, response_html, visible_text
 from . import DiscoveryOnly, html_text
 from .html_boards import CONTENT_CLASS, HtmlNoticeBoard
@@ -558,16 +559,43 @@ class JiangxiAnnouncements(_VerifiedEpointWorks):
         "homepage-trade-announcements": "002001001",
         "construction-candidates": "002001004",
         "construction-awards": "002001005",
+        "gp-tenders": "002006001",
+        "gp-awards": "002006004",
+        "gp-contracts": "002006006",
     }
     channels = tuple(channel_categories)
     windowed = True
     ordered = False
     page_size = 10
     category = "002001001"
-    detail_path = re.compile(rf"/jyxx/002001/(?P<category>00200100(?:1|4|5))/20\d{{6}}/(?P<notice_id>{_UUID})\.html")
+    detail_path = re.compile(
+        rf"/jyxx/00200(?:1|6)/(?P<category>00200(?:100(?:1|4|5)|600(?:1|4|6)))/20\d{{6}}/(?P<notice_id>{_UUID})\.html"
+    )
     article_xpath = "//div[@class='container']/div[@class='content']"
     heading_xpath = "./p[@class='title']"
     body_xpath = "./div[@class='text']"
+
+    @classmethod
+    def _announcement(cls, root: HtmlElement) -> str:
+        articles = root.xpath(cls.article_xpath)
+        if len(articles) != 1:
+            raise ValueError("construction announcement container missing or ambiguous")
+        headings = articles[0].xpath(cls.heading_xpath)
+        bodies = articles[0].xpath(cls.body_xpath)
+        if (
+            len(headings) != 1
+            or not visible_text(headings[0])
+            or len(bodies) != 1
+            or not any(text.strip() for text in bodies[0].xpath(".//text()[not(ancestor::script or ancestor::style)]"))
+        ):
+            raise ValueError("construction announcement heading or body missing")
+        raw_head = visible_text(headings[0]).strip()
+        if classify_title_text(raw_head) is None and any(
+            str(v).startswith("cms_002006006_") for v in root.xpath("//a[@id='viewGuid']/@value")
+        ):
+            if classify_title_text(f"{raw_head}合同公告") is not None:
+                return f"<html><body><h1>{escape(raw_head)}合同公告</h1>{serialize(bodies[0], with_tail=False)}</body></html>"
+        return "<html><body>" + "".join(serialize(node, with_tail=False) for node in (*headings, *bodies)) + "</body></html>"
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         if channel not in self.channel_categories or type(page) is not int or page < 1:

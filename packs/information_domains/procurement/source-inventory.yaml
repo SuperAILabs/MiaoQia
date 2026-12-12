@@ -600,3 +600,11 @@ sources:
   readiness: capability_verified
   owner: 数据负责人
   priority: P0
+- source_id: qilu-hospital
+  name: 山东大学齐鲁医院-招标采购
+  base_url: https://www.qiluhospital.com/xxgkx/zbcg.htm
+  reference_access_mode: public
+  reference_enabled: true
+  readiness: capability_verified
+  owner: 数据负责人
+  priority: P0

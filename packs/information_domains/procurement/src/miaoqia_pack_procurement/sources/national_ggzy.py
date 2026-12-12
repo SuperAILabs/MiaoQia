@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date
 
 from miaoqia.acquisition.api.handlers import (DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage,
@@ -23,25 +24,47 @@ DETAIL_PREFIX = "/information/deal/html/a/"
 CAPTCHA, REFINE = 829, 804
 RESULT_CAP = 1000
 DETAIL_METADATA_ONLY = "national_detail_metadata_only"
+_PROVINCE_CODE_RE = re.compile(r"^[1-6]\d0000$")
 log = logging.getLogger(__name__)
 
 
 class NationalPublicResources:
     source_id = "national-public-resources"
-    channels = ("2:01", "1:01:0104", "1:02:0202", "1:02:0201")
+    channels = (
+        "2:01",
+        "1:01:0104",
+        "1:02:0202",
+        "1:02:0201",
+        "1:01:0101:370000",
+        "1:01:0104:370000",
+        "1:01:0101:130000",
+        "1:01:0104:130000",
+        "1:02:0202:130000",
+        "1:01:0104:350000",
+        "1:02:0202:350000",
+        "1:01:0104:440000",
+        "1:02:0202:440000",
+        "1:01:0104:320000",
+        "1:02:0202:320000",
+        "1:01:0104:110000",
+    )
     windowed = True
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         parts = channel.split(":")
-        if len(parts) not in (2, 3) or any(not p for p in parts):
+        if len(parts) not in (2, 3, 4) or any(not p for p in parts):
             raise ValueError(f"invalid national channel {channel!r}")
         source, classify = parts[0], parts[1]
         form: list[tuple[str, str]] = [
             ("SOURCE_TYPE", source), ("DEAL_TIME", "06"), ("TIMEBEGIN", window.since.isoformat()),
             ("TIMEEND", window.until.isoformat()), ("DEAL_CLASSIFY", classify), ("PAGENUMBER", str(page)),
         ]
-        if len(parts) == 3:
+        if len(parts) >= 3:
             form.append(("DEAL_STAGE", parts[2]))
+        if len(parts) == 4:
+            if _PROVINCE_CODE_RE.fullmatch(parts[3]) is None:
+                raise ValueError(f"invalid national province code in channel {channel!r}")
+            form.append(("DEAL_PROVINCE", parts[3]))
         return FetchRequest("POST", LIST_URL, form=tuple(form),
                             headers=(("Referer", f"{BASE}/deal/dealList.html"),))
 

@@ -111,7 +111,7 @@ portals:
     verticals: [construction_epc, general_goods_services]
     primary_domain: www.cotenders.cn
     alt_domains: []
-    status: active
+    status: staged
     linked_source_id: cotenders-news
     tech:
       engine_family: custom_json
@@ -119,14 +119,14 @@ portals:
       channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
       endpoints: { home_url: "https://www.cotenders.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
     probes:
-      last_probed_at: "2026-11-20"
-      local_mac_result: "75 historical items verified"
+      last_probed_at: "2026-12-12"
+      local_mac_result: "colType 1..8 probed 2026-12-12: newest procurement notice 2026-06-09 (dormant)"
       cn_vps_result: "active_on_prod"
       detail_verified: true
-      blocker_reason: null
-      recheck_after: null
+      blocker_reason: "portal_dormant_since_2026_06_09"
+      recheck_after: "2027-03-01"
     priority: P2
-    notes: "既有在采三方电子交易平台。"
+    notes: "colType 1..8 实测最新采购公告停留在 2026-06-09（新闻资讯停留在 2026-07-22），长期无新增；已降级为 staged 停止无效轮询，保留历史库容并定期复核。"
 
   - portal_id: agg-m2-bid
     name: 广材网 M2 招采商机

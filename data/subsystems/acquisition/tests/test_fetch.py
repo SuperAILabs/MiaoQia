@@ -387,7 +387,7 @@ def test_repository_declarations_load():
         "anhui-ggzy-construction", "anhui-government-procurement-spa", "national-public-resources",
         "bfjsjt-tender", "cncecyc-ywgg1gc", "crccep-bidding-mat", "chongqing-ggzy-trade-014",
         "hefei-ggzy-engineer",
-        "cotenders-news", "hunan-government-procurement",
+        "hunan-government-procurement",
         "xuzhou-ggzy", "ygcgfwpt-transaction",
         "suzhou-ggzy-trade", "js-218-206-153-6-trade", "henan-government-procurement-home",
         "tibet-government-procurement-home", "hubei-ggzy-construction", "shanxi-prec", "xinjiang-ggzy-construction",
@@ -401,7 +401,7 @@ def test_repository_declarations_load():
         "shenzhen-ggzy", "beijing-ccgp", "fudan-cggg", "nanjing-ggzy",
         "guangzhou-ggzy", "yantai-ggzy", "zhangzhou-ggzy", "sanming-ggzy", "wuhan-ggzy",
         "hebei-ccgp", "zhejiang-ggzy", "dalian-ggzy", "guangxi-ggzy", "shanghai-ggzy",
-        "sjtu-cg", "china-tower-cg",
+        "sjtu-cg", "china-tower-cg", "qilu-hospital",
     }
     assert declared["anhui-government-procurement-spa"].access.min_interval_seconds >= 10
 

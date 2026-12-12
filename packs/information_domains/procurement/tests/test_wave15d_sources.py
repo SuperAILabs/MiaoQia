@@ -179,7 +179,7 @@ def test_wave15d_region_fallback_and_thin_province_backfill_config():
     raw_sources = yaml.safe_load((REPO / "packs/information_domains/procurement/sources.yaml").read_text(encoding="utf-8"))
     by_id = {s["source_id"]: s for s in raw_sources["sources"]}
     assert by_id["hebei-ccgp"]["admission"] == "active"
-    assert by_id["hebei-ccgp"]["schedule"]["backfill_max_pages"] == 10
+    assert by_id["hebei-ccgp"]["schedule"]["backfill_max_pages"] == 25
     assert by_id["zhejiang-ggzy"]["admission"] == "active"
     assert by_id["zhejiang-ggzy"]["schedule"]["backfill_max_pages"] == 20
     for sid, min_backfill in (

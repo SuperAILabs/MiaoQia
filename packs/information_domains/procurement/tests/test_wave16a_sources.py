@@ -523,3 +523,99 @@ def test_wave16a6_shanghai_contract_stage_suffix():
     out2 = shanghai_ggzy_html(sh_ctr_plain_html)
     assert "<h1>某实验室仪器采购协议合同公告</h1>" in out2
     assert classify_title_text("某实验室仪器采购协议合同公告") == "contract"
+
+
+def test_wave17d_yantai_sanming_channels_and_qilu_hospital():
+    from pathlib import Path
+    from miaoqia.acquisition.application import sources
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.normalize import html_to_document
+    from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.sources.jiangsu_epoint import YantaiGgzy, yantai_ggzy_html
+    from miaoqia_pack_procurement.sources.soe_and_north_html import SanmingGgzy
+    from miaoqia_pack_procurement.sources.wave16_portals import QiluHospital, qilu_hospital_html
+
+    # 1. Yantai expanded works channels & stage heading normalization
+    yt = YantaiGgzy()
+    assert {"works-amendments", "works-candidates", "works-awards", "works-contracts"} <= set(yt.channels)
+    yt_ctr_html = """<html><body>
+      <a id="viewGuid" value="cms_003001012_11111111-2222-4333-8444-555555555555"></a>
+      <div class="com-detail-content">
+        <h2>烟台双菱消费电子新材料项目场地平整工程</h2>
+        <div class="txt-content">
+          <p>合同及履约</p>
+          <p>项目编号：E3706002318009263</p>
+          <p>采购人：烟台黄渤海新区重点项目推进中心</p>
+          <p>供应商（乙方）：山东建筑安装集团有限公司</p>
+          <p>合同金额：268万元</p>
+        </div>
+      </div>
+    </body></html>""".encode("utf-8")
+    yt_cleaned = yantai_ggzy_html(yt_ctr_html)
+    assert "<h1>烟台双菱消费电子新材料项目场地平整工程合同公告</h1>" in yt_cleaned
+    yt_doc = Document(html_to_document(yt_cleaned, "snp_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+    c_ext = ContractNoticeExtractor()
+    assert c_ext.applies(yt_doc, {}) is True
+    c_res = c_ext.extract(yt_doc, ExtractionContext(yt_doc, f"{c_ext.id}@{c_ext.version}"))
+    assert c_res.facts[0]["contract"]["amount"]["value"] == "2680000"
+
+    # 2. Sanming expanded channels
+    sm = SanmingGgzy()
+    assert {"gp-tenders", "gp-amendments", "gp-awards", "works-tenders", "works-candidates", "works-awards"} <= set(sm.channels)
+    assert sm.list_request("works-candidates", WIN, 1).url == "https://smggzy.sm.gov.cn/smwz/jyxx/022001/022001004/"
+
+    # 3. Qilu Hospital active registration, list/detail parsing & extraction
+    packs_dir = Path(__file__).resolve().parents[3]
+    catalog = sources.catalog(packs_dir)
+    assert catalog["qilu-hospital"].admission == "active"
+    assert catalog["cotenders-news"].admission == "staged"
+
+    qh = QiluHospital()
+    req = qh.list_request("zbcg", WIN, 1)
+    assert req.url == "https://www.qiluhospital.com/xxgkx/zbcg.htm"
+    with pytest.raises(ValueError, match="unsupported page"):
+        qh.list_request("zbcg", WIN, 2)
+
+    list_html = """<html><body><ul>
+      <li><a href="../info/1674/403581.htm">10 /12 2026 \n 山东大学齐鲁医院医院智能体平台成交公告</a></li>
+      <li><a href="../info/1674/403501.htm">09 /12 2026 山东大学齐鲁医院医疗设备采购磋商公告</a></li>
+      <li><a href="../other/ignore.htm">无关链接</a></li>
+    </ul></body></html>""".encode("utf-8")
+    page = qh.parse_list("zbcg", FetchResponse(200, "text/html", list_html, req.url))
+    assert len(page.refs) == 2
+    ref0 = page.refs[0]
+    assert ref0.source_key == "403581"
+    assert ref0.source_url == "https://www.qiluhospital.com/info/1674/403581.htm"
+    assert ref0.published == date(2026, 12, 10)
+    assert ref0.title == "山东大学齐鲁医院医院智能体平台成交公告"
+    (df,) = qh.detail_fetches("zbcg", ref0)
+    assert df.request.url == ref0.source_url
+
+    detail_html = """<html><body>
+      <div class="header"><h1>山东大学齐鲁医院医院智能体平台成交公告</h1><span class="date">日期：2026-12-10</span></div>
+      <div id="vsb_content">
+        <script>bad()</script>
+        <p>一、项目编号：HYHA2026-3362</p>
+        <p>二、项目名称：山东大学齐鲁医院医院智能体平台</p>
+        <p>三、中标（成交）信息</p>
+        <p>供应商名称：济南鑫志友健康科技有限公司</p>
+        <p>中标（成交）金额：145.6万元</p>
+        <p>采购人信息：名称：山东大学齐鲁医院</p>
+      </div>
+    </body></html>""".encode("utf-8")
+    qh.check_detail(FetchResponse(200, "text/html", detail_html, df.request.url))
+    cleaned_q = qilu_hospital_html(detail_html)
+    assert "<script>" not in cleaned_q
+    assert "发布时间：2026-12-10" in cleaned_q
+    q_doc = Document(html_to_document(cleaned_q, "snp_01JAAAAAAAAAAAAAAAAAAAAAAA"))
+    r_ext = ResultNoticeExtractor()
+    assert r_ext.applies(q_doc, {}) is True
+    r_res = r_ext.extract(q_doc, ExtractionContext(q_doc, f"{r_ext.id}@{r_ext.version}"))
+    assert len(r_res.facts) == 1
+    assert r_res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "济南鑫志友健康科技有限公司"
+
+    with pytest.raises(ValueError):
+        qh.check_detail(FetchResponse(200, "text/html", detail_html, "https://www.qiluhospital.com/xxgkx/zbcg.htm"))
+    with pytest.raises(ValueError, match="content container"):
+        qilu_hospital_html(b"<html><body><h1>empty</h1></body></html>")

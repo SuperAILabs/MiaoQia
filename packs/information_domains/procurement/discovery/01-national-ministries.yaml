@@ -582,3 +582,33 @@ portals:
       recheck_after: null
     priority: P3
     notes: "中科院科研采购待探空位。"
+
+  - portal_id: hosp-qilu-sdu
+    name: 山东大学齐鲁医院招标采购信息网
+    tier: L1_national_university
+    track: pharma_med
+    region: { province_code: "370000", province_name: 山东省, city_name: 济南市, economic_zone: national }
+    verticals: [medical_equipment, pharma_consumables, it_security, general_goods_services]
+    primary_domain: www.qiluhospital.com
+    alt_domains: []
+    status: active
+    linked_source_id: qilu-hospital
+    tech:
+      engine_family: webplus_sudy
+      access_mode: homepage_html
+      channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: true }
+      endpoints:
+        home_url: https://www.qiluhospital.com/
+        list_url: https://www.qiluhospital.com/xxgkx/zbcg.htm
+        list_method: GET
+        detail_url_pattern: "https://www.qiluhospital.com/info/1674/{id}.htm"
+        sample_detail_url: https://www.qiluhospital.com/info/1674/403581.htm
+    probes:
+      last_probed_at: "2026-12-12"
+      local_mac_result: "HTTP 200 /xxgkx/zbcg.htm (10 links) + /info/1674/403581.htm (799 chars vsb_content)"
+      cn_vps_result: null
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
+    priority: P1
+    notes: "顶级三甲医院直采源，无 WAF 拦阻，静态 HTML 直接返回招标/成交/更正/终止正文。"

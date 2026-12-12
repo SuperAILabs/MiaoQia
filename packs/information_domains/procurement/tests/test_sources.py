@@ -99,12 +99,14 @@ def test_anhui_ccgp_list_and_detail():
 
 def test_national_list_and_detail():
     h = NationalPublicResources()
-    assert h.windowed and h.channels == ("2:01", "1:01:0104", "1:02:0202", "1:02:0201")
+    assert h.windowed and h.channels[:4] == ("2:01", "1:01:0104", "1:02:0202", "1:02:0201")
+    assert "1:01:0101:370000" in h.channels and "1:02:0202:440000" in h.channels
     req = h.list_request("2:01", TODAY, 1)
     assert req.method == "POST" and req.url == "https://www.ggzy.gov.cn/information/pubTradingInfo/getTradList"
     form = dict(req.form)
     assert form["SOURCE_TYPE"] == "2" and form["TIMEBEGIN"] == form["TIMEEND"] == "2026-11-11"
     assert "DEAL_STAGE" not in form
+    assert "DEAL_PROVINCE" not in form
 
     for chan, src, cls, stage in (
         ("1:01:0104", "1", "01", "0104"),
@@ -114,6 +116,12 @@ def test_national_list_and_detail():
         sreq = h.list_request(chan, TODAY, 2)
         sform = dict(sreq.form)
         assert (sform["SOURCE_TYPE"], sform["DEAL_CLASSIFY"], sform["DEAL_STAGE"], sform["PAGENUMBER"]) == (src, cls, stage, "2")
+
+    preq = h.list_request("1:02:0202:350000", TODAY, 1)
+    pform = dict(preq.form)
+    assert (pform["SOURCE_TYPE"], pform["DEAL_CLASSIFY"], pform["DEAL_STAGE"], pform["DEAL_PROVINCE"]) == ("1", "02", "0202", "350000")
+    with pytest.raises(ValueError, match="province code"):
+        h.list_request("1:01:0101:999999", TODAY, 1)
 
     page = h.parse_list("2:01", response("national_list_central.json", "application/json"))
     assert len(page.refs) == 20 and page.has_next

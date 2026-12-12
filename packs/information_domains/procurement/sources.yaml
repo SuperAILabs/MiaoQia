@@ -15,7 +15,7 @@ sources:
   - source_id: national-public-resources
     handler: miaoqia_pack_procurement.sources.national_ggzy:NationalPublicResources
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 60, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 60, lookback_days: 1, max_pages: 5}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
   - source_id: cncecyc-ywgg1gc
     admission: active
     handler: miaoqia_pack_procurement.sources.html_boards:ChemicalEngineeringBoard
@@ -149,7 +149,8 @@ sources:
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 1, backfill_max_pages: 1}
   - source_id: cotenders-news
-    admission: active
+    # Portal dormant since 2026-06-09 (colType 1..8 verified 2026-12-12).
+    admission: staged
     handler: miaoqia_pack_procurement.sources.trade_api:CotendersNews
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 12}
@@ -289,7 +290,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:HebeiCcgp
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
   - source_id: dalian-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:DalianGgzy
@@ -328,3 +329,8 @@ sources:
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ChinaTowerCg
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+  - source_id: qilu-hospital
+    admission: active
+    handler: miaoqia_pack_procurement.sources.wave16_portals:QiluHospital
+    access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 1, backfill_max_pages: 1}

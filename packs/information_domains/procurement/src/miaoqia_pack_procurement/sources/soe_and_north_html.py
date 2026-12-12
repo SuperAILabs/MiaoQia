@@ -601,6 +601,11 @@ class SanmingGgzy(_PaginatedHtmlBoard):
     page_size = 20
     channel_bases = {
         "gp-tenders": "/smwz/jyxx/022002/022002001",
+        "gp-amendments": "/smwz/jyxx/022002/022002002",
+        "gp-awards": "/smwz/jyxx/022002/022002005",
+        "works-tenders": "/smwz/jyxx/022001/022001001",
+        "works-candidates": "/smwz/jyxx/022001/022001004",
+        "works-awards": "/smwz/jyxx/022001/022001005",
     }
     row_xpath = "//ul[contains(concat(' ', normalize-space(@class), ' '), ' ewb-notice-items ')]/li"
     body_xpaths = ("//div[@id='mainContent']",)

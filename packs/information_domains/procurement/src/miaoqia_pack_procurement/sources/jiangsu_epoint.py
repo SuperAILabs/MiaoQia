@@ -540,7 +540,52 @@ class YantaiGgzy(_JiangsuEpointBase):
         "gp-terminations": "003002005",
         "gp-contracts": "003002006",
         "works-tenders": "003001003",
+        "works-amendments": "003001006",
+        "works-candidates": "003001010",
+        "works-awards": "003001011",
+        "works-contracts": "003001012",
     }
+    _VIEW_GUID_STAGES = {
+        "003001003": "招标公告",
+        "003001006": "变更公告",
+        "003001010": "中标候选人公示",
+        "003001011": "中标结果公告",
+        "003001012": "合同公告",
+        "003002002": "招标公告",
+        "003002003": "更正公告",
+        "003002004": "中标公告",
+        "003002005": "终止公告",
+        "003002006": "合同公告",
+    }
+
+    @classmethod
+    def _normalize_heading(cls, doc: HtmlElement, heading: str) -> str:
+        if classify_title_text(heading) is not None:
+            return heading
+        stage = ""
+        for val in doc.xpath("//*[@id='viewGuid']/@value | //*[@id='viewGuid']/@data-value"):
+            raw_v = str(val).strip()
+            for code, st in cls._VIEW_GUID_STAGES.items():
+                if raw_v == code or f"_{code}_" in raw_v or raw_v.startswith(f"cms_{code}_"):
+                    stage = st
+                    break
+            if stage:
+                break
+        if not stage:
+            body_head = visible_text(doc)[:600]
+            for cue, st in (
+                ("合同及履约", "合同公告"),
+                ("定标候选人公示", "中标候选人公示"),
+                ("中标候选人公示", "中标候选人公示"),
+                ("中标结果公告", "中标结果公告"),
+                ("变更公告", "变更公告"),
+            ):
+                if cue in body_head:
+                    stage = st
+                    break
+        if stage and classify_title_text(f"{heading}{stage}") is not None:
+            return f"{heading}{stage}"
+        return heading
 
 
 class ZhangzhouGgzy(_JiangsuEpointBase):
