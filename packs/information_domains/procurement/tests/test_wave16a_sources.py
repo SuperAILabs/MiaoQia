@@ -573,7 +573,7 @@ def test_wave17d_yantai_sanming_channels_and_qilu_hospital():
 
     qh = QiluHospital()
     req = qh.list_request("zbcg", WIN, 1)
-    assert req.url == "https://www.qiluhospital.com/xxgkx/zbcg.htm"
+    assert req.url == "https://www.qiluhospital.cn/xxgkx/zbcg.htm"
     with pytest.raises(ValueError, match="unsupported page"):
         qh.list_request("zbcg", WIN, 2)
 
@@ -586,7 +586,7 @@ def test_wave17d_yantai_sanming_channels_and_qilu_hospital():
     assert len(page.refs) == 2
     ref0 = page.refs[0]
     assert ref0.source_key == "403581"
-    assert ref0.source_url == "https://www.qiluhospital.com/info/1674/403581.htm"
+    assert ref0.source_url == "https://www.qiluhospital.cn/info/1674/403581.htm"
     assert ref0.published == date(2026, 12, 10)
     assert ref0.title == "山东大学齐鲁医院医院智能体平台成交公告"
     (df,) = qh.detail_fetches("zbcg", ref0)
@@ -616,6 +616,6 @@ def test_wave17d_yantai_sanming_channels_and_qilu_hospital():
     assert r_res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "济南鑫志友健康科技有限公司"
 
     with pytest.raises(ValueError):
-        qh.check_detail(FetchResponse(200, "text/html", detail_html, "https://www.qiluhospital.com/xxgkx/zbcg.htm"))
+        qh.check_detail(FetchResponse(200, "text/html", detail_html, "https://www.qiluhospital.cn/xxgkx/zbcg.htm"))
     with pytest.raises(ValueError, match="content container"):
         qilu_hospital_html(b"<html><body><h1>empty</h1></body></html>")

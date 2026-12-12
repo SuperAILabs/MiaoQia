@@ -702,7 +702,7 @@ class QiluHospital:
     """山东大学齐鲁医院招标采购信息网（WebPlus 静态列表与 VSB 正文）。"""
 
     source_id = "qilu-hospital"
-    origin = "https://www.qiluhospital.com"
+    origin = "https://www.qiluhospital.cn"
     contract_version = 2
     windowed = False
     page_size = 10
