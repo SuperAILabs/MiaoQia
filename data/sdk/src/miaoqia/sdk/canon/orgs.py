@@ -247,7 +247,7 @@ def _clean_org_surface(raw: str) -> str:
     cleaned = raw
     for _ in range(3):
         prev = cleaned
-        cleaned = cleaned.strip().lstrip(">＞·• ").rstrip("、，,;；/／:： ")
+        cleaned = cleaned.strip().lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
         cleaned = c.eseal_re.sub("", cleaned)
         cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
         cleaned = _trim_unbalanced_brackets(cleaned)
@@ -273,7 +273,7 @@ def _clean_org_surface(raw: str) -> str:
         cleaned = c.empty_paren_suffix_re.sub("", cleaned).strip()
         cleaned = c.bid_for_project_suffix_re.sub("", cleaned).strip()
         cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
-        cleaned = _trim_unbalanced_brackets(cleaned).lstrip(">＞·• ").rstrip("、，,;；/／:： ")
+        cleaned = _trim_unbalanced_brackets(cleaned).lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
         cleaned = strip_cjk_inner_spaces(cleaned)
         if cleaned == prev:
             break
@@ -545,7 +545,10 @@ def expand_org_aliases(raw: str | None) -> list[str]:
         return []
     c = _compiled()
     if key in c.alias_groups_by_key:
-        return list(c.alias_groups_by_key[key])
+        group = c.alias_groups_by_key[key]
+        if group and group[0].endswith("医院"):
+            return [a for a in group if a.isascii() or len(a) > 2 or a.lower() == key]
+        return list(group)
     cleaned = clean_org_name(raw)
     if cleaned:
         out = [cleaned]

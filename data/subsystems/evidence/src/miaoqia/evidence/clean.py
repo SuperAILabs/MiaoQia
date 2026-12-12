@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="Print JSON telemetry summary of evd_cleaning_runs and legacy snapshot backlog")
     ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run (0 means unlimited for --restore-overlays)")
     ap.add_argument("--source-id", help="Optional source_id filter")
-    ap.add_argument("--snapshot-ids", help="Optional comma-separated snapshot_id allowlist (for targeted --reextract-rules / --restore-overlays)")
+    ap.add_argument("--snapshot-ids", help="Optional comma-separated snapshot_id allowlist (for targeted --reextract-legacy / --reextract-rules / --restore-overlays)")
     ap.add_argument("--retry-errors", action="store_true",
                     help="With --clean-llm, also retry snapshots previously recorded with status='error'")
     ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
@@ -147,13 +147,18 @@ def main(argv: list[str] | None = None) -> int:
         limit = args.limit if args.limit is not None else 200
         if not 1 <= limit <= 5000:
             ap.error("--limit for --reextract-legacy must be between 1 and 5000")
+        target_sids = (
+            [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
+            if args.snapshot_ids is not None
+            else None
+        )
         database = db.Database(dsn)
         try:
             store = open_object_store(objects)
             pipeline = Pipeline(store, packs.load(args.packs))
             adapters = packs.load_documents(args.packs)
             summary = reextract_legacy_snapshots(
-                database, store, pipeline, adapters, limit=limit, source_id=args.source_id
+                database, store, pipeline, adapters, limit=limit, source_id=args.source_id, snapshot_ids=target_sids,
             )
         finally:
             database.close()

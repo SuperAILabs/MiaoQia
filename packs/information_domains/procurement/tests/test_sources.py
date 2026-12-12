@@ -225,3 +225,28 @@ def test_live_pages_select_the_right_extractor():
 def test_tender_full_title_matching(title, tender):
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
     assert TenderNoticeExtractor().applies(_doc(f"<html><body><h1>{title}</h1><p>项目编号：A1</p></body></html>"), {}) is tender
+
+
+def test_wave18c_national_ggzy_html_myarea_fallback_and_precedence():
+    from miaoqia.sdk import ExtractionContext
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.sources.national_ggzy import national_ggzy_html
+
+    rendered = national_ggzy_html(
+        b"<html><body><h1>\xe6\x9f\x90\xe6\x9f\x90\xe9\xa1\xb9\xe7\x9b\xae\xe4\xb8\xad\xe6\xa0\x87\xe7\xbb\x93\xe6\x9e\x9c\xe5\x85\xac\xe5\x91\x8a</h1><script>var myareaId = '140000';</script></body></html>"
+    )
+    assert "信息来源地区：山西省" in rendered
+
+    for skip_code in ("000000", "100000", "670000"):
+        out = national_ggzy_html(f"<html><body><h1>测试中标结果公告</h1><script>var myareaId = '{skip_code}';</script></body></html>".encode("utf-8"))
+        assert "信息来源地区：" not in out
+
+    ex = ResultNoticeExtractor()
+    doc_fallback = _doc(rendered)
+    (fact_fb,) = ex.extract(doc_fallback, ExtractionContext(doc_fallback, f"{ex.id}@{ex.version}")).facts
+    assert fact_fb["location"]["code"] == "140000"
+    assert fact_fb["location"]["prov"]["evidence_ref"].startswith("ev_")
+
+    doc_live = _doc(national_ggzy_html((FIXTURES / "national_detail_body.html").read_bytes()))
+    (fact_live,) = ex.extract(doc_live, ExtractionContext(doc_live, f"{ex.id}@{ex.version}")).facts
+    assert fact_live["location"]["code"] == "420100"

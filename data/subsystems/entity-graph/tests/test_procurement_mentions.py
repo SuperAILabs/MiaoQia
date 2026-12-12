@@ -1206,12 +1206,13 @@ def test_wave17c1_lookup_profiles_ranking_aliases_and_case_insensitive_real_pg(e
     with reqctx.use(WRITER):
         hits_mr = [p.display_name for p, _ in reader.lookup_profiles(query="迈瑞", limit=10)]
         assert hits_mr[0] == "深圳迈瑞生物医疗电子股份有限公司", hits_mr
-        assert "湖北迈瑞格科技发展有限公司" in hits_mr
-        assert hits_mr.index("深圳迈瑞生物医疗电子股份有限公司华东分公司") < hits_mr.index("湖北迈瑞格科技发展有限公司")
-        assert hits_mr.index("Mindray Medical Technology Co Ltd") < hits_mr.index("湖北迈瑞格科技发展有限公司")
+        assert "湖北迈瑞格科技发展有限公司" not in hits_mr
+        assert "深圳迈瑞生物医疗电子股份有限公司华东分公司" in hits_mr
+        assert "Mindray Medical Technology Co Ltd" in hits_mr
 
         hits_szmr = [p.display_name for p, _ in reader.lookup_profiles(query="深圳迈瑞", limit=10)]
         assert hits_szmr[0] == "深圳迈瑞生物医疗电子股份有限公司", hits_szmr
+        assert "湖北迈瑞格科技发展有限公司" not in hits_szmr
 
         hits_zdey = [p.display_name for p, _ in reader.lookup_profiles(query="浙大二院", limit=10)]
         assert hits_zdey == ["浙江大学医学院附属第二医院"], hits_zdey
@@ -1304,4 +1305,38 @@ def test_wave17e_sanitize_dirty_org_mentions_preserves_corp_commas():
     for n in names:
         assert clean_org_name(n) == n, n
         assert split_consortium_orgs(n) == [n], n
+
+
+def test_wave18c_hospital_lookup_and_leading_colon_org_hygiene(ent_db):
+    assert clean_org_name(":瑞金市陆空口岸管理有限公司") == "瑞金市陆空口岸管理有限公司"
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([
+            "中国医学科学院北京协和医院",
+            "四川大学华西医院",
+            "四川华西集团有限公司",
+            "中建协和建设有限公司",
+            "上海交通大学医学院附属瑞金医院",
+            ":瑞金市陆空口岸管理有限公司",
+        ]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx}T01:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zcy")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits_xiehe = [p.display_name for p, _ in reader.lookup_profiles(query="北京协和医院", limit=10)]
+        assert "中国医学科学院北京协和医院" in hits_xiehe
+        assert "中建协和建设有限公司" not in hits_xiehe
+
+        hits_hx = [p.display_name for p, _ in reader.lookup_profiles(query="华西医院", limit=10)]
+        assert "四川大学华西医院" in hits_hx
+        assert "四川华西集团有限公司" not in hits_hx
+
+        hits_rj = [p.display_name for p, _ in reader.lookup_profiles(query="瑞金医院", limit=10)]
+        assert "上海交通大学医学院附属瑞金医院" in hits_rj
+        assert "瑞金市陆空口岸管理有限公司" not in hits_rj
+
+        hits_rj_port = [p.display_name for p, _ in reader.lookup_profiles(query="瑞金市陆空口岸管理有限公司", limit=10)]
+        assert hits_rj_port == ["瑞金市陆空口岸管理有限公司"], hits_rj_port
 

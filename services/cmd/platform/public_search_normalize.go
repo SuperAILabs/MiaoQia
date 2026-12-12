@@ -30,6 +30,10 @@ func regionCodeToName(code string) string {
 	return search.RegionCodeToName(code)
 }
 
+func regionDisplayName(code string) string {
+	return search.RegionDisplayName(code)
+}
+
 func toHalfwidthASCII(s string) string {
 	return search.ToHalfwidthASCII(s)
 }
@@ -452,7 +456,7 @@ func enrichPublicSearchPageLabels(page *searchapi.PublicSearchPage) {
 	if page == nil || page.Facets == nil {
 		return
 	}
-	labelFacetBuckets(page.Facets.Regions, search.RegionCodeToName)
+	labelFacetBuckets(page.Facets.Regions, search.RegionDisplayName)
 	labelFacetBuckets(page.Facets.NoticeTypes, func(v string) string { return search.NoticeTypeCodeLabels[v] })
 	labelFacetBuckets(page.Facets.ProcurementCategories, func(v string) string { return search.ProcurementCategoryCodeLabels[v] })
 	labelFacetBuckets(page.Facets.Categories, func(v string) string { return search.SubjectCategoryCodeLabels[v] })

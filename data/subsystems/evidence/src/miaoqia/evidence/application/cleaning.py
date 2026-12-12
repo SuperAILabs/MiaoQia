@@ -198,10 +198,14 @@ def reextract_legacy_snapshots(
     limit: int = 200,
     source_id: str | None = None,
     legacy_pipeline: str = LEGACY_PIPELINE_VERSION,
+    snapshot_ids: list[str] | tuple[str, ...] | None = None,
 ) -> ReextractSummary:
     """阶段 A：从不可变原件重跑历史试点快照（doc.html-dev@0.1.0 → doc.html@1.0.0），零 LLM Token。"""
     summary = ReextractSummary()
     if limit <= 0:
+        return summary
+    target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
+    if snapshot_ids is not None and not target_sids:
         return summary
 
     with reqctx.use(reqctx.service(NAME)):
@@ -211,24 +215,30 @@ def reextract_legacy_snapshots(
                     WITH latest AS (
                         SELECT DISTINCT ON (s.source_id, s.source_key)
                             s.id, s.source_id, s.source_key, s.artifact_ref, s.document_ref,
-                            s.media_type, s.pipeline_version, s.rights_tags, s.observed_at
+                            s.media_type, s.pipeline_version, s.rights_tags, s.observed_at, s.published_on
                         FROM evd_snapshots s
                         WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
                         ORDER BY s.source_id, s.source_key, s.seq DESC
                     )
                     SELECT l.id, l.source_id, l.source_key, l.artifact_ref, l.document_ref,
-                           l.media_type, l.rights_tags, l.observed_at
+                           l.media_type, l.rights_tags, l.observed_at, l.published_on
                     FROM latest l
-                    WHERE l.pipeline_version = :legacy
+                    WHERE (CAST(:sids AS text[]) IS NULL OR l.id = ANY(CAST(:sids AS text[])))
+                      AND (CAST(:sids AS text[]) IS NOT NULL OR l.pipeline_version = :legacy)
                       AND NOT EXISTS (SELECT 1 FROM evd_grouped_observations g WHERE g.snapshot_id = l.id)
                       AND NOT EXISTS (SELECT 1 FROM evd_browser_observations b WHERE b.snapshot_id = l.id)
                     ORDER BY l.observed_at DESC, l.id DESC
                     LIMIT :limit
                 """),
-                {"source_id": source_id, "legacy": legacy_pipeline, "limit": limit},
+                {
+                    "source_id": source_id,
+                    "legacy": legacy_pipeline,
+                    "sids": target_sids if snapshot_ids is not None else None,
+                    "limit": limit,
+                },
             ).all()
 
-        for snap_id, src_id, src_key, artifact_ref, document_ref, media_type, rights_tags, observed_at in rows:
+        for snap_id, src_id, src_key, artifact_ref, document_ref, media_type, rights_tags, observed_at, published_on in rows:
             summary.scanned += 1
             try:
                 raw = store.get(artifact_ref)
@@ -273,6 +283,7 @@ def reextract_legacy_snapshots(
                         raw=raw,
                         rights_tags=tags,
                         observed_at=observed_at,
+                        published_on=published_on,
                         source_url=source_url,
                         html=html,
                         attachments=attachments,

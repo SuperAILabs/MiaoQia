@@ -85,7 +85,7 @@ search_presets:
     - id: SP-TENDER-COMPETITOR-INTEL
       order: 5
       name: 竞对中标与单一来源
-      say: 追踪近 90 天指定竞争对手的中标结果与合同成交项目（请填入竞对企业名；查候选人公示请使用 query.candidate）
+      say: 追踪近 90 天（已收录历史窗口内）指定竞争对手的中标结果与合同成交项目（请填入竞对企业名；查候选人公示请使用 query.candidate）
       objective: APP-TENDER.B03
       roles: [ROLE-MFR, ROLE-BIDDER, ROLE-DEALER, ROLE-PRIME]
       tier: primary
@@ -103,7 +103,7 @@ search_presets:
     - id: SP-TENDER-PRICE-BENCHMARK
       order: 6
       name: 历史限价与成交对标
-      say: 按品类与区域回溯近 180 天历史最高限价与中标成交额，为投标报价提供区间基准
+      say: 按品类与区域回溯近 90 天（已收录历史窗口内）最高限价与中标成交额，为投标报价提供区间基准
       objective: APP-TENDER.B04
       roles: [ROLE-BIDDER, ROLE-MFR, ROLE-DEALER, ROLE-PRIME]
       tier: primary
@@ -117,7 +117,7 @@ search_presets:
         exclude_methods: [e_mall]
         min_amount_cny: 100000
       time_windows:
-        from_offset_days: -180
+        from_offset_days: -90
       profile_bindings: [regions, categories]
       required_slots: [text]
 

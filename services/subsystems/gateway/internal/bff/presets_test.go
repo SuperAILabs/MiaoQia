@@ -674,7 +674,7 @@ func TestWave8AHardenedPresets(t *testing.T) {
 	}
 	pb := byID["SP-TENDER-PRICE-BENCHMARK"]
 	if pb.Request.GroupBy != "project" || pb.Request.Query.From == nil || !slices.Equal(pb.Request.Query.ExcludeMethods, []string{"e_mall"}) {
-		t.Fatalf("expected SP-TENDER-PRICE-BENCHMARK group_by=project, 180d from window, exclude_methods=[e_mall], got %+v", pb.Request)
+		t.Fatalf("expected SP-TENDER-PRICE-BENCHMARK group_by=project, 90d from window, exclude_methods=[e_mall], got %+v", pb.Request)
 	}
 	ab := byID["SP-TENDER-AUTH-BRAND"]
 	if !slices.Equal(ab.Request.Query.ExcludeProjectStages, []string{"terminated", "failed"}) {

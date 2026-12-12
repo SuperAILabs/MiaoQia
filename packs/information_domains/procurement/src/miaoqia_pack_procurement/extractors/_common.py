@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, find_buyer_region_span, find_region_span, find_title_region_span
+from miaoqia.sdk import (
+    Document,
+    ExtractionContext,
+    find_buyer_region_span,
+    find_region_span,
+    find_source_area_region_span,
+    find_title_region_span,
+)
 from miaoqia.sdk.canon import (
     MAX_ORG_NAME_BYTES,
     classify_title_subject_categories,
@@ -1273,6 +1280,8 @@ def attach_common_metadata(
         loc_span = find_title_region_span(doc, title_span)
     if loc_span is None and buyer_span is not None:
         loc_span = find_buyer_region_span(doc, buyer_span)
+    if loc_span is None:
+        loc_span = find_source_area_region_span(doc)
     if loc_span is not None:
         if (loc := ctx.region(loc_span)) is not None:
             fact["location"] = loc

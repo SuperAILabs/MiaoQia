@@ -390,7 +390,9 @@ func hasMedicalSpecMaskCue(text string) bool {
 var (
 	taxAgencyAboutPrefixRe = regexp.MustCompile(`^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于`)
 	itWorksAllowRe         = regexp.MustCompile(`数据中心|智算|算力|信息化|软件|智慧校园|智慧医院|智慧城市|智慧政务|智慧园区|智慧交通|弱电|智能化|机房建设|机房工程`)
-	civilEPCNonITRe        = regexp.MustCompile(`(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地).{0,32}(?:EPC|EPCO|总承包|施工|养护)`)
+	itExplicitSoftHWRe     = regexp.MustCompile(`软件|系统开发|算力设备|服务器|GPU|超节点|集群设备|信息化平台|数据平台|云平台|网络设备|网络安全|等保|信创`)
+	itCivilHardRe          = regexp.MustCompile(`土建|房建|主体工程|机电安装`)
+	civilEPCNonITRe        = regexp.MustCompile(`(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地|数据中心|智算中心|算力中心|云计算中心|大数据中心|学校|校区|校园|学院|大学|医院|场馆|大楼|大厦|园区|片区|基础设施|配套工程|土建|房建|机电安装).{0,48}(?:EPC|EPCO|工程总承包|施工总承包|总承包|施工|土建|机电安装|养护)`)
 	nonITPrimaryTitleCats  = map[string]bool{
 		"medical_equipment":             true,
 		"consulting_design":             true,
@@ -445,12 +447,17 @@ func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]str
 	spec, hasSpec := taxSpecByCode[code]
 	if procCat == "works" {
 		if civilEPCNonITRe.MatchString(stripped) {
-			return false
+			if !(code == "it_software" && itExplicitSoftHWRe.MatchString(stripped) && !itCivilHardRe.MatchString(stripped)) {
+				return false
+			}
 		}
 		if code == "it_software" {
 			return itWorksAllowRe.MatchString(stripped)
 		}
 		return hasSpec && matchesPositiveSubject(spec, stripped)
+	}
+	if code == "it_software" && civilEPCNonITRe.MatchString(stripped) && !itExplicitSoftHWRe.MatchString(stripped) {
+		return false
 	}
 	if !hasSpec || !matchesPositiveSubject(spec, stripped) {
 		if (hasMedicalSpecMaskCue(stripped) || hasMedicalSpecMaskCue(title)) && (IsBlockedMedicalTitle(title, "") || IsBlockedMedicalTitle(stripped, "")) {

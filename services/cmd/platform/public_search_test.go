@@ -3899,3 +3899,93 @@ func TestWave18BSingleSourceUnmaskAndOEMOwnerBrandHarvesting(t *testing.T) {
 		t.Fatalf("expected OEM brand 华为 on direct OEM award winner, got %+v", b)
 	}
 }
+
+func TestWave18CTaxonomyAndRegionDisplayName(t *testing.T) {
+	if got := normalizeProcurementCategory("works", "某某防洪块石框架采购项目", nil); got != "goods" {
+		t.Fatalf("expected works -> goods for 块石框架采购, got %q", got)
+	}
+	if got := normalizeProcurementCategory("works", "某市零星维修工程框架采购", nil); got != "works" {
+		t.Fatalf("expected works preserved for 零星维修工程框架采购, got %q", got)
+	}
+	for _, svcTitle := range []string{
+		"某医院消防维保检测安全评估项目",
+		"某某高速机电养护项目",
+		"某某网络维护服务项目",
+		"某某工程施工标段监理项目",
+	} {
+		if got := normalizeProcurementCategory("works", svcTitle, nil); got != "services" {
+			t.Fatalf("expected works -> services for %q, got %q", svcTitle, got)
+		}
+	}
+
+	var fDCSuper publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"notice_type": "tender",
+		"title": {"value": "国家超级计算长沙中心升级建设项目二期工程总承包"},
+		"subject_categories": [
+			{"category": {"code": "it_software"}},
+			{"category": {"code": "construction_engineering"}}
+		]
+	}`), &fDCSuper); err != nil {
+		t.Fatal(err)
+	}
+	if codes := fDCSuper.categoryCodes(); slices.Contains(codes, "it_software") {
+		t.Fatalf("expected data-center civil EPC excluded from it_software, got %+v", codes)
+	}
+
+	var fNMR publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"notice_type": "tender",
+		"title": {"value": "400MHz核磁共振波谱仪采购项目"},
+		"subject_categories": [
+			{"category": {"code": "medical_equipment"}},
+			{"category": {"code": "education_research"}}
+		]
+	}`), &fNMR); err != nil {
+		t.Fatal(err)
+	}
+	if codes := fNMR.categoryCodes(); slices.Contains(codes, "medical_equipment") || !slices.Contains(codes, "education_research") {
+		t.Fatalf("expected NMR spectrometer blocked from medical_equipment & kept on education_research, got %+v", codes)
+	}
+
+	if got := regionDisplayName("430105"); got != "湖南省长沙市开福区" {
+		t.Fatalf("expected regionDisplayName(\"430105\") = 湖南省长沙市开福区, got %q", got)
+	}
+
+	userCtx := reqctx.With(t.Context(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u_w18c", Kind: "user"},
+		Tenant:    "tnt_w18c",
+		Cell:      "cell-1",
+		Purpose:   "interactive",
+	})
+	searchSrv := publicSearchHandler(stubPublicSearcher(func(_ context.Context, _ searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
+		return searchapi.PublicSearchPage{
+			Hits: []searchapi.PublicHit{
+				{
+					Ref:     searchapi.PublicRef{ID: "n_w18c", Domain: "INF-PROC"},
+					Summary: &searchapi.PublicHitSummary{Region: "430105", RegionName: regionDisplayName("430105")},
+				},
+			},
+			Facets: &searchapi.PublicSearchFacets{
+				Regions: []searchapi.PublicFacetBucket{{Value: "430105", Count: 2}},
+			},
+		}, nil
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"domain":"INF-PROC","text":"超算"}}`)).WithContext(userCtx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var out searchapi.PublicSearchPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Hits) != 1 || out.Hits[0].Summary == nil || out.Hits[0].Summary.RegionName != "湖南省长沙市开福区" {
+		t.Fatalf("expected hierarchical hit region_name, got %+v", out.Hits)
+	}
+	if out.Facets == nil || len(out.Facets.Regions) != 1 || out.Facets.Regions[0].Label != "湖南省长沙市开福区" {
+		t.Fatalf("expected hierarchical facet region label, got %+v", out.Facets)
+	}
+}

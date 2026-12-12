@@ -290,6 +290,34 @@ func RegionCodeToName(code string) string {
 	return ""
 }
 
+// RegionDisplayName formats county/district codes with province/prefecture hierarchy (e.g., "湖南省长沙市开福区").
+func RegionDisplayName(code string) string {
+	ensureInit()
+	trimmed := strings.TrimSpace(code)
+	if !IsSixDigits(trimmed) || trimmed == "000000" || trimmed == "100000" || strings.HasSuffix(trimmed, "00") {
+		return RegionCodeToName(trimmed)
+	}
+	leaf := regCodeToName[trimmed]
+	if leaf == "" {
+		return RegionCodeToName(trimmed)
+	}
+	prov := regCodeToName[trimmed[:2]+"0000"]
+	city := regCodeToName[trimmed[:4]+"00"]
+	if city == prov || strings.Contains(city, "直辖") {
+		city = ""
+	}
+	if prov != "" && strings.HasPrefix(leaf, prov) {
+		return leaf
+	}
+	if city != "" && strings.HasPrefix(leaf, city) {
+		if prov != "" && !strings.HasPrefix(city, prov) {
+			return prov + leaf
+		}
+		return leaf
+	}
+	return prov + city + leaf
+}
+
 // NormalizeRegionsSlice normalizes search region filter inputs (macros, 100000, 000000 wildcard).
 func NormalizeRegionsSlice(single string, list []string) (string, []string, string) {
 	ensureInit()

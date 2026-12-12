@@ -297,7 +297,7 @@ func cleanOrgSurface(raw string) string {
 	cleaned := raw
 	for i := 0; i < 3; i++ {
 		prev := cleaned
-		cleaned = strings.TrimRight(strings.TrimLeft(strings.TrimSpace(cleaned), ">＞·• "), "、，,;；/／:： ")
+		cleaned = strings.TrimRight(strings.TrimLeft(strings.TrimSpace(cleaned), ">＞·•:：、，,;；/／ "), "、，,;；/／:： ")
 		cleaned = orgEsealRe.ReplaceAllString(cleaned, "")
 		cleaned = strings.TrimSpace(orgGluedMetaTailRe.ReplaceAllString(cleaned, ""))
 		cleaned = trimUnbalancedBrackets(cleaned)
@@ -329,7 +329,7 @@ func cleanOrgSurface(raw string) string {
 		cleaned = strings.TrimSpace(orgEmptyParenSuffixRe.ReplaceAllString(cleaned, ""))
 		cleaned = strings.TrimSpace(orgBidForProjectRe.ReplaceAllString(cleaned, ""))
 		cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
-		cleaned = strings.TrimRight(strings.TrimLeft(trimUnbalancedBrackets(cleaned), ">＞·• "), "、，,;；/／:： ")
+		cleaned = strings.TrimRight(strings.TrimLeft(trimUnbalancedBrackets(cleaned), ">＞·•:：、，,;；/／ "), "、，,;；/／:： ")
 		cleaned = StripCJKInnerSpaces(cleaned)
 		if cleaned == prev {
 			break
@@ -658,6 +658,23 @@ func ExpandOrgAliases(raw string) []string {
 	}
 	key := strings.ToLower(surface)
 	if group, ok := orgAliasGroupsByKey[key]; ok {
+		if len(group) > 0 && strings.HasSuffix(group[0], "医院") {
+			out := make([]string, 0, len(group))
+			for _, a := range group {
+				isASCII := true
+				for _, r := range a {
+					if r > 0x7f {
+						isASCII = false
+						break
+					}
+				}
+				if !isASCII && utf8.RuneCountInString(a) <= 2 && strings.ToLower(a) != key {
+					continue
+				}
+				out = append(out, a)
+			}
+			return out
+		}
 		return append([]string(nil), group...)
 	}
 	if cleaned := CleanOrgName(raw); cleaned != "" {

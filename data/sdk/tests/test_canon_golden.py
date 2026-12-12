@@ -603,3 +603,36 @@ def test_wave18b_date_timestamp_org_rejection():
         assert canon.clean_org_name(ts) == "", ts
     assert canon.clean_org_name("深圳迈瑞生物医疗电子股份有限公司") == "深圳迈瑞生物医疗电子股份有限公司"
     assert "迈瑞" in canon.owner_brands_for_org("深圳迈瑞生物医疗电子股份有限公司")
+
+
+def test_wave18c_taxonomy_region_display_and_org_hygiene():
+    from miaoqia.sdk import canon
+
+    assert canon.filter_blocked_categories(["it_software"], "国家超级计算长沙中心升级建设项目二期工程总承包", procurement_category="works") == []
+    assert canon.filter_blocked_categories(["it_software"], "国家超级计算长沙中心升级建设项目二期工程总承包", procurement_category="") == []
+    assert canon.filter_blocked_categories(["it_software"], "某某大学学术电子期刊数据库采购项目", procurement_category="services") == []
+    assert canon.filter_blocked_categories(["it_software"], "某冷却塔水处理化学药剂采购", procurement_category="goods") == []
+    assert canon.filter_blocked_categories(["it_software"], "国家超级计算中心软件平台及算力调度系统采购", procurement_category="services") == ["it_software"]
+    assert canon.filter_blocked_categories(["medical_equipment", "education_research"], "400MHz核磁共振波谱仪采购项目", procurement_category="goods") == ["education_research"]
+
+    assert canon.normalize_procurement_category("works", "某某防洪块石框架采购项目") == "goods"
+    assert canon.normalize_procurement_category("works", "某市零星维修工程框架采购") == "works"
+    assert canon.normalize_procurement_category("works", "某医院消防维保检测安全评估项目") == "services"
+    assert canon.normalize_procurement_category("works", "某某高速机电养护项目") == "services"
+    assert canon.normalize_procurement_category("works", "某某网络维护服务项目") == "services"
+    assert canon.normalize_procurement_category("works", "某某工程施工标段监理项目") == "services"
+
+    for code, want in (
+        ("430105", "湖南省长沙市开福区"),
+        ("340111", "安徽省合肥市包河区"),
+        ("421123", "湖北省黄冈市罗田县"),
+        ("110108", "北京市海淀区"),
+        ("429004", "湖北省仙桃市"),
+        ("340100", "合肥市"),
+        ("420000", "湖北省"),
+    ):
+        assert canon.region_display_name(code) == want, (code, want)
+
+    assert canon.clean_org_name(":瑞金市陆空口岸管理有限公司") == "瑞金市陆空口岸管理有限公司"
+    assert "协和" not in canon.expand_org_aliases("北京协和医院")
+    assert "中国医学科学院北京协和医院" in canon.expand_org_aliases("协和")

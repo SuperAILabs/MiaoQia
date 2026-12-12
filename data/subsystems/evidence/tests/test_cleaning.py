@@ -2398,3 +2398,104 @@ def test_wave7b_reextract_rule_upgrades_auto_preserves_llm_overlay(cleaning_env)
         assert not latest_ret[0].startswith("proc.llm-cleaner@")
         assert "decision_brief" not in latest_ret[1][0]
 
+
+def test_wave18c_reextract_legacy_snapshots_with_snapshot_ids_and_national_adapter(cleaning_env):
+    from datetime import date
+
+    database, store, pipeline, _dsns = cleaning_env
+    html = (
+        "<html><head><title>某某设备采购中标结果公告</title></head>"
+        "<body><h1>某某设备采购中标结果公告</h1>"
+        "<p>采购人：某机构  中标金额：120万元</p>"
+        "<script>var myareaId = '140000';</script>"
+        "</body></html>"
+    )
+    raw = html.encode("utf-8")
+    stale_doc = html_to_document(
+        html, "snp_" + "0" * 26, "https://www.ggzy.gov.cn/information/html/a/140000/1", pipeline_version="doc.html@1.0.0"
+    )
+    pub_date = date(2026, 12, 1)
+    first = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="national-public-resources",
+            source_key="national:wave18c-myarea",
+            media_type="text/html",
+            raw=raw,
+            rights_tags=("public:national-public-resources",),
+            observed_at=datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc),
+            source_url="https://www.ggzy.gov.cn/information/html/a/140000/1",
+            published_on=pub_date,
+            normalized=stale_doc,
+        ),
+    )
+    sid = first.snapshot_ref
+    adapters = packs.load_documents(PACKS)
+
+    res1 = reextract_legacy_snapshots(
+        database,
+        store,
+        pipeline,
+        adapters,
+        source_id="national-public-resources",
+        snapshot_ids=[sid],
+        limit=10,
+    )
+    assert res1.scanned == 1
+    assert res1.reextracted == 1
+    assert res1.errors == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        snap_row = conn.execute(
+            text("""
+                SELECT id, seq, published_on, pipeline_version FROM evd_snapshots
+                WHERE source_id = 'national-public-resources' AND source_key = 'national:wave18c-myarea'
+                ORDER BY seq DESC LIMIT 1
+            """)
+        ).one()
+        latest_sid, seq, snap_pub, pipe_ver = snap_row
+        assert seq == 2
+        assert latest_sid != sid
+        assert snap_pub == pub_date
+        assert pipe_ver == "doc.html@1.0.0"
+
+        rev = conn.execute(
+            text("SELECT facts FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"s": latest_sid},
+        ).scalar_one()
+        fact = rev[0]
+        assert fact["location"]["code"] == "140000"
+        ev_id = fact["location"]["prov"]["evidence_ref"]
+        assert ev_id.startswith("ev_")
+        stored_refs = set(conn.execute(text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"), {"s": latest_sid}).scalars().all())
+        assert ev_id in stored_refs
+
+    # Superseded seq=1 snapshot_id is ignored after latest seq=2 exists; replaying latest_sid is idempotent.
+    res_old = reextract_legacy_snapshots(
+        database,
+        store,
+        pipeline,
+        adapters,
+        source_id="national-public-resources",
+        snapshot_ids=[sid],
+        limit=10,
+    )
+    assert res_old.scanned == 0
+    assert res_old.reextracted == 0
+    assert res_old.errors == 0
+
+    res2 = reextract_legacy_snapshots(
+        database,
+        store,
+        pipeline,
+        adapters,
+        source_id="national-public-resources",
+        snapshot_ids=[latest_sid],
+        limit=10,
+    )
+    assert res2.scanned == 1
+    assert res2.reextracted == 0
+    assert res2.errors == 0
+    assert res2.new_revisions == 0
+

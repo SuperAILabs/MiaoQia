@@ -26,7 +26,7 @@ from .normalize import (
     plain_text_to_document,
     xlsx_to_document,
 )
-from .regions import find_buyer_region_span, find_region_span, find_title_region_span, resolve_region
+from .regions import find_buyer_region_span, find_region_span, find_source_area_region_span, find_title_region_span, resolve_region
 
 __all__ = [
     "Document",
@@ -59,4 +59,5 @@ __all__ = [
     "find_region_span",
     "find_title_region_span",
     "find_buyer_region_span",
+    "find_source_area_region_span",
 ]

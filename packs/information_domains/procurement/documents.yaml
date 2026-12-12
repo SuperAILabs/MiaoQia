@@ -1,6 +1,10 @@
 # 文档适配器从网页或接口原件定位公告正文 HTML。未登记的来源原件按公告 HTML 处理。
 # live_parse: false 保留采集观察供独立解析验收，获准后设为 true 并回放。
 documents:
+  - source_id: national-public-resources
+    live_parse: true
+    media_type: text/html
+    adapter: miaoqia_pack_procurement.sources.national_ggzy:national_ggzy_html
   - source_id: anhui-government-procurement-spa
     media_type: application/json
     adapter: miaoqia_pack_procurement.documents:anhui_ccgp_html

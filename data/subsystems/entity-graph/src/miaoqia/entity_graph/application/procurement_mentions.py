@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 
 from sqlalchemy import Connection
 
@@ -247,6 +248,67 @@ class OrganizationProfileReader:
             return False
         return True
 
+    _HOSPITAL_INTENT_RE = re.compile(
+        r"医院|卫生院|保健院|疾控中心|血站|医学院|医学部|诊所|卫生服务中心|中医院|妇幼"
+    )
+    _MEDICAL_PROFILE_CUE_RE = re.compile(
+        r"医院|医疗|医学|卫生|保健|疾控|临床|急救|血站|康复|口腔|眼科|肿瘤|妇幼|中医|诊所|药|医|院区|健康"
+    )
+    _TWO_CHAR_STEM_BOUNDARY_RE = re.compile(
+        r"^(?:医疗|生物|科技|电子|技术|仪器|器械|软件|信息|系统|设备|股份|有限|集团|中国|公司|控股|投资"
+        r"|国际|贸易|经贸|诊断|检验|健康|医药|药业|生命|智能|数字|研发|研究|实业|发展|服务|工程"
+        r"|北京|上海|深圳|广州|南京|成都|武汉|杭州|西安|合肥|苏州|香港|华东|华南|华北|华中|西南|西北|东北"
+        r"|分|子|总|[（(])"
+    )
+
+    @classmethod
+    def _filter_lookup_candidates(
+        cls,
+        surface: str,
+        exact_names: tuple[str, ...],
+        prefix_names: tuple[str, ...],
+        contains_queries: tuple[str, ...],
+        profiles: list[PublicOrgProfile],
+    ) -> list[PublicOrgProfile]:
+        if not profiles:
+            return []
+        hospital_intent = bool(
+            cls._HOSPITAL_INTENT_RE.search(surface)
+            or (exact_names and cls._HOSPITAL_INTENT_RE.search(exact_names[0]))
+        )
+        exact_lower = {t.lower() for t in exact_names if t}
+        long_terms = [
+            t.lower() for t in (*exact_names, *prefix_names, *contains_queries) if t and len(t) >= 3
+        ]
+        short_cjk_terms = [
+            t for t in (*exact_names, *prefix_names, *contains_queries) if t and len(t) == 2 and not t.isascii()
+        ]
+        out: list[PublicOrgProfile] = []
+        for p in profiles:
+            p_norm = p.name_norm or normalize_org_name(p.display_name)
+            p_low = p_norm.lower()
+            if hospital_intent and not cls._MEDICAL_PROFILE_CUE_RE.search(p_norm or p.display_name):
+                continue
+            if p_low in exact_lower or any(lt in p_low for lt in long_terms):
+                out.append(p)
+                continue
+            if short_cjk_terms:
+                matched_boundary = False
+                for stem in short_cjk_terms:
+                    start = 0
+                    while (idx := p_norm.find(stem, start)) != -1:
+                        after = p_norm[idx + len(stem):]
+                        if not after or cls._TWO_CHAR_STEM_BOUNDARY_RE.match(after):
+                            matched_boundary = True
+                            break
+                        start = idx + 1
+                    if matched_boundary:
+                        break
+                if not matched_boundary:
+                    continue
+            out.append(p)
+        return out
+
     @classmethod
     def _expand_lookup_terms(cls, conn, surface: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         """Collect normalized exact aliases, prefix boosts, and <=8 safe contains patterns across canon and DB."""
@@ -255,6 +317,7 @@ class OrganizationProfileReader:
         prefix_seen: set[str] = set()
         contains_list: list[str] = []
         contains_seen: set[str] = set()
+        surface_norm = normalize_org_name(surface)
 
         def _add(raw: str | None, *, as_prefix: bool = True) -> None:
             if not isinstance(raw, str):
@@ -269,6 +332,8 @@ class OrganizationProfileReader:
             if nv.isascii() and len(nv) > 2:
                 exact_set[nv.lower()] = None
                 exact_set[nv.upper()] = None
+            if len(surface_norm) >= 4 and not nv.isascii() and len(nv) <= 2 and nv != surface_norm:
+                return
             if cls._usable_contains_term(nv):
                 if as_prefix and nv not in prefix_seen and len(prefix_list) < 8:
                     prefix_seen.add(nv)
@@ -342,6 +407,10 @@ class OrganizationProfileReader:
                 contains_queries=contains_queries,
                 limit=fetch_limit,
             )
+            if use_surface and clean_uscc is None:
+                profiles = self._filter_lookup_candidates(
+                    surface, exact_names, prefix_names, contains_queries, profiles
+                )
             if not profiles:
                 return []
             sources_map = store.list_profile_sources_batch(conn, profiles)
@@ -377,6 +446,10 @@ class OrganizationProfileReader:
                 contains_queries=contains_queries,
                 limit=fetch_limit,
             )
+            if use_surface and clean_uscc is None:
+                profiles = self._filter_lookup_candidates(
+                    surface, exact_names, prefix_names, contains_queries, profiles
+                )
             if not profiles:
                 return [], {}
             page_norms = tuple(dict.fromkeys(p.name_norm for p in profiles if p.name_norm))

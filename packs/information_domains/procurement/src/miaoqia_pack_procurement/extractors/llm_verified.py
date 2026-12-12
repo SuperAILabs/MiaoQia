@@ -28,6 +28,7 @@ from miaoqia.sdk import (
     ExtractionResult,
     find_buyer_region_span,
     find_region_span,
+    find_source_area_region_span,
     find_title_region_span,
     verify_quote_span,
     verify_quote_span_lenient,
@@ -1829,6 +1830,7 @@ def verify_model_extraction(
             find_region_span(doc, buyer_span=buyer_loc_span, allow_title_or_buyer=not enrichment_mode)
             or find_title_region_span(doc, title_loc_span)
             or find_buyer_region_span(doc, buyer_loc_span)
+            or find_source_area_region_span(doc)
         )
         if fallback_span is not None:
             fallback_loc = staged.region(fallback_span, confidence=confidence, method="model")

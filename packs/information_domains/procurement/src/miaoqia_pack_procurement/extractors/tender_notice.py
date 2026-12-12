@@ -7,7 +7,15 @@ from __future__ import annotations
 
 import re
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
+from miaoqia.sdk import (
+    Document,
+    ExtractionContext,
+    ExtractionResult,
+    find_buyer_region_span,
+    find_region_span,
+    find_source_area_region_span,
+    find_title_region_span,
+)
 from miaoqia.sdk.canon import clean_org_name, is_junk_org
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
@@ -106,7 +114,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.10"
+    version = "0.5.11"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -232,6 +240,8 @@ class TenderNoticeExtractor:
             loc_span = find_title_region_span(doc, title)
         if loc_span is None:
             loc_span = find_buyer_region_span(doc, buyer_span)
+        if loc_span is None:
+            loc_span = find_source_area_region_span(doc)
         if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc

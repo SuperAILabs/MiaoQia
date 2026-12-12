@@ -576,3 +576,57 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 		}
 	}
 }
+
+func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
+	if IsCategoryAllowedForNotice("it_software", "国家超级计算长沙中心升级建设项目二期工程总承包", "") {
+		t.Errorf("expected data-center civil EPC to be disallowed for it_software")
+	}
+	if IsCategoryAllowedForNotice("it_software", "某某大学学术电子期刊数据库采购项目", "") {
+		t.Errorf("expected academic journal database to be disallowed for it_software")
+	}
+	if IsCategoryAllowedForNotice("it_software", "某冷却塔水处理化学药剂采购", "") {
+		t.Errorf("expected cooling-tower chemical reagent to be disallowed for it_software")
+	}
+	if !IsCategoryAllowedForNotice("it_software", "国家超级计算中心软件平台及算力调度系统采购", "") {
+		t.Errorf("expected explicit IT software & compute scheduling platform to stay allowed for it_software")
+	}
+	if IsCategoryAllowedForNotice("medical_equipment", "400MHz核磁共振波谱仪采购项目", "") {
+		t.Errorf("expected NMR spectrometer to be disallowed for medical_equipment")
+	}
+	if !IsCategoryAllowedForNotice("education_research", "400MHz核磁共振波谱仪采购项目", "") {
+		t.Errorf("expected NMR spectrometer to be allowed for education_research")
+	}
+
+	regionCases := map[string]string{
+		"430105": "湖南省长沙市开福区",
+		"340111": "安徽省合肥市包河区",
+		"421123": "湖北省黄冈市罗田县",
+		"110108": "北京市海淀区",
+		"429004": "湖北省仙桃市",
+		"340100": "合肥市",
+		"420000": "湖北省",
+	}
+	for code, want := range regionCases {
+		if got := RegionDisplayName(code); got != want {
+			t.Errorf("RegionDisplayName(%q) = %q, want %q", code, got, want)
+		}
+	}
+
+	if got := CleanOrgName(":瑞金市陆空口岸管理有限公司"); got != "瑞金市陆空口岸管理有限公司" {
+		t.Errorf("CleanOrgName leading colon = %q", got)
+	}
+	for _, a := range ExpandOrgAliases("北京协和医院") {
+		if a == "协和" {
+			t.Errorf("expected bare 2-char hospital alias '协和' excluded from ExpandOrgAliases(\"北京协和医院\")")
+		}
+	}
+	var foundPUMCH bool
+	for _, a := range ExpandOrgAliases("协和") {
+		if a == "中国医学科学院北京协和医院" {
+			foundPUMCH = true
+		}
+	}
+	if !foundPUMCH {
+		t.Errorf("expected ExpandOrgAliases(\"协和\") to retain 北京协和医院")
+	}
+}

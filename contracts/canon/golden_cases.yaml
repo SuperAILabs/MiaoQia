@@ -203,6 +203,8 @@ org_clean:
   - {id: oc_014, raw: "中建三局 对项目PROJ-001投标", exp_clean: "中建三局", exp_key: "中建三局", exp_junk: false}
   - {id: oc_015, raw: "采购人名称", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_016, raw: "详见PDF附件", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_017, raw: ":瑞金市陆空口岸管理有限公司", exp_clean: "瑞金市陆空口岸管理有限公司", exp_key: "瑞金市陆空口岸管理有限公司", exp_junk: false}
+  - {id: oc_018, raw: "：某科技有限公司", exp_clean: "某科技有限公司", exp_key: "某科技有限公司", exp_junk: false}
   - {id: oc_017, raw: "评标专家1", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_018, raw: "第一中标候选人", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_019, raw: "联合体牵头人", exp_clean: "", exp_key: "", exp_junk: true}
@@ -364,7 +366,7 @@ taxonomy:
   - {id: tx_046, op: classify_title, title: "某医院医用家具及候诊椅采购项目", expected: []}
   - {id: tx_047, op: classify_title, title: "某县人民医院临床标本外送检测服务采购项目", expected: []}
   - {id: tx_048, op: classify_title, title: "重庆东北、南方、渝邻等11家营运公司管理路段2027-2031年机电养护工程项目招标公告", expected: []}
-  - {id: tx_049, op: classify_title, title: "马鞍山市雨山区湖西片区城市更新EPCO项目招标公告", expected: []}
+  - {id: tx_049, op: classify_title, title: "马鞍山市雨山区湖西片区城市更新EPCO项目招标公告", expected: ["construction_engineering"]}
   - {id: tx_050, op: classify_title, title: "某市生活垃圾焚烧处理系统及智能化升级项目", expected: ["environmental_protection"]}
   - {id: tx_051, op: classify_title, title: "某区公共食堂油烟集群治理项目信息化监管采购", expected: []}
   - {id: tx_052, op: classify_title, title: "某学校办公桌椅和学生课桌椅家具类信息化采购项目", expected: ["education_research"]}
@@ -376,7 +378,12 @@ taxonomy:
   - {id: tx_058, op: classify_title, title: "某市海堤达标加固及护岸工程施工招标", expected: ["water_conservancy_agriculture"]}
   - {id: tx_059, op: classify_title, title: "某实验室热真空试验环境系统信息化采购项目", expected: []}
   - {id: tx_060, op: classify_title, title: "某单位2026年劳务派遣及人员外包服务信息化采购项目", expected: ["financial_legal_admin"]}
-  - {id: tx_061, op: classify_title, title: "某省高速公路智慧化扩建工程EPC总承包招标公告", expected: []}
+  - {id: tx_061, op: classify_title, title: "某省高速公路智慧化扩建工程EPC总承包招标公告", expected: ["construction_engineering"]}
   - {id: tx_062, op: classify_title, title: "某医院直线加速器及CT设备维保服务采购项目", expected: []}
   - {id: tx_063, op: classify_title, title: "某三甲医院医用耗材SPD供应链管理服务项目", expected: []}
   - {id: tx_064, op: classify_title, title: "某人民医院DSA及超声诊断仪维修保养服务采购", expected: []}
+  - {id: tx_065, op: classify_title, title: "国家超级计算长沙中心升级建设项目二期工程总承包", expected: ["construction_engineering"]}
+  - {id: tx_066, op: classify_title, title: "400MHz核磁共振波谱仪采购项目", expected: ["education_research"]}
+  - {id: tx_067, op: classify_title, title: "某某大学学术电子期刊数据库采购项目", expected: []}
+  - {id: tx_068, op: classify_title, title: "某冷却塔水处理化学药剂采购", expected: []}
+  - {id: tx_069, op: classify_title, title: "某项目EPC总承包工程监理招标公告", expected: ["consulting_design"]}

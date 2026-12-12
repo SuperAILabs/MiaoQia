@@ -565,6 +565,7 @@ def test_wave4b_confirmed_project_lots_budget_location_and_round_isolation(plane
     # 2) Multi-lot tender + amendment + award merge into confirmed lots + project summary fields
     t_multi = copy.deepcopy(list(tender.facts))
     t_multi[0]["project_code"]["value"] = "W4B-MULTI-LOTS"
+    t_multi[0]["title"]["value"] = "某市政道路工程施工招标公告"
     t_multi[0]["trading_system"] = "construction_bidding"
     t_multi[0]["method"] = "open_tender"
     t_multi[0]["procurement_category"] = "works"

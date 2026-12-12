@@ -143,6 +143,11 @@ func RegionCodeToName(code string) string {
 	return canon.RegionCodeToName(code)
 }
 
+// RegionDisplayName formats a GB/T 2260 region code with province/prefecture hierarchy for county/district codes.
+func RegionDisplayName(code string) string {
+	return canon.RegionDisplayName(code)
+}
+
 // MapScalarAlias normalizes a scalar filter string through an alias map.
 func MapScalarAlias(value string, aliases map[string]string) string {
 	trimmed := strings.TrimSpace(value)

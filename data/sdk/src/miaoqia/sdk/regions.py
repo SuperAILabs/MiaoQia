@@ -21,6 +21,7 @@ CITIES: dict[str, str] = dict(_REGIONS["cities"])
 COUNTIES: dict[str, str] = dict(_REGIONS["counties"])
 REGION_CODES: dict[str, str] = {**PROVINCES, **CITIES, **COUNTIES}
 LOCATION_LABELS: list[str] = list(_REGIONS["location_labels"])
+SOURCE_AREA_REGION_LABELS: tuple[str, ...] = ("信息来源地区", "交易平台地区")
 
 _PERF_TABLE_CUE_RE = re.compile(
     r"资审业绩|评分业绩|企业业绩|类似业绩|历史业绩|投标人业绩|项目负责人业绩|主要业绩|业绩情况|业绩表|类似项目业绩|获奖情况|获奖名称|竣工时间|开工时间|资格预审得分"
@@ -38,8 +39,10 @@ __all__ = [
     "LOCATION_LABELS",
     "PROVINCES",
     "REGION_CODES",
+    "SOURCE_AREA_REGION_LABELS",
     "find_buyer_region_span",
     "find_region_span",
+    "find_source_area_region_span",
     "find_title_region_span",
     "resolve_region",
 ]
@@ -186,6 +189,14 @@ def find_buyer_region_span(doc: Document, buyer_span: Span | None) -> Span | Non
     if is_central_soe_hq(buyer_span.text):
         return None
     return _sub_span_match(doc, buyer_span)
+
+
+def find_source_area_region_span(doc: Document) -> Span | None:
+    """Resolve a verbatim region sub-span strictly from portal-injected source-area metadata labels."""
+    for labeled in _iter_labeled_in_blocks(doc, _filtered_location_blocks(doc), list(SOURCE_AREA_REGION_LABELS)):
+        if (found := _sub_span_match(doc, labeled)) is not None:
+            return found
+    return None
 
 
 def find_region_span(

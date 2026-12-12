@@ -15,7 +15,15 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
+from miaoqia.sdk import (
+    Document,
+    ExtractionContext,
+    ExtractionResult,
+    find_buyer_region_span,
+    find_region_span,
+    find_source_area_region_span,
+    find_title_region_span,
+)
 from miaoqia.sdk.canon import clean_org_name, has_explicit_consortium_cue, is_junk_brand, is_junk_org, load_bundle
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
@@ -209,7 +217,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.19"
+    version = "0.2.20"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -289,6 +297,8 @@ class ResultNoticeExtractor:
             loc_span = find_title_region_span(doc, title)
         if loc_span is None:
             loc_span = find_buyer_region_span(doc, buyer_span)
+        if loc_span is None:
+            loc_span = find_source_area_region_span(doc)
         if loc_span is not None:
             if (loc := ctx.region(loc_span)) is not None:
                 fact["location"] = loc

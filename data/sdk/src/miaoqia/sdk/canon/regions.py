@@ -188,6 +188,28 @@ def region_code_to_name(code: str) -> str:
     return ""
 
 
+def region_display_name(code: str) -> str:
+    """Format county/district codes with province/prefecture hierarchy (e.g., '湖南省长沙市开福区')."""
+    trimmed = code.strip() if isinstance(code, str) else ""
+    if not is_six_digits(trimmed) or trimmed in ("000000", "100000") or trimmed.endswith("00"):
+        return region_code_to_name(trimmed)
+    c = _compiled()
+    leaf = c.code_to_name.get(trimmed, "")
+    if not leaf:
+        return region_code_to_name(trimmed)
+    prov = c.code_to_name.get(trimmed[:2] + "0000", "")
+    city = c.code_to_name.get(trimmed[:4] + "00", "")
+    if city == prov or "直辖" in city:
+        city = ""
+    if prov and leaf.startswith(prov):
+        return leaf
+    if city and leaf.startswith(city):
+        if prov and not city.startswith(prov):
+            return prov + leaf
+        return leaf
+    return prov + city + leaf
+
+
 def normalize_regions_slice(single: str, values: list[str] | tuple[str, ...] | None) -> tuple[str, list[str], str]:
     """Normalize search region filter inputs into (single_code, list_codes, conflict_message)."""
     c = _compiled()
