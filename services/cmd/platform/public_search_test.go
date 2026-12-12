@@ -799,8 +799,8 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	if mp, ok := s2.deriveMaxPriceCNY(); !ok || mp != 2850000.0 {
 		t.Fatalf("lot-sum max_price mismatch: got (%v, %v), want (2850000, true)", mp, ok)
 	}
-	if eff, ok := s2.deriveEffectiveAmountCNY(); !ok || eff != 3000000.01 {
-		t.Fatalf("effective amount mismatch: got (%v, %v), want (3000000.01, true)", eff, ok)
+	if eff, ok := s2.deriveEffectiveAmountCNY(); !ok || eff != 2800000.0 {
+		t.Fatalf("effective amount mismatch: got (%v, %v), want (2800000.0, true)", eff, ok)
 	}
 	// Top-level non-CNY budget must NOT fall through to CNY lot budgets (Python parity).
 	usdTop := publicFactFields{
@@ -811,7 +811,7 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 		t.Fatal("top-level USD budget unexpectedly fell through to CNY lot budget")
 	}
 	minMP, maxMP := 2800000.0, 2900000.0
-	minAmt, maxAmt := 2900000.0, 3100000.0
+	minAmt, maxAmt := 2750000.0, 2850000.0
 	docFrom := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	docBefore := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	consortiumFalse := false
@@ -914,7 +914,7 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 	}
 	hitSummary := buildNoticeHit(ref, s2)
 	if hitSummary.Title != "某市三甲医院高端超声设备采购中标公告" || hitSummary.Excerpt == "" || hitSummary.Summary == nil ||
-		hitSummary.Summary.EffectiveAmountCNY == nil || *hitSummary.Summary.EffectiveAmountCNY != 3000000.01 ||
+		hitSummary.Summary.EffectiveAmountCNY == nil || *hitSummary.Summary.EffectiveAmountCNY != 2800000.0 ||
 		len(hitSummary.Summary.Winners) != 1 || hitSummary.Summary.SMEPolicy != "专门面向中小企业采购" {
 		t.Fatalf("unexpected buildNoticeHit summary: %+v", hitSummary)
 	}
@@ -1568,7 +1568,7 @@ func TestConfirmOrganizationAndChunkKeywordFilterParity(t *testing.T) {
 	}
 	_ = json.Unmarshal([]byte(`{
 		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui"],
-		"notice_type":"tender","title":{"value":"东软128排CT设备维保项目"},
+		"notice_type":"tender","title":{"value":"东软128排CT设备采购项目"},
 		"subject_categories":[{"category":{"code":"medical_equipment"}}],
 		"search_keywords":[{"keyword":"东软CT"}]
 	}`), &neusoftMed)
@@ -3570,5 +3570,84 @@ func TestWave16DDomainValidationAnalyticsLabelsAndStrictWinner(t *testing.T) {
 		if val == "" {
 			t.Fatalf("expected %s label populated", name)
 		}
+	}
+}
+
+func TestWave17AAmountOutliersExcludeMethodsAndTaxonomyParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	discovery := map[string]bool{"public:national-public-resources": true}
+
+	// 1. 4.5B typo budget vs 230k award suppresses budget and picks award_amount_cny=230000
+	var dingxi publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:national-public-resources"],
+		"notice_type":"award","title":{"value":"定西市人民医院诊疗服务能力提升项目中标公告"},
+		"budget":{"raw":"小写：450000.00万元","value":"4500000000","currency":"CNY"},
+		"award_amount":{"raw":"230000.00元","value":"230000","currency":"CNY"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}}]
+	}`), &dingxi); err != nil {
+		t.Fatal(err)
+	}
+	dh := buildNoticeHit(ref, dingxi)
+	if dh.Summary.BudgetCNY != nil || dh.Summary.AwardAmountCNY == nil || *dh.Summary.AwardAmountCNY != 230000 ||
+		dh.Summary.EffectiveAmountCNY == nil || *dh.Summary.EffectiveAmountCNY != 230000 {
+		t.Fatalf("expected 4.5B budget suppressed and effective=230000, got %+v", dh.Summary)
+	}
+
+	// 2. Real high-value tender without award (25.788B China Telecom) preserved
+	var telecom publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:national-public-resources"],
+		"notice_type":"tender","title":{"value":"中国电信2026年智算超节点（N系列）集群设备集中采购项目招标公告"},
+		"max_price":{"raw":"2,578,846.00万元","value":"25788460000","currency":"CNY"},
+		"subject_categories":[{"category":{"code":"it_software"}}]
+	}`), &telecom); err != nil {
+		t.Fatal(err)
+	}
+	th := buildNoticeHit(ref, telecom)
+	if th.Summary.MaxPriceCNY == nil || *th.Summary.MaxPriceCNY != 25788460000 ||
+		th.Summary.EffectiveAmountCNY == nil || *th.Summary.EffectiveAmountCNY != 25788460000 {
+		t.Fatalf("expected 25.788B China Telecom preserved, got %+v", th.Summary)
+	}
+
+	// 3. Works candidate < 10,000 CNY suppressed
+	var wkCand publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:national-public-resources"],
+		"notice_type":"candidate","procurement_category":"works","title":{"value":"某道路施工工程中标候选人公示"},
+		"lots":[{"lot_key":"1","bid_results":[{"stage":"candidate","rank":1,"price_kind":"total","price":{"value":"1959","currency":"CNY"},"bidder":{"name_raw":"某建工集团"}}]}]
+	}`), &wkCand); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wkCand.deriveCandidateRank1AmountCNY(); ok {
+		t.Fatalf("expected works 1959 CNY candidate bid suppressed")
+	}
+
+	// 4. Deterministic e_mall inference + ExcludeMethods conflict/matching + agency prefix medical goods + region hints
+	if _, conflict := normalizePublicQuery(searchapi.PublicQuery{Method: "网上超市", ExcludeMethods: []string{"e_mall"}}); conflict == "" {
+		t.Fatal("expected method/exclude_methods conflict")
+	}
+	if msg := validatePublicQueryDetail(searchapi.PublicQuery{ExcludeMethods: []string{"bogus"}}); msg == "" {
+		t.Fatal("expected invalid exclude_methods rejected")
+	}
+	var emallFact publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"info_domain":"INF-PROC","classification":"public","rights_tags":["public:national-public-resources"],
+		"notice_type":"award","title":{"value":"浙江五石中正工程咨询有限公司关于温岭市第一人民医院超声诊断仪网上超市采购公告"},
+		"subject_categories":[{"category":{"code":"consulting_design"}},{"category":{"code":"medical_equipment"}}],
+		"project_owner":{"name_raw":"温岭市第一人民医院","uscc":"12331081472512345X"},
+		"award_amount":{"value":"58000","currency":"CNY"}
+	}`), &emallFact); err != nil {
+		t.Fatal(err)
+	}
+	if emallFact.effectiveMethod() != "e_mall" {
+		t.Fatalf("expected inferred e_mall, got %q", emallFact.effectiveMethod())
+	}
+	if emallFact.matches(searchapi.PublicQuery{ExcludeMethods: []string{"e_mall"}}, ref, discovery) {
+		t.Fatalf("expected exclude_methods=[e_mall] to exclude title-inferred e_mall notice")
+	}
+	eh := buildNoticeHit(ref, emallFact)
+	if eh.Summary.ProcurementCategory != "goods" || !slices.Equal(eh.Summary.Categories, []string{"medical_equipment"}) || eh.Summary.Region != "331081" {
+		t.Fatalf("unexpected agency-prefix/region hit summary: %+v", eh.Summary)
 	}
 }

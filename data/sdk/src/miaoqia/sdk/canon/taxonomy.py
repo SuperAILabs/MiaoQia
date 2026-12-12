@@ -284,6 +284,41 @@ def is_blocked_office_supplies_title(title: str | None, quote: str = "") -> bool
     return True
 
 
+_NON_IT_PRIMARY_TITLE_CATS = frozenset({
+    "medical_equipment",
+    "consulting_design",
+    "financial_legal_admin",
+    "industrial_equipment",
+    "education_research",
+    "electrical_power",
+    "transport_logistics",
+    "construction_engineering",
+    "municipal_infrastructure",
+    "water_conservancy_agriculture",
+    "environmental_protection",
+    "office_supplies",
+    "food_catering",
+    "vehicles_fuel",
+    "building_materials",
+    "property_service",
+})
+_IT_WORKS_ALLOW_RE = re.compile(
+    r"数据中心|智算|算力|信息化|软件|智慧校园|智慧医院|智慧城市|智慧政务|智慧园区|智慧交通|弱电|智能化|机房建设|机房工程"
+)
+_CIVIL_EPC_NON_IT_RE = re.compile(
+    r"(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地).{0,32}(?:EPC|EPCO|总承包|施工|养护)"
+)
+
+
+def strip_agency_about_prefix(title: str | None) -> str:
+    """Strip leading procurement-agency '...有限公司关于' prefix without removing the core project title."""
+    t = (title or "").strip()
+    if not t:
+        return ""
+    stripped = _AGENCY_ABOUT_PREFIX_RE.sub("", t, count=1).strip()
+    return stripped or t
+
+
 def filter_blocked_categories(
     categories: list[str] | tuple[str, ...],
     title: str | None,
@@ -292,21 +327,56 @@ def filter_blocked_categories(
 ) -> list[str]:
     out = list(categories)
     t = title or ""
+    t_work = strip_agency_about_prefix(t)
+    if t_work != t and "consulting_design" in out:
+        cs_spec = _compiled().spec_by_code.get("consulting_design")
+        if cs_spec is None or not _matches_positive(cs_spec, t_work):
+            out = [c for c in out if c != "consulting_design"]
     if is_pure_guard_notice(t):
         out = [c for c in out if c not in ("security_weak_current", "it_software")]
-    if is_blocked_medical_title(t):
+    else:
+        title_cats: list[str] | None = None
+        for code in ("it_software", "security_weak_current"):
+            if code not in out:
+                continue
+            spec = _compiled().spec_by_code.get(code)
+            if procurement_category == "works":
+                if _CIVIL_EPC_NON_IT_RE.search(t_work):
+                    out = [c for c in out if c != code]
+                    continue
+                if code == "it_software" and not _IT_WORKS_ALLOW_RE.search(t_work):
+                    out = [c for c in out if c != code]
+                    continue
+                if code == "security_weak_current" and (spec is None or not _matches_positive(spec, t_work)):
+                    out = [c for c in out if c != code]
+                    continue
+            elif spec is None or not _matches_positive(spec, t_work):
+                med_spec = _compiled().spec_by_code.get("medical_equipment")
+                if (
+                    med_spec is not None
+                    and (
+                        any(r.search(t_work) for r in med_spec.mask_res)
+                        or any(r.search(t) for r in med_spec.mask_res)
+                        or _matches_positive(med_spec, t_work)
+                        or _matches_positive(med_spec, t)
+                    )
+                    and (is_blocked_medical_title(t) or is_blocked_medical_title(t_work))
+                ):
+                    out = [c for c in out if c != code]
+                    continue
+                if title_cats is None:
+                    title_cats = classify_title_subject_categories(t_work)
+                if any(c in _NON_IT_PRIMARY_TITLE_CATS for c in title_cats):
+                    out = [c for c in out if c != code]
+    if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
         out = [c for c in out if c != "medical_equipment"]
-    elif procurement_category == "works":
-        spec = _compiled().spec_by_code.get("medical_equipment")
-        if spec is None or not _matches_positive(spec, t):
-            out = [c for c in out if c != "medical_equipment"]
     if is_blocked_office_supplies_title(t):
         out = [c for c in out if c != "office_supplies"]
     return out
 
 
 def classify_title_subject_categories(title: str | None) -> list[str]:
-    text = (title or "").strip()
+    text = strip_agency_about_prefix(title)
     if not text:
         return []
     codes: list[str] = []
@@ -333,7 +403,7 @@ _PURE_ENG_SERVICE_TITLE_RE = re.compile(
     r"|工程测绘|测绘服务|地形测绘|竣工测绘|不动产测绘|可行性研究|可研|招标代理|项目管理(?:服务)?|代建(?:服务|项目)?|跟踪审计|第三方评估|后评价|咨询服务|前期咨询"
     r"|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划"
     r"|运行维护|运维服务|系统运维|信息化运维|网络运维|机房运维|设备运维|数据中心运维|安全运维|云运维|IT运维|技术运维|代维(?:服务)?|年度运维|驻场运维|运维保障|运维外包|无人机运维"
-    r"|软件开发|定制开发|系统开发|应用开发|平台开发|研发服务|技术开发|信息系统建设|信息化建设|数据平台建设|数字孪生|人工智能平台|大模型(?:建设|服务)?|算力服务|云服务|等保测评|密码测评|密评|信息安全服务|网络安全服务"
+    r"|软件开发|定制开发|系统开发|应用开发|平台开发|研发服务|技术开发|信息系统建设|信息化建设|数据平台建设|数字孪生|人工智能平台|大模型(?:建设|服务)?|云算力(?:服务|租赁)?|算力服务|算力租赁|云服务|云资源(?:租赁|服务)?|系统集成(?:服务)?|集成服务|信息系统集成|等保测评|密码测评|密评|信息安全服务|网络安全服务"
     r"|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传"
     r"|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁"
     r"|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检"
@@ -366,7 +436,10 @@ _WORKS_INFER_TITLE_RE = re.compile(
     r"|扩容工程|完善工程|水毁修复|配套工程|水泵房采购安装|排污口整治|配电深化工程|菜田建设|保障性租赁住房|预舾装工场"
 )
 _AGENCY_ABOUT_PREFIX_RE = re.compile(
-    r"^[^关于]{2,48}(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理)(?:有限)?(?:责任)?公司关于"
+    r"^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于"
+)
+_EXPLICIT_GOODS_PURCHASE_RE = re.compile(
+    r"设备采购|仪器采购|货物采购|物资采购|硬件采购|服务器采购|电脑采购|终端采购|家具采购|车辆采购|耗材采购|药品采购|食材采购|设备更新|设备购置|仪器购置"
 )
 _PACKAGED_SOFTWARE_GOODS_RE = re.compile(
     r"(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库"
@@ -375,28 +448,31 @@ _PACKAGED_SOFTWARE_GOODS_RE = re.compile(
     re.IGNORECASE,
 )
 _CUSTOM_SOFTWARE_DEV_RE = re.compile(
-    r"开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合"
+    r"开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合|云算力(?:服务|租赁)?|算力服务|算力租赁|系统集成(?:服务)?|集成服务|信息系统集成|云资源(?:租赁|服务)"
 )
 _SERVICES_INFER_TITLE_RE = re.compile(
     r"物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|无人机运维"
     r"|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|车辆租赁|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目"
     r"|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心|整合项目|系统整合"
+    r"|智慧校园|智慧医院|智慧政务|智慧城市|智慧园区|智慧交通|数字化转型|数字化建设|大数据平台|数据平台|云平台|AI平台|人工智能|大模型|智能体|系统集成|集成服务|信息系统集成|网络安全|信息安全|等保|等级保护|密评|信创改造|国产化替代|国产化改造|OA系统|ERP|HIS|PACS|LIS|EMR|电子病历|互联网医院|网站建设|门户建设|专线|宽带接入|数据治理|云算力|算力租赁|云主机|云存储|云资源"
     r"|政府采购服务|经办服务|保险服务|餐饮服务|食堂服务|清运服务|清扫服务|垃圾清运|卫生保洁|绿化养护|管养服务|养护服务|运营服务|托管服务|外包服务|金融服务|印刷服务|广告服务|会议服务|会务服务|翻译服务|安保|保安|物业|保洁|溯源项目|监测项目|监测服务|代建服务|评估及训练|第三方服务|技术支持服务|维保|维修保养"
     r"|决算审核|财务决算|审计项目|专项审计|造价审核|预算评审|服务系统|服务门户|资源配置建设|能力建设|土地承包|洗涤服务|布类洗涤|管护项目|管护服务|绿化管护|行道树管护|运行服务|污染溯源"
     r"|信息化建设|照护服务|养护管理|中转运营|运营项目|变更调查|调查项目|水生态调查|调查与评估|增殖放流|培育项目|服务外包|辅助服务|定点会议场所|会议场所|第三方检测|研究项目"
     r"|平台服务|管理服务|后勤服务|服务保障|道路养护|养护项目|风险普查|数据更新|系统升级|划界复核|复核项目|可行性报告|报告编制"
-    r"|安全鉴定|抗震鉴定|辅警服务|交通辅警|广告投放|运输外包|委办运输|作业服务|环卫作业|链路租赁|电子期刊数据库|期刊数据库|设备维护|安全秩序管理"
+    r"|安全鉴定|抗震鉴定|辅警服务|交通辅警|广告投放|运输外包|委办运输|作业服务|环卫作业|链路租赁|电子期刊数据库|期刊数据库|设备维护|安全秩序管理",
+    re.IGNORECASE,
 )
 _GOODS_INFER_TITLE_RE = re.compile(
     r"医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车"
     r"|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜"
     r"|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT"
-    r"|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备"
-    r"|服务器|超融合|交换机|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料"
+    r"|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备|影像设备"
+    r"|服务器|超融合|交换机|路由器|负载均衡|存储设备|算力设备|智算设备|集群设备|超节点|信创终端|信创电脑|安全设备|密码机|堡垒机|拼接屏|监控设备|摄像机|门禁设备|机柜|UPS|视频会议设备|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料"
     r"|相机|蓄水罐|水罐|无人机|食材|奶粉|零食|办公家具|教学家具|网络设备|安防设备|消防设备|专用设备|通用设备|空调|电脑|计算机|打印机|投影仪|一体机|显示屏|LED屏|大屏|车辆|救护车|消防车|环卫车|清洗车|垃圾车|乘用车|客车|货车|图书|教材|被装|服装|校服|家具|厨具|厨房设备|净水设备|照明灯具|灯具|电缆|管材|管道|变压器|配电柜|开关柜|水泵|风机|锅炉|制冷设备|发电设备|充电桩"
     r"|设施设备|声光电设备|食品设备|设备更新|含设备|设备一批|一批设备|记录仪|刺激仪|复苏机|灭菌器|玩教具|教具|慰问品|面粉|米面|食用油|粮油|接触线|部件|器材|仪器|质谱|医疗耗材|检测试剂|试剂|腹腔镜|宫腔镜"
     r"|X射线|胃镜|肠镜|执法装备|救援装备|特种装备|号牌|慰问项目|会员福利|职工福利|奖牌|奖杯|奖状|牵引车|直放站设备|健身驿站|数控车削中心|政府采购货物|取证终端"
-    r"|米、面、油|试验装置|潜标系统|救生类?器材|生日蛋糕"
+    r"|米、面、油|试验装置|潜标系统|救生类?器材|生日蛋糕",
+    re.IGNORECASE,
 )
 _GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|维护|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
 _INSTITUTIONAL_BUYER_SUFFIX_RE = re.compile(
@@ -423,11 +499,13 @@ def normalize_procurement_category(
     """Normalize explicit procurement_category and infer unambiguous missing categories symmetrically."""
     cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
     t = title or ""
-    t_work = _AGENCY_ABOUT_PREFIX_RE.sub("", t)
+    t_work = strip_agency_about_prefix(t)
+    cs_spec = _compiled().spec_by_code.get("consulting_design")
     is_pure_eng_svc = is_pure_ancillary_title(t)
     is_consulting_only_svc = (
         "consulting_design" in subject_categories
         and not _CIVIL_WORKS_SAFEGUARD_RE.search(t_work)
+        and (t_work == t.strip() or (cs_spec is not None and _matches_positive(cs_spec, t_work)))
     )
     is_packaged_sw = bool(
         _PACKAGED_SOFTWARE_GOODS_RE.search(t)
@@ -438,6 +516,8 @@ def normalize_procurement_category(
         return "services"
     if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
+    if cat == "goods" and is_pure_eng_svc and not _EXPLICIT_GOODS_PURCHASE_RE.search(t_work):
+        return "services"
     if cat in ("goods", "works", "services"):
         return cat
     if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):

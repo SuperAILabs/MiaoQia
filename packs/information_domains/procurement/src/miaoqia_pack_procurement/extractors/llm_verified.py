@@ -512,6 +512,13 @@ _RATE_SCORE_CONTEXT_RE = re.compile(
     r"费率|下浮|折扣|优惠率|让利率|报价率|取费率|收费率|得分|评标得分|评审得分|系数|比率"
 )
 _NON_IT_PRIMARY_TITLE_CATS = frozenset({
+    "medical_equipment",
+    "consulting_design",
+    "financial_legal_admin",
+    "industrial_equipment",
+    "education_research",
+    "electrical_power",
+    "transport_logistics",
     "construction_engineering",
     "municipal_infrastructure",
     "water_conservancy_agriculture",
@@ -540,14 +547,17 @@ def _is_winning_consortium_roster(value: object) -> bool:
     return bool(_ELIG_ORG_ROSTER_RE.search(value) and not _ELIG_CONSORTIUM_RULE_CUE_RE.search(value))
 
 
-def _body_cat_blocked_by_primary_title(code: str, source_field: str, title_text: str) -> bool:
+def _body_cat_blocked_by_primary_title(code: str, source_field: str, title_text: str, quoted: str = "") -> bool:
     if source_field != "/body":
         return False
     if code not in ("it_software", "security_weak_current", "medical_equipment"):
         return False
-    if "配套采购" in title_text or "设备采购" in title_text:
-        return False
     title_cats = set(_classify_title_subject_categories(title_text))
+    if (
+        ("配套采购" in title_text or "设备采购" in title_text)
+        and (not (title_cats & _NON_IT_PRIMARY_TITLE_CATS) or (code == "medical_equipment" and not is_blocked_medical_title(title_text, quoted)))
+    ):
+        return False
     if not (title_cats & _NON_IT_PRIMARY_TITLE_CATS):
         return False
     return code not in title_cats
@@ -884,7 +894,7 @@ def _verify_subject_categories(
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
                   f"模型候选主题品类依据未在标题或正文逐字命中：{quote!r}")
             continue
-        if _body_cat_blocked_by_primary_title(code, source_field, safe_title):
+        if _body_cat_blocked_by_primary_title(code, source_field, safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
                   f"标题已明确为其他实体主类，禁止仅凭正文提及追加 {code}")
             continue
@@ -2552,7 +2562,7 @@ def merge_verified_fact(
                 continue
             if code_str == "office_supplies" and _is_blocked_office_supplies_title(title_val or "", quoted):
                 continue
-            if _body_cat_blocked_by_primary_title(code_str, source_field, title_val or ""):
+            if _body_cat_blocked_by_primary_title(code_str, source_field, title_val or "", quoted):
                 continue
             seen_codes.add(key)
             seen_code_names.add(code_str)

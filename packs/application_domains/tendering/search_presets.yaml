@@ -76,6 +76,7 @@ search_presets:
         kind: notice
         domain: INF-PROC
         notice_types: [award, candidate, contract]
+        exclude_methods: [e_mall]
         min_amount_cny: 1000000
       time_windows:
         from_offset_days: -14
@@ -94,6 +95,7 @@ search_presets:
         kind: notice
         domain: INF-PROC
         notice_types: [award, contract]
+        exclude_methods: [e_mall]
       time_windows:
         from_offset_days: -90
       required_slots: [winner]
@@ -112,6 +114,7 @@ search_presets:
         kind: notice
         domain: INF-PROC
         notice_types: [award, candidate, contract]
+        exclude_methods: [e_mall]
         min_amount_cny: 100000
       time_windows:
         from_offset_days: -180
@@ -215,6 +218,7 @@ search_presets:
         procurement_categories: [works]
         notice_types: [tender, prequalification]
         exclude_categories: [property_service]
+        exclude_methods: [e_mall]
         exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
         min_amount_cny: 5000000
       time_windows:

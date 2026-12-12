@@ -71,3 +71,9 @@ def test_datetime_pick_last_range():
     # Short range omitting year on the end date
     assert parse_datetime("2026年11月24日至12月13日", pick_last=True) == ("2026-12-12T16:00:00Z", "day", "+08:00")
     assert parse_datetime("2026年12月28日至1月5日 17:00", pick_last=True) == ("2027-01-05T09:00:00Z", "minute", "+08:00")
+
+
+def test_money_upper_vs_lowercase_wanyuan_typo_guard():
+    assert parse_money("人民币肆拾伍万元整（小写：450000.00万元）") == ("450000", "CNY")
+    # Consistent upper + lower figures preserve normal 万元 scaling
+    assert parse_money("人民币壹佰万元整（小写：100.00万元）") == ("1000000", "CNY")

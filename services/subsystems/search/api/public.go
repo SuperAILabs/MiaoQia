@@ -70,6 +70,7 @@ type PublicQuery struct {
 	ExcludeCategories     []string   `json:"exclude_categories,omitempty"`
 	Method                string     `json:"method,omitempty"`
 	Methods               []string   `json:"methods,omitempty"`
+	ExcludeMethods        []string   `json:"exclude_methods,omitempty"`
 	TradingSystem         string     `json:"trading_system,omitempty"`
 	TradingSystems        []string   `json:"trading_systems,omitempty"`
 	ProjectID             string     `json:"project_id,omitempty"`

@@ -4607,6 +4607,16 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ExcludeMethods != nil {
+			e.FieldStart("exclude_methods")
+			e.ArrStart()
+			for _, elem := range s.ExcludeMethods {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.TradingSystems != nil {
 			e.FieldStart("trading_systems")
 			e.ArrStart()
@@ -4754,7 +4764,7 @@ func (s *SearchPresetQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSearchPresetQuery = [31]string{
+var jsonFieldsNameOfSearchPresetQuery = [32]string{
 	0:  "kind",
 	1:  "domain",
 	2:  "regions",
@@ -4763,29 +4773,30 @@ var jsonFieldsNameOfSearchPresetQuery = [31]string{
 	5:  "categories",
 	6:  "exclude_categories",
 	7:  "methods",
-	8:  "trading_systems",
-	9:  "exclude_project_stages",
-	10: "brand",
-	11: "requirement",
-	12: "sme_policy",
-	13: "evaluation_method",
-	14: "consortium_allowed",
-	15: "authorization_required",
-	16: "sme_reserved",
-	17: "min_budget_cny",
-	18: "max_budget_cny",
-	19: "min_max_price_cny",
-	20: "max_max_price_cny",
-	21: "min_award_cny",
-	22: "max_award_cny",
-	23: "min_amount_cny",
-	24: "max_amount_cny",
-	25: "from",
-	26: "before",
-	27: "deadline_from",
-	28: "deadline_before",
-	29: "doc_obtain_from",
-	30: "doc_obtain_before",
+	8:  "exclude_methods",
+	9:  "trading_systems",
+	10: "exclude_project_stages",
+	11: "brand",
+	12: "requirement",
+	13: "sme_policy",
+	14: "evaluation_method",
+	15: "consortium_allowed",
+	16: "authorization_required",
+	17: "sme_reserved",
+	18: "min_budget_cny",
+	19: "max_budget_cny",
+	20: "min_max_price_cny",
+	21: "max_max_price_cny",
+	22: "min_award_cny",
+	23: "max_award_cny",
+	24: "min_amount_cny",
+	25: "max_amount_cny",
+	26: "from",
+	27: "before",
+	28: "deadline_from",
+	29: "deadline_before",
+	30: "doc_obtain_from",
+	31: "doc_obtain_before",
 }
 
 // Decode decodes SearchPresetQuery from json.
@@ -4929,6 +4940,25 @@ func (s *SearchPresetQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"methods\"")
+			}
+		case "exclude_methods":
+			if err := func() error {
+				s.ExcludeMethods = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeMethods = append(s.ExcludeMethods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_methods\"")
 			}
 		case "trading_systems":
 			if err := func() error {

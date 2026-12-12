@@ -2634,6 +2634,7 @@ type SearchPresetQuery struct {
 	Categories            []string                 `json:"categories"`
 	ExcludeCategories     []string                 `json:"exclude_categories"`
 	Methods               []string                 `json:"methods"`
+	ExcludeMethods        []string                 `json:"exclude_methods"`
 	TradingSystems        []string                 `json:"trading_systems"`
 	ExcludeProjectStages  []string                 `json:"exclude_project_stages"`
 	Brand                 OptString                `json:"brand"`
@@ -2697,6 +2698,11 @@ func (s *SearchPresetQuery) GetExcludeCategories() []string {
 // GetMethods returns the value of Methods.
 func (s *SearchPresetQuery) GetMethods() []string {
 	return s.Methods
+}
+
+// GetExcludeMethods returns the value of ExcludeMethods.
+func (s *SearchPresetQuery) GetExcludeMethods() []string {
+	return s.ExcludeMethods
 }
 
 // GetTradingSystems returns the value of TradingSystems.
@@ -2852,6 +2858,11 @@ func (s *SearchPresetQuery) SetExcludeCategories(val []string) {
 // SetMethods sets the value of Methods.
 func (s *SearchPresetQuery) SetMethods(val []string) {
 	s.Methods = val
+}
+
+// SetExcludeMethods sets the value of ExcludeMethods.
+func (s *SearchPresetQuery) SetExcludeMethods(val []string) {
+	s.ExcludeMethods = val
 }
 
 // SetTradingSystems sets the value of TradingSystems.

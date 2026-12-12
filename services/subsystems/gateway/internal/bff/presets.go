@@ -103,6 +103,7 @@ type PresetQueryTemplate struct {
 	Categories            []string `yaml:"categories"`
 	ExcludeCategories     []string `yaml:"exclude_categories"`
 	Methods               []string `yaml:"methods"`
+	ExcludeMethods        []string `yaml:"exclude_methods"`
 	TradingSystems        []string `yaml:"trading_systems"`
 	ExcludeProjectStages  []string `yaml:"exclude_project_stages"`
 	EvaluationMethod      string   `yaml:"evaluation_method"`
@@ -150,6 +151,7 @@ type SearchPresetQuery struct {
 	Categories            []string   `json:"categories,omitempty"`
 	ExcludeCategories     []string   `json:"exclude_categories,omitempty"`
 	Methods               []string   `json:"methods,omitempty"`
+	ExcludeMethods        []string   `json:"exclude_methods,omitempty"`
 	TradingSystems        []string   `json:"trading_systems,omitempty"`
 	ExcludeProjectStages  []string   `json:"exclude_project_stages,omitempty"`
 	Brand                 string     `json:"brand,omitempty"`
@@ -366,7 +368,7 @@ func validatePresetTemplate(item PresetTemplate) error {
 			return fmt.Errorf("query scalar string exceeds %d bytes or is invalid UTF-8", maxPresetStringBytes)
 		}
 	}
-	for _, list := range [][]string{q.NoticeTypes, q.ProcurementCategories, q.Categories, q.ExcludeCategories, q.Methods, q.TradingSystems, q.ExcludeProjectStages} {
+	for _, list := range [][]string{q.NoticeTypes, q.ProcurementCategories, q.Categories, q.ExcludeCategories, q.Methods, q.ExcludeMethods, q.TradingSystems, q.ExcludeProjectStages} {
 		if len(list) > maxPresetFilterItems {
 			return fmt.Errorf("query filter slice exceeds %d items", maxPresetFilterItems)
 		}
@@ -553,6 +555,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 			Categories:            cloneStrings(tpl.Query.Categories),
 			ExcludeCategories:     cloneStrings(tpl.Query.ExcludeCategories),
 			Methods:               cloneStrings(tpl.Query.Methods),
+			ExcludeMethods:        cloneStrings(tpl.Query.ExcludeMethods),
 			TradingSystems:        cloneStrings(tpl.Query.TradingSystems),
 			ExcludeProjectStages:  cloneStrings(tpl.Query.ExcludeProjectStages),
 			EvaluationMethod:      tpl.Query.EvaluationMethod,

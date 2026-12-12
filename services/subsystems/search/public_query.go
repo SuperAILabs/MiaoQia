@@ -108,7 +108,7 @@ func openSearchSort(sort api.PublicSort) []any {
 
 func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
-	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
+	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
 	if len(allowedSources) > 0 && allowedSources[0] != nil {
 		if len(allowedSources[0]) == 0 {
 			filters = append(filters, map[string]any{"match_none": map[string]any{}})
@@ -334,6 +334,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	if len(q.ExcludeCategories) > 0 {
 		mustNot = append(mustNot, terms("categories", q.ExcludeCategories))
+	}
+	if len(q.ExcludeMethods) > 0 {
+		mustNot = append(mustNot, terms("method", q.ExcludeMethods))
 	}
 	if q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
 		mustNot = append(mustNot, term("sme_reserved", true))
@@ -877,6 +880,13 @@ func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
 		}
 		q.ExcludeCategories = trimmed
 	}
+	if len(q.ExcludeMethods) > 0 {
+		trimmed := make([]string, len(q.ExcludeMethods))
+		for i, m := range q.ExcludeMethods {
+			trimmed[i] = strings.TrimSpace(m)
+		}
+		q.ExcludeMethods = trimmed
+	}
 	return q
 }
 
@@ -1024,7 +1034,7 @@ func validPublicQueryFilters(q api.PublicQuery) bool {
 	for _, list := range [][]string{
 		q.KeywordsAny, q.KeywordsAll, q.ExcludeKeywords, q.TitleKeywords,
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
-		q.Categories, q.ExcludeCategories, q.Methods, q.TradingSystems, q.ProjectStages, q.ExcludeProjectStages, q.Tags, q.EvaluationMethods,
+		q.Categories, q.ExcludeCategories, q.Methods, q.ExcludeMethods, q.TradingSystems, q.ProjectStages, q.ExcludeProjectStages, q.Tags, q.EvaluationMethods,
 	} {
 		if len(list) > maxPublicFilterItems {
 			return false

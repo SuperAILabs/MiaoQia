@@ -78,9 +78,9 @@ def _filtered_location_blocks(doc: Document) -> list[dict]:
     return eligible
 
 
-def _find_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]) -> Span | None:
+def _iter_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]):
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
-    placeholder_fallback: Span | None = None
+    placeholder_fallbacks: list[Span] = []
     inline = re.compile(rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473])(?:{alt}){SEP}")
     for b in blocks:
         units: list[TextUnit] = []
@@ -104,10 +104,9 @@ def _find_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]
                 if end > start:
                     span = u.span(start, end)
                     if _ATTACHMENT_DEFER_RE.fullmatch(span.text.strip()):
-                        if placeholder_fallback is None:
-                            placeholder_fallback = span
+                        placeholder_fallbacks.append(span)
                         continue
-                    return span
+                    yield span
     exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
     for b in blocks:
         if b.get("kind") != "table":
@@ -122,10 +121,9 @@ def _find_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]
                     c2 += 1
                 if c2 < len(row) and row[c2] is not None:
                     if _ATTACHMENT_DEFER_RE.fullmatch(row[c2].text.strip()):
-                        if placeholder_fallback is None:
-                            placeholder_fallback = row[c2]
+                        placeholder_fallbacks.append(row[c2])
                         continue
-                    return row[c2]
+                    yield row[c2]
     exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
     eligible_idx = {b["index"] for b in blocks}
     for idx in range(len(doc.blocks) - 1):
@@ -143,11 +141,15 @@ def _find_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]
         if re.match(r"^\s*[一-龥（）()A-Za-z]{2,12}\s*[：:]\s*$", cand.text):
             continue
         if _ATTACHMENT_DEFER_RE.fullmatch(cand.text.strip()):
-            if placeholder_fallback is None:
-                placeholder_fallback = cand
+            placeholder_fallbacks.append(cand)
             continue
-        return cand
-    return placeholder_fallback
+        yield cand
+    for pf in placeholder_fallbacks:
+        yield pf
+
+
+def _find_labeled_in_blocks(doc: Document, blocks: list[dict], labels: list[str]) -> Span | None:
+    return next(_iter_labeled_in_blocks(doc, blocks, labels), None)
 
 
 def _sub_span_match(doc: Document, span: Span) -> Span | None:
@@ -198,7 +200,7 @@ def find_region_span(
     buyer registration or portal banner), title/buyer fallback is opt-in via allow_title_or_buyer=True.
     Skips bidder performance tables & qualification sections to avoid misattribution.
     """
-    if (labeled := _find_labeled_in_blocks(doc, _filtered_location_blocks(doc), LOCATION_LABELS)) is not None:
+    for labeled in _iter_labeled_in_blocks(doc, _filtered_location_blocks(doc), LOCATION_LABELS):
         if (found := _sub_span_match(doc, labeled)) is not None:
             return found
     if not allow_title_or_buyer:

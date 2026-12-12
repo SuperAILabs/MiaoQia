@@ -290,6 +290,15 @@ def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | 
     brief = fact.get("decision_brief") if isinstance(fact.get("decision_brief"), dict) else {}
     rights_tags = fact.get("rights_tags")
     tags = tuple(rights_tags) if isinstance(rights_tags, (list, tuple)) else ()
+    cond_locs: list[str] = []
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict) or not isinstance(lot.get("conditions"), dict):
+            continue
+        cond = lot["conditions"]
+        for ckey in ("delivery_location", "submission_place", "opening_place"):
+            cval = _text_value(cond.get(ckey))
+            if cval:
+                cond_locs.append(cval)
     return _canon.effective_region_code(
         raw_code,
         source_id=source_id,
@@ -298,6 +307,8 @@ def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | 
         buyer_name=buyer.get("name_raw"),
         buyer_uscc=buyer.get("uscc"),
         project_owner_name=owner.get("name_raw"),
+        project_owner_uscc=owner.get("uscc"),
+        condition_locations=tuple(cond_locs),
         title=_text_value(fact.get("title")),
         brief=brief.get("summary") if isinstance(brief.get("summary"), str) else None,
     )
@@ -572,6 +583,11 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
             lots = fact.get("lots")
             if (not isinstance(lots, list) or len(lots) <= 1) and val >= max_price * Decimal("10"):
                 return None
+    lots = fact.get("lots")
+    if not isinstance(lots, list) or len(lots) <= 1:
+        aw = _derive_award_amount_cny(fact)
+        if aw is not None and aw >= Decimal("10000") and val >= aw * Decimal("50"):
+            return None
     return val
 
 
@@ -984,6 +1000,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         val = fact.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
+    if "method" not in out and _EMALL_SMALL_ORDER_RE.search(title_str):
+        out["method"] = "e_mall"
 
     categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
     if categories:
@@ -1142,19 +1160,22 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if cand_rank1_val is not None:
         out["candidate_rank1_amount_cny"] = cand_rank1_val
 
-    effective_val = (
-        max_price_val
-        if prefer_max_price
-        else (
-            budget_val
-            if budget_val is not None
+    if fact.get("notice_type") in ("award", "contract") and award_val is not None:
+        effective_val = award_val
+    else:
+        effective_val = (
+            max_price_val
+            if prefer_max_price
             else (
-                max_price_val
-                if max_price_val is not None
-                else (award_val if award_val is not None else cand_rank1_val)
+                budget_val
+                if budget_val is not None
+                else (
+                    max_price_val
+                    if max_price_val is not None
+                    else (award_val if award_val is not None else cand_rank1_val)
+                )
             )
         )
-    )
     if effective_val is not None:
         out["effective_amount_cny"] = effective_val
     rank1_cands = derive_rank1_candidates(fact)
@@ -1442,15 +1463,33 @@ def _collect_bid_result_orgs(br: dict, names: list[str], seen_names: set[str], u
         _add_unique(usccs, seen_usccs, mu)
 
 
-def _bid_entry_total_cny(entry: dict, title: str, *, allow_emall: bool = False) -> Decimal | None:
+def _bid_entry_total_cny(entry: dict, title: str, *, allow_emall: bool = False, min_amount: Decimal | None = None) -> Decimal | None:
     if entry.get("price_kind") != "total":
         return None
     dec = _cny_decimal(entry.get("price"))
     if dec is None or dec <= Decimal(0):
         return None
+    if min_amount is not None and dec < min_amount:
+        return None
     if _is_implausible_small_facility_amount(dec, title) or _is_implausible_tiny_unit_rate(dec, title, allow_emall=allow_emall):
         return None
     return dec
+
+
+def _works_bid_floor(fact: dict, title: str) -> Decimal | None:
+    raw_proc_cat = fact.get("procurement_category")
+    if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()):
+        lot_cats = {
+            lot["procurement_category"].strip()
+            for lot in (fact.get("lots") or ())
+            if isinstance(lot, dict)
+            and isinstance(lot.get("procurement_category"), str)
+            and lot["procurement_category"].strip()
+        }
+        if len(lot_cats) == 1:
+            raw_proc_cat = next(iter(lot_cats))
+    norm_cat = _normalize_procurement_category(raw_proc_cat if isinstance(raw_proc_cat, str) else None, title)
+    return Decimal("10000") if norm_cat == "works" else None
 
 
 def extract_bid_entries(fact: dict) -> list[dict]:
@@ -1458,6 +1497,7 @@ def extract_bid_entries(fact: dict) -> list[dict]:
     if fact.get("notice_type") != "candidate":
         return []
     title = _text_value(fact.get("title")) or ""
+    min_amount = _works_bid_floor(fact, title)
     out: list[dict] = []
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
@@ -1482,7 +1522,7 @@ def extract_bid_entries(fact: dict) -> list[dict]:
             if not names:
                 continue
             price_kind = br.get("price_kind") if isinstance(br.get("price_kind"), str) and br.get("price_kind") else None
-            price_dec = _bid_entry_total_cny(br, title)
+            price_dec = _bid_entry_total_cny(br, title, min_amount=min_amount)
             price_cny = _quantize_cny(price_dec) if len(names) == 1 else None
             for bname in names:
                 if len(out) >= 16:
@@ -1525,6 +1565,7 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
     if fact.get("notice_type") != "candidate" or fact.get("result_details_pending") is True:
         return None
     title = _text_value(fact.get("title")) or ""
+    min_amount = _works_bid_floor(fact, title)
     lot_totals: list[Decimal] = []
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
@@ -1541,7 +1582,7 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
         min_rank = min(r for r, _ in cands)
         if min_rank != 1:
             continue
-        rank1_prices = [_bid_entry_total_cny(br, title, allow_emall=False) for r, br in cands if r == 1]
+        rank1_prices = [_bid_entry_total_cny(br, title, allow_emall=False, min_amount=min_amount) for r, br in cands if r == 1]
         valid = [p for p in rank1_prices if p is not None and not _is_budget_mismatch_tiny_amount(p, fact)]
         if not valid:
             return None

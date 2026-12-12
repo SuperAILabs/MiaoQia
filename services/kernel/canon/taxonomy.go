@@ -374,36 +374,156 @@ func MatchesPositiveMedicalTitle(title string) bool {
 	return matchesPositiveSubject(spec, title)
 }
 
+func hasMedicalSpecMaskCue(text string) bool {
+	spec, ok := taxSpecByCode["medical_equipment"]
+	if !ok || text == "" {
+		return false
+	}
+	for _, mr := range spec.maskRes {
+		if mr.MatchString(text) {
+			return true
+		}
+	}
+	return matchesPositiveSubject(spec, text)
+}
+
+var (
+	taxAgencyAboutPrefixRe = regexp.MustCompile(`^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于`)
+	itWorksAllowRe         = regexp.MustCompile(`数据中心|智算|算力|信息化|软件|智慧校园|智慧医院|智慧城市|智慧政务|智慧园区|智慧交通|弱电|智能化|机房建设|机房工程`)
+	civilEPCNonITRe        = regexp.MustCompile(`(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地).{0,32}(?:EPC|EPCO|总承包|施工|养护)`)
+	nonITPrimaryTitleCats  = map[string]bool{
+		"medical_equipment":             true,
+		"consulting_design":             true,
+		"financial_legal_admin":         true,
+		"industrial_equipment":          true,
+		"education_research":            true,
+		"electrical_power":              true,
+		"transport_logistics":           true,
+		"construction_engineering":      true,
+		"municipal_infrastructure":      true,
+		"water_conservancy_agriculture": true,
+		"environmental_protection":      true,
+		"office_supplies":               true,
+		"food_catering":                 true,
+		"vehicles_fuel":                 true,
+		"building_materials":            true,
+		"property_service":              true,
+	}
+)
+
+// StripAgencyAboutPrefix removes a leading procurement-agency '...有限公司关于' prefix without erasing the core title.
+func StripAgencyAboutPrefix(title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return ""
+	}
+	if loc := taxAgencyAboutPrefixRe.FindStringIndex(t); loc != nil && loc[0] == 0 {
+		if rest := strings.TrimSpace(t[loc[1]:]); rest != "" {
+			return rest
+		}
+	}
+	return t
+}
+
+// MatchesPositiveSubject reports whether text matches the positive patterns/tokens of the given subject category code.
+func MatchesPositiveSubject(code, text string) bool {
+	ensureInit()
+	if text == "" {
+		return false
+	}
+	spec, ok := taxSpecByCode[code]
+	if !ok {
+		return false
+	}
+	return matchesPositiveSubject(spec, text)
+}
+
+func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]string) bool {
+	if IsPureGuardNotice(title, "") {
+		return false
+	}
+	spec, hasSpec := taxSpecByCode[code]
+	if procCat == "works" {
+		if civilEPCNonITRe.MatchString(stripped) {
+			return false
+		}
+		if code == "it_software" {
+			return itWorksAllowRe.MatchString(stripped)
+		}
+		return hasSpec && matchesPositiveSubject(spec, stripped)
+	}
+	if !hasSpec || !matchesPositiveSubject(spec, stripped) {
+		if (hasMedicalSpecMaskCue(stripped) || hasMedicalSpecMaskCue(title)) && (IsBlockedMedicalTitle(title, "") || IsBlockedMedicalTitle(stripped, "")) {
+			return false
+		}
+		if *titleCats == nil {
+			*titleCats = ClassifyTitleSubjectCategories(stripped)
+		}
+		for _, tc := range *titleCats {
+			if nonITPrimaryTitleCats[tc] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// IsCategoryAllowedForNotice reports whether category code survives all title/prefix/procurement_category guards.
+func IsCategoryAllowedForNotice(code, title, procCat string) bool {
+	ensureInit()
+	stripped := StripAgencyAboutPrefix(title)
+	switch code {
+	case "consulting_design":
+		if stripped != strings.TrimSpace(title) && !MatchesPositiveSubject("consulting_design", stripped) {
+			return false
+		}
+	case "it_software", "security_weak_current":
+		var cachedTitleCats []string
+		return isAllowedITCategory(code, title, stripped, procCat, &cachedTitleCats)
+	case "medical_equipment":
+		if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
+			return false
+		}
+	case "office_supplies":
+		if IsBlockedOfficeSuppliesTitle(title) {
+			return false
+		}
+	}
+	return true
+}
+
 // FilterBlockedCategories filters out blocked categories using title guards.
 func FilterBlockedCategories(categories []string, title string) []string {
+	return FilterBlockedCategoriesWithProcCat(categories, title, "")
+}
+
+// FilterBlockedCategoriesWithProcCat filters out blocked categories using title guards and normalized procurement_category.
+func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat string) []string {
 	ensureInit()
-	out := append([]string(nil), categories...)
-	if IsPureGuardNotice(title, "") {
-		filtered := out[:0]
-		for _, c := range out {
-			if c != "security_weak_current" && c != "it_software" {
-				filtered = append(filtered, c)
+	stripped := StripAgencyAboutPrefix(title)
+	rawTrimmed := strings.TrimSpace(title)
+	var cachedTitleCats []string
+	var out []string
+	for _, c := range categories {
+		switch c {
+		case "consulting_design":
+			if stripped != rawTrimmed && !MatchesPositiveSubject("consulting_design", stripped) {
+				continue
+			}
+		case "it_software", "security_weak_current":
+			if !isAllowedITCategory(c, title, stripped, procCat, &cachedTitleCats) {
+				continue
+			}
+		case "medical_equipment":
+			if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
+				continue
+			}
+		case "office_supplies":
+			if IsBlockedOfficeSuppliesTitle(title) {
+				continue
 			}
 		}
-		out = filtered
-	}
-	if IsBlockedMedicalTitle(title, "") {
-		filtered := out[:0]
-		for _, c := range out {
-			if c != "medical_equipment" {
-				filtered = append(filtered, c)
-			}
-		}
-		out = filtered
-	}
-	if IsBlockedOfficeSuppliesTitle(title) {
-		filtered := out[:0]
-		for _, c := range out {
-			if c != "office_supplies" {
-				filtered = append(filtered, c)
-			}
-		}
-		out = filtered
+		out = append(out, c)
 	}
 	return out
 }
@@ -411,7 +531,7 @@ func FilterBlockedCategories(categories []string, title string) []string {
 // ClassifyTitleSubjectCategories classifies unambiguous procurement titles into up to 3 subject codes.
 func ClassifyTitleSubjectCategories(title string) []string {
 	ensureInit()
-	text := strings.TrimSpace(title)
+	text := StripAgencyAboutPrefix(title)
 	if text == "" {
 		return nil
 	}

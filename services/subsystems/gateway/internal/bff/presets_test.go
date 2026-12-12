@@ -665,23 +665,27 @@ func TestWave8AHardenedPresets(t *testing.T) {
 		byID[p.ID] = p
 	}
 	rw := byID["SP-TENDER-RECENT-WINNERS"]
-	if rw.Request.GroupBy != "project" || rw.Request.Query.MinAmountCNY == nil || *rw.Request.Query.MinAmountCNY != 1000000 || rw.Request.Query.MinAwardCNY != nil {
-		t.Fatalf("expected SP-TENDER-RECENT-WINNERS group_by=project + min_amount_cny=1000000 (no min_award_cny), got %+v", rw.Request)
+	if rw.Request.GroupBy != "project" || rw.Request.Query.MinAmountCNY == nil || *rw.Request.Query.MinAmountCNY != 1000000 || rw.Request.Query.MinAwardCNY != nil || !slices.Equal(rw.Request.Query.ExcludeMethods, []string{"e_mall"}) {
+		t.Fatalf("expected SP-TENDER-RECENT-WINNERS group_by=project + min_amount_cny=1000000 + exclude_methods=[e_mall], got %+v", rw.Request)
 	}
 	wc := byID["SP-TENDER-WORKS-CANDIDATE"]
 	if wc.Request.GroupBy != "project" {
 		t.Fatalf("expected SP-TENDER-WORKS-CANDIDATE group_by=project, got %+v", wc.Request)
 	}
 	pb := byID["SP-TENDER-PRICE-BENCHMARK"]
-	if pb.Request.GroupBy != "project" || pb.Request.Query.From == nil {
-		t.Fatalf("expected SP-TENDER-PRICE-BENCHMARK group_by=project and 180d from window, got %+v", pb.Request)
+	if pb.Request.GroupBy != "project" || pb.Request.Query.From == nil || !slices.Equal(pb.Request.Query.ExcludeMethods, []string{"e_mall"}) {
+		t.Fatalf("expected SP-TENDER-PRICE-BENCHMARK group_by=project, 180d from window, exclude_methods=[e_mall], got %+v", pb.Request)
 	}
 	ab := byID["SP-TENDER-AUTH-BRAND"]
 	if !slices.Equal(ab.Request.Query.ExcludeProjectStages, []string{"terminated", "failed"}) {
 		t.Fatalf("expected SP-TENDER-AUTH-BRAND exclude_project_stages=[terminated failed], got %+v", ab.Request.Query.ExcludeProjectStages)
 	}
 	epc := byID["SP-TENDER-WORKS-EPC-LARGE"]
-	if !slices.Equal(epc.Request.Query.ExcludeCategories, []string{"property_service"}) {
-		t.Fatalf("expected SP-TENDER-WORKS-EPC-LARGE exclude_categories=[property_service], got %+v", epc.Request.Query.ExcludeCategories)
+	if !slices.Equal(epc.Request.Query.ExcludeCategories, []string{"property_service"}) || !slices.Equal(epc.Request.Query.ExcludeMethods, []string{"e_mall"}) {
+		t.Fatalf("expected SP-TENDER-WORKS-EPC-LARGE exclude_categories=[property_service] & exclude_methods=[e_mall], got %+v", epc.Request.Query)
+	}
+	comp := byID["SP-TENDER-COMPETITOR-INTEL"]
+	if !slices.Equal(comp.Request.Query.ExcludeMethods, []string{"e_mall"}) {
+		t.Fatalf("expected SP-TENDER-COMPETITOR-INTEL exclude_methods=[e_mall], got %+v", comp.Request.Query.ExcludeMethods)
 	}
 }

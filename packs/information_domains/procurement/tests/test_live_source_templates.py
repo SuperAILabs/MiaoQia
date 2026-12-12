@@ -269,7 +269,7 @@ def test_m2_attachment_only_notice_renders_metadata_and_empty_files_still_reject
     assert fact["notice_type"] == "tender"
     assert fact["project_code"]["value"] == "M2-2026-25989"
     assert fact["buyer"]["name_raw"] == "上海浦东某建设有限公司"
-    assert fact["location"]["code"] == "310000"
+    assert fact["location"]["code"] == "310115"
 
     empty_raw = json.dumps({"data": {"noticeName": "无正文无附件公告", "context": "", "files": []}}).encode("utf-8")
     with pytest.raises(ValueError, match="announcement title or body missing"):

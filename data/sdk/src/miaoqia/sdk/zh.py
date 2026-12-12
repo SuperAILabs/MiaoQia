@@ -76,6 +76,15 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
         value = Decimal(m.group(1).replace(",", "")) * unit
     except InvalidOperation:
         return None
+    if unit == UNITS["万元"]:
+        upper_m = re.search(
+            r"[零〇壹贰叁肆伍陆柒捌玖拾佰仟万亿]{2,}(?:元|圆)(?:[零〇壹贰叁肆伍陆柒捌玖角分]*[整正]?)?",
+            t,
+        )
+        if upper_m:
+            up = _upper_to_decimal(upper_m.group(0))
+            if up is not None and up >= Decimal("1000") and Decimal("9000") <= (value / up) <= Decimal("11000"):
+                return _fmt(up), "CNY"
     return _fmt(value), "CNY"
 
 

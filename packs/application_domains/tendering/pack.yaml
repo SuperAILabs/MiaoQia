@@ -2,7 +2,7 @@
 pack:
   id: APP-TENDER
   kind: application_domain
-  version: 0.8.3                 # Wave 16D: strict winner in SP-TENDER-COMPETITOR-INTEL
+  version: 0.8.4                 # Wave 17A: exclude_methods=[e_mall] on analytical/winner presets
   platform_api: ">=1.0 <2.0"
   requires:
     - INF-PROC@^1.0

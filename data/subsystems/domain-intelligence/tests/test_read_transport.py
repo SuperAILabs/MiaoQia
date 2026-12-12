@@ -1534,7 +1534,7 @@ def test_wave15a_b_project_link_won_history_and_statistics_accuracy(plane):
     assert st["candidate_count"] == 1
     assert st["roles_breakdown"].get("candidate") == 1
     assert st["total_award_cny"] == 500000.0
-    assert st["total_budget_cny"] == 150000.0
+    assert st["total_budget_cny"] == 0.0
     assert "_bid_results_meta" not in str(stats_resp.payload)
 
 
@@ -1811,4 +1811,85 @@ def test_wave16e_multi_winner_supplied_brands_isolated_per_winner():
     assert [b["brand"] for b in r_uih.payload["supplied_brands"]] == ["联影"]
     assert [b["brand"] for b in r_ge.payload["supplied_brands"]] == ["GE"]
     assert r_oth.payload["supplied_brands"] == []
+
+
+def test_wave17a_statistics_total_budget_excludes_agency_and_awards():
+    """Wave 17A: buyer statistics.total_budget_cny must sum tender budgets from buyer/project_owner only, deduplicated by pp_id, never agency or award-only fallback."""
+    import time
+
+    t0 = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+    src = "official-ahggzy"
+    org_id = "org_01W17ABADGET00000000000001"
+    profile = _FakeOrgProfile(
+        profile_key=f"name:某医院", identity_basis="name_only", display_name="某医院",
+        name_norm="某医院", uscc=None, source_coverage="public_procurement_notice",
+        mention_count=4, award_count=0, buyer_count=3, first_seen_at=t0, last_seen_at=t0,
+        linked_org_id=None, public_org_id=org_id,
+    )
+    mentions = [
+        _FakeOrgMention(
+            fact_id="ntc_01W17AB00000000000000001", fact_version=1, source_id=src, role="buyer",
+            name_raw="某医院", name_norm="某医院", uscc=None, evidence_ref="ev_01W17AB00000000000000001",
+            field_path="/buyer", observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id="ntc_01W17AB00000000000000002", fact_version=1, source_id=src, role="buyer",
+            name_raw="某医院", name_norm="某医院", uscc=None, evidence_ref="ev_01W17AB00000000000000002",
+            field_path="/buyer", observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id="ntc_01W17AB00000000000000003", fact_version=1, source_id=src, role="buyer",
+            name_raw="某医院", name_norm="某医院", uscc=None, evidence_ref="ev_01W17AB00000000000000003",
+            field_path="/buyer", observed_at=t0, recorded_at=t0,
+        ),
+        _FakeOrgMention(
+            fact_id="ntc_01W17AB00000000000000004", fact_version=1, source_id=src, role="agency",
+            name_raw="某医院", name_norm="某医院", uscc=None, evidence_ref="ev_01W17AB00000000000000004",
+            field_path="/agency", observed_at=t0, recorded_at=t0,
+        ),
+    ]
+    fact_meta = {
+        "ntc_01W17AB00000000000000001": {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "超声设备招标公告", "notice_type": "tender", "published_at": "2026-12-01T08:00:00Z",
+                "procurement_project_id": "pp_01W17AB00000000000000001", "cluster_id": "pcl_w17a_1",
+                "budget_cny": 1000000.0,
+            },
+        },
+        # Duplicate cluster/sibling notice for same pp_id must not double-count budget_cny
+        "ntc_01W17AB00000000000000002": {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "超声设备招标更正公告", "notice_type": "amendment", "published_at": "2026-12-02T08:00:00Z",
+                "procurement_project_id": "pp_01W17AB00000000000000001", "cluster_id": "pcl_w17a_2",
+                "budget_cny": 1000000.0,
+            },
+        },
+        # Outcome notice without budget_cny must not fall back into total_budget_cny
+        "ntc_01W17AB00000000000000003": {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "核磁采购中标公告", "notice_type": "award", "published_at": "2026-12-03T08:00:00Z",
+                "procurement_project_id": "pp_01W17AB00000000000000003", "cluster_id": "pcl_w17a_3",
+                "award_amount_cny": 8000000.0, "effective_amount_cny": 8000000.0,
+            },
+        },
+        # Agency role must never count toward buyer total_budget_cny
+        "ntc_01W17AB00000000000000004": {
+            "source_id": src, "recorded_at": t0,
+            "dto": {
+                "title": "代理项目招标公告", "notice_type": "tender", "published_at": "2026-12-04T08:00:00Z",
+                "procurement_project_id": "pp_01W17AB00000000000000004", "cluster_id": "pcl_w17a_4",
+                "budget_cny": 5000000.0,
+            },
+        },
+    }
+    profiles_stub = _FakeOrgProfiles([profile], {profile.profile_key: {src}}, {profile.profile_key: mentions})
+    handlers = routes(_OrgFacts(fact_meta), None, admit=_recording_auth([]).prepare, evidence_groups=lambda r, d: [], org_profiles=profiles_stub)
+    fn_sec = handlers["/internal/v1/data/get-organization-dossier"][1]
+    ctx = reqctx.Context(reqctx.Principal("u_w17a", "user"), "tnt_1", "cell", "interactive")
+    with reqctx.use(ctx):
+        res = fn_sec({"org_id": org_id, "section": "statistics", "basis": {"view": "current", "recorded_cutoff": None}, "limit": 20}, time.monotonic() + 10.0)
+    assert res.payload["statistics"]["total_budget_cny"] == 1000000.0
 

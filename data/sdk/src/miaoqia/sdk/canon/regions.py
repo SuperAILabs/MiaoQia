@@ -317,11 +317,14 @@ def effective_region_code(
     buyer_name: str | None = None,
     buyer_uscc: str | None = None,
     project_owner_name: str | None = None,
+    project_owner_uscc: str | None = None,
+    condition_locations: tuple[str, ...] | list[str] = (),
     title: str | None = None,
     brief: str | None = None,
 ) -> str | None:
     """Resolve authoritative GB/T 2260 region code with single-portal cross-check, text/USCC hints, and central defaults."""
     sole_source = source_id.strip() if isinstance(source_id, str) and source_id.strip() else ""
+    pub_sources: list[str] = []
     if not sole_source and rights_tags:
         pub_sources = [
             tag[len("public:"):]
@@ -331,11 +334,18 @@ def effective_region_code(
         if len(pub_sources) == 1:
             sole_source = pub_sources[0]
     fallback = source_fallback_region(sole_source)
+    if not fallback and len(pub_sources) > 1:
+        fb_set = {fb for fb in (source_fallback_region(s) for s in pub_sources) if fb}
+        if len(fb_set) == 1:
+            fallback = next(iter(fb_set))
     code = raw_code.strip() if isinstance(raw_code, str) else ""
     if code:
         if fallback and is_six_digits(code) and is_six_digits(fallback) and code[:2] != fallback[:2]:
             return fallback
-        if not fallback and is_six_digits(code):
+        if is_six_digits(code):
+            loc_code = resolve_region(location_raw or "") if location_raw else None
+            if loc_code == "100000":
+                loc_code = None
             title_code = resolve_region(title or "")
             if title_code == "100000":
                 title_code = None
@@ -349,7 +359,9 @@ def effective_region_code(
             )
             if owner_code == "100000":
                 owner_code = None
-            if is_six_digits(title_code) and title_code[:2] != code[:2]:
+            if is_six_digits(loc_code) and loc_code[:2] == code[:2] and not loc_code.endswith("0000") and loc_code[:4] != code[:4]:
+                return loc_code
+            if not fallback and is_six_digits(title_code) and title_code[:2] != code[:2]:
                 code_corroborated = (
                     (is_six_digits(buyer_code) and buyer_code[:2] == code[:2])
                     or (is_six_digits(owner_code) and owner_code[:2] == code[:2])
@@ -363,17 +375,34 @@ def effective_region_code(
                     ):
                         return buyer_code
                     return title_code
+            if (
+                is_six_digits(title_code)
+                and title_code[:2] == code[:2]
+                and not title_code.endswith("0000")
+                and title_code[:4] != code[:4]
+            ):
+                pref_corroborated = (
+                    (is_six_digits(loc_code) and loc_code[:4] == code[:4])
+                    or (is_six_digits(buyer_code) and buyer_code[:4] == code[:4])
+                    or (is_six_digits(owner_code) and owner_code[:4] == code[:4])
+                )
+                if not pref_corroborated:
+                    return title_code
         return code
     if fallback:
         return fallback
     central_hit: str | None = None
-    for idx, candidate_text in enumerate((location_raw, buyer_name, project_owner_name, title, brief)):
+    candidates: list[tuple[bool, str | None]] = [(True, location_raw)]
+    for cloc in condition_locations:
+        candidates.append((True, cloc))
+    candidates.extend(((True, buyer_name), (True, project_owner_name), (False, title), (False, brief)))
+    for is_structured, candidate_text in candidates:
         if not isinstance(candidate_text, str) or not candidate_text.strip():
             continue
         resolved = resolve_region(candidate_text)
         if resolved == "100000":
             # Only trust "100000" from structured location/buyer/owner fields, not generic free-text titles.
-            if idx < 3 and central_hit is None:
+            if is_structured and central_hit is None:
                 central_hit = "100000"
         elif resolved:
             return resolved
@@ -381,6 +410,10 @@ def effective_region_code(
         central_hit = "100000"
     if buyer_uscc and not is_central_soe_hq(buyer_name or ""):
         uscc_code = resolve_region_from_uscc(buyer_uscc)
+        if uscc_code:
+            return uscc_code
+    if project_owner_uscc and not is_central_soe_hq(project_owner_name or ""):
+        uscc_code = resolve_region_from_uscc(project_owner_uscc)
         if uscc_code:
             return uscc_code
     if central_hit:

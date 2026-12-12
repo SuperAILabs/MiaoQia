@@ -1811,3 +1811,24 @@ func TestWave16DPITRefreshAndCursorSlide(t *testing.T) {
 		t.Fatalf("expected sliding cursor expiry (%v > %v)", tok2.Expires, tok1.Expires)
 	}
 }
+
+func TestWave17AExcludeMethodsDSLTrimAndValidation(t *testing.T) {
+	q := trimPublicQuery(api.PublicQuery{
+		Domain:         "INF-PROC",
+		ExcludeMethods: []string{" e_mall ", "direct"},
+	})
+	if !slices.Equal(q.ExcludeMethods, []string{"e_mall", "direct"}) {
+		t.Fatalf("expected trimmed ExcludeMethods, got %+v", q.ExcludeMethods)
+	}
+	dsl, err := json.Marshal(buildPublicBoolQuery(q, false, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dsl), `"terms":{"method":["e_mall","direct"]}`) ||
+		!strings.Contains(string(dsl), `"ref.kind":"notice"`) {
+		t.Fatalf("expected exclude_methods must_not terms clause and notice kind guard in DSL: %s", dsl)
+	}
+	if validPublicQueryFilters(api.PublicQuery{ExcludeMethods: []string{"   "}}) {
+		t.Fatalf("expected empty item in ExcludeMethods to fail validPublicQueryFilters")
+	}
+}

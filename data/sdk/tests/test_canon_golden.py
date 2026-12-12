@@ -494,3 +494,60 @@ def test_wave16c_prefix_aliases_dash_guard_and_ge_brand_context():
         got_sw = normalize_procurement_category(None, sw_title, ["consulting_design"])
         assert got_sw == "goods", sw_title
         assert normalize_procurement_category(got_sw, sw_title, ["consulting_design"]) == "goods", sw_title
+
+
+def test_wave17a_agency_prefix_taxonomy_and_region_self_heal():
+    from miaoqia.sdk.canon import (
+        classify_title_subject_categories,
+        effective_region_code,
+        filter_blocked_categories,
+        normalize_procurement_category,
+    )
+    from miaoqia.sdk.canon.taxonomy import strip_agency_about_prefix
+
+    agency_med = "浙江五石中正工程咨询有限公司关于温岭市第一人民医院超声诊断仪采购项目招标公告"
+    assert strip_agency_about_prefix(agency_med) == "温岭市第一人民医院超声诊断仪采购项目招标公告"
+    assert classify_title_subject_categories(agency_med) == ["medical_equipment"]
+    assert filter_blocked_categories(["consulting_design", "medical_equipment"], agency_med) == ["medical_equipment"]
+    assert normalize_procurement_category(None, agency_med, ["medical_equipment"]) == "goods"
+
+    # Agency containing '关'/'于' character must also strip cleanly (no [^关于] charclass bug)
+    agency_guanyu = "韶关市工程咨询有限公司关于于都县人民医院X射线影像采集系统采购项目招标公告"
+    assert classify_title_subject_categories(agency_guanyu) == ["medical_equipment"]
+    assert normalize_procurement_category(None, agency_guanyu, ["medical_equipment"]) == "goods"
+
+    # IT goods -> services polarity & missing procurement_category fill
+    assert normalize_procurement_category("goods", "某高校云算力服务采购项目", ["it_software"]) == "services"
+    assert normalize_procurement_category("goods", "某局信息系统集成服务项目", ["it_software"]) == "services"
+    assert normalize_procurement_category("goods", "某医院超算服务器采购项目", ["it_software"]) == "goods"
+    assert normalize_procurement_category(None, "某高校智慧校园建设项目", ["it_software"]) == "services"
+    assert normalize_procurement_category(None, "某机关存储设备及交换机采购项目", ["it_software"]) == "goods"
+
+    # Works/services/non-IT isolation
+    assert filter_blocked_categories(["it_software", "construction_engineering"], "某高速公路EPC总承包招标公告", procurement_category="works") == ["construction_engineering"]
+    assert filter_blocked_categories(["it_software", "medical_equipment"], "某三甲医院直线加速器全保维保服务采购", procurement_category="services") == []
+    assert filter_blocked_categories(["it_software", "water_conservancy_agriculture"], "某区粮食烘干机采购信息化公告") == ["water_conservancy_agriculture"]
+
+    # Intra-province self-heal, multi-source fallback & extended hints
+    assert effective_region_code(
+        "510100",
+        rights_tags=["public:sichuan-ggzy-construction"],
+        title="眉山天府新区智慧产业园市政道路建设工程",
+    ) == "511400"
+    assert effective_region_code(
+        None,
+        rights_tags=["public:guangzhou-ggzy", "public:guangdong-portal"],
+        title="普通设备采购项目",
+    ) == "440100"
+    assert effective_region_code(
+        None,
+        rights_tags=["public:national-public-resources"],
+        condition_locations=("交付地点：福建省晋江市经济开发区",),
+        title="某园区基础设施建设项目",
+    ) == "350582"
+    assert effective_region_code(
+        None,
+        rights_tags=["public:national-public-resources"],
+        project_owner_uscc="91370600MA3ABCD123",
+        title="某基础设施建设项目",
+    ) == "370600"

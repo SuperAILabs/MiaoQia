@@ -494,4 +494,34 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 	if got := ExtractBrandsFromText("GE医疗设备与通用电气仪器", true, false); !slices.Contains(got, "GE") {
 		t.Errorf("expected GE strong aliases in any context, got %v", got)
 	}
+
+	// Wave 17A: StripAgencyAboutPrefix, FilterBlockedCategoriesWithProcCat, and EffectiveRegionCodeWithHints
+	agencyMed := "浙江五石中正工程咨询有限公司关于温岭市第一人民医院超声诊断仪采购项目招标公告"
+	if got := StripAgencyAboutPrefix(agencyMed); got != "温岭市第一人民医院超声诊断仪采购项目招标公告" {
+		t.Errorf("StripAgencyAboutPrefix = %q", got)
+	}
+	if got := ClassifyTitleSubjectCategories(agencyMed); !slices.Equal(got, []string{"medical_equipment"}) {
+		t.Errorf("ClassifyTitleSubjectCategories(agency med) = %v, want [medical_equipment]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat([]string{"consulting_design", "medical_equipment"}, agencyMed, "goods"); !slices.Equal(got, []string{"medical_equipment"}) {
+		t.Errorf("FilterBlockedCategoriesWithProcCat(agency med) = %v, want [medical_equipment]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat([]string{"it_software", "construction_engineering"}, "某高速公路EPC总承包招标公告", "works"); !slices.Equal(got, []string{"construction_engineering"}) {
+		t.Errorf("FilterBlockedCategoriesWithProcCat(works EPC) = %v, want [construction_engineering]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat([]string{"it_software", "medical_equipment"}, "某医院直线加速器全保维保服务", "services"); len(got) != 0 {
+		t.Errorf("FilterBlockedCategoriesWithProcCat(services maint) = %v, want empty", got)
+	}
+	if got := EffectiveRegionCodeWithHints("510100", "", []string{"public:sichuan-ggzy-construction"}, RegionHints{Title: "眉山天府新区道路工程"}); got != "511400" {
+		t.Errorf("EffectiveRegionCodeWithHints(meishan intra-prov) = %q, want 511400", got)
+	}
+	if got := EffectiveRegionCodeWithHints("", "", []string{"public:guangzhou-ggzy", "public:guangdong-portal"}, RegionHints{Title: "普通采购"}); got != "440100" {
+		t.Errorf("EffectiveRegionCodeWithHints(multi-source agreed) = %q, want 440100", got)
+	}
+	if got := EffectiveRegionCodeWithHints("", "", []string{"public:national-public-resources"}, RegionHints{ConditionLocations: []string{"交付地点：福建省晋江市"}}); got != "350582" {
+		t.Errorf("EffectiveRegionCodeWithHints(condition loc) = %q, want 350582", got)
+	}
+	if got := EffectiveRegionCodeWithHints("", "", []string{"public:national-public-resources"}, RegionHints{ProjectOwnerUSCC: "91370600MA3ABCD123"}); got != "370600" {
+		t.Errorf("EffectiveRegionCodeWithHints(owner USCC) = %q, want 370600", got)
+	}
 }

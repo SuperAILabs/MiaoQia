@@ -2041,6 +2041,7 @@ type PublicAnalyticsRequestQuery struct {
 	ExcludeCategories     []string                           `json:"exclude_categories"`
 	Method                OptString                          `json:"method"`
 	Methods               []string                           `json:"methods"`
+	ExcludeMethods        []string                           `json:"exclude_methods"`
 	TradingSystem         OptString                          `json:"trading_system"`
 	TradingSystems        []string                           `json:"trading_systems"`
 	Buyer                 OptString                          `json:"buyer"`
@@ -2174,6 +2175,11 @@ func (s *PublicAnalyticsRequestQuery) GetMethod() OptString {
 // GetMethods returns the value of Methods.
 func (s *PublicAnalyticsRequestQuery) GetMethods() []string {
 	return s.Methods
+}
+
+// GetExcludeMethods returns the value of ExcludeMethods.
+func (s *PublicAnalyticsRequestQuery) GetExcludeMethods() []string {
+	return s.ExcludeMethods
 }
 
 // GetTradingSystem returns the value of TradingSystem.
@@ -2459,6 +2465,11 @@ func (s *PublicAnalyticsRequestQuery) SetMethod(val OptString) {
 // SetMethods sets the value of Methods.
 func (s *PublicAnalyticsRequestQuery) SetMethods(val []string) {
 	s.Methods = val
+}
+
+// SetExcludeMethods sets the value of ExcludeMethods.
+func (s *PublicAnalyticsRequestQuery) SetExcludeMethods(val []string) {
+	s.ExcludeMethods = val
 }
 
 // SetTradingSystem sets the value of TradingSystem.
@@ -4284,6 +4295,7 @@ type PublicSearchRequestQuery struct {
 	ExcludeCategories     []string                        `json:"exclude_categories"`
 	Method                OptString                       `json:"method"`
 	Methods               []string                        `json:"methods"`
+	ExcludeMethods        []string                        `json:"exclude_methods"`
 	TradingSystem         OptString                       `json:"trading_system"`
 	TradingSystems        []string                        `json:"trading_systems"`
 	Buyer                 OptString                       `json:"buyer"`
@@ -4417,6 +4429,11 @@ func (s *PublicSearchRequestQuery) GetMethod() OptString {
 // GetMethods returns the value of Methods.
 func (s *PublicSearchRequestQuery) GetMethods() []string {
 	return s.Methods
+}
+
+// GetExcludeMethods returns the value of ExcludeMethods.
+func (s *PublicSearchRequestQuery) GetExcludeMethods() []string {
+	return s.ExcludeMethods
 }
 
 // GetTradingSystem returns the value of TradingSystem.
@@ -4702,6 +4719,11 @@ func (s *PublicSearchRequestQuery) SetMethod(val OptString) {
 // SetMethods sets the value of Methods.
 func (s *PublicSearchRequestQuery) SetMethods(val []string) {
 	s.Methods = val
+}
+
+// SetExcludeMethods sets the value of ExcludeMethods.
+func (s *PublicSearchRequestQuery) SetExcludeMethods(val []string) {
+	s.ExcludeMethods = val
 }
 
 // SetTradingSystem sets the value of TradingSystem.

@@ -927,6 +927,15 @@
                 "maxItems": 32,
                 "type": "array"
               },
+              "exclude_methods": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
               "exclude_project_stages": {
                 "items": {
                   "maxLength": 512,
@@ -1882,6 +1891,15 @@
                 "maxItems": 32,
                 "type": "array"
               },
+              "exclude_methods": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
               "exclude_project_stages": {
                 "items": {
                   "maxLength": 512,
@@ -2733,6 +2751,15 @@
             "type": "string"
           },
           "exclude_categories": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "exclude_methods": {
             "items": {
               "maxLength": 512,
               "minLength": 1,

@@ -462,20 +462,22 @@ func ResolveRegionFromUSCC(uscc string) string {
 
 // RegionHints carries optional document text/USCC hints used when raw location code is missing on multi-region portals.
 type RegionHints struct {
-	LocationRaw      string
-	BuyerName        string
-	BuyerUSCC        string
-	ProjectOwnerName string
-	Title            string
-	Brief            string
+	LocationRaw        string
+	ConditionLocations []string
+	BuyerName          string
+	BuyerUSCC          string
+	ProjectOwnerName   string
+	ProjectOwnerUSCC   string
+	Title              string
+	Brief              string
 }
 
 // EffectiveRegionCodeWithHints resolves the authoritative GB/T 2260 region code with single-portal cross-check, text/USCC hints, and central defaults.
 func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string, hints RegionHints) string {
 	ensureInit()
 	soleSource := strings.TrimSpace(sourceID)
+	var pubSources []string
 	if soleSource == "" {
-		var pubSources []string
 		for _, tag := range rightsTags {
 			if sid, ok := strings.CutPrefix(tag, "public:"); ok && sid != "" {
 				pubSources = append(pubSources, sid)
@@ -486,11 +488,36 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 		}
 	}
 	fallback := SourceFallbackRegion(soleSource)
+	if fallback == "" && len(pubSources) > 1 {
+		agreed := ""
+		conflict := false
+		for _, sid := range pubSources {
+			fb := SourceFallbackRegion(sid)
+			if fb == "" {
+				continue
+			}
+			if agreed == "" {
+				agreed = fb
+			} else if agreed != fb {
+				conflict = true
+				break
+			}
+		}
+		if !conflict && agreed != "" {
+			fallback = agreed
+		}
+	}
 	if code := strings.TrimSpace(rawCode); code != "" {
 		if fallback != "" && IsSixDigits(code) && IsSixDigits(fallback) && code[:2] != fallback[:2] {
 			return fallback
 		}
-		if fallback == "" && IsSixDigits(code) {
+		if IsSixDigits(code) {
+			locCode := ""
+			if strings.TrimSpace(hints.LocationRaw) != "" {
+				if lc := ResolveRegion(hints.LocationRaw); lc != "100000" {
+					locCode = lc
+				}
+			}
 			titleCode := ResolveRegion(hints.Title)
 			if titleCode == "100000" {
 				titleCode = ""
@@ -507,7 +534,10 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 					ownerCode = oc
 				}
 			}
-			if IsSixDigits(titleCode) && titleCode[:2] != code[:2] {
+			if IsSixDigits(locCode) && locCode[:2] == code[:2] && !strings.HasSuffix(locCode, "0000") && locCode[:4] != code[:4] {
+				return locCode
+			}
+			if fallback == "" && IsSixDigits(titleCode) && titleCode[:2] != code[:2] {
 				codeCorroborated := (IsSixDigits(buyerCode) && buyerCode[:2] == code[:2]) ||
 					(IsSixDigits(ownerCode) && ownerCode[:2] == code[:2])
 				if !codeCorroborated {
@@ -518,6 +548,14 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 					return titleCode
 				}
 			}
+			if IsSixDigits(titleCode) && titleCode[:2] == code[:2] && !strings.HasSuffix(titleCode, "0000") && titleCode[:4] != code[:4] {
+				prefCorroborated := (IsSixDigits(locCode) && locCode[:4] == code[:4]) ||
+					(IsSixDigits(buyerCode) && buyerCode[:4] == code[:4]) ||
+					(IsSixDigits(ownerCode) && ownerCode[:4] == code[:4])
+				if !prefCorroborated {
+					return titleCode
+				}
+			}
 		}
 		return code
 	}
@@ -525,14 +563,29 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 		return fallback
 	}
 	centralHit := ""
-	for idx, candidate := range []string{hints.LocationRaw, hints.BuyerName, hints.ProjectOwnerName, hints.Title, hints.Brief} {
-		if strings.TrimSpace(candidate) == "" {
+	type candidateSpec struct {
+		structured bool
+		text       string
+	}
+	candidates := make([]candidateSpec, 0, 5+len(hints.ConditionLocations))
+	candidates = append(candidates, candidateSpec{true, hints.LocationRaw})
+	for _, cloc := range hints.ConditionLocations {
+		candidates = append(candidates, candidateSpec{true, cloc})
+	}
+	candidates = append(candidates,
+		candidateSpec{true, hints.BuyerName},
+		candidateSpec{true, hints.ProjectOwnerName},
+		candidateSpec{false, hints.Title},
+		candidateSpec{false, hints.Brief},
+	)
+	for _, c := range candidates {
+		if strings.TrimSpace(c.text) == "" {
 			continue
 		}
-		resolved := ResolveRegion(candidate)
+		resolved := ResolveRegion(c.text)
 		if resolved == "100000" {
 			// Only trust "100000" from structured location/buyer/owner fields, not generic free-text titles.
-			if idx < 3 && centralHit == "" {
+			if c.structured && centralHit == "" {
 				centralHit = "100000"
 			}
 		} else if resolved != "" {
@@ -544,6 +597,11 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 	}
 	if hints.BuyerUSCC != "" && !IsCentralSOEHQ(hints.BuyerName) {
 		if usccCode := ResolveRegionFromUSCC(hints.BuyerUSCC); usccCode != "" {
+			return usccCode
+		}
+	}
+	if hints.ProjectOwnerUSCC != "" && !IsCentralSOEHQ(hints.ProjectOwnerName) {
+		if usccCode := ResolveRegionFromUSCC(hints.ProjectOwnerUSCC); usccCode != "" {
 			return usccCode
 		}
 	}

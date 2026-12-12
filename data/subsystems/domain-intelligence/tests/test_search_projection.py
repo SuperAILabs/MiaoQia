@@ -540,7 +540,10 @@ def test_distinct_facts_project_concurrently_without_global_lock_contention(plan
 
 
 def test_extract_search_metadata_fields_full_cleaned_notice():
-    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_search_metadata_fields,
+    )
 
     fact = {
         "id": "ntc_01M89W00000000000000000001",
@@ -671,7 +674,7 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
     assert rmeta["budget_cny"] == 3000000.01
     assert rmeta["max_price_cny"] == 2850000.0
     assert rmeta["award_amount_cny"] == 2800000.0
-    assert rmeta["effective_amount_cny"] == 3000000.01
+    assert rmeta["effective_amount_cny"] == 2800000.0
     assert rmeta["doc_obtain_end_at"].isoformat() == "2026-12-05T09:00:00+00:00"
 
     # Top-level non-CNY budget/max_price must NOT fall through to CNY lot sums (Go authority parity).
@@ -994,7 +997,7 @@ def test_extract_search_metadata_fields_full_cleaned_notice():
         "id": "ntc_01M89W00000000000000000017",
         "version": 1,
         "notice_type": "tender",
-        "title": {"value": "东软128排CT设备维保项目"},
+        "title": {"value": "东软128排CT设备采购项目"},
         "subject_categories": [{"category": {"code": "medical_equipment"}}],
     }
     assert extract_search_metadata_fields(neusoft_med)["brands"] == ["东软医疗"]
@@ -2061,7 +2064,10 @@ def test_wave10a_national_ggzy_mirror_folding(plane, pg_factory):
 
 def test_wave11a1_brand_org_and_category_hygiene():
     """Wave 11A-1: unify bilingual/sub-brand aliases, block 海康路 road noise & 机房屏蔽, purge candidate noise & CJK spaces."""
-    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_search_metadata_fields,
+    )
 
     fact = {
         "notice_type": "candidate",
@@ -2133,7 +2139,10 @@ def test_wave11bfix_procurement_category_symmetry():
 
 
 def test_commit1b_bid_entries_canonical_schema():
-    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_search_metadata_fields,
+    )
     fact_total = {
         "id": "ntc_" + "B" * 26,
         "version": 1,
@@ -2181,7 +2190,10 @@ def test_commit1b_bid_entries_canonical_schema():
 
 def test_commit2b_tier_abc_brand_isolation_and_specs_retention():
     """Tier A populates brands[], Tier B is dropped everywhere, and Tier C moves to item_specs without polluting brands[]."""
-    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_search_metadata_fields,
+    )
 
     fact = {
         "id": "ntc_" + "C" * 26,
@@ -2484,7 +2496,10 @@ def test_wave15a_cross_tx_relink_singleton_reprojects_notice(plane, export, monk
 
 
 def test_wave15c_brand_org_masking_and_amended_project_deadline_override(plane, export):
-    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_search_metadata_fields,
+    )
 
     # 1. Brand org-name masking & compound excludes (人大金仓 != 大金, 曙光医院 != 曙光, 中科曙光 -> 曙光)
     kingbase_fact = {
@@ -2706,5 +2721,80 @@ def test_wave16c_strict_single_tier_brands_org_masking_and_manufacturer():
     for forbidden in ("三星", "威高", "华为", "东软医疗", "奥林巴斯", "强生", "海康威视", "西门子"):
         assert forbidden not in meta["brands"]
     assert "奥林巴斯内窥镜" in meta["search_keywords"]
+
+
+def test_wave17a_amount_outliers_emall_taxonomy_and_region_hints():
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        effective_region_code,
+        extract_search_metadata_fields,
+    )
+
+    # 1. 4.5B CNY typo budget vs 230k award suppresses corrupt budget and prefers award_amount_cny
+    dingxi_award = {
+        "id": "ntc_01W17A000000000000000001",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "定西市人民医院诊疗服务能力提升项目中标结果公告"},
+        "budget": {"raw": "小写：450000.00万元", "value": "4500000000", "currency": "CNY"},
+        "award_amount": {"raw": "230000.00元", "value": "230000", "currency": "CNY"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+    }
+    dmeta = extract_search_metadata_fields(dingxi_award)
+    assert "budget_cny" not in dmeta
+    assert dmeta["award_amount_cny"] == 230000.0
+    assert dmeta["effective_amount_cny"] == 230000.0
+
+    # 2. Genuine high-value tender without award (25.788B China Telecom AI servers) is preserved untouched
+    telecom_tender = {
+        "id": "ntc_01W17A000000000000000002",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "中国电信2026年智算超节点（N系列）集群设备集中采购项目招标公告"},
+        "max_price": {"raw": "2,578,846.00万元", "value": "25788460000", "currency": "CNY"},
+        "subject_categories": [{"category": {"code": "it_software"}}],
+    }
+    tmeta = extract_search_metadata_fields(telecom_tender)
+    assert tmeta["max_price_cny"] == 25788460000.0
+    assert tmeta["effective_amount_cny"] == 25788460000.0
+
+    # 3. Works candidate < 10,000 CNY (e.g. 1,959 unit bid) is suppressed
+    works_cand = {
+        "id": "ntc_01W17A000000000000000003",
+        "version": 1,
+        "notice_type": "candidate",
+        "procurement_category": "works",
+        "title": {"value": "某市道路改造施工工程中标候选人公示"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "candidate",
+                "rank": 1,
+                "price_kind": "total",
+                "price": {"value": "1959", "currency": "CNY"},
+                "bidder": {"name_raw": "某建工集团有限公司"},
+            }],
+        }],
+    }
+    wcmeta = extract_search_metadata_fields(works_cand)
+    assert "candidate_rank1_amount_cny" not in wcmeta
+    assert "effective_amount_cny" not in wcmeta
+    assert wcmeta.get("bid_entries", [{}])[0].get("price_cny") is None
+
+    # 4. Deterministic e_mall method inference from title + agency consulting bleed self-heal + region hints
+    emall_med = {
+        "id": "ntc_01W17A000000000000000004",
+        "version": 1,
+        "notice_type": "award",
+        "rights_tags": ["public:national-public-resources"],
+        "title": {"value": "浙江五石中正工程咨询有限公司关于温岭市第一人民医院超声诊断仪网上超市采购成交公告"},
+        "subject_categories": [{"category": {"code": "consulting_design"}}, {"category": {"code": "medical_equipment"}}],
+        "project_owner": {"name_raw": "温岭市第一人民医院", "uscc": "12331081472512345X"},
+        "award_amount": {"value": "58000", "currency": "CNY"},
+    }
+    emeta = extract_search_metadata_fields(emall_med)
+    assert emeta["method"] == "e_mall"
+    assert emeta["procurement_category"] == "goods"
+    assert emeta["categories"] == ["medical_equipment"]
+    assert effective_region_code(emall_med, source_id="national-public-resources") == "331081"
 
 

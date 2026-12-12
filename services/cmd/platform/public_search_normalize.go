@@ -97,11 +97,29 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 
 	var methodConflict string
 	q.Method, q.Methods, methodConflict = search.NormalizeMethodsSlice(q.Method, q.Methods)
+	if len(q.ExcludeMethods) > 0 {
+		_, q.ExcludeMethods, _ = search.NormalizeMethodsSlice("", q.ExcludeMethods)
+	}
 	if conflictDetail == "" {
 		conflictDetail = methodConflict
 	}
 	if conflictDetail == "" && singlePluralDisjoint(q.Method, q.Methods) {
 		conflictDetail = fmt.Sprintf("query.method (%q) 与 query.methods 采购方式无交集", q.Method)
+	}
+	if conflictDetail == "" && q.Method != "" && slices.Contains(q.ExcludeMethods, q.Method) {
+		conflictDetail = fmt.Sprintf("query.method (%q) 与 query.exclude_methods 冲突", q.Method)
+	}
+	if conflictDetail == "" && len(q.Methods) > 0 && len(q.ExcludeMethods) > 0 && !slices.Contains(q.Methods, "") {
+		allMethodExcluded := true
+		for _, m := range q.Methods {
+			if !slices.Contains(q.ExcludeMethods, m) {
+				allMethodExcluded = false
+				break
+			}
+		}
+		if allMethodExcluded {
+			conflictDetail = "query.methods 与 query.exclude_methods 采购方式全部冲突"
+		}
 	}
 
 	q.TradingSystem = search.MapScalarAlias(q.TradingSystem, search.TradingSystemAliases)
@@ -348,7 +366,7 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 		{"query.regions", q.Regions}, {"query.notice_types", q.NoticeTypes},
 		{"query.procurement_categories", q.ProcurementCategories}, {"query.categories", q.Categories},
 		{"query.exclude_categories", q.ExcludeCategories},
-		{"query.methods", q.Methods}, {"query.trading_systems", q.TradingSystems},
+		{"query.methods", q.Methods}, {"query.exclude_methods", q.ExcludeMethods}, {"query.trading_systems", q.TradingSystems},
 		{"query.project_stages", q.ProjectStages},
 		{"query.exclude_project_stages", q.ExcludeProjectStages},
 		{"query.tags", q.Tags}, {"query.evaluation_methods", q.EvaluationMethods},
@@ -393,6 +411,12 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 			if !spec.has(val) {
 				return fmt.Sprintf("%s[%d]=%q 无效，支持: %s", spec.sliceName, idx, val, spec.allowed)
 			}
+		}
+	}
+	methodAllowed := search.SortedBoolKeys(search.ValidMethodCodes)
+	for idx, val := range q.ExcludeMethods {
+		if !search.ValidMethodCodes[val] {
+			return fmt.Sprintf("query.exclude_methods[%d]=%q 无效，支持: %s", idx, val, methodAllowed)
 		}
 	}
 	catAllowed := search.SortedMapKeys(search.SubjectCategoryCodeLabels)

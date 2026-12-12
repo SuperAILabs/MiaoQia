@@ -517,4 +517,54 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	if strings.Contains(string(dslRaw), `"dedup_scope"`) || !strings.Contains(string(dslRaw), `"is_content_dup":true`) {
 		t.Fatalf("expected raw mode without dedup_scope and excluding is_content_dup, got %s", dslRaw)
 	}
+
+	// 6. Wave 17A: when stage_scope.doc_count is present in deduped mode, TotalNotices matches stage_scope.doc_count (not unscoped hits.total).
+	gen2 := randomPublicID()
+	phys2, alias2 := "mq-public-test2-"+gen2, "mq-public-test2-current"
+	act2 := gen2 + ":1795068000000"
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, phys2, alias2, act2)
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 16921, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 14000},
+					"dedup_scope":    map[string]any{"doc_count": 14000, "amount_stats": map[string]any{"count": 0}, "amount_percentiles": map[string]any{"values": map[string]any{}}},
+					"stage_scope":    map[string]any{"doc_count": 15008, "notice_type_breakdown": map[string]any{"buckets": []map[string]any{{"key": "award", "doc_count": 15008}}}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv2.Close()
+	idx2, err := NewPublicOpenSearch(srv2.URL, "test2", srv2.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	an2, err := NewPublicAnalyzer(idx2, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	respDedupCount, err := an2.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{NoticeType: "award"}, DedupMode: api.PublicDedupModeAuto})
+	if err != nil || respDedupCount.TotalNotices != 15008 {
+		t.Fatalf("expected TotalNotices=15008 matching stage_scope.doc_count, got %d (err=%v)", respDedupCount.TotalNotices, err)
+	}
+	respRawCount, err := an2.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{NoticeType: "award"}, DedupMode: api.PublicDedupModeRaw})
+	if err != nil || respRawCount.TotalNotices != 16921 {
+		t.Fatalf("expected raw TotalNotices=16921, got %d (err=%v)", respRawCount.TotalNotices, err)
+	}
 }

@@ -1454,7 +1454,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 prev_meta = best_cluster_meta.get(cid)
                 if prev_meta is None or meta_rank > prev_meta[0]:
                     best_cluster_meta[cid] = (meta_rank, fmeta)
-                if eff_role in _PROCURED_HISTORY_ROLES:
+                if eff_role in ("buyer", "project_owner"):
                     pp_id = fmeta.get("procurement_project_id")
                     b_val = fmeta.get("budget_cny")
                     if isinstance(b_val, (int, float)):
@@ -1465,10 +1465,10 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             budget_by_cluster[cid] = (val_rank, fval, pp_id)
                         if isinstance(pp_id, str) and pp_id:
                             budget_pp_ids.add(pp_id)
-                    else:
-                        fb_val = fmeta.get("effective_amount_cny")
+                    elif fmeta.get("notice_type") not in ("award", "contract", "acceptance"):
+                        fb_val = fmeta.get("max_price_cny")
                         if not isinstance(fb_val, (int, float)):
-                            fb_val = fmeta.get("award_amount_cny")
+                            fb_val = fmeta.get("effective_amount_cny")
                         if isinstance(fb_val, (int, float)):
                             fval = float(fb_val)
                             val_rank = (*meta_rank, fval)
@@ -1502,10 +1502,22 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
                 for c_code in fmeta.get("categories") or ():
                     cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
-            total_budget = sum(val for _, val, _ in budget_by_cluster.values()) + sum(
-                val for cid, (_, val, pp_id) in spend_fallback_by_cluster.items()
-                if cid not in budget_by_cluster and not (isinstance(pp_id, str) and pp_id in budget_pp_ids)
-            )
+            seen_budget_pps: set[str] = set()
+            total_budget = 0.0
+            for _, val, pp_id in budget_by_cluster.values():
+                if isinstance(pp_id, str) and pp_id:
+                    if pp_id in seen_budget_pps:
+                        continue
+                    seen_budget_pps.add(pp_id)
+                total_budget += val
+            for cid, (_, val, pp_id) in spend_fallback_by_cluster.items():
+                if cid in budget_by_cluster:
+                    continue
+                if isinstance(pp_id, str) and pp_id:
+                    if pp_id in budget_pp_ids or pp_id in seen_budget_pps:
+                        continue
+                    seen_budget_pps.add(pp_id)
+                total_budget += val
 
             all_sources_admitted = bool(
                 profile is not None

@@ -381,6 +381,7 @@ type rawAnalyticsPercentiles struct {
 }
 
 type rawAnalyticsScope struct {
+	DocCount            int64                    `json:"doc_count"`
 	AmountStats         *rawAnalyticsAmountStats `json:"amount_stats"`
 	AmountPercentiles   *rawAnalyticsPercentiles `json:"amount_percentiles"`
 	TopBuyers           *rawAnalyticsTerms       `json:"top_buyers"`
@@ -659,8 +660,13 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		return ag.TopCandidates
 	}
 
+	totalNotices := totalObj.Value
+	if dedupMode != api.PublicDedupModeRaw && ag.StageScope != nil && (ag.StageScope.DocCount > 0 || totalObj.Value == 0) {
+		totalNotices = ag.StageScope.DocCount
+	}
+
 	return api.PublicAnalyticsResponse{
-		TotalNotices:        totalObj.Value,
+		TotalNotices:        totalNotices,
 		TotalProjects:       totalProjects,
 		AmountField:         req.AmountField,
 		Interval:            req.Interval,

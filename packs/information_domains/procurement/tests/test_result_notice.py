@@ -513,7 +513,7 @@ def test_wave1b_result_published_at_location_pending_pdf_and_wrapper_candidate()
     _validate_notice_model(fact2)
     assert fact2["notice_type"] == "candidate"
     assert fact2["published_at"]["value"] == "2026-11-20T11:02:00Z"
-    assert fact2["location"]["code"] == "440100"
+    assert fact2["location"]["code"] == "440106"
     (cand,) = _results(fact2)
     assert cand["stage"] == "candidate" and cand["rank"] == 1
     assert cand["bidder"]["name_raw"] == "广州电力工程有限公司"

@@ -224,6 +224,7 @@ components:
             exclude_categories: *queryStringList
             method: *queryString
             methods: *queryStringList
+            exclude_methods: *queryStringList
             trading_system: *queryString
             trading_systems: *queryStringList
             buyer: *queryString

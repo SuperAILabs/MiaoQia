@@ -56,6 +56,10 @@ region_resolve:
   - {id: reg_050, raw: "浒墅关经开区阳山东侧山神湾路周边地块排水整治工程", expected: "320505"}
   - {id: reg_051, raw: "苏州工业园区某信息化平台采购项目", expected: "320500"}
   - {id: reg_052, raw: "昆山经开区某医院医疗设备采购项目", expected: "320583"}
+  - {id: reg_053, raw: "上海外国语大学三亚附属小学项目", expected: "460200"}
+  - {id: reg_054, raw: "眉山天府新区智慧园区基础设施项目", expected: "511400"}
+  - {id: reg_055, raw: "北京市海淀区中关村软件园改造工程", expected: "110108"}
+  - {id: reg_056, raw: "广东省深圳市宝安区人民医院医疗设备采购", expected: "440306"}
 
 region_filter:
   - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}
@@ -87,6 +91,8 @@ region_filter:
   - {id: rf_027, op: effective_region, raw_code: "530100", source_id: "csg-bidding", expected: "530100"}
   - {id: rf_028, op: code_to_name, code: "320505", expected: "虎丘区"}
   - {id: rf_029, op: code_to_name, code: "320506", expected: "吴中区"}
+  - {id: rf_030, op: code_to_name, code: "110108", expected: "海淀区"}
+  - {id: rf_031, op: code_to_name, code: "310115", expected: "浦东新区"}
 
 brand_classify:
   - {id: bc_001, raw: "华为", exp_tier: "A", exp_canonical: "华为"}
@@ -358,3 +364,12 @@ taxonomy:
   - {id: tx_053, op: classify_title, title: "某市人民医院CT机房屏蔽改造及净化装修施工工程", expected: ["construction_engineering"]}
   - {id: tx_054, op: classify_title, title: "某人民医院医用电缆及卫生纸生活用纸采购项目", expected: []}
   - {id: tx_055, op: classify_title, title: "广东电网有限责任公司2027-2028年空调设备维修保养等项目框架招标", expected: ["electrical_power"]}
+  - {id: tx_056, op: classify_title, title: "浙江五石中正工程咨询有限公司关于温岭市第一人民医院超声诊断仪采购项目招标公告", expected: ["medical_equipment"]}
+  - {id: tx_057, op: classify_title, title: "某单位粮食烘干机及粮食烘干塔采购项目", expected: ["water_conservancy_agriculture"]}
+  - {id: tx_058, op: classify_title, title: "某市海堤达标加固及护岸工程施工招标", expected: ["water_conservancy_agriculture"]}
+  - {id: tx_059, op: classify_title, title: "某实验室热真空试验环境系统信息化采购项目", expected: []}
+  - {id: tx_060, op: classify_title, title: "某单位2026年劳务派遣及人员外包服务信息化采购项目", expected: ["financial_legal_admin"]}
+  - {id: tx_061, op: classify_title, title: "某省高速公路智慧化扩建工程EPC总承包招标公告", expected: []}
+  - {id: tx_062, op: classify_title, title: "某医院直线加速器及CT设备维保服务采购项目", expected: []}
+  - {id: tx_063, op: classify_title, title: "某三甲医院医用耗材SPD供应链管理服务项目", expected: []}
+  - {id: tx_064, op: classify_title, title: "某人民医院DSA及超声诊断仪维修保养服务采购", expected: []}

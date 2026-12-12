@@ -201,3 +201,13 @@ def test_find_region_span_priority_and_verbatim_provenance():
     doc_after = Document(html_to_document(html_perf_then_site, SNP))
     after_sp = find_region_span(doc_after)
     assert after_sp is not None and after_sp.text == "南京市"
+
+    # Wave 17A: vague first label ("施工现场") must continue to next concrete location label
+    html_multi_lbl = """
+    <h1>道路改造施工招标公告</h1>
+    <p>工程地点：施工现场</p>
+    <p>招标人地址：山东省烟台市莱山区府后路10号</p>
+    """
+    doc_multi = Document(html_to_document(html_multi_lbl, SNP))
+    multi_sp = find_region_span(doc_multi)
+    assert multi_sp is not None and multi_sp.text == "烟台市" and doc_multi.quote(multi_sp.locator()) == "烟台市"

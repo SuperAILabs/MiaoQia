@@ -39,6 +39,7 @@ from ..domain.notice_projection import (
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
     _cny_decimal,
+    _derive_award_amount_cny,
     _instant_dt,
     _normalize_procurement_category,
     _raw_money_text,
@@ -506,6 +507,10 @@ def _is_inflated_member_budget(m: dict) -> bool:
     mp_dec = _cny_decimal(raw_mp, allow_multi_lot=True)
     if b_dec is None:
         return False
+    # Guard single-lot/outcome members against classic 10,000x 万元-unit typos when award_amount is present.
+    aw_dec = _derive_award_amount_cny(m)
+    if aw_dec is not None and aw_dec >= Decimal("10000") and b_dec >= aw_dec * Decimal("50"):
+        return True
     if mp_dec is None or mp_dec < Decimal("10000"):
         if _extract_explicit_lot_discriminator(m) is not None:
             if _TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_b)):
