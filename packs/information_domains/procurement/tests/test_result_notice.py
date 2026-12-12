@@ -1969,3 +1969,48 @@ def test_wave17c1_buyer_phone_tail_wrapped_region_and_short_consortium_prefixes(
     f_fact, f_ev = _run(Document(prod_html(fallback_html, "snp_" + "y" * 26)))
     assert set(f_ev) == {ref for _, ref in evidence_links([f_fact])}
     assert f_fact["buyer"]["name_raw"] == "湖州南太湖新区管理委员会"
+
+
+def test_wave18b_candidate_footer_boundary_and_multi_package_awarded_items():
+    """Wave 18B: stop candidate table parsing at footer/timestamp banners and extract multi-lot awarded_items."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+
+    cand_html = """
+    <h1>某医院设备采购中标候选人公示</h1>
+    <p>采购人：某市第一人民医院</p>
+    <table>
+      <tr><th>名次</th><th>中标候选人名称</th><th>投标报价（元）</th></tr>
+      <tr><td>第一中标候选人</td><td>杭州甲医疗有限公司</td><td>1280000</td></tr>
+      <tr><td>第二中标候选人</td><td>杭州乙医疗有限公司</td><td>1320000</td></tr>
+      <tr><td colspan="3">评审专家：张某某、李某某</td></tr>
+      <tr><td>公示时间</td><td>2026-12-12 00:00:00</td><td>2026-12-15 00:00:00</td></tr>
+    </table>
+    """
+    c_fact, c_ev = _run(Document(prod_html(cand_html, "snp_" + "m" * 26)))
+    assert set(c_ev) == {ref for _, ref in evidence_links([c_fact])}
+    c_names = [b["bidder"]["name_raw"] for b in c_fact["lots"][0]["bid_results"]]
+    assert c_names == ["杭州甲医疗有限公司", "杭州乙医疗有限公司"]
+
+    multi_html = """
+    <h1>某大学实验仪器分包中标公告</h1>
+    <p>采购人：某理工大学</p>
+    <table>
+      <tr><th>包号</th><th>包名称</th><th>标的名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>中标单价</th><th>中标供应商</th><th>中标金额（元）</th></tr>
+      <tr><td>包1</td><td>分析仪包</td><td>全自动生化分析仪</td><td>迈瑞</td><td>BS-800M</td><td>2台</td><td>240000元/台</td><td>杭州测控有限公司</td><td>480000</td></tr>
+      <tr><td>包2</td><td>影像仪包</td><td>激光共聚焦显微镜</td><td>蔡司</td><td>LSM900</td><td>1套</td><td>950000元/套</td><td>南京光学有限公司</td><td>950000</td></tr>
+    </table>
+    """
+    m_fact, m_ev = _run(Document(prod_html(multi_html, "snp_" + "n" * 26)))
+    assert set(m_ev) == {ref for _, ref in evidence_links([m_fact])}
+    assert len(m_fact["lots"]) == 2
+    lot1, lot2 = m_fact["lots"][0], m_fact["lots"][1]
+    assert lot1["bid_results"][0]["bidder"]["name_raw"] == "杭州测控有限公司"
+    assert lot2["bid_results"][0]["bidder"]["name_raw"] == "南京光学有限公司"
+    assert lot1["bid_results"][0]["awarded_items"][0]["brand"]["value"] == "迈瑞"
+    assert (lot1["bid_results"][0]["awarded_items"][0].get("model") or lot1["bid_results"][0]["awarded_items"][0].get("spec"))["value"] == "BS-800M"
+    for lt in m_fact["lots"]:
+        for br in lt.get("bid_results") or ():
+            for ai in br.get("awarded_items") or ():
+                if "unit_price" in ai:
+                    assert "unit_price_unit" in ai

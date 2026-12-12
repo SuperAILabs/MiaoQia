@@ -970,7 +970,187 @@ var (
 		"medical_device":     true,
 		"laboratory_testing": true,
 	}
+	disqualificationReasonRe = regexp.MustCompile(`不满足|不符合|未提供|未按(?:照)?(?:招标|采购|磋商|谈判)?文件要求|未响应|响应无效|资格审查不(?:通过|合格)|初步评审不(?:通过|合格)|形式评审不通过|否决(?:投标|原因)|被否决|废标|无效标|串标|围标|弄虚作假|低于成本价|报价超(?:过|出)`)
+	dpBranchOrgSuffixRe      = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
+	tlTitleStripRe           = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
 )
+
+func isDisqualificationReasonText(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed != "" && disqualificationReasonRe.MatchString(trimmed)
+}
+
+func ownerBrandsExactOrBranchFromMap(org map[string]any, allowBranchStrip bool) []string {
+	if org == nil {
+		return nil
+	}
+	raw, _ := org["name_raw"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	cands := []string{raw}
+	if cleaned := strings.TrimSpace(canon.CleanOrgName(raw)); cleaned != "" && !slices.Contains(cands, cleaned) {
+		cands = append(cands, cleaned)
+	}
+	if allowBranchStrip {
+		for _, base := range append([]string(nil), cands...) {
+			stripped := strings.TrimSpace(dpBranchOrgSuffixRe.ReplaceAllString(base, "${1}"))
+			if stripped != "" && !slices.Contains(cands, stripped) {
+				cands = append(cands, stripped)
+			}
+		}
+	}
+	var out []string
+	for _, c := range cands {
+		for _, ob := range canon.OwnerBrandsForOrg(c) {
+			if ob != "" && !slices.Contains(out, ob) {
+				out = append(out, ob)
+			}
+		}
+	}
+	return out
+}
+
+func timelineNoticeDay(raw map[string]any, field string) string {
+	obj, _ := raw[field].(map[string]any)
+	val, _ := obj["value"].(string)
+	val = strings.TrimSpace(val)
+	if len(val) < 10 {
+		return ""
+	}
+	day := val[:10]
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		return ""
+	}
+	return day
+}
+
+func timelineExplicitLotSig(raw map[string]any) string {
+	lots, _ := raw["lots"].([]any)
+	if len(lots) == 0 {
+		return ""
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for _, lr := range lots {
+		lm, _ := lr.(map[string]any)
+		if lm == nil {
+			continue
+		}
+		lk := stripLotKeyPrefix(fmt.Sprint(lm["lot_key"]))
+		if lk == "" || lk == "<nil>" || lk == "1" || lk == "default" || lk == "unpartitioned" {
+			if len(lots) < 2 {
+				continue
+			}
+			if lk == "" || lk == "<nil>" {
+				lk = "1"
+			}
+		}
+		if !seen[lk] {
+			seen[lk] = true
+			keys = append(keys, lk)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
+func factPublicSourceID(n *fact) string {
+	if n == nil || n.raw == nil {
+		return ""
+	}
+	if src, _ := n.raw["source_id"].(string); strings.TrimSpace(src) != "" {
+		return strings.TrimSpace(src)
+	}
+	switch tags := n.raw["rights_tags"].(type) {
+	case []any:
+		for _, t := range tags {
+			if s, ok := t.(string); ok && strings.HasPrefix(s, "public:") {
+				return strings.TrimPrefix(s, "public:")
+			}
+		}
+	case []string:
+		for _, s := range tags {
+			if strings.HasPrefix(s, "public:") {
+				return strings.TrimPrefix(s, "public:")
+			}
+		}
+	}
+	return ""
+}
+
+func timelineDedupKey(n *fact) (string, bool) {
+	if n == nil || n.raw == nil {
+		return "", false
+	}
+	nt, _ := n.raw["notice_type"].(string)
+	nt = strings.TrimSpace(nt)
+	if nt == "" {
+		return "", false
+	}
+	titleObj, _ := n.raw["title"].(map[string]any)
+	titleVal, _ := titleObj["value"].(string)
+	normTitle := strings.ToLower(tlTitleStripRe.ReplaceAllString(canon.ToHalfwidthASCII(strings.TrimSpace(titleVal)), ""))
+	if len([]rune(normTitle)) < 6 {
+		return "", false
+	}
+	lotSig := timelineExplicitLotSig(n.raw)
+	if pubDay := timelineNoticeDay(n.raw, "published_at"); pubDay != "" {
+		return nt + "|" + normTitle + "|" + pubDay + "|" + lotSig, true
+	}
+	src := factPublicSourceID(n)
+	if obsDay := timelineNoticeDay(n.raw, "observed_at"); src != "" && obsDay != "" {
+		return nt + "|src:" + src + "|" + normTitle + "|" + obsDay + "|" + lotSig, true
+	}
+	return "", false
+}
+
+func mapLotItemsToAwardedItems(rawItems any) []any {
+	items, _ := rawItems.([]any)
+	if len(items) == 0 {
+		return nil
+	}
+	var out []any
+	for _, itRaw := range items {
+		it, ok := itRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		nameObj, okN := it["name"].(map[string]any)
+		if !okN {
+			continue
+		}
+		ai := map[string]any{"name": nameObj}
+		if sp, ok := it["spec"].(map[string]any); ok {
+			ai["spec"] = sp
+		}
+		if br, ok := it["brand"].(map[string]any); ok {
+			ai["brand"] = br
+		} else if brReq, ok := it["brand_required"].(map[string]any); ok {
+			ai["brand"] = brReq
+		}
+		if md, ok := it["model"].(map[string]any); ok {
+			ai["model"] = md
+		} else if mdReq, ok := it["model_required"].(map[string]any); ok {
+			ai["model"] = mdReq
+		}
+		if q, ok := it["quantity"].(map[string]any); ok {
+			ai["quantity"] = q
+		}
+		if up, okUP := it["unit_price"].(map[string]any); okUP {
+			if upu, okUPU := it["unit_price_unit"].(map[string]any); okUPU {
+				ai["unit_price"] = up
+				ai["unit_price_unit"] = upu
+			}
+		}
+		out = append(out, ai)
+	}
+	return out
+}
 
 func isTenderStageNoticeType(nt string) bool {
 	switch nt {
@@ -1403,6 +1583,24 @@ func attachLotBrands(lot map[string]any, ppRaw map[string]any, members []*fact, 
 					addBrand(md, true)
 				}
 			}
+			if listKey == "winners" {
+				if bidder, _ := rm["bidder"].(map[string]any); bidder != nil {
+					for _, ob := range ownerBrandsExactOrBranchFromMap(bidder, false) {
+						if !seen[ob] {
+							seen[ob] = true
+							brands = append(brands, ob)
+						}
+					}
+				}
+			}
+		}
+	}
+	if sss, _ := ppRaw["single_source_supplier"].(map[string]any); sss != nil {
+		for _, ob := range ownerBrandsExactOrBranchFromMap(sss, true) {
+			if !seen[ob] {
+				seen[ob] = true
+				brands = append(brands, ob)
+			}
 		}
 	}
 	if lotName != "" {
@@ -1415,6 +1613,52 @@ func attachLotBrands(lot map[string]any, ppRaw map[string]any, members []*fact, 
 		for _, m := range activeRoundMembers(members) {
 			if m != nil {
 				addBrand(extractLotNameText(m.raw["title"]), true)
+				if sss, _ := m.raw["single_source_supplier"].(map[string]any); sss != nil {
+					for _, ob := range ownerBrandsExactOrBranchFromMap(sss, true) {
+						if !seen[ob] {
+							seen[ob] = true
+							brands = append(brands, ob)
+						}
+					}
+				}
+				if ctr, _ := m.raw["contract"].(map[string]any); ctr != nil {
+					if sup, _ := ctr["supplier"].(map[string]any); sup != nil {
+						for _, ob := range ownerBrandsExactOrBranchFromMap(sup, false) {
+							if !seen[ob] {
+								seen[ob] = true
+								brands = append(brands, ob)
+							}
+						}
+					}
+				}
+				if mlots, _ := m.raw["lots"].([]any); len(mlots) <= 1 {
+					for _, mlr := range mlots {
+						mlm, _ := mlr.(map[string]any)
+						if mlm == nil {
+							continue
+						}
+						if brs, _ := mlm["bid_results"].([]any); len(brs) > 0 {
+							for _, brRaw := range brs {
+								br, _ := brRaw.(map[string]any)
+								if br == nil {
+									continue
+								}
+								stage, _ := br["stage"].(string)
+								isW, hasW := br["is_winner"].(bool)
+								if stage == "award" && (!hasW || isW) {
+									if bidder, _ := br["bidder"].(map[string]any); bidder != nil {
+										for _, ob := range ownerBrandsExactOrBranchFromMap(bidder, false) {
+											if !seen[ob] {
+												seen[ob] = true
+												brands = append(brands, ob)
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1645,36 +1889,106 @@ func usableTotalPrice(entry map[string]any) (map[string]any, bool) {
 	return pr, true
 }
 
+func expandNonConsortiumMultiWinners(entry map[string]any) ([]map[string]any, bool) {
+	bidder, _ := entry["bidder"].(map[string]any)
+	nameRaw, _ := bidder["name_raw"].(string)
+	trimmed := strings.TrimSpace(nameRaw)
+	rawMembers, _ := entry["consortium_members"].([]any)
+	if len(rawMembers) > 0 || trimmed == "" || canon.HasExplicitConsortiumCue(trimmed) {
+		return nil, false
+	}
+	names := splitConsortiumOrgNames(trimmed)
+	if len(names) <= 1 {
+		return nil, false
+	}
+	var out []map[string]any
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		cloned := make(map[string]any, len(entry))
+		for k, v := range entry {
+			if k == "consortium_members" || k == "price" || k == "price_kind" || k == "price_kind_prov" {
+				continue
+			}
+			cloned[k] = v
+		}
+		cloned["bidder"] = cloneBidderWithCleanedName(bidder, name, true)
+		out = append(out, cloned)
+	}
+	return out, len(out) > 0
+}
+
+func mergeBidRowMissingFields(prev, normalized map[string]any, leadName string, sumTotalPrices bool) (map[string]any, bool) {
+	cloned := make(map[string]any, len(prev))
+	for k, v := range prev {
+		cloned[k] = v
+	}
+	changed := false
+	if newPrice, okNew := usableTotalPrice(normalized); okNew {
+		if oldPrice, okOld := usableTotalPrice(prev); okOld {
+			if sumTotalPrices {
+				if summed, okSum := sumSameCurrencyMoney([]map[string]any{oldPrice, newPrice}); okSum {
+					cloned["price"] = summed
+					changed = true
+				}
+			}
+		} else if _, hasAny := prev["price"]; !hasAny {
+			cloned["price"] = newPrice
+			if pk, okPK := normalized["price_kind"].(string); okPK && pk != "" {
+				if pkp, hasPKP := normalized["price_kind_prov"].(map[string]any); hasPKP {
+					cloned["price_kind"] = pk
+					cloned["price_kind_prov"] = pkp
+				}
+			}
+			changed = true
+		}
+	}
+	if prevAI, _ := prev["awarded_items"].([]any); len(prevAI) == 0 {
+		if newAI, ok := normalized["awarded_items"].([]any); ok && len(newAI) > 0 {
+			cloned["awarded_items"] = newAI
+			changed = true
+		}
+	}
+	if mergedMembers, added := mergeNormalizedConsortiumMembers(leadName, prev["consortium_members"], normalized["consortium_members"]); added {
+		cloned["consortium_members"] = mergedMembers
+		changed = true
+	}
+	return cloned, changed
+}
+
 func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any, keyByRankPrice bool) []any {
+	idxByKey := map[string]int{}
+	for idx, existingRaw := range dst {
+		if ex, ok := existingRaw.(map[string]any); ok {
+			if ln, normEx, hasN := normalizeBidRow(ex); hasN {
+				k := ln
+				if keyByRankPrice {
+					k += "\x00" + candidateDedupSuffix(normEx)
+				}
+				if _, exists := idxByKey[k]; !exists {
+					idxByKey[k] = idx
+				}
+			}
+		}
+	}
 	for _, entryRaw := range rawEntries {
 		entry, ok := entryRaw.(map[string]any)
 		if !ok {
 			continue
 		}
 		if !keyByRankPrice {
-			bidder, _ := entry["bidder"].(map[string]any)
-			nameRaw, _ := bidder["name_raw"].(string)
-			trimmed := strings.TrimSpace(nameRaw)
-			rawMembers, _ := entry["consortium_members"].([]any)
-			if len(rawMembers) == 0 && trimmed != "" && !canon.HasExplicitConsortiumCue(trimmed) {
-				if names := splitConsortiumOrgNames(trimmed); len(names) > 1 {
-					for _, name := range names {
-						if name == "" || seen[name] {
-							continue
-						}
-						seen[name] = true
-						cloned := make(map[string]any, len(entry))
-						for k, v := range entry {
-							if k == "consortium_members" || k == "price" || k == "price_kind" || k == "price_kind_prov" {
-								continue
-							}
-							cloned[k] = v
-						}
-						cloned["bidder"] = cloneBidderWithCleanedName(bidder, name, true)
-						dst = append(dst, cloned)
+			if expanded, okExp := expandNonConsortiumMultiWinners(entry); okExp {
+				for _, cloned := range expanded {
+					leadName, _, hasNamed := normalizeBidRow(cloned)
+					if !hasNamed || seen[leadName] {
+						continue
 					}
-					continue
+					seen[leadName] = true
+					idxByKey[leadName] = len(dst)
+					dst = append(dst, cloned)
 				}
+				continue
 			}
 		}
 		leadName, normalized, hasNamed := normalizeBidRow(entry)
@@ -1687,9 +2001,19 @@ func appendExpandedBidders(dst []any, seen map[string]bool, rawEntries []any, ke
 			key += "\x00" + candidateDedupSuffix(normalized)
 		}
 		if seen[key] {
+			if !keyByRankPrice {
+				if prevIdx, exists := idxByKey[key]; exists {
+					if prev, okP := dst[prevIdx].(map[string]any); okP {
+						if merged, changed := mergeBidRowMissingFields(prev, normalized, leadName, false); changed {
+							dst[prevIdx] = merged
+						}
+					}
+				}
+			}
 			continue
 		}
 		seen[key] = true
+		idxByKey[key] = len(dst)
 		dst = append(dst, normalized)
 	}
 	return dst
@@ -1734,6 +2058,20 @@ func dedupeSingleLotWinners(rawEntries []any) []any {
 			}
 			seenIDs[idStr] = true
 		}
+		if expanded, okExp := expandNonConsortiumMultiWinners(entry); okExp {
+			for _, cloned := range expanded {
+				ln, _, hasN := normalizeBidRow(cloned)
+				if !hasN {
+					continue
+				}
+				if _, exists := idxByName[ln]; exists {
+					continue
+				}
+				idxByName[ln] = len(out)
+				out = append(out, cloned)
+			}
+			continue
+		}
 		leadName, normalized, hasNamed := normalizeBidRow(entry)
 		if !hasNamed {
 			out = append(out, entry)
@@ -1744,26 +2082,8 @@ func dedupeSingleLotWinners(rawEntries []any) []any {
 			if prev == nil {
 				continue
 			}
-			cloned := make(map[string]any, len(prev))
-			for k, v := range prev {
-				cloned[k] = v
-			}
-			changed := false
-			if _, hasOldPrice := usableTotalPrice(prev); !hasOldPrice {
-				if newPrice, okNew := usableTotalPrice(normalized); okNew {
-					cloned["price"] = newPrice
-					if pk, okPK := normalized["price_kind"].(string); okPK && pk != "" {
-						cloned["price_kind"] = pk
-					}
-					changed = true
-				}
-			}
-			if mergedMembers, added := mergeNormalizedConsortiumMembers(leadName, prev["consortium_members"], normalized["consortium_members"]); added {
-				cloned["consortium_members"] = mergedMembers
-				changed = true
-			}
-			if changed {
-				out[prevIdx] = cloned
+			if merged, changed := mergeBidRowMissingFields(prev, normalized, leadName, false); changed {
+				out[prevIdx] = merged
 			}
 			continue
 		}
@@ -1795,31 +2115,8 @@ func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[st
 			if prev == nil {
 				continue
 			}
-			cloned := make(map[string]any, len(prev))
-			for k, v := range prev {
-				cloned[k] = v
-			}
-			changed := false
-			if newPrice, okNew := usableTotalPrice(normalized); okNew {
-				if oldPrice, okOld := usableTotalPrice(prev); okOld {
-					if summed, okSum := sumSameCurrencyMoney([]map[string]any{oldPrice, newPrice}); okSum {
-						cloned["price"] = summed
-						changed = true
-					}
-				} else if _, hasAny := prev["price"]; !hasAny {
-					cloned["price"] = newPrice
-					if pk, okPK := normalized["price_kind"].(string); okPK && pk != "" {
-						cloned["price_kind"] = pk
-					}
-					changed = true
-				}
-			}
-			if mergedMembers, added := mergeNormalizedConsortiumMembers(leadName, prev["consortium_members"], normalized["consortium_members"]); added {
-				cloned["consortium_members"] = mergedMembers
-				changed = true
-			}
-			if changed {
-				dst[prevIdx] = cloned
+			if merged, changed := mergeBidRowMissingFields(prev, normalized, leadName, true); changed {
+				dst[prevIdx] = merged
 			}
 			continue
 		}
@@ -2344,14 +2641,39 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 			if ctr == nil {
 				continue
 			}
-			if sup, ok := ctr["supplier"].(map[string]any); ok {
-				if nameRaw, _ := sup["name_raw"].(string); strings.TrimSpace(nameRaw) != "" {
-					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{
-						map[string]any{"stage": "award", "is_winner": true, "bidder": sup},
-					})
+			ak, _ := ctr["amount_kind"].(string)
+			var ctrPrice map[string]any
+			if ak != "ceiling" && ak != "estimated" {
+				if amt, ok := ctr["amount"].(map[string]any); ok {
+					ctrPrice = amt
 				}
 			}
-			ak, _ := ctr["amount_kind"].(string)
+			var ctrItems []any
+			if rawCI, ok := ctr["items"].([]any); ok && len(rawCI) > 0 {
+				ctrItems = rawCI
+			} else if lots, _ := n.raw["lots"].([]any); len(lots) == 1 {
+				if lm, ok := lots[0].(map[string]any); ok {
+					ctrItems = mapLotItemsToAwardedItems(lm["items"])
+				}
+			}
+			if sup, ok := ctr["supplier"].(map[string]any); ok {
+				if nameRaw, _ := sup["name_raw"].(string); strings.TrimSpace(nameRaw) != "" {
+					synWin := map[string]any{"stage": "award", "is_winner": true, "bidder": sup}
+					if ctrPrice != nil {
+						synWin["price"] = ctrPrice
+						if ak != "" {
+							if _, hasAKP := ctr["amount_kind_prov"].(map[string]any); hasAKP {
+								synWin["price_kind"] = ak
+								synWin["price_kind_prov"] = ctr["amount_kind_prov"]
+							}
+						}
+					}
+					if len(ctrItems) > 0 {
+						synWin["awarded_items"] = ctrItems
+					}
+					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{synWin})
+				}
+			}
 			if ak != "ceiling" && ak != "estimated" {
 				if amt, ok := ctr["amount"].(map[string]any); ok {
 					cur, _ := amt["currency"].(string)
@@ -2392,13 +2714,30 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 }
 
 func summaryNoticeCount(ppRaw map[string]any, members []*fact) int {
+	if len(members) > 0 {
+		seenKeys := map[string]bool{}
+		count := 0
+		for _, m := range members {
+			if m == nil {
+				continue
+			}
+			if k, ok := timelineDedupKey(m); ok {
+				if seenKeys[k] {
+					continue
+				}
+				seenKeys[k] = true
+			}
+			count++
+		}
+		return count
+	}
 	if refs, ok := ppRaw["notice_refs"].([]any); ok && len(refs) > 0 {
 		return len(refs)
 	}
 	if nids, ok := ppRaw["notice_ids"].([]any); ok && len(nids) > 0 {
 		return len(nids)
 	}
-	return len(members)
+	return 0
 }
 
 func parseCNYFloat(moneyRaw any) (float64, bool) {
@@ -2952,7 +3291,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			} else if ts, ok := rm["text"].(string); ok {
 				tv = ts
 			}
-			if isEmptyEligibilityStub(tv) {
+			if isEmptyEligibilityStub(tv) || isDisqualificationReasonText(tv) {
 				continue
 			}
 			cleanReqs = append(cleanReqs, rm)
@@ -3159,6 +3498,27 @@ func refsOf(f *fact) ([]noticeRef, error) {
 
 // timeline 按聚合固定的公告版本逐条读取本页的公告（每条都经 data-api 的权利准入）；任一条读不到时整个分区不可用，不跳过。
 // signal_time 下，later_count 为当前口径的聚合中、记录截止时点之后才加入的公告数；当前口径读不到时不给出。
+func projectHasAggregator(f *fact) bool {
+	if f == nil || f.raw == nil {
+		return false
+	}
+	switch tags := f.raw["rights_tags"].(type) {
+	case []any:
+		for _, t := range tags {
+			if s, ok := t.(string); ok && s == "public:national-public-resources" {
+				return true
+			}
+		}
+	case []string:
+		for _, s := range tags {
+			if s == "public:national-public-resources" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fact, out *api.SectionData) (*api.SectionData, error) {
 	refs, err := refsOf(f)
 	if err != nil {
@@ -3168,45 +3528,99 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	if err != nil {
 		return nil, err
 	}
-	all := make([]map[string]any, len(refs))
-	for i, r := range refs {
-		all[i] = map[string]any{"notice_id": r.ID, "version": r.Version}
-	}
-	items, next, err := page(all, req.Cursor, req.Limit)
-	if err != nil {
-		return nil, err
-	}
 	offset := 0
 	if req.Cursor != "" {
-		offset, _ = strconv.Atoi(req.Cursor)
+		n, err := strconv.Atoi(req.Cursor)
+		if err != nil || n < 0 || n > len(refs) {
+			return nil, fmt.Errorf("dataplane：分区游标无效")
+		}
+		offset = n
 	}
-	var priorPageIDs []string
-	for idx := 0; idx < offset && idx < len(refs); idx++ {
-		priorPageIDs = append(priorPageIDs, refs[idx].ID)
+	limit := req.Limit
+	if limit < 1 {
+		limit = 1
 	}
-	pageFacts := make([]*fact, 0, len(items))
-	for i, item := range items {
-		id, version := item["notice_id"].(string), item["version"].(int)
-		n, err := p.read(ctx, id, basis, &version)
+
+	buildTimelineItem := func(id string, version int, n *fact, loadedSoFar []*fact) map[string]any {
+		item := map[string]any{"notice_id": id, "version": version}
+		for k, v := range pick(n.raw, noticeFields) {
+			item[k] = v
+		}
+		normalizeNoticeTemporalFields(n.raw, item, n.temporal)
+		if nt, _ := n.raw["notice_type"].(string); nt == "amendment" || nt == "clarification" {
+			round := noticeRoundMembers(id, loadedSoFar)
+			if resolved := resolveAmendsNoticeIDs(id, n.raw, round, nil); len(resolved) > 0 {
+				item["amendment"] = overlayAmendsNoticeIDs(item["amendment"], resolved)
+			}
+		}
+		return item
+	}
+
+	collapsed := make([]map[string]any, 0, min(len(refs), limit))
+	keyToIdx := map[string]int{}
+	primarySourceByIdx := map[int]string{}
+	loadedFacts := make([]*fact, 0, len(refs))
+	lazyFirstPage := offset == 0 && !projectHasAggregator(f)
+	stoppedEarly := false
+
+	for i, r := range refs {
+		n, err := p.read(ctx, r.ID, basis, &r.Version)
 		if err != nil {
 			if errors.Is(err, api.ErrNotFound) {
-				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, id, version)
+				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
 			}
 			return nil, err
 		}
 		if n.meta.InfoDomain != procDomain {
 			return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
 		}
-		pageFacts = append(pageFacts, n)
-		for k, v := range pick(n.raw, noticeFields) {
-			item[k] = v
-		}
-		normalizeNoticeTemporalFields(n.raw, item, n.temporal)
-		if nt, _ := n.raw["notice_type"].(string); nt == "amendment" || nt == "clarification" {
-			round := noticeRoundMembers(id, pageFacts[:i+1])
-			if resolved := resolveAmendsNoticeIDs(id, n.raw, round, priorPageIDs); len(resolved) > 0 {
-				item["amendment"] = overlayAmendsNoticeIDs(item["amendment"], resolved)
+		loadedFacts = append(loadedFacts, n)
+		curSrc := factPublicSourceID(n)
+		if dk, ok := timelineDedupKey(n); ok {
+			if idx, seen := keyToIdx[dk]; seen {
+				prim := collapsed[idx]
+				primID, _ := prim["notice_id"].(string)
+				dupIDs, _ := prim["duplicate_notice_ids"].([]string)
+				if primarySourceByIdx[idx] == "national-public-resources" && curSrc != "" && curSrc != "national-public-resources" {
+					upgraded := buildTimelineItem(r.ID, r.Version, n, loadedFacts)
+					dupIDs = append(dupIDs, primID)
+					upgraded["duplicate_notice_ids"] = dupIDs
+					upgraded["duplicate_count"] = len(dupIDs)
+					collapsed[idx] = upgraded
+					primarySourceByIdx[idx] = curSrc
+				} else {
+					dupIDs = append(dupIDs, r.ID)
+					prim["duplicate_notice_ids"] = dupIDs
+					prim["duplicate_count"] = len(dupIDs)
+				}
+				continue
 			}
+			keyToIdx[dk] = len(collapsed)
+		}
+		primarySourceByIdx[len(collapsed)] = curSrc
+		collapsed = append(collapsed, buildTimelineItem(r.ID, r.Version, n, loadedFacts))
+		if lazyFirstPage && len(collapsed) >= limit {
+			if i+1 < len(refs) {
+				stoppedEarly = true
+			}
+			break
+		}
+	}
+
+	var items []map[string]any
+	next := ""
+	if lazyFirstPage {
+		items = collapsed
+		if stoppedEarly {
+			next = strconv.Itoa(len(collapsed))
+		}
+	} else {
+		start := min(offset, len(collapsed))
+		end := min(start+limit, len(collapsed))
+		items = make([]map[string]any, end-start)
+		copy(items, collapsed[start:end])
+		if end < len(collapsed) {
+			next = strconv.Itoa(end)
 		}
 	}
 	out.Status, out.Items, out.NextCursor = "ok", items, next

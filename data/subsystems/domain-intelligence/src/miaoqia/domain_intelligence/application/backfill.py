@@ -8,6 +8,7 @@ import re
 from sqlalchemy import text
 
 from miaoqia.contracts import models
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import (
     classify_project_scope,
     dice_3gram,
@@ -468,11 +469,38 @@ def _is_same_project_for_consolidation(
         return True
     if has_titles and d >= 0.90:
         return True
+    _DUAL_CODE_RULES = (
+        "same_source_stage_dual_code",
+        "award_contract_winner_amount",
+        "award_contract_dual_code",
+        "buyer_title_exact_dual_code",
+        "same_source_body_sha256",
+    )
+    if has_titles and d >= 0.85 and match_rule in (*_DUAL_CODE_RULES, "simhash_near_dup"):
+        return True
+    t_meta = extract_search_metadata_fields(target_prev)
+    n_meta = extract_search_metadata_fields(nc)
+    tw = {_canon.clean_org_name(w) for w in (t_meta.get("winners") or ()) if _canon.clean_org_name(w)}
+    nw = {_canon.clean_org_name(w) for w in (n_meta.get("winners") or ()) if _canon.clean_org_name(w)}
+    t_aw = t_meta.get("award_amount_cny") if t_meta.get("award_amount_cny") is not None else t_meta.get("effective_amount_cny")
+    n_aw = n_meta.get("award_amount_cny") if n_meta.get("award_amount_cny") is not None else n_meta.get("effective_amount_cny")
+    winner_amt_ok = bool(
+        tw
+        and nw
+        and (tw & nw)
+        and isinstance(t_aw, (int, float))
+        and isinstance(n_aw, (int, float))
+        and t_aw > 0
+        and n_aw > 0
+        and abs(t_aw - n_aw) / max(t_aw, n_aw) <= 0.01
+    )
+    if winner_amt_ok and (not has_titles or d >= 0.60 or contained):
+        return True
     if contained and (
         not (t_he and n_he and t_cn != n_cn)
         or (t_cb and n_cb and t_cb == n_cb)
         or (t_cn and n_cn and (t_cn in n_cn or n_cn in t_cn))
-        or match_rule in ("same_source_stage_dual_code", "award_contract_winner_amount")
+        or match_rule in _DUAL_CODE_RULES
     ):
         return True
     return False
@@ -492,6 +520,8 @@ def _consolidate_group(
     """Elect one canonical pp_ project for a split cluster group and append-only consolidate compatible siblings."""
     distinct_pids = sorted({r["project_id"] for r in rows if r["project_id"]})
     if len(distinct_pids) < 2:
+        return False, 0, 0
+    if cross_source and len({r["source_id"] for r in rows if r.get("source_id")}) < 2:
         return False, 0, 0
     if cross_source and not all(_is_public_only_project(r["notice_content"]) for r in rows):
         return False, 0, 0
@@ -795,6 +825,7 @@ def consolidate_split_projects(
                           AND k.province_prefix <> ''
                         GROUP BY m.cluster_id, k.scope, k.province_prefix, k.code_norm
                         HAVING count(DISTINCT k.project_id) >= 2
+                           AND count(DISTINCT k.source_id) >= 2
                     )
                     SELECT cluster_id
                     FROM cross_split_cids
@@ -848,6 +879,120 @@ def consolidate_split_projects(
             consolidated_projects += c_cnt
             moved_notices += m_cnt
 
+    # Pass 2b: cross-source high-precision unification by code_base_norm or (buyer_equiv_key, core_title_norm) / body_sha256.
+    cross2b_cursor = after
+    while limit == 0 or scanned_clusters < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
+        with database.tx() as conn:
+            if not _cluster_tables_ready(conn):
+                break
+            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
+            cross2b_clusters = conn.execute(
+                text("""
+                    WITH base_splits AS (
+                        SELECT m.cluster_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        WHERE m.cluster_id COLLATE "C" > :after
+                          AND k.project_id IS NOT NULL
+                          AND k.code_high_entropy IS TRUE
+                          AND k.code_base_norm IS NOT NULL
+                          AND length(k.code_base_norm) >= 8
+                          AND k.province_prefix <> ''
+                        GROUP BY m.cluster_id, k.scope, k.province_prefix, k.code_base_norm
+                        HAVING count(DISTINCT k.project_id) >= 2
+                           AND count(DISTINCT k.source_id) >= 2
+                    ),
+                    sha_splits AS (
+                        SELECT m.cluster_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        WHERE m.cluster_id COLLATE "C" > :after
+                          AND k.project_id IS NOT NULL
+                          AND k.province_prefix <> ''
+                          AND k.body_sha256 <> ''
+                        GROUP BY m.cluster_id, k.scope, k.province_prefix, k.body_sha256
+                        HAVING count(DISTINCT k.project_id) >= 2
+                           AND count(DISTINCT k.source_id) >= 2
+                    ),
+                    buyer_title_splits AS (
+                        SELECT m.cluster_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        WHERE m.cluster_id COLLATE "C" > :after
+                          AND k.project_id IS NOT NULL
+                          AND k.province_prefix <> ''
+                          AND k.buyer_equiv_key IS NOT NULL
+                          AND k.buyer_equiv_key <> ''
+                          AND k.core_title_norm IS NOT NULL
+                          AND length(k.core_title_norm) >= 12
+                        GROUP BY m.cluster_id, k.scope, k.province_prefix, k.buyer_equiv_key, k.core_title_norm
+                        HAVING count(DISTINCT k.project_id) >= 2
+                           AND count(DISTINCT k.source_id) >= 2
+                    )
+                    SELECT cluster_id FROM (
+                        SELECT cluster_id FROM base_splits
+                        UNION
+                        SELECT cluster_id FROM sha_splits
+                        UNION
+                        SELECT cluster_id FROM buyer_title_splits
+                    ) u
+                    ORDER BY cluster_id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": cross2b_cursor, "lim": fetch},
+            ).scalars().all()
+            if not cross2b_clusters:
+                break
+            scanned_clusters += len(cross2b_clusters)
+            cross2b_cursor = cross2b_clusters[-1]
+
+            cross2b_rows = conn.execute(
+                text("""
+                    SELECT m.cluster_id, k.source_id, k.scope, k.province_prefix, k.code_base_norm,
+                           k.buyer_equiv_key, k.core_title_norm, k.body_sha256, k.code_high_entropy,
+                           k.fact_id, k.project_id, k.effective_pub_at, k.subproject_token,
+                           m.match_rule, df.current_version AS notice_version,
+                           mv.content AS notice_content
+                    FROM dom_project_cluster_members m
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = k.fact_id
+                    JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    WHERE m.cluster_id = ANY(:cids)
+                      AND k.project_id IS NOT NULL
+                      AND k.province_prefix <> ''
+                """),
+                {"cids": list(cross2b_clusters)},
+            ).mappings().all()
+
+        cross2b_groups: dict[tuple[str, str, str, str], list] = {}
+        for mr in cross2b_rows:
+            if mr["code_high_entropy"] and mr["code_base_norm"] and len(mr["code_base_norm"]) >= 8:
+                gkey = f"cb:{mr['code_base_norm']}"
+                cross2b_groups.setdefault((mr["cluster_id"], mr["scope"], mr["province_prefix"], gkey), []).append(mr)
+            if mr["body_sha256"]:
+                gkey = f"sha:{mr['body_sha256']}"
+                cross2b_groups.setdefault((mr["cluster_id"], mr["scope"], mr["province_prefix"], gkey), []).append(mr)
+            if mr["buyer_equiv_key"] and mr["core_title_norm"] and len(mr["core_title_norm"]) >= 12:
+                gkey = f"bt:{mr['buyer_equiv_key']}|{mr['core_title_norm']}"
+                cross2b_groups.setdefault((mr["cluster_id"], mr["scope"], mr["province_prefix"], gkey), []).append(mr)
+
+        for (cid, scope, _prov, _gk), rows in sorted(cross2b_groups.items()):
+            elig, c_cnt, m_cnt = _consolidate_group(
+                database,
+                extractions,
+                cid=cid,
+                scope=scope,
+                rows=rows,
+                has_res=has_res,
+                dry_run=dry_run,
+                cross_source=True,
+            )
+            if elig:
+                eligible_groups += 1
+            consolidated_projects += c_cnt
+            moved_notices += m_cnt
+
     return {
         "rule": RULE,
         "dry_run": dry_run,
@@ -855,5 +1000,5 @@ def consolidate_split_projects(
         "eligible_groups": eligible_groups,
         "consolidated_projects": consolidated_projects,
         "moved_notices": moved_notices,
-        "last_cluster_id": max(cursor, cross_cursor) if (cursor or cross_cursor) else "",
+        "last_cluster_id": max(cursor, cross_cursor, cross2b_cursor) if (cursor or cross_cursor or cross2b_cursor) else "",
     }

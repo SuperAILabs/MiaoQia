@@ -70,11 +70,12 @@ PUBLISHED_LABELS = ["公示时间", "发布时间", "发布日期", "公告时�
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 LOT_HEAD = re.compile(
-    r"^(?:"
-    r"第\s*([一二三四五六七八九十\d]+)\s*(?:包|标段|标包|分包|包件)"
-    r"|(?:包|标段|标包|分包|包件)\s*([一二三四五六七八九十\dA-Za-z]+)"
-    r"|([一二三四五六七八九十]+)\s*(?:包|标段|标包)"
-    r")[：:]?$"
+    r"^(?:[一二三四五六七八九十]+[、.．]\s*|[（(][一二三四五六七八九十\d]+[）)]\s*)?"
+    r"(?:"
+    r"第\s*([一二三四五六七八九十\d]+)\s*(?:采购包|包件|标段|标包|分包|包)"
+    r"|(?:采购包|包件|标段|标包|分包|包)\s*([一二三四五六七八九十\dA-Za-z]+)"
+    r"|([一二三四五六七八九十]+)\s*(?:采购包|包件|标段|标包|分包|包)"
+    r")(?:\s*([：:（(].*))?$"
 )
 FRAMEWORK_LOT = re.compile(r"^包(\d+)（排序及入围供应商名称）[：:]$")
 RANKED_LINE = re.compile(r"^(\d{1,3})\s+(\S.{1,60})$")
@@ -133,11 +134,39 @@ _LOT_KEY_STRIP_RE = re.compile(
     r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
 )
 _LOT_HEADER_WORDS = (
-    "包号", "包件号", "标包号", "标段", "标段号", "标段名称",
-    "标包", "标包名称", "包名称", "分包号", "分包", "分包名称",
-    "包件", "包件名称", "标项", "标项号", "标项名称",
-    "标段（包）号", "标段(包)号",
+    "包号", "包件号", "标包号", "标段", "标段号", "标段名称", "标段编号",
+    "标包", "标包名称", "标包编号", "包名称", "分包号", "分包", "分包名称", "分包编号",
+    "包件", "包件名称", "包件编号", "标项", "标项号", "标项名称",
+    "采购包", "采购包号", "采购包名称", "包别", "品目号",
+    "标段（包）号", "标段(包)号", "标段（包）名称", "标段(包)名称", "标包(段)", "标段/包号", "包号/标段",
 )
+
+
+def _is_lot_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h or "")
+    if cleaned in _LOT_HEADER_WORDS:
+        return True
+    return bool(
+        re.fullmatch(
+            r"(?:采购包|标段|标包|分包|包件)[（(]?(?:编号|号|名称)?[)）]?|标段[（(]包[)）](?:号|名称)",
+            cleaned,
+        )
+    )
+
+
+def _match_lot_heading(line: str) -> tuple[str, str] | None:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 80:
+        return None
+    if SUPPLIER.match(stripped) or AMOUNT.match(stripped) or VOIDED.search(stripped):
+        return None
+    if re.search(r"废标|流标|终止|失败|候选人|招标人|采购人|供应商", stripped):
+        return None
+    m = LOT_HEAD.match(stripped)
+    if not m:
+        return None
+    tok = next((g for g in m.groups()[:3] if g), m.group(0))
+    return _lot_key(tok), stripped
 _KV_LOT_LABEL_RE = re.compile(r"^(?:标段|标包|分包|包件|包)号?$|^标段[（(]包[)）]号?$")
 _SINGLE_AWARD_TITLE_LOT_RE = re.compile(
     r"(?:第\s*([一二三四五六七八九十\d]+)\s*(?:标段|标包|包件|分包|包)"
@@ -643,8 +672,8 @@ class ResultNoticeExtractor:
             if b["kind"] == "table":
                 continue
             text = b.get("text", "")
-            if (m := LOT_HEAD.match(text.strip())):
-                current = _lot_key(next((g for g in m.groups() if g), m.group(0)))
+            if (lh := _match_lot_heading(text)) is not None:
+                current = lh[0]
                 pending_result = None
                 continue
             unit = TextUnit(text, b["index"])
@@ -724,12 +753,11 @@ class ResultNoticeExtractor:
 
             continuation = False
             if name_col is not None and (price_col is not None or is_valid_no_price):
-                lot_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _LOT_HEADER_WORDS), None)
+                lot_col, lot_name_col = _detect_lot_cols(header)
                 uscc_col = next((i for i, h in enumerate(header) if "信用代码" in re.sub(r"\s+", "", h)), None)
                 addr_col = next((i for i, h in enumerate(header) if "地址" in re.sub(r"\s+", "", h)), None)
                 unit_col = next((i for i, h in enumerate(header) if re.sub(r"\s+", "", h) in _HENAN_UNIT_HEADERS), None)
-                mfr_col = next((i for i, h in enumerate(header) if _is_manufacturer_header(h)), None)
-                item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
+                mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col = _detect_item_cols(header)
                 if unit_col is not None and price_col is not None:
                     last_schema = (len(header), name_col, price_col, lot_col, uscc_col, addr_col, unit_col, tuple(header))
                 else:
@@ -746,8 +774,8 @@ class ResultNoticeExtractor:
                 and not any(any(w in re.sub(r"\s+", "", s.text) for w in _CONTINUATION_HEADER_WORDS) for s in grid[0] if s is not None)
             ):
                 _, name_col, price_col, lot_col, uscc_col, addr_col, unit_col, cur_header = last_schema
-                mfr_col = next((i for i, h in enumerate(cur_header) if _is_manufacturer_header(h)), None)
-                item_col = next((i for i, h in enumerate(cur_header) if _is_item_name_header(h)), None)
+                _, lot_name_col = _detect_lot_cols(list(cur_header))
+                mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col = _detect_item_cols(list(cur_header))
                 continuation = True
                 data_rows = enumerate(grid, start=0)
             else:
@@ -805,43 +833,51 @@ class ResultNoticeExtractor:
                 if price_col is not None and price_col < len(row) and (p := row[price_col]) is not None and p.text.strip():
                     price_cell_refs[(p.row, p.col)] = price_cell_refs.get((p.row, p.col), 0) + 1
 
-            is_name_lot_col = lot_col is not None and re.sub(r"\s+", "", cur_header[lot_col]).endswith("名称")
+            name_col_idx = name_col
             for row, raw_name_cell, org_spans, key in valid_rows:
                 lot = lots.setdefault(key, {"lot_key": key})
-                lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
-                if is_name_lot_col and lot_cell is not None:
-                    lt = lot_cell.text.strip()
+                name_source_cell = None
+                if lot_name_col is not None and lot_name_col < len(row):
+                    name_source_cell = row[lot_name_col]
+                elif lot_col is not None and re.sub(r"\s+", "", cur_header[lot_col]).endswith("名称") and lot_col < len(row):
+                    name_source_cell = row[lot_col]
+                if name_source_cell is not None:
+                    lt = name_source_cell.text.strip()
                     if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_ORG.fullmatch(lt):
-                        lot.setdefault("name", ctx.text(lot_cell))
+                        lot.setdefault("name", ctx.text(name_source_cell))
                 results = lot.setdefault("bid_results", [])
-                created = self._append_cell_org_results(
-                    ctx, key, "award", results, org_spans, raw_name_cell.text,
-                    result_kind="contract_award", is_winner=True,
-                )
+                reused_res: dict | None = None
+                if item_col is not None and len(org_spans) == 1:
+                    cand_norm = clean_org_name(org_spans[0].text) or org_spans[0].text
+                    for existing in results:
+                        ex_raw = ((existing.get("bidder") or {}).get("name_raw")) or ""
+                        ex_norm = clean_org_name(ex_raw) or ex_raw
+                        if ex_norm and ex_norm == cand_norm:
+                            reused_res = existing
+                            break
+                if reused_res is not None:
+                    created = [reused_res]
+                else:
+                    created = self._append_cell_org_results(
+                        ctx, key, "award", results, org_spans, raw_name_cell.text,
+                        result_kind="contract_award", is_winner=True,
+                    )
                 first_res = created[0]
                 if len(org_spans) == 1:
                     if "uscc" not in first_res["bidder"] and uscc_col is not None and (u := row[uscc_col]) and re.fullmatch(r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}", u.text):
                         first_res["bidder"]["uscc"] = u.text
                         first_res["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
-                    if addr_col is not None and (a := row[addr_col]):
+                    if addr_col is not None and (a := row[addr_col]) and "address" not in first_res["bidder"]:
                         first_res["bidder"]["address"] = ctx.text(a)
-                if mfr_col is not None and item_col is not None and len(created) == 1:
-                    mfr_cell = row[mfr_col] if mfr_col < len(row) else None
-                    item_cell = row[item_col] if item_col < len(row) else None
-                    if (
-                        mfr_cell is not None and item_cell is not None
-                        and not _is_header_noise_org(item_cell.text)
-                        and not PLACEHOLDER_ORG.fullmatch(item_cell.text.strip())
-                        and not PENDING.search(mfr_cell.text)
-                        and (mfr_span := clean_org_span(mfr_cell)) is not None
-                        and _within_org_bytes(mfr_span)
-                        and not _is_header_noise_org(mfr_span.text)
-                        and _is_valid_legal_manufacturer(mfr_span.text)
-                    ):
+                if item_col is not None and len(created) == 1 and name_col_idx != item_col:
+                    if (aitem := self._extract_table_awarded_item(
+                        ctx, row, cur_header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
+                    )) is not None and any(k in aitem for k in ("brand", "model", "manufacturer", "quantity", "unit_price")):
                         aitems = first_res.setdefault("awarded_items", [])
-                        aitems.append({"name": ctx.text(item_cell), "manufacturer": ctx.org(mfr_span)})
+                        if not any((ai.get("name") or {}).get("value") == (aitem.get("name") or {}).get("value") for ai in aitems):
+                            aitems.append(aitem)
 
-                if price_col is None:
+                if price_col is None or reused_res is not None:
                     continue
 
                 uc_txt = row[unit_col].text.strip() if (unit_col is not None and unit_col < len(row) and row[unit_col] is not None) else ""
@@ -1057,8 +1093,8 @@ class ResultNoticeExtractor:
         current_lot = "1"
         for b in doc.blocks:
             if b["kind"] != "table":
-                if (m := LOT_HEAD.match(b.get("text", "").strip())):
-                    current_lot = _lot_key(next((g for g in m.groups() if g), m.group(0)))
+                if (lh := _match_lot_heading(b.get("text", ""))) is not None:
+                    current_lot = lh[0]
                 continue
             grid = doc.table_grid(b["index"])
             if _looks_like_horizontal_award_table(grid):
@@ -1261,6 +1297,85 @@ class ResultNoticeExtractor:
                 aitems = target_br.setdefault("awarded_items", [])
                 aitems.append({"name": ctx.text(item_cell), "manufacturer": ctx.org(mfr_span)})
 
+    def _extract_table_awarded_item(
+        self,
+        ctx: ExtractionContext,
+        row: list[Span | None],
+        header: list[str] | tuple[str, ...],
+        item_col: int | None,
+        brand_col: int | None,
+        model_col: int | None,
+        mfr_col: int | None,
+        qty_col: int | None,
+        unit_price_col: int | None,
+        item_unit_col: int | None,
+    ) -> dict | None:
+        if item_col is None or item_col >= len(row):
+            return None
+        item_cell = row[item_col]
+        if (
+            item_cell is None
+            or _is_header_noise_org(item_cell.text)
+            or PLACEHOLDER_ORG.fullmatch(item_cell.text.strip())
+            or PENDING.search(item_cell.text)
+        ):
+            return None
+        entry: dict = {"name": ctx.text(item_cell)}
+        if brand_col is not None and brand_col < len(row) and (bcell := row[brand_col]) is not None:
+            bt = bcell.text.strip()
+            if (
+                bt
+                and not PLACEHOLDER_ORG.fullmatch(bt)
+                and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt)
+                and not is_junk_brand(bt)
+            ):
+                entry["brand"] = ctx.text(bcell)
+        if model_col is not None and model_col < len(row) and (mcell := row[model_col]) is not None:
+            mt = mcell.text.strip()
+            if (
+                mt
+                and not PLACEHOLDER_ORG.fullmatch(mt)
+                and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", mt)
+                and not re.search(r"^(?:详见|见附件|报价明细|见报价)", mt)
+            ):
+                entry["model"] = ctx.text(mcell)
+        if mfr_col is not None and mfr_col < len(row) and (mfr_cell := row[mfr_col]) is not None:
+            if (
+                not PENDING.search(mfr_cell.text)
+                and (mfr_span := clean_org_span(mfr_cell)) is not None
+                and _within_org_bytes(mfr_span)
+                and not _is_header_noise_org(mfr_span.text)
+                and _is_valid_legal_manufacturer(mfr_span.text)
+            ):
+                entry["manufacturer"] = ctx.org(mfr_span)
+        qty_cell = row[qty_col] if (qty_col is not None and qty_col < len(row)) else None
+        item_unit_cell = row[item_unit_col] if (item_unit_col is not None and item_unit_col < len(row)) else None
+        if qty_cell is not None and qty_cell.text.strip():
+            if (qty_obj := _build_item_quantity(ctx, qty_cell, item_unit_cell)) is not None:
+                entry["quantity"] = qty_obj
+        if unit_price_col is not None and unit_price_col < len(row) and (up_cell := row[unit_price_col]) is not None and up_cell.text.strip():
+            up_hdr = header[unit_price_col] if unit_price_col < len(header) else ""
+            up_unit_span = _resolve_unit_price_unit_span(up_cell, qty_cell, item_unit_cell, up_hdr)
+            if up_unit_span is not None:
+                up_money_span = up_cell
+                if (slash_m := re.search(r"[/／]\s*[A-Za-z\u4e00-\u9fa5²³]{1,10}\s*$", up_cell.text)) is not None:
+                    prefix = up_cell.text[:slash_m.start()].strip()
+                    if prefix:
+                        p_off = up_cell.text.find(prefix)
+                        up_money_span = Span(
+                            text=prefix,
+                            block=up_cell.block,
+                            char_start=up_cell.char_start + p_off,
+                            char_end=up_cell.char_start + p_off + len(prefix),
+                            row=up_cell.row,
+                            col=up_cell.col,
+                        )
+                default_unit = "亿元" if "亿元" in up_hdr else ("万元" if "万元" in up_hdr else ("元" if "元" in up_hdr else None))
+                if (up_money := self._money(ctx, up_money_span, default_unit=default_unit)) is not None:
+                    entry["unit_price"] = up_money
+                    entry["unit_price_unit"] = ctx.text(up_unit_span)
+        return entry
+
     def _attach_awarded_items_by_lot(self, doc: Document, ctx: ExtractionContext, lots: dict[str, dict]) -> None:
         """Attach item name/brand/model from non-winner item breakdown tables keyed by lot or winner match."""
         if not lots:
@@ -1303,12 +1418,10 @@ class ResultNoticeExtractor:
             if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header):
                 continue
             norm_headers = [re.sub(r"\s+", "", h) for h in header]
-            item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
-            brand_col = next((i for i, h in enumerate(norm_headers) if "品牌" in h), None)
-            model_col = next((i for i, h in enumerate(norm_headers) if any(k in h for k in ("规格型号", "型号", "规格")) and "名称" not in h), None)
-            if item_col is None or (brand_col is None and model_col is None):
+            mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col = _detect_item_cols(header)
+            if item_col is None or (brand_col is None and model_col is None and qty_col is None and unit_price_col is None):
                 continue
-            lot_col = next((i for i, h in enumerate(norm_headers) if h in _LOT_HEADER_WORDS), None)
+            lot_col, _ = _detect_lot_cols(header)
             if lot_col is None and len(lots) > 1:
                 continue
             seq_col = next((i for i, h in enumerate(norm_headers) if h == "序号"), None)
@@ -1382,26 +1495,10 @@ class ResultNoticeExtractor:
                 aitems = target_br.setdefault("awarded_items", [])
                 if any((ai.get("name") or {}).get("value") == item_cell.text.strip() for ai in aitems):
                     continue
-                entry: dict = {"name": ctx.text(item_cell)}
-                if brand_col is not None and brand_col < len(row) and (bcell := row[brand_col]) is not None:
-                    bt = bcell.text.strip()
-                    if (
-                        bt
-                        and not PLACEHOLDER_ORG.fullmatch(bt)
-                        and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt)
-                        and not is_junk_brand(bt)
-                    ):
-                        entry["brand"] = ctx.text(bcell)
-                if model_col is not None and model_col < len(row) and (mcell := row[model_col]) is not None:
-                    mt = mcell.text.strip()
-                    if (
-                        mt
-                        and not PLACEHOLDER_ORG.fullmatch(mt)
-                        and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", mt)
-                        and not re.search(r"^(?:详见|见附件|报价明细|见报价)", mt)
-                    ):
-                        entry["model"] = ctx.text(mcell)
-                if "brand" in entry or "model" in entry:
+                entry = self._extract_table_awarded_item(
+                    ctx, row, header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
+                )
+                if entry is not None and any(k in entry for k in ("brand", "model", "manufacturer", "quantity", "unit_price")):
                     aitems.append(entry)
 
     def _voided(self, doc, ctx, lots) -> None:
@@ -1607,6 +1704,16 @@ class ResultNoticeExtractor:
             results: list[dict] = []
             row_rank = 0
             for r, row in enumerate(grid[1:], start=1):
+                if _is_candidate_stop_row(row, name_col) and (results or _row_is_single_merged_banner(row)):
+                    break
+                if rank_col is not None and rank_col < len(row) and (rcell := row[rank_col]) is not None and rcell.row == r:
+                    raw_r_orig = re.sub(r"\s+", "", rcell.text)
+                    raw_r_clean = rcell.text.replace("第", "").replace("名", "").strip()
+                    if raw_r_orig and _parse_rank(raw_r_clean, -1) == -1:
+                        if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) and results:
+                            break
+                        if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) or re.fullmatch(r"[\u4e00-\u9fa5]{2,12}", raw_r_orig):
+                            continue
                 raw_cell = row[name_col]
                 if raw_cell is None or raw_cell.row != r or raw_cell.col != name_col:
                     continue
@@ -1653,6 +1760,9 @@ class ResultNoticeExtractor:
                         continue
                     label = _clean_kv_label(cell.text)
                     if not label:
+                        continue
+                    if _CANDIDATE_TABLE_STOP_RE.match(label):
+                        pending_result = None
                         continue
                     if (cm := KV_CANDIDATE_LABEL.fullmatch(label)):
                         val = _next_row_value(row, c, cell)
@@ -1801,7 +1911,15 @@ _STRICT_AWARD_WINNER_COL_RE = re.compile(
     r"^(?:中标人|中标人名称|中标单位|中标单位名称|中标供应商|中标供应商名称|成交人|成交供应商|成交供应商名称|拟中标人)$"
 )
 _NO_PRICE_AWARD_ANCHOR_RE = re.compile(
-    r"^(?:包号|包件号|标包号|包名称|标包|标的|标段|标段名称|标段（包）名称|序号|排名)$"
+    r"^(?:包号|包件号|标包号|包名称|标包|标包编号|标的|标段|标段编号|标段名称|标段（包）名称|标段[（(]包[)）]号|采购包|采购包号|采购包名称|分包|分包号|序号|排名)$"
+)
+_CANDIDATE_TABLE_STOP_RE = re.compile(
+    r"^(?:异议|提出异议|异议与投诉|投诉|监督|行政监督|监管部门|公示时间|公示期|公示期限|公示开始|公示截止|公示结束"
+    r"|联系方式|联系方法|招标人|采购人|建设单位|业主单位|代理机构|招标代理|采购代理|评标委员会|评标情况|评审情况"
+    r"|被否决|否决投标|废标|无效标|其他投标人|未中标|附表|附件|备注|说明|发布媒介|信息发布)"
+)
+_ORG_DATE_OR_TIME_RE = re.compile(
+    r"(?:^|\b)(?:19|20)\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$|^\d{1,2}:\d{2}(?::\d{2})?$"
 )
 _HEADER_NOISE_ORG_NAMES = frozenset({
     "中标价格", "中标金额", "成交金额", "投标报价", "中标价", "成交价", "大写中标价格", "中标总价",
@@ -1838,6 +1956,8 @@ def _is_header_noise_org(raw: str) -> bool:
         return True
     if _EXPERT_NOISE_ORG_RE.fullmatch(cleaned) or _EVAL_TABLE_NOISE_ORG_RE.search(cleaned):
         return True
+    if _ORG_DATE_OR_TIME_RE.search(cleaned) or _CANDIDATE_TABLE_STOP_RE.fullmatch(cleaned):
+        return True
     if _TRANSPOSED_CANDIDATE_ROW_RE.match(cleaned) and (
         len(cleaned) <= 24 or "（" in cleaned or "(" in cleaned or cleaned.endswith(("名", "称", "号", "标", "价", "员", "理", "人"))
     ):
@@ -1848,6 +1968,129 @@ def _is_header_noise_org(raw: str) -> bool:
 
 
 _ENTITY_END_FOR_MFR_RE = re.compile(load_bundle()["orgs"]["patterns"]["entity_end_pattern"])
+
+
+def _row_is_single_merged_banner(row: list[Span | None]) -> bool:
+    nonempty = [(c.row, c.col) for c in row if c is not None and c.text.strip()]
+    return bool(nonempty) and len(set(nonempty)) == 1
+
+
+def _is_candidate_stop_row(row: list[Span | None], name_col: int) -> bool:
+    if len(row) > 0 and row[0] is not None:
+        lbl0 = _clean_kv_label(row[0].text)
+        if lbl0 and _CANDIDATE_TABLE_STOP_RE.match(lbl0):
+            return True
+    for c_idx in range(min(name_col, len(row))):
+        cell = row[c_idx]
+        if cell is not None:
+            lbl = _clean_kv_label(cell.text)
+            if lbl and _CANDIDATE_TABLE_STOP_RE.match(lbl):
+                return True
+    return False
+
+
+def _detect_lot_cols(header: list[str]) -> tuple[int | None, int | None]:
+    norm_headers = [re.sub(r"\s+", "", h or "") for h in header]
+    num_col: int | None = None
+    name_col: int | None = None
+    for i, nh in enumerate(norm_headers):
+        if not _is_lot_header(nh):
+            continue
+        if nh.endswith("名称"):
+            if name_col is None:
+                name_col = i
+        elif num_col is None:
+            num_col = i
+    if num_col is None and name_col is not None:
+        return name_col, name_col
+    return num_col, name_col
+
+
+def _detect_item_cols(
+    header: list[str],
+) -> tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None]:
+    norm_headers = [re.sub(r"\s+", "", h or "") for h in header]
+    mfr_col = next((i for i, h in enumerate(header) if _is_manufacturer_header(h)), None)
+    item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
+    brand_col = next((i for i, nh in enumerate(norm_headers) if "品牌" in nh), None)
+    model_col = next(
+        (i for i, nh in enumerate(norm_headers) if any(k in nh for k in ("规格型号", "型号", "规格")) and "名称" not in nh),
+        None,
+    )
+    qty_col = next(
+        (i for i, nh in enumerate(norm_headers) if "数量" in nh and "序号" not in nh),
+        None,
+    )
+    unit_price_col = next(
+        (i for i, nh in enumerate(norm_headers) if "单价" in nh and "数量" not in nh and "总" not in nh),
+        None,
+    )
+    item_unit_col = next(
+        (i for i, nh in enumerate(norm_headers) if nh in ("单位", "计量单位", "计价单位") and "中标" not in nh and "成交" not in nh and "采购" not in nh and "招标" not in nh),
+        None,
+    )
+    return mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col
+
+
+_QTY_VAL_UNIT_RE = re.compile(r"^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([A-Za-z\u4e00-\u9fa5²³/%／]{1,12})?\s*$")
+_UNIT_PRICE_UNIT_RE = re.compile(r"(?:亿元|万元|元)\s*[/／]\s*([A-Za-z\u4e00-\u9fa5²³]{1,10})")
+
+
+def _build_item_quantity(ctx: ExtractionContext, qcell: Span, default_unit_span: Span | None = None) -> dict | None:
+    m = _QTY_VAL_UNIT_RE.match(qcell.text or "")
+    if not m:
+        return None
+    raw_num = m.group(1).replace(",", "")
+    try:
+        if Decimal(raw_num) <= 0:
+            return None
+    except InvalidOperation:
+        return None
+    out: dict = {"value": raw_num, "prov": ctx.prov(qcell, 0.9)}
+    unit_str = (m.group(2) or "").strip()
+    if not unit_str and default_unit_span is not None:
+        du = default_unit_span.text.strip()
+        if du and not PLACEHOLDER_ORG.fullmatch(du) and du not in _STRICT_CNY_UNITS:
+            unit_str = du
+    if unit_str:
+        out["unit"] = unit_str
+        out["unit_raw"] = unit_str
+    return out
+
+
+def _resolve_unit_price_unit_span(
+    up_cell: Span,
+    qty_cell: Span | None,
+    item_unit_cell: Span | None,
+    header_text: str,
+) -> Span | None:
+    if (um := _UNIT_PRICE_UNIT_RE.search(up_cell.text or "")) is not None:
+        u_txt = um.group(1).strip()
+        if u_txt:
+            return Span(
+                text=u_txt,
+                block=up_cell.block,
+                char_start=up_cell.char_start + um.start(1),
+                char_end=up_cell.char_start + um.end(1),
+                row=up_cell.row,
+                col=up_cell.col,
+            )
+    if item_unit_cell is not None:
+        ut = item_unit_cell.text.strip()
+        if ut and not PLACEHOLDER_ORG.fullmatch(ut) and not re.fullmatch(r"(?:无|/|暂无|-+)", ut):
+            return item_unit_cell
+    if qty_cell is not None and (qm := _QTY_VAL_UNIT_RE.match(qty_cell.text or "")) is not None and qm.group(2):
+        u_txt = qm.group(2).strip()
+        if u_txt and u_txt not in _STRICT_CNY_UNITS:
+            return Span(
+                text=u_txt,
+                block=qty_cell.block,
+                char_start=qty_cell.char_start + qm.start(2),
+                char_end=qty_cell.char_start + qm.end(2),
+                row=qty_cell.row,
+                col=qty_cell.col,
+            )
+    return None
 
 
 def _is_manufacturer_header(h: str) -> bool:

@@ -32,6 +32,7 @@ from miaoqia.sdk import (
     verify_quote_span,
     verify_quote_span_lenient,
 )
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
@@ -533,6 +534,44 @@ _NON_IT_PRIMARY_TITLE_CATS = frozenset({
 _NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
     "award", "candidate", "contract", "acceptance", "termination", "failure",
 })
+_STRICT_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
+    "candidate", "contract", "acceptance", "termination", "failure",
+})
+_DISQUALIFICATION_REASON_RE = re.compile(
+    r"不满足|不符合|未提供|未按(?:照)?(?:招标|采购|磋商|谈判)?文件要求|未响应|响应无效"
+    r"|资格审查不(?:通过|合格)|初步评审不(?:通过|合格)|形式评审不通过"
+    r"|否决(?:投标|原因)|被否决|废标|无效标|串标|围标|弄虚作假|低于成本价|报价超(?:过|出)"
+)
+_LLM_LOT_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_LLM_LOT_KEY_STRIP_RE = re.compile(
+    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
+    r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
+)
+
+
+def _canonicalize_llm_lot_key(raw: object, default: str) -> str:
+    if raw is None:
+        return default
+    s = re.sub(r"\s+", "", str(raw)).rstrip("：:")
+    if not s:
+        return default
+    stripped_unit = re.sub(r"(?:标段|标包|分包|包件|标项|包)+$", "", s)
+    if stripped_unit and (am := ALPHANUM_LOT_CODE_RE.fullmatch(stripped_unit.upper() if stripped_unit.isascii() else stripped_unit)):
+        return am.group(1)
+    if (m := _LLM_LOT_KEY_STRIP_RE.fullmatch(s)):
+        tok = next((g for g in m.groups() if g), s)
+        if tok.isdigit():
+            return str(int(tok))
+        if tok in _LLM_LOT_CN_NUM:
+            return str(_LLM_LOT_CN_NUM[tok])
+        return tok.upper() if tok.isascii() else tok
+    if s in _LLM_LOT_CN_NUM:
+        return str(_LLM_LOT_CN_NUM[s])
+    return s
+
+
+def _is_disqualification_reason(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and bool(_DISQUALIFICATION_REASON_RE.search(value))
 _ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
     r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
 )
@@ -1120,8 +1159,14 @@ def _verify_lot_requirements(
     lot_path: str,
     confidence: float,
     warnings: list[dict],
+    *,
+    notice_type: str | None = None,
 ) -> list[dict]:
     if not isinstance(raw_reqs, list):
+        return []
+    if notice_type in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES:
+        _warn(warnings, "UNVERIFIED_NON_ELIGIBILITY_REQUIREMENTS", f"{lot_path}/requirements",
+              "终局/中标候选/合同公告不允许写入投标资格要求 requirements")
         return []
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
@@ -1133,6 +1178,11 @@ def _verify_lot_requirements(
         if kind not in VALID_REQUIREMENT_KINDS:
             continue
         raw_rq = item.get("text_quote")
+        rq_text_peek, _ = _unwrap_quote(raw_rq, _hint_block(item, "text"))
+        if _is_disqualification_reason(rq_text_peek):
+            _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
+                  f"跳过废标/否决原因误入资格要求：{rq_text_peek!r}")
+            continue
         if isinstance(raw_rq, str) and _EMPTY_REQ_STUB_RE.fullmatch(raw_rq.strip()):
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{raw_rq!r}")
@@ -1142,6 +1192,11 @@ def _verify_lot_requirements(
             f"{req_path}/text", confidence, warnings,
         )
         if req_text is None:
+            continue
+        if _is_disqualification_reason(req_text.get("value")):
+            ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
+            _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
+                  f"跳过废标/否决原因误入资格要求：{req_text['value']!r}")
             continue
         if _EMPTY_REQ_STUB_RE.fullmatch(req_text["value"].strip()):
             ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
@@ -2059,7 +2114,8 @@ def verify_model_extraction(
                 lot_obj["items"] = items
 
             if (reqs := _verify_lot_requirements(
-                doc, staged, lot_key, raw_lot.get("requirements"), lot_path, confidence, warnings
+                doc, staged, lot_key, raw_lot.get("requirements"), lot_path, confidence, warnings,
+                notice_type=notice_type,
             )):
                 lot_obj["requirements"] = reqs
 
@@ -2676,13 +2732,23 @@ def merge_verified_fact(
         base_by_key = {
             lot["lot_key"]: lot for lot in base_lots if isinstance(lot, dict) and "lot_key" in lot
         }
+        base_by_canon: dict[str, dict] = {}
+        for lot in base_lots:
+            if isinstance(lot, dict) and "lot_key" in lot:
+                ck = _canonicalize_llm_lot_key(lot["lot_key"], "")
+                if ck and ck not in base_by_canon:
+                    base_by_canon[ck] = lot
         for llm_lot in llm_lots:
             if not isinstance(llm_lot, dict):
                 continue
             lkey = llm_lot.get("lot_key")
-            if lkey not in base_by_key:
+            target_lot = base_by_key.get(lkey)
+            if target_lot is None:
+                c_lkey = _canonicalize_llm_lot_key(lkey, "")
+                if c_lkey:
+                    target_lot = base_by_canon.get(c_lkey)
+            if target_lot is None:
                 continue
-            target_lot = base_by_key[lkey]
             for lf in _MERGEABLE_LOT_FIELDS:
                 if lf not in llm_lot:
                     continue
@@ -2735,7 +2801,19 @@ def merge_verified_fact(
                                 ddl_added = True
                         if ddl_added:
                             lot_meta_added.add("lots.deadlines")
-                elif lf in ("items", "requirements"):
+                elif lf == "requirements":
+                    if notice_type in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES:
+                        continue
+                    llm_list = [
+                        r for r in (llm_lot[lf] if isinstance(llm_lot[lf], list) else [])
+                        if isinstance(r, dict) and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                    ]
+                    if not llm_list:
+                        continue
+                    if not target_lot.get(lf):
+                        target_lot[lf] = copy.deepcopy(llm_list)
+                        lot_meta_added.add(f"lots.{lf}")
+                elif lf == "items":
                     llm_list = llm_lot[lf]
                     if not isinstance(llm_list, list) or not llm_list:
                         continue
@@ -3173,10 +3251,12 @@ def extract_model_only_overlay(
             if items_out:
                 ol["items"] = items_out
 
-        if isinstance(lot.get("requirements"), list):
+        if notice_type not in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES and isinstance(lot.get("requirements"), list):
             reqs = [
                 copy.deepcopy(r) for r in lot["requirements"]
-                if isinstance(r, dict) and _is_model_prov_obj(r.get("text"))
+                if isinstance(r, dict)
+                and _is_model_prov_obj(r.get("text"))
+                and not _is_disqualification_reason((r.get("text") or {}).get("value"))
             ]
             if reqs:
                 ol["requirements"] = reqs

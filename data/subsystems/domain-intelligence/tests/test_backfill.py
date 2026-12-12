@@ -785,4 +785,42 @@ def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane):
         assert reader_all.project_links_batch([n1]) == {}
 
 
+def test_wave18b_cross_source_pass2b_buyer_title_consolidation_real_pg(plane):
+    """Wave 18B: Pass 2b consolidates cross-source splits sharing (buyer_equiv_key, core_title_norm) even with distinct codes."""
+    from miaoqia.domain_intelligence.application import backfill, clusters
+    from miaoqia.kernel import reqctx
+    from test_projects import _materialize, _projects, _revisions
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def _mk(tpl, src_id, key, *, ntype, code, buyer, title, pub_at):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{src_id}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(tpl, source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    n1 = _mk(tender, "anhui-ggzy-construction", "w18b-p2b-1", ntype="tender", code="AH-SRC1-2026-009", buyer="合肥市某人民医院", title="合肥市某人民医院智慧病房信息化升级采购项目招标公告", pub_at="2026-10-05T08:00:00Z")
+    n2 = _mk(award, "national-public-resources", "w18b-p2b-2", ntype="award", code="NPR-DIFF-2026-771", buyer="合肥市某人民医院", title="合肥市某人民医院智慧病房信息化升级采购项目中标结果公告", pub_at="2026-10-25T08:00:00Z")
+
+    assert len({p["id"] for p in _projects(plane)}) == 2
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        res = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+    assert res["consolidated_projects"] >= 1
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [n1["id"], n2["id"]]},
+        ).scalars().all()
+    assert len(pids) == 1 and pids[0] is not None
+
+
 

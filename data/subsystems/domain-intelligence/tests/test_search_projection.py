@@ -3084,4 +3084,60 @@ def test_wave18a3_brand_entries_single_lot_and_coverage_guards():
     assert m4["brand_entries"][0]["attribution_basis"] == "bid_result"
 
 
+def test_wave18b_single_source_oem_unmask_and_disqualification_filter():
+    """Wave 18B: unmask single_source_supplier, harvest OEM owner_brands_for_org, and filter disqualification text."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+    from miaoqia.domain_intelligence.domain.views import _lot_brands
+
+    ss_fact = {
+        "id": "ntc_01W18B00000000000000000001",
+        "version": 1,
+        "notice_type": "single_source",
+        "title": {"value": "某医院彩超维保单一来源采购"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "single_source_supplier": {"name_raw": "深圳迈瑞生物医疗电子股份有限公司北京分公司"},
+        "lots": [{
+            "lot_key": "1",
+            "requirements": [
+                {"kind": "qualification", "text": {"value": "具备医疗器械生产或经营资质"}},
+                {"kind": "qualification", "text": {"value": "甲公司未按照招标文件要求提供证明，资格审查不通过"}},
+            ],
+        }],
+    }
+    meta = extract_search_metadata_fields(ss_fact)
+    assert "迈瑞" in meta["brands"]
+    assert meta["requirements"] == ["具备医疗器械生产或经营资质"]
+    assert "迈瑞" in _lot_brands(ss_fact["lots"][0], ss_fact, is_medical=True)
+
+    aw_oem = {
+        "id": "ntc_01W18B00000000000000000002",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "政务云核心交换机采购中标公告"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "华为技术有限公司"},
+            }],
+        }],
+    }
+    aw_meta = extract_search_metadata_fields(aw_oem)
+    assert "华为" in aw_meta["brands"]
+    assert "华为" in _lot_brands(aw_oem["lots"][0], aw_oem, is_medical=False)
+
+    cand_req = {
+        "id": "ntc_01W18B00000000000000000003",
+        "version": 1,
+        "notice_type": "candidate",
+        "title": {"value": "某设备采购中标候选人公示"},
+        "lots": [{
+            "lot_key": "1",
+            "requirements": [{"kind": "qualification", "text": {"value": "具备一级资质"}}],
+        }],
+    }
+    assert "requirements" not in extract_search_metadata_fields(cand_req)
+
+
 

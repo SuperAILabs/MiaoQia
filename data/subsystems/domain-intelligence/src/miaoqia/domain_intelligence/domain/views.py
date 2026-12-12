@@ -27,6 +27,7 @@ from .notice_projection import (
     _is_suppressed_noise_max_price,
     _mask_org_names,
     _raw_money_text,
+    _owner_brands_exact_or_branch,
     _safe_buyer_name,
     _split_brands_safe,
     _text_value,
@@ -224,10 +225,20 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
         if isinstance(br, dict):
             for aitem in br.get("awarded_items") or []:
                 _harvest_item(aitem)
+            if br.get("stage") == "award" and br.get("is_winner", True):
+                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                    add(parent)
     for win in lot.get("winners") or []:
         if isinstance(win, dict):
             for aitem in win.get("awarded_items") or []:
                 _harvest_item(aitem)
+            for parent in _owner_brands_exact_or_branch(win.get("bidder"), allow_branch_strip=False):
+                add(parent)
+    for parent in _owner_brands_exact_or_branch(fact.get("single_source_supplier"), allow_branch_strip=True):
+        add(parent)
+    if isinstance(fact.get("contract"), dict):
+        for parent in _owner_brands_exact_or_branch(fact["contract"].get("supplier"), allow_branch_strip=False):
+            add(parent)
 
     return brands
 

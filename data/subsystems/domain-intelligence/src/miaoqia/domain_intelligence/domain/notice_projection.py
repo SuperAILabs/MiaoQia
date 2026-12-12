@@ -750,6 +750,40 @@ def _quantize_cny(dec: Decimal | None) -> float | None:
 
 
 _ORG_KEYWORD_SUFFIXES = ("医院", "大学", "学院", "局", "委", "办", "政府", "事务所", "代理", "咨询")
+_STRICT_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
+    "candidate", "contract", "acceptance", "termination", "failure",
+})
+_DISQUALIFICATION_REASON_RE = re.compile(
+    r"不满足|不符合|未提供|未按(?:照)?(?:招标|采购|磋商|谈判)?文件要求|未响应|响应无效"
+    r"|资格审查不(?:通过|合格)|初步评审不(?:通过|合格)|形式评审不通过"
+    r"|否决(?:投标|原因)|被否决|废标|无效标|串标|围标|弄虚作假|低于成本价|报价超(?:过|出)"
+)
+_BRANCH_SUFFIX_STRIP_RE = re.compile(r"(公司|集团|院|所)(?:[（(]?[\u4e00-\u9fffA-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$")
+
+
+def _owner_brands_exact_or_branch(org: object, *, allow_branch_strip: bool = False) -> tuple[str, ...]:
+    if not isinstance(org, dict):
+        return ()
+    raw = org.get("name_raw")
+    if not isinstance(raw, str) or not raw.strip():
+        return ()
+    candidates = [raw.strip()]
+    cleaned = _canon.clean_org_name(raw)
+    if cleaned and cleaned not in candidates:
+        candidates.append(cleaned)
+    if allow_branch_strip:
+        for base in list(candidates):
+            stripped = _BRANCH_SUFFIX_STRIP_RE.sub(r"\1", base).strip()
+            if stripped and stripped not in candidates:
+                candidates.append(stripped)
+    out: list[str] = []
+    seen: set[str] = set()
+    for c in candidates:
+        for ob in _canon.owner_brands_for_org(c):
+            if ob and ob not in seen:
+                seen.add(ob)
+                out.append(ob)
+    return tuple(out)
 
 
 def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
@@ -777,7 +811,7 @@ def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
                 seen.add(s)
                 names.append(s)
 
-    for field in ("buyer", "agency", "project_owner", "single_source_supplier"):
+    for field in ("buyer", "agency", "project_owner"):
         _add_org_variants(fact.get(field))
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
@@ -1027,16 +1061,19 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         for item in lot.get("items") or []:
             if isinstance(item, dict):
                 _collect_item_fields(item, is_awarded=False)
-        for req in lot.get("requirements") or []:
-            if isinstance(req, dict):
-                rtext = _text_value(req.get("text"))
-                _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
-                if req.get("kind") == "authorization" and rtext:
-                    if _OEM_AUTH_REQ_POS_RE.search(rtext) and not _OEM_AUTH_REQ_NEG_RE.search(rtext):
-                        auth_vals.add(True)
-                grade = _text_value(req.get("grade_required"))
-                if grade and (not rtext or grade not in rtext):
-                    _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
+        if fact.get("notice_type") not in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES:
+            for req in lot.get("requirements") or []:
+                if isinstance(req, dict):
+                    rtext = _text_value(req.get("text"))
+                    if rtext and _DISQUALIFICATION_REASON_RE.search(rtext):
+                        continue
+                    _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
+                    if req.get("kind") == "authorization" and rtext:
+                        if _OEM_AUTH_REQ_POS_RE.search(rtext) and not _OEM_AUTH_REQ_NEG_RE.search(rtext):
+                            auth_vals.add(True)
+                    grade = _text_value(req.get("grade_required"))
+                    if grade and (not rtext or grade not in rtext):
+                        _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
         _collect_conditions(lot.get("conditions"))
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
         lot_bid_sub: datetime | None = None
@@ -1182,6 +1219,20 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     )
     for parent in canon_brands:
         _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for parent in _owner_brands_exact_or_branch(fact.get("single_source_supplier"), allow_branch_strip=True):
+        _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    contract_obj = fact.get("contract")
+    if isinstance(contract_obj, dict):
+        for parent in _owner_brands_exact_or_branch(contract_obj.get("supplier"), allow_branch_strip=False):
+            _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        for list_k in ("bid_results", "winners"):
+            for br in lot.get(list_k) or []:
+                if isinstance(br, dict) and (br.get("is_winner") is True or list_k == "winners"):
+                    for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                        _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for cleaned_c in canon_specs:
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, cleaned_c)
     # Wave 16C: search_keywords and decision_brief remain searchable via query.text and NEVER enter brands.

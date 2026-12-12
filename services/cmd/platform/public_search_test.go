@@ -3865,3 +3865,37 @@ func TestWave18A6cAuthorityDetailedBatchAndSearchableTextsAlignment(t *testing.T
 		t.Fatalf("expected RightsDeniedOrStale=true on rights-blocked candidate, got %+v", batchDenied)
 	}
 }
+
+func TestWave18BSingleSourceUnmaskAndOEMOwnerBrandHarvesting(t *testing.T) {
+	var fSS publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"notice_type": "single_source",
+		"title": {"value": "某市人民医院彩超维保单一来源采购公示"},
+		"subject_categories": [{"category": {"code": "medical_equipment"}}],
+		"single_source_supplier": {"name_raw": "深圳迈瑞生物医疗电子股份有限公司北京分公司"}
+	}`), &fSS); err != nil {
+		t.Fatal(err)
+	}
+	if b := fSS.brands(); !slices.Contains(b, "迈瑞") {
+		t.Fatalf("expected OEM brand 迈瑞 on single_source_supplier branch, got %+v", b)
+	}
+
+	var fAw publicFactFields
+	if err := json.Unmarshal([]byte(`{
+		"notice_type": "award",
+		"title": {"value": "核心网设备采购中标公告"},
+		"lots": [{
+			"lot_key": "1",
+			"bid_results": [{
+				"stage": "award",
+				"is_winner": true,
+				"bidder": {"name_raw": "华为技术有限公司"}
+			}]
+		}]
+	}`), &fAw); err != nil {
+		t.Fatal(err)
+	}
+	if b := fAw.brands(); !slices.Contains(b, "华为") {
+		t.Fatalf("expected OEM brand 华为 on direct OEM award winner, got %+v", b)
+	}
+}

@@ -2310,3 +2310,143 @@ func anyToStrings(raw any) []string {
 	}
 	return out
 }
+
+func TestWave18BTimelineDedupContractItemsBrandAndDisqualificationFilter(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_w18b")
+	ppID := "pp_01W18B00000000000000000001"
+	nOrig := "ntc_01W18B00000000000000000001"
+	nAggDup := "ntc_01W18B00000000000000000002"
+	nCtr := "ntc_01W18B00000000000000000003"
+	nDisq := "ntc_01W18B00000000000000000004"
+
+	f.versions[nAggDup] = []map[string]any{{
+		"id": nAggDup, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-01T08:00:00Z",
+		"rights_tags": []any{"public:national-public-resources"}, "classification": "public",
+		"notice_type": "tender", "title": text("某医院全自动生化分析仪采购项目招标公告"),
+		"published_at":           map[string]any{"value": "2026-11-01T08:00:00Z"},
+		"single_source_supplier": map[string]any{"name_raw": "深圳迈瑞生物医疗电子股份有限公司北京分公司"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"name":    text("设备包"),
+			"requirements": []any{
+				map[string]any{"kind": "qualification", "text": text("具备医疗器械经营许可证")},
+				map[string]any{"kind": "qualification", "text": text("某投标人因不满足招标文件要求被否决")},
+			},
+		}},
+	}}
+	f.versions[nOrig] = []map[string]any{{
+		"id": nOrig, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-01T09:00:00Z",
+		"rights_tags": []any{"public:anhui-ggzy-construction"}, "classification": "public",
+		"notice_type": "tender", "title": text("某医院全自动生化分析仪采购项目招标公告"),
+		"published_at": map[string]any{"value": "2026-11-01T09:00:00Z"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"name":    text("设备包"),
+		}},
+	}}
+	f.versions[nCtr] = []map[string]any{{
+		"id": nCtr, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-15T08:00:00Z",
+		"rights_tags": []any{"public:anhui-ggzy-construction"}, "classification": "public",
+		"notice_type": "contract", "title": text("某医院全自动生化分析仪采购项目合同公告"),
+		"published_at": map[string]any{"value": "2026-11-15T08:00:00Z"},
+		"contract": map[string]any{
+			"supplier": map[string]any{"name_raw": "深圳迈瑞生物医疗电子股份有限公司"},
+			"amount":   map[string]any{"value": "680000", "currency": "CNY"},
+			"items":    []any{map[string]any{"name": text("全自动生化分析仪"), "brand": text("迈瑞")}},
+		},
+	}}
+	f.versions[nDisq] = []map[string]any{{
+		"id": nDisq, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-16T08:00:00Z",
+		"rights_tags": []any{"public:anhui-ggzy-construction"}, "classification": "public",
+		"notice_type": "award", "title": text("某医院全自动生化分析仪采购项目中标公告"),
+		"published_at": map[string]any{"value": "2026-11-16T08:00:00Z"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"requirements": []any{
+				map[string]any{"kind": "qualification", "text": text("资格审查不通过")},
+			},
+		}},
+	}}
+	f.versions[ppID] = []map[string]any{{
+		"id": ppID, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-11-16T09:00:00Z",
+		"rights_tags":    []any{"public:national-public-resources", "public:anhui-ggzy-construction"},
+		"classification": "public",
+		"stage":          "contracted",
+		"title":          text("某医院全自动生化分析仪采购项目"),
+		"lots":           []any{map[string]any{"lot_key": "1", "name": text("设备包")}},
+		"notice_refs": []any{
+			map[string]any{"id": nAggDup, "version": 1},
+			map[string]any{"id": nOrig, "version": 1},
+			map[string]any{"id": nCtr, "version": 1},
+			map[string]any{"id": nDisq, "version": 1},
+		},
+	}}
+
+	obj := api.Object{ID: ppID, Type: "procurement_project", InfoDomain: "INF-PROC"}
+	tl, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Limit: 20})
+	if err != nil {
+		t.Fatalf("timeline failed: %v", err)
+	}
+	if len(tl.Items) != 3 {
+		t.Fatalf("expected 3 unique timeline items after collapsing republish dup, got %d: %+v", len(tl.Items), tl.Items)
+	}
+	if tl.Items[0]["notice_id"] != nOrig || tl.Items[0]["duplicate_count"] != 1 {
+		t.Fatalf("expected provincial portal %s preferred over aggregator with duplicate_count=1, got %+v", nOrig, tl.Items[0])
+	}
+
+	// Cross-page Limit=1: nAggDup appears before nOrig on different raw pages; must collapse across all refs before slicing
+	tlP1, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Limit: 1})
+	if err != nil || len(tlP1.Items) != 1 || tlP1.Items[0]["notice_id"] != nOrig || tlP1.Items[0]["duplicate_count"] != 1 || tlP1.NextCursor != "1" {
+		t.Fatalf("cross-page Limit=1 page 1 failed: %+v err=%v", tlP1, err)
+	}
+	tlP2, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Cursor: tlP1.NextCursor, Limit: 1})
+	if err != nil || len(tlP2.Items) != 1 || tlP2.Items[0]["notice_id"] != nCtr || tlP2.NextCursor != "2" {
+		t.Fatalf("cross-page Limit=1 page 2 must be nCtr (not dropped nOrig), got %+v err=%v", tlP2, err)
+	}
+	tlP3, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Cursor: tlP2.NextCursor, Limit: 1})
+	if err != nil || len(tlP3.Items) != 1 || tlP3.Items[0]["notice_id"] != nDisq || tlP3.NextCursor != "" {
+		t.Fatalf("cross-page Limit=1 page 3 failed: %+v err=%v", tlP3, err)
+	}
+	sum, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil {
+		t.Fatalf("summary failed: %v", err)
+	}
+	if sum.Items[0]["notice_count"] != 3 {
+		t.Fatalf("expected summary notice_count=3 matching collapsed timeline, got %+v", sum.Items[0]["notice_count"])
+	}
+	wins, _ := sum.Items[0]["winners"].([]any)
+	if len(wins) != 1 {
+		t.Fatalf("expected 1 contract-derived winner, got %+v", wins)
+	}
+	w0 := wins[0].(map[string]any)
+	if w0["price"].(map[string]any)["value"] != "680000" || len(w0["awarded_items"].([]any)) != 1 {
+		t.Fatalf("expected contract price=680000 and awarded_items on winner, got %+v", w0)
+	}
+	if _, hasBadPK := w0["price_kind"]; hasBadPK {
+		t.Fatalf("must not synthesize price_kind without price_kind_prov: %+v", w0)
+	}
+
+	elig, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "eligibility", Basis: current, Limit: 20})
+	if err != nil || len(elig.Items) != 1 {
+		t.Fatalf("eligibility failed: %+v err=%v", elig, err)
+	}
+	if reqs, _ := elig.Items[0]["requirements"].([]any); len(reqs) != 1 {
+		t.Fatalf("expected disqualification requirements filtered leaving 1 valid requirement, got %+v", reqs)
+	}
+
+	lotsSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "lots", Basis: current, Limit: 20})
+	if err != nil || len(lotsSec.Items) != 1 {
+		t.Fatalf("lots failed: %+v err=%v", lotsSec, err)
+	}
+	if b := anyToStringSlice(lotsSec.Items[0]["brands"]); !slices.Contains(b, "迈瑞") {
+		t.Fatalf("expected OEM brand 迈瑞 harvested via Canon OwnerBrandsForOrg, got %+v", b)
+	}
+}
+
+func anyToStringSlice(raw any) []string {
+	if ss, ok := raw.([]string); ok {
+		return ss
+	}
+	return anyToStrings(raw)
+}

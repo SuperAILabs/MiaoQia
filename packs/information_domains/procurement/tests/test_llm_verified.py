@@ -2397,3 +2397,100 @@ def test_wave17b1_reject_empty_req_stub_and_amendment_changes():
     overlay = extract_model_only_overlay(mixed_rev, base_fact=base_fact, doc=doc, llm_evidence=ctx.evidence)
     assert len(overlay["amendment"]["changes"]) == 1
     assert overlay["amendment"]["changes"][0]["prov"]["method"] == "model"
+
+
+def test_wave18b_disqualification_guard_and_llm_lot_key_canonicalization():
+    """Wave 18B: block candidate requirements and disqualification text, and merge canonical LLM lot_key into base lot."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    cand_doc = Document(prod_html(
+        "<h1>某设备采购中标候选人公示</h1>"
+        "<p>采购人：某市医院</p>"
+        "<p>标段：第1标段</p>"
+        "<p>第一候选人：甲医疗科技有限公司</p>"
+        "<p>资格要求：具备医疗器械经营许可证</p>",
+        "snp_" + "c" * 26,
+    ))
+    cand_ctx = ExtractionContext(cand_doc, "proc.llm-cleaner@0.7.0")
+    cand_res = verify_model_extraction(cand_doc, cand_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "candidate",
+        "title_quote": "某设备采购中标候选人公示",
+        "buyer_quote": "某市医院",
+        "lots": [{
+            "lot_key": "第1标段",
+            "bid_results": [{"stage": "candidate", "rank": 1, "is_winner": False, "bidder_quote": "甲医疗科技有限公司"}],
+            "requirements": [
+                {"kind": "qualification", "text_quote": "具备医疗器械经营许可证"},
+            ],
+        }],
+    })
+    assert len(cand_res.facts) == 1
+    assert "requirements" not in cand_res.facts[0]["lots"][0]
+    assert set(cand_ctx.evidence) == {ref for _, ref in evidence_links(list(cand_res.facts))}
+
+    aw_doc = Document(prod_html(
+        "<h1>某设备采购中标结果公告</h1>"
+        "<p>采购人：某市医院</p>"
+        "<p>标段：第1标段</p>"
+        "<p>中标人：甲医疗科技有限公司</p>"
+        "<p>废标原因：乙公司不满足招标文件要求，资格审查不通过。</p>",
+        "snp_" + "q" * 26,
+    ))
+    aw_ctx = ExtractionContext(aw_doc, "proc.llm-cleaner@0.7.0")
+    aw_res = verify_model_extraction(aw_doc, aw_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "某设备采购中标结果公告",
+        "buyer_quote": "某市医院",
+        "lots": [{
+            "lot_key": "第1标段",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder_quote": "甲医疗科技有限公司"}],
+            "requirements": [
+                {"kind": "qualification", "text_quote": "乙公司不满足招标文件要求，资格审查不通过。"},
+            ],
+        }],
+    })
+    assert len(aw_res.facts) == 1
+    assert "requirements" not in aw_res.facts[0]["lots"][0]
+    assert set(aw_ctx.evidence) == {ref for _, ref in evidence_links(list(aw_res.facts))}
+
+    td_doc = Document(prod_html(
+        "<h1>某设备采购招标公告</h1>"
+        "<p>采购人：某市医院</p>"
+        "<p>标段：第1标段</p>"
+        "<p>资格要求：具备医疗器械经营许可证</p>"
+        "<p>说明：投标人不满足招标文件要求将被否决</p>",
+        "snp_" + "r" * 26,
+    ))
+    td_ctx = ExtractionContext(td_doc, "proc.llm-cleaner@0.7.0")
+    td_res = verify_model_extraction(td_doc, td_ctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某设备采购招标公告",
+        "buyer_quote": "某市医院",
+        "lots": [{
+            "lot_key": "第1标段",
+            "requirements": [
+                {"kind": "qualification", "text_quote": "具备医疗器械经营许可证"},
+                {"kind": "qualification", "text_quote": "投标人不满足招标文件要求将被否决"},
+            ],
+        }],
+    })
+    assert len(td_res.facts) == 1
+    assert [r["text"]["value"] for r in td_res.facts[0]["lots"][0]["requirements"]] == ["具备医疗器械经营许可证"]
+    assert set(td_ctx.evidence) == {ref for _, ref in evidence_links(list(td_res.facts))}
+
+    # Base lot_key="1" receives requirements from LLM lot_key="第1标段" via canonical fallback lookup
+    base_ctx = ExtractionContext(td_doc, "proc.tender-notice@0.5.10")
+    base_fact = {
+        "notice_type": "tender",
+        "title": base_ctx.text(td_doc.block_span(0), method="rule"),
+        "buyer": base_ctx.org(td_doc.block_span(1), method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    merged_td, _, td_added = merge_verified_fact(base_fact, base_ctx.evidence, td_res.facts[0], td_ctx.evidence, doc=td_doc)
+    assert "lots.requirements" in td_added
+    assert len(merged_td["lots"]) == 1
+    assert merged_td["lots"][0]["lot_key"] == "1"
+    assert [r["text"]["value"] for r in merged_td["lots"][0]["requirements"]] == ["具备医疗器械经营许可证"]

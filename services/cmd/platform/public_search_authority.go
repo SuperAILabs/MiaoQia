@@ -2194,7 +2194,7 @@ func collectBrandMaskOrgs(f publicFactFields) []string {
 			addOrg(&orgs[i])
 		}
 	}
-	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner, f.SingleSourceSupplier} {
+	for _, org := range []*publicOrgField{f.Buyer, f.Agency, f.ProjectOwner} {
 		addOrg(org)
 	}
 	for _, lot := range f.Lots {
@@ -2242,6 +2242,39 @@ func isOrgLikeBrandKeyword(kw string, orgs []string) bool {
 		}
 	}
 	return false
+}
+
+var branchOrgSuffixRe = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
+
+func ownerBrandsExactOrBranch(org *publicOrgField, allowBranchStrip bool) []string {
+	if org == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(org.NameRaw)
+	if raw == "" {
+		return nil
+	}
+	cands := []string{raw}
+	if cleaned := strings.TrimSpace(canon.CleanOrgName(raw)); cleaned != "" && !slices.Contains(cands, cleaned) {
+		cands = append(cands, cleaned)
+	}
+	if allowBranchStrip {
+		for _, base := range append([]string(nil), cands...) {
+			stripped := strings.TrimSpace(branchOrgSuffixRe.ReplaceAllString(base, "${1}"))
+			if stripped != "" && !slices.Contains(cands, stripped) {
+				cands = append(cands, stripped)
+			}
+		}
+	}
+	var out []string
+	for _, c := range cands {
+		for _, ob := range canon.OwnerBrandsForOrg(c) {
+			if ob != "" && !slices.Contains(out, ob) {
+				out = append(out, ob)
+			}
+		}
+	}
+	return out
 }
 
 func (f publicFactFields) brands() []string {
@@ -2309,6 +2342,22 @@ func (f publicFactFields) brands() []string {
 	}
 	for _, m := range itemModels {
 		out = append(out, canon.ExtractBrandsFromText(m, true, isMedical)...)
+	}
+	out = append(out, ownerBrandsExactOrBranch(f.SingleSourceSupplier, true)...)
+	if f.Contract != nil {
+		out = append(out, ownerBrandsExactOrBranch(f.Contract.Supplier, false)...)
+	}
+	for _, lot := range f.Lots {
+		for _, br := range lot.BidResults {
+			if br.Stage == "award" && (br.IsWinner == nil || *br.IsWinner) {
+				out = append(out, ownerBrandsExactOrBranch(br.Bidder, false)...)
+			}
+		}
+		for _, w := range lot.Winners {
+			if w.IsWinner == nil || *w.IsWinner {
+				out = append(out, ownerBrandsExactOrBranch(w.Bidder, false)...)
+			}
+		}
 	}
 	// Wave 16C: search_keywords and decision_brief remain searchable via query.text and NEVER enter brands.
 	deduped := uniqueCappedStrings(out, 32, 512)

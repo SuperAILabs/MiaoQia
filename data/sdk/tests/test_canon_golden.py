@@ -593,3 +593,13 @@ def test_wave17a_agency_prefix_taxonomy_and_region_self_heal():
         assert is_junk_org(junk) is True, junk
     for valid in ("湖州南太湖新区管理委员会", "合肥一中", "深圳迈瑞"):
         assert is_junk_org(valid) is False, valid
+
+
+def test_wave18b_date_timestamp_org_rejection():
+    from miaoqia.sdk import canon
+
+    for ts in ("2026-12-12 00:00:00", "2026-12-12", "2026年12月12日", "2026/12/12 09:30", "09:30:00", "23:59"):
+        assert canon.is_junk_org(ts) is True, ts
+        assert canon.clean_org_name(ts) == "", ts
+    assert canon.clean_org_name("深圳迈瑞生物医疗电子股份有限公司") == "深圳迈瑞生物医疗电子股份有限公司"
+    assert "迈瑞" in canon.owner_brands_for_org("深圳迈瑞生物医疗电子股份有限公司")

@@ -939,3 +939,37 @@ def test_wave17b1_doc_obtain_end_eligibility_stubs_and_amendment_paired_changes(
     assert len(amd_sec["changes"]) >= 2
     assert any(d["type"] == "bid_submission" and d["at"]["value"] == "2026-05-20T06:30:00Z" for d in afact["lots"][0].get("deadlines", []))
     assert any(ch.get("after", {}).get("value") == "质保期三年免费上门维保" for ch in amd_sec["changes"])
+
+
+def test_wave18b_active_tender_deadlines_multilot_and_single_source():
+    """Wave 18B: multi-occurrence deadline labels, grid[:3] multi-lot tables, and deterministic single_source_supplier."""
+    tender_doc = _doc(
+        "<h1>某医学院实验设备分包招标公告</h1>"
+        "<p>采购人：某医科大学</p>"
+        "<p>投标截止时间：</p>"
+        "<p>三、获取采购文件：2026年06月01日至2026年06月08日，每天09:00至17:00</p>"
+        "<p>四、响应文件提交</p>"
+        "<p>响应文件提交截止时间：2026年06月15日09:30</p>"
+        "<table>"
+        "<tr><td colspan='3'>分包明细表</td></tr>"
+        "<tr><th>包号</th><th>包名称</th><th>预算金额（元）</th></tr>"
+        "<tr><td>第1包</td><td>医学影像实验室建设</td><td>1200000</td></tr>"
+        "<tr><td>第2包</td><td>分子生物学平台</td><td>800000</td></tr>"
+        "</table>"
+    )
+    t_res, _ = _run_and_validate(TenderNoticeExtractor(), tender_doc)
+    tfact = t_res.facts[0]
+    assert len(tfact["lots"]) == 2
+    ddls = {d["type"]: d["at"]["value"] for d in tfact["lots"][0]["deadlines"]}
+    assert ddls["doc_obtain_end"] == "2026-06-07T16:00:00Z"
+    assert ddls["bid_submission"] == "2026-06-15T01:30:00Z"
+
+    ss_doc = _doc(
+        "<h1>某医院彩超维保单一来源采购公示</h1>"
+        "<p>采购人：某市中心医院</p>"
+        "<p>拟定唯一供应商名称：深圳迈瑞生物医疗电子股份有限公司</p>"
+        "<p>预算金额：350000元</p>"
+    )
+    s_res, _ = _run_and_validate(TenderNoticeExtractor(), ss_doc)
+    sfact = s_res.facts[0]
+    assert sfact["single_source_supplier"]["name_raw"] == "深圳迈瑞生物医疗电子股份有限公司"

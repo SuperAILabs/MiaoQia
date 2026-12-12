@@ -31,6 +31,7 @@ from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.notice_projection import (
+    _DISQUALIFICATION_REASON_RE,
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
     _LOT1_OR_UNIT_RAW_RE,
@@ -390,6 +391,78 @@ def _normalize_lot_num(raw: str) -> str:
     if len(s) == 2 and s[1] == "十" and s[0] in _LOT_TOKEN_MAP:
         return _LOT_TOKEN_MAP[s[0]] + "0"
     return s
+
+
+_CANON_LOT_KEY_RE = re.compile(
+    r"^(?:第\s*)?([0-9一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|分包|包件|标项|包)?$"
+    r"|^(?:标段|标包|分包|包件|标项|包)\s*([0-9A-Za-z一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)$"
+    r"|^([A-Za-z0-9]+)(?:标段|标包|分包|包件|标项|包)$"
+)
+
+
+def _canonical_lot_key(raw_key: object) -> str:
+    s = _canon.to_halfwidth_ascii(str(raw_key or "").strip()).strip()
+    if not s or s.lower() in _UNPARTITIONED_LOT_KEYS:
+        return "1"
+    if s.startswith("phase:"):
+        return f"phase:{_normalize_lot_num(s.split(':', 1)[1])}"
+    if s.startswith("sub:"):
+        return s
+    if s.startswith(("seg:", "lot:", "code:")):
+        s = s.split(":", 1)[1].strip()
+    m = _CANON_LOT_KEY_RE.fullmatch(s)
+    if m:
+        tok = m.group(1) or m.group(2) or m.group(3)
+        return _normalize_lot_num(tok)
+    return s.upper() if re.fullmatch(r"[A-Za-z0-9_-]+", s) else s
+
+
+def _canonical_lead_org_key(name_raw: str, *, has_consortium: bool = False) -> str:
+    raw = (name_raw or "").strip()
+    if not raw:
+        return ""
+    if has_consortium or _canon.has_explicit_consortium_cue(raw):
+        parts = _canon.split_consortium_orgs(raw)
+        lead = parts[0] if parts else raw
+    else:
+        lead = _canon.clean_org_name(raw) or raw
+    return re.sub(r"[\s()（）]+", "", _canon.to_halfwidth_ascii(lead))
+
+
+def _requirement_text(req: object) -> str:
+    if not isinstance(req, dict):
+        return ""
+    txt = req.get("text")
+    if isinstance(txt, dict):
+        return str(txt.get("value") or "").strip()
+    if isinstance(txt, str):
+        return txt.strip()
+    return ""
+
+
+def _map_lot_items_to_awarded_items(items: object) -> list[dict]:
+    if not isinstance(items, list):
+        return []
+    out: list[dict] = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it.get("name"), dict):
+            continue
+        ai: dict = {"name": it["name"]}
+        if isinstance(it.get("spec"), dict):
+            ai["spec"] = it["spec"]
+        br = it.get("brand") or it.get("brand_required")
+        if isinstance(br, dict):
+            ai["brand"] = br
+        md = it.get("model") or it.get("model_required")
+        if isinstance(md, dict):
+            ai["model"] = md
+        if isinstance(it.get("quantity"), dict):
+            ai["quantity"] = it["quantity"]
+        if isinstance(it.get("unit_price"), dict) and isinstance(it.get("unit_price_unit"), dict):
+            ai["unit_price"] = _repair_spaced_decimal_money(it["unit_price"])
+            ai["unit_price_unit"] = it["unit_price_unit"]
+        out.append(ai)
+    return out
 
 
 def _extract_explicit_lot_discriminator(m: dict) -> str | None:
@@ -839,10 +912,22 @@ def _merge_lot_member_fields(
             if field == "budget" and m.get("notice_type") == "amendment":
                 entry["_amended_budget"] = True
             entry[field] = val
-    for list_field in ("items", "requirements"):
-        vals = l.get(list_field)
-        if isinstance(vals, list) and vals and (list_field not in entry or m.get("notice_type") == "amendment"):
-            entry[list_field] = vals
+    items_vals = l.get("items")
+    if isinstance(items_vals, list) and items_vals and ("items" not in entry or m.get("notice_type") == "amendment"):
+        entry["items"] = items_vals
+    req_vals = l.get("requirements")
+    if (
+        isinstance(req_vals, list)
+        and req_vals
+        and m.get("notice_type") not in _NON_ELIGIBILITY_NOTICE_TYPES
+        and ("requirements" not in entry or m.get("notice_type") == "amendment")
+    ):
+        clean_reqs = [
+            r for r in req_vals
+            if isinstance(r, dict) and not (_requirement_text(r) and _DISQUALIFICATION_REASON_RE.search(_requirement_text(r)))
+        ]
+        if clean_reqs:
+            entry["requirements"] = clean_reqs
     for ddl in l.get("deadlines") or ():
         if isinstance(ddl, dict) and isinstance(ddl.get("type"), str):
             entry["_deadlines"][ddl["type"]] = ddl
@@ -858,7 +943,7 @@ def _merge_lot_member_fields(
         br = _scrub_bid_result_entry(br, is_medical=is_med_member)
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
         br_key = (br.get("stage"), bidder_name, br.get("rank"))
-        norm_w_key = re.sub(r"[\s()（）]+", "", bidder_name)
+        norm_w_key = _canonical_lead_org_key(bidder_name, has_consortium=bool(br.get("consortium_members")))
         if br.get("stage") == "candidate":
             if br_key not in entry["_cand_seen"]:
                 entry["_cand_seen"].add(br_key)
@@ -878,6 +963,9 @@ def _merge_lot_member_fields(
                     for pk in ("price_kind", "price_kind_prov"):
                         if pk in br:
                             updated[pk] = br[pk]
+                    changed = True
+                if not updated.get("awarded_items") and isinstance(br.get("awarded_items"), list) and br.get("awarded_items"):
+                    updated["awarded_items"] = br["awarded_items"]
                     changed = True
                 if br.get("consortium_members"):
                     prev_m = list(updated.get("consortium_members") or ())
@@ -904,23 +992,63 @@ def _merge_lot_member_fields(
     if m.get("notice_type") == "contract" and isinstance(contract, dict) and len(m_lots) <= 1:
         sup = contract.get("supplier")
         sup_name = (sup.get("name_raw") or "").strip() if isinstance(sup, dict) else ""
-        if sup_name and not any(
-            ((w.get("bidder") or {}).get("name_raw") or "").strip() == sup_name
-            or ((w.get("bidder") or {}).get("name_raw") or "").strip().startswith((sup_name + "（", sup_name + "("))
-            for w in entry["_winners"]
-        ):
-            norm_sup_key = re.sub(r"[\s()（）]+", "", sup_name)
-            br_key = ("contract_supplier", sup_name, None)
-            if br_key not in entry["_win_seen"] and (not norm_sup_key or norm_sup_key not in entry["_win_by_name"]):
-                entry["_win_seen"].add(br_key)
-                if norm_sup_key:
-                    entry["_win_by_name"][norm_sup_key] = len(entry["_winners"])
-                entry["_winners"].append({
-                    "id": _deterministic_bdr_id(f"{entry['id']}|{sup_name}"),
-                    "stage": "award",
-                    "is_winner": True,
-                    "bidder": sup,
-                })
+        c_amt_raw = contract.get("amount")
+        c_amt_rep = _repair_spaced_decimal_money(c_amt_raw) if isinstance(c_amt_raw, dict) else None
+        ctr_price = c_amt_rep if isinstance(c_amt_rep, dict) and contract.get("amount_kind") not in ("ceiling", "estimated") else None
+        ctr_pk = (
+            contract.get("amount_kind")
+            if contract.get("amount_kind") in ("total", "ceiling", "estimated") and isinstance(contract.get("amount_kind_prov"), dict)
+            else None
+        )
+        ctr_items = (
+            contract["items"]
+            if isinstance(contract.get("items"), list) and contract.get("items")
+            else _map_lot_items_to_awarded_items(l.get("items"))
+        )
+        if sup_name:
+            norm_sup_key = _canonical_lead_org_key(sup_name)
+            existing_idx = entry["_win_by_name"].get(norm_sup_key) if norm_sup_key else None
+            if existing_idx is None:
+                for idx_w, w in enumerate(entry["_winners"]):
+                    wn = ((w.get("bidder") or {}).get("name_raw") or "").strip()
+                    if wn == sup_name or wn.startswith((sup_name + "（", sup_name + "(")):
+                        existing_idx = idx_w
+                        break
+            if existing_idx is not None:
+                prev_w = entry["_winners"][existing_idx]
+                updated = dict(prev_w)
+                changed = False
+                if updated.get("price") is None and ctr_price is not None:
+                    updated["price"] = ctr_price
+                    if ctr_pk:
+                        updated["price_kind"] = ctr_pk
+                        updated["price_kind_prov"] = contract["amount_kind_prov"]
+                    changed = True
+                if not updated.get("awarded_items") and ctr_items:
+                    updated["awarded_items"] = ctr_items
+                    changed = True
+                if changed:
+                    entry["_winners"][existing_idx] = updated
+            else:
+                br_key = ("contract_supplier", sup_name, None)
+                if br_key not in entry["_win_seen"]:
+                    entry["_win_seen"].add(br_key)
+                    if norm_sup_key:
+                        entry["_win_by_name"][norm_sup_key] = len(entry["_winners"])
+                    win_entry: dict = {
+                        "id": _deterministic_bdr_id(f"{entry['id']}|{sup_name}"),
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": sup,
+                    }
+                    if ctr_price is not None:
+                        win_entry["price"] = ctr_price
+                        if ctr_pk:
+                            win_entry["price_kind"] = ctr_pk
+                            win_entry["price_kind_prov"] = contract["amount_kind_prov"]
+                    if ctr_items:
+                        win_entry["awarded_items"] = ctr_items
+                    entry["_winners"].append(win_entry)
         if contract.get("amount_kind") not in ("ceiling", "estimated"):
             c_amt = contract.get("amount")
             c_dec = _cny_decimal(c_amt)
@@ -1097,9 +1225,11 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 non_amend_keys.add(str(l.get("lot_key") or "1").strip() or "1")
 
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
+    canon_to_gkey: dict[str, str] = {}
     for m in round_members:
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         disc = single_lot_discs.get(m["id"])
+        seen_ckeys_in_notice: set[str] = set()
         if len(m_lots) == 1:
             l = m_lots[0]
             raw_id = l.get("lot_id")
@@ -1130,6 +1260,12 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 else:
                     lot_key = norm_key if norm_key not in _UNPARTITIONED_LOT_KEYS else clean_disc_key
                     gkey = f"title:{disc}"
+                ckey = _canonical_lot_key(disc if disc.startswith(("phase:", "sub:")) else lot_key)
+                if not disc.startswith("sub:") and ckey in canon_to_gkey:
+                    gkey = canon_to_gkey[ckey]
+                elif not disc.startswith("sub:"):
+                    gkey = f"k:{ckey}"
+                    canon_to_gkey[ckey] = gkey
                 entry = _get_or_create_group(gkey, lot_key, raw_id)
                 _merge_lot_member_fields(
                     entry, touching[gkey], m, l,
@@ -1144,7 +1280,15 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 continue
             raw_id = l.get("lot_id")
             norm_key = str(l.get("lot_key") or "1").strip() or "1"
-            gkey = raw_id if (isinstance(raw_id, str) and _LOT_ID_RE.fullmatch(raw_id)) else f"k:{norm_key}"
+            has_explicit_id = isinstance(raw_id, str) and bool(_LOT_ID_RE.fullmatch(raw_id))
+            ckey = _canonical_lot_key(norm_key)
+            if ckey not in seen_ckeys_in_notice and ckey in canon_to_gkey:
+                gkey = canon_to_gkey[ckey]
+            else:
+                gkey = raw_id if has_explicit_id else (f"k:{ckey}" if ckey not in seen_ckeys_in_notice else f"k:{ckey}#{len(seen_ckeys_in_notice)}")
+                if ckey not in seen_ckeys_in_notice:
+                    canon_to_gkey.setdefault(ckey, gkey)
+            seen_ckeys_in_notice.add(ckey)
             is_flat_def = (
                 len(m_lots) == 1
                 and norm_key in _UNPARTITIONED_LOT_KEYS
@@ -1284,8 +1428,9 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 )
                 matched_unconfirmed_ids.add(m["id"])
                 continue
-            need_cand_fb = m_nt == "candidate" and not any(ge.get("_candidates") for ge in grouped.values())
-            need_win_fb = m_nt in ("award", "contract") and not any(ge.get("_winners") for ge in grouped.values())
+            has_unwon_lot = any(not ge.get("_winners") and not ge.get("ending") for ge in grouped.values())
+            need_cand_fb = m_nt == "candidate" and has_unwon_lot and not any(ge.get("_candidates") for ge in grouped.values())
+            need_win_fb = m_nt in ("award", "contract") and has_unwon_lot and not any(ge.get("_winners") for ge in grouped.values())
             if need_cand_fb or need_win_fb:
                 unscoped = _get_or_create_group("k:all", "all", None)
                 _merge_lot_member_fields(
@@ -1731,8 +1876,9 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
         ]
         if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
             return "shortlisted"
-        if merged_lots and len(merged_lots) >= 2:
-            lot_statuses = {l.get("status") for l in merged_lots if isinstance(l, dict)}
+        real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+        if len(real_lots) >= 2:
+            lot_statuses = {l.get("status") for l in real_lots}
             if "candidate_published" in lot_statuses:
                 return "candidate_published"
             if "open" in lot_statuses:
@@ -1770,8 +1916,9 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 if reopened_types & {"amendment", "clarification"}:
                     return "amended"
                 return "announced"
-        if merged_lots and len(merged_lots) >= 2:
-            lot_statuses = {l.get("status") for l in merged_lots if isinstance(l, dict)}
+        real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+        if len(real_lots) >= 2:
+            lot_statuses = {l.get("status") for l in real_lots}
             if "candidate_published" in lot_statuses:
                 return "candidate_published"
             if "open" in lot_statuses:
@@ -3365,15 +3512,17 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                 prev_pc_valid = _valid_project_code_obj(prev_cand.get("project_code"))
                 prev_pc_val = (prev_pc_valid.get("value") or "").strip() if prev_pc_valid else ""
                 prev_core = normalize_core_title(((prev_cand.get("title") or {}).get("value") or "").strip())
+                cur_nt = notice.get("notice_type") or ""
                 d_p = _member_or_project_dt(prev_cand)
                 d_n = _member_order_dt(notice)
+                max_cluster_days = 365.0 if cur_nt in ("award", "contract", "acceptance") else 180.0
                 same_cluster_adopt = bool(
                     cand_rule == "tier2_same_source_cluster_sibling"
                     and prev_pc_val
                     and raw_code_val
                     and d_p is not None
                     and d_n is not None
-                    and abs((d_n - d_p).total_seconds()) / 86400.0 <= 180.0
+                    and abs((d_n - d_p).total_seconds()) / 86400.0 <= max_cluster_days
                     and (
                         _compact_code(prev_pc_val) == _compact_code(raw_code_val)
                         or (
@@ -3398,7 +3547,6 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     if max(prev_aw, cur_aw) / min(prev_aw, cur_aw) > 2.5:
                         amounts_compatible = False
 
-                cur_nt = notice.get("notice_type") or ""
                 cur_sb = _STAGE_BUCKET_BY_TYPE.get(cur_nt, cur_nt)
                 prev_member_types = conn.execute(
                     text("""
@@ -3424,6 +3572,19 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     and days_diff is not None
                     and days_diff <= 14.0
                 )
+                prev_b_obj = _effective_buyer(prev_cand)
+                prev_b_norm = normalize_buyer_equiv_name(prev_b_obj.get("name_raw")) or ""
+                cur_b_norm = normalize_buyer_equiv_name(buyer_obj.get("name_raw")) or ""
+                b_dice = dice_3gram(prev_b_norm, cur_b_norm) if (prev_b_norm and cur_b_norm) else 0.0
+                buyer_equiv_ok = bool(
+                    not prev_b_norm
+                    or not cur_b_norm
+                    or prev_b_norm == cur_b_norm
+                    or prev_b_norm in cur_b_norm
+                    or cur_b_norm in prev_b_norm
+                    or b_dice >= 0.55
+                )
+                t_dice_stage = dice_3gram(prev_core, core_title_n) if (prev_core and core_title_n) else 0.0
                 same_source_stage_dual_code = bool(
                     cand_rule in ("tier2_same_source_cluster_sibling", "tier3_same_source_buyer_title")
                     and is_cross_stage
@@ -3431,8 +3592,9 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     and raw_code_val
                     and _compact_code(prev_pc_val) != _compact_code(raw_code_val)
                     and core_title_n
-                    and prev_core == core_title_n
+                    and prev_core
                     and len(core_title_n) >= 12
+                    and (prev_core == core_title_n or (buyer_equiv_ok and len(prev_core) >= 12 and t_dice_stage >= 0.88))
                     and amounts_compatible
                     and days_diff is not None
                     and days_diff <= 180.0
@@ -3478,18 +3640,6 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
 
                 same_source_dual_code = same_stage_dual_code or same_source_stage_dual_code or award_contract_dual_code
                 prev_cn, prev_cb, _, prev_he = normalize_project_code(prev_pc_val)
-                prev_b_obj = _effective_buyer(prev_cand)
-                prev_b_norm = normalize_buyer_equiv_name(prev_b_obj.get("name_raw")) or ""
-                cur_b_norm = normalize_buyer_equiv_name(buyer_obj.get("name_raw")) or ""
-                b_dice = dice_3gram(prev_b_norm, cur_b_norm) if (prev_b_norm and cur_b_norm) else 0.0
-                buyer_equiv_ok = bool(
-                    not prev_b_norm
-                    or not cur_b_norm
-                    or prev_b_norm == cur_b_norm
-                    or prev_b_norm in cur_b_norm
-                    or cur_b_norm in prev_b_norm
-                    or b_dice >= 0.55
-                )
                 t_dice_he = dice_3gram(prev_core, core_title_n) if (prev_core and core_title_n) else 0.0
                 t_cont_he = bool(
                     prev_core and core_title_n and min(len(prev_core), len(core_title_n)) >= 10

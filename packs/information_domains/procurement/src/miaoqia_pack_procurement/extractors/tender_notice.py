@@ -8,11 +8,15 @@ from __future__ import annotations
 import re
 
 from miaoqia.sdk import Document, ExtractionContext, ExtractionResult, find_buyer_region_span, find_region_span, find_title_region_span
+from miaoqia.sdk.canon import clean_org_name, is_junk_org
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.zh import parse_multi_lot_money
 
 from ._common import (
+    CN_NUM,
     MAX_ORG_NAME_BYTES,
+    PLACEHOLDER_TEXT,
     _iter_lines_with_offsets,
     attach_org_uscc,
     attach_procurement_category,
@@ -24,6 +28,7 @@ from ._common import (
     find_labeled_money,
     is_implausible_service_budget,
     is_unit_rate_price,
+    iter_labeled,
     parse_multi_lot_money_cny_with_unit,
 )
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
@@ -59,6 +64,36 @@ _SUB_REQ_BLOCK_RE = re.compile(
     r"^(?:\d+\.\d+(?:\.\d+)?|\d+[)）]|[\u2460-\u2473]|[a-zA-Z][)）.]|[（(][一二三四五六七八九十甲乙丙丁][）)])"
 )
 _TOP_REQ_HEADING_RE = re.compile(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]")
+_DEADLINE_SECTION_ALT_RE = re.compile(r"^(?:【[^】]{2,30}】|（[一二三四五六七八九十]+）\s*\S|[一二三四五六七八九十]+\s*[、.．]\s*\S)")
+_PARA_LOT_BLOCK_RE = re.compile(
+    r"^\s*(?:第\s*([一二三四五六七八九十\d]+)\s*(?:采购包|包件|标段|标包|分包|包)"
+    r"|(?:采购包|包件|标段|标包|分包|包)\s*([一二三四五六七八九十\dA-Za-z]+))\s*[：:]\s*([^\n]{2,120})"
+)
+_TENDER_LOT_KEY_STRIP_RE = re.compile(
+    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
+    r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
+)
+_SINGLE_SOURCE_SUPPLIER_LABELS = [
+    "拟定唯一供应商名称", "唯一供应商名称", "拟定供应商名称", "拟定供应商",
+    "单一来源供应商", "推荐供应商名称", "供应商名称",
+]
+
+
+def _normalize_tender_lot_key(raw: str) -> str:
+    s = re.sub(r"\s+", "", raw or "").rstrip("：:")
+    if not s:
+        return "1"
+    if (am := ALPHANUM_LOT_CODE_RE.fullmatch(s.upper() if s.isascii() else s)):
+        return am.group(1)
+    m = _TENDER_LOT_KEY_STRIP_RE.fullmatch(s)
+    if m:
+        tok = next((g for g in m.groups() if g), s)
+        if tok.isdigit():
+            return str(int(tok))
+        if tok in CN_NUM:
+            return str(CN_NUM[tok])
+        return tok.upper() if tok.isascii() else tok
+    return str(CN_NUM[s]) if s in CN_NUM else s
 
 
 def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit: str | None = None) -> dict | None:
@@ -160,6 +195,29 @@ class TenderNoticeExtractor:
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
             attach_org_uscc(doc, ctx, fact["project_owner"], span=s, confidence=0.9)
+        if fact.get("method") == "single_source" or (title is not None and "单一来源" in title.text):
+            existing_org_norms = {
+                clean_org_name((fact[k] or {}).get("name_raw", "")) or (fact[k] or {}).get("name_raw", "")
+                for k in ("buyer", "agency", "project_owner")
+                if isinstance(fact.get(k), dict)
+            }
+            for raw_sup in iter_labeled(doc, _SINGLE_SOURCE_SUPPLIER_LABELS, skip_horizontal_table_headers=True, unwrap_org=True):
+                cleaned_sup = clean_org_span(raw_sup)
+                if cleaned_sup is None:
+                    continue
+                sup_txt = cleaned_sup.text.strip()
+                if (
+                    not sup_txt
+                    or PLACEHOLDER_TEXT.fullmatch(sup_txt)
+                    or is_junk_org(sup_txt)
+                    or len(sup_txt.encode("utf-8")) > MAX_ORG_NAME_BYTES
+                ):
+                    continue
+                if (clean_org_name(sup_txt) or sup_txt) in existing_org_norms:
+                    continue
+                fact["single_source_supplier"] = ctx.org(cleaned_sup, confidence=0.9)
+                attach_org_uscc(doc, ctx, fact["single_source_supplier"], span=cleaned_sup, confidence=0.9)
+                break
         max_price_obj = None
         mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True)
         if mp_span is not None and not is_unit_rate_price(mp_span.text) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
@@ -300,17 +358,31 @@ class TenderNoticeExtractor:
                 [
                     "投标文件递交截止时间",
                     "提交投标文件截止时间",
+                    "电子投标文件递交截止时间",
                     "响应文件提交截止时间",
                     "响应文件递交截止时间",
+                    "响应文件递交（提交）截止时间",
+                    "投标（响应）文件递交截止时间",
+                    "磋商响应文件递交截止时间",
+                    "谈判响应文件递交截止时间",
+                    "询价响应文件递交截止时间",
+                    "比选文件递交截止时间",
                     "递交响应文件截止时间",
                     "递交投标文件截止时间",
                     "文件递交截止时间",
+                    "文件提交截止时间",
+                    "开标及投标截止时间",
+                    "开标时间（投标截止时间）",
+                    "截标/开标时间",
                     "投标截止时间",
+                    "递交截止时间",
+                    "提交截止时间",
+                    "竞价截止时间",
                     "截标时间",
                     "报价截止时间",
                 ],
             ),
-            ("bid_opening", ["开标时间", "开启时间", "开标（开启）时间", "电子投标文件解密时间", "解密时间"]),
+            ("bid_opening", ["开标时间", "开启时间", "开标（开启）时间", "开标及投标截止时间", "电子投标文件解密时间", "解密时间"]),
             (
                 "doc_obtain_end",
                 [
@@ -322,12 +394,13 @@ class TenderNoticeExtractor:
                 ],
             ),
         ):
-            s = doc.find_labeled(labels)
-            if s and (t := ctx.instant(s, pick_last=(typ == "doc_obtain_end"))):
-                out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
-                found_types.add(typ)
+            for s in iter_labeled(doc, labels):
+                if (t := ctx.instant(s, pick_last=(typ == "doc_obtain_end"))):
+                    out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
+                    found_types.add(typ)
+                    break
         if "doc_obtain_end" not in found_types:
-            if s := doc.find_labeled([
+            for s in iter_labeled(doc, [
                 "招标文件获取时间",
                 "获取招标文件时间",
                 "文件获取时间",
@@ -335,13 +408,17 @@ class TenderNoticeExtractor:
                 "磋商文件获取时间",
                 "谈判文件获取时间",
                 "询价文件获取时间",
+                "招标文件发售时间",
+                "文件发售时间",
+                "文件下载时间",
             ]):
                 if any(sep in s.text for sep in _RANGE_SEPS):
-                    if t := ctx.instant(s, pick_last=True):
+                    if (t := ctx.instant(s, pick_last=True)):
                         out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                         found_types.add("doc_obtain_end")
+                        break
 
-        # MOF/CCGP section-scoped headings followed by bare "时间：..." blocks.
+        # Section-scoped headings followed by "时间 / 截止时间 / 获取时间：..." blocks.
         section_mode: str | None = None
         section_has_opening = False
         for b_idx, b in enumerate(doc.blocks):
@@ -352,40 +429,60 @@ class TenderNoticeExtractor:
             lines_with_off = list(_iter_lines_with_offsets(text))
             for line_idx, (offset_base, line) in enumerate(lines_with_off):
                 stripped = line.strip()
-                if SECTION.match(stripped):
+                if SECTION.match(stripped) or _DEADLINE_SECTION_ALT_RE.match(stripped):
                     if re.search(r"获取(?:招标|采购|磋商|谈判|询价|竞价)文件", stripped):
                         section_mode = "doc_obtain"
                         section_has_opening = False
-                    elif re.search(r"(?:提交(?:投标|响应)文件|递交(?:投标|响应)文件|开启|开标)(?:截止时间)?", stripped):
+                        if "doc_obtain_end" not in found_types and (im := re.search(r"[：:]\s*(.+)$", stripped)):
+                            inline_txt = im.group(1)
+                            if any(sep in inline_txt for sep in _RANGE_SEPS):
+                                pos_in_line = line.find(inline_txt)
+                                if pos_in_line >= 0:
+                                    inline_span = unit.span(offset_base + pos_in_line, offset_base + pos_in_line + len(inline_txt))
+                                    if (t := ctx.instant(inline_span, pick_last=True)):
+                                        out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
+                                        found_types.add("doc_obtain_end")
+                    elif re.search(r"(?:提交(?:投标|响应)?文件|递交(?:投标|响应)?文件|响应文件递交|投标文件递交|开启|开标)(?:[、/及与]?(?:开启|开标|截止时间))?", stripped):
                         section_mode = "bid"
                         section_has_opening = bool(re.search(r"开标|开启", stripped))
                     else:
                         section_mode = None
                         section_has_opening = False
-                if section_mode is not None and (tm := re.match(r"^\s*时间\s*[：:]\s*(.+?)\s*$", line)):
-                    val_start = offset_base + tm.start(1)
-                    val_end = offset_base + tm.end(1)
-                    val_span = unit.span(val_start, val_end)
+                if section_mode is not None and (tm := re.match(r"^\s*((?:截止|递交|提交|开启|开标|获取|发售|下载)?时间)\s*[：:]\s*(.*?)\s*$", line)):
+                    lbl_tok = tm.group(1)
+                    raw_val = tm.group(2)
+                    val_start = offset_base + tm.start(2)
+                    val_end = offset_base + tm.end(2)
+                    val_span: Span | None = unit.span(val_start, val_end) if raw_val else None
+                    if not raw_val or raw_val.rstrip().endswith(("至", "到", "~", "～", "—", "–", "-")):
+                        if line_idx + 1 < len(lines_with_off):
+                            nxt_off, nxt_line = lines_with_off[line_idx + 1]
+                            nxt_trim = nxt_line.rstrip()
+                            if nxt_trim and re.match(r"^\s*\d{4}\s*[年\-/.]", nxt_trim):
+                                if raw_val:
+                                    val_span = unit.span(val_start, nxt_off + len(nxt_trim))
+                                else:
+                                    ns = nxt_off + (len(nxt_line) - len(nxt_line.lstrip()))
+                                    val_span = unit.span(ns, nxt_off + len(nxt_trim))
+                        elif b_idx + 1 < len(doc.blocks) and doc.blocks[b_idx + 1]["kind"] != "table":
+                            nb = doc.blocks[b_idx + 1]
+                            nb_text = nb.get("text", "")
+                            nb_trim = nb_text.rstrip()
+                            if nb_trim and re.match(r"^\s*\d{4}\s*[年\-/.]", nb_trim):
+                                if raw_val:
+                                    val_span = Span(
+                                        text=text[val_start:] + nb_text[:len(nb_trim)],
+                                        block=b["index"],
+                                        char_start=val_start,
+                                        char_end=len(nb_trim),
+                                        block_end=nb["index"],
+                                    )
+                                else:
+                                    val_span = TextUnit(nb_text, nb["index"]).span(len(nb_text) - len(nb_text.lstrip()), len(nb_trim))
+                    if val_span is None:
+                        continue
                     if section_mode == "doc_obtain":
                         if "doc_obtain_end" not in found_types:
-                            if tm.group(1).rstrip().endswith(("至", "到", "~", "～", "—", "–", "-")):
-                                if line_idx + 1 < len(lines_with_off):
-                                    nxt_off, nxt_line = lines_with_off[line_idx + 1]
-                                    nxt_trim = nxt_line.rstrip()
-                                    if nxt_trim and re.match(r"^\s*\d{4}\s*[年\-/.]", nxt_trim):
-                                        val_span = unit.span(val_start, nxt_off + len(nxt_trim))
-                                elif b_idx + 1 < len(doc.blocks) and doc.blocks[b_idx + 1]["kind"] != "table":
-                                    nb = doc.blocks[b_idx + 1]
-                                    nb_text = nb.get("text", "")
-                                    nb_trim = nb_text.rstrip()
-                                    if nb_trim and re.match(r"^\s*\d{4}\s*[年\-/.]", nb_trim):
-                                        val_span = Span(
-                                            text=text[val_start:] + nb_text[:len(nb_trim)],
-                                            block=b["index"],
-                                            char_start=val_start,
-                                            char_end=len(nb_trim),
-                                            block_end=nb["index"],
-                                        )
                             has_range = any(sep in val_span.text for sep in _RANGE_SEPS)
                             if not has_range and any(k in val_span.text for k in ("起", "开始", "发售开始")) and not any(k in val_span.text for k in ("止", "截止", "结束")):
                                 continue
@@ -393,24 +490,26 @@ class TenderNoticeExtractor:
                                 out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                                 found_types.add("doc_obtain_end")
                     elif section_mode == "bid":
-                        if "bid_submission" not in found_types:
+                        is_open_lbl = lbl_tok in ("开标时间", "开启时间")
+                        if not is_open_lbl and "bid_submission" not in found_types:
                             if t := ctx.instant(val_span):
                                 out.append({"id": ctx.new_id("ddl", lot_key, "bid_submission"), "type": "bid_submission", "at": t})
                                 found_types.add("bid_submission")
-                        if "bid_opening" not in found_types and (section_has_opening or "开标" in text):
+                        if "bid_opening" not in found_types and (is_open_lbl or section_has_opening or "开标" in text):
                             if t := ctx.instant(val_span):
                                 out.append({"id": ctx.new_id("ddl", lot_key, "bid_opening"), "type": "bid_opening", "at": t})
                                 found_types.add("bid_opening")
-                if "bid_submission" not in found_types and (
-                    nm := re.search(
-                        r"(?:投标文件递交|提交投标文件|响应文件递交|递交投标文件)[^。\n]{0,16}?截止时间[^。\n]{0,12}?为\s*([^\n。；;]+)",
-                        line,
-                    )
-                ):
-                    val_span = unit.span(offset_base + nm.start(1), offset_base + nm.end(1))
-                    if t := ctx.instant(val_span):
-                        out.append({"id": ctx.new_id("ddl", lot_key, "bid_submission"), "type": "bid_submission", "at": t})
-                        found_types.add("bid_submission")
+                if "bid_submission" not in found_types:
+                    for nar_pat in (
+                        r"(?:投标文件递交|提交投标文件|响应文件递交|递交投标文件|投标文件提交|响应文件提交)[^。\n]{0,16}?截止(?:时间|日期)?[^。\n]{0,12}?(?:为|至)\s*([^\n。；;]+)",
+                        r"于\s*(\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?[^\n。；;]{0,20}?)\s*(?:前|之前|截止)[^。\n]{0,16}?(?:递交|提交|上传|送达)",
+                    ):
+                        if (nm := re.search(nar_pat, line)) is not None:
+                            val_span = unit.span(offset_base + nm.start(1), offset_base + nm.end(1))
+                            if t := ctx.instant(val_span):
+                                out.append({"id": ctx.new_id("ddl", lot_key, "bid_submission"), "type": "bid_submission", "at": t})
+                                found_types.add("bid_submission")
+                                break
         return out
 
     def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
@@ -496,46 +595,70 @@ class TenderNoticeExtractor:
             if b["kind"] != "table":
                 continue
             grid = doc.table_grid(b["index"])
-            header = [s.text if s else "" for s in grid[0]]
-            col = {name: i for i, name in enumerate(header)}
+            if len(grid) < 2:
+                continue
+            header_idx = 0
+            for scan_idx in range(min(3, len(grid) - 1)):
+                uniq = {(s.row, s.col): s.text.strip() for s in grid[scan_idx] if s is not None and s.text.strip()}
+                if len(uniq) > 1:
+                    header_idx = scan_idx
+                    break
+            header = [s.text if s else "" for s in grid[header_idx]]
+            norm_header = [re.sub(r"\s+", "", h) for h in header]
+            col = {name: i for i, name in enumerate(norm_header)}
             item_name_col = next(
-                (col[k] for k in ("物资名称", "标的名称", "包名称", "采购内容", "标段名称", "分包名称", "项目名称") if k in col),
+                (col[k] for k in ("物资名称", "标的名称", "包名称", "采购包名称", "采购内容", "标段名称", "分包名称", "品目名称", "货物名称", "设备名称", "项目名称") if k in col),
                 None,
             )
             if item_name_col is None:
                 item_name_col = next(
-                    (i for i, h in enumerate(header) if any(k in h for k in ("物资名称", "标的名称", "包名称", "采购内容", "标段名称", "分包名称"))),
+                    (i for i, h in enumerate(norm_header) if any(k in h for k in ("物资名称", "标的名称", "包名称", "采购包名称", "采购内容", "标段名称", "分包名称", "品目名称", "货物名称", "设备名称"))),
                     None,
                 )
-            key_col = next((col[k] for k in ("包件号", "标包号", "包号", "标段号", "分包号") if k in col), None)
-            if key_col is None and "序号" in col and any(
-                k in header[item_name_col] for k in ("物资名称", "标的名称", "包名称", "采购内容", "标段名称", "分包名称")
-            ) if item_name_col is not None else False:
+            lot_name_col = next(
+                (col[k] for k in ("标段名称", "包名称", "标包名称", "采购包名称", "分包名称", "标项名称", "标段（包）名称", "标段(包)名称") if k in col),
+                None,
+            )
+            key_col = next(
+                (col[k] for k in (
+                    "采购包号", "包件号", "标包号", "包号", "标段编号", "标包编号", "分包编号", "包件编号",
+                    "标段号", "分包号", "采购包", "标段", "标包", "分包", "包件", "标段（包）号", "标段(包)号", "品目号",
+                ) if k in col),
+                None,
+            )
+            if key_col is None and "序号" in col and item_name_col is not None and any(
+                k in norm_header[item_name_col] for k in ("物资名称", "标的名称", "包名称", "采购包名称", "采购内容", "标段名称", "分包名称", "品目名称", "货物名称", "设备名称")
+            ):
                 key_col = col["序号"]
             if key_col is None or item_name_col is None:
                 continue
-            fee_col = next((i for i, h in enumerate(header) if "招标文件售价" in h), None)
-            bond_col = next((i for i, h in enumerate(header) if "投标保证金" in h), None)
-            bond_unit = "万元" if bond_col is not None and "万元" in header[bond_col] else "元"
-            lot_budget_col = next((i for i, h in enumerate(header) if any(k in h for k in ("标包金额", "预算金额", "预计金额", "采购金额", "采购预算", "估算价", "概算"))), None)
+            fee_col = next((i for i, h in enumerate(norm_header) if "招标文件售价" in h), None)
+            bond_col = next((i for i, h in enumerate(norm_header) if "投标保证金" in h), None)
+            bond_unit = "万元" if bond_col is not None and "万元" in norm_header[bond_col] else "元"
+            lot_budget_col = next((i for i, h in enumerate(norm_header) if any(k in h for k in ("标包金额", "预算金额", "预计金额", "采购金额", "采购预算", "估算价", "概算"))), None)
             lot_budget_unit = (
-                "亿元" if lot_budget_col is not None and "亿元" in header[lot_budget_col]
-                else ("万元" if lot_budget_col is not None and "万元" in header[lot_budget_col] else ("元" if lot_budget_col is not None and "元" in header[lot_budget_col] else None))
+                "亿元" if lot_budget_col is not None and "亿元" in norm_header[lot_budget_col]
+                else ("万元" if lot_budget_col is not None and "万元" in norm_header[lot_budget_col] else ("元" if lot_budget_col is not None and "元" in norm_header[lot_budget_col] else None))
             )
-            lot_mp_col = next((i for i, h in enumerate(header) if any(k in h for k in ("最高限价", "控制价", "最高总价限价", "最高投标限价", "限价金额"))), None)
+            lot_mp_col = next((i for i, h in enumerate(norm_header) if any(k in h for k in ("最高限价", "控制价", "最高总价限价", "最高投标限价", "限价金额"))), None)
             lot_mp_unit = (
-                "亿元" if lot_mp_col is not None and "亿元" in header[lot_mp_col]
-                else ("万元" if lot_mp_col is not None and "万元" in header[lot_mp_col] else ("元" if lot_mp_col is not None and "元" in header[lot_mp_col] else None))
+                "亿元" if lot_mp_col is not None and "亿元" in norm_header[lot_mp_col]
+                else ("万元" if lot_mp_col is not None and "万元" in norm_header[lot_mp_col] else ("元" if lot_mp_col is not None and "元" in norm_header[lot_mp_col] else None))
             )
             total = None
-            for row in grid[1:]:
+            for row in grid[header_idx + 1 :]:
                 first = row[0].text if row[0] else ""
                 if first.startswith("合计"):
                     qcol = col.get("包件数量", col.get("数量"))
                     total = row[qcol].text if qcol is not None and row[qcol] else None
                     continue
-                key = row[key_col].text if row[key_col] else "1"
+                raw_key = row[key_col].text if (key_col < len(row) and row[key_col]) else ""
+                key = _normalize_tender_lot_key(raw_key) if raw_key.strip() else "1"
                 lot = lots.setdefault(key, {"lot_key": key, "items": []})
+                if lot_name_col is not None and lot_name_col < len(row) and (ln := row[lot_name_col]) is not None:
+                    lt = ln.text.strip()
+                    if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_TEXT.fullmatch(lt):
+                        lot.setdefault("name", ctx.text(ln))
                 name = row[item_name_col]
                 if name is None:
                     continue
@@ -555,17 +678,21 @@ class TenderNoticeExtractor:
                     if (m := ctx.money(row[bond_col], default_unit=bond_unit)):
                         lot["bid_bond"] = m
                 if lot_budget_col is not None and row[lot_budget_col] and "budget" not in lot:
-                    if not is_unit_rate_price(row[lot_budget_col].text, header=header[lot_budget_col]):
+                    if not is_unit_rate_price(row[lot_budget_col].text, header=norm_header[lot_budget_col]):
                         if (m := ctx.money(row[lot_budget_col], default_unit=None if any(u in row[lot_budget_col].text for u in ("亿元", "万元", "元")) else lot_budget_unit)):
                             lot["budget"] = m
                 if lot_mp_col is not None and row[lot_mp_col] and "max_price" not in lot:
-                    if not is_unit_rate_price(row[lot_mp_col].text, header=header[lot_mp_col]):
+                    if not is_unit_rate_price(row[lot_mp_col].text, header=norm_header[lot_mp_col]):
                         if (m := ctx.money(row[lot_mp_col], default_unit=None if any(u in row[lot_mp_col].text for u in ("亿元", "万元", "元")) else lot_mp_unit)):
                             lot["max_price"] = m
             if total is not None:
                 got = sum(float(i["quantity"]["value"]) for lt in lots.values() for i in lt["items"] if "quantity" in i)
                 if abs(got - float(total)) > 1e-6:
                     res.warnings.append({"code": "QUANTITY_TOTAL_MISMATCH", "message": f"数量合计 {got} 与表中合计 {total} 不一致"})
+        if not lots:
+            para_lots = self._paragraph_multi_lots(doc, ctx)
+            if para_lots:
+                lots = para_lots
         if not lots:
             lots["1"] = {"lot_key": "1"}
         for key, lot in lots.items():
@@ -576,6 +703,53 @@ class TenderNoticeExtractor:
             if (rq := self._requirements(doc, ctx, key)):
                 lot["requirements"] = rq
         return list(lots.values())
+
+    @staticmethod
+    def _paragraph_multi_lots(doc: Document, ctx: ExtractionContext) -> dict[str, dict]:
+        """Extract explicit paragraph-form multi-lots (e.g. '第一包：超声设备，预算金额：200万元') only when >= 2 distinct lots exist."""
+        parsed: dict[str, dict] = {}
+        current_key: str | None = None
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            text = b.get("text", "")
+            unit = TextUnit(text, b["index"])
+            for offset_base, line in _iter_lines_with_offsets(text):
+                if (m := _PARA_LOT_BLOCK_RE.match(line)):
+                    tok = next((g for g in m.groups()[:2] if g), "")
+                    key = _normalize_tender_lot_key(tok)
+                    tail = m.group(3).strip()
+                    if not tail or PLACEHOLDER_TEXT.fullmatch(tail) or re.match(r"^(?:废标|流标|终止|详见)", tail):
+                        continue
+                    current_key = key
+                    name_part = re.split(r"[，,；;。]\s*(?:预算|采购预算|最高限价|控制价|概算|数量|简要技术要求)", tail, maxsplit=1)[0].strip()
+                    lot_entry = parsed.setdefault(key, {"lot_key": key})
+                    if 2 <= len(name_part) <= 64 and not name_part.isdigit() and not PLACEHOLDER_TEXT.fullmatch(name_part):
+                        ns = line.find(name_part, m.start(3))
+                        if ns >= 0:
+                            lot_entry.setdefault("name", ctx.text(unit.span(offset_base + ns, offset_base + ns + len(name_part))))
+                    if (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                        if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + bm.start(1), offset_base + bm.end(1)))) is not None:
+                            lot_entry.setdefault("budget", money)
+                    if (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                        if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + mm.start(1), offset_base + mm.end(1)))) is not None:
+                            lot_entry.setdefault("max_price", money)
+                elif current_key is not None and current_key in parsed:
+                    if re.search(r"^\s*(?:第[一二三四五六七八九十\d]+|[一二三四五六七八九十]+)[、.．]", line):
+                        current_key = None
+                        continue
+                    lot_entry = parsed[current_key]
+                    if "budget" not in lot_entry and (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                        if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + bm.start(1), offset_base + bm.end(1)))) is not None:
+                            lot_entry["budget"] = money
+                    if "max_price" not in lot_entry and (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                        if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + mm.start(1), offset_base + mm.end(1)))) is not None:
+                            lot_entry["max_price"] = money
+        if len(parsed) < 2:
+            return {}
+        # Ensure at least two lots carry substantive lot names or amounts.
+        substantive = sum(1 for lt in parsed.values() if "name" in lt or "budget" in lt or "max_price" in lt)
+        return parsed if substantive >= 2 else {}
 
     def _contacts(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """“招标人……联系方式”与“招标组织单位/代理……联系方式”小节中的联系人、电话、邮箱。"""

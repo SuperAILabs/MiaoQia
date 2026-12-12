@@ -2292,5 +2292,86 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
     assert fb_cl is not None and fb_cl[0] == cl_pid and fb_cl[3] == "tier2_cross_source_cluster_sibling"
 
 
+def test_wave18b_lot_dedup_contract_winner_and_non_elig_requirements(plane):
+    """Wave 18B: canonical lot key unification, contract winner price/items backfill, disqualification scrub, and no phantom k:all."""
+    from miaoqia.domain_intelligence.application import projects
+    from miaoqia.kernel import ids, reqctx
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    src = "anhui-ggzy-construction"
+
+    def _mat(tpl, key, *, ntype, code, buyer, title, lots=None, contract=None, pub_at="2026-10-01T08:00:00Z"):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{src}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        if lots is not None:
+            f[0]["lots"] = lots
+        else:
+            f[0].pop("lots", None)
+        if contract is not None:
+            f[0]["contract"] = contract
+        else:
+            f[0].pop("contract", None)
+        rev = dataclasses.replace(tpl, id=ids.new("exr"), source_id=src, source_key=key, rights_tags=(f"public:{src}",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    # 1. Canonical lot keys ("01" + "标段一") + contract winner price/awarded_items backfill + award requirement block
+    _mat(
+        tender, "w18b-lot-t", ntype="tender", code="W18B-LOT-01", buyer="某大学", title="某大学科研仪器采购招标公告",
+        lots=[{"lot_key": "01", "name": {"value": "质谱仪包", "prov": prov}, "requirements": [{"id": ids.new("req"), "kind": "qualification", "text": {"value": "具备仪器销售资质", "prov": prov}}]}],
+    )
+    _mat(
+        award, "w18b-lot-a", ntype="award", code="W18B-LOT-01", buyer="某大学", title="某大学科研仪器采购中标公告",
+        pub_at="2026-10-15T08:00:00Z",
+        lots=[{
+            "lot_key": "标段一",
+            "name": {"value": "质谱仪包", "prov": prov},
+            "requirements": [{"id": ids.new("req"), "kind": "qualification", "text": {"value": "投标人不满足招标文件要求被否决", "prov": prov}}],
+            "bid_results": [{"id": ids.new("bdr"), "stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科学仪器有限公司", "prov": prov}}],
+        }],
+    )
+    _mat(
+        award, "w18b-lot-c", ntype="contract", code="W18B-LOT-01", buyer="某大学", title="某大学科研仪器采购合同公告",
+        pub_at="2026-10-25T08:00:00Z",
+        contract={
+            "id": ids.new("ctr"),
+            "supplier": {"name_raw": "甲科学仪器有限公司", "prov": prov},
+            "amount": {"value": "1980000", "currency": "CNY", "prov": prov},
+            "amount_kind": "total",
+            "amount_kind_prov": prov,
+            "items": [{"name": {"value": "高分辨质谱仪", "prov": prov}, "brand": {"value": "赛默飞", "prov": prov}}],
+        },
+        lots=[{"lot_key": "1"}],
+    )
+    p = next(x for x in _projects(plane) if (x.get("project_code") or {}).get("value") == "W18B-LOT-01")
+    assert len(p["lots"]) == 1
+    lot = p["lots"][0]
+    assert len(lot["winners"]) == 1
+    assert lot["winners"][0]["price"]["value"] == "1980000"
+    assert lot["winners"][0]["awarded_items"][0]["brand"]["value"] == "赛默飞"
+    assert [r["text"]["value"] for r in lot["requirements"]] == ["具备仪器销售资质"]
+
+    # 2. All lots won + unconfirmed candidate notice must NOT spawn phantom k:all
+    m_t = {"id": "ntc_1", "notice_type": "tender", "title": {"value": "两包项目"}, "lots": [
+        {"lot_key": "1", "name": {"value": "包一"}},
+        {"lot_key": "2", "name": {"value": "包二"}},
+    ]}
+    m_a = {"id": "ntc_2", "notice_type": "award", "title": {"value": "两包中标"}, "lots": [
+        {"lot_key": "1", "name": {"value": "包一"}, "bid_results": [{"id": ids.new("bdr"), "stage": "award", "is_winner": True, "bidder": {"name_raw": "A公司"}}]},
+        {"lot_key": "2", "name": {"value": "包二"}, "bid_results": [{"id": ids.new("bdr"), "stage": "award", "is_winner": True, "bidder": {"name_raw": "B公司"}}]},
+    ]}
+    m_c = {"id": "ntc_3", "notice_type": "candidate", "title": {"value": "候选公示"}, "lots": [
+        {"lot_key": "1", "bid_results": [{"id": ids.new("bdr"), "stage": "candidate", "rank": 1, "bidder": {"name_raw": "C公司"}}]},
+    ]}
+    grouped, _, _ = projects._collect_group_project_lots([m_t, m_a, m_c], "pp_01M89W00000000000000000001", 1)
+    assert [l["lot_key"] for l in grouped] == ["1", "2"]
+
+
 
 
