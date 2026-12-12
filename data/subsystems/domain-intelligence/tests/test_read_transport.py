@@ -660,12 +660,14 @@ def test_org_dossier_and_lookup_routes_fail_closed_and_polish_fixes():
         assert [it["notice_id"] for it in cutoff_resp.payload["history_items"]] == [n1]
         assert cutoff_resp.payload["later_count"] == 1
 
-        # 6. Fix D: when all sources are admitted on a >=200 mention profile, use profile aggregates!
+        # 6. Wave 18A.4: statistics.award_count reconciles 1:1 with deduped won_history items (3 confirmed wins) while mention_count preserves >=200 aggregate.
         denied_sources.clear()
         facts_obj._fact_meta[n3_revoked]["dto"]["brands"] = ["Brand2"]
         stats_resp = get_dossier({"org_id": linked_id, "basis": basis, "section": "statistics"}, 10.0)
         assert stats_resp.payload["statistics"]["mention_count"] == 250
-        assert stats_resp.payload["statistics"]["award_count"] == 210
+        assert stats_resp.payload["statistics"]["award_count"] == 3
+        won_all = get_dossier({"org_id": linked_id, "basis": basis, "section": "won_history"}, 10.0)
+        assert stats_resp.payload["statistics"]["award_count"] == len(won_all.payload["history_items"])
         assert stats_resp.payload["aliases"] == ["高容量医械"]
 
         # 7. lookup_organizations excludes revoked-only profiles & strips denied source tags.
@@ -2455,6 +2457,75 @@ def test_wave17e_cross_portal_project_link_admission_in_get_fact_and_batch():
         r_batch_d = fn_batch_d({"basis": basis, "items": [{"fact_id": "ntc_00000000000000000000000001", "version": 1}]}, 10.0)
     assert "project_link" not in r_single_d.payload
     assert "project_links" not in r_batch_d.payload
+
+
+def test_wave18a4_lookup_statistics_won_history_exact_reconciliation():
+    """Wave 18A.4: lookup.award_count == statistics.award_count == len(won_history) across multi-lot, consortium, supplier & cluster dups."""
+    t0 = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc)
+    uscc = "914403001922038216"
+    name = "华为技术有限公司"
+    org_id = "org_01W18A4HWAWE10000000000001"
+    # Intentionally polluted materialized counts (e.g. 8 raw lot mentions, 0 consortium/supplier)
+    prof = _FakeOrgProfile(
+        profile_key=f"uscc:{uscc}",
+        identity_basis="uscc",
+        display_name=name,
+        name_norm=name,
+        uscc=uscc,
+        source_coverage="public_procurement_notice",
+        mention_count=10,
+        award_count=8,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id=org_id,
+    )
+    f_multi_lot = "ntc_01W18A40000000000000000001"
+    f_cons = "ntc_01W18A40000000000000000002"
+    f_sup = "ntc_01W18A40000000000000000003"
+    ev = "ev_01W18A40000000000000000001"
+    mentions = [
+        _FakeOrgMention(f_multi_lot, 1, "src-1", "winner", name, name, uscc, ev, f"/lots/{i}/bid_results/0/bidder", t0, t0)
+        for i in range(8)
+    ] + [
+        _FakeOrgMention(f_cons, 1, "src-1", "consortium_member", name, name, uscc, ev, "/lots/0/bid_results/0/consortium_members/0", t0, t0),
+        _FakeOrgMention(f_sup, 1, "src-1", "supplier", name, name, uscc, ev, "/contract/supplier", t0, t0),
+    ]
+
+    class _BatchReader(_FakeOrgProfiles):
+        def profiles_mentions_batch(self, profiles, *, allowed_sources, roles=None, deadline=None):
+            out = {}
+            for p in profiles:
+                ms = [m for m in self._mentions.get(p.profile_key, []) if m.source_id in allowed_sources]
+                if roles:
+                    ms = [m for m in ms if m.role in roles]
+                out[p.profile_key] = ms
+            return out
+
+    reader = _BatchReader([prof], {prof.profile_key: {"src-1"}}, {prof.profile_key: mentions}, {})
+    facts_obj = _OrgFacts({
+        f_multi_lot: {"source_id": "src-1", "recorded_at": t0, "dto": {"title": "8标段单项目中标", "notice_type": "award", "award_amount_cny": 8000000.0, "cluster_id": "pcl_m1"}},
+        f_cons: {"source_id": "src-1", "recorded_at": t0, "dto": {"title": "联合体项目中标", "notice_type": "award", "award_amount_cny": 5000000.0, "cluster_id": "pcl_c1"}},
+        f_sup: {"source_id": "src-1", "recorded_at": t0, "dto": {"title": "合同公告项目", "notice_type": "contract", "award_amount_cny": 3000000.0, "cluster_id": "pcl_s1"}},
+    })
+    handlers = routes(
+        facts_obj,
+        Evidence(),
+        admit=lambda op, inputs, deadline: (lambda rem: None),
+        evidence_groups=lambda ref, deadline: INPUTS,
+        org_profiles=reader,
+    )
+    lookup_orgs = handlers["/internal/v1/data/lookup-organizations"][1]
+    get_dossier = handlers["/internal/v1/data/get-organization-dossier"][1]
+    basis = {"view": "current", "recorded_cutoff": None}
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        lk = lookup_orgs({"query": "华为", "limit": 5}, 10.0).payload["items"][0]
+        won = get_dossier({"org_id": org_id, "basis": basis, "section": "won_history"}, 10.0).payload["history_items"]
+        st = get_dossier({"org_id": org_id, "basis": basis, "section": "statistics"}, 10.0).payload["statistics"]
+        # 1 cluster award (8 lot mentions collapse to 1) + 1 consortium + 1 supplier = 3 everywhere!
+        assert lk["award_count"] == st["award_count"] == len(won) == 3
+        assert lk["buyer_count"] == st["buyer_count"] == 0
 
 
 

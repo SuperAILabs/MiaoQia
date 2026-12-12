@@ -560,7 +560,8 @@ func serveAPI(ctx context.Context, log *slog.Logger, loaded []runtime.Module, en
 		}()
 		log.Info("监听", "addr", s.Addr)
 	}
-	for _, env := range envs {
+	for i, m := range loaded {
+		env := envs[i]
 		if warmup, ok := runtime.Lookup[func(context.Context) error](env.Bindings, publicSearchWarmupBinding); ok {
 			go func(w func(context.Context) error) {
 				wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -571,6 +572,17 @@ func serveAPI(ctx context.Context, log *slog.Logger, loaded []runtime.Module, en
 					log.Info("OpenSearch 预热完成")
 				}
 			}(warmup)
+		}
+		if (m.Name == "identity" || m.Name == "customer-context") && env.DB != nil && env.DB.Pool != nil {
+			go func(sub string, database *db.DB) {
+				wctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				if err := database.Pool.Ping(wctx); err != nil {
+					log.Warn("数据库连接池预热未就绪", "subsystem", sub, "error", err)
+				} else {
+					log.Info("数据库连接池预热完成", "subsystem", sub)
+				}
+			}(m.Name, env.DB)
 		}
 	}
 	select {

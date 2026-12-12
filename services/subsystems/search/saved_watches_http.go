@@ -19,9 +19,12 @@ type watchSecurity struct{}
 
 var _ searchcontract.SecurityHandler = watchSecurity{}
 
-func (watchSecurity) HandleBearer(ctx context.Context, _ searchcontract.OperationName, _ searchcontract.Bearer) (context.Context, error) {
+func (watchSecurity) HandleBearer(ctx context.Context, _ searchcontract.OperationName, t searchcontract.Bearer) (context.Context, error) {
 	if _, ok := reqctx.From(ctx); !ok {
 		return nil, reqctx.ErrMissing
+	}
+	if tok := strings.TrimSpace(t.Token); tok != "" {
+		ctx = withWatchBackfillAuth(ctx, "Bearer "+tok)
 	}
 	return ctx, nil
 }
@@ -52,11 +55,11 @@ func sanitizeWatchProtocolDetail(status int, err error) string {
 		case strings.Contains(cause, `"province"`):
 			hint = "（提示：请使用 region 或 regions）"
 		}
-		msg = "invalid watch query: " + cause + hint + "；query 可用字段：fact_types, regions, region, categories, category, exclude_categories, notice_types, notice_type, procurement_categories, procurement_category, query_text, text, kind, domain, stages, stage, project_stages, project_stage, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, brand, buyers, buyer, winners, winner, methods, method, tags, tag, min_amount_cny, max_amount_cny, min_budget_cny, max_budget_cny, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
+		msg = "invalid watch query: " + cause + hint + "；query 可用字段：fact_types, regions, region, categories, category, exclude_categories, notice_types, notice_type, procurement_categories, procurement_category, query_text, text, kind, domain, stages, stage, project_stages, project_stage, keywords_any, keywords_all, exclude_keywords, title_keywords, brands, brand, buyers, buyer, winners, winner, candidates, candidate, agencies, agency, project_owners, project_owner, single_source_suppliers, single_source_supplier, methods, method, exclude_methods, trading_systems, trading_system, evaluation_methods, evaluation_method, tags, tag, funding_source, requirement, sme_policy, identifier, project_id, min_amount_cny, max_amount_cny, min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny, from, before, published_from, published_to, deadline_from, deadline_before, deadline_to, doc_obtain_from, doc_obtain_before, doc_obtain_to, authorization_required, consortium_allowed, sme_reserved, exclude_sme_reserved, exclude_project_stages"
 	}
 	runes := []rune(msg)
-	if len(runes) > 768 {
-		return string(runes[:765]) + "..."
+	if len(runes) > 1536 {
+		return string(runes[:1533]) + "..."
 	}
 	return msg
 }
@@ -137,13 +140,24 @@ var knownWatchQueryFields = map[string]bool{
 	"notice_types": true, "notice_type": true,
 	"keywords_any": true, "keywords_all": true, "exclude_keywords": true, "title_keywords": true,
 	"brands": true, "brand": true, "buyers": true, "buyer": true, "winners": true, "winner": true,
+	"candidates": true, "candidate": true, "agencies": true, "agency": true,
+	"project_owners": true, "project_owner": true, "single_source_suppliers": true, "single_source_supplier": true,
 	"min_amount_cny": true, "max_amount_cny": true, "min_budget_cny": true, "max_budget_cny": true,
+	"min_max_price_cny": true, "max_max_price_cny": true, "min_award_cny": true, "max_award_cny": true,
 	"authorization_required": true,
 	"procurement_categories": true, "procurement_category": true, "exclude_project_stages": true,
 	"stages": true, "stage": true, "project_stages": true, "project_stage": true,
 	"query_text": true, "text": true, "kind": true, "domain": true,
+	"identifier": true, "project_id": true,
+	"funding_source": true, "requirement": true, "sme_policy": true,
 	"consortium_allowed": true, "sme_reserved": true, "exclude_sme_reserved": true,
-	"methods": true, "method": true, "tags": true, "tag": true,
+	"methods": true, "method": true, "exclude_methods": true,
+	"trading_systems": true, "trading_system": true,
+	"evaluation_methods": true, "evaluation_method": true,
+	"tags": true, "tag": true,
+	"from": true, "before": true, "published_from": true, "published_to": true,
+	"deadline_from": true, "deadline_before": true, "deadline_to": true,
+	"doc_obtain_from": true, "doc_obtain_before": true, "doc_obtain_to": true,
 }
 
 func watchPatchCanonicalField(key string) string {
@@ -162,18 +176,34 @@ func watchPatchCanonicalField(key string) string {
 		return "buyers"
 	case "winner":
 		return "winners"
+	case "candidate":
+		return "candidates"
+	case "agency":
+		return "agencies"
+	case "project_owner":
+		return "project_owners"
+	case "single_source_supplier":
+		return "single_source_suppliers"
 	case "method":
 		return "methods"
+	case "trading_system":
+		return "trading_systems"
+	case "evaluation_method":
+		return "evaluation_methods"
 	case "tag":
 		return "tags"
 	case "stage", "project_stage", "project_stages":
 		return "stages"
 	case "text":
 		return "query_text"
-	case "min_budget_cny":
-		return "min_amount_cny"
-	case "max_budget_cny":
-		return "max_amount_cny"
+	case "published_from":
+		return "from"
+	case "published_to":
+		return "before"
+	case "deadline_to":
+		return "deadline_before"
+	case "doc_obtain_to":
+		return "doc_obtain_before"
 	default:
 		return key
 	}
@@ -317,28 +347,86 @@ func queryFromContract(q searchcontract.SavedSearchWatchQuery) (savedWatchQuery,
 		Brands:                mergeWatchSliceAndSingle(q.Brands, q.Brand),
 		Buyers:                mergeWatchSliceAndSingle(q.Buyers, q.Buyer),
 		Winners:               mergeWatchSliceAndSingle(q.Winners, q.Winner),
+		Candidates:            mergeWatchSliceAndSingle(q.Candidates, q.Candidate),
+		Agencies:              mergeWatchSliceAndSingle(q.Agencies, q.Agency),
+		ProjectOwners:         mergeWatchSliceAndSingle(q.ProjectOwners, q.ProjectOwner),
+		SingleSourceSuppliers: mergeWatchSliceAndSingle(q.SingleSourceSuppliers, q.SingleSourceSupplier),
 		ProcurementCategories: mergeWatchSliceAndSingle(q.ProcurementCategories, q.ProcurementCategory),
 		ExcludeProjectStages:  q.ExcludeProjectStages,
 		Stages:                stages,
 		QueryText:             queryText,
 		Methods:               mergeWatchSliceAndSingle(q.Methods, q.Method),
+		ExcludeMethods:        q.ExcludeMethods,
+		TradingSystems:        mergeWatchSliceAndSingle(q.TradingSystems, q.TradingSystem),
+		EvaluationMethods:     mergeWatchSliceAndSingle(q.EvaluationMethods, q.EvaluationMethod),
+		FundingSource:         q.FundingSource.Or(""),
+		Requirement:           q.Requirement.Or(""),
+		SMEPolicy:             q.SmePolicy.Or(""),
+		Identifier:            q.Identifier.Or(""),
+		ProjectID:             q.ProjectID.Or(""),
 		Tags:                  mergeWatchSliceAndSingle(q.Tags, q.Tag),
 	}
 	if v, ok := q.MinAmountCny.Get(); ok {
-		if vb, okB := q.MinBudgetCny.Get(); okB && v != vb {
-			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_query", Detail: "min_amount_cny 与 min_budget_cny 取值冲突"}
-		}
 		out.MinAmountCNY = &v
-	} else if vb, okB := q.MinBudgetCny.Get(); okB {
-		out.MinAmountCNY = &vb
 	}
 	if v, ok := q.MaxAmountCny.Get(); ok {
-		if vb, okB := q.MaxBudgetCny.Get(); okB && v != vb {
-			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_query", Detail: "max_amount_cny 与 max_budget_cny 取值冲突"}
-		}
 		out.MaxAmountCNY = &v
-	} else if vb, okB := q.MaxBudgetCny.Get(); okB {
-		out.MaxAmountCNY = &vb
+	}
+	if v, ok := q.MinBudgetCny.Get(); ok {
+		out.MinBudgetCNY = &v
+	}
+	if v, ok := q.MaxBudgetCny.Get(); ok {
+		out.MaxBudgetCNY = &v
+	}
+	if v, ok := q.MinMaxPriceCny.Get(); ok {
+		out.MinMaxPriceCNY = &v
+	}
+	if v, ok := q.MaxMaxPriceCny.Get(); ok {
+		out.MaxMaxPriceCNY = &v
+	}
+	if v, ok := q.MinAwardCny.Get(); ok {
+		out.MinAwardCNY = &v
+	}
+	if v, ok := q.MaxAwardCny.Get(); ok {
+		out.MaxAwardCNY = &v
+	}
+	pickTimeAlias := func(primaryName string, primaryOpt searchcontract.OptDateTime, aliasName string, aliasOpt searchcontract.OptDateTime) (*time.Time, error) {
+		p, hasP := primaryOpt.Get()
+		if hasP {
+			p = p.UTC()
+			if a, hasA := aliasOpt.Get(); hasA && !p.Equal(a.UTC()) {
+				return nil, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_query", Detail: primaryName + " 与 " + aliasName + " 取值冲突"}
+			}
+			return &p, nil
+		}
+		if a, hasA := aliasOpt.Get(); hasA {
+			a = a.UTC()
+			return &a, nil
+		}
+		return nil, nil
+	}
+	var timeErr error
+	if out.From, timeErr = pickTimeAlias("from", q.From, "published_from", q.PublishedFrom); timeErr != nil {
+		return savedWatchQuery{}, timeErr
+	}
+	if out.Before, timeErr = pickTimeAlias("before", q.Before, "published_to", q.PublishedTo); timeErr != nil {
+		return savedWatchQuery{}, timeErr
+	}
+	out.DeadlineFrom = nil
+	if v, ok := q.DeadlineFrom.Get(); ok {
+		utc := v.UTC()
+		out.DeadlineFrom = &utc
+	}
+	if out.DeadlineBefore, timeErr = pickTimeAlias("deadline_before", q.DeadlineBefore, "deadline_to", q.DeadlineTo); timeErr != nil {
+		return savedWatchQuery{}, timeErr
+	}
+	out.DocObtainFrom = nil
+	if v, ok := q.DocObtainFrom.Get(); ok {
+		utc := v.UTC()
+		out.DocObtainFrom = &utc
+	}
+	if out.DocObtainBefore, timeErr = pickTimeAlias("doc_obtain_before", q.DocObtainBefore, "doc_obtain_to", q.DocObtainTo); timeErr != nil {
+		return savedWatchQuery{}, timeErr
 	}
 	if v, ok := q.AuthorizationRequired.Get(); ok {
 		out.AuthorizationRequired = &v
@@ -395,20 +483,78 @@ func queryToContract(q savedWatchQuery) searchcontract.SavedSearchWatchQuery {
 		Brands:                q.Brands,
 		Buyers:                q.Buyers,
 		Winners:               q.Winners,
+		Candidates:            q.Candidates,
+		Agencies:              q.Agencies,
+		ProjectOwners:         q.ProjectOwners,
+		SingleSourceSuppliers: q.SingleSourceSuppliers,
 		ProcurementCategories: q.ProcurementCategories,
 		ExcludeProjectStages:  q.ExcludeProjectStages,
 		Stages:                q.Stages,
 		Methods:               q.Methods,
+		ExcludeMethods:        q.ExcludeMethods,
+		TradingSystems:        q.TradingSystems,
+		EvaluationMethods:     q.EvaluationMethods,
 		Tags:                  q.Tags,
 	}
 	if q.QueryText != "" {
 		out.QueryText = searchcontract.NewOptString(q.QueryText)
+	}
+	if q.FundingSource != "" {
+		out.FundingSource = searchcontract.NewOptString(q.FundingSource)
+	}
+	if q.Requirement != "" {
+		out.Requirement = searchcontract.NewOptString(q.Requirement)
+	}
+	if q.SMEPolicy != "" {
+		out.SmePolicy = searchcontract.NewOptString(q.SMEPolicy)
+	}
+	if q.Identifier != "" {
+		out.Identifier = searchcontract.NewOptString(q.Identifier)
+	}
+	if q.ProjectID != "" {
+		out.ProjectID = searchcontract.NewOptString(q.ProjectID)
 	}
 	if q.MinAmountCNY != nil {
 		out.MinAmountCny = searchcontract.NewOptInt64(*q.MinAmountCNY)
 	}
 	if q.MaxAmountCNY != nil {
 		out.MaxAmountCny = searchcontract.NewOptInt64(*q.MaxAmountCNY)
+	}
+	if q.MinBudgetCNY != nil {
+		out.MinBudgetCny = searchcontract.NewOptInt64(*q.MinBudgetCNY)
+	}
+	if q.MaxBudgetCNY != nil {
+		out.MaxBudgetCny = searchcontract.NewOptInt64(*q.MaxBudgetCNY)
+	}
+	if q.MinMaxPriceCNY != nil {
+		out.MinMaxPriceCny = searchcontract.NewOptInt64(*q.MinMaxPriceCNY)
+	}
+	if q.MaxMaxPriceCNY != nil {
+		out.MaxMaxPriceCny = searchcontract.NewOptInt64(*q.MaxMaxPriceCNY)
+	}
+	if q.MinAwardCNY != nil {
+		out.MinAwardCny = searchcontract.NewOptInt64(*q.MinAwardCNY)
+	}
+	if q.MaxAwardCNY != nil {
+		out.MaxAwardCny = searchcontract.NewOptInt64(*q.MaxAwardCNY)
+	}
+	if q.From != nil {
+		out.From = searchcontract.NewOptDateTime(*q.From)
+	}
+	if q.Before != nil {
+		out.Before = searchcontract.NewOptDateTime(*q.Before)
+	}
+	if q.DeadlineFrom != nil {
+		out.DeadlineFrom = searchcontract.NewOptDateTime(*q.DeadlineFrom)
+	}
+	if q.DeadlineBefore != nil {
+		out.DeadlineBefore = searchcontract.NewOptDateTime(*q.DeadlineBefore)
+	}
+	if q.DocObtainFrom != nil {
+		out.DocObtainFrom = searchcontract.NewOptDateTime(*q.DocObtainFrom)
+	}
+	if q.DocObtainBefore != nil {
+		out.DocObtainBefore = searchcontract.NewOptDateTime(*q.DocObtainBefore)
 	}
 	if q.AuthorizationRequired != nil {
 		out.AuthorizationRequired = searchcontract.NewOptBool(*q.AuthorizationRequired)

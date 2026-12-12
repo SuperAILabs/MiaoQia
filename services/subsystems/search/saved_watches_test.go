@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	searchcontract "github.com/superailabs/miaoqia/services/contracts/apis/search"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
@@ -484,8 +489,40 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 	if w14.Status != searchcontract.SavedSearchWatchStatusPaused {
 		t.Fatalf("expected paused from enabled=false, got %s", w14.Status)
 	}
-	if w14.Query.QueryText.Or("") != "彩超" || len(w14.Query.Stages) != 2 || w14.Query.MinAmountCny.Or(0) != 100000 {
-		t.Fatalf("unexpected Wave14C canonicalized query: %+v", w14.Query)
+	if w14.Query.QueryText.Or("") != "彩超" || len(w14.Query.Stages) != 2 || w14.Query.MinBudgetCny.Or(0) != 100000 || w14.Query.MinAmountCny.Set {
+		t.Fatalf("unexpected Wave14C canonicalized query (expected dedicated min_budget_cny=100000): %+v", w14.Query)
+	}
+	// Independent min_amount_cny + min_budget_cny round-trip & independent PATCH clear
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name": "独立金额与预算范围",
+		"query": map[string]any{
+			"query_text":     "CT",
+			"min_amount_cny": 50000,
+			"min_budget_cny": 200000,
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for independent min_amount_cny + min_budget_cny, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var wBudget searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &wBudget); err != nil {
+		t.Fatal(err)
+	}
+	if wBudget.Query.MinAmountCny.Or(0) != 50000 || wBudget.Query.MinBudgetCny.Or(0) != 200000 {
+		t.Fatalf("expected min_amount_cny=50000 and min_budget_cny=200000, got %+v", wBudget.Query)
+	}
+	rec = doWatchHTTP(mux, ctxA, true, http.MethodPatch, "/v1/search/watches/"+wBudget.ID, map[string]any{
+		"query": map[string]any{"min_budget_cny": nil},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing min_budget_cny, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var wBudgetClr searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &wBudgetClr); err != nil {
+		t.Fatal(err)
+	}
+	if wBudgetClr.Query.MinBudgetCny.Set || wBudgetClr.Query.MinAmountCny.Or(0) != 50000 {
+		t.Fatalf("expected min_budget_cny cleared and min_amount_cny=50000 preserved, got %+v", wBudgetClr.Query)
 	}
 
 	// PATCH enabled: true -> active, plus text=null clear and sort/group_by acceptance
@@ -578,6 +615,229 @@ func TestSavedSearchWatchesHTTPCRUDHitsAndRLS(t *testing.T) {
 		}
 		if tc.wantMinAmt > 0 && upd.Query.MinAmountCny.Value != tc.wantMinAmt {
 			t.Fatalf("%s min_amount_cny=%d want %d", tc.name, upd.Query.MinAmountCny.Value, tc.wantMinAmt)
+		}
+	}
+}
+
+func TestWave18A6aAllSearchPresetsAcceptedByWatchAPI(t *testing.T) {
+	rawYAML, err := os.ReadFile(filepath.Join("..", "..", "..", "packs", "application_domains", "tendering", "search_presets.yaml"))
+	if err != nil {
+		t.Fatalf("read search_presets.yaml: %v", err)
+	}
+	var doc struct {
+		SearchPresets struct {
+			Items []struct {
+				ID            string         `yaml:"id"`
+				Name          string         `yaml:"name"`
+				Sort          string         `yaml:"sort"`
+				GroupBy       string         `yaml:"group_by"`
+				Query         map[string]any `yaml:"query"`
+				RequiredSlots []string       `yaml:"required_slots"`
+				TimeWindows   map[string]int `yaml:"time_windows"`
+			} `yaml:"items"`
+		} `yaml:"search_presets"`
+	}
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		t.Fatalf("unmarshal search_presets.yaml: %v", err)
+	}
+	if len(doc.SearchPresets.Items) != 12 {
+		t.Fatalf("expected 12 presets in search_presets.yaml, got %d", len(doc.SearchPresets.Items))
+	}
+
+	_, _, _, handle := setupSearchTestDB(t)
+	mux := mountSearchRoutesForScope(&runtime.Env{DataScope: "tenant", Cell: "cell-01", DB: handle})
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Cell:      "cell-01",
+		Tenant:    "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX3",
+		Principal: reqctx.Principal{Kind: "user", ID: "usr_preset"},
+	})
+
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	slotFill := map[string]any{
+		"winner":      "华为",
+		"text":        "超声",
+		"requirement": "三级甲等",
+	}
+
+	for _, item := range doc.SearchPresets.Items {
+		query := make(map[string]any, len(item.Query)+len(item.RequiredSlots)+len(item.TimeWindows))
+		for k, v := range item.Query {
+			query[k] = v
+		}
+		for _, slot := range item.RequiredSlots {
+			v, ok := slotFill[slot]
+			if !ok {
+				t.Fatalf("preset %s missing test fill for required_slot %q", item.ID, slot)
+			}
+			query[slot] = v
+		}
+		for wk, offsetDays := range item.TimeWindows {
+			ts := now.AddDate(0, 0, offsetDays).Format(time.RFC3339)
+			switch wk {
+			case "from_offset_days":
+				query["from"] = ts
+			case "before_offset_days":
+				query["before"] = ts
+			case "deadline_from_offset_days":
+				query["deadline_from"] = ts
+			case "deadline_before_offset_days":
+				query["deadline_before"] = ts
+			case "doc_obtain_from_offset_days":
+				query["doc_obtain_from"] = ts
+			case "doc_obtain_before_offset_days":
+				query["doc_obtain_before"] = ts
+			default:
+				t.Fatalf("preset %s unexpected time_window key %q", item.ID, wk)
+			}
+		}
+
+		body := map[string]any{
+			"name":  "预设_" + item.ID,
+			"query": query,
+		}
+		if item.Sort != "" {
+			body["sort"] = item.Sort
+		}
+		if item.GroupBy != "" {
+			body["group_by"] = item.GroupBy
+		}
+		rec := doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("preset %s rejected by POST /v1/search/watches: status=%d body=%s", item.ID, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
+	_, _, _, handle := setupSearchTestDB(t)
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Cell:      "cell-01",
+		Tenant:    "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX4",
+		Principal: reqctx.Principal{Kind: "user", ID: "usr_backfill"},
+	})
+
+	var calls atomic.Int32
+	var gotAuth atomic.Value
+	var serverMode atomic.Int32 // 0=ok, 1=503, 2=slow
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		gotAuth.Store(r.Header.Get("Authorization"))
+		switch serverMode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case 2:
+			time.Sleep(250 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"hits":[]}`))
+			return
+		}
+		var reqBody map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Fatalf("decode backfill search payload: %v", err)
+		}
+		q, _ := reqBody["query"].(map[string]any)
+		if q["kind"] != "notice" || q["domain"] != "INF-PROC" {
+			t.Fatalf("unexpected backfill search query: %+v", q)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"hits": [
+				{
+					"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01W18ABACKFILL0000000001", "version": "3"},
+					"title": "某人民医院彩超采购招标公告",
+					"region": "440100",
+					"buyer": "广州市第一人民医院",
+					"notice_type": "tender",
+					"project_id": "pp_01W18ABACKFILL00000000001",
+					"winners": [],
+					"budget_cny": 1800000,
+					"decision_brief": "预算180万元",
+					"published_at": "2026-06-01T08:00:00Z"
+				}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	backfiller := newHTTPWatchBackfiller(srv.URL+"/v1/search", srv.Client(), nil)
+	backfiller.timeout = 80 * time.Millisecond
+
+	svc := newSavedWatchService(handle, withWatchBackfiller(backfiller))
+	contractSrv, err := searchcontract.NewServer(
+		&watchServer{svc: svc},
+		watchSecurity{},
+		searchcontract.WithErrorHandler(writeWatchProtocolError),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, pattern := range savedWatchRoutes {
+		mux.Handle(pattern, contractSrv)
+	}
+
+	// 1. Active watch creation populates backfill hit immediately and forwards Bearer token
+	rec := doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "同步回填测试",
+		"query": map[string]any{"query_text": "彩超", "regions": []string{"440100"}},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create active watch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if calls.Load() != 1 || gotAuth.Load() != "Bearer test-token" {
+		t.Fatalf("expected 1 backfill call with Bearer token, got calls=%d auth=%v", calls.Load(), gotAuth.Load())
+	}
+	var created searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	hitsRec := doWatchHTTP(mux, ctx, true, http.MethodGet, "/v1/search/watches/"+created.ID+"/hits", nil)
+	if hitsRec.Code != http.StatusOK {
+		t.Fatalf("list hits failed: %d %s", hitsRec.Code, hitsRec.Body.String())
+	}
+	var hitPage searchcontract.SavedSearchWatchHitPage
+	if err := json.Unmarshal(hitsRec.Body.Bytes(), &hitPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(hitPage.Hits) != 1 || hitPage.Hits[0].FactID != "ntc_01W18ABACKFILL0000000001" || hitPage.Hits[0].FactVersion != 3 {
+		t.Fatalf("expected 1 backfilled hit immediately after Create, got %+v", hitPage.Hits)
+	}
+
+	// 2. Paused watch must NOT call backfiller
+	rec = doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":   "暂停订阅不回填",
+		"status": "paused",
+		"query":  map[string]any{"query_text": "MRI"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create paused watch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected paused watch not to trigger backfill, calls=%d", calls.Load())
+	}
+
+	// 3. Multi-value singular-only public search filter (buyers len > 1) skips synchronous backfill cleanly
+	rec = doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "多采购人跳过回填",
+		"query": map[string]any{"buyers": []string{"广州市第一人民医院", "中山大学附属第一医院"}},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create multi-buyer watch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected multi-value buyers watch to skip backfill instead of weakening to keywords_any, calls=%d", calls.Load())
+	}
+
+	// 4. Slow/failing backfill must fail-open and still return 201 Created
+	for _, mode := range []int32{1, 2} {
+		serverMode.Store(mode)
+		rec = doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", map[string]any{
+			"name":  fmt.Sprintf("失败降级_%d", mode),
+			"query": map[string]any{"query_text": "DR"},
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("backfill failure mode=%d should fail-open 201, got %d %s", mode, rec.Code, rec.Body.String())
 		}
 	}
 }

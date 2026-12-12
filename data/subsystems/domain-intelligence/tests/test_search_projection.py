@@ -2966,4 +2966,122 @@ def test_wave17c2_brand_entries_3_tier_attribution_and_caps():
     assert m4["brand_entries"] == [{"brand": "华为", "attribution_basis": "equal_split"}]
 
 
+def test_wave18a3_brand_entries_single_lot_and_coverage_guards():
+    """Wave 18A.3: single-lot notices and <85% partial prices must fall back to equal_split, and full >=85% maps conserve total."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    # 1. Single-lot budget_cny with partial lot.items brand + title brands -> equal_split 1/3 each (never 100%/0%/0%)
+    single_lot_budget = {
+        "id": "ntc_01W18A30000000000000000001",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某医院联影CT与飞利浦DR及迈瑞监护仪采购招标公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "budget": {"value": "30000000", "currency": "CNY"},
+        "lots": [{
+            "lot_key": "1",
+            "budget": {"value": "30000000", "currency": "CNY"},
+            "items": [{"name": {"value": "迈瑞监护仪"}, "brand_required": {"value": "迈瑞"}}],
+        }],
+    }
+    m1 = extract_search_metadata_fields(single_lot_budget)
+    by_b1 = {e["brand"]: e for e in m1["brand_entries"]}
+    assert set(by_b1) == {"联影", "飞利浦", "迈瑞"}
+    for b in ("联影", "飞利浦", "迈瑞"):
+        assert by_b1[b]["attribution_basis"] == "equal_split"
+        assert by_b1[b]["budget_cny"] == 10000000.0
+
+    # 2. Single-lot single-winner award with partial awarded_items -> equal_split 1/2 each
+    single_lot_award = {
+        "id": "ntc_01W18A30000000000000000002",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某院联影及GE影像设备采购中标公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "award_amount": {"value": "12000000", "currency": "CNY"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "price": {"value": "12000000", "currency": "CNY"},
+                "bidder": {"name_raw": "代理商甲有限公司"},
+                "awarded_items": [{"name": {"value": "联影CT"}, "brand": {"value": "联影"}}],
+            }],
+        }],
+    }
+    m2 = extract_search_metadata_fields(single_lot_award)
+    by_b2 = {e["brand"]: e for e in m2["brand_entries"]}
+    assert by_b2["联影"]["attribution_basis"] == "equal_split"
+    assert by_b2["联影"]["award_amount_cny"] == 6000000.0
+    assert by_b2["GE"]["award_amount_cny"] == 6000000.0
+
+    # 3. Tiny accessory unit_price (<85% total) must NOT dump 99% residual onto uncovered brand
+    tiny_item_fact = {
+        "id": "ntc_01W18A30000000000000000003",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "华为及新华三网络设备采购中标公告"},
+        "award_amount": {"value": "10000000", "currency": "CNY"},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "集成商有限公司"},
+                "awarded_items": [{
+                    "name": {"value": "华为光模块"},
+                    "brand": {"value": "华为"},
+                    "quantity": {"value": "10"},
+                    "unit_price": {"value": "500", "currency": "CNY"},
+                }],
+            }],
+        }],
+    }
+    m3 = extract_search_metadata_fields(tiny_item_fact)
+    by_b3 = {e["brand"]: e for e in m3["brand_entries"]}
+    assert by_b3["华为"]["attribution_basis"] == "equal_split"
+    assert by_b3["华为"]["award_amount_cny"] == 5000000.0
+    assert by_b3["新华三"]["award_amount_cny"] == 5000000.0
+
+    # 4. 90% coverage across all covered brands scales proportionally so sum == total (10,000,000)
+    scaled_fact = {
+        "id": "ntc_01W18A30000000000000000004",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "医疗设备分包中标公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "award_amount": {"value": "10000000", "currency": "CNY"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "6000000", "currency": "CNY"},
+                    "bidder": {"name_raw": "经销商A有限公司"},
+                    "awarded_items": [{"name": {"value": "联影CT"}, "brand": {"value": "联影"}}],
+                }],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "3000000", "currency": "CNY"},
+                    "bidder": {"name_raw": "经销商B有限公司"},
+                    "awarded_items": [{"name": {"value": "GE彩超"}, "brand": {"value": "GE"}}],
+                }],
+            },
+        ],
+    }
+    m4 = extract_search_metadata_fields(scaled_fact)
+    total_aw = sum(e["award_amount_cny"] for e in m4["brand_entries"])
+    assert abs(total_aw - 10000000.0) <= 0.02
+    assert m4["brand_entries"][0]["attribution_basis"] == "bid_result"
+
+
 

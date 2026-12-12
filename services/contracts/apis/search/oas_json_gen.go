@@ -8687,6 +8687,46 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Candidates != nil {
+			e.FieldStart("candidates")
+			e.ArrStart()
+			for _, elem := range s.Candidates {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Agencies != nil {
+			e.FieldStart("agencies")
+			e.ArrStart()
+			for _, elem := range s.Agencies {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ProjectOwners != nil {
+			e.FieldStart("project_owners")
+			e.ArrStart()
+			for _, elem := range s.ProjectOwners {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.SingleSourceSuppliers != nil {
+			e.FieldStart("single_source_suppliers")
+			e.ArrStart()
+			for _, elem := range s.SingleSourceSuppliers {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.MinAmountCny.Set {
 			e.FieldStart("min_amount_cny")
 			s.MinAmountCny.Encode(e)
@@ -8781,6 +8821,18 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Identifier.Set {
+			e.FieldStart("identifier")
+			s.Identifier.Encode(e)
+		}
+	}
+	{
+		if s.ProjectID.Set {
+			e.FieldStart("project_id")
+			s.ProjectID.Encode(e)
+		}
+	}
+	{
 		if s.MinBudgetCny.Set {
 			e.FieldStart("min_budget_cny")
 			s.MinBudgetCny.Encode(e)
@@ -8790,6 +8842,30 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		if s.MaxBudgetCny.Set {
 			e.FieldStart("max_budget_cny")
 			s.MaxBudgetCny.Encode(e)
+		}
+	}
+	{
+		if s.MinMaxPriceCny.Set {
+			e.FieldStart("min_max_price_cny")
+			s.MinMaxPriceCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxMaxPriceCny.Set {
+			e.FieldStart("max_max_price_cny")
+			s.MaxMaxPriceCny.Encode(e)
+		}
+	}
+	{
+		if s.MinAwardCny.Set {
+			e.FieldStart("min_award_cny")
+			s.MinAwardCny.Encode(e)
+		}
+	}
+	{
+		if s.MaxAwardCny.Set {
+			e.FieldStart("max_award_cny")
+			s.MaxAwardCny.Encode(e)
 		}
 	}
 	{
@@ -8831,6 +8907,48 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ExcludeMethods != nil {
+			e.FieldStart("exclude_methods")
+			e.ArrStart()
+			for _, elem := range s.ExcludeMethods {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.TradingSystems != nil {
+			e.FieldStart("trading_systems")
+			e.ArrStart()
+			for _, elem := range s.TradingSystems {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.TradingSystem.Set {
+			e.FieldStart("trading_system")
+			s.TradingSystem.Encode(e)
+		}
+	}
+	{
+		if s.EvaluationMethods != nil {
+			e.FieldStart("evaluation_methods")
+			e.ArrStart()
+			for _, elem := range s.EvaluationMethods {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.EvaluationMethod.Set {
+			e.FieldStart("evaluation_method")
+			s.EvaluationMethod.Encode(e)
+		}
+	}
+	{
 		if s.Tags != nil {
 			e.FieldStart("tags")
 			e.ArrStart()
@@ -8838,6 +8956,84 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 				e.Str(elem)
 			}
 			e.ArrEnd()
+		}
+	}
+	{
+		if s.FundingSource.Set {
+			e.FieldStart("funding_source")
+			s.FundingSource.Encode(e)
+		}
+	}
+	{
+		if s.Requirement.Set {
+			e.FieldStart("requirement")
+			s.Requirement.Encode(e)
+		}
+	}
+	{
+		if s.SmePolicy.Set {
+			e.FieldStart("sme_policy")
+			s.SmePolicy.Encode(e)
+		}
+	}
+	{
+		if s.From.Set {
+			e.FieldStart("from")
+			s.From.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.Before.Set {
+			e.FieldStart("before")
+			s.Before.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.PublishedFrom.Set {
+			e.FieldStart("published_from")
+			s.PublishedFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.PublishedTo.Set {
+			e.FieldStart("published_to")
+			s.PublishedTo.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DeadlineFrom.Set {
+			e.FieldStart("deadline_from")
+			s.DeadlineFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DeadlineBefore.Set {
+			e.FieldStart("deadline_before")
+			s.DeadlineBefore.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DeadlineTo.Set {
+			e.FieldStart("deadline_to")
+			s.DeadlineTo.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainFrom.Set {
+			e.FieldStart("doc_obtain_from")
+			s.DocObtainFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainBefore.Set {
+			e.FieldStart("doc_obtain_before")
+			s.DocObtainBefore.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DocObtainTo.Set {
+			e.FieldStart("doc_obtain_to")
+			s.DocObtainTo.Encode(e, json.EncodeDateTime)
 		}
 	}
 	{
@@ -8883,6 +9079,30 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Candidate.Set {
+			e.FieldStart("candidate")
+			s.Candidate.Encode(e)
+		}
+	}
+	{
+		if s.Agency.Set {
+			e.FieldStart("agency")
+			s.Agency.Encode(e)
+		}
+	}
+	{
+		if s.ProjectOwner.Set {
+			e.FieldStart("project_owner")
+			s.ProjectOwner.Encode(e)
+		}
+	}
+	{
+		if s.SingleSourceSupplier.Set {
+			e.FieldStart("single_source_supplier")
+			s.SingleSourceSupplier.Encode(e)
+		}
+	}
+	{
 		if s.Method.Set {
 			e.FieldStart("method")
 			s.Method.Encode(e)
@@ -8896,7 +9116,7 @@ func (s *SavedSearchWatchQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSavedSearchWatchQuery = [41]string{
+var jsonFieldsNameOfSavedSearchWatchQuery = [73]string{
 	0:  "fact_types",
 	1:  "regions",
 	2:  "categories",
@@ -8908,36 +9128,68 @@ var jsonFieldsNameOfSavedSearchWatchQuery = [41]string{
 	8:  "brands",
 	9:  "buyers",
 	10: "winners",
-	11: "min_amount_cny",
-	12: "max_amount_cny",
-	13: "authorization_required",
-	14: "procurement_categories",
-	15: "exclude_project_stages",
-	16: "stages",
-	17: "stage",
-	18: "project_stages",
-	19: "project_stage",
-	20: "query_text",
-	21: "text",
-	22: "kind",
-	23: "domain",
-	24: "min_budget_cny",
-	25: "max_budget_cny",
-	26: "consortium_allowed",
-	27: "sme_reserved",
-	28: "exclude_sme_reserved",
-	29: "title_keywords",
-	30: "methods",
-	31: "tags",
-	32: "region",
-	33: "category",
-	34: "notice_type",
-	35: "procurement_category",
-	36: "brand",
-	37: "buyer",
-	38: "winner",
-	39: "method",
-	40: "tag",
+	11: "candidates",
+	12: "agencies",
+	13: "project_owners",
+	14: "single_source_suppliers",
+	15: "min_amount_cny",
+	16: "max_amount_cny",
+	17: "authorization_required",
+	18: "procurement_categories",
+	19: "exclude_project_stages",
+	20: "stages",
+	21: "stage",
+	22: "project_stages",
+	23: "project_stage",
+	24: "query_text",
+	25: "text",
+	26: "kind",
+	27: "domain",
+	28: "identifier",
+	29: "project_id",
+	30: "min_budget_cny",
+	31: "max_budget_cny",
+	32: "min_max_price_cny",
+	33: "max_max_price_cny",
+	34: "min_award_cny",
+	35: "max_award_cny",
+	36: "consortium_allowed",
+	37: "sme_reserved",
+	38: "exclude_sme_reserved",
+	39: "title_keywords",
+	40: "methods",
+	41: "exclude_methods",
+	42: "trading_systems",
+	43: "trading_system",
+	44: "evaluation_methods",
+	45: "evaluation_method",
+	46: "tags",
+	47: "funding_source",
+	48: "requirement",
+	49: "sme_policy",
+	50: "from",
+	51: "before",
+	52: "published_from",
+	53: "published_to",
+	54: "deadline_from",
+	55: "deadline_before",
+	56: "deadline_to",
+	57: "doc_obtain_from",
+	58: "doc_obtain_before",
+	59: "doc_obtain_to",
+	60: "region",
+	61: "category",
+	62: "notice_type",
+	63: "procurement_category",
+	64: "brand",
+	65: "buyer",
+	66: "winner",
+	67: "candidate",
+	68: "agency",
+	69: "project_owner",
+	70: "single_source_supplier",
+	71: "method",
+	72: "tag",
 }
 
 // Decode decodes SavedSearchWatchQuery from json.
@@ -9157,6 +9409,82 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winners\"")
 			}
+		case "candidates":
+			if err := func() error {
+				s.Candidates = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Candidates = append(s.Candidates, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"candidates\"")
+			}
+		case "agencies":
+			if err := func() error {
+				s.Agencies = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Agencies = append(s.Agencies, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agencies\"")
+			}
+		case "project_owners":
+			if err := func() error {
+				s.ProjectOwners = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ProjectOwners = append(s.ProjectOwners, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_owners\"")
+			}
+		case "single_source_suppliers":
+			if err := func() error {
+				s.SingleSourceSuppliers = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.SingleSourceSuppliers = append(s.SingleSourceSuppliers, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"single_source_suppliers\"")
+			}
 		case "min_amount_cny":
 			if err := func() error {
 				s.MinAmountCny.Reset()
@@ -9323,6 +9651,26 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"domain\"")
 			}
+		case "identifier":
+			if err := func() error {
+				s.Identifier.Reset()
+				if err := s.Identifier.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"identifier\"")
+			}
+		case "project_id":
+			if err := func() error {
+				s.ProjectID.Reset()
+				if err := s.ProjectID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_id\"")
+			}
 		case "min_budget_cny":
 			if err := func() error {
 				s.MinBudgetCny.Reset()
@@ -9342,6 +9690,46 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"max_budget_cny\"")
+			}
+		case "min_max_price_cny":
+			if err := func() error {
+				s.MinMaxPriceCny.Reset()
+				if err := s.MinMaxPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_max_price_cny\"")
+			}
+		case "max_max_price_cny":
+			if err := func() error {
+				s.MaxMaxPriceCny.Reset()
+				if err := s.MaxMaxPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_max_price_cny\"")
+			}
+		case "min_award_cny":
+			if err := func() error {
+				s.MinAwardCny.Reset()
+				if err := s.MinAwardCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_award_cny\"")
+			}
+		case "max_award_cny":
+			if err := func() error {
+				s.MaxAwardCny.Reset()
+				if err := s.MaxAwardCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_award_cny\"")
 			}
 		case "consortium_allowed":
 			if err := func() error {
@@ -9411,6 +9799,83 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"methods\"")
 			}
+		case "exclude_methods":
+			if err := func() error {
+				s.ExcludeMethods = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.ExcludeMethods = append(s.ExcludeMethods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"exclude_methods\"")
+			}
+		case "trading_systems":
+			if err := func() error {
+				s.TradingSystems = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.TradingSystems = append(s.TradingSystems, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"trading_systems\"")
+			}
+		case "trading_system":
+			if err := func() error {
+				s.TradingSystem.Reset()
+				if err := s.TradingSystem.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"trading_system\"")
+			}
+		case "evaluation_methods":
+			if err := func() error {
+				s.EvaluationMethods = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.EvaluationMethods = append(s.EvaluationMethods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evaluation_methods\"")
+			}
+		case "evaluation_method":
+			if err := func() error {
+				s.EvaluationMethod.Reset()
+				if err := s.EvaluationMethod.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evaluation_method\"")
+			}
 		case "tags":
 			if err := func() error {
 				s.Tags = make([]string, 0)
@@ -9429,6 +9894,136 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"tags\"")
+			}
+		case "funding_source":
+			if err := func() error {
+				s.FundingSource.Reset()
+				if err := s.FundingSource.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"funding_source\"")
+			}
+		case "requirement":
+			if err := func() error {
+				s.Requirement.Reset()
+				if err := s.Requirement.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"requirement\"")
+			}
+		case "sme_policy":
+			if err := func() error {
+				s.SmePolicy.Reset()
+				if err := s.SmePolicy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sme_policy\"")
+			}
+		case "from":
+			if err := func() error {
+				s.From.Reset()
+				if err := s.From.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"from\"")
+			}
+		case "before":
+			if err := func() error {
+				s.Before.Reset()
+				if err := s.Before.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"before\"")
+			}
+		case "published_from":
+			if err := func() error {
+				s.PublishedFrom.Reset()
+				if err := s.PublishedFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"published_from\"")
+			}
+		case "published_to":
+			if err := func() error {
+				s.PublishedTo.Reset()
+				if err := s.PublishedTo.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"published_to\"")
+			}
+		case "deadline_from":
+			if err := func() error {
+				s.DeadlineFrom.Reset()
+				if err := s.DeadlineFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deadline_from\"")
+			}
+		case "deadline_before":
+			if err := func() error {
+				s.DeadlineBefore.Reset()
+				if err := s.DeadlineBefore.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deadline_before\"")
+			}
+		case "deadline_to":
+			if err := func() error {
+				s.DeadlineTo.Reset()
+				if err := s.DeadlineTo.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deadline_to\"")
+			}
+		case "doc_obtain_from":
+			if err := func() error {
+				s.DocObtainFrom.Reset()
+				if err := s.DocObtainFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_from\"")
+			}
+		case "doc_obtain_before":
+			if err := func() error {
+				s.DocObtainBefore.Reset()
+				if err := s.DocObtainBefore.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_before\"")
+			}
+		case "doc_obtain_to":
+			if err := func() error {
+				s.DocObtainTo.Reset()
+				if err := s.DocObtainTo.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"doc_obtain_to\"")
 			}
 		case "region":
 			if err := func() error {
@@ -9499,6 +10094,46 @@ func (s *SavedSearchWatchQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winner\"")
+			}
+		case "candidate":
+			if err := func() error {
+				s.Candidate.Reset()
+				if err := s.Candidate.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"candidate\"")
+			}
+		case "agency":
+			if err := func() error {
+				s.Agency.Reset()
+				if err := s.Agency.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agency\"")
+			}
+		case "project_owner":
+			if err := func() error {
+				s.ProjectOwner.Reset()
+				if err := s.ProjectOwner.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_owner\"")
+			}
+		case "single_source_supplier":
+			if err := func() error {
+				s.SingleSourceSupplier.Reset()
+				if err := s.SingleSourceSupplier.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"single_source_supplier\"")
 			}
 		case "method":
 			if err := func() error {

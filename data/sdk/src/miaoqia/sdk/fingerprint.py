@@ -350,6 +350,30 @@ def _normalize_lot_num(raw: str) -> str:
     return s
 
 
+def extract_explicit_lot_key(title: str | None, code_norm: str | None = None, lot_name: str | None = None) -> str | None:
+    """Extract an unambiguous single-lot segment/code key without falling back to XM project codes."""
+    texts = [s for s in (title, lot_name) if isinstance(s, str) and s.strip()]
+    seg_hits: set[str] = set()
+    for text in texts:
+        for pat in _LOT_SEG_PATTERNS:
+            for match in pat.finditer(text):
+                seg_hits.add(f"seg:{_normalize_lot_num(match.group(1))}")
+    if len(seg_hits) == 1:
+        return next(iter(seg_hits))
+
+    code_upper = _canon.to_halfwidth_ascii(code_norm).upper() if code_norm else ""
+    alnum_hits: set[str] = set()
+    for text in texts:
+        t = _canon.to_halfwidth_ascii(text).upper()
+        for m in ALPHANUM_LOT_CODE_RE.finditer(t):
+            if code_upper and m.group(1) == code_upper:
+                continue
+            alnum_hits.add(m.group(1))
+    if len(alnum_hits) == 1:
+        return f"code:{next(iter(alnum_hits))}"
+    return None
+
+
 def extract_subproject_or_lot_token(code_norm: str | None, title: str | None) -> str | None:
     """Extract subproject token (XM007) or unambiguous lot/phase discriminator to prevent cross-lot over-merging."""
     if code_norm and (sub_m := _SUBPROJECT_CODE_RE.search(code_norm)):
@@ -508,6 +532,7 @@ __all__ = [
     "body_fingerprint_from_notice",
     "classify_project_scope",
     "dice_3gram",
+    "extract_explicit_lot_key",
     "extract_subproject_or_lot_token",
     "is_junk_core_title",
     "is_junk_project_code",

@@ -525,11 +525,17 @@ class Projection:
                     SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
                            k.notice_type, k.completeness_score, k.source_tier,
                            k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
+                           k.subproject_token, k.code_norm,
                            dv.content->'title'->>'value' AS member_title,
-                           dv.content->'acceptance'->>'result' AS acceptance_result
+                           dv.content->'acceptance'->>'result' AS acceptance_result,
+                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
+                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
+                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
+                           COALESCE(cur.award_amount_cny, cur.budget_cny) AS effective_amount_cny
                     FROM target_clusters tc
                     JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
                     JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
                     JOIN dom_facts df ON df.id = m.fact_id
                     JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
                     WHERE dv.content->>'classification' = 'public'
@@ -542,7 +548,7 @@ class Projection:
                 rec = dict(cr)
                 rec["project_stage"] = derive_fallback_project_stage({
                     "notice_type": rec.get("notice_type"),
-                    "title": {"value": rec.pop("member_title", None) or ""},
+                    "title": {"value": rec.get("member_title") or ""},
                     "acceptance": {"result": rec.pop("acceptance_result", None)},
                 })
                 cid = rec["cluster_id"]

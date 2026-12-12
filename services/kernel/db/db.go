@@ -40,11 +40,17 @@ type PoolOptions struct {
 
 // DefaultPoolOptions returns tiered connection pool bounds for a subsystem.
 func DefaultPoolOptions(subsystem string) PoolOptions {
-	var maxConns int32
+	var maxConns, minConns int32
 	switch subsystem {
-	case "acquisition", "evidence", "domain-intelligence", "detection", "channels", "identity":
+	case "identity":
 		maxConns = 8
-	case "customer-context", "pursuit", "learning", "search", "entity-graph", "research", "assessment":
+		minConns = 1
+	case "acquisition", "evidence", "domain-intelligence", "detection", "channels":
+		maxConns = 8
+	case "customer-context":
+		maxConns = 4
+		minConns = 1
+	case "pursuit", "learning", "search", "entity-graph", "research", "assessment":
 		maxConns = 4
 	case "commerce", "governance", "operations", "gateway", "ai-platform":
 		maxConns = 2
@@ -53,6 +59,7 @@ func DefaultPoolOptions(subsystem string) PoolOptions {
 	}
 	return PoolOptions{
 		MaxConns:        maxConns,
+		MinConns:        minConns,
 		MaxConnIdleTime: DefaultMaxConnIdleTime,
 		MaxConnLifetime: DefaultMaxConnLifetime,
 	}

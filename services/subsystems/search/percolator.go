@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/superailabs/miaoqia/services/kernel/db"
@@ -77,7 +78,67 @@ func normalizeWatchQuery(query api.WatchQuery) (api.WatchQuery, error) {
 		}
 	}
 	query.Methods = cleanStringSlice(query.Methods)
+	query.ExcludeMethods = cleanStringSlice(query.ExcludeMethods)
+	query.TradingSystems = cleanStringSlice(query.TradingSystems)
+	query.EvaluationMethods = cleanStringSlice(query.EvaluationMethods)
+	query.Candidates = cleanStringSlice(query.Candidates)
+	query.Agencies = cleanStringSlice(query.Agencies)
+	query.ProjectOwners = cleanStringSlice(query.ProjectOwners)
+	query.SingleSourceSuppliers = cleanStringSlice(query.SingleSourceSuppliers)
+	query.FundingSource = strings.TrimSpace(query.FundingSource)
+	query.Requirement = strings.TrimSpace(query.Requirement)
+	query.SMEPolicy = strings.TrimSpace(query.SMEPolicy)
+	query.Identifier = strings.TrimSpace(query.Identifier)
+	query.ProjectID = strings.TrimSpace(query.ProjectID)
 	query.Tags = cleanStringSlice(query.Tags)
+	for _, bound := range []struct {
+		name string
+		minP **int64
+		maxP **int64
+	}{
+		{"预算金额", &query.MinBudgetCNY, &query.MaxBudgetCNY},
+		{"最高限价", &query.MinMaxPriceCNY, &query.MaxMaxPriceCNY},
+		{"中标金额", &query.MinAwardCNY, &query.MaxAwardCNY},
+	} {
+		if *bound.minP != nil && **bound.minP < 0 {
+			return api.WatchQuery{}, errors.New("search：订阅最小" + bound.name + "不能为负")
+		}
+		if *bound.maxP != nil && **bound.maxP < 0 {
+			return api.WatchQuery{}, errors.New("search：订阅最大" + bound.name + "不能为负")
+		}
+		if *bound.minP != nil && *bound.maxP != nil && **bound.minP > **bound.maxP {
+			return api.WatchQuery{}, errors.New("search：订阅最小" + bound.name + "不能大于最大" + bound.name)
+		}
+		if *bound.minP != nil {
+			v := **bound.minP
+			*bound.minP = &v
+		}
+		if *bound.maxP != nil {
+			v := **bound.maxP
+			*bound.maxP = &v
+		}
+	}
+	for _, tb := range []struct {
+		name string
+		from **time.Time
+		to   **time.Time
+	}{
+		{"发布时间", &query.From, &query.Before},
+		{"截止时间", &query.DeadlineFrom, &query.DeadlineBefore},
+		{"获取文件截止时间", &query.DocObtainFrom, &query.DocObtainBefore},
+	} {
+		if *tb.from != nil {
+			v := (*tb.from).UTC()
+			*tb.from = &v
+		}
+		if *tb.to != nil {
+			v := (*tb.to).UTC()
+			*tb.to = &v
+		}
+		if *tb.from != nil && *tb.to != nil && (*tb.from).After(**tb.to) {
+			return api.WatchQuery{}, errors.New("search：订阅" + tb.name + "起止范围无效")
+		}
+	}
 	if query.MinAmountCNY != nil {
 		v := *query.MinAmountCNY
 		query.MinAmountCNY = &v
@@ -202,6 +263,34 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 		if err != nil {
 			return err
 		}
+		rawExcludeMethods, err := marshalStringArrayJSON(normalized.ExcludeMethods)
+		if err != nil {
+			return err
+		}
+		rawTradingSystems, err := marshalStringArrayJSON(normalized.TradingSystems)
+		if err != nil {
+			return err
+		}
+		rawEvaluationMethods, err := marshalStringArrayJSON(normalized.EvaluationMethods)
+		if err != nil {
+			return err
+		}
+		rawCandidates, err := marshalStringArrayJSON(normalized.Candidates)
+		if err != nil {
+			return err
+		}
+		rawAgencies, err := marshalStringArrayJSON(normalized.Agencies)
+		if err != nil {
+			return err
+		}
+		rawProjectOwners, err := marshalStringArrayJSON(normalized.ProjectOwners)
+		if err != nil {
+			return err
+		}
+		rawSingleSourceSuppliers, err := marshalStringArrayJSON(normalized.SingleSourceSuppliers)
+		if err != nil {
+			return err
+		}
 		rawTags, err := marshalStringArrayJSON(normalized.Tags)
 		if err != nil {
 			return err
@@ -212,12 +301,24 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-	sme_reserved, exclude_sme_reserved, query_text, stages, updated_at
+	sme_reserved, exclude_sme_reserved, query_text, stages,
+	exclude_methods, trading_systems, evaluation_methods, candidates,
+	agencies, project_owners, single_source_suppliers,
+	funding_source, requirement, sme_policy, identifier, project_id,
+	min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny,
+	from_at, before_at, deadline_from, deadline_before, doc_obtain_from, doc_obtain_before,
+	updated_at
 ) VALUES (
 	$1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb,
 	$8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
 	$13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb,
-	$20, $21, $22, $23, $24, $25, $26, $27::jsonb, now()
+	$20, $21, $22, $23, $24, $25, $26, $27::jsonb,
+	$28::jsonb, $29::jsonb, $30::jsonb, $31::jsonb,
+	$32::jsonb, $33::jsonb, $34::jsonb,
+	$35, $36, $37, $38, $39,
+	$40, $41, $42, $43, $44, $45,
+	$46, $47, $48, $49, $50, $51,
+	now()
 ) ON CONFLICT (id) DO UPDATE SET
 	tenant_id = EXCLUDED.tenant_id,
 	cell = EXCLUDED.cell,
@@ -245,12 +346,41 @@ func (p *percolator) Register(ctx context.Context, query api.WatchQuery) error {
 	exclude_sme_reserved = EXCLUDED.exclude_sme_reserved,
 	query_text = EXCLUDED.query_text,
 	stages = EXCLUDED.stages,
+	exclude_methods = EXCLUDED.exclude_methods,
+	trading_systems = EXCLUDED.trading_systems,
+	evaluation_methods = EXCLUDED.evaluation_methods,
+	candidates = EXCLUDED.candidates,
+	agencies = EXCLUDED.agencies,
+	project_owners = EXCLUDED.project_owners,
+	single_source_suppliers = EXCLUDED.single_source_suppliers,
+	funding_source = EXCLUDED.funding_source,
+	requirement = EXCLUDED.requirement,
+	sme_policy = EXCLUDED.sme_policy,
+	identifier = EXCLUDED.identifier,
+	project_id = EXCLUDED.project_id,
+	min_budget_cny = EXCLUDED.min_budget_cny,
+	max_budget_cny = EXCLUDED.max_budget_cny,
+	min_max_price_cny = EXCLUDED.min_max_price_cny,
+	max_max_price_cny = EXCLUDED.max_max_price_cny,
+	min_award_cny = EXCLUDED.min_award_cny,
+	max_award_cny = EXCLUDED.max_award_cny,
+	from_at = EXCLUDED.from_at,
+	before_at = EXCLUDED.before_at,
+	deadline_from = EXCLUDED.deadline_from,
+	deadline_before = EXCLUDED.deadline_before,
+	doc_obtain_from = EXCLUDED.doc_obtain_from,
+	doc_obtain_before = EXCLUDED.doc_obtain_before,
 	updated_at = now()`,
 				normalized.ID, normalized.Tenant, normalized.Cell, rawTypes, rawRegions, rawCategories, rawExcludeCategories,
 				rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords,
 				rawBrands, rawBuyers, rawWinners, rawProcCats, rawExcludeStages, rawMethods, rawTags,
 				normalized.MinAmountCNY, normalized.MaxAmountCNY, normalized.AuthorizationRequired, normalized.ConsortiumAllowed,
-				normalized.SMEReserved, normalized.ExcludeSMEReserved, normalized.QueryText, rawStages)
+				normalized.SMEReserved, normalized.ExcludeSMEReserved, normalized.QueryText, rawStages,
+				rawExcludeMethods, rawTradingSystems, rawEvaluationMethods, rawCandidates,
+				rawAgencies, rawProjectOwners, rawSingleSourceSuppliers,
+				normalized.FundingSource, normalized.Requirement, normalized.SMEPolicy, normalized.Identifier, normalized.ProjectID,
+				normalized.MinBudgetCNY, normalized.MaxBudgetCNY, normalized.MinMaxPriceCNY, normalized.MaxMaxPriceCNY, normalized.MinAwardCNY, normalized.MaxAwardCNY,
+				normalized.From, normalized.Before, normalized.DeadlineFrom, normalized.DeadlineBefore, normalized.DocObtainFrom, normalized.DocObtainBefore)
 			return err
 		})
 	}
@@ -421,13 +551,23 @@ SELECT tenant_id, id, 'saved_search'::text AS kind FROM sea_saved_watches WHERE 
 	notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 	brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-	sme_reserved, exclude_sme_reserved, query_text, stages
+	sme_reserved, exclude_sme_reserved, query_text, stages,
+	exclude_methods, trading_systems, evaluation_methods, candidates,
+	agencies, project_owners, single_source_suppliers,
+	funding_source, requirement, sme_policy, identifier, project_id,
+	min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny,
+	from_at, before_at, deadline_from, deadline_before, doc_obtain_from, doc_obtain_before
 FROM (
 	SELECT 'objective'::text AS kind, id, tenant_id, cell, fact_types, regions, categories, exclude_categories,
 		notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 		brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-		sme_reserved, exclude_sme_reserved, query_text, stages
+		sme_reserved, exclude_sme_reserved, query_text, stages,
+		exclude_methods, trading_systems, evaluation_methods, candidates,
+		agencies, project_owners, single_source_suppliers,
+		funding_source, requirement, sme_policy, identifier, project_id,
+		min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny,
+		from_at, before_at, deadline_from, deadline_before, doc_obtain_from, doc_obtain_before
 	FROM sea_watch_queries
 	WHERE ` + whereClause + `
 	UNION ALL
@@ -435,7 +575,12 @@ FROM (
 		notice_types, keywords_any, keywords_all, exclude_keywords, title_keywords,
 		brands, buyers, winners, procurement_categories, exclude_project_stages, methods, tags,
 		min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
-		sme_reserved, exclude_sme_reserved, query_text, stages
+		sme_reserved, exclude_sme_reserved, query_text, stages,
+		exclude_methods, trading_systems, evaluation_methods, candidates,
+		agencies, project_owners, single_source_suppliers,
+		funding_source, requirement, sme_policy, identifier, project_id,
+		min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny,
+		from_at, before_at, deadline_from, deadline_before, doc_obtain_from, doc_obtain_before
 	FROM sea_saved_watches
 	WHERE status = 'active' AND ` + whereClause + `
 ) w`
@@ -667,6 +812,8 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
 	var rawProcCats, rawExcludeStages, rawStages, rawMethods, rawTags []byte
+	var rawExcludeMethods, rawTradingSystems, rawEvaluationMethods, rawCandidates []byte
+	var rawAgencies, rawProjectOwners, rawSingleSourceSuppliers []byte
 	if err := rows.Scan(
 		kind,
 		&query.ID, &query.Tenant, &query.Cell, &rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
@@ -674,6 +821,11 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 		&rawBrands, &rawBuyers, &rawWinners, &rawProcCats, &rawExcludeStages, &rawMethods, &rawTags,
 		&query.MinAmountCNY, &query.MaxAmountCNY, &query.AuthorizationRequired, &query.ConsortiumAllowed,
 		&query.SMEReserved, &query.ExcludeSMEReserved, &query.QueryText, &rawStages,
+		&rawExcludeMethods, &rawTradingSystems, &rawEvaluationMethods, &rawCandidates,
+		&rawAgencies, &rawProjectOwners, &rawSingleSourceSuppliers,
+		&query.FundingSource, &query.Requirement, &query.SMEPolicy, &query.Identifier, &query.ProjectID,
+		&query.MinBudgetCNY, &query.MaxBudgetCNY, &query.MinMaxPriceCNY, &query.MaxMaxPriceCNY, &query.MinAwardCNY, &query.MaxAwardCNY,
+		&query.From, &query.Before, &query.DeadlineFrom, &query.DeadlineBefore, &query.DocObtainFrom, &query.DocObtainBefore,
 	); err != nil {
 		return api.WatchQuery{}, err
 	}
@@ -697,6 +849,13 @@ func scanWatchQueryWithKind(rows pgx.Rows, kind *string) (api.WatchQuery, error)
 		{rawExcludeStages, &query.ExcludeProjectStages},
 		{rawStages, &query.Stages},
 		{rawMethods, &query.Methods},
+		{rawExcludeMethods, &query.ExcludeMethods},
+		{rawTradingSystems, &query.TradingSystems},
+		{rawEvaluationMethods, &query.EvaluationMethods},
+		{rawCandidates, &query.Candidates},
+		{rawAgencies, &query.Agencies},
+		{rawProjectOwners, &query.ProjectOwners},
+		{rawSingleSourceSuppliers, &query.SingleSourceSuppliers},
 		{rawTags, &query.Tags},
 	} {
 		if len(pair.raw) == 0 {
@@ -920,6 +1079,155 @@ func unitMatchesQuery(kind api.WatchKind, query api.WatchQuery, unit api.FactUni
 		method := unitMethod(unit)
 		if method == "" || !anyEqualFold(query.Methods, method) {
 			return false
+		}
+	}
+	if len(query.ExcludeMethods) > 0 {
+		method := unitMethod(unit)
+		if method != "" && anyEqualFold(query.ExcludeMethods, method) {
+			return false
+		}
+	}
+	if len(query.TradingSystems) > 0 {
+		ts := unitTradingSystem(unit)
+		if ts == "" || !anyEqualFold(query.TradingSystems, ts) {
+			return false
+		}
+	}
+	if len(query.EvaluationMethods) > 0 {
+		evMethods := unitEvaluationMethods(unit)
+		if len(evMethods) == 0 || !anySliceOverlapFold(query.EvaluationMethods, evMethods) {
+			return false
+		}
+	}
+	if len(query.Candidates) > 0 {
+		cands := unitCandidateNames(unit)
+		if len(cands) == 0 || !anyExpandedOrgMatches(cands, query.Candidates) {
+			return false
+		}
+	}
+	if len(query.Agencies) > 0 {
+		agencies := unitOrgFieldNames(unit.Fields, "agency")
+		if len(agencies) == 0 || !anyExpandedOrgMatches(agencies, query.Agencies) {
+			return false
+		}
+	}
+	if len(query.ProjectOwners) > 0 {
+		owners := unitOrgFieldNames(unit.Fields, "project_owner")
+		if len(owners) == 0 || !anyExpandedOrgMatches(owners, query.ProjectOwners) {
+			return false
+		}
+	}
+	if len(query.SingleSourceSuppliers) > 0 {
+		suppliers := unitOrgFieldNames(unit.Fields, "single_source_supplier")
+		if len(suppliers) == 0 || !anyExpandedOrgMatches(suppliers, query.SingleSourceSuppliers) {
+			return false
+		}
+	}
+	if query.FundingSource != "" {
+		fs := unitFundingSource(unit)
+		if fs == "" || !containsTerm([]string{fs}, query.FundingSource) {
+			return false
+		}
+	}
+	if query.Requirement != "" {
+		reqs := unitRequirements(unit)
+		if len(reqs) == 0 || !containsTerm(reqs, query.Requirement) {
+			return false
+		}
+	}
+	if query.SMEPolicy != "" {
+		policies := unitSMEPolicies(unit)
+		matched := len(policies) > 0 && containsTerm(policies, query.SMEPolicy)
+		if !matched && strings.Contains(query.SMEPolicy, "中小企业") {
+			if sme := unitSMEReserved(unit); sme != nil && *sme {
+				matched = true
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if query.Identifier != "" && !unitHasIdentifier(unit, query.Identifier) {
+		return false
+	}
+	if query.ProjectID != "" {
+		pp := strings.TrimSpace(unit.ProcurementProjectID)
+		if pp == "" {
+			pp = stringField(unit.Fields, "project_id")
+		}
+		if pp != query.ProjectID {
+			return false
+		}
+	}
+	for _, spec := range []struct {
+		low  *int64
+		high *int64
+		key  string
+	}{
+		{query.MinBudgetCNY, query.MaxBudgetCNY, "budget"},
+		{query.MinMaxPriceCNY, query.MaxMaxPriceCNY, "max_price"},
+		{query.MinAwardCNY, query.MaxAwardCNY, "amount"},
+	} {
+		if spec.low == nil && spec.high == nil {
+			continue
+		}
+		amt, ok := parseAmountKeys(unit.Fields, spec.key)
+		if !ok {
+			if kind != api.WatchKindObjective {
+				return false
+			}
+		} else {
+			if spec.low != nil && amt < *spec.low {
+				return false
+			}
+			if spec.high != nil && amt > *spec.high {
+				return false
+			}
+		}
+	}
+	if query.From != nil || query.Before != nil {
+		ts, ok := unitPublishedAt(unit)
+		if !ok {
+			if kind != api.WatchKindObjective {
+				return false
+			}
+		} else {
+			if query.From != nil && ts.Before(*query.From) {
+				return false
+			}
+			if query.Before != nil && !ts.Before(*query.Before) {
+				return false
+			}
+		}
+	}
+	if query.DeadlineFrom != nil || query.DeadlineBefore != nil {
+		ts, ok := unitDeadlineAt(unit)
+		if !ok {
+			if kind != api.WatchKindObjective {
+				return false
+			}
+		} else {
+			if query.DeadlineFrom != nil && ts.Before(*query.DeadlineFrom) {
+				return false
+			}
+			if query.DeadlineBefore != nil && !ts.Before(*query.DeadlineBefore) {
+				return false
+			}
+		}
+	}
+	if query.DocObtainFrom != nil || query.DocObtainBefore != nil {
+		ts, ok := unitDocObtainEndAt(unit)
+		if !ok {
+			if kind != api.WatchKindObjective {
+				return false
+			}
+		} else {
+			if query.DocObtainFrom != nil && ts.Before(*query.DocObtainFrom) {
+				return false
+			}
+			if query.DocObtainBefore != nil && !ts.Before(*query.DocObtainBefore) {
+				return false
+			}
 		}
 	}
 	if len(query.Tags) > 0 {
@@ -1546,4 +1854,194 @@ func buildUnitCorpus(unit api.FactUnit) []string {
 		}
 	}
 	return parts
+}
+
+func anySliceOverlapFold(rules, values []string) bool {
+	for _, r := range rules {
+		if anyEqualFold(values, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func unitTradingSystem(unit api.FactUnit) string {
+	return stringField(unit.Fields, "trading_system")
+}
+
+func unitEvaluationMethods(unit api.FactUnit) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	add(stringField(unit.Fields, "evaluation_method"))
+	if cond, ok := unit.Fields["conditions"].(map[string]any); ok {
+		add(stringField(cond, "evaluation_method"))
+	}
+	return out
+}
+
+func unitOrgFieldNames(fields map[string]any, key string) []string {
+	if fields == nil {
+		return nil
+	}
+	var out []string
+	if org, ok := fields[key].(map[string]any); ok {
+		if n := stringField(org, "name_raw"); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func unitCandidateNames(unit api.FactUnit) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, c := range unit.Candidates {
+		add(c)
+	}
+	if unit.Fields != nil {
+		for _, item := range itemMaps(unit.Fields, "candidates") {
+			if bidder, ok := item["bidder"].(map[string]any); ok {
+				add(stringField(bidder, "name_raw"))
+			}
+			add(stringField(item, "name_raw"))
+		}
+	}
+	return out
+}
+
+func unitFundingSource(unit api.FactUnit) string {
+	return textOrStringValue(unit.Fields["funding_source"])
+}
+
+func unitRequirements(unit api.FactUnit) []string {
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	add(textOrStringValue(unit.Fields["requirement"]))
+	for _, req := range itemMaps(unit.Fields, "requirements") {
+		add(textOrStringValue(req["text"]))
+		add(textOrStringValue(req["code"]))
+	}
+	if cond, ok := unit.Fields["conditions"].(map[string]any); ok {
+		for _, req := range itemMaps(cond, "requirements") {
+			add(textOrStringValue(req["text"]))
+			add(textOrStringValue(req["code"]))
+		}
+	}
+	return out
+}
+
+func unitSMEPolicies(unit api.FactUnit) []string {
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	add(textOrStringValue(unit.Fields["sme_policy"]))
+	if raw, ok := unit.Fields["sme_policies"].([]any); ok {
+		for _, item := range raw {
+			add(textOrStringValue(item))
+		}
+	}
+	if raw, ok := unit.Fields["sme_policies"].([]string); ok {
+		for _, item := range raw {
+			add(item)
+		}
+	}
+	return out
+}
+
+func unitHasIdentifier(unit api.FactUnit, target string) bool {
+	needle := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(target)))
+	if needle == "" {
+		return true
+	}
+	eq := func(v string) bool {
+		return strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(v))) == needle
+	}
+	for _, k := range []string{"notice_code", "project_code", "approval_code", "project_id"} {
+		if eq(stringField(unit.Fields, k)) {
+			return true
+		}
+	}
+	if eq(unit.ProcurementProjectID) {
+		return true
+	}
+	for _, orgKey := range []string{"buyer", "agency", "project_owner", "single_source_supplier", "winner"} {
+		if org, ok := unit.Fields[orgKey].(map[string]any); ok && eq(stringField(org, "uscc")) {
+			return true
+		}
+	}
+	for _, cand := range itemMaps(unit.Fields, "candidates") {
+		if bidder, ok := cand["bidder"].(map[string]any); ok && eq(stringField(bidder, "uscc")) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseWatchTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func unitPublishedAt(unit api.FactUnit) (time.Time, bool) {
+	return parseWatchTime(stringField(unit.Fields, "published_at"))
+}
+
+func unitDeadlineAt(unit api.FactUnit) (time.Time, bool) {
+	if t, ok := parseWatchTime(unit.DeadlineAt); ok {
+		return t, true
+	}
+	return unitNamedDeadline(unit, "bid_submission")
+}
+
+func unitDocObtainEndAt(unit api.FactUnit) (time.Time, bool) {
+	return unitNamedDeadline(unit, "doc_obtain_end")
+}
+
+func unitNamedDeadline(unit api.FactUnit, kind string) (time.Time, bool) {
+	for _, d := range itemMaps(unit.Fields, "deadlines") {
+		if stringField(d, "type") != kind {
+			continue
+		}
+		if t, ok := parseWatchTime(stringField(d, "at")); ok {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }

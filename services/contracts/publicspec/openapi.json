@@ -2304,8 +2304,25 @@
         "additionalProperties": false,
         "description": "检索订阅结构化过滤条件，各列表字段最多 32 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。",
         "properties": {
+          "agencies": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "agency": {
+            "maxLength": 512,
+            "type": "string"
+          },
           "authorization_required": {
             "type": "boolean"
+          },
+          "before": {
+            "format": "date-time",
+            "type": "string"
           },
           "brand": {
             "maxLength": 512,
@@ -2333,6 +2350,19 @@
             "maxItems": 32,
             "type": "array"
           },
+          "candidate": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
           "categories": {
             "items": {
               "maxLength": 512,
@@ -2349,9 +2379,46 @@
           "consortium_allowed": {
             "type": "boolean"
           },
+          "deadline_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deadline_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deadline_to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "doc_obtain_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "doc_obtain_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "doc_obtain_to": {
+            "format": "date-time",
+            "type": "string"
+          },
           "domain": {
             "maxLength": 512,
             "type": "string"
+          },
+          "evaluation_method": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "evaluation_methods": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
           },
           "exclude_categories": {
             "items": {
@@ -2363,6 +2430,15 @@
             "type": "array"
           },
           "exclude_keywords": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "exclude_methods": {
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2391,6 +2467,18 @@
             },
             "maxItems": 32,
             "type": "array"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "funding_source": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "identifier": {
+            "maxLength": 512,
+            "type": "string"
           },
           "keywords_all": {
             "items": {
@@ -2425,7 +2513,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "max_award_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
           "max_budget_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_max_price_cny": {
             "format": "int64",
             "maximum": 50000000000,
             "minimum": 0,
@@ -2450,7 +2550,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "min_award_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
           "min_budget_cny": {
+            "format": "int64",
+            "maximum": 50000000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_max_price_cny": {
             "format": "int64",
             "maximum": 50000000000,
             "minimum": 0,
@@ -2482,6 +2594,23 @@
             "maxLength": 512,
             "type": "string"
           },
+          "project_id": {
+            "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "project_owner": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "project_owners": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
           "project_stage": {
             "maxLength": 512,
             "type": "string"
@@ -2495,8 +2624,16 @@
             "maxItems": 32,
             "type": "array"
           },
+          "published_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "published_to": {
+            "format": "date-time",
+            "type": "string"
+          },
           "query_text": {
-            "maxLength": 256,
+            "maxLength": 512,
             "type": "string"
           },
           "region": {
@@ -2511,6 +2648,27 @@
             },
             "maxItems": 32,
             "type": "array"
+          },
+          "requirement": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "single_source_supplier": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "single_source_suppliers": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "sme_policy": {
+            "maxLength": 512,
+            "type": "string"
           },
           "sme_reserved": {
             "type": "boolean"
@@ -2542,10 +2700,23 @@
             "type": "array"
           },
           "text": {
-            "maxLength": 256,
+            "maxLength": 512,
             "type": "string"
           },
           "title_keywords": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "trading_system": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "trading_systems": {
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2935,7 +3106,7 @@
         "type": "string"
       },
       "SectionName": {
-        "description": "采购项目：summary 概要、lots 标包与中标结果、bid_schedule 投标日程与递交条件、eligibility 资格与评审条件、 parent_projects 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： registration 工商登记信息（需接入外部工商源 INF-ENTREG；未接入时返回 not_connected，绝不从采购公告伪造登记记录；采购公告披露的统一社会信用代码与溯源见 statistics 分区的 uscc 与 uscc_evidence_ref）、 people 主要人员与出资人（需接入外部工商源 INF-ENTREG，未接入时返回 not_connected）、 won_history 作为中标方、 supplied_brands 供过的品牌与归属（含直中标品牌与已收录原厂品牌的渠道汇总 attribution_mode）、 procured_history 作为采购人、 statistics 汇总统计与画像（含 uscc_evidence_ref、consortium_award_pro_rata_cny 与 section_availability）、 credit 信用记录（需接入外部信用源 INF-CRED，未接入时返回 not_connected）",
+        "description": "采购项目：summary 概要、lots 标包与中标结果、bid_schedule 投标日程与递交条件、eligibility 资格与评审条件、 parent_projects 关联项目与所属项目、notice_timeline 公告时间线；项目：summary、 procurement_projects 归属的采购项目、project_timeline 跨采购项目时间线、investment 投资审批（INF-INVP）；组织： summary 组织主体与可用分区概要（identity_basis、uscc_evidence_ref、aliases、section_availability）、 registration 工商登记信息（需接入外部工商源 INF-ENTREG；未接入时返回 not_connected，绝不从采购公告伪造登记记录；采购公告披露的统一社会信用代码与溯源见 summary / statistics 分区的 uscc 与 uscc_evidence_ref）、 people 主要人员与出资人（需接入外部工商源 INF-ENTREG，未接入时返回 not_connected）、 won_history 作为中标方、 supplied_brands 供过的品牌与归属（含直中标品牌与已收录原厂品牌的渠道汇总 attribution_mode）、 procured_history 作为采购人、 statistics 汇总统计与画像（含 uscc_evidence_ref、consortium_award_pro_rata_cny 与 section_availability）、 credit 信用记录（需接入外部信用源 INF-CRED，未接入时返回 not_connected）",
         "enum": [
           "summary",
           "lots",

@@ -64,6 +64,7 @@ func Public(ctx context.Context, issuer, audience string, h http.Handler, resolv
 		}
 		if rc.Tenant != "" {
 			var checkErr error
+			var verifiedSession *identityapi.Session
 			if len(resolvers) == 0 || resolvers[0] == nil {
 				checkErr = &identityapi.Error{Status: 503, Code: "identity_unavailable"}
 			} else {
@@ -81,6 +82,8 @@ func Public(ctx context.Context, issuer, audience string, h http.Handler, resolv
 				checkErr = err
 				if err == nil && (session == nil || session.Validate() != nil || session.Tenant != rc.Tenant || string(session.Cell) != rc.Cell || session.Subject != rc.Principal.ID || session.State != "active") {
 					checkErr = &identityapi.Error{Status: 403, Code: "invalid_tenant_context"}
+				} else if err == nil {
+					verifiedSession = session
 				}
 			}
 			if checkErr != nil {
@@ -93,6 +96,9 @@ func Public(ctx context.Context, issuer, audience string, h http.Handler, resolv
 				w.WriteHeader(status)
 				_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://errors.miaoqia.com/" + code, "title": code, "status": status, "code": code})
 				return
+			}
+			if verifiedSession != nil {
+				ctx = identityapi.WithVerifiedSession(ctx, verifiedSession)
 			}
 		}
 		r = r.Clone(ctx)

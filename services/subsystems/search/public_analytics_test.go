@@ -589,3 +589,88 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected legacy flat brand fallback, got %+v", legacyBrands)
 	}
 }
+
+func TestWave18A1TotalProjectsNeverExceedsTotalNotices(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	var lastReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, physical, alias, activation)
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+				t.Fatalf("decode analytics DSL failed: %v", err)
+			}
+			// Simulate HLL++ overestimation where root=16250, stage_scope.total_projects=15596, stage_scope.doc_count=15506
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 16200, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 16250},
+					"stage_scope": map[string]any{
+						"doc_count":      15506,
+						"total_projects": map[string]any{"value": 15596},
+					},
+					"dedup_scope": map[string]any{
+						"doc_count": 10000,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+
+	for _, mode := range []api.PublicDedupMode{
+		api.PublicDedupModeRaw,
+		api.PublicDedupModeStage,
+		api.PublicDedupModeAuto,
+		api.PublicDedupModeProject,
+	} {
+		resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+			Query:     api.PublicQuery{Region: "510000"},
+			DedupMode: mode,
+		})
+		if err != nil {
+			t.Fatalf("Analyze(%s) failed: %v", mode, err)
+		}
+		if resp.TotalProjects > resp.TotalNotices {
+			t.Fatalf("mode %s violated total_projects <= total_notices: %d > %d", mode, resp.TotalProjects, resp.TotalNotices)
+		}
+		if mode != api.PublicDedupModeRaw {
+			if resp.TotalNotices != 15506 || resp.TotalProjects != 15506 {
+				t.Fatalf("mode %s expected 15506/15506, got notices=%d projects=%d", mode, resp.TotalNotices, resp.TotalProjects)
+			}
+			dsl, _ := json.Marshal(lastReq)
+			if !strings.Contains(string(dsl), `"precision_threshold":40000`) {
+				t.Fatalf("expected precision_threshold:40000 in DSL: %s", dsl)
+			}
+		} else if resp.TotalNotices != 16200 || resp.TotalProjects != 16200 {
+			t.Fatalf("raw mode expected 16200/16200, got notices=%d projects=%d", resp.TotalNotices, resp.TotalProjects)
+		}
+	}
+}

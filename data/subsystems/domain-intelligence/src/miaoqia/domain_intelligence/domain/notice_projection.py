@@ -1771,13 +1771,14 @@ def _finalize_tier_map(
     if not raw_map or total_dec <= Decimal(0):
         return None
     tier_sum = sum(raw_map.values(), Decimal(0))
-    if tier_sum <= Decimal(0) or tier_sum > total_dec * Decimal("1.05"):
+    # Require >= 85% coverage (and <= 105% upper bound) so partial item prices cannot dump huge residuals onto uncovered brands.
+    if tier_sum < total_dec * Decimal("0.85") or tier_sum > total_dec * Decimal("1.05"):
         return None
-    scale = (total_dec / tier_sum) if tier_sum > total_dec else Decimal(1)
+    uncovered = [b for b in target_brands if b not in raw_map]
+    scale = (total_dec / tier_sum) if (tier_sum > total_dec or not uncovered) else Decimal(1)
     dec_out: dict[str, Decimal] = {}
     for b, amt in raw_map.items():
         dec_out[b] = amt * scale
-    uncovered = [b for b in target_brands if b not in dec_out]
     if uncovered:
         covered_sum = sum(dec_out.values(), Decimal(0))
         residual = max(Decimal(0), total_dec - covered_sum)
@@ -1873,6 +1874,7 @@ def extract_brand_entries(
 
     def _attribute_award_bid_result_tier() -> dict[str, Decimal]:
         acc: dict[str, Decimal] = {}
+        priced_entries = 0
         for lot in lots:
             if not isinstance(lot, dict):
                 continue
@@ -1897,6 +1899,7 @@ def extract_brand_entries(
                     br_price = lot_aw
                 if br_price is None or br_price <= Decimal(0):
                     continue
+                priced_entries += 1
                 br_brands = [b for b in extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical) if b in target_set]
                 if not br_brands and len(win_brs) == 1:
                     br_brands = lot_fallback_brands
@@ -1906,30 +1909,41 @@ def extract_brand_entries(
                 for b in br_brands:
                     acc[b] = acc.get(b, Decimal(0)) + share
             if not win_brs and lot_aw is not None and lot_aw > Decimal(0) and lot_fallback_brands:
+                priced_entries += 1
                 share = lot_aw / Decimal(len(lot_fallback_brands))
                 for b in lot_fallback_brands:
                     acc[b] = acc.get(b, Decimal(0)) + share
-        return acc
+        return acc if priced_entries >= 2 else {}
 
     def _attribute_lot_field_tier(field_name: str) -> dict[str, Decimal]:
         acc: dict[str, Decimal] = {}
+        priced_lots = 0
         for lot in lots:
             if not isinstance(lot, dict):
                 continue
             lot_amt = _cny_decimal(lot.get(field_name), allow_multi_lot=True)
             if lot_amt is None or lot_amt <= Decimal(0):
                 continue
+            priced_lots += 1
             raw_fb: list[str] = []
             if lname := _text_value(lot.get("name")):
                 raw_fb.extend(_canon.extract_brands_from_text(lname, is_medical=is_medical, strong_only=True))
             raw_fb.extend(_extract_items_brands(lot.get("items"), is_medical=is_medical, is_awarded=False))
+            for br in lot.get("bid_results") or ():
+                if (
+                    isinstance(br, dict)
+                    and br.get("stage") == "award"
+                    and br.get("result_kind") != "framework_shortlist"
+                    and br.get("is_winner") is not False
+                ):
+                    raw_fb.extend(extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical))
             lot_brands = [b for b in dict.fromkeys(raw_fb) if b in target_set]
             if not lot_brands:
                 continue
             share = lot_amt / Decimal(len(lot_brands))
             for b in lot_brands:
                 acc[b] = acc.get(b, Decimal(0)) + share
-        return acc
+        return acc if priced_lots >= 2 else {}
 
     def _attribute_amount_by_tiers(total_val: float | None, *, mode: str) -> tuple[dict[str, float], str]:
         if total_val is None:

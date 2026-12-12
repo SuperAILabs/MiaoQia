@@ -203,6 +203,25 @@ class OrganizationProfileReader:
                 include_name_only=include_name_only,
             )
 
+    def profiles_mentions_batch(
+        self,
+        profiles: list[PublicOrgProfile],
+        *,
+        allowed_sources: frozenset[str],
+        roles: tuple[str, ...] | None = None,
+        deadline=None,
+    ) -> dict[str, list[PublicOrgMention]]:
+        if not profiles or not allowed_sources:
+            return {p.profile_key: [] for p in profiles}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            return store.list_profile_mentions_batch(
+                conn,
+                profiles,
+                allowed_sources=allowed_sources,
+                roles=roles,
+            )
+
     def org_aliases(self, profile: PublicOrgProfile, *, deadline=None) -> list[str]:
         seen: set[str] = {profile.display_name}
         out: list[str] = []

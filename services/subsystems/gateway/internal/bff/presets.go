@@ -19,13 +19,21 @@ import (
 )
 
 const (
-	maxPresetFilterItems   = 32
-	maxPresetStringBytes   = 512
-	maxPresetItems         = 64
-	maxPresetAmountCNY     = 1e15
-	presetProfileCacheTTL  = 2 * time.Minute
-	maxProfileCacheEntries = 512
+	maxPresetFilterItems     = 32
+	maxPresetStringBytes     = 512
+	maxPresetItems           = 64
+	maxPresetAmountCNY       = 1e15
+	presetProfileCacheTTL    = 5 * time.Minute
+	presetProfileSyncTimeout = 400 * time.Millisecond
+	maxProfileCacheEntries   = 512
 )
+
+func (s *Service) profileFetchSyncTimeout() time.Duration {
+	if s != nil && s.profileSyncTimeout > 0 {
+		return s.profileSyncTimeout
+	}
+	return presetProfileSyncTimeout
+}
 
 type presetProfileEntry struct {
 	expiresAt      time.Time
@@ -493,7 +501,7 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 			categories = ent.categories
 			brands = ent.brands
 		} else {
-			v, _, _ := s.profileFlight.Do(cacheKey, func() (any, error) {
+			ch := s.profileFlight.DoChan(cacheKey, func() (any, error) {
 				flightNow := s.now()
 				if ent, ok := s.cachedProfile(cacheKey, flightNow); ok {
 					return ent, nil
@@ -526,12 +534,19 @@ func (s *Service) ListSearchPresets(ctx context.Context, role, objective, tier s
 				s.storeProfile(cacheKey, ent)
 				return ent, nil
 			})
-			if ent, ok := v.(presetProfileEntry); ok {
-				profileApplied = ent.profileApplied
-				ctxVersion = ent.ctxVersion
-				regions = ent.regions
-				categories = ent.categories
-				brands = ent.brands
+			timer := time.NewTimer(s.profileFetchSyncTimeout())
+			defer timer.Stop()
+			select {
+			case res := <-ch:
+				if ent, ok := res.Val.(presetProfileEntry); ok {
+					profileApplied = ent.profileApplied
+					ctxVersion = ent.ctxVersion
+					regions = ent.regions
+					categories = ent.categories
+					brands = ent.brands
+				}
+			case <-timer.C:
+				s.logger().Info("gateway: customer context snapshot slow for search presets, returning unprofiled presets while warming cache")
 			}
 		}
 	}

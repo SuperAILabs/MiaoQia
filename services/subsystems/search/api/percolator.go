@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrPercolatorNotReady 表示订阅反查索引尚未就绪（本 cell/租户没有任何已登记订阅）。
@@ -36,6 +37,7 @@ type FactUnit struct {
 	ProjectStage          string         `json:"project_stage,omitempty"`
 	ConsortiumAllowed     *bool          `json:"consortium_allowed,omitempty"`
 	ProcurementProjectID  string         `json:"procurement_project_id,omitempty"`
+	DeadlineAt            string         `json:"deadline_at,omitempty"`
 }
 
 // Fact 是反查输入。Units 为 nil 时是不读事实内容的粗筛（只按 cell）；非 nil 时按单位过滤。
@@ -75,8 +77,32 @@ type WatchQuery struct {
 	SMEReserved           *bool    `json:"sme_reserved,omitempty"`
 	ExcludeSMEReserved    *bool    `json:"exclude_sme_reserved,omitempty"`
 	TitleKeywords         []string `json:"title_keywords,omitempty"`
-	Methods               []string `json:"methods,omitempty"`
-	Tags                  []string `json:"tags,omitempty"`
+	Methods               []string   `json:"methods,omitempty"`
+	ExcludeMethods        []string   `json:"exclude_methods,omitempty"`
+	TradingSystems        []string   `json:"trading_systems,omitempty"`
+	EvaluationMethods     []string   `json:"evaluation_methods,omitempty"`
+	Candidates            []string   `json:"candidates,omitempty"`
+	Agencies              []string   `json:"agencies,omitempty"`
+	ProjectOwners         []string   `json:"project_owners,omitempty"`
+	SingleSourceSuppliers []string   `json:"single_source_suppliers,omitempty"`
+	FundingSource         string     `json:"funding_source,omitempty"`
+	Requirement           string     `json:"requirement,omitempty"`
+	SMEPolicy             string     `json:"sme_policy,omitempty"`
+	Identifier            string     `json:"identifier,omitempty"`
+	ProjectID             string     `json:"project_id,omitempty"`
+	MinBudgetCNY          *int64     `json:"min_budget_cny,omitempty"`
+	MaxBudgetCNY          *int64     `json:"max_budget_cny,omitempty"`
+	MinMaxPriceCNY        *int64     `json:"min_max_price_cny,omitempty"`
+	MaxMaxPriceCNY        *int64     `json:"max_max_price_cny,omitempty"`
+	MinAwardCNY           *int64     `json:"min_award_cny,omitempty"`
+	MaxAwardCNY           *int64     `json:"max_award_cny,omitempty"`
+	From                  *time.Time `json:"from,omitempty"`
+	Before                *time.Time `json:"before,omitempty"`
+	DeadlineFrom          *time.Time `json:"deadline_from,omitempty"`
+	DeadlineBefore        *time.Time `json:"deadline_before,omitempty"`
+	DocObtainFrom         *time.Time `json:"doc_obtain_from,omitempty"`
+	DocObtainBefore       *time.Time `json:"doc_obtain_before,omitempty"`
+	Tags                  []string   `json:"tags,omitempty"`
 }
 
 type WatchKind string

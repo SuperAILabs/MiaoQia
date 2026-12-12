@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -70,8 +71,32 @@ type savedWatchQuery struct {
 	ConsortiumAllowed     *bool    `json:"consortium_allowed,omitempty"`
 	SMEReserved           *bool    `json:"sme_reserved,omitempty"`
 	ExcludeSMEReserved    *bool    `json:"exclude_sme_reserved,omitempty"`
-	Methods               []string `json:"methods,omitempty"`
-	Tags                  []string `json:"tags,omitempty"`
+	Methods               []string   `json:"methods,omitempty"`
+	ExcludeMethods        []string   `json:"exclude_methods,omitempty"`
+	TradingSystems        []string   `json:"trading_systems,omitempty"`
+	EvaluationMethods     []string   `json:"evaluation_methods,omitempty"`
+	Candidates            []string   `json:"candidates,omitempty"`
+	Agencies              []string   `json:"agencies,omitempty"`
+	ProjectOwners         []string   `json:"project_owners,omitempty"`
+	SingleSourceSuppliers []string   `json:"single_source_suppliers,omitempty"`
+	FundingSource         string     `json:"funding_source,omitempty"`
+	Requirement           string     `json:"requirement,omitempty"`
+	SMEPolicy             string     `json:"sme_policy,omitempty"`
+	Identifier            string     `json:"identifier,omitempty"`
+	ProjectID             string     `json:"project_id,omitempty"`
+	MinBudgetCNY          *int64     `json:"min_budget_cny,omitempty"`
+	MaxBudgetCNY          *int64     `json:"max_budget_cny,omitempty"`
+	MinMaxPriceCNY        *int64     `json:"min_max_price_cny,omitempty"`
+	MaxMaxPriceCNY        *int64     `json:"max_max_price_cny,omitempty"`
+	MinAwardCNY           *int64     `json:"min_award_cny,omitempty"`
+	MaxAwardCNY           *int64     `json:"max_award_cny,omitempty"`
+	From                  *time.Time `json:"from,omitempty"`
+	Before                *time.Time `json:"before,omitempty"`
+	DeadlineFrom          *time.Time `json:"deadline_from,omitempty"`
+	DeadlineBefore        *time.Time `json:"deadline_before,omitempty"`
+	DocObtainFrom         *time.Time `json:"doc_obtain_from,omitempty"`
+	DocObtainBefore       *time.Time `json:"doc_obtain_before,omitempty"`
+	Tags                  []string   `json:"tags,omitempty"`
 }
 
 type watchQueryPatchMask struct {
@@ -122,18 +147,57 @@ func mergeSavedWatchQueryPatch(cur, patch savedWatchQuery, mask watchQueryPatchM
 		out.QueryText = patch.QueryText
 	}
 	pickSlice("methods", &out.Methods, patch.Methods)
+	pickSlice("exclude_methods", &out.ExcludeMethods, patch.ExcludeMethods)
+	pickSlice("trading_systems", &out.TradingSystems, patch.TradingSystems)
+	pickSlice("evaluation_methods", &out.EvaluationMethods, patch.EvaluationMethods)
+	pickSlice("candidates", &out.Candidates, patch.Candidates)
+	pickSlice("agencies", &out.Agencies, patch.Agencies)
+	pickSlice("project_owners", &out.ProjectOwners, patch.ProjectOwners)
+	pickSlice("single_source_suppliers", &out.SingleSourceSuppliers, patch.SingleSourceSuppliers)
 	pickSlice("tags", &out.Tags, patch.Tags)
 
-	if mask.Cleared["min_amount_cny"] {
-		out.MinAmountCNY = nil
-	} else if mask.Present["min_amount_cny"] {
-		out.MinAmountCNY = patch.MinAmountCNY
+	pickString := func(key string, dst *string, src string) {
+		if mask.Cleared[key] {
+			*dst = ""
+		} else if mask.Present[key] {
+			*dst = src
+		}
 	}
-	if mask.Cleared["max_amount_cny"] {
-		out.MaxAmountCNY = nil
-	} else if mask.Present["max_amount_cny"] {
-		out.MaxAmountCNY = patch.MaxAmountCNY
+	pickString("funding_source", &out.FundingSource, patch.FundingSource)
+	pickString("requirement", &out.Requirement, patch.Requirement)
+	pickString("sme_policy", &out.SMEPolicy, patch.SMEPolicy)
+	pickString("identifier", &out.Identifier, patch.Identifier)
+	pickString("project_id", &out.ProjectID, patch.ProjectID)
+
+	pickIntPtr := func(key string, dst **int64, src *int64) {
+		if mask.Cleared[key] {
+			*dst = nil
+		} else if mask.Present[key] {
+			*dst = src
+		}
 	}
+	pickIntPtr("min_amount_cny", &out.MinAmountCNY, patch.MinAmountCNY)
+	pickIntPtr("max_amount_cny", &out.MaxAmountCNY, patch.MaxAmountCNY)
+	pickIntPtr("min_budget_cny", &out.MinBudgetCNY, patch.MinBudgetCNY)
+	pickIntPtr("max_budget_cny", &out.MaxBudgetCNY, patch.MaxBudgetCNY)
+	pickIntPtr("min_max_price_cny", &out.MinMaxPriceCNY, patch.MinMaxPriceCNY)
+	pickIntPtr("max_max_price_cny", &out.MaxMaxPriceCNY, patch.MaxMaxPriceCNY)
+	pickIntPtr("min_award_cny", &out.MinAwardCNY, patch.MinAwardCNY)
+	pickIntPtr("max_award_cny", &out.MaxAwardCNY, patch.MaxAwardCNY)
+
+	pickTimePtr := func(key string, dst **time.Time, src *time.Time) {
+		if mask.Cleared[key] {
+			*dst = nil
+		} else if mask.Present[key] {
+			*dst = src
+		}
+	}
+	pickTimePtr("from", &out.From, patch.From)
+	pickTimePtr("before", &out.Before, patch.Before)
+	pickTimePtr("deadline_from", &out.DeadlineFrom, patch.DeadlineFrom)
+	pickTimePtr("deadline_before", &out.DeadlineBefore, patch.DeadlineBefore)
+	pickTimePtr("doc_obtain_from", &out.DocObtainFrom, patch.DocObtainFrom)
+	pickTimePtr("doc_obtain_before", &out.DocObtainBefore, patch.DocObtainBefore)
 	if mask.Cleared["authorization_required"] {
 		out.AuthorizationRequired = nil
 	} else if mask.Present["authorization_required"] {
@@ -211,13 +275,35 @@ type hitsCursor struct {
 	ID        string `json:"i"`
 }
 
-type savedWatchService struct {
-	db  *db.DB
-	now func() time.Time
+type savedWatchOption func(*savedWatchService)
+
+func withWatchBackfiller(b WatchBackfiller) savedWatchOption {
+	return func(s *savedWatchService) {
+		s.backfiller = b
+	}
 }
 
-func newSavedWatchService(database *db.DB) *savedWatchService {
-	return &savedWatchService{db: database, now: time.Now}
+func withWatchLogger(l *slog.Logger) savedWatchOption {
+	return func(s *savedWatchService) {
+		s.log = l
+	}
+}
+
+type savedWatchService struct {
+	db         *db.DB
+	now        func() time.Time
+	backfiller WatchBackfiller
+	log        *slog.Logger
+}
+
+func newSavedWatchService(database *db.DB, opts ...savedWatchOption) *savedWatchService {
+	svc := &savedWatchService{db: database, now: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 func watchUserContext(ctx context.Context) (reqctx.Context, error) {
@@ -475,11 +561,11 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 		}
 	}
 	q.QueryText = strings.TrimSpace(q.QueryText)
-	if utf8.RuneCountInString(q.QueryText) > 256 {
+	if utf8.RuneCountInString(q.QueryText) > 512 {
 		return savedWatchQuery{}, &watchError{
 			Status: http.StatusBadRequest,
 			Code:   "invalid_watch_filter",
-			Detail: "query_text 最多允许 256 个字符",
+			Detail: "query_text 最多允许 512 个字符",
 		}
 	}
 	if q.QueryText != "" {
@@ -503,26 +589,112 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("methods 包含不支持的枚举值 %q", m)}
 		}
 	}
+	if q.ExcludeMethods, err = normalizeFilterList("exclude_methods", q.ExcludeMethods); err != nil {
+		return savedWatchQuery{}, err
+	}
+	_, q.ExcludeMethods, _ = NormalizeMethodsSlice("", q.ExcludeMethods)
+	if len(q.ExcludeMethods) > maxWatchFilterItems {
+		return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("exclude_methods 最多允许 %d 项", maxWatchFilterItems)}
+	}
+	for _, m := range q.ExcludeMethods {
+		if !ValidMethodCodes[m] {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("exclude_methods 包含不支持的枚举值 %q", m)}
+		}
+	}
+	if q.TradingSystems, err = normalizeValidBoolCodeList("trading_systems", q.TradingSystems, TradingSystemAliases, ValidTradingSystemCodes); err != nil {
+		return savedWatchQuery{}, err
+	}
+	if q.EvaluationMethods, err = normalizeValidBoolCodeList("evaluation_methods", q.EvaluationMethods, EvaluationMethodAliases, ValidEvaluationMethodCodes); err != nil {
+		return savedWatchQuery{}, err
+	}
+	if q.Candidates, err = normalizeFilterList("candidates", q.Candidates); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.Candidates = NormalizeKeywordSlice(q.Candidates)
+	if q.Agencies, err = normalizeFilterList("agencies", q.Agencies); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.Agencies = NormalizeKeywordSlice(q.Agencies)
+	if q.ProjectOwners, err = normalizeFilterList("project_owners", q.ProjectOwners); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.ProjectOwners = NormalizeKeywordSlice(q.ProjectOwners)
+	if q.SingleSourceSuppliers, err = normalizeFilterList("single_source_suppliers", q.SingleSourceSuppliers); err != nil {
+		return savedWatchQuery{}, err
+	}
+	q.SingleSourceSuppliers = NormalizeKeywordSlice(q.SingleSourceSuppliers)
+	for _, sp := range []struct {
+		field string
+		val   *string
+	}{
+		{"funding_source", &q.FundingSource},
+		{"requirement", &q.Requirement},
+		{"sme_policy", &q.SMEPolicy},
+		{"identifier", &q.Identifier},
+		{"project_id", &q.ProjectID},
+	} {
+		*sp.val = strings.TrimSpace(*sp.val)
+		if len(*sp.val) > maxWatchFilterBytes {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("%s 长度不能超过 %d 字节", sp.field, maxWatchFilterBytes)}
+		}
+	}
+	if q.ProjectID != "" && !ppIDPattern.MatchString(q.ProjectID) {
+		return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: "project_id 格式无效"}
+	}
 	if q.Tags, err = normalizeFilterList("tags", q.Tags); err != nil {
 		return savedWatchQuery{}, err
 	}
 	q.Tags = MapSliceAliases(q.Tags, nil)
-	if q.MinAmountCNY != nil {
-		v := *q.MinAmountCNY
-		if v < 0 || v > maxWatchAmountCNY {
-			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: "min_amount_cny 超出合法范围"}
+	for _, b := range []struct {
+		minName string
+		maxName string
+		minVal  **int64
+		maxVal  **int64
+	}{
+		{"min_amount_cny", "max_amount_cny", &q.MinAmountCNY, &q.MaxAmountCNY},
+		{"min_budget_cny", "max_budget_cny", &q.MinBudgetCNY, &q.MaxBudgetCNY},
+		{"min_max_price_cny", "max_max_price_cny", &q.MinMaxPriceCNY, &q.MaxMaxPriceCNY},
+		{"min_award_cny", "max_award_cny", &q.MinAwardCNY, &q.MaxAwardCNY},
+	} {
+		if *b.minVal != nil {
+			v := **b.minVal
+			if v < 0 || v > maxWatchAmountCNY {
+				return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: b.minName + " 超出合法范围"}
+			}
+			*b.minVal = &v
 		}
-		q.MinAmountCNY = &v
-	}
-	if q.MaxAmountCNY != nil {
-		v := *q.MaxAmountCNY
-		if v < 0 || v > maxWatchAmountCNY {
-			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: "max_amount_cny 超出合法范围"}
+		if *b.maxVal != nil {
+			v := **b.maxVal
+			if v < 0 || v > maxWatchAmountCNY {
+				return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: b.maxName + " 超出合法范围"}
+			}
+			*b.maxVal = &v
 		}
-		q.MaxAmountCNY = &v
+		if *b.minVal != nil && *b.maxVal != nil && **b.minVal > **b.maxVal {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: b.minName + " 不能大于 " + b.maxName}
+		}
 	}
-	if q.MinAmountCNY != nil && q.MaxAmountCNY != nil && *q.MinAmountCNY > *q.MaxAmountCNY {
-		return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: "min_amount_cny 不能大于 max_amount_cny"}
+	for _, tb := range []struct {
+		fromName string
+		toName   string
+		fromVal  **time.Time
+		toVal    **time.Time
+	}{
+		{"from", "before", &q.From, &q.Before},
+		{"deadline_from", "deadline_before", &q.DeadlineFrom, &q.DeadlineBefore},
+		{"doc_obtain_from", "doc_obtain_before", &q.DocObtainFrom, &q.DocObtainBefore},
+	} {
+		if *tb.fromVal != nil {
+			v := (*tb.fromVal).UTC()
+			*tb.fromVal = &v
+		}
+		if *tb.toVal != nil {
+			v := (*tb.toVal).UTC()
+			*tb.toVal = &v
+		}
+		if *tb.fromVal != nil && *tb.toVal != nil && (*tb.fromVal).After(**tb.toVal) {
+			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: tb.fromName + " 不能晚于 " + tb.toName}
+		}
 	}
 	if q.AuthorizationRequired != nil {
 		v := *q.AuthorizationRequired
@@ -556,9 +728,32 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 		len(q.Stages) > 0 ||
 		q.QueryText != "" ||
 		len(q.Methods) > 0 ||
+		len(q.TradingSystems) > 0 ||
+		len(q.EvaluationMethods) > 0 ||
+		len(q.Candidates) > 0 ||
+		len(q.Agencies) > 0 ||
+		len(q.ProjectOwners) > 0 ||
+		len(q.SingleSourceSuppliers) > 0 ||
+		q.FundingSource != "" ||
+		q.Requirement != "" ||
+		q.SMEPolicy != "" ||
+		q.Identifier != "" ||
+		q.ProjectID != "" ||
 		len(q.Tags) > 0 ||
 		q.MinAmountCNY != nil ||
 		q.MaxAmountCNY != nil ||
+		q.MinBudgetCNY != nil ||
+		q.MaxBudgetCNY != nil ||
+		q.MinMaxPriceCNY != nil ||
+		q.MaxMaxPriceCNY != nil ||
+		q.MinAwardCNY != nil ||
+		q.MaxAwardCNY != nil ||
+		q.From != nil ||
+		q.Before != nil ||
+		q.DeadlineFrom != nil ||
+		q.DeadlineBefore != nil ||
+		q.DocObtainFrom != nil ||
+		q.DocObtainBefore != nil ||
 		q.AuthorizationRequired != nil ||
 		q.ConsortiumAllowed != nil ||
 		q.SMEReserved != nil
@@ -597,12 +792,40 @@ func validateWatchStatus(raw string) (string, error) {
 	return status, nil
 }
 
+func normalizeValidBoolCodeList(field string, items []string, aliases map[string]string, valid map[string]bool) ([]string, error) {
+	cleaned, err := normalizeFilterList(field, items)
+	if err != nil {
+		return nil, err
+	}
+	mapped := MapSliceAliases(cleaned, aliases)
+	out := make([]string, 0, len(mapped))
+	seen := make(map[string]struct{}, len(mapped))
+	for _, raw := range mapped {
+		val := strings.ToLower(strings.TrimSpace(raw))
+		if !valid[val] {
+			return nil, &watchError{
+				Status: http.StatusBadRequest,
+				Code:   "invalid_watch_filter",
+				Detail: fmt.Sprintf("%s 包含不支持的枚举值 %q", field, raw),
+			}
+		}
+		if _, dup := seen[val]; dup {
+			continue
+		}
+		seen[val] = struct{}{}
+		out = append(out, val)
+	}
+	return out, nil
+}
+
 func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, error) {
 	var w savedWatch
 	var rawTypes, rawRegions, rawCategories, rawExcludeCategories []byte
 	var rawNoticeTypes, rawKeywordsAny, rawKeywordsAll, rawExcludeKeywords, rawTitleKeywords []byte
 	var rawBrands, rawBuyers, rawWinners []byte
 	var rawProcCats, rawExcludeStages, rawStages, rawMethods, rawTags []byte
+	var rawExcludeMethods, rawTradingSystems, rawEvaluationMethods, rawCandidates []byte
+	var rawAgencies, rawProjectOwners, rawSingleSourceSuppliers []byte
 	if err := scanner.Scan(
 		&w.ID, &w.Name, &w.Description, &w.Status,
 		&rawTypes, &rawRegions, &rawCategories, &rawExcludeCategories,
@@ -612,6 +835,11 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		&w.Query.MinAmountCNY, &w.Query.MaxAmountCNY, &w.Query.AuthorizationRequired, &w.Query.ConsortiumAllowed,
 		&w.Query.SMEReserved, &w.Query.ExcludeSMEReserved,
 		&w.Query.QueryText, &rawStages,
+		&rawExcludeMethods, &rawTradingSystems, &rawEvaluationMethods, &rawCandidates,
+		&rawAgencies, &rawProjectOwners, &rawSingleSourceSuppliers,
+		&w.Query.FundingSource, &w.Query.Requirement, &w.Query.SMEPolicy, &w.Query.Identifier, &w.Query.ProjectID,
+		&w.Query.MinBudgetCNY, &w.Query.MaxBudgetCNY, &w.Query.MinMaxPriceCNY, &w.Query.MaxMaxPriceCNY, &w.Query.MinAwardCNY, &w.Query.MaxAwardCNY,
+		&w.Query.From, &w.Query.Before, &w.Query.DeadlineFrom, &w.Query.DeadlineBefore, &w.Query.DocObtainFrom, &w.Query.DocObtainBefore,
 		&w.CreatedBy, &w.CreatedAt, &w.UpdatedAt,
 	); err != nil {
 		return savedWatch{}, err
@@ -636,6 +864,13 @@ func scanSavedWatchRow(scanner interface{ Scan(...any) error }) (savedWatch, err
 		{rawExcludeStages, &w.Query.ExcludeProjectStages},
 		{rawStages, &w.Query.Stages},
 		{rawMethods, &w.Query.Methods},
+		{rawExcludeMethods, &w.Query.ExcludeMethods},
+		{rawTradingSystems, &w.Query.TradingSystems},
+		{rawEvaluationMethods, &w.Query.EvaluationMethods},
+		{rawCandidates, &w.Query.Candidates},
+		{rawAgencies, &w.Query.Agencies},
+		{rawProjectOwners, &w.Query.ProjectOwners},
+		{rawSingleSourceSuppliers, &w.Query.SingleSourceSuppliers},
 		{rawTags, &w.Query.Tags},
 	} {
 		if len(pair.raw) == 0 {
@@ -658,6 +893,11 @@ const savedWatchSelectCols = `id, name, description, status,
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	sme_reserved, exclude_sme_reserved,
 	query_text, stages,
+	exclude_methods, trading_systems, evaluation_methods, candidates,
+	agencies, project_owners, single_source_suppliers,
+	funding_source, requirement, sme_policy, identifier, project_id,
+	min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny,
+	from_at, before_at, deadline_from, deadline_before, doc_obtain_from, doc_obtain_before,
 	created_by, created_at, updated_at`
 
 func (s *savedWatchService) tx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -755,6 +995,13 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
 	rawStages, _ := marshalStringArrayJSON(query.Stages)
 	rawMethods, _ := marshalStringArrayJSON(query.Methods)
+	rawExcludeMethods, _ := marshalStringArrayJSON(query.ExcludeMethods)
+	rawTradingSystems, _ := marshalStringArrayJSON(query.TradingSystems)
+	rawEvaluationMethods, _ := marshalStringArrayJSON(query.EvaluationMethods)
+	rawCandidates, _ := marshalStringArrayJSON(query.Candidates)
+	rawAgencies, _ := marshalStringArrayJSON(query.Agencies)
+	rawProjectOwners, _ := marshalStringArrayJSON(query.ProjectOwners)
+	rawSingleSourceSuppliers, _ := marshalStringArrayJSON(query.SingleSourceSuppliers)
 	rawTags, _ := marshalStringArrayJSON(query.Tags)
 
 	now := s.now().UTC()
@@ -784,6 +1031,11 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	min_amount_cny, max_amount_cny, authorization_required, consortium_allowed,
 	sme_reserved, exclude_sme_reserved,
 	query_text, stages,
+	exclude_methods, trading_systems, evaluation_methods, candidates,
+	agencies, project_owners, single_source_suppliers,
+	funding_source, requirement, sme_policy, identifier, project_id,
+	min_budget_cny, max_budget_cny, min_max_price_cny, max_max_price_cny, min_award_cny, max_award_cny,
+	from_at, before_at, deadline_from, deadline_before, doc_obtain_from, doc_obtain_before,
 	created_at, updated_at
 ) VALUES (
 	$1, $2, $3, $4, $5, $6, $32,
@@ -794,6 +1046,11 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	$23, $24, $25, $26,
 	$27, $28,
 	$29, $30::jsonb,
+	$33::jsonb, $34::jsonb, $35::jsonb, $36::jsonb,
+	$37::jsonb, $38::jsonb, $39::jsonb,
+	$40, $41, $42, $43, $44,
+	$45, $46, $47, $48, $49, $50,
+	$51, $52, $53, $54, $55, $56,
 	$31, $31
 ) RETURNING `+savedWatchSelectCols,
 			id, rc.Tenant, rc.Cell, rc.Principal.ID, name, desc,
@@ -804,7 +1061,12 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			query.SMEReserved, query.ExcludeSMEReserved,
 			query.QueryText, rawStages,
-			now, status)
+			now, status,
+			rawExcludeMethods, rawTradingSystems, rawEvaluationMethods, rawCandidates,
+			rawAgencies, rawProjectOwners, rawSingleSourceSuppliers,
+			query.FundingSource, query.Requirement, query.SMEPolicy, query.Identifier, query.ProjectID,
+			query.MinBudgetCNY, query.MaxBudgetCNY, query.MinMaxPriceCNY, query.MaxMaxPriceCNY, query.MinAwardCNY, query.MaxAwardCNY,
+			query.From, query.Before, query.DeadlineFrom, query.DeadlineBefore, query.DocObtainFrom, query.DocObtainBefore)
 		w, err := scanSavedWatchRow(row)
 		if err != nil {
 			return err
@@ -814,6 +1076,9 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 	})
 	if err != nil {
 		return savedWatch{}, err
+	}
+	if created.Status == "active" && s.backfiller != nil {
+		s.backfillWatchHits(ctx, rc, created.ID, created.Query)
 	}
 	return created, nil
 }
@@ -854,6 +1119,7 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		return savedWatch{}, &watchError{Status: http.StatusNotFound, Code: "watch_not_found"}
 	}
 	var updated savedWatch
+	var prevStatus string
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT `+savedWatchSelectCols+` FROM sea_saved_watches WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, rc.Tenant, watchID)
 		cur, err := scanSavedWatchRow(row)
@@ -863,6 +1129,7 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		if err != nil {
 			return err
 		}
+		prevStatus = cur.Status
 		name := cur.Name
 		if in.Name != nil {
 			name, err = validateWatchName(*in.Name)
@@ -914,6 +1181,13 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 		rawExcludeStages, _ := marshalStringArrayJSON(query.ExcludeProjectStages)
 		rawStages, _ := marshalStringArrayJSON(query.Stages)
 		rawMethods, _ := marshalStringArrayJSON(query.Methods)
+		rawExcludeMethods, _ := marshalStringArrayJSON(query.ExcludeMethods)
+		rawTradingSystems, _ := marshalStringArrayJSON(query.TradingSystems)
+		rawEvaluationMethods, _ := marshalStringArrayJSON(query.EvaluationMethods)
+		rawCandidates, _ := marshalStringArrayJSON(query.Candidates)
+		rawAgencies, _ := marshalStringArrayJSON(query.Agencies)
+		rawProjectOwners, _ := marshalStringArrayJSON(query.ProjectOwners)
+		rawSingleSourceSuppliers, _ := marshalStringArrayJSON(query.SingleSourceSuppliers)
 		rawTags, _ := marshalStringArrayJSON(query.Tags)
 
 		now := s.now().UTC()
@@ -945,6 +1219,30 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 	exclude_sme_reserved = $27,
 	query_text = $28,
 	stages = $29::jsonb,
+	exclude_methods = $31::jsonb,
+	trading_systems = $32::jsonb,
+	evaluation_methods = $33::jsonb,
+	candidates = $34::jsonb,
+	agencies = $35::jsonb,
+	project_owners = $36::jsonb,
+	single_source_suppliers = $37::jsonb,
+	funding_source = $38,
+	requirement = $39,
+	sme_policy = $40,
+	identifier = $41,
+	project_id = $42,
+	min_budget_cny = $43,
+	max_budget_cny = $44,
+	min_max_price_cny = $45,
+	max_max_price_cny = $46,
+	min_award_cny = $47,
+	max_award_cny = $48,
+	from_at = $49,
+	before_at = $50,
+	deadline_from = $51,
+	deadline_before = $52,
+	doc_obtain_from = $53,
+	doc_obtain_before = $54,
 	updated_at = $30
 WHERE tenant_id = $1 AND id = $2
 RETURNING `+savedWatchSelectCols,
@@ -956,7 +1254,12 @@ RETURNING `+savedWatchSelectCols,
 			query.MinAmountCNY, query.MaxAmountCNY, query.AuthorizationRequired, query.ConsortiumAllowed,
 			query.SMEReserved, query.ExcludeSMEReserved,
 			query.QueryText, rawStages,
-			now)
+			now,
+			rawExcludeMethods, rawTradingSystems, rawEvaluationMethods, rawCandidates,
+			rawAgencies, rawProjectOwners, rawSingleSourceSuppliers,
+			query.FundingSource, query.Requirement, query.SMEPolicy, query.Identifier, query.ProjectID,
+			query.MinBudgetCNY, query.MaxBudgetCNY, query.MinMaxPriceCNY, query.MaxMaxPriceCNY, query.MinAwardCNY, query.MaxAwardCNY,
+			query.From, query.Before, query.DeadlineFrom, query.DeadlineBefore, query.DocObtainFrom, query.DocObtainBefore)
 		w, err := scanSavedWatchRow(uRow)
 		if err != nil {
 			return err
@@ -967,7 +1270,65 @@ RETURNING `+savedWatchSelectCols,
 	if err != nil {
 		return savedWatch{}, err
 	}
+	if updated.Status == "active" && (in.Query != nil || prevStatus != "active") && s.backfiller != nil {
+		s.backfillWatchHits(ctx, rc, updated.ID, updated.Query)
+	}
 	return updated, nil
+}
+
+func (s *savedWatchService) backfillWatchHits(ctx context.Context, rc reqctx.Context, watchID string, query savedWatchQuery) {
+	if s.backfiller == nil {
+		return
+	}
+	hits, err := s.backfiller.Backfill(ctx, query)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("search: watch backfill failed", "watch_id", watchID, "tenant_id", rc.Tenant, "error", err)
+		}
+		return
+	}
+	if len(hits) == 0 {
+		return
+	}
+	now := s.now().UTC()
+	if err := s.tx(ctx, func(tx pgx.Tx) error {
+		for _, hit := range hits {
+			if strings.TrimSpace(hit.FactID) == "" || hit.FactVersion < 1 {
+				continue
+			}
+			matchedAt := now
+			if hit.PublishedAt != nil && !hit.PublishedAt.After(now) {
+				matchedAt = hit.PublishedAt.UTC()
+			}
+			var ppID *string
+			if ppIDPattern.MatchString(hit.ProcurementProjectID) {
+				pp := hit.ProcurementProjectID
+				ppID = &pp
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO sea_watch_hits (
+	id, tenant_id, watch_id, fact_id, fact_version,
+	fact_type, notice_type, title, region, buyer_name, winner_name,
+	amount_cny, decision_brief, procurement_project_id, matched_at, status, updated_at
+)
+SELECT
+	$1, $2, $3, $4, $5,
+	$6, $7, $8, $9, $10, $11,
+	$12, $13, $14, $15, 'active', now()
+WHERE EXISTS (
+	SELECT 1 FROM sea_saved_watches
+	WHERE id = $3 AND tenant_id = $2 AND status = 'active'
+)
+ON CONFLICT (watch_id, fact_id) DO NOTHING`,
+				ids.New("swh"), rc.Tenant, watchID, hit.FactID, hit.FactVersion,
+				hit.FactType, hit.NoticeType, hit.Title, hit.Region, hit.BuyerName, hit.WinnerName,
+				hit.AmountCNY, hit.DecisionBrief, ppID, matchedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil && s.log != nil {
+		s.log.Warn("search: failed to persist watch backfill hits", "watch_id", watchID, "tenant_id", rc.Tenant, "error", err)
+	}
 }
 
 func (s *savedWatchService) Delete(ctx context.Context, watchID string) error {

@@ -33,7 +33,7 @@ func sanitizeProtocolErrorDetail(r *http.Request, err error) string {
 	case strings.Contains(msg, "objectID"):
 		msg += "；支持的对象前缀：pp_ / prj_ / org_（公告请调用 GET /v1/notices/{noticeID}）"
 	case strings.Contains(msg, "section") && strings.Contains(path, "/v1/objects/org_"):
-		msg += "；organization 可用分区：registration, people, won_history, supplied_brands, procured_history, statistics, credit"
+		msg += "；organization 可用分区：summary, registration, people, won_history, supplied_brands, procured_history, statistics, credit"
 	case strings.Contains(msg, "section"):
 		msg += "；procurement_project 可用分区：summary, lots, bid_schedule, eligibility, parent_projects, notice_timeline"
 	}

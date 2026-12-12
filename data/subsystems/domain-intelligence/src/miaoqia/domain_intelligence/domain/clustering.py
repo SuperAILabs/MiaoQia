@@ -12,6 +12,7 @@ from miaoqia.sdk.fingerprint import (
     body_fingerprint_from_notice,
     classify_project_scope,
     dice_3gram,
+    extract_explicit_lot_key,
     extract_subproject_or_lot_token,
     normalize_buyer_equiv_name,
     normalize_core_title,
@@ -83,6 +84,29 @@ _ORIG_REF_CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,}[A-Za-z0-9\-_/\
 _SEQUENCE_BATCH_RE = re.compile(r"第([0-9]+|[一二三四五六七八九十百]+)(次|批)")
 _REBID_SEQ_NUMS = frozenset({"1", "2", "3", "4", "5", "一", "二", "三", "四", "五"})
 _REBID_AFTER_RE = re.compile(r"^(?:公开)?(?:招标|采购|公示|公告|询价|磋商|谈判|比选|第[1-5一二三四五]次)")
+_FRAMEWORK_SHORTLIST_RE = re.compile(r"框架协议|入围结果|入围公告|入围公示")
+_GENERIC_LOT_KEYS = frozenset({"", "1", "01", "0", "all", "default"})
+_LOT_NAME_STRIP_RE = re.compile(r"[\s\-—–_·:：()（）【】\[\]/／、,，。]+")
+
+
+def _explicit_lot_key(m: dict) -> str | None:
+    lot_count = int(m.get("lot_count") or 0)
+    lot0_name = m.get("lot0_name") if lot_count == 1 else None
+    key = extract_explicit_lot_key(m.get("member_title"), m.get("code_norm"), lot0_name)
+    if key:
+        return key
+    if lot_count == 1:
+        raw_lk = str(m.get("lot0_key") or "").strip().lower()
+        if raw_lk not in _GENERIC_LOT_KEYS:
+            return f"lot:{raw_lk}"
+    sub = str(m.get("subproject_token") or "").strip()
+    return sub or None
+
+
+def _norm_lot_name(raw: object) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    return _LOT_NAME_STRIP_RE.sub("", _canon.to_halfwidth_ascii(raw.strip())).lower()
 
 
 def _extract_sequence_batch_token(core_title: str | None) -> str | None:
@@ -612,6 +636,52 @@ def elect_cluster_representatives(
             "" if m.get("fact_id") is None else m["fact_id"],
         )
 
+    def _elect_partitioned(items: list[dict], key_fn) -> list[dict]:
+        if len(items) <= 1:
+            w = _best(items, key_fn)
+            return [w] if w is not None else []
+        ekeys = [_explicit_lot_key(m) for m in items]
+        if all(ekeys) and len(set(ekeys)) >= 2:
+            groups: dict[str, list[dict]] = {}
+            for m, ek in zip(items, ekeys, strict=True):
+                assert ek is not None
+                groups.setdefault(ek, []).append(m)
+            return [w for grp in groups.values() if (w := _best(grp, key_fn)) is not None]
+        if not any(_FRAMEWORK_SHORTLIST_RE.search(str(m.get("member_title") or "")) for m in items):
+            lot_norms: list[str] = []
+            amts: list[int] = []
+            tier_b_ok = True
+            for m in items:
+                if int(m.get("lot_count") or 0) != 1:
+                    tier_b_ok = False
+                    break
+                ln = _norm_lot_name(m.get("lot0_name"))
+                raw_amt = m.get("effective_amount_cny")
+                try:
+                    amt_val = float(raw_amt) if raw_amt is not None else 0.0
+                except (TypeError, ValueError):
+                    amt_val = 0.0
+                if len(ln) < 6 or amt_val <= 0:
+                    tier_b_ok = False
+                    break
+                lot_norms.append(ln)
+                amts.append(int(round(amt_val)))
+            if tier_b_ok and len(set(lot_norms)) >= 2:
+                by_name: dict[str, list[dict]] = {}
+                for m, ln in zip(items, lot_norms, strict=True):
+                    by_name.setdefault(ln, []).append(m)
+                name_reps = [w for grp in by_name.values() if (w := _best(grp, key_fn)) is not None]
+                # Deduplicate cross-portal mirrors whose lot name differs slightly but price matches identically.
+                by_price: dict[int, list[dict]] = {}
+                for m in name_reps:
+                    amt_key = int(round(float(m["effective_amount_cny"])))
+                    by_price.setdefault(amt_key, []).append(m)
+                final_reps = [w for grp in by_price.values() if (w := _best(grp, key_fn)) is not None]
+                if len(final_reps) >= 2:
+                    return final_reps
+        w = _best(items, key_fn)
+        return [w] if w is not None else []
+
     rep_member = _best(pool, _cluster_rep_key)
     rep_fact_id = rep_member["fact_id"] if rep_member else None
 
@@ -622,42 +692,41 @@ def elect_cluster_representatives(
     )
 
     roles_by_fact: dict[str, set[str]] = {m["fact_id"]: set() for m in approved}
-    if rep_fact_id is not None:
-        roles_by_fact[rep_fact_id].add("cluster_rep")
+    if rep_member is not None:
+        rep_stage_bucket = stage_bucket_for(rep_member.get("notice_type"))
+        winning_stage_pool = [m for m in pool if stage_bucket_for(m.get("notice_type")) == rep_stage_bucket]
+        for cw in _elect_partitioned(winning_stage_pool, _cluster_rep_key):
+            roles_by_fact[cw["fact_id"]].add("cluster_rep")
+        roles_by_fact[rep_member["fact_id"]].add("cluster_rep")
 
     by_nt: dict[str, list[dict]] = {}
     for m in pool:
         by_nt.setdefault(m.get("notice_type") or "tender", []).append(m)
     for items in by_nt.values():
-        winner = _best(items, _stage_key)
-        if winner is not None:
-            roles_by_fact[winner["fact_id"]].add("stage_rep")
+        for sw in _elect_partitioned(items, _stage_key):
+            roles_by_fact[sw["fact_id"]].add("stage_rep")
 
     budget_pool = [m for m in pool if m.get("has_budget")]
-    if budget_winner := _best(
-        budget_pool,
-        lambda m: (
-            2 if stage_bucket_for(m.get("notice_type")) == "amendment" else (1 if stage_bucket_for(m.get("notice_type")) == "opportunity" else 0),
-            int(m.get("completeness_score") or 0),
-            -int(m.get("source_tier") or 3),
-            _pub_ts(m),
-            m["fact_id"],
-        ),
-    ):
-        roles_by_fact[budget_winner["fact_id"]].add("budget_rep")
+    budget_key_fn = lambda m: (
+        2 if stage_bucket_for(m.get("notice_type")) == "amendment" else (1 if stage_bucket_for(m.get("notice_type")) == "opportunity" else 0),
+        int(m.get("completeness_score") or 0),
+        -int(m.get("source_tier") or 3),
+        _pub_ts(m),
+        m["fact_id"],
+    )
+    for bw in _elect_partitioned(budget_pool, budget_key_fn):
+        roles_by_fact[bw["fact_id"]].add("budget_rep")
 
     award_pool = [m for m in pool if m.get("has_award")]
-    if award_winner := _best(
-        award_pool,
-        lambda m: (
-            2 if m.get("notice_type") == "award" else (1 if m.get("notice_type") == "contract" else 0),
-            int(m.get("completeness_score") or 0),
-            -int(m.get("source_tier") or 3),
-            _pub_ts(m),
-            m["fact_id"],
-        ),
-    ):
-        roles_by_fact[award_winner["fact_id"]].add("award_rep")
+    award_key_fn = lambda m: (
+        2 if m.get("notice_type") == "award" else (1 if m.get("notice_type") == "contract" else 0),
+        int(m.get("completeness_score") or 0),
+        -int(m.get("source_tier") or 3),
+        _pub_ts(m),
+        m["fact_id"],
+    )
+    for aw in _elect_partitioned(award_pool, award_key_fn):
+        roles_by_fact[aw["fact_id"]].add("award_rep")
 
     by_fact = {
         fid: {

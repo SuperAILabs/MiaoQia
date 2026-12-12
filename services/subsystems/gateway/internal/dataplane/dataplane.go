@@ -3465,6 +3465,8 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 	}
 	var dataSec dataapi.OrganizationDossierSection
 	switch req.Section {
+	case "summary":
+		dataSec = dataapi.OrganizationDossierSectionSummary
 	case "registration":
 		dataSec = dataapi.OrganizationDossierSectionRegistration
 	case "won_history":
@@ -3508,6 +3510,40 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 
 	var all []map[string]any
 	switch req.Section {
+	case "summary":
+		out.TimeAxis = "observed"
+		regAvail := "not_connected"
+		if res.RegistryConfirmed {
+			regAvail = "available"
+		}
+		item := map[string]any{
+			"org_id":             res.OrgID,
+			"requested_org_id":   res.RequestedOrgID,
+			"name":               res.Name,
+			"identity_basis":     string(res.IdentityBasis),
+			"registry_confirmed": res.RegistryConfirmed,
+			"source_coverage":    res.SourceCoverage,
+			"section_availability": map[string]string{
+				"summary":          "available",
+				"registration":     regAvail,
+				"people":           "not_connected",
+				"credit":           "not_connected",
+				"won_history":      "available",
+				"procured_history": "available",
+				"supplied_brands":  "available",
+				"statistics":       "available",
+			},
+		}
+		if u, ok := res.Uscc.Get(); ok {
+			item["uscc"] = u
+		}
+		if ev, ok := res.UsccEvidenceRef.Get(); ok && ev != "" {
+			item["uscc_evidence_ref"] = ev
+		}
+		if len(res.Aliases) > 0 {
+			item["aliases"] = append([]string{}, res.Aliases...)
+		}
+		all = []map[string]any{item}
 	case "registration":
 		out.TimeAxis = "recorded"
 		if !res.RegistryConfirmed || !res.Registration.IsSet() {
@@ -3624,6 +3660,7 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 			regAvail = "available"
 		}
 		item["section_availability"] = map[string]string{
+			"summary":          "available",
 			"registration":     regAvail,
 			"people":           "not_connected",
 			"credit":           "not_connected",

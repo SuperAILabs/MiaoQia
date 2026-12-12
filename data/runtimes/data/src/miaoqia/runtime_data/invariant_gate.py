@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 from sqlalchemy import text
 
+from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives
 from miaoqia.kernel import reqctx
 from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category, split_consortium_orgs, strip_cjk_inner_spaces
 
@@ -693,6 +694,10 @@ def check_inv04_canon_and_org_dossiers(
             if st_an != 200 or not isinstance(an_body, dict):
                 gw_errors.append(f"/v1/search/analytics[{slice_name}] HTTP {st_an}")
                 continue
+            tn_val = an_body.get("total_notices")
+            tp_val = an_body.get("total_projects")
+            if isinstance(tn_val, int) and isinstance(tp_val, int) and tp_val > tn_val:
+                gw_errors.append(f"analytics[{slice_name}] total_projects ({tp_val}) > total_notices ({tn_val})")
             for key_name, checker in (
                 ("top_buyers", check_org_list_hygiene),
                 ("top_winners", check_org_list_hygiene),
@@ -786,7 +791,7 @@ def check_inv04_canon_and_org_dossiers(
             gw_org_checks += 1
             if st_obj != 200 or not isinstance(obj_body, dict):
                 gw_errors.append(f"GET /v1/objects/{oid} HTTP {st_obj}")
-            for sec_name in ("registration", "won_history"):
+            for sec_name in ("summary", "registration", "won_history"):
                 st_sec, _ = http_json(
                     "GET",
                     f"{gateway_url.rstrip('/')}/v1/objects/{oid}/sections/{sec_name}",
@@ -1079,19 +1084,22 @@ def check_inv07_parity_replay_and_smoke(
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         if _safe_table_exists(conn, "public.dom_project_cluster_members"):
-            # Mirror Commit 3B elect_cluster_representatives in one snapshot query: per (cluster_id, notice_type),
-            # if at least one active member is non-dup, all active is_content_dup=true members
-            # are suppressed; if every active member is marked is_content_dup=true (canonical sibling
-            # excluded/staged), 1 survivor is promoted so only (dup_cnt - 1) remain suppressed.
-            row = conn.execute(
+            # Mirror Commit 3B + Wave 18A.2 elect_cluster_representatives in ONE single-statement CTE
+            # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()):
+            # row_kind='summary' always returns 1 row with pg_active / effective_content_dups / singleton_stage_cnt;
+            # row_kind='member' returns members of multi-member clusters (>=2 active members) for Python election.
+            snap_rows = conn.execute(
                 text(f"""
                     WITH active AS (
                         SELECT
                             c.fact_id,
+                            c.source_id,
                             m.cluster_id,
-                            m.is_content_dup,
+                            COALESCE(m.is_content_dup, false) AS is_content_dup,
                             COALESCE(NULLIF(c.notice_type, ''), 'tender') AS norm_notice_type,
-                            c.notice_type
+                            c.notice_type,
+                            c.award_amount_cny,
+                            c.budget_cny
                         FROM dom_proc_notices_current c
                         LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
                         WHERE {filt_sql}
@@ -1101,24 +1109,106 @@ def check_inv07_parity_replay_and_smoke(
                             CASE WHEN has_non_dup THEN dup_cnt ELSE GREATEST(dup_cnt - 1, 0) END
                         ), 0) AS effective_content_dups
                         FROM (
-                            SELECT cluster_id, notice_type,
+                            SELECT cluster_id, norm_notice_type,
                                    bool_or(NOT is_content_dup) AS has_non_dup,
                                    count(*) FILTER (WHERE is_content_dup) AS dup_cnt
                             FROM active
                             WHERE cluster_id IS NOT NULL
-                            GROUP BY cluster_id, notice_type
+                            GROUP BY cluster_id, norm_notice_type
                         ) g
+                    ),
+                    cluster_counts AS (
+                        SELECT cluster_id, count(*) AS cnt
+                        FROM active
+                        WHERE cluster_id IS NOT NULL
+                        GROUP BY cluster_id
+                    ),
+                    singleton_stage AS (
+                        SELECT count(*) AS cnt
+                        FROM active a
+                        LEFT JOIN cluster_counts cc ON cc.cluster_id = a.cluster_id
+                        WHERE a.cluster_id IS NULL OR COALESCE(cc.cnt, 1) = 1
+                    ),
+                    multi_clusters AS (
+                        SELECT cluster_id
+                        FROM cluster_counts
+                        WHERE cnt >= 2
                     )
                     SELECT
-                        (SELECT count(*) FROM active) AS pg_active,
-                        (SELECT effective_content_dups FROM dups) AS effective_content_dups,
-                        (SELECT count(DISTINCT (COALESCE(cluster_id, fact_id), norm_notice_type)) FROM active) AS pg_stage_deduped
+                        'summary' AS row_kind,
+                        (SELECT count(*) FROM active)::bigint AS pg_active,
+                        (SELECT effective_content_dups FROM dups)::bigint AS effective_content_dups,
+                        (SELECT cnt FROM singleton_stage)::bigint AS singleton_stage_cnt,
+                        NULL::text AS cluster_id,
+                        NULL::text AS fact_id,
+                        NULL::text AS source_id,
+                        NULL::boolean AS is_content_dup,
+                        NULL::text AS notice_type,
+                        NULL::integer AS completeness_score,
+                        NULL::integer AS source_tier,
+                        NULL::timestamptz AS effective_pub_at,
+                        NULL::boolean AS has_amount,
+                        NULL::boolean AS has_budget,
+                        NULL::boolean AS has_award,
+                        NULL::text AS subproject_token,
+                        NULL::text AS code_norm,
+                        NULL::text AS member_title,
+                        NULL::integer AS lot_count,
+                        NULL::text AS lot0_key,
+                        NULL::text AS lot0_name,
+                        NULL::numeric AS effective_amount_cny
+                    UNION ALL
+                    SELECT
+                        'member' AS row_kind,
+                        NULL::bigint AS pg_active,
+                        NULL::bigint AS effective_content_dups,
+                        NULL::bigint AS singleton_stage_cnt,
+                        a.cluster_id,
+                        a.fact_id,
+                        a.source_id,
+                        a.is_content_dup,
+                        COALESCE(k.notice_type, a.notice_type) AS notice_type,
+                        COALESCE(k.completeness_score, 0) AS completeness_score,
+                        COALESCE(k.source_tier, 3) AS source_tier,
+                        COALESCE(k.effective_pub_at, dv.observed_at) AS effective_pub_at,
+                        COALESCE(k.has_amount, a.award_amount_cny IS NOT NULL OR a.budget_cny IS NOT NULL) AS has_amount,
+                        COALESCE(k.has_budget, a.budget_cny IS NOT NULL) AS has_budget,
+                        COALESCE(k.has_award, a.award_amount_cny IS NOT NULL) AS has_award,
+                        k.subproject_token,
+                        k.code_norm,
+                        COALESCE(dv.content->'title'->>'value', c_title.title) AS member_title,
+                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
+                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
+                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
+                        COALESCE(a.award_amount_cny, a.budget_cny) AS effective_amount_cny
+                    FROM active a
+                    JOIN multi_clusters mc ON mc.cluster_id = a.cluster_id
+                    LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = a.fact_id
+                    LEFT JOIN dom_proc_notices_current c_title ON c_title.fact_id = a.fact_id
+                    LEFT JOIN dom_facts df ON df.id = a.fact_id
+                    LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
                 """),
                 filt_params,
-            ).one()
-            pg_active_count = int(row[0])
-            pg_effective_content_dups = int(row[1])
-            pg_stage_deduped_count = int(row[2])
+            ).mappings().all()
+            pg_active_count = 0
+            pg_effective_content_dups = 0
+            singleton_stage_cnt = 0
+            multi_by_cluster: dict[str, list[dict]] = {}
+            for sr in snap_rows:
+                if sr["row_kind"] == "summary":
+                    pg_active_count = int(sr["pg_active"] or 0)
+                    pg_effective_content_dups = int(sr["effective_content_dups"] or 0)
+                    singleton_stage_cnt = int(sr["singleton_stage_cnt"] or 0)
+                else:
+                    multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
+            multi_stage_rep_cnt = 0
+            for c_members in multi_by_cluster.values():
+                approved_src = frozenset(str(m["source_id"]) for m in c_members if m.get("source_id"))
+                elected = elect_cluster_representatives(c_members, approved_src)
+                multi_stage_rep_cnt += sum(
+                    1 for info in (elected.get("by_fact") or {}).values() if "stage_rep" in (info.get("dedup_roles") or ())
+                )
+            pg_stage_deduped_count = singleton_stage_cnt + multi_stage_rep_cnt
         else:
             pg_active_count = int(
                 conn.execute(

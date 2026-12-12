@@ -1115,7 +1115,19 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 			refs[i] = candidate.Ref
 			allowed[candidate.Ref] = nil
 		}
-		verified, err := s.authority.AuthorizePublicSearch(ctx, request.Query, refs)
+		var verified []api.PublicHit
+		var err error
+		detailedAuth := false
+		rightsDeniedOrStale := false
+		if detailed, ok := s.authority.(api.PublicDetailedAuthority); ok {
+			detailedAuth = true
+			var batch api.PublicSearchAuthBatch
+			batch, err = detailed.AuthorizePublicSearchDetailed(ctx, request.Query, refs)
+			verified = batch.Hits
+			rightsDeniedOrStale = batch.RightsDeniedOrStale
+		} else {
+			verified, err = s.authority.AuthorizePublicSearch(ctx, request.Query, refs)
+		}
 		if errors.Is(err, api.ErrPublicDenied) {
 			return api.PublicSearchPage{}, api.ErrPublicDenied
 		}
@@ -1124,6 +1136,9 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		}
 		if !time.Now().Before(token.Expires) {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
+		}
+		if detailedAuth && rightsDeniedOrStale {
+			withheldAny = true
 		}
 		for i := range verified {
 			hit := verified[i]
@@ -1135,7 +1150,9 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		for idxInChunk, candidate := range chunk {
 			hit := allowed[candidate.Ref]
 			if hit == nil {
-				withheldAny = true
+				if !detailedAuth {
+					withheldAny = true
+				}
 				continue
 			}
 			if len(page.Hits) == request.PageSize {

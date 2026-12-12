@@ -9,6 +9,7 @@ import (
 	"time"
 
 	identityapi "github.com/superailabs/miaoqia/services/contracts/apis/identity"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/identity/api"
 )
 
@@ -156,4 +157,55 @@ func TestAuthzCacheBehaviorAndSafety(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestWave18A6dCheckMemberVerifiedSessionReuseAndFailClosed(t *testing.T) {
+	st := &countingStore{allow: true}
+	// DB is nil intentionally: VerifiedSessionFromContext fast path for tenant object must skip d.tx.
+	d := &Directory{FGA: st}
+
+	tenant := "tnt_01JA8ZXXXXXXXXXXXXXXXXXX10"
+	cell := "cell-01"
+	subj := "usr_w18_sess"
+	activeSess := &api.Session{
+		Tenant:        tenant,
+		TenantVersion: 1,
+		Cell:          identityapi.SessionCell(cell),
+		Subject:       subj,
+		MemberVersion: 1,
+		State:         identityapi.SessionStateActive,
+		Roles:         []identityapi.SessionRolesItem{"member"},
+	}
+
+	// 1. Valid verified session in ctx skips DB lookup for tenant:<tenant>
+	ctxOK := identitySessionTestCtx(tenant, cell, subj, activeSess)
+	allowed, err := d.CheckMember(ctxOK, "can_search_public", "tenant:"+tenant)
+	if err != nil || !allowed {
+		t.Fatalf("expected CheckMember with verified session to allow without DB, allowed=%v err=%v", allowed, err)
+	}
+	if st.calls.Load() != 1 {
+		t.Fatalf("expected 1 Evaluate call, got %d", st.calls.Load())
+	}
+
+	// 2. Non-active session or mismatched tenant/subject/cell must NOT hit fast path (fails closed 503 due to d.DB==nil)
+	for name, sess := range map[string]*api.Session{
+		"inactive_state": {Tenant: tenant, Cell: identityapi.SessionCell(cell), Subject: subj, State: identityapi.SessionState("suspended")},
+		"wrong_tenant":   {Tenant: "tnt_other", Cell: identityapi.SessionCell(cell), Subject: subj, State: identityapi.SessionStateActive},
+		"wrong_cell":     {Tenant: tenant, Cell: "cell-99", Subject: subj, State: identityapi.SessionStateActive},
+		"wrong_subject":  {Tenant: tenant, Cell: identityapi.SessionCell(cell), Subject: "usr_other", State: identityapi.SessionStateActive},
+	} {
+		ctxBad := identitySessionTestCtx(tenant, cell, subj, sess)
+		if ok, err := d.CheckMember(ctxBad, "can_search_public", "tenant:"+tenant); err == nil || ok {
+			t.Fatalf("%s: expected fail-closed when session invalid/mismatched (skipping fast path to nil DB), ok=%v err=%v", name, ok, err)
+		}
+	}
+}
+
+func identitySessionTestCtx(tenant, cell, subject string, sess *api.Session) context.Context {
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    tenant,
+		Cell:      cell,
+		Principal: reqctx.Principal{ID: subject, Kind: "user"},
+	})
+	return api.WithVerifiedSession(ctx, sess)
 }

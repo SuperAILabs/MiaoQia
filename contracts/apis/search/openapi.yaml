@@ -494,6 +494,10 @@ components:
         brands: *queryStringList
         buyers: *queryStringList
         winners: *queryStringList
+        candidates: *queryStringList
+        agencies: *queryStringList
+        project_owners: *queryStringList
+        single_source_suppliers: *queryStringList
         min_amount_cny: &watchAmountCny {type: integer, format: int64, minimum: 0, maximum: 50000000000}
         max_amount_cny: *watchAmountCny
         authorization_required: {type: boolean}
@@ -503,18 +507,42 @@ components:
         stage: *queryString
         project_stages: *queryStringList
         project_stage: *queryString
-        query_text: {type: string, maxLength: 256}
-        text: {type: string, maxLength: 256}
+        query_text: *queryString
+        text: *queryString
         kind: {type: string, enum: [notice, chunk, fact, entity]}
         domain: {type: string, maxLength: 512}
+        identifier: *queryString
+        project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
         min_budget_cny: *watchAmountCny
         max_budget_cny: *watchAmountCny
+        min_max_price_cny: *watchAmountCny
+        max_max_price_cny: *watchAmountCny
+        min_award_cny: *watchAmountCny
+        max_award_cny: *watchAmountCny
         consortium_allowed: {type: boolean}
         sme_reserved: {type: boolean}
         exclude_sme_reserved: {type: boolean}
         title_keywords: *queryStringList
         methods: *queryStringList
+        exclude_methods: *queryStringList
+        trading_systems: *queryStringList
+        trading_system: *queryString
+        evaluation_methods: *queryStringList
+        evaluation_method: *queryString
         tags: *queryStringList
+        funding_source: *queryString
+        requirement: *queryString
+        sme_policy: *queryString
+        from: *instant
+        before: *instant
+        published_from: *instant
+        published_to: *instant
+        deadline_from: *instant
+        deadline_before: *instant
+        deadline_to: *instant
+        doc_obtain_from: *instant
+        doc_obtain_before: *instant
+        doc_obtain_to: *instant
         region: *queryString
         category: *queryString
         notice_type: *queryString
@@ -522,6 +550,10 @@ components:
         brand: *queryString
         buyer: *queryString
         winner: *queryString
+        candidate: *queryString
+        agency: *queryString
+        project_owner: *queryString
+        single_source_supplier: *queryString
         method: *queryString
         tag: *queryString
     CreateSavedSearchWatchRequest:

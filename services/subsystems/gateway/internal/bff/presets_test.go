@@ -686,6 +686,77 @@ func TestWave8AHardenedPresets(t *testing.T) {
 	}
 	comp := byID["SP-TENDER-COMPETITOR-INTEL"]
 	if !slices.Equal(comp.Request.Query.ExcludeMethods, []string{"e_mall"}) {
-		t.Fatalf("expected SP-TENDER-COMPETITOR-INTEL exclude_methods=[e_mall], got %+v", comp.Request.Query.ExcludeMethods)
+		t.Fatalf("expected SP-TENDER-COMPETITOR-INTEL exclude_methods=[e_mall], got %+v", comp.Request.Query)
+	}
+}
+
+func TestWave18A6dColdPresetsBoundedSyncTimeoutAndWarmCache(t *testing.T) {
+	packsDir := filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "packs"))
+	loaded, err := LoadSearchPresets(packsDir)
+	if err != nil {
+		t.Fatalf("LoadSearchPresets(%s) failed: %v", packsDir, err)
+	}
+	doneSnap := make(chan struct{})
+	var snapCalls atomic.Int64
+	slowCtx := stubContextReader(func(ctx context.Context, _ string, _ int64) (*customercontext.Snapshot, error) {
+		snapCalls.Add(1)
+		time.Sleep(220 * time.Millisecond)
+		close(doneSnap)
+		return &customercontext.Snapshot{
+			ContextVersion: 7,
+			PolicyView: customercontextapi.ContextPolicyView{
+				ServiceRegions:     []string{"440100"},
+				OfferingCategories: []string{"15-01"},
+				Brands:             []string{"迈瑞"},
+			},
+		}, nil
+	})
+
+	svc := &Service{
+		Authz:              decider(func(authz.Request) (bool, error) { return true, nil }),
+		Context:            slowCtx,
+		Now:                func() time.Time { return time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC) },
+		Presets:            loaded,
+		profileSyncTimeout: 80 * time.Millisecond,
+	}
+	user := reqctx.With(context.Background(), reqctx.Context{
+		Tenant: "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX9", Cell: "cell-01",
+		Principal: reqctx.Principal{ID: "usr_w18d", Kind: "user"},
+	})
+
+	// 1. Cold slow ContextSnapshot must return unprofiled presets within bounded sync timeout (< 200ms)
+	start := time.Now()
+	coldRes, err := svc.ListSearchPresets(user, "", "", "", true)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("cold ListSearchPresets failed: %v", err)
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("cold ListSearchPresets took %v, expected < 200ms bounded wait", elapsed)
+	}
+	if coldRes.ProfileApplied {
+		t.Fatalf("expected ProfileApplied=false when ContextSnapshot exceeds sync timeout, got true")
+	}
+	if len(coldRes.Presets) != 12 {
+		t.Fatalf("expected all 12 unprofiled presets, got %d", len(coldRes.Presets))
+	}
+
+	// 2. Detached singleflight finishes in background & warms cache for next call
+	<-doneSnap
+	// Allow tiny window for s.storeProfile inside singleflight goroutine
+	var warmRes *SearchPresetList
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		warmRes, err = svc.ListSearchPresets(user, "", "", "", true)
+		if err == nil && warmRes.ProfileApplied {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil || warmRes == nil || !warmRes.ProfileApplied {
+		t.Fatalf("expected warm follow-up to serve ProfileApplied=true from cache, got %+v err=%v", warmRes, err)
+	}
+	if snapCalls.Load() != 1 {
+		t.Fatalf("expected ContextSnapshot called once, got %d", snapCalls.Load())
 	}
 }

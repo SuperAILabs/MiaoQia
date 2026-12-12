@@ -119,9 +119,8 @@ class _MockServer:
                                                 "registry_confirmed": False, "mention_count": 1, "award_count": 1, "buyer_count": 0}]})
                 elif self.path == f"/v1/objects/{s['org_id']}":
                     self._send(s.get("org_status", 200), {"object_id": s["org_id"], "name": s["winner"]})
-                elif self.path == f"/v1/objects/{s['org_id']}/sections/summary":
-                    self._send(404, {"code": "section_not_found"})
                 elif self.path in {
+                    f"/v1/objects/{s['org_id']}/sections/summary",
                     f"/v1/objects/{s['org_id']}/sections/registration",
                     f"/v1/objects/{s['org_id']}/sections/won_history",
                 }:
@@ -1129,3 +1128,155 @@ def test_wave15c_inv04_rejects_non_idempotent_and_unsplit_org_profiles(gate_dbs)
     finally:
         dom_db.close()
         ent_db.close()
+
+
+def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
+    from miaoqia.kernel import reqctx
+    from miaoqia.runtime_data.invariant_gate import (
+        check_inv04_canon_and_org_dossiers,
+        check_inv07_parity_replay_and_smoke,
+    )
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        lot1_id = ids.new("ntc")
+        lot2_id = ids.new("ntc")
+        mega_pcl = ids.new("pcl")
+        mega_pp = ids.new("pp")
+        now = datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)
+        lot1_content = {
+            "id": lot1_id,
+            "version": 1,
+            "info_domain": "INF-PROC",
+            "object_type": "tendering.notice",
+            "classification": "public",
+            "notice_type": "award",
+            "title": {"value": "广州市某水环境工程（南侧厂区EPC）中标公告"},
+            "lots": [{"lot_key": "1", "name": {"value": "广州市某水环境工程——南侧厂区EPC"}}],
+        }
+        lot2_content = {
+            "id": lot2_id,
+            "version": 1,
+            "info_domain": "INF-PROC",
+            "object_type": "tendering.notice",
+            "classification": "public",
+            "notice_type": "award",
+            "title": {"value": "广州市某水环境工程（北侧厂区EPC）中标公告"},
+            "lots": [{"lot_key": "1", "name": {"value": "广州市某水环境工程——北侧厂区EPC"}}],
+        }
+        with psycopg.connect(gate_dbs["dom"]) as c:
+            c.execute(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES (%s, '44|works|mega', 'works', '44', true, 2, %s)",
+                (mega_pcl, lot1_id),
+            )
+            for fid, skey, title, amt, body in (
+                (lot1_id, "k-lot1", "广州市某水环境工程（南侧厂区EPC）中标公告", 2300000000, lot1_content),
+                (lot2_id, "k-lot2", "广州市某水环境工程（北侧厂区EPC）中标公告", 3100000000, lot2_content),
+            ):
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+                    (fid, skey),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (fid, json.dumps(body), "sha256:" + "e" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, "
+                    "buyer_name, region_code, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'award', 'works', %s, %s, '广州水务局', '440100', %s, %s, %s, %s, %s, 'notice_body', false)",
+                    (fid, title, mega_pp, amt, now, now, now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
+                    "VALUES (%s, %s, 'shenzhen-ggzy', 1, 'high_entropy_code', 0.99, false)",
+                    (mega_pcl, fid),
+                )
+            c.commit()
+
+        class ParityAndBadAnalyticsMock(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):  # noqa: ARG002
+                return
+
+            def do_GET(self):  # noqa: N802
+                if self.path == "/openapi.json":
+                    raw = json.dumps({"paths": {"/v1/search": {}}}).encode()
+                elif self.path.startswith("/v1/notices/"):
+                    raw = json.dumps({"notice_id": self.path.split("/")[-1], "version": 1}).encode()
+                elif self.path.startswith("/v1/organizations/lookup"):
+                    raw = json.dumps({"items": []}).encode()
+                else:
+                    raw = json.dumps({"object_id": "ok", "evidence_id": "ok", "source": {"url": "https://example.gov.cn"}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(n).decode()) if n else {}
+                if self.path == "/v1/search/analytics":
+                    # Intentionally return total_projects > total_notices so INV-04 catches it!
+                    out = {"total_notices": 3, "total_projects": 4, "top_buyers": [], "top_winners": [], "top_candidates": [], "top_brands": []}
+                elif self.path == "/v1/search":
+                    out = {"total_hits": 3, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
+                elif self.path == "/v1/search/watches":
+                    raw = json.dumps({"id": "swt_m", "query": {}}).encode()
+                    self.send_response(201)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                elif self.path.endswith("/_count"):
+                    out = {"count": 3}
+                elif self.path.endswith("/_search"):
+                    out = {"aggregations": {"top_brands": {"buckets": []}}}
+                else:
+                    out = {}
+                raw = json.dumps(out).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_PATCH(self):  # noqa: N802
+                raw = json.dumps({"id": "swt_m", "query": {"regions": ["330000"], "keywords_any": ["CT"], "min_amount_cny": 100000}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_DELETE(self):  # noqa: N802
+                self.send_response(204)
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), ParityAndBadAnalyticsMock)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+            with reqctx.use(reqctx.service("test")):
+                inv07 = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
+                )
+                assert inv07["status"] == "PASS", inv07
+                assert inv07["metrics"]["pg_stage_deduped_notices"] == 3
+                inv04 = check_inv04_canon_and_org_dossiers(
+                    dom_db, None, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok",
+                )
+                assert inv04["status"] == "FAIL"
+                assert any("total_projects (4) > total_notices (3)" in e for e in inv04["samples"]["gateway_errors"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        dom_db.close()

@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	defaultAuthzCacheTTL = 30 * time.Second
+	defaultAuthzCacheTTL = 60 * time.Second
 	defaultAuthzCacheMax = 4096
 )
 

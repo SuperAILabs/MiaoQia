@@ -1745,29 +1745,19 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     (profile.mention_count + consolidated_name_profile.mention_count)
                     if all_sources_admitted else len(verified_mentions)
                 )
-                award_count = (
-                    (profile.award_count + consolidated_name_profile.award_count)
-                    if all_sources_admitted else len(role_facts.get("winner", set()))
-                )
-                buyer_count = (
-                    (profile.buyer_count + consolidated_name_profile.buyer_count)
-                    if all_sources_admitted else len(role_facts.get("buyer", set()))
-                )
                 if all_sources_admitted:
                     min_obs = min(profile.first_seen_at, consolidated_name_profile.first_seen_at)
                     max_obs = max(profile.last_seen_at, consolidated_name_profile.last_seen_at)
             else:
                 mention_count = profile.mention_count if all_sources_admitted else len(verified_mentions)
-                award_count = profile.award_count if all_sources_admitted else len(role_facts.get("winner", set()))
-                buyer_count = profile.buyer_count if all_sources_admitted else len(role_facts.get("buyer", set()))
                 if profile is not None and all_sources_admitted:
                     min_obs = profile.first_seen_at
                     max_obs = profile.last_seen_at
 
-            dup_winner_collapsed = max(0, len(role_facts.get("winner", set())) - len(role_clusters.get("winner", set())))
-            dup_buyer_collapsed = max(0, len(role_facts.get("buyer", set())) - len(role_clusters.get("buyer", set())))
-            award_count = max(len(role_clusters.get("winner", set())), int(award_count) - dup_winner_collapsed)
-            buyer_count = max(len(role_clusters.get("buyer", set())), int(buyer_count) - dup_buyer_collapsed)
+            # Guarantee statistics.award_count == len(won_history) (all _WON_HISTORY_ROLES, cluster/lot deduped)
+            # and statistics.buyer_count == procured_history buyer|project_owner cluster count.
+            award_count = len(deduped_won_items)
+            buyer_count = len(role_clusters.get("buyer", set()) | role_clusters.get("project_owner", set()))
 
             stats_obj: dict = {
                 "mention_count": int(mention_count),
@@ -1877,9 +1867,11 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                                 lookup_prefixes_list.append(low)
         lookup_prefixes_lower = tuple(lookup_prefixes_list[:12])
 
-        scored_items: list[tuple[tuple[int, int, int, int, float, str], dict]] = []
+        prepared_candidates: list[tuple] = []
         seen_org_ids: set[str] = set()
         suppressed_name_keys: set[str] = set()
+        batch_profiles: list = []
+        all_admitted_union: set[str] = set()
         for profile, srcs in candidates:
             if profile.profile_key in suppressed_name_keys:
                 continue
@@ -1910,6 +1902,52 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             if cid in seen_org_ids:
                 continue
             seen_org_ids.add(cid)
+            all_admitted_union |= eff_sources
+            batch_profiles.append(profile)
+            if include_sib and sib_profile is not None:
+                batch_profiles.append(sib_profile)
+            prepared_candidates.append((profile, sib_profile, include_sib, raw_union, eff_sources, cid))
+
+        reconciled_counts: dict[str, tuple[int, int]] = {}
+        if prepared_candidates and hasattr(org_profiles, "profiles_mentions_batch"):
+            dedup_batch_profiles = list({p.profile_key: p for p in batch_profiles}.values())
+            mentions_by_pkey = org_profiles.profiles_mentions_batch(
+                dedup_batch_profiles,
+                allowed_sources=frozenset(all_admitted_union),
+                roles=(*_WON_HISTORY_ROLES, *_PROCURED_HISTORY_ROLES),
+                deadline=deadline,
+            )
+            all_pairs = list(
+                dict.fromkeys(
+                    (m.fact_id, m.fact_version)
+                    for ms in mentions_by_pkey.values()
+                    for m in ms
+                )
+            )
+            cand_fact_map = (
+                facts.org_mention_facts_batch(
+                    all_pairs,
+                    allowed_sources=frozenset(all_admitted_union),
+                    deadline=deadline,
+                )
+                if all_pairs
+                else {}
+            )
+            for profile, sib_profile, include_sib, _raw_union, eff_sources, cid in prepared_candidates:
+                raw_ms = list(mentions_by_pkey.get(profile.profile_key, ()))
+                if include_sib and sib_profile is not None:
+                    raw_ms.extend(mentions_by_pkey.get(sib_profile.profile_key, ()))
+                verified_ms = [m for m in raw_ms if m.source_id in eff_sources and m.fact_id in cand_fact_map]
+                reconciled_aw = len(_build_deduped_won_entries(verified_ms, cand_fact_map))
+                reconciled_buy = len({
+                    cand_fact_map[m.fact_id].get("cluster_id") or m.fact_id
+                    for m in verified_ms
+                    if m.role in _PROCURED_HISTORY_ROLES
+                })
+                reconciled_counts[cid] = (reconciled_aw, reconciled_buy)
+
+        scored_items: list[tuple[tuple[int, int, int, int, float, str], dict]] = []
+        for profile, sib_profile, include_sib, raw_union, eff_sources, cid in prepared_candidates:
             if eff_sources == raw_union:
                 if include_sib and sib_profile is not None:
                     m_cnt = int(profile.mention_count) + int(sib_profile.mention_count)
@@ -1930,6 +1968,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 a_cnt = sum(1 for m in filtered_mentions if m.role == "winner")
                 b_cnt = sum(1 for m in filtered_mentions if m.role == "buyer")
                 last_dt = max(m.observed_at for m in filtered_mentions)
+            if cid in reconciled_counts:
+                a_cnt, b_cnt = reconciled_counts[cid]
             item: dict = {
                 "org_id": cid,
                 "name": profile.display_name,

@@ -51,8 +51,8 @@ scoped AS (
 agg AS (
     SELECT
         count(*)::bigint AS mention_count,
-        count(*) FILTER (WHERE role = 'winner')::bigint AS award_count,
-        count(*) FILTER (WHERE role = 'buyer')::bigint AS buyer_count,
+        count(DISTINCT fact_id) FILTER (WHERE role IN ('winner', 'consortium_member', 'supplier'))::bigint AS award_count,
+        count(DISTINCT fact_id) FILTER (WHERE role IN ('buyer', 'project_owner'))::bigint AS buyer_count,
         min(observed_at) AS first_seen_at,
         max(observed_at) AS last_seen_at
     FROM scoped
@@ -118,8 +118,8 @@ scoped AS (
 agg AS (
     SELECT
         count(*)::bigint AS mention_count,
-        count(*) FILTER (WHERE role = 'winner')::bigint AS award_count,
-        count(*) FILTER (WHERE role = 'buyer')::bigint AS buyer_count,
+        count(DISTINCT fact_id) FILTER (WHERE role IN ('winner', 'consortium_member', 'supplier'))::bigint AS award_count,
+        count(DISTINCT fact_id) FILTER (WHERE role IN ('buyer', 'project_owner'))::bigint AS buyer_count,
         min(observed_at) AS first_seen_at,
         max(observed_at) AS last_seen_at
     FROM scoped
@@ -518,6 +518,69 @@ def list_profile_sources_batch(conn: Connection, profiles: list[PublicOrgProfile
     for pkey, src in rows:
         if pkey in out and isinstance(src, str) and src:
             out[pkey].add(src)
+    return out
+
+
+def list_profile_mentions_batch(
+    conn: Connection,
+    profiles: list[PublicOrgProfile],
+    *,
+    allowed_sources: frozenset[str],
+    roles: tuple[str, ...] | None = None,
+) -> dict[str, list[PublicOrgMention]]:
+    """Batch-fetch latest-version admitted mentions for multiple profiles in a single query."""
+    if not profiles or not allowed_sources:
+        return {p.profile_key: [] for p in profiles}
+    usccs = sorted({p.uscc for p in profiles if p.uscc is not None})
+    name_norms = sorted({p.name_norm for p in profiles if p.uscc is None})
+    out: dict[str, list[PublicOrgMention]] = {p.profile_key: [] for p in profiles}
+    if not usccs and not name_norms:
+        return out
+    role_list = list(roles) if roles else []
+    rows = conn.execute(
+        text("""
+            WITH candidate_facts AS MATERIALIZED (
+                SELECT DISTINCT m.fact_id
+                FROM ent_public_org_mentions m
+                WHERE m.source_id = ANY(:sources)
+                  AND (
+                      (cardinality(CAST(:usccs AS text[])) > 0 AND m.uscc = ANY(:usccs))
+                      OR (cardinality(CAST(:name_norms AS text[])) > 0 AND m.uscc IS NULL AND m.name_norm = ANY(:name_norms))
+                  )
+            ),
+            latest_versions AS (
+                SELECT m.fact_id, max(m.fact_version) AS fact_version
+                FROM ent_public_org_mentions m
+                JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                WHERE m.source_id = ANY(:sources)
+                GROUP BY m.fact_id
+            )
+            SELECT
+                CASE WHEN m.uscc IS NOT NULL THEN 'uscc:' || m.uscc ELSE 'name:' || m.name_norm END AS pkey,
+                m.fact_id, m.fact_version, m.source_id, m.role,
+                m.name_raw, m.name_norm, m.uscc,
+                m.evidence_ref, m.field_path, m.observed_at, m.recorded_at, m.source_coverage
+            FROM ent_public_org_mentions m
+            JOIN latest_versions lv
+              ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+            WHERE m.source_id = ANY(:sources)
+              AND (cardinality(CAST(:roles AS text[])) = 0 OR m.role = ANY(:roles))
+              AND (
+                  (cardinality(CAST(:usccs AS text[])) > 0 AND m.uscc = ANY(:usccs))
+                  OR (cardinality(CAST(:name_norms AS text[])) > 0 AND m.uscc IS NULL AND m.name_norm = ANY(:name_norms))
+              )
+            ORDER BY m.observed_at DESC, m.recorded_at DESC, m.fact_id DESC, m.fact_version DESC, m.field_path ASC
+        """),
+        {
+            "usccs": usccs,
+            "name_norms": name_norms,
+            "sources": sorted(allowed_sources),
+            "roles": role_list,
+        },
+    ).all()
+    for r in rows:
+        if r.pkey in out:
+            out[r.pkey].append(_row_to_mention(r))
     return out
 
 

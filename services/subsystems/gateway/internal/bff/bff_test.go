@@ -505,8 +505,17 @@ func TestOrganizationDossierSectionsLookupAndHints(t *testing.T) {
 	if err != nil || page.Object.ID != orgID || page.Object.Type != gw.ObjectTypeOrganization {
 		t.Fatalf("GetObjectPage(org) failed: %+v err=%v", page, err)
 	}
-	if !slices.Contains(page.Sections, gw.SectionNameWonHistory) {
-		t.Fatalf("expected organization sections on ObjectPage, got %+v", page.Sections)
+	if !slices.Contains(page.Sections, gw.SectionNameSummary) || !slices.Contains(page.Sections, gw.SectionNameWonHistory) {
+		t.Fatalf("expected organization sections including summary on ObjectPage, got %+v", page.Sections)
+	}
+
+	// Summary section for org_* works cleanly (200 OK)
+	sumSec, err := srv.GetObjectSection(user, gw.GetObjectSectionParams{
+		ObjectID: orgID,
+		Section:  gw.SectionNameSummary,
+	})
+	if err != nil || sumSec.Status != "ok" || len(sumSec.Items) != 1 {
+		t.Fatalf("GetObjectSection(summary) failed: %+v err=%v", sumSec, err)
 	}
 
 	// Section for org_* works and returns items + meter

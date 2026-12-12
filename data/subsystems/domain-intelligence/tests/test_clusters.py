@@ -752,6 +752,201 @@ def test_elect_cluster_representatives_failover_and_roles():
     }
 
 
+def test_wave18a2_multi_lot_partitioned_election_and_guards():
+    """Wave 18A.2: disjoint multi-lot mega-projects preserve all lots while deduping same-lot mirrors & blocking shortlists."""
+    approved = frozenset({"national-public-resources", "guangzhou-ggzy"})
+    # 1. Tier B mega-project (pp_01M9BWW9D5VA0QRTGTXX0YA8DJ shape): 5 distinct subproject EPCs + 1 duplicate 南侧厂区EPC
+    mega_members = [
+        {
+            "fact_id": "ntc_01MEGA00000000000000000001",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "award",
+            "completeness_score": 70,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC",
+            "member_title": "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC中标结果公告",
+            "effective_amount_cny": 2372233664.26,
+            "effective_pub_at": datetime(2026, 11, 20, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01MEGA00000000000000000002",
+            "source_id": "guangzhou-ggzy",
+            "source_tier": 2,
+            "notice_type": "award",
+            "completeness_score": 90,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC",
+            "member_title": "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC",
+            "effective_amount_cny": 2372233664.26,
+            "effective_pub_at": datetime(2026, 11, 20, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01MEGA00000000000000000003",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "award",
+            "completeness_score": 85,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程——北侧厂区EPC",
+            "member_title": "广州市中心城区东部水环境治理优化布局一期工程——北侧厂区EPC中标信息",
+            "effective_amount_cny": 3157390843.78,
+            "effective_pub_at": datetime(2026, 11, 21, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01MEGA00000000000000000004",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "award",
+            "completeness_score": 85,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程——东圃——化龙区间EPC",
+            "member_title": "东圃-化龙区间EPC中标结果",
+            "effective_amount_cny": 1507772963.13,
+            "effective_pub_at": datetime(2026, 11, 22, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01MEGA00000000000000000005",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "award",
+            "completeness_score": 85,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程——广州大道——科韵路区间EPC",
+            "member_title": "广州大道-科韵路区间EPC中标结果",
+            "effective_amount_cny": 1833491346.01,
+            "effective_pub_at": datetime(2026, 11, 23, tzinfo=timezone.utc),
+        },
+        {
+            "fact_id": "ntc_01MEGA00000000000000000006",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "award",
+            "completeness_score": 85,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程（临时用电）",
+            "member_title": "一期工程（临时用电）中标信息",
+            "effective_amount_cny": 49474442.07,
+            "effective_pub_at": datetime(2026, 11, 24, tzinfo=timezone.utc),
+        },
+        # Open tender for one lot must NOT receive cluster_rep when winning stage is award
+        {
+            "fact_id": "ntc_01MEGA00000000000000000007",
+            "source_id": "guangzhou-ggzy",
+            "source_tier": 2,
+            "notice_type": "tender",
+            "completeness_score": 80,
+            "has_amount": True,
+            "has_budget": True,
+            "has_award": False,
+            "is_content_dup": False,
+            "subproject_token": "phase:1",
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": "广州市中心城区东部水环境治理优化布局一期工程——北侧厂区EPC",
+            "member_title": "北侧厂区EPC招标公告",
+            "effective_amount_cny": 3200000000.0,
+            "effective_pub_at": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+    ]
+    res_mega = elect_cluster_representatives(mega_members, approved)
+    # Exactly 1 is_cluster_rep boolean leader, while all 5 unique lot awards carry award_rep + stage_rep + cluster_rep!
+    assert sum(1 for v in res_mega["by_fact"].values() if v["is_cluster_rep"]) == 1
+    assert res_mega["by_fact"]["ntc_01MEGA00000000000000000001"]["dedup_roles"] == []  # weaker dup of 南侧厂区EPC collapsed
+    for fid in (
+        "ntc_01MEGA00000000000000000002",
+        "ntc_01MEGA00000000000000000003",
+        "ntc_01MEGA00000000000000000004",
+        "ntc_01MEGA00000000000000000005",
+        "ntc_01MEGA00000000000000000006",
+    ):
+        assert set(res_mega["by_fact"][fid]["dedup_roles"]) == {"award_rep", "cluster_rep", "stage_rep"}
+    assert set(res_mega["by_fact"]["ntc_01MEGA00000000000000000007"]["dedup_roles"]) == {"budget_rep", "stage_rep"}
+
+    # 2. Tier A explicit segments with XM001 shared code (pcl_01M9D5G71VZDK7CXX6WE8PJ4GF shape)
+    xm_pkgs = [
+        {
+            "fact_id": f"ntc_01XMPKG000000000000000000{i}",
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "notice_type": "award",
+            "completeness_score": 80,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "subproject_token": "XM001",
+            "member_title": f"临床检验设备采购项目（第{i}包：设备）中标公告",
+            "effective_pub_at": datetime(2026, 11, 20, tzinfo=timezone.utc),
+        }
+        for i in (1, 2, 3, 4)
+    ]
+    res_xm = elect_cluster_representatives(xm_pkgs, approved)
+    for i in (1, 2, 3, 4):
+        assert set(res_xm["by_fact"][f"ntc_01XMPKG000000000000000000{i}"]["dedup_roles"]) == {"award_rep", "cluster_rep", "stage_rep"}
+
+    # 3. Framework shortlist per-vendor notices must collapse to strictly 1 representative
+    shortlist = [
+        {
+            "fact_id": f"ntc_01SHORT000000000000000000{i}",
+            "source_id": "guangzhou-ggzy",
+            "source_tier": 2,
+            "notice_type": "award",
+            "completeness_score": 70 + i,
+            "has_amount": True,
+            "has_budget": False,
+            "has_award": True,
+            "is_content_dup": False,
+            "lot_count": 1,
+            "lot0_key": "1",
+            "lot0_name": f"采购包名称供应商{i}入围分标",
+            "member_title": f"银行框架协议采购项目入围结果公告--供应商{i}",
+            "effective_amount_cny": 1000000.0 + i,
+            "effective_pub_at": datetime(2026, 11, 20, tzinfo=timezone.utc),
+        }
+        for i in (1, 2, 3)
+    ]
+    res_short = elect_cluster_representatives(shortlist, approved)
+    elected_award_reps = [fid for fid, v in res_short["by_fact"].items() if "award_rep" in v["dedup_roles"]]
+    assert len(elected_award_reps) == 1
+
+
 def test_backfill_clusters_dry_run_and_live(plane):
     tender, award = _revisions(plane)
     _materialize(plane, _clone_rev(tender, source_id="nanjing-ggzy", source_key="bf-1", project_code="NJ-BF-01", region_code="320100"))

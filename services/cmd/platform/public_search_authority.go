@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -77,17 +78,28 @@ func publicSearchScope(ctx context.Context) bool {
 
 // Public results use the owner's latest confirmed public fact view. Matching
 // again there prevents an indexed-only term or filter from disclosing a ref.
+var _ searchapi.PublicDetailedAuthority = publicSearchAuthority{}
+
 func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query searchapi.PublicQuery, refs []searchapi.PublicRef) ([]searchapi.PublicHit, error) {
+	batch, err := a.AuthorizePublicSearchDetailed(ctx, query, refs)
+	if err != nil {
+		return nil, err
+	}
+	return batch.Hits, nil
+}
+
+func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context, query searchapi.PublicQuery, refs []searchapi.PublicRef) (searchapi.PublicSearchAuthBatch, error) {
 	if !publicSearchScope(ctx) {
-		return nil, searchapi.ErrPublicDenied
+		return searchapi.PublicSearchAuthBatch{}, searchapi.ErrPublicDenied
 	}
 	if a.reader == nil || a.discovery == nil {
-		return nil, searchapi.ErrPublicUnavailable
+		return searchapi.PublicSearchAuthBatch{}, searchapi.ErrPublicUnavailable
 	}
 
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	hits := make([]searchapi.PublicHit, len(refs))
+	var rightsDeniedOrStale atomic.Bool
 
 	type factSlot struct {
 		idx int
@@ -135,7 +147,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 						if items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}, allowedSources); err != nil {
 							cancel(err)
 							return
-						} else if len(items) > 0 && items[0].ID == s.ref.ID && items[0].Version == s.ver {
+						} else if len(items) == 0 || items[0].ID != s.ref.ID || items[0].Version != s.ver {
+							rightsDeniedOrStale.Store(true)
+						} else {
 							hits[s.idx] = func() searchapi.PublicHit {
 								fields, err := publicDiscoveryFields(items[0])
 								if err != nil {
@@ -151,7 +165,11 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 								if nc, ok := clusters[s.ref.ID]; ok {
 									fields.NoticeCluster = &nc
 								}
-								if fields.matches(query, s.ref, a.discovery) {
+								if !fields.isAuthorizedForPublicSearch(s.ref, a.discovery) {
+									rightsDeniedOrStale.Store(true)
+									return searchapi.PublicHit{}
+								}
+								if fields.matchesQueryFilters(query, s.ref) {
 									return buildNoticeHitForQuery(s.ref, fields, query)
 								}
 								return searchapi.PublicHit{}
@@ -186,6 +204,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				}
 				fact, found := byID[s.ref.ID]
 				if !found || fact.Version != s.ver {
+					rightsDeniedOrStale.Store(true)
 					continue
 				}
 				fields, err := publicDiscoveryFields(fact)
@@ -202,7 +221,11 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 				if nc, ok := clustersByID[s.ref.ID]; ok {
 					fields.NoticeCluster = &nc
 				}
-				if fields.matches(query, s.ref, a.discovery) {
+				if !fields.isAuthorizedForPublicSearch(s.ref, a.discovery) {
+					rightsDeniedOrStale.Store(true)
+					continue
+				}
+				if fields.matchesQueryFilters(query, s.ref) {
 					hits[s.idx] = buildNoticeHitForQuery(s.ref, fields, query)
 				}
 			}
@@ -220,6 +243,9 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 						cancel(err)
 						return
 					}
+					if hit.Ref.ID == "" {
+						rightsDeniedOrStale.Store(true)
+					}
 					hits[idx] = hit
 				}
 			})
@@ -227,7 +253,7 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 	}
 	workers.Wait()
 	if err := context.Cause(work); err != nil {
-		return nil, err
+		return searchapi.PublicSearchAuthBatch{}, err
 	}
 	allowed := hits[:0]
 	for _, hit := range hits {
@@ -235,7 +261,10 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 			allowed = append(allowed, hit)
 		}
 	}
-	return allowed, nil
+	return searchapi.PublicSearchAuthBatch{
+		Hits:                allowed,
+		RightsDeniedOrStale: rightsDeniedOrStale.Load(),
+	}, nil
 }
 
 func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, items []dataapi.FactBatchItem, approvedSources []string) ([]dataapi.Fact, map[string]dataapi.FactProjectLink, map[string]dataapi.FactNoticeTemporal, map[string]dataapi.FactNoticeCluster, error) {
@@ -2924,49 +2953,92 @@ func (f publicFactFields) searchableTexts(refID string, winnerNames []string, wi
 	if buyerName := safeOrgName(f.Buyer); buyerName != "" {
 		out = append(out, buyerName)
 	}
-	out = append(out, winnerNames...)
-	out = append(out, f.candidates()...)
 	out = append(out, winnerUSCCs...)
-	out = append(out, f.requirements()...)
+
+	const maxRichListBytes = 8192
+	richBytes := 0
+	fitList := func(values []string, maxItems, maxFieldBytes, maxItemBytes int) {
+		fieldBytes := 0
+		count := 0
+		for _, raw := range values {
+			if count >= maxItems {
+				break
+			}
+			item := strings.TrimSpace(raw)
+			if item == "" {
+				continue
+			}
+			size := len(item)
+			if size > maxItemBytes {
+				continue
+			}
+			if fieldBytes+size > maxFieldBytes || richBytes+size > maxRichListBytes {
+				continue
+			}
+			out = append(out, item)
+			count++
+			fieldBytes += size
+			richBytes += size
+		}
+	}
+
+	fitList(winnerNames, 64, 2048, 512)
+	fitList(f.candidates(), 64, 2048, 512)
+
+	var lotNames, itemNames, scopes, itemSpecs, flexTexts []string
 	for _, lot := range f.Lots {
 		if n := strings.TrimSpace(lot.Name.Value); n != "" {
-			out = append(out, n)
+			lotNames = append(lotNames, n)
 		}
 		for _, item := range lot.Items {
-			out = append(out, item.Name.Value, item.Spec.Value, item.BrandRequired.Value, item.ModelRequired.Value)
+			itemNames = append(itemNames, item.Name.Value)
+			itemSpecs = append(itemSpecs, item.Spec.Value, item.ModelRequired.Value)
 		}
 		if lot.Conditions != nil {
-			out = append(out, lot.Conditions.Scope.Value)
+			scopes = append(scopes, lot.Conditions.Scope.Value)
 		}
 		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners} {
 			for _, br := range brList {
 				for _, aitem := range br.AwardedItems {
-					out = append(out, aitem.Name.Value, aitem.Spec.Value, aitem.Brand.Value, aitem.Model.Value)
+					itemNames = append(itemNames, aitem.Name.Value)
+					itemSpecs = append(itemSpecs, aitem.Spec.Value, aitem.Model.Value)
 				}
 			}
 		}
 	}
 	if f.Contract != nil {
 		if f.Contract.Conditions != nil {
-			out = append(out, f.Contract.Conditions.Scope.Value)
+			scopes = append(scopes, f.Contract.Conditions.Scope.Value)
 		}
 		for _, citem := range f.Contract.Items {
-			out = append(out, citem.Name.Value, citem.Spec.Value, citem.Brand.Value, citem.Model.Value)
+			itemNames = append(itemNames, citem.Name.Value)
+			itemSpecs = append(itemSpecs, citem.Spec.Value, citem.Model.Value)
 		}
 	}
 	if f.Acceptance != nil {
-		out = append(out, f.Acceptance.Scope.Value)
+		scopes = append(scopes, f.Acceptance.Scope.Value)
 	}
-	out = append(out, f.semanticTags()...)
-	out = append(out, f.searchKeywords()...)
-	out = append(out, f.brands()...)
+	itemSpecs = append(itemSpecs, f.tierCItemBrandStrings()...)
 	for _, fa := range f.FlexibleAttributes {
 		k := truncateUTF8Bytes(fa.Key, 64)
 		v := truncateUTF8Bytes(fa.Value, 256)
 		if k != "" && v != "" {
-			out = append(out, k+": "+v, k, v)
+			flexTexts = append(flexTexts, k+": "+v)
 		}
 	}
+
+	// Match notice_projection.py:1215-1237 priority order & shared 8192 B budget.
+	fitList(f.brands(), 32, 1024, 512)
+	fitList(f.searchKeywords(), 32, 1536, 128)
+	fitList(f.semanticTags(), 32, 512, 128)
+	fitList(flexTexts, 32, 1024, 256)
+	fitList(itemNames, 32, 2048, 512)
+	fitList(lotNames, 32, 1024, 512)
+	fitList(f.requirements(), 32, 2048, 512)
+	fitList(scopes, 32, 2048, 1024)
+	fitList(f.smePolicies(), 32, 1024, 512)
+	fitList(itemSpecs, 32, 1024, 512)
+
 	if brief := f.decisionBriefSummary(); brief != "" {
 		out = append(out, brief)
 	}
@@ -3037,15 +3109,25 @@ func amountInRange(amount float64, ok bool, low, high *float64) bool {
 	return true
 }
 
-func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicRef, discovery map[string]bool) bool {
-	if f.Classification != contracts.PublicFactMetaClassificationPublic || f.Domain != ref.Domain ||
-		(q.Kind != "" && q.Kind != ref.Kind) || (q.Domain != "" && q.Domain != ref.Domain) {
+func (f publicFactFields) isAuthorizedForPublicSearch(ref searchapi.PublicRef, discovery map[string]bool) bool {
+	if f.Classification != contracts.PublicFactMetaClassificationPublic || f.Domain != ref.Domain {
 		return false
 	}
 	for _, tag := range f.RightsTags {
 		if !discovery[tag] {
 			return false
 		}
+	}
+	return true
+}
+
+func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicRef, discovery map[string]bool) bool {
+	return f.isAuthorizedForPublicSearch(ref, discovery) && f.matchesQueryFilters(q, ref)
+}
+
+func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searchapi.PublicRef) bool {
+	if (q.Kind != "" && q.Kind != ref.Kind) || (q.Domain != "" && q.Domain != ref.Domain) {
+		return false
 	}
 	winnerNames, winnerUSCCs := f.winners()
 	if q.Identifier != "" && !f.hasIdentifier(q.Identifier, ref.ID, winnerUSCCs) {

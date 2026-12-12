@@ -322,13 +322,25 @@ func (d *Directory) CheckMember(ctx context.Context, relation, object string) (b
 	}
 	var s *api.Session
 	var t *target
-	err = d.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if s, err = session(ctx, tx, rc.Tenant, rc.Principal.ID, rc.Cell); err != nil {
-			return err
+	if cached, ok := api.VerifiedSessionFromContext(ctx, rc.Tenant, rc.Cell, rc.Principal.ID); ok {
+		s = cached
+		if object == "tenant:"+rc.Tenant {
+			t = &target{}
+		} else {
+			err = d.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				t, err = resolveTarget(ctx, tx, rc.Tenant, object)
+				return err
+			})
 		}
-		t, err = resolveTarget(ctx, tx, rc.Tenant, object)
-		return err
-	})
+	} else {
+		err = d.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if s, err = session(ctx, tx, rc.Tenant, rc.Principal.ID, rc.Cell); err != nil {
+				return err
+			}
+			t, err = resolveTarget(ctx, tx, rc.Tenant, object)
+			return err
+		})
+	}
 	if err != nil || t == nil {
 		return false, err
 	}

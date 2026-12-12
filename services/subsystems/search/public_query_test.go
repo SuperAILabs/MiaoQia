@@ -1832,3 +1832,108 @@ func TestWave17AExcludeMethodsDSLTrimAndValidation(t *testing.T) {
 		t.Fatalf("expected empty item in ExcludeMethods to fail validPublicQueryFilters")
 	}
 }
+
+type detailedAuthorityFunc func(context.Context, api.PublicQuery, []api.PublicRef) (api.PublicSearchAuthBatch, error)
+
+func (f detailedAuthorityFunc) AuthorizePublicSearch(ctx context.Context, query api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+	b, err := f(ctx, query, refs)
+	if err != nil {
+		return nil, err
+	}
+	return b.Hits, nil
+}
+
+func (f detailedAuthorityFunc) AuthorizePublicSearchDetailed(ctx context.Context, query api.PublicQuery, refs []api.PublicRef) (api.PublicSearchAuthBatch, error) {
+	return f(ctx, query, refs)
+}
+
+func TestWave18A6cTotalHitsPreservedOnFilterDriftAndWipedOnRightsDenial(t *testing.T) {
+	ctx := reqctx.With(context.Background(), publicUser())
+	generation := randomPublicID()
+	physical, alias := "mq-public-w18c-"+generation, "mq-public-w18c-current"
+	activation := generation + ":1795068000000"
+	ref1 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_1", Version: "1"}
+	ref2 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_2", Version: "1"}
+	pit := "pit-w18a"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/"+alias+"/_alias/"+alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case r.Method == http.MethodPost && r.URL.Path == "/"+physical+"/_search/point_in_time":
+			putPublicJSON(t, w, map[string]any{"pit_id": pit, "_shards": map[string]any{"failed": 0}})
+		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+			putPublicJSON(t, w, map[string]any{
+				"_shards": map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 42, "relation": "eq"},
+					"hits": []map[string]any{
+						{"_source": map[string]any{"ref": ref1}, "sort": []any{10.0, publicKey(ref1)}},
+						{"_source": map[string]any{"ref": ref2}, "sort": []any{9.0, publicKey(ref2)}},
+					},
+				},
+				"aggregations": map[string]any{
+					"regions": map[string]any{
+						"buckets": []map[string]any{{"key": "440100", "doc_count": 42}},
+					},
+				},
+			})
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "point_in_time"):
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "w18c", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Authorized candidate excluded by query filter drift (RightsDeniedOrStale=false) preserves TotalHits & Facets
+	authDrift, err := NewPublicSearcher(idx, detailedAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) (api.PublicSearchAuthBatch, error) {
+		return api.PublicSearchAuthBatch{
+			Hits:                []api.PublicHit{{Ref: refs[0], Title: "Keep"}},
+			RightsDeniedOrStale: false,
+		}, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageDrift, err := authDrift.Search(ctx, api.PublicSearchRequest{
+		PageSize: 10,
+		Sort:     api.PublicSortRelevance,
+		GroupBy:  api.PublicGroupByNone,
+		Query:    api.PublicQuery{Domain: "INF-PROC", ExcludeKeywords: []string{"维保"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pageDrift.TotalHits == nil || *pageDrift.TotalHits != 42 || pageDrift.TotalRelation != "eq" || pageDrift.Facets == nil {
+		t.Fatalf("expected non-null TotalHits=42 & Facets when RightsDeniedOrStale=false, got %+v", pageDrift)
+	}
+
+	// Case 2: Rights/withdrawn/stale denial (RightsDeniedOrStale=true) STILL strips TotalHits & Facets
+	authDenied, err := NewPublicSearcher(idx, detailedAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) (api.PublicSearchAuthBatch, error) {
+		return api.PublicSearchAuthBatch{
+			Hits:                []api.PublicHit{{Ref: refs[0], Title: "Keep"}},
+			RightsDeniedOrStale: true,
+		}, nil
+	}), bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageDenied, err := authDenied.Search(ctx, api.PublicSearchRequest{
+		PageSize: 10,
+		Sort:     api.PublicSortRelevance,
+		GroupBy:  api.PublicGroupByNone,
+		Query:    api.PublicQuery{Domain: "INF-PROC"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pageDenied.TotalHits != nil || pageDenied.TotalRelation != "" || pageDenied.Facets != nil {
+		t.Fatalf("expected nil TotalHits & Facets when RightsDeniedOrStale=true, got %+v", pageDenied)
+	}
+}

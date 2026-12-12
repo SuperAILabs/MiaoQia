@@ -73,6 +73,30 @@ type ChannelSessionResolver interface {
 	ResolveChannelSession(ctx context.Context, sessionID string) (*Session, error)
 }
 
+type verifiedSessionContextKey struct{}
+
+// WithVerifiedSession binds an already-verified active session onto the request context
+// so downstream authorization checks in the same request avoid redundant identity DB reads.
+func WithVerifiedSession(ctx context.Context, s *Session) context.Context {
+	if s == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, verifiedSessionContextKey{}, s)
+}
+
+// VerifiedSessionFromContext returns the request-scoped verified session only if it strictly
+// matches the caller's tenant, cell, subject, and remains active.
+func VerifiedSessionFromContext(ctx context.Context, tenant, cell, subject string) (*Session, bool) {
+	if ctx == nil || tenant == "" || cell == "" || subject == "" {
+		return nil, false
+	}
+	s, ok := ctx.Value(verifiedSessionContextKey{}).(*Session)
+	if !ok || s == nil || s.Tenant != tenant || string(s.Cell) != cell || s.Subject != subject || s.State != "active" {
+		return nil, false
+	}
+	return s, true
+}
+
 func (s localSession) ResolveChannelSession(ctx context.Context, sessionID string) (*Session, error) {
 	impl, ok := s.impl.(ChannelSessionResolver)
 	if !ok {

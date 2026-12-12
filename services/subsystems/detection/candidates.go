@@ -55,6 +55,7 @@ func projectFactUnits(units []api.Unit) []searchapi.FactUnit {
 			ProjectStage:          unit.Display.ProjectStage,
 			ConsortiumAllowed:     unit.Display.ConsortiumAllowed,
 			ProcurementProjectID:  unit.Display.ProcurementProjectID,
+			DeadlineAt:            unit.Display.DeadlineAt,
 		})
 	}
 	return projected

@@ -5360,6 +5360,10 @@ type SavedSearchWatchQuery struct {
 	Brands                []string                     `json:"brands"`
 	Buyers                []string                     `json:"buyers"`
 	Winners               []string                     `json:"winners"`
+	Candidates            []string                     `json:"candidates"`
+	Agencies              []string                     `json:"agencies"`
+	ProjectOwners         []string                     `json:"project_owners"`
+	SingleSourceSuppliers []string                     `json:"single_source_suppliers"`
 	MinAmountCny          OptInt64                     `json:"min_amount_cny"`
 	MaxAmountCny          OptInt64                     `json:"max_amount_cny"`
 	AuthorizationRequired OptBool                      `json:"authorization_required"`
@@ -5373,14 +5377,38 @@ type SavedSearchWatchQuery struct {
 	Text                  OptString                    `json:"text"`
 	Kind                  OptSavedSearchWatchQueryKind `json:"kind"`
 	Domain                OptString                    `json:"domain"`
+	Identifier            OptString                    `json:"identifier"`
+	ProjectID             OptString                    `json:"project_id"`
 	MinBudgetCny          OptInt64                     `json:"min_budget_cny"`
 	MaxBudgetCny          OptInt64                     `json:"max_budget_cny"`
+	MinMaxPriceCny        OptInt64                     `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptInt64                     `json:"max_max_price_cny"`
+	MinAwardCny           OptInt64                     `json:"min_award_cny"`
+	MaxAwardCny           OptInt64                     `json:"max_award_cny"`
 	ConsortiumAllowed     OptBool                      `json:"consortium_allowed"`
 	SmeReserved           OptBool                      `json:"sme_reserved"`
 	ExcludeSmeReserved    OptBool                      `json:"exclude_sme_reserved"`
 	TitleKeywords         []string                     `json:"title_keywords"`
 	Methods               []string                     `json:"methods"`
+	ExcludeMethods        []string                     `json:"exclude_methods"`
+	TradingSystems        []string                     `json:"trading_systems"`
+	TradingSystem         OptString                    `json:"trading_system"`
+	EvaluationMethods     []string                     `json:"evaluation_methods"`
+	EvaluationMethod      OptString                    `json:"evaluation_method"`
 	Tags                  []string                     `json:"tags"`
+	FundingSource         OptString                    `json:"funding_source"`
+	Requirement           OptString                    `json:"requirement"`
+	SmePolicy             OptString                    `json:"sme_policy"`
+	From                  OptDateTime                  `json:"from"`
+	Before                OptDateTime                  `json:"before"`
+	PublishedFrom         OptDateTime                  `json:"published_from"`
+	PublishedTo           OptDateTime                  `json:"published_to"`
+	DeadlineFrom          OptDateTime                  `json:"deadline_from"`
+	DeadlineBefore        OptDateTime                  `json:"deadline_before"`
+	DeadlineTo            OptDateTime                  `json:"deadline_to"`
+	DocObtainFrom         OptDateTime                  `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime                  `json:"doc_obtain_before"`
+	DocObtainTo           OptDateTime                  `json:"doc_obtain_to"`
 	Region                OptString                    `json:"region"`
 	Category              OptString                    `json:"category"`
 	NoticeType            OptString                    `json:"notice_type"`
@@ -5388,6 +5416,10 @@ type SavedSearchWatchQuery struct {
 	Brand                 OptString                    `json:"brand"`
 	Buyer                 OptString                    `json:"buyer"`
 	Winner                OptString                    `json:"winner"`
+	Candidate             OptString                    `json:"candidate"`
+	Agency                OptString                    `json:"agency"`
+	ProjectOwner          OptString                    `json:"project_owner"`
+	SingleSourceSupplier  OptString                    `json:"single_source_supplier"`
 	Method                OptString                    `json:"method"`
 	Tag                   OptString                    `json:"tag"`
 }
@@ -5445,6 +5477,26 @@ func (s *SavedSearchWatchQuery) GetBuyers() []string {
 // GetWinners returns the value of Winners.
 func (s *SavedSearchWatchQuery) GetWinners() []string {
 	return s.Winners
+}
+
+// GetCandidates returns the value of Candidates.
+func (s *SavedSearchWatchQuery) GetCandidates() []string {
+	return s.Candidates
+}
+
+// GetAgencies returns the value of Agencies.
+func (s *SavedSearchWatchQuery) GetAgencies() []string {
+	return s.Agencies
+}
+
+// GetProjectOwners returns the value of ProjectOwners.
+func (s *SavedSearchWatchQuery) GetProjectOwners() []string {
+	return s.ProjectOwners
+}
+
+// GetSingleSourceSuppliers returns the value of SingleSourceSuppliers.
+func (s *SavedSearchWatchQuery) GetSingleSourceSuppliers() []string {
+	return s.SingleSourceSuppliers
 }
 
 // GetMinAmountCny returns the value of MinAmountCny.
@@ -5512,6 +5564,16 @@ func (s *SavedSearchWatchQuery) GetDomain() OptString {
 	return s.Domain
 }
 
+// GetIdentifier returns the value of Identifier.
+func (s *SavedSearchWatchQuery) GetIdentifier() OptString {
+	return s.Identifier
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *SavedSearchWatchQuery) GetProjectID() OptString {
+	return s.ProjectID
+}
+
 // GetMinBudgetCny returns the value of MinBudgetCny.
 func (s *SavedSearchWatchQuery) GetMinBudgetCny() OptInt64 {
 	return s.MinBudgetCny
@@ -5520,6 +5582,26 @@ func (s *SavedSearchWatchQuery) GetMinBudgetCny() OptInt64 {
 // GetMaxBudgetCny returns the value of MaxBudgetCny.
 func (s *SavedSearchWatchQuery) GetMaxBudgetCny() OptInt64 {
 	return s.MaxBudgetCny
+}
+
+// GetMinMaxPriceCny returns the value of MinMaxPriceCny.
+func (s *SavedSearchWatchQuery) GetMinMaxPriceCny() OptInt64 {
+	return s.MinMaxPriceCny
+}
+
+// GetMaxMaxPriceCny returns the value of MaxMaxPriceCny.
+func (s *SavedSearchWatchQuery) GetMaxMaxPriceCny() OptInt64 {
+	return s.MaxMaxPriceCny
+}
+
+// GetMinAwardCny returns the value of MinAwardCny.
+func (s *SavedSearchWatchQuery) GetMinAwardCny() OptInt64 {
+	return s.MinAwardCny
+}
+
+// GetMaxAwardCny returns the value of MaxAwardCny.
+func (s *SavedSearchWatchQuery) GetMaxAwardCny() OptInt64 {
+	return s.MaxAwardCny
 }
 
 // GetConsortiumAllowed returns the value of ConsortiumAllowed.
@@ -5547,9 +5629,99 @@ func (s *SavedSearchWatchQuery) GetMethods() []string {
 	return s.Methods
 }
 
+// GetExcludeMethods returns the value of ExcludeMethods.
+func (s *SavedSearchWatchQuery) GetExcludeMethods() []string {
+	return s.ExcludeMethods
+}
+
+// GetTradingSystems returns the value of TradingSystems.
+func (s *SavedSearchWatchQuery) GetTradingSystems() []string {
+	return s.TradingSystems
+}
+
+// GetTradingSystem returns the value of TradingSystem.
+func (s *SavedSearchWatchQuery) GetTradingSystem() OptString {
+	return s.TradingSystem
+}
+
+// GetEvaluationMethods returns the value of EvaluationMethods.
+func (s *SavedSearchWatchQuery) GetEvaluationMethods() []string {
+	return s.EvaluationMethods
+}
+
+// GetEvaluationMethod returns the value of EvaluationMethod.
+func (s *SavedSearchWatchQuery) GetEvaluationMethod() OptString {
+	return s.EvaluationMethod
+}
+
 // GetTags returns the value of Tags.
 func (s *SavedSearchWatchQuery) GetTags() []string {
 	return s.Tags
+}
+
+// GetFundingSource returns the value of FundingSource.
+func (s *SavedSearchWatchQuery) GetFundingSource() OptString {
+	return s.FundingSource
+}
+
+// GetRequirement returns the value of Requirement.
+func (s *SavedSearchWatchQuery) GetRequirement() OptString {
+	return s.Requirement
+}
+
+// GetSmePolicy returns the value of SmePolicy.
+func (s *SavedSearchWatchQuery) GetSmePolicy() OptString {
+	return s.SmePolicy
+}
+
+// GetFrom returns the value of From.
+func (s *SavedSearchWatchQuery) GetFrom() OptDateTime {
+	return s.From
+}
+
+// GetBefore returns the value of Before.
+func (s *SavedSearchWatchQuery) GetBefore() OptDateTime {
+	return s.Before
+}
+
+// GetPublishedFrom returns the value of PublishedFrom.
+func (s *SavedSearchWatchQuery) GetPublishedFrom() OptDateTime {
+	return s.PublishedFrom
+}
+
+// GetPublishedTo returns the value of PublishedTo.
+func (s *SavedSearchWatchQuery) GetPublishedTo() OptDateTime {
+	return s.PublishedTo
+}
+
+// GetDeadlineFrom returns the value of DeadlineFrom.
+func (s *SavedSearchWatchQuery) GetDeadlineFrom() OptDateTime {
+	return s.DeadlineFrom
+}
+
+// GetDeadlineBefore returns the value of DeadlineBefore.
+func (s *SavedSearchWatchQuery) GetDeadlineBefore() OptDateTime {
+	return s.DeadlineBefore
+}
+
+// GetDeadlineTo returns the value of DeadlineTo.
+func (s *SavedSearchWatchQuery) GetDeadlineTo() OptDateTime {
+	return s.DeadlineTo
+}
+
+// GetDocObtainFrom returns the value of DocObtainFrom.
+func (s *SavedSearchWatchQuery) GetDocObtainFrom() OptDateTime {
+	return s.DocObtainFrom
+}
+
+// GetDocObtainBefore returns the value of DocObtainBefore.
+func (s *SavedSearchWatchQuery) GetDocObtainBefore() OptDateTime {
+	return s.DocObtainBefore
+}
+
+// GetDocObtainTo returns the value of DocObtainTo.
+func (s *SavedSearchWatchQuery) GetDocObtainTo() OptDateTime {
+	return s.DocObtainTo
 }
 
 // GetRegion returns the value of Region.
@@ -5585,6 +5757,26 @@ func (s *SavedSearchWatchQuery) GetBuyer() OptString {
 // GetWinner returns the value of Winner.
 func (s *SavedSearchWatchQuery) GetWinner() OptString {
 	return s.Winner
+}
+
+// GetCandidate returns the value of Candidate.
+func (s *SavedSearchWatchQuery) GetCandidate() OptString {
+	return s.Candidate
+}
+
+// GetAgency returns the value of Agency.
+func (s *SavedSearchWatchQuery) GetAgency() OptString {
+	return s.Agency
+}
+
+// GetProjectOwner returns the value of ProjectOwner.
+func (s *SavedSearchWatchQuery) GetProjectOwner() OptString {
+	return s.ProjectOwner
+}
+
+// GetSingleSourceSupplier returns the value of SingleSourceSupplier.
+func (s *SavedSearchWatchQuery) GetSingleSourceSupplier() OptString {
+	return s.SingleSourceSupplier
 }
 
 // GetMethod returns the value of Method.
@@ -5652,6 +5844,26 @@ func (s *SavedSearchWatchQuery) SetWinners(val []string) {
 	s.Winners = val
 }
 
+// SetCandidates sets the value of Candidates.
+func (s *SavedSearchWatchQuery) SetCandidates(val []string) {
+	s.Candidates = val
+}
+
+// SetAgencies sets the value of Agencies.
+func (s *SavedSearchWatchQuery) SetAgencies(val []string) {
+	s.Agencies = val
+}
+
+// SetProjectOwners sets the value of ProjectOwners.
+func (s *SavedSearchWatchQuery) SetProjectOwners(val []string) {
+	s.ProjectOwners = val
+}
+
+// SetSingleSourceSuppliers sets the value of SingleSourceSuppliers.
+func (s *SavedSearchWatchQuery) SetSingleSourceSuppliers(val []string) {
+	s.SingleSourceSuppliers = val
+}
+
 // SetMinAmountCny sets the value of MinAmountCny.
 func (s *SavedSearchWatchQuery) SetMinAmountCny(val OptInt64) {
 	s.MinAmountCny = val
@@ -5717,6 +5929,16 @@ func (s *SavedSearchWatchQuery) SetDomain(val OptString) {
 	s.Domain = val
 }
 
+// SetIdentifier sets the value of Identifier.
+func (s *SavedSearchWatchQuery) SetIdentifier(val OptString) {
+	s.Identifier = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *SavedSearchWatchQuery) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
 // SetMinBudgetCny sets the value of MinBudgetCny.
 func (s *SavedSearchWatchQuery) SetMinBudgetCny(val OptInt64) {
 	s.MinBudgetCny = val
@@ -5725,6 +5947,26 @@ func (s *SavedSearchWatchQuery) SetMinBudgetCny(val OptInt64) {
 // SetMaxBudgetCny sets the value of MaxBudgetCny.
 func (s *SavedSearchWatchQuery) SetMaxBudgetCny(val OptInt64) {
 	s.MaxBudgetCny = val
+}
+
+// SetMinMaxPriceCny sets the value of MinMaxPriceCny.
+func (s *SavedSearchWatchQuery) SetMinMaxPriceCny(val OptInt64) {
+	s.MinMaxPriceCny = val
+}
+
+// SetMaxMaxPriceCny sets the value of MaxMaxPriceCny.
+func (s *SavedSearchWatchQuery) SetMaxMaxPriceCny(val OptInt64) {
+	s.MaxMaxPriceCny = val
+}
+
+// SetMinAwardCny sets the value of MinAwardCny.
+func (s *SavedSearchWatchQuery) SetMinAwardCny(val OptInt64) {
+	s.MinAwardCny = val
+}
+
+// SetMaxAwardCny sets the value of MaxAwardCny.
+func (s *SavedSearchWatchQuery) SetMaxAwardCny(val OptInt64) {
+	s.MaxAwardCny = val
 }
 
 // SetConsortiumAllowed sets the value of ConsortiumAllowed.
@@ -5752,9 +5994,99 @@ func (s *SavedSearchWatchQuery) SetMethods(val []string) {
 	s.Methods = val
 }
 
+// SetExcludeMethods sets the value of ExcludeMethods.
+func (s *SavedSearchWatchQuery) SetExcludeMethods(val []string) {
+	s.ExcludeMethods = val
+}
+
+// SetTradingSystems sets the value of TradingSystems.
+func (s *SavedSearchWatchQuery) SetTradingSystems(val []string) {
+	s.TradingSystems = val
+}
+
+// SetTradingSystem sets the value of TradingSystem.
+func (s *SavedSearchWatchQuery) SetTradingSystem(val OptString) {
+	s.TradingSystem = val
+}
+
+// SetEvaluationMethods sets the value of EvaluationMethods.
+func (s *SavedSearchWatchQuery) SetEvaluationMethods(val []string) {
+	s.EvaluationMethods = val
+}
+
+// SetEvaluationMethod sets the value of EvaluationMethod.
+func (s *SavedSearchWatchQuery) SetEvaluationMethod(val OptString) {
+	s.EvaluationMethod = val
+}
+
 // SetTags sets the value of Tags.
 func (s *SavedSearchWatchQuery) SetTags(val []string) {
 	s.Tags = val
+}
+
+// SetFundingSource sets the value of FundingSource.
+func (s *SavedSearchWatchQuery) SetFundingSource(val OptString) {
+	s.FundingSource = val
+}
+
+// SetRequirement sets the value of Requirement.
+func (s *SavedSearchWatchQuery) SetRequirement(val OptString) {
+	s.Requirement = val
+}
+
+// SetSmePolicy sets the value of SmePolicy.
+func (s *SavedSearchWatchQuery) SetSmePolicy(val OptString) {
+	s.SmePolicy = val
+}
+
+// SetFrom sets the value of From.
+func (s *SavedSearchWatchQuery) SetFrom(val OptDateTime) {
+	s.From = val
+}
+
+// SetBefore sets the value of Before.
+func (s *SavedSearchWatchQuery) SetBefore(val OptDateTime) {
+	s.Before = val
+}
+
+// SetPublishedFrom sets the value of PublishedFrom.
+func (s *SavedSearchWatchQuery) SetPublishedFrom(val OptDateTime) {
+	s.PublishedFrom = val
+}
+
+// SetPublishedTo sets the value of PublishedTo.
+func (s *SavedSearchWatchQuery) SetPublishedTo(val OptDateTime) {
+	s.PublishedTo = val
+}
+
+// SetDeadlineFrom sets the value of DeadlineFrom.
+func (s *SavedSearchWatchQuery) SetDeadlineFrom(val OptDateTime) {
+	s.DeadlineFrom = val
+}
+
+// SetDeadlineBefore sets the value of DeadlineBefore.
+func (s *SavedSearchWatchQuery) SetDeadlineBefore(val OptDateTime) {
+	s.DeadlineBefore = val
+}
+
+// SetDeadlineTo sets the value of DeadlineTo.
+func (s *SavedSearchWatchQuery) SetDeadlineTo(val OptDateTime) {
+	s.DeadlineTo = val
+}
+
+// SetDocObtainFrom sets the value of DocObtainFrom.
+func (s *SavedSearchWatchQuery) SetDocObtainFrom(val OptDateTime) {
+	s.DocObtainFrom = val
+}
+
+// SetDocObtainBefore sets the value of DocObtainBefore.
+func (s *SavedSearchWatchQuery) SetDocObtainBefore(val OptDateTime) {
+	s.DocObtainBefore = val
+}
+
+// SetDocObtainTo sets the value of DocObtainTo.
+func (s *SavedSearchWatchQuery) SetDocObtainTo(val OptDateTime) {
+	s.DocObtainTo = val
 }
 
 // SetRegion sets the value of Region.
@@ -5790,6 +6122,26 @@ func (s *SavedSearchWatchQuery) SetBuyer(val OptString) {
 // SetWinner sets the value of Winner.
 func (s *SavedSearchWatchQuery) SetWinner(val OptString) {
 	s.Winner = val
+}
+
+// SetCandidate sets the value of Candidate.
+func (s *SavedSearchWatchQuery) SetCandidate(val OptString) {
+	s.Candidate = val
+}
+
+// SetAgency sets the value of Agency.
+func (s *SavedSearchWatchQuery) SetAgency(val OptString) {
+	s.Agency = val
+}
+
+// SetProjectOwner sets the value of ProjectOwner.
+func (s *SavedSearchWatchQuery) SetProjectOwner(val OptString) {
+	s.ProjectOwner = val
+}
+
+// SetSingleSourceSupplier sets the value of SingleSourceSupplier.
+func (s *SavedSearchWatchQuery) SetSingleSourceSupplier(val OptString) {
+	s.SingleSourceSupplier = val
 }
 
 // SetMethod sets the value of Method.

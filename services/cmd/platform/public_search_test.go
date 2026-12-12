@@ -28,6 +28,7 @@ import (
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
 	"github.com/superailabs/miaoqia/services/kernel/binding"
+	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
@@ -3758,5 +3759,109 @@ func TestWave17C2BrandEntriesMutationValidation(t *testing.T) {
 	}
 	if validMutationBrandEntries(tooMany) {
 		t.Fatal("expected >16 brand_entries rejected")
+	}
+}
+
+func TestWave18A6cAuthorityDetailedBatchAndSearchableTextsAlignment(t *testing.T) {
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u1", Kind: "user"},
+		Tenant:    "t1",
+		Cell:      "c1",
+		Purpose:   "interactive",
+	})
+	refKeep := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000031", Version: "1"}
+	refTierBNoise := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000032", Version: "1"}
+	refRightsBlocked := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000033", Version: "1"}
+
+	var fKeep, fNoise, fBlocked dataapi.Fact
+	_ = json.Unmarshal([]byte(`{
+		"id":"ntc_01JXYZ00000000000000000031","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:anhui"],"notice_type":"tender","title":{"value":"人民医院CT设备采购公告"},
+		"lots":[{"lot_key":"1","budget":{"currency":"CNY","value":"1500000"}}]
+	}`), &fKeep)
+	if tier := canon.ClassifyBrand("详见报价明细表", false).Tier; tier != "B" {
+		t.Fatalf("expected 详见报价明细表 to be Tier B noise, got %s", tier)
+	}
+	var overflowReqs strings.Builder
+	for i := range 35 {
+		if i > 0 {
+			overflowReqs.WriteByte(',')
+		}
+		tok := fmt.Sprintf("满足第%02d项前置资质", i)
+		if i == 34 {
+			tok = "第35条溢出词不应入表"
+		}
+		overflowReqs.WriteString(fmt.Sprintf(`{"text":{"value":%q}}`, tok))
+	}
+	_ = json.Unmarshal([]byte(fmt.Sprintf(`{
+		"id":"ntc_01JXYZ00000000000000000032","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:anhui"],"notice_type":"tender","title":{"value":"超声诊断仪采购公告"},
+		"requirements":[%s],
+		"lots":[{"lot_key":"1","budget":{"currency":"CNY","value":"1200000"},"items":[{"name":{"value":"超声诊断仪"},"brand_required":{"value":"详见报价明细表"}}]}]
+	}`, overflowReqs.String())), &fNoise)
+	_ = json.Unmarshal([]byte(`{
+		"id":"ntc_01JXYZ00000000000000000033","version":1,"info_domain":"INF-PROC","classification":"public",
+		"rights_tags":["public:forbidden"],"notice_type":"tender","title":{"value":"涉密来源公告"},
+		"lots":[{"lot_key":"1","budget":{"currency":"CNY","value":"1200000"}}]
+	}`), &fBlocked)
+
+	type stubAuthorityBatchReader struct {
+		dataread.Reader
+		stubBatchFactReader
+	}
+	auth := publicSearchAuthority{
+		discovery: map[string]bool{"public:anhui": true},
+		reader: stubAuthorityBatchReader{
+			stubBatchFactReader: stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+				items := make([]dataapi.Fact, 0, len(req.Items))
+				for _, it := range req.Items {
+					switch it.FactID {
+					case fKeep.ID:
+						items = append(items, fKeep)
+					case fNoise.ID:
+						items = append(items, fNoise)
+					case fBlocked.ID:
+						items = append(items, fBlocked)
+					}
+				}
+				return &dataapi.FactBatchRead{Basis: req.Basis, Items: items}, nil
+			}),
+		},
+	}
+
+	// Raw Tier-B brand_required noise ("详见报价明细表") and overflow past 32 items ("第35条溢出词不应入表")
+	// must NOT be emitted in searchableTexts, and query filter mismatch (min_amount_cny=1300000)
+	// must leave RightsDeniedOrStale=false.
+	minAmt := 1_300_000.0
+	batchDrift, err := auth.AuthorizePublicSearchDetailed(ctx, searchapi.PublicQuery{
+		Domain:          "INF-PROC",
+		ExcludeKeywords: []string{"详见报价明细表", "第35条溢出词不应入表"},
+		MinAmountCNY:    &minAmt,
+	}, []searchapi.PublicRef{refKeep, refTierBNoise})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batchDrift.Hits) != 1 || batchDrift.Hits[0].Ref.ID != refKeep.ID || batchDrift.RightsDeniedOrStale {
+		t.Fatalf("expected RightsDeniedOrStale=false on authorized query-filter exclusion, got %+v", batchDrift)
+	}
+
+	// Confirm raw Tier-B brand_required and overflow requirement >32 are excluded from searchableTexts
+	batchNoNoise, err := auth.AuthorizePublicSearchDetailed(ctx, searchapi.PublicQuery{
+		Domain:          "INF-PROC",
+		ExcludeKeywords: []string{"详见报价明细表", "第35条溢出词不应入表"},
+	}, []searchapi.PublicRef{refTierBNoise})
+	if err != nil || len(batchNoNoise.Hits) != 1 || batchNoNoise.RightsDeniedOrStale {
+		t.Fatalf("expected raw Tier-B brand_required & >32 item overflow excluded from searchableTexts, got %+v err=%v", batchNoNoise, err)
+	}
+
+	// Rights-denied candidate must ALWAYS set RightsDeniedOrStale=true
+	batchDenied, err := auth.AuthorizePublicSearchDetailed(ctx, searchapi.PublicQuery{
+		Domain: "INF-PROC",
+	}, []searchapi.PublicRef{refKeep, refRightsBlocked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batchDenied.Hits) != 1 || batchDenied.Hits[0].Ref.ID != refKeep.ID || !batchDenied.RightsDeniedOrStale {
+		t.Fatalf("expected RightsDeniedOrStale=true on rights-blocked candidate, got %+v", batchDenied)
 	}
 }

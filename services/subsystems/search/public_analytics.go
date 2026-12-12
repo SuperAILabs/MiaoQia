@@ -476,7 +476,10 @@ type rawAnalyticsPercentiles struct {
 }
 
 type rawAnalyticsScope struct {
-	DocCount            int64                    `json:"doc_count"`
+	DocCount            int64 `json:"doc_count"`
+	TotalProjects       *struct {
+		Value int64 `json:"value"`
+	} `json:"total_projects"`
 	AmountStats         *rawAnalyticsAmountStats `json:"amount_stats"`
 	AmountPercentiles   *rawAnalyticsPercentiles `json:"amount_percentiles"`
 	TopBuyers           *rawAnalyticsTerms       `json:"top_buyers"`
@@ -525,7 +528,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 	noticeTypeBreakdownAgg := analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, subAggs)
 
 	aggs := map[string]any{
-		"total_projects": map[string]any{"cardinality": map[string]any{"field": "project_group_key"}},
+		"total_projects": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
 	}
 	dedupMode, _ := normalizeAnalyticsDedupMode(req.DedupMode)
 	if dedupMode == api.PublicDedupModeRaw {
@@ -537,6 +540,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		aggs["notice_type_breakdown"] = noticeTypeBreakdownAgg
 	} else {
 		stageAggs := map[string]any{
+			"total_projects":        map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
 			"notice_type_breakdown": noticeTypeBreakdownAgg,
 		}
 		if dedupMode == api.PublicDedupModeProject {
@@ -654,12 +658,22 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		}
 	}
 
+	totalNotices := totalObj.Value
+	useStageScope := dedupMode != api.PublicDedupModeRaw && ag.StageScope != nil && (ag.StageScope.DocCount > 0 || totalObj.Value == 0)
+	if useStageScope {
+		totalNotices = ag.StageScope.DocCount
+	}
+
 	var totalProjects int64
-	if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
+	if useStageScope && ag.StageScope.TotalProjects != nil {
+		if ag.StageScope.TotalProjects.Value > 0 {
+			totalProjects = ag.StageScope.TotalProjects.Value
+		}
+	} else if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
 		totalProjects = ag.TotalProjects.Value
 	}
-	if totalProjects > totalObj.Value {
-		totalProjects = totalObj.Value
+	if totalProjects > totalNotices {
+		totalProjects = totalNotices
 	}
 
 	amountStatsRaw := dedupScope.AmountStats
@@ -759,11 +773,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			return dedupScope.TopBrands
 		}
 		return ag.TopBrands
-	}
-
-	totalNotices := totalObj.Value
-	if dedupMode != api.PublicDedupModeRaw && ag.StageScope != nil && (ag.StageScope.DocCount > 0 || totalObj.Value == 0) {
-		totalNotices = ag.StageScope.DocCount
 	}
 
 	return api.PublicAnalyticsResponse{

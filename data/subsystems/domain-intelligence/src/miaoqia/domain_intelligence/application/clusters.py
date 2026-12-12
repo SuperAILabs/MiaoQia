@@ -53,10 +53,17 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
         dict(r)
         for r in conn.execute(
             text("""
-                SELECT k.*, m.is_content_dup AS member_is_dup, cur.project_stage
+                SELECT k.*, m.is_content_dup AS member_is_dup, cur.project_stage,
+                       dv.content->'title'->>'value' AS member_title,
+                       CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
+                       CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
+                       CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
+                       COALESCE(cur.award_amount_cny, cur.budget_cny) AS effective_amount_cny
                 FROM dom_project_cluster_members m
                 JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                 LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                LEFT JOIN dom_facts df ON df.id = m.fact_id
+                LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
                 WHERE m.cluster_id = :cid
             """),
             {"cid": cluster_id},

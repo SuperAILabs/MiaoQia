@@ -33,7 +33,11 @@ func Module() runtime.Module {
 				return
 			}
 			srv, err := searchcontract.NewServer(
-				&watchServer{svc: newSavedWatchService(env.DB)},
+				&watchServer{svc: newSavedWatchService(
+					env.DB,
+					withWatchBackfiller(newHTTPWatchBackfillerFromEnv(env.Log)),
+					withWatchLogger(env.Log),
+				)},
 				watchSecurity{},
 				searchcontract.WithErrorHandler(writeWatchProtocolError),
 			)

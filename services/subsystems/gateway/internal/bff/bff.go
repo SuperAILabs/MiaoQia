@@ -51,7 +51,7 @@ var writer = outbox.Writer{Subsystem: api.Name, Namespace: "gateway", Zone: reqc
 var sections = map[string][]string{
 	"procurement_project": {"summary", "lots", "bid_schedule", "eligibility", "parent_projects", "notice_timeline"},
 	"project":             {"summary", "procurement_projects", "project_timeline", "investment"},
-	"organization":        {"registration", "people", "won_history", "supplied_brands", "procured_history", "statistics", "credit"},
+	"organization":        {"summary", "registration", "people", "won_history", "supplied_brands", "procured_history", "statistics", "credit"},
 }
 
 // 历史视角下的分区取值（PRD 第4段 F7 第5条）：statistics 不支持历史（统计汇总表与画像只维护当前值）；snapshotSections 依赖视图快照
@@ -79,9 +79,10 @@ type Service struct {
 	// Presets 是应用领域包声明的预制业务检索快捷入口。
 	Presets []PresetTemplate
 
-	profileCacheMu sync.Mutex
-	profileCache   *presetProfileCache
-	profileFlight  singleflight.Group
+	profileCacheMu     sync.Mutex
+	profileCache       *presetProfileCache
+	profileFlight      singleflight.Group
+	profileSyncTimeout time.Duration
 }
 
 // Error 是可在传输边界暴露的错误。

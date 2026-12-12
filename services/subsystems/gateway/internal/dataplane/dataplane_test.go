@@ -2254,6 +2254,18 @@ func TestWave17C2OrganizationDossierAttributionProRataUSCCEvAndSectionAvailabili
 	}
 
 	obj := api.Object{ID: orgID, Type: "organization", InfoDomain: "INF-ENTREG"}
+	sumSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || sumSec.Status != "ok" || len(sumSec.Items) != 1 {
+		t.Fatalf("org summary failed: %+v err=%v", sumSec, err)
+	}
+	sumAvail, _ := sumSec.Items[0]["section_availability"].(map[string]string)
+	if sumSec.Items[0]["name"] != "上海联影医疗科技股份有限公司" ||
+		sumSec.Items[0]["uscc_evidence_ref"] != "ev_01W17C20000000000000000002" ||
+		sumAvail["summary"] != "available" ||
+		sumAvail["registration"] != "not_connected" {
+		t.Fatalf("unexpected org summary item: %+v", sumSec.Items[0])
+	}
+
 	sbSec, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "supplied_brands", Basis: current, Limit: 20})
 	if err != nil || len(sbSec.Items) != 1 {
 		t.Fatalf("supplied_brands failed: %+v err=%v", sbSec, err)

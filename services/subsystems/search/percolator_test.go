@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
@@ -608,3 +609,71 @@ func TestPercolatorWave13CQueryTextAndStagesEvaluation(t *testing.T) {
 		t.Fatalf("expected Daikin alias to match exact 大金")
 	}
 }
+
+func TestPercolatorWave18A6aFilterParityEvaluation(t *testing.T) {
+	p := newPercolator()
+	ctx := context.Background()
+	ddlFrom := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	docBefore := time.Date(2026, 6, 20, 0, 0, 0, 0, time.UTC)
+	minBudget := int64(1_000_000)
+
+	if err := p.Register(ctx, api.WatchQuery{
+		ID:              "swt_01W18APARITY000000000001",
+		Tenant:          "tnt_w18",
+		Cell:            "cell-01",
+		ExcludeMethods:  []string{"e_mall"},
+		TradingSystems:  []string{"government_procurement"},
+		SMEPolicy:       "中小企业",
+		Candidates:      []string{"迈瑞医疗"},
+		MinBudgetCNY:    &minBudget,
+		DeadlineFrom:    &ddlFrom,
+		DocObtainBefore: &docBefore,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	matchingUnit := api.FactUnit{
+		FactType:    "tendering.lot_opportunity",
+		NoticeType:  "tender",
+		Method:      "open_tender",
+		SMEReserved: boolPtr(true),
+		DeadlineAt:  "2026-06-18T09:00:00Z",
+		Candidates:  []string{"深圳迈瑞生物医疗电子股份有限公司"},
+		Fields: map[string]any{
+			"trading_system": "government_procurement",
+			"budget":         map[string]any{"currency": "CNY", "value": "1500000"},
+			"deadlines": []map[string]any{
+				{"type": "doc_obtain_end", "at": "2026-06-17T17:00:00Z"},
+			},
+		},
+	}
+	matches, err := p.MatchWatches(ctx, api.Fact{
+		Cell: "cell-01", FactID: "ntc_w18_match", Version: 1,
+		Units: []api.FactUnit{matchingUnit},
+	})
+	if err != nil || len(matches) != 1 || matches[0].WatchID != "swt_01W18APARITY000000000001" {
+		t.Fatalf("expected parity watch to match, got %#v err=%v", matches, err)
+	}
+
+	// ExcludeMethods must reject e_mall
+	emallUnit := matchingUnit
+	emallUnit.Method = "e_mall"
+	if m, _ := p.MatchWatches(ctx, api.Fact{Cell: "cell-01", FactID: "ntc_w18_emall", Version: 1, Units: []api.FactUnit{emallUnit}}); len(m) != 0 {
+		t.Fatalf("expected exclude_methods=[e_mall] to exclude unit, got %#v", m)
+	}
+
+	// Past doc_obtain_before must be rejected
+	lateDocUnit := matchingUnit
+	lateDocUnit.Fields = map[string]any{
+		"trading_system": "government_procurement",
+		"budget":         map[string]any{"currency": "CNY", "value": "1500000"},
+		"deadlines": []map[string]any{
+			{"type": "doc_obtain_end", "at": "2026-06-21T17:00:00Z"},
+		},
+	}
+	if m, _ := p.MatchWatches(ctx, api.Fact{Cell: "cell-01", FactID: "ntc_w18_latedoc", Version: 1, Units: []api.FactUnit{lateDocUnit}}); len(m) != 0 {
+		t.Fatalf("expected doc_obtain_end after doc_obtain_before to miss, got %#v", m)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }

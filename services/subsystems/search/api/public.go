@@ -347,6 +347,21 @@ type PublicAuthority interface {
 	AuthorizePublicSearch(context.Context, PublicQuery, []PublicRef) ([]PublicHit, error)
 }
 
+// PublicSearchAuthBatch reports verified hits alongside whether any candidate in the batch
+// was withheld for missing/withdrawn/stale-version/source-or-discovery-rights reasons
+// (as opposed to post-authorization user query filter drift).
+type PublicSearchAuthBatch struct {
+	Hits                []PublicHit
+	RightsDeniedOrStale bool
+}
+
+// PublicDetailedAuthority is optionally implemented by a PublicAuthority to separate
+// fail-closed rights/withdrawal/staleness withholding from user query filter mismatches.
+type PublicDetailedAuthority interface {
+	PublicAuthority
+	AuthorizePublicSearchDetailed(context.Context, PublicQuery, []PublicRef) (PublicSearchAuthBatch, error)
+}
+
 // PublicSourceScopeProvider optionally supplies the tenant's allowed public source IDs so OpenSearch queries and aggregations pre-filter disallowed sources before returning buckets.
 type PublicSourceScopeProvider interface {
 	AllowedPublicSources(context.Context) ([]string, error)

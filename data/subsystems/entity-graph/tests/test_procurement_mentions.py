@@ -202,7 +202,7 @@ def test_migration_upgrade_and_harvest_roles(ent_db):
         assert winner_profile.identity_basis == "uscc"
         assert winner_profile.source_coverage == SOURCE_COVERAGE
         assert winner_profile.mention_count == 2  # 1 winner + 1 contract supplier
-        assert winner_profile.award_count == 1
+        assert winner_profile.award_count == 2
         assert winner_profile.buyer_count == 0
         assert winner_profile.first_seen_at == datetime(2026, 11, 20, 2, 0, tzinfo=timezone.utc)
         assert winner_profile.last_seen_at == datetime(2026, 11, 22, 2, 0, tzinfo=timezone.utc)
@@ -229,6 +229,24 @@ def test_migration_upgrade_and_harvest_roles(ent_db):
 
         cand_mentions = list_public_org_mentions(conn, role="candidate")
         assert len(cand_mentions) == 1 and cand_mentions[0].name_raw == "候选供应商有限公司"
+
+        # Multi-lot single notice: winning 3 lots in 1 fact still counts 1 distinct fact award!
+        lot3_fact = _notice_base(notice_type="award", observed_at="2026-11-23T02:00:00Z")
+        lot3_fact["lots"] = [
+            {
+                "lot_key": str(idx + 1),
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder": _org("新兴铸管股份有限公司", uscc=USCC_B),
+                }],
+            }
+            for idx in range(3)
+        ]
+        harvest_procurement_notice(conn, lot3_fact, source_id="official-qzygjy")
+        refreshed = get_public_org_profile(conn, uscc=USCC_B)
+        assert refreshed.mention_count == 5
+        assert refreshed.award_count == 3  # 1 award + 1 supplier + 1 multi-lot award fact
 
 
 def test_replay_is_strictly_idempotent_and_never_double_counts(ent_db):
