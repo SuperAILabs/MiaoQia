@@ -1261,8 +1261,8 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"/v1/search/analytics dedup_mode=raw HTTP {st_an_raw}")
         else:
             gw_active_count = int(an_raw_body.get("total_notices") or 0)
-            if abs(gw_active_count - pg_active_count) > max_parity_drift:
-                failures.append(f"PG active ({pg_active_count}) != Gateway analytics raw ({gw_active_count})")
+            if abs(gw_active_count - pg_deduped_count) > max_parity_drift:
+                failures.append(f"PG deduped ({pg_deduped_count}) != Gateway analytics raw ({gw_active_count})")
 
         # 1) Cross-surface consistency on up to cross_surface_samples hits (0 total_hits: null)
         cursor_tok: str | None = None

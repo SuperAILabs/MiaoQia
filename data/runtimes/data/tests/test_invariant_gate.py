@@ -1055,7 +1055,7 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
 
             os_raw_total = 5
             os_stage_total = 2
-            analytics_raw_total = 5
+            analytics_raw_total = 3
             analytics_auto_total = 2
             srv = ThreadingHTTPServer(("127.0.0.1", 0), DupParityMock)
             t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -1072,7 +1072,7 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                 assert r_ok["metrics"]["pg_stage_deduped_notices"] == 2
                 assert r_ok["metrics"]["opensearch_active_notices"] == 5
                 assert r_ok["metrics"]["opensearch_stage_rep_notices"] == 2
-                assert r_ok["metrics"]["gateway_active_notices"] == 5
+                assert r_ok["metrics"]["gateway_active_notices"] == 3
                 assert r_ok["metrics"]["gateway_stage_deduped_notices"] == 2
 
                 analytics_auto_total = 3
@@ -1083,14 +1083,14 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                 assert any("PG stage_deduped (2) != Gateway analytics auto (3)" in f for f in r_bad_auto["failures"])
 
                 analytics_auto_total = 2
-                analytics_raw_total = 3
+                analytics_raw_total = 5
                 r_bad_raw = check_inv07_parity_replay_and_smoke(
                     dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
                 )
                 assert r_bad_raw["status"] == "FAIL"
-                assert any("PG active (5) != Gateway analytics raw (3)" in f for f in r_bad_raw["failures"])
+                assert any("PG deduped (3) != Gateway analytics raw (5)" in f for f in r_bad_raw["failures"])
 
-                analytics_raw_total = 5
+                analytics_raw_total = 3
                 os_stage_total = 3
                 r_bad_os_stage = check_inv07_parity_replay_and_smoke(
                     dom_db, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok", cross_surface_samples=1,
