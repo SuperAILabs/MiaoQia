@@ -328,6 +328,79 @@ def _evd_prunable_predicate(alias: str = "t") -> str:
     return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_evd_keep k WHERE k.revision_id = {alias}.id)"
 
 
+def _find_unindexed_incoming_fks(cur: psycopg.Cursor, table_name: str) -> list[dict[str, Any]]:
+    """Return incoming foreign keys referencing `table_name` that lack a supporting leading index."""
+    cur.execute(
+        """
+        WITH target_fks AS (
+            SELECT
+                c.oid AS conoid,
+                c.conname,
+                c.conrelid,
+                rel.relname AS referencing_table,
+                c.conkey,
+                (
+                    SELECT array_agg(a.attname ORDER BY u.ord)
+                    FROM unnest(c.conkey) WITH ORDINALITY AS u(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = u.attnum
+                ) AS fk_columns
+            FROM pg_constraint c
+            JOIN pg_class rel ON rel.oid = c.conrelid
+            WHERE c.contype = 'f'
+              AND c.confrelid = ('public.' || %s)::regclass
+        ),
+        child_indexes AS (
+            SELECT
+                i.indrelid,
+                ic.relname AS index_name,
+                am.amname,
+                i.indisvalid,
+                i.indisready,
+                string_to_array(i.indkey::text, ' ')::smallint[] AS key_attnums,
+                i.indpred,
+                pg_get_expr(i.indpred, i.indrelid) AS pred_expr
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            WHERE i.indrelid IN (SELECT conrelid FROM target_fks)
+              AND i.indisvalid
+              AND i.indisready
+              AND am.amname = 'btree'
+        )
+        SELECT
+            fk.referencing_table,
+            fk.conname,
+            fk.fk_columns
+        FROM target_fks fk
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM child_indexes idx
+            WHERE idx.indrelid = fk.conrelid
+              AND cardinality(idx.key_attnums) >= 1
+              AND idx.key_attnums[1] = ANY(fk.conkey)
+              AND (
+                    idx.indpred IS NULL
+                    OR (
+                        cardinality(fk.fk_columns) = 1
+                        AND lower(regexp_replace(idx.pred_expr, '[()\\s]+', ' ', 'g'))
+                            LIKE ('%%' || lower(fk.fk_columns[1]) || ' is not null%%')
+                    )
+                  )
+        )
+        ORDER BY fk.referencing_table, fk.conname
+        """,
+        (table_name,),
+    )
+    return [
+        {
+            "referencing_table": str(r[0]),
+            "constraint": str(r[1]),
+            "columns": list(r[2] or ()),
+        }
+        for r in cur.fetchall()
+    ]
+
+
 def _estimate_zstd_archive_bytes(
     cur: psycopg.Cursor,
     table_name: str,
@@ -370,6 +443,7 @@ def _plan_table_compaction(
                 "estimated_live_bytes": 0,
                 "estimated_reclaim_bytes": 0,
                 "estimated_archive_bytes": 0,
+                "missing_fk_indexes": [],
                 "free_disk_bytes": _disk_free_bytes(disk_path),
                 "headroom_ok": True,
             }
@@ -382,6 +456,7 @@ def _plan_table_compaction(
         est_live = int(round(current_bytes * (keep_rows / total_rows))) if total_rows > 0 else 0
         est_reclaim = max(0, current_bytes - est_live)
         est_archive = _estimate_zstd_archive_bytes(cur, table_name, predicate_sql, prunable_rows)
+        missing_fk_indexes = _find_unindexed_incoming_fks(cur, table_name)
     free_bytes = _disk_free_bytes(disk_path)
     required_for_vacuum = int(round(est_live * _VACUUM_SAFETY_MULTIPLIER)) + min_headroom_bytes + est_archive
     return {
@@ -395,6 +470,7 @@ def _plan_table_compaction(
         "estimated_live_bytes": est_live,
         "estimated_reclaim_bytes": est_reclaim,
         "estimated_archive_bytes": est_archive,
+        "missing_fk_indexes": missing_fk_indexes,
         "free_disk_bytes": free_bytes,
         "required_bytes_for_vacuum": required_for_vacuum,
         "headroom_ok": free_bytes >= required_for_vacuum,
@@ -662,6 +738,10 @@ def run_version_compaction(
                     if not plan["exists"] or plan["prunable_rows"] == 0:
                         table_reports.append({**plan, "action": "skipped_empty"})
                         continue
+                    if plan.get("missing_fk_indexes"):
+                        raise RuntimeError(
+                            f"Missing supporting index(es) for incoming FK(s) referencing {tbl}: {plan['missing_fk_indexes']}"
+                        )
                     if not plan["headroom_ok"]:
                         raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
                     manifest = _archive_table_prunable_rows(
@@ -726,6 +806,10 @@ def run_version_compaction(
                         if not plan["exists"] or plan["prunable_rows"] == 0:
                             table_reports.append({**plan, "action": "skipped_empty"})
                             continue
+                        if plan.get("missing_fk_indexes"):
+                            raise RuntimeError(
+                                f"Missing supporting index(es) for incoming FK(s) referencing {tbl}: {plan['missing_fk_indexes']}"
+                            )
                         if not plan["headroom_ok"]:
                             raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
                         manifest = _archive_table_prunable_rows(

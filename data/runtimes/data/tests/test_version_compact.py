@@ -224,6 +224,8 @@ def test_c1_dry_run_archive_execute_and_inv01_pass(c1_dbs, tmp_path: Path):
     assert by_tbl["dom_project_dependencies"]["prunable_rows"] == 1
     assert by_tbl["dom_fact_versions"]["prunable_rows"] == 3         # ntc1 v1, ntc2 v1, proj v1 (ntc1 v2 KEPT!)
     assert by_tbl["evd_extraction_revisions"]["prunable_rows"] == 2  # exr_rule_old + exr_llm_old
+    for row in dry["tables"]:
+        assert row["missing_fk_indexes"] == [], row
     assert not arch_dir.exists()
 
     # 2. Execute compaction with LocalArchiveSink (zstd compressed archive -> delete -> VACUUM FULL)
@@ -347,3 +349,38 @@ def test_c1_aborts_before_delete_on_insufficient_headroom_or_res_guard(c1_dbs, t
         )
     with psycopg.connect(c1_dbs["dom_owner"]) as dc:
         assert dc.execute("SELECT count(*) FROM dom_fact_versions").fetchone()[0] == 7
+
+
+def test_c1_aborts_before_archive_when_incoming_fk_index_missing(c1_dbs, tmp_path: Path):
+    _seed_c1_fixture(c1_dbs)
+    with psycopg.connect(c1_dbs["evd_owner"], autocommit=True) as ec:
+        ec.execute("DROP INDEX IF EXISTS public.idx_evd_cleaning_runs_revision_id")
+
+    dry = run_version_compaction(
+        dom_owner_dsn=c1_dbs["dom_owner"],
+        evd_owner_dsn=c1_dbs["evd_owner"],
+        packs_dir=PACKS_DIR,
+        tables=["evd_extraction_revisions"],
+        execute=False,
+        disk_path=tmp_path,
+        min_free_headroom_bytes=1024,
+    )
+    missing = dry["tables"][0]["missing_fk_indexes"]
+    assert any(m["referencing_table"] == "evd_cleaning_runs" for m in missing), missing
+
+    arch_dir = tmp_path / "fk-abort"
+    sink = LocalArchiveSink(arch_dir, "fk-abort")
+    with pytest.raises(RuntimeError, match="Missing supporting index"):
+        run_version_compaction(
+            dom_owner_dsn=c1_dbs["dom_owner"],
+            evd_owner_dsn=c1_dbs["evd_owner"],
+            packs_dir=PACKS_DIR,
+            sink=sink,
+            tables=["evd_extraction_revisions"],
+            execute=True,
+            disk_path=tmp_path,
+            min_free_headroom_bytes=1024,
+        )
+    assert not list(arch_dir.rglob("*"))
+    with psycopg.connect(c1_dbs["evd_owner"]) as ec:
+        assert ec.execute("SELECT count(*) FROM evd_extraction_revisions").fetchone()[0] == 5
