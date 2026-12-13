@@ -118,6 +118,27 @@ class ReadAuthorization:
         if result.get("allowed") is not True or result.get("display") != display:
             raise PermissionError("authorization expired or revoked")
 
+    def _confirm_subset_parallel(
+        self, confirm_req: dict, display: str, is_interactive: bool, remaining_deadline
+    ) -> None:
+        status_fut = _submit_with_ctx(self.rights.status, deadline=remaining_deadline)
+        confirm_fut = _submit_with_ctx(self.rights.confirm, confirm_req, deadline=remaining_deadline)
+        if is_interactive:
+            try:
+                self.identity.resolve(deadline=remaining_deadline)
+            except Exception:
+                status_fut.cancel()
+                confirm_fut.cancel()
+                raise
+        try:
+            status_fut.result()
+        except Exception:
+            confirm_fut.cancel()
+            raise
+        result = confirm_fut.result()
+        if result.get("allowed") is not True or result.get("display") != display:
+            raise PermissionError("authorization expired or revoked")
+
     def _validate_and_current(self, operation: str, deadline, *, check_current: bool = True):
         ctx = reqctx.current()
         ctx.validate()
@@ -191,7 +212,8 @@ class ReadAuthorization:
         """Partition candidate fact_read source_ids into admitted/denied via binary split and <=64-input receipts."""
         if RIGHTS_OPERATIONS.get(operation) != "fact_read":
             raise ValueError("subset admission is only valid for fact_read")
-        current = self._validate_and_current(operation, deadline, check_current=check_current)
+        is_interactive = reqctx.current().purpose == INTERACTIVE
+        self._validate_and_current(operation, deadline, check_current=check_current)
         ordered = sorted(set(source_ids))
         if not ordered:
             return {}, []
@@ -219,7 +241,7 @@ class ReadAuthorization:
             display = decision["display"]
 
             def confirm(remaining_deadline):
-                self._confirm_with_current(current, confirm_req, display, remaining_deadline)
+                self._confirm_subset_parallel(confirm_req, display, is_interactive, remaining_deadline)
 
             return confirm
 

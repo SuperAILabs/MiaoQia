@@ -397,6 +397,7 @@ def lookup_profiles(
         indexed_clauses.append("name_norm = ANY(:exact_names)")
     if clean_contains:
         indexed_like_parts: list[str] = []
+        short_cjk_terms: list[str] = []
         short_like_parts: list[str] = []
         for idx, term in enumerate(clean_contains):
             pkey = f"like_pat_{idx}"
@@ -409,10 +410,13 @@ def lookup_profiles(
                 short_like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
                 params[pkey] = f"%{_escape_like(term)}%"
             else:
-                short_like_parts.append(f"strpos(name_norm, :{pkey}) > 0")
-                params[pkey] = term
+                short_cjk_terms.append(term)
         if indexed_like_parts:
             indexed_clauses.append("(" + " OR ".join(indexed_like_parts) + ")")
+        if short_cjk_terms:
+            # 2-char CJK overlap uses ent_public_org_profiles_name_bigrams_gin expression GIN index.
+            indexed_clauses.append("public.ent_text_bigrams(name_norm) && CAST(:short_cjk_terms AS text[])")
+            params["short_cjk_terms"] = short_cjk_terms
         if short_like_parts:
             short_clauses.append("(" + " OR ".join(short_like_parts) + ")")
 

@@ -3553,5 +3553,89 @@ def test_prepare_subset_warm_denied_hints_restoration_and_heterogeneous_counts()
     assert by_oid[oid_a]["award_count"] == 2 and by_oid[oid_b]["buyer_count"] == 1
 
 
+def test_prepare_subset_confirm_parallel_revocation_and_error_precedence():
+    """Verify _confirm_subset_parallel invokes identity/status/confirm once each, fails closed, and enforces precedence."""
+    import time
+
+    class _Identity:
+        def __init__(self):
+            self.calls = 0
+            self.err = None
+
+        def resolve(self, *, deadline):
+            self.calls += 1
+            if self.err is not None:
+                raise self.err
+            return {"ok": True}
+
+    class _Rights:
+        def __init__(self):
+            self.status_calls = 0
+            self.confirm_calls = 0
+            self.status_err = None
+            self.confirm_err = None
+            self.revoked = False
+
+        def status(self, *, deadline):
+            self.status_calls += 1
+            if self.status_err is not None:
+                raise self.status_err
+            return {"domain_service": "not_live"}
+
+        def resolve(self, request, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1, "receipt": {"k": 1}}
+
+        def confirm(self, request, *, deadline):
+            self.confirm_calls += 1
+            if self.confirm_err is not None:
+                raise self.confirm_err
+            if self.revoked:
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    identity = _Identity()
+    rights = _Rights()
+    authz = ReadAuthorization(rights, identity)
+    dl = time.monotonic() + 10.0
+    user_ctx = reqctx.Context(reqctx.Principal("u_1", "user"), "tenant", "cell", "interactive")
+
+    with reqctx.use(user_ctx):
+        _admit, confirms = authz.prepare_subset("data.lookup_organizations", ["zhejiang-zfcg"], dl, check_current=False)
+        confirm = confirms[0]
+
+        # 1. Happy path calls identity.resolve, rights.status, rights.confirm once each.
+        confirm(dl)
+        assert identity.calls == 1
+        assert rights.status_calls == 1
+        assert rights.confirm_calls == 1
+
+        # 2. Mid-flight revocation fails closed with PermissionError.
+        rights.revoked = True
+        with pytest.raises(PermissionError, match="revoked"):
+            confirm(dl)
+        rights.revoked = False
+
+        # 3. Error precedence: identity error > status error > confirm error.
+        identity.err = Problem(401)
+        rights.status_err = Problem(503)
+        rights.confirm_err = RuntimeError("confirm_err")
+        with pytest.raises(Problem) as exc1:
+            confirm(dl)
+        assert exc1.value.status == 401
+
+        identity.err = None
+        rights.status_err = Problem(503, "status_down")
+        with pytest.raises(Problem) as exc2:
+            confirm(dl)
+        assert exc2.value.code == "status_down"
+
+        rights.status_err = None
+        rights.confirm_err = Problem(503, "confirm_down")
+        with pytest.raises(Problem) as exc3:
+            confirm(dl)
+        assert exc3.value.code == "confirm_down"
+
+
+
 
 

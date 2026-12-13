@@ -1444,7 +1444,7 @@ def test_e1_profile_materialized_source_ids_track_multi_source_and_supersession(
 
 
 def test_lookup_profiles_split_indexed_like_and_short_cjk_union(ent_db):
-    """Verify >=3-char CJK LIKE (trgm-indexable) and 2-char CJK strpos UNION dedup & escape cleanly."""
+    """Verify >=3-char CJK LIKE (trgm-indexable) and 2-char CJK ent_text_bigrams GIN dedup & escape cleanly."""
     database, _ = ent_db
     with reqctx.use(WRITER), database.tx() as conn:
         for idx, org_name in enumerate([
@@ -1460,18 +1460,59 @@ def test_lookup_profiles_split_indexed_like_and_short_cjk_union(ent_db):
 
     reader = OrganizationProfileReader(database)
     with reqctx.use(WRITER):
-        # 2-char CJK ('华为') expands into >=3-char indexed LIKE ('华为技术有限公司', 'Huawei...') + 2-char strpos ('华为').
+        # 2-char CJK ('华为') expands into >=3-char indexed LIKE ('华为技术有限公司', 'Huawei...') + 2-char bigram GIN ('华为').
         hits_hw = [p.display_name for p, _ in reader.lookup_profiles(query="华为", limit=10)]
         assert "华为技术有限公司" in hits_hw
         assert "华为数字能源技术有限公司" in hits_hw
         assert "Huawei Cloud Computing Co" in hits_hw
-        # UNION must deduplicate profiles matched by both branches.
+        # Result list must deduplicate profiles matched by multiple indexed predicates.
         assert len(hits_hw) == len(set(hits_hw))
 
         # >=3-char CJK LIKE path alone matches and escapes wildcard characters literally.
         hits_esc = [p.display_name for p, _ in reader.lookup_profiles(query="100%_医学", limit=10)]
         assert hits_esc == ["100%_医学设备有限公司"]
         assert reader.lookup_profiles(query="100__医学", limit=10) == []
+
+
+def test_ent_0007_text_bigrams_gin_edge_cases_and_explain(ent_db):
+    """Verify public.ent_text_bigrams(text) edge cases, 2-char CJK lookup parity, and GIN planner usability."""
+    database, dsns = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([
+            "华为技术有限公司",
+            "深圳迈瑞生物医疗电子股份有限公司",
+            "迈瑞医疗国际有限公司",
+        ]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx}T03:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zfcg")
+
+        # Edge cases for public.ent_text_bigrams(text)
+        assert conn.execute(text("SELECT public.ent_text_bigrams('')")).scalar_one() == []
+        assert conn.execute(text("SELECT public.ent_text_bigrams('华')")).scalar_one() == []
+        assert conn.execute(text("SELECT public.ent_text_bigrams('华为')")).scalar_one() == ["华为"]
+        assert conn.execute(text("SELECT public.ent_text_bigrams(NULL)")).scalar_one() is None
+        multi = set(conn.execute(text("SELECT public.ent_text_bigrams('华为为华')")).scalar_one())
+        assert multi == {"华为", "为为", "为华"}
+
+        # Force index scan check on small test table inside read-only tx to prove planner uses expression GIN index.
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
+        plan_lines = conn.execute(
+            text(
+                "EXPLAIN SELECT profile_key FROM ent_public_org_profiles "
+                "WHERE public.ent_text_bigrams(name_norm) && CAST(:terms AS text[])"
+            ),
+            {"terms": ["迈瑞"]},
+        ).scalars().all()
+        plan_text = "\n".join(plan_lines)
+        assert "ent_public_org_profiles_name_bigrams_gin" in plan_text, plan_text
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        mr_hits = [p.display_name for p, _ in reader.lookup_profiles(query="迈瑞", limit=10)]
+        assert "深圳迈瑞生物医疗电子股份有限公司" in mr_hits
+        assert "迈瑞医疗国际有限公司" in mr_hits
+
 
 
 
