@@ -2,14 +2,57 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Set as AbstractSet
 import json
 import os
+from pathlib import Path
 import sys
 
+from sqlalchemy import text
+
 from miaoqia.domain_intelligence.api import NAME
-from miaoqia.domain_intelligence.application.award_lines import backfill_award_lines
+from miaoqia.domain_intelligence.application.award_lines import (
+    _load_default_excluded_sources,
+    backfill_award_lines,
+    recompute_excluded_clusters,
+)
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
+
+from .quality_common import load_source_catalog_sets
+
+
+def _resolve_excluded_sources(packs_dir: str, acq_dsn: str, *, allow_default_packs: bool = False) -> AbstractSet[str] | None:
+    excluded: set[str] = set()
+    explicit = False
+
+    eff_packs = packs_dir.strip() if packs_dir else ""
+    if eff_packs:
+        _active, staged = load_source_catalog_sets(eff_packs)
+        excluded.update(staged)
+        explicit = True
+
+    if acq_dsn and acq_dsn.strip():
+        acq_db = db.Database(acq_dsn.strip())
+        try:
+            with acq_db.tx() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                has_tbl = bool(conn.execute(text("SELECT to_regclass('acq_rights.public_source_state') IS NOT NULL")).scalar_one())
+                if has_tbl:
+                    rows = conn.execute(
+                        text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                    ).all()
+                    excluded.update(str(r[0]) for r in rows if r[0])
+            explicit = True
+        finally:
+            acq_db.close()
+
+    if not explicit and not allow_default_packs:
+        return None
+
+    if not eff_packs:
+        excluded.update(_load_default_excluded_sources())
+    return frozenset(excluded)
 
 
 def main(argv=None) -> int:
@@ -19,6 +62,13 @@ def main(argv=None) -> int:
     parser.add_argument("--fact-ids", default="", help="Comma-separated ntc_ IDs for incremental update")
     parser.add_argument("--cluster-ids", default="", help="Comma-separated pcl_ IDs for targeted cluster recompute")
     parser.add_argument("--only-missing", action="store_true", help="Only materialize notices missing from dom_award_lines")
+    parser.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", ""), help="Path to packs directory")
+    parser.add_argument("--acq-dsn", default=os.environ.get("MIAOQIA_ACQUISITION_DB_DSN", ""), help="Optional acquisition DB DSN for revoked sources")
+    parser.add_argument(
+        "--recompute-excluded-clusters",
+        action="store_true",
+        help="Surgically recompute only clusters touching staged/revoked or source_excluded rows",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Roll back writes and emit summary")
     args = parser.parse_args(argv)
 
@@ -29,19 +79,33 @@ def main(argv=None) -> int:
 
     fids = [x.strip() for x in args.fact_ids.split(",") if x.strip()] if args.fact_ids else []
     cids = [x.strip() for x in args.cluster_ids.split(",") if x.strip()] if args.cluster_ids else []
+    excluded_sources = _resolve_excluded_sources(
+        args.packs,
+        args.acq_dsn,
+        allow_default_packs=args.recompute_excluded_clusters,
+    )
 
     database = db.Database(dom_dsn)
     try:
         with reqctx.use(reqctx.service(NAME)):
-            summary = backfill_award_lines(
-                database,
-                batch_size=args.batch_size,
-                limit=args.limit,
-                fact_ids=fids,
-                cluster_ids=cids,
-                only_missing=args.only_missing,
-                dry_run=args.dry_run,
-            )
+            if args.recompute_excluded_clusters:
+                summary = recompute_excluded_clusters(
+                    database,
+                    excluded_sources=excluded_sources,
+                    batch_size=args.batch_size,
+                    dry_run=args.dry_run,
+                )
+            else:
+                summary = backfill_award_lines(
+                    database,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    fact_ids=fids,
+                    cluster_ids=cids,
+                    only_missing=args.only_missing,
+                    dry_run=args.dry_run,
+                    excluded_sources=excluded_sources,
+                )
         print(json.dumps(summary, ensure_ascii=False))
         return 1 if summary.get("error_count", 0) > 0 else 0
     finally:

@@ -12,8 +12,10 @@ from sqlalchemy import text
 
 from miaoqia import domain_intelligence
 from miaoqia.domain_intelligence.application.award_lines import (
+    _load_default_excluded_sources,
     backfill_award_lines,
     recompute_cluster_award_lines,
+    recompute_excluded_clusters,
     sync_award_lines_for_notice,
 )
 from miaoqia.domain_intelligence.domain.award_lines import (
@@ -673,5 +675,199 @@ def test_backfill_award_lines_savepoint_resilience(pg_factory, monkeypatch):
             with app_db.tx() as conn:
                 saved_fids = conn.execute(text("SELECT fact_id FROM dom_award_lines")).scalars().all()
             assert saved_fids == [f2["id"]]
+    finally:
+        app_db.close()
+
+
+def test_resolve_cluster_line_activity_source_exclusion():
+    # 1) Mixed excluded award + public tender -> public tender remains active in stage, project, and budget.
+    f_t = _base_fact(notice_type="tender", title="某医院设备采购招标公告", budget="2000000")
+    f_excl_aw = _base_fact(
+        notice_type="award",
+        title="某医院设备采购中标公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "排除源供应商有限公司"},
+                "price": {"value": "1950000", "currency": "CNY"},
+            }],
+        }],
+    )
+    t_rows = extract_award_lines(f_t, source_id="zhejiang-ggzy", cluster_id="pcl_mix1")
+    excl_rows = extract_award_lines(f_excl_aw, source_id="china-post-cg", cluster_id="pcl_mix1")
+    res1 = resolve_cluster_line_activity([*t_rows, *excl_rows], excluded_sources={"china-post-cg", "scbid-zbxx"})
+    by_src1 = {r["source_id"]: r for r in res1}
+    assert by_src1["china-post-cg"]["is_stage_active"] is False
+    assert by_src1["china-post-cg"]["is_project_active"] is False
+    assert by_src1["china-post-cg"]["is_budget_active"] is False
+    assert by_src1["china-post-cg"]["superseded_reason"] == "source_excluded"
+    assert by_src1["zhejiang-ggzy"]["is_stage_active"] is True
+    assert by_src1["zhejiang-ggzy"]["is_project_active"] is True
+    assert by_src1["zhejiang-ggzy"]["is_budget_active"] is True
+
+    # 2) Mixed excluded contract + public award -> public award keeps is_project_active=True.
+    f_pub_aw = _base_fact(
+        notice_type="award",
+        title="某工程中标公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "四川公路桥梁建设集团有限公司"},
+                "price": {"value": "5000000", "currency": "CNY"},
+            }],
+        }],
+    )
+    f_excl_ct = _base_fact(
+        notice_type="contract",
+        title="某工程合同公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "contract",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "四川公路桥梁建设集团有限公司"},
+                "price": {"value": "5000000", "currency": "CNY"},
+            }],
+        }],
+    )
+    res2 = resolve_cluster_line_activity(
+        [
+            *extract_award_lines(f_pub_aw, source_id="sichuan-ggzy-construction", cluster_id="pcl_mix2"),
+            *extract_award_lines(f_excl_ct, source_id="scbid-zbxx", cluster_id="pcl_mix2"),
+        ],
+        excluded_sources={"scbid-zbxx"},
+    )
+    by_src2 = {r["source_id"]: r for r in res2}
+    assert by_src2["sichuan-ggzy-construction"]["is_project_active"] is True
+    assert by_src2["scbid-zbxx"]["is_project_active"] is False
+    assert by_src2["scbid-zbxx"]["superseded_reason"] == "source_excluded"
+
+    # 3) Pure excluded cluster -> all flags False with source_excluded.
+    res3 = resolve_cluster_line_activity(
+        extract_award_lines(f_excl_aw, source_id="china-post-cg", cluster_id="pcl_only_excl"),
+        excluded_sources={"china-post-cg"},
+    )
+    assert all(
+        not r["is_stage_active"]
+        and not r["is_project_active"]
+        and not r["is_budget_active"]
+        and r["superseded_reason"] == "source_excluded"
+        for r in res3
+    )
+
+
+def test_default_excluded_sources_and_recompute_excluded_clusters(pg_factory):
+    defaults = _load_default_excluded_sources()
+    assert {"china-post-cg", "scbid-zbxx", "ccgp-sichuan-ggxx"} <= defaults
+    assert "zhejiang-ggzy" not in defaults
+    assert "sichuan-ggzy-construction" not in defaults
+
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    now = datetime(2026, 12, 10, 6, 0, tzinfo=timezone.utc)
+
+    f_pub = _base_fact(notice_type="tender", title="某医院采购迈瑞彩超招标公告", budget="1500000")
+    ev_w = ids.new("ev")
+    f_stg = _base_fact(
+        notice_type="award",
+        title="某医院采购联影设备中标公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "联影合作经销商有限公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "1400000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    pcl = ids.new("pcl")
+    pp = ids.new("pp")
+
+    with psycopg.connect(pg["owner"]) as c:
+        for idx, (fid, sid, fobj, b_amt, a_amt) in enumerate((
+            (f_pub["id"], "zhejiang-ggzy", f_pub, 1500000, None),
+            (f_stg["id"], "china-post-cg", f_stg, None, 1400000),
+        )):
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (fid, sid, f"mix-{idx}"),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (fid, json.dumps(fobj), f"sha256:{hashlib.sha256(f'mix-{idx}'.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), json.dumps([f"public:{sid}"]), now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, %s, %s, 'goods', %s, %s, '某市人民医院', '330100', %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, sid, fobj["notice_type"], fobj["title"]["value"], pp, b_amt, a_amt, now, now, now, now),
+            )
+            if idx == 0:
+                c.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, 'mix-cluster', 'goods', '33', false, 2, %s)",
+                    (pcl, fid),
+                )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (%s, %s, %s, 2, 'title', 0.9)",
+                (pcl, fid, sid),
+            )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            # Simulate pre-fix materialized state with no excluded_sources
+            with app_db.tx() as conn:
+                sync_award_lines_for_notice(conn, f_pub, source_id="zhejiang-ggzy", cluster_id=pcl, project_id=pp, excluded_sources=frozenset())
+                sync_award_lines_for_notice(conn, f_stg, source_id="china-post-cg", cluster_id=pcl, project_id=pp, excluded_sources=frozenset())
+                before = {
+                    r["source_id"]: r["is_project_active"]
+                    for r in conn.execute(text("SELECT source_id, is_project_active FROM dom_award_lines")).mappings().all()
+                }
+            assert before == {"zhejiang-ggzy": False, "china-post-cg": True}
+
+            dry = recompute_excluded_clusters(app_db, dry_run=True)
+            assert dry["clusters_found"] == 1 and dry["error_count"] == 0 and dry["rows_changed"] == 2
+            with app_db.tx() as conn:
+                after_dry = {
+                    r["source_id"]: r["is_project_active"]
+                    for r in conn.execute(text("SELECT source_id, is_project_active FROM dom_award_lines")).mappings().all()
+                }
+            assert after_dry == before
+
+            res = recompute_excluded_clusters(app_db)
+            assert res["clusters_found"] == 1 and res["clusters_recomputed"] == 1 and res["error_count"] == 0
+            with app_db.tx() as conn:
+                al_rows = {
+                    r["source_id"]: dict(r)
+                    for r in conn.execute(
+                        text("SELECT source_id, is_stage_active, is_project_active, is_budget_active, superseded_reason FROM dom_award_lines")
+                    ).mappings().all()
+                }
+                abl_rows = {
+                    r["source_id"]: dict(r)
+                    for r in conn.execute(
+                        text("SELECT source_id, is_stage_active, is_project_active, is_budget_active FROM dom_award_brand_lines")
+                    ).mappings().all()
+                }
+            assert al_rows["zhejiang-ggzy"]["is_project_active"] is True
+            assert al_rows["zhejiang-ggzy"]["is_budget_active"] is True
+            assert al_rows["china-post-cg"]["is_stage_active"] is False
+            assert al_rows["china-post-cg"]["is_project_active"] is False
+            assert al_rows["china-post-cg"]["superseded_reason"] == "source_excluded"
+            assert abl_rows["zhejiang-ggzy"]["is_project_active"] is True
+            assert abl_rows["china-post-cg"]["is_project_active"] is False
     finally:
         app_db.close()

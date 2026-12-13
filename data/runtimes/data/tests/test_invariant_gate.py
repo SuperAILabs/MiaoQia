@@ -17,6 +17,7 @@ import pytest
 from miaoqia import acquisition, domain_intelligence, entity_graph, evidence
 from miaoqia.entity_graph.api.procurement_mentions import public_org_id_for
 from miaoqia.kernel import db, ids, reqctx
+from miaoqia.runtime_data.award_lines_backfill import _resolve_excluded_sources
 from miaoqia.runtime_data.invariant_gate import (
     check_inv01_evidence_integrity,
     check_inv02_clustering_hygiene,
@@ -1338,3 +1339,133 @@ def test_inv01_and_inv07_award_lines_checks(gate_dbs):
     finally:
         dom_db.close()
         evd_db.close()
+
+
+def test_inv07_mixed_public_and_excluded_cluster_recompute(gate_dbs):
+    from miaoqia.domain_intelligence.application.award_lines import (
+        recompute_excluded_clusters,
+        sync_award_lines_for_notice,
+    )
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    now = datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)
+    f_stg = ids.new("ntc")
+    f_pub = ids.new("ntc")
+    pcl_mix = ids.new("pcl")
+    pp_mix = ids.new("pp")
+    ev_ref = seeded["ev_win"]
+    exr_ref = ids.new("exr")
+    pub_fact = {
+        "id": f_pub,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "混合集群公共招标公告", "prov": {"evidence_ref": ev_ref}},
+        "buyer": {"name_raw": "深圳市人民医院", "prov": {"evidence_ref": ev_ref}},
+        "budget": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_ref}},
+        "lots": [{"lot_key": "1"}],
+        "published_at": {"value": "2026-12-08T02:00:00Z", "prov": {"evidence_ref": ev_ref}},
+        "observed_at": "2026-12-08T03:00:00Z",
+        "recorded_at": "2026-12-08T03:01:00Z",
+    }
+    stg_fact = {
+        "id": f_stg,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "混合集群暂缓源中标公告", "prov": {"evidence_ref": ev_ref}},
+        "buyer": {"name_raw": "深圳市人民医院", "prov": {"evidence_ref": ev_ref}},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "某测试中标公司", "prov": {"evidence_ref": ev_ref}},
+                "price": {"value": "900000", "currency": "CNY", "prov": {"evidence_ref": ev_ref}},
+            }],
+        }],
+        "published_at": {"value": "2026-12-08T02:30:00Z", "prov": {"evidence_ref": ev_ref}},
+        "observed_at": "2026-12-08T03:00:00Z",
+        "recorded_at": "2026-12-08T03:01:00Z",
+    }
+
+    with psycopg.connect(gate_dbs["dom"]) as dc:
+        seeded_fact = dc.execute(
+            "SELECT dv.content FROM dom_fact_versions dv WHERE dv.fact_id = %s AND dv.version = 1",
+            (seeded["f_id"],),
+        ).fetchone()[0]
+        for idx, (fid, sid, ntype, fobj) in enumerate((
+            (f_pub, "shenzhen-ggzy", "tender", pub_fact),
+            (f_stg, "china-post-cg", "award", stg_fact),
+        )):
+            dc.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (fid, sid, f"mix-{idx}"),
+            )
+            dc.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (fid, json.dumps(fobj), f"sha256:{idx}" + "0" * 63, seeded["snp_id"], exr_ref, json.dumps([f"public:{sid}"]), now, now),
+            )
+            dc.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, %s, %s, 'goods', %s, %s, '深圳市人民医院', '440300', %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, sid, ntype, fobj["title"]["value"], pp_mix, 1000000 if ntype == "tender" else None, 900000 if ntype == "award" else None, now, now, now, now),
+            )
+            if idx == 0:
+                dc.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, 'mix-inv07', 'goods', '44', false, 2, %s)",
+                    (pcl_mix, fid),
+                )
+            dc.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (%s, %s, %s, 2, 'title', 0.9)",
+                (pcl_mix, fid, sid),
+            )
+        dc.commit()
+
+    dom_db = db.Database(gate_dbs["dom"], pool_timeout=2)
+    try:
+        with reqctx.use(reqctx.service("test")):
+            with dom_db.tx() as conn:
+                sync_award_lines_for_notice(conn, seeded_fact, source_id="shenzhen-ggzy", cluster_id=seeded["pcl_id"], project_id=seeded["pp_id"], excluded_sources=frozenset())
+                sync_award_lines_for_notice(conn, pub_fact, source_id="shenzhen-ggzy", cluster_id=pcl_mix, project_id=pp_mix, excluded_sources=frozenset())
+                sync_award_lines_for_notice(conn, stg_fact, source_id="china-post-cg", cluster_id=pcl_mix, project_id=pp_mix, excluded_sources=frozenset())
+
+            inv_before = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources={"china-post-cg"})
+            assert inv_before["status"] == "FAIL"
+            assert inv_before["metrics"]["award_lines_orphan_clusters"] == 1
+
+            excl = _resolve_excluded_sources(str(PACKS_DIR), gate_dbs["acq"], allow_default_packs=False)
+            assert excl is not None and "china-post-cg" in excl
+            res = recompute_excluded_clusters(dom_db, excluded_sources=excl)
+            assert res["clusters_found"] == 1 and res["error_count"] == 0
+
+            inv_after = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources={"china-post-cg"})
+            assert inv_after["status"] == "PASS", inv_after
+            assert inv_after["metrics"]["award_lines_active_notices"] == inv_after["metrics"]["pg_active_notices"] == 2
+            assert inv_after["metrics"]["award_lines_orphan_clusters"] == 0
+    finally:
+        dom_db.close()
+
+
+def test_resolve_excluded_sources_merges_staged_and_revoked_from_any_cwd(gate_dbs, tmp_path, monkeypatch):
+    with psycopg.connect(gate_dbs["acq"]) as ac:
+        ac.execute(
+            "INSERT INTO acq_sources(source_id, handler, access) VALUES ('revoked-test-src', 'http', '{}'::jsonb)"
+        )
+        ac.execute(
+            "SELECT acq_rights.public_source_command(%s::jsonb, 'op', 'revoke', %s)",
+            (json.dumps({"action": "revoke_public", "source_id": "revoked-test-src", "expected_epoch": 0}), ids.new("evt")),
+        )
+        ac.commit()
+
+    monkeypatch.chdir(tmp_path)
+    with reqctx.use(reqctx.service("test")):
+        assert _resolve_excluded_sources("", "", allow_default_packs=False) is None
+        for allow_def in (False, True):
+            merged = _resolve_excluded_sources("", gate_dbs["acq"], allow_default_packs=allow_def)
+            assert merged is not None
+            assert {"china-post-cg", "scbid-zbxx", "revoked-test-src"} <= merged
+            assert "zhejiang-ggzy" not in merged

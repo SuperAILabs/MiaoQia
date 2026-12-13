@@ -4,6 +4,7 @@ Zero SQLAlchemy, psycopg, or kernel imports (import-linter R5 safe).
 """
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN
 import hashlib
@@ -1159,11 +1160,16 @@ def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
     return buckets
 
 
-def resolve_cluster_line_activity(lines: list[dict]) -> list[dict]:
+def resolve_cluster_line_activity(
+    lines: list[dict],
+    *,
+    excluded_sources: AbstractSet[str] = frozenset(),
+) -> list[dict]:
     """Deterministically set is_stage_active, is_project_active, superseded_by_line_id, and superseded_reason for a cluster."""
     if not lines:
         return []
 
+    excl = frozenset(str(s) for s in excluded_sources if s) if excluded_sources else frozenset()
     out = [dict(r) for r in lines]
     for r in out:
         r["is_stage_active"] = False
@@ -1174,7 +1180,9 @@ def resolve_cluster_line_activity(lines: list[dict]) -> list[dict]:
 
     non_dup: list[dict] = []
     for r in out:
-        if r.get("is_content_dup"):
+        if excl and str(r.get("source_id") or "") in excl:
+            r["superseded_reason"] = "source_excluded"
+        elif r.get("is_content_dup"):
             r["superseded_reason"] = "content_dup"
         else:
             non_dup.append(r)

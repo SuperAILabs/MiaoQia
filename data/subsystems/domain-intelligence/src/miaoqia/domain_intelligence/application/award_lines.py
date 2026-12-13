@@ -1,16 +1,71 @@
 """Application service & streaming backfill for normalized dom_award_lines rows."""
 from __future__ import annotations
 
+from collections.abc import Sequence, Set as AbstractSet
 from datetime import datetime
-from typing import Sequence
+from functools import lru_cache
+import os
+from pathlib import Path
 
 from sqlalchemy import Connection, text
+import yaml
 
 from ..domain.award_lines import (
     extract_award_brand_lines,
     extract_award_lines,
     resolve_cluster_line_activity,
 )
+
+
+def _find_procurement_pack_dir() -> Path | None:
+    packs_env = os.environ.get("MIAOQIA_PACKS_DIR", "").strip()
+    if packs_env:
+        cand = Path(packs_env) / "information_domains/procurement"
+        if (cand / "sources.yaml").is_file():
+            return cand
+    for parent in Path(__file__).resolve().parents:
+        cand = parent / "packs/information_domains/procurement"
+        if (cand / "sources.yaml").is_file():
+            return cand
+    return None
+
+
+@lru_cache(maxsize=8)
+def _load_default_excluded_sources_cached(packs_env: str) -> frozenset[str]:
+    del packs_env  # Cache key distinguishes MIAOQIA_PACKS_DIR overrides cleanly.
+    pack_dir = _find_procurement_pack_dir()
+    if pack_dir is None:
+        return frozenset()
+    excluded: set[str] = set()
+    declared_ids: set[str] = set()
+    sources_path = pack_dir / "sources.yaml"
+    if sources_path.is_file():
+        data = yaml.safe_load(sources_path.read_text(encoding="utf-8")) or {}
+        for entry in data.get("sources") or ():
+            if not isinstance(entry, dict):
+                continue
+            sid = str(entry.get("source_id") or "").strip()
+            if not sid:
+                continue
+            declared_ids.add(sid)
+            if entry.get("admission", "active") != "active" or entry.get("reference_access_mode", "public") != "public":
+                excluded.add(sid)
+    inv_path = pack_dir / "source-inventory.yaml"
+    if inv_path.is_file():
+        inv = yaml.safe_load(inv_path.read_text(encoding="utf-8")) or {}
+        for entry in inv.get("sources") or ():
+            if not isinstance(entry, dict):
+                continue
+            sid = str(entry.get("source_id") or "").strip()
+            if not sid:
+                continue
+            if (declared_ids and sid not in declared_ids) or entry.get("reference_access_mode", "public") != "public":
+                excluded.add(sid)
+    return frozenset(excluded)
+
+
+def _load_default_excluded_sources() -> frozenset[str]:
+    return _load_default_excluded_sources_cached(os.environ.get("MIAOQIA_PACKS_DIR", "").strip())
 
 _INSERT_AWARD_LINE_SQL = text("""
     INSERT INTO dom_award_lines (
@@ -78,7 +133,12 @@ def _advisory_lock_clusters(conn: Connection, cluster_ids: Sequence[str]) -> Non
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"awl:{cid}"})
 
 
-def recompute_cluster_award_lines(conn: Connection, cluster_id: str) -> int:
+def recompute_cluster_award_lines(
+    conn: Connection,
+    cluster_id: str,
+    *,
+    excluded_sources: AbstractSet[str] | None = None,
+) -> int:
     """Re-evaluate intra-stage dedup, cross-stage supersession, and brand flags across one cluster in batched SQL."""
     if not cluster_id or not _award_lines_table_ready(conn):
         return 0
@@ -98,8 +158,9 @@ def recompute_cluster_award_lines(conn: Connection, cluster_id: str) -> int:
     ).mappings().all()
     if not rows:
         return 0
+    eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(excluded_sources)
     raw_lines = [dict(r) for r in rows]
-    resolved = resolve_cluster_line_activity(raw_lines)
+    resolved = resolve_cluster_line_activity(raw_lines, excluded_sources=eff_excluded)
     by_lid = {r["line_id"]: r for r in raw_lines}
 
     lids: list[str] = []
@@ -190,6 +251,7 @@ def sync_award_lines_for_notice(
     portal_published_on: object = None,
     first_observed_at: datetime | None = None,
     recompute_cluster: bool = True,
+    excluded_sources: AbstractSet[str] | None = None,
 ) -> dict:
     """Materialize dom_award_lines for a single notice fact_id and recompute affected clusters."""
     if not _award_lines_table_ready(conn):
@@ -285,7 +347,7 @@ def sync_award_lines_for_notice(
     recomputed = 0
     if recompute_cluster:
         for cid in lock_cids:
-            recomputed += recompute_cluster_award_lines(conn, cid)
+            recomputed += recompute_cluster_award_lines(conn, cid, excluded_sources=excluded_sources)
 
     return {
         "lines_written": len(lines),
@@ -304,6 +366,7 @@ def backfill_award_lines(
     cluster_ids: Sequence[str] = (),
     only_missing: bool = False,
     dry_run: bool = False,
+    excluded_sources: AbstractSet[str] | None = None,
 ) -> dict:
     """Stream notices from dom_proc_notices_current + dom_fact_versions in bounded keyset batches."""
     batch_size = max(1, min(int(batch_size), 500))
@@ -416,6 +479,7 @@ def backfill_award_lines(
                             published_at_override=r["published_at"],
                             first_observed_at=r["first_observed_at"],
                             recompute_cluster=False,
+                            excluded_sources=excluded_sources,
                         )
                     lines_written += int(res["lines_written"])
                     brand_lines_written += int(res.get("brand_lines_written", 0))
@@ -426,7 +490,7 @@ def backfill_award_lines(
 
             for cid in sorted(batch_clusters):
                 clusters_touched.add(cid)
-                recompute_cluster_award_lines(conn, cid)
+                recompute_cluster_award_lines(conn, cid, excluded_sources=excluded_sources)
                 clusters_recomputed += 1
 
             if dry_run:
@@ -471,6 +535,81 @@ def backfill_award_lines(
         "budget_active_lines": budget_active,
         "brand_lines_total": brand_rows_total,
         "allocation_breakdown": alloc_breakdown,
+        "errors": errors[:20],
+        "error_count": len(errors),
+        "dry_run": dry_run,
+    }
+
+
+def recompute_excluded_clusters(
+    database,
+    *,
+    excluded_sources: AbstractSet[str] | None = None,
+    batch_size: int = 200,
+    dry_run: bool = False,
+) -> dict:
+    """Recompute cluster activity flags for every cluster touching excluded/revoked or previously source_excluded rows."""
+    eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(str(s) for s in excluded_sources if s)
+    excl_list = sorted(eff_excluded)
+    chunk_size = max(1, min(int(batch_size), 500))
+
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        if not _award_lines_table_ready(conn):
+            raise RuntimeError("dom_award_lines table missing (run migration 0010 first)")
+        if excl_list:
+            cluster_ids = [
+                str(r[0])
+                for r in conn.execute(
+                    text("""
+                        SELECT DISTINCT cluster_id
+                        FROM dom_award_lines
+                        WHERE cluster_id IS NOT NULL
+                          AND (source_id = ANY(:excl) OR superseded_reason = 'source_excluded')
+                        ORDER BY cluster_id ASC
+                    """),
+                    {"excl": excl_list},
+                ).all()
+                if r[0]
+            ]
+        else:
+            cluster_ids = [
+                str(r[0])
+                for r in conn.execute(
+                    text("""
+                        SELECT DISTINCT cluster_id
+                        FROM dom_award_lines
+                        WHERE cluster_id IS NOT NULL
+                          AND superseded_reason = 'source_excluded'
+                        ORDER BY cluster_id ASC
+                    """)
+                ).all()
+                if r[0]
+            ]
+
+    clusters_recomputed = 0
+    rows_changed = 0
+    errors: list[dict] = []
+    for idx in range(0, len(cluster_ids), chunk_size):
+        chunk = cluster_ids[idx : idx + chunk_size]
+        with database.tx() as conn:
+            for cid in chunk:
+                try:
+                    with conn.begin_nested():
+                        rows_changed += recompute_cluster_award_lines(
+                            conn, cid, excluded_sources=eff_excluded
+                        )
+                    clusters_recomputed += 1
+                except Exception as exc:  # noqa: BLE001
+                    errors.append({"cluster_id": cid, "error": str(exc)[:200]})
+            if dry_run:
+                conn.rollback()
+
+    return {
+        "excluded_sources_count": len(excl_list),
+        "clusters_found": len(cluster_ids),
+        "clusters_recomputed": clusters_recomputed,
+        "rows_changed": rows_changed,
         "errors": errors[:20],
         "error_count": len(errors),
         "dry_run": dry_run,

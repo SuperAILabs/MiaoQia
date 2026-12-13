@@ -1169,13 +1169,47 @@ def check_inv07_parity_replay_and_smoke(
 ) -> dict[str, Any]:
     """INV-07 (P0/P1): PG <-> OS <-> Gateway parity, replay conflict=0/gaps=[], 100 cross-surface checks & cold-start smoke."""
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    failures: list[str] = []
+    award_lines_active_notices: int | None = None
+    award_lines_orphan_clusters: int | None = None
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        if _safe_table_exists(conn, "public.dom_project_cluster_members"):
-            # Mirror Commit 3B + Wave 18A.2 elect_cluster_representatives in ONE single-statement CTE
-            # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()):
-            # row_kind='summary' always returns 1 row with pg_active / effective_content_dups / singleton_stage_cnt;
-            # row_kind='member' returns members of multi-member clusters (>=2 active members) for Python election.
+        has_clusters = _safe_table_exists(conn, "public.dom_project_cluster_members")
+        has_al = _safe_table_exists(conn, "public.dom_award_lines")
+        if has_clusters:
+            # Mirror Commit 3B + Wave 18A.2 + dom_award_lines parity in ONE single-statement CTE
+            # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()).
+            if has_al:
+                al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
+                filt_params = {**filt_params, **al_params}
+                al_cte = f""",
+                    active_al AS (
+                        SELECT fact_id, cluster_id, is_content_dup, is_project_active
+                        FROM dom_award_lines al
+                        WHERE {al_filt}
+                    ),
+                    orphan_cl AS (
+                        SELECT cluster_id
+                        FROM active_al
+                        GROUP BY cluster_id
+                        HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
+                    ),
+                    al_summary AS (
+                        SELECT
+                            (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
+                            (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
+                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl
+                    )"""
+                al_cols_summary = """
+                        (SELECT al_total FROM al_summary)::bigint AS al_total,
+                        (SELECT al_active_ntc FROM al_summary)::bigint AS al_active_ntc,
+                        (SELECT al_orphan_cl FROM al_summary)::bigint AS al_orphan_cl,"""
+            else:
+                al_cte = ""
+                al_cols_summary = """
+                        0::bigint AS al_total,
+                        NULL::bigint AS al_active_ntc,
+                        NULL::bigint AS al_orphan_cl,"""
             snap_rows = conn.execute(
                 text(f"""
                     WITH active AS (
@@ -1221,12 +1255,13 @@ def check_inv07_parity_replay_and_smoke(
                         SELECT cluster_id
                         FROM cluster_counts
                         WHERE cnt >= 2
-                    )
+                    ){al_cte}
                     SELECT
                         'summary' AS row_kind,
                         (SELECT count(*) FROM active)::bigint AS pg_active,
                         (SELECT effective_content_dups FROM dups)::bigint AS effective_content_dups,
                         (SELECT cnt FROM singleton_stage)::bigint AS singleton_stage_cnt,
+                        {al_cols_summary}
                         NULL::text AS cluster_id,
                         NULL::text AS fact_id,
                         NULL::text AS source_id,
@@ -1251,6 +1286,9 @@ def check_inv07_parity_replay_and_smoke(
                         NULL::bigint AS pg_active,
                         NULL::bigint AS effective_content_dups,
                         NULL::bigint AS singleton_stage_cnt,
+                        NULL::bigint AS al_total,
+                        NULL::bigint AS al_active_ntc,
+                        NULL::bigint AS al_orphan_cl,
                         a.cluster_id,
                         a.fact_id,
                         a.source_id,
@@ -1281,12 +1319,17 @@ def check_inv07_parity_replay_and_smoke(
             pg_active_count = 0
             pg_effective_content_dups = 0
             singleton_stage_cnt = 0
+            total_al = 0
             multi_by_cluster: dict[str, list[dict]] = {}
             for sr in snap_rows:
                 if sr["row_kind"] == "summary":
                     pg_active_count = int(sr["pg_active"] or 0)
                     pg_effective_content_dups = int(sr["effective_content_dups"] or 0)
                     singleton_stage_cnt = int(sr["singleton_stage_cnt"] or 0)
+                    total_al = int(sr["al_total"] or 0)
+                    if has_al and total_al > 0:
+                        award_lines_active_notices = int(sr["al_active_ntc"] or 0)
+                        award_lines_orphan_clusters = int(sr["al_orphan_cl"] or 0)
                 else:
                     multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
             multi_stage_rep_cnt = 0
@@ -1298,17 +1341,52 @@ def check_inv07_parity_replay_and_smoke(
                 )
             pg_stage_deduped_count = singleton_stage_cnt + multi_stage_rep_cnt
         else:
-            pg_active_count = int(
-                conn.execute(
-                    text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
-                    filt_params,
-                ).scalar_one()
-            )
+            if has_al:
+                al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
+                merged_params = {**filt_params, **al_params}
+                no_cl_row = conn.execute(
+                    text(f"""
+                        WITH active_al AS (
+                            SELECT fact_id, cluster_id, is_content_dup, is_project_active
+                            FROM dom_award_lines al
+                            WHERE {al_filt}
+                        ),
+                        orphan_cl AS (
+                            SELECT cluster_id
+                            FROM active_al
+                            GROUP BY cluster_id
+                            HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
+                        )
+                        SELECT
+                            (SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql})::bigint AS pg_active,
+                            (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
+                            (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
+                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl
+                    """),
+                    merged_params,
+                ).one()
+                pg_active_count = int(no_cl_row[0] or 0)
+                if int(no_cl_row[1] or 0) > 0:
+                    award_lines_active_notices = int(no_cl_row[2] or 0)
+                    award_lines_orphan_clusters = int(no_cl_row[3] or 0)
+            else:
+                pg_active_count = int(
+                    conn.execute(
+                        text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
+                        filt_params,
+                    ).scalar_one()
+                )
             pg_effective_content_dups = 0
             pg_stage_deduped_count = pg_active_count
+
+        if award_lines_active_notices is not None and award_lines_active_notices != pg_active_count:
+            failures.append(
+                f"dom_award_lines active notices ({award_lines_active_notices}) != pg_active ({pg_active_count})"
+            )
+        if award_lines_orphan_clusters is not None and award_lines_orphan_clusters > 0:
+            failures.append(f"dom_award_lines orphan_clusters={award_lines_orphan_clusters}")
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
-    failures: list[str] = []
     os_active_count: int | None = None
     os_stage_rep_count: int | None = None
     gw_active_count: int | None = None
@@ -1603,42 +1681,6 @@ def check_inv07_parity_replay_and_smoke(
                     headers=headers,
                     ssl_context=gateway_ssl,
                 )
-
-    award_lines_active_notices: int | None = None
-    award_lines_orphan_clusters: int | None = None
-    with dom_db.tx() as conn:
-        conn.execute(text("SET TRANSACTION READ ONLY"))
-        if _safe_table_exists(conn, "public.dom_award_lines"):
-            total_al = int(conn.execute(text("SELECT count(*) FROM dom_award_lines")).scalar_one() or 0)
-            if total_al > 0:
-                al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
-                al_row = conn.execute(
-                    text(f"""
-                        WITH active_al AS (
-                            SELECT fact_id, cluster_id, is_content_dup, is_project_active
-                            FROM dom_award_lines al
-                            WHERE {al_filt}
-                        ),
-                        orphan_cl AS (
-                            SELECT cluster_id
-                            FROM active_al
-                            GROUP BY cluster_id
-                            HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
-                        )
-                        SELECT
-                            (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS active_ntc,
-                            (SELECT count(*) FROM orphan_cl)::bigint AS orphan_cl
-                    """),
-                    al_params,
-                ).one()
-                award_lines_active_notices = int(al_row[0] or 0)
-                award_lines_orphan_clusters = int(al_row[1] or 0)
-                if award_lines_active_notices != pg_active_count:
-                    failures.append(
-                        f"dom_award_lines active notices ({award_lines_active_notices}) != pg_active ({pg_active_count})"
-                    )
-                if award_lines_orphan_clusters > 0:
-                    failures.append(f"dom_award_lines orphan_clusters={award_lines_orphan_clusters}")
 
     return {
         "id": "INV-07",
