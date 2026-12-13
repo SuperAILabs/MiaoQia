@@ -543,6 +543,17 @@ _DISQUALIFICATION_REASON_RE = re.compile(
     r"|资格审查不(?:通过|合格)|初步评审不(?:通过|合格)|形式评审不通过"
     r"|否决(?:投标|原因)|被否决|废标|无效标|串标|围标|弄虚作假|低于成本价|报价超(?:过|出)"
 )
+_HARD_DISQUALIFICATION_CUES = (
+    "资格审查不通过", "资格审查不合格", "资格后审不通过", "资格后审不合格",
+    "初步评审不通过", "初步评审不合格", "形式评审不通过", "形式评审不合格",
+    "响应性评审不通过", "符合性审查不通过", "被否决", "否决其投标", "否决其响应",
+    "否决投标原因", "废标原因", "无效标", "作废标处理", "未通过审查",
+    "未填报任何业绩", "未提供不分包声明", "未提供管理人员",
+)
+_PROSPECTIVE_ELIGIBILITY_CUES = (
+    "无被列入", "不存在被列入", "政府采购法》第二十二条", "政府采购法第二十二条",
+    "须提供", "应提供", "应当提供", "不得分", "加分",
+)
 _LLM_LOT_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _LLM_LOT_KEY_STRIP_RE = re.compile(
     r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
@@ -572,7 +583,12 @@ def _canonicalize_llm_lot_key(raw: object, default: str) -> str:
 
 
 def _is_disqualification_reason(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip()) and bool(_DISQUALIFICATION_REASON_RE.search(value))
+    if not isinstance(value, str) or not value.strip():
+        return False
+    s = value.strip()
+    if any(k in s for k in _HARD_DISQUALIFICATION_CUES):
+        return True
+    return bool(_DISQUALIFICATION_REASON_RE.search(s)) and not any(k in s for k in _PROSPECTIVE_ELIGIBILITY_CUES)
 _ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
     r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
 )

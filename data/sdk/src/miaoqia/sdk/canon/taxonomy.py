@@ -311,6 +311,7 @@ _IT_EXPLICIT_SOFT_HW_RE = re.compile(
 _IT_CIVIL_HARD_RE = re.compile(r"土建|房建|主体工程|机电安装")
 _CIVIL_EPC_NON_IT_RE = re.compile(
     r"(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地|数据中心|智算中心|算力中心|云计算中心|大数据中心|学校|校区|校园|学院|大学|医院|场馆|大楼|大厦|园区|片区|基础设施|配套工程|土建|房建|机电安装).{0,48}(?:EPC|EPCO|工程总承包|施工总承包|总承包|施工|土建|机电安装|养护)"
+    r"|(?:学校|中学|小学|学院|大学|医院|校区).{0,12}(?:迁建|整体搬迁|新建校区)"
 )
 
 
@@ -460,7 +461,7 @@ _AGENCY_ABOUT_PREFIX_RE = re.compile(
     r"^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于"
 )
 _EXPLICIT_GOODS_PURCHASE_RE = re.compile(
-    r"设备采购|仪器采购|货物采购|物资采购|硬件采购|服务器采购|电脑采购|终端采购|家具采购|车辆采购|耗材采购|药品采购|食材采购|设备更新|设备购置|仪器购置"
+    r"设备采购|仪器采购|货物采购|物资采购|硬件采购|服务器采购|电脑采购|终端采购|家具采购|车辆采购|耗材采购|药品采购|食材采购|设备更新|设备购置|仪器购置|软件采购|信息系统采购|监控系统采购|视频监管系统采购"
 )
 _PACKAGED_SOFTWARE_GOODS_RE = re.compile(
     r"(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库"
@@ -498,6 +499,8 @@ _GOODS_INFER_TITLE_RE = re.compile(
 _GOODS_EXCLUDE_RE = re.compile(r"施工|工程|维保|维修|保养|维护|运维|运营|服务|监理|设计|咨询|检测|代理|租赁")
 _INSTITUTIONAL_BUYER_SUFFIX_RE = re.compile(
     r"(?:检验检测|检测|综合服务|事务服务|便民服务|政务服务|管理服务|技术服务|保障服务|卫生服务|服务)中心|设计(?:研究)?院"
+    r"|(?:[一-龥]{0,10})?工程(?:大学|学院|职业技术(?:大学|学院)|职业学院|技术学院|技术大学|系|研究院|研究所|中心|技术研究中心|实验室)"
+    r"|(?:EPC|EPCO|工程|施工)总承包项目部"
 )
 _GOODS_SUBJECT_CATS = frozenset({
     "medical_equipment", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
@@ -520,13 +523,17 @@ def normalize_procurement_category(
     """Normalize explicit procurement_category and infer unambiguous missing categories symmetrically."""
     cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
     t = title or ""
-    t_work = strip_agency_about_prefix(t)
+    t_core = strip_agency_about_prefix(t)
+    t_work = _INSTITUTIONAL_BUYER_SUFFIX_RE.sub(
+        "",
+        t_core.replace("检验检测设备", "设备").replace("检验检测仪器", "仪器"),
+    ) or t_core
     cs_spec = _compiled().spec_by_code.get("consulting_design")
     is_pure_eng_svc = is_pure_ancillary_title(t)
     is_consulting_only_svc = (
         "consulting_design" in subject_categories
         and not _CIVIL_WORKS_SAFEGUARD_RE.search(t_work)
-        and (t_work == t.strip() or (cs_spec is not None and _matches_positive(cs_spec, t_work)))
+        and (t_core == t.strip() or (cs_spec is not None and _matches_positive(cs_spec, t_work)))
     )
     is_packaged_sw = bool(
         _PACKAGED_SOFTWARE_GOODS_RE.search(t)
@@ -538,9 +545,15 @@ def normalize_procurement_category(
         and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t_work)
         and not _WORKS_MATERIAL_EXEMPT_RE.search(t_work)
     )
+    is_explicit_goods_no_civil = bool(
+        _EXPLICIT_GOODS_PURCHASE_RE.search(t_work)
+        and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t_work)
+        and not _CIVIL_WORKS_SAFEGUARD_RE.search(t_work)
+        and not _CUSTOM_SOFTWARE_DEV_RE.search(t_work)
+    )
     if cat == "works" and (is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw)):
         return "services"
-    if cat == "works" and is_pure_material_goods:
+    if cat == "works" and (is_pure_material_goods or is_explicit_goods_no_civil):
         return "goods"
     if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
@@ -562,7 +575,7 @@ def normalize_procurement_category(
         return cat
     if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):
         return "services"
-    if is_pure_material_goods:
+    if is_pure_material_goods or is_explicit_goods_no_civil:
         return "goods"
     if _WORKS_INFER_TITLE_RE.search(t_work):
         return "works"

@@ -17,6 +17,7 @@ from ._common import (
     attach_common_metadata,
     extract_lot_key_from_title,
     extract_title_span,
+    find_labeled_money,
     has_strong_body_termination,
 )
 
@@ -57,28 +58,31 @@ _POSTPONE_DEADLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "bid_submission",
         re.compile(
-            r"(?:(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间|截标时间|递交截止时间)"
+            r"(?:(?:投标(?:文件)?(?:递交|提交)?截止(?:时间|日期)|响应文件(?:提交|递交)?截止(?:时间|日期)|截标时间|递交截止(?:时间|日期))"
             r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)"
             r"|(?:原定于[^。\n]{0,40}?(?:投标|递交|提交)[^。\n]{0,30}?(?:现(?:调整为|延期至|变更为|更正为|顺延至|改期至|延迟至)))"
-            r"|原(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间)[^。\n]{0,35}(?:现|更正后|变更后|修改后|调整后)?\s*(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至))"
+            r"|原(?:投标(?:文件)?(?:递交|提交)?截止时间|响应文件(?:提交|递交)?截止时间)[^。\n]{0,35}(?:现|更正后|变更后|修改后|调整后)?\s*(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)"
+            r"|(?:更正|变更|调整)(?:一致)?为\s*(?:投标(?:文件)?(?:递交|提交)?截止(?:时间|日期)|响应文件(?:提交|递交)?截止(?:时间|日期)|截标时间|递交截止(?:时间|日期)))"
             r"\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
     (
         "bid_opening",
         re.compile(
-            r"(?:(?:开标时间|开启时间|评审时间)"
+            r"(?:(?:开标(?:时间|日期)|开启(?:时间|日期)|评审时间)"
             r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)"
             r"|(?:原定于[^。\n]{0,40}?(?:开标|开启)[^。\n]{0,30}?(?:现(?:调整为|延期至|变更为|更正为|顺延至|改期至|延迟至)))"
-            r"|原(?:开标|开启|评审)时间[^。\n]{0,35}(?:现|更正后|变更后|修改后|调整后)?\s*(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至))"
+            r"|原(?:开标|开启|评审)时间[^。\n]{0,35}(?:现|更正后|变更后|修改后|调整后)?\s*(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至)"
+            r"|(?:更正|变更|调整)(?:一致)?为\s*(?:开标|开启|评审)(?:时间|日期))"
             r"\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
     (
         "doc_obtain_end",
         re.compile(
-            r"(?:(?:招标文件|采购文件|磋商文件|谈判文件)(?:获取|下载|发售|售卖)(?:截止)?时间|获取(?:招标|采购|磋商|谈判)文件(?:截止)?时间)"
-            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)\s*[：:]?\s*([^。\n；;，,]{6,60})"
+            r"(?:(?:(?:招标|采购|磋商|谈判)文件(?:获取|下载|发售|售卖)(?:截止)?时间|获取(?:招标|采购|磋商|谈判)文件(?:截止)?时间)"
+            r"[^。\n；;]{0,40}?(?:变更为|更改为|更正为|延期至|顺延至|调整为|修改为|延迟至|改期至)"
+            r"|(?:更正|变更|调整)(?:一致)?为\s*(?:(?:招标|采购|磋商|谈判)文件(?:获取|下载|发售|售卖)(?:截止)?时间|获取(?:招标|采购|磋商|谈判)文件(?:截止)?时间))\s*[：:]?\s*([^。\n；;，,]{6,60})"
         ),
     ),
 )
@@ -112,9 +116,36 @@ _BUDGET_LABEL_RE = re.compile(r"预算金额|采购预算")
 _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦标价")
 
 
+_BARE_SUMMARY_HEADS = frozenset({
+    "更正内容", "变更内容", "澄清内容", "答疑内容", "补充内容", "补遗内容", "修改内容",
+    "更正信息", "变更信息", "澄清信息", "补充信息", "修改信息", "更正事项", "变更事项",
+})
+
+
+def _is_substantive_amendment_text(raw: str | None) -> bool:
+    if not raw:
+        return False
+    stripped = raw.strip()
+    if len(stripped) < 4 or PLACEHOLDER_TEXT.fullmatch(stripped):
+        return False
+    no_num = re.sub(r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)", "", stripped)
+    if no_num.rstrip("：: ") in _BARE_SUMMARY_HEADS:
+        return False
+    compact = re.sub(r"[\s。；;，,！!]+", "", stripped).lower()
+    if compact.startswith(("请到http", "http://", "https://")) or "无文本内容" in compact:
+        return False
+    if compact in (
+        "详见采购文件", "详见招标文件", "详见附件", "详见文件",
+        "详见更正文件", "详见澄清文件", "详见补遗文件",
+        "其他内容不变", "其他不变", "其余不变", "无", "暂无",
+    ):
+        return False
+    return len(compact) >= 4
+
+
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.8"
+    version = "0.1.9"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -157,7 +188,7 @@ class AmendmentNoticeExtractor:
                     "prov": copy.deepcopy(ddl["at"]["prov"]),
                 })
         self._paired_changes(doc, ctx, lot_key, lot_entry, changes, found_ddl_types)
-        amended_budget, amended_max_price = self._amended_amounts(doc, ctx)
+        amended_budget, amended_max_price = self._amended_amounts(doc, ctx, title_span.text)
         if amended_budget is not None:
             lot_entry["budget"] = dict(amended_budget)
             changes.append({
@@ -174,6 +205,8 @@ class AmendmentNoticeExtractor:
                 "after": copy.deepcopy(amended_max_price),
                 "prov": copy.deepcopy(amended_max_price["prov"]),
             })
+        if not changes:
+            self._section_body_changes(doc, ctx, lot_key, changes, summary_span)
         amendment["changes"] = changes
         fact: dict = {
             "notice_type": notice_type,
@@ -215,11 +248,28 @@ class AmendmentNoticeExtractor:
     @staticmethod
     def _summary(doc: Document) -> Span | None:
         labeled = doc.find_labeled(SUMMARY_LABELS)
-        if labeled is not None and not PLACEHOLDER_TEXT.fullmatch(labeled.text.strip()):
+        prev_blk_is_bare_head = False
+        if labeled is not None and labeled.row is None and labeled.block > 0:
+            prev_b = doc.blocks[labeled.block - 1]
+            if prev_b["kind"] != "table":
+                prev_norm = re.sub(
+                    r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)",
+                    "",
+                    re.sub(r"\s+", "", prev_b.get("text", "")),
+                ).rstrip("：:")
+                prev_blk_is_bare_head = prev_norm in _BARE_SUMMARY_HEADS
+        if labeled is not None and not prev_blk_is_bare_head and _is_substantive_amendment_text(labeled.text):
             return labeled
         in_section = False
+        first_idx: int | None = None
+        last_idx: int | None = None
+        total_len = 0
         for b in doc.blocks:
             if b["kind"] == "table":
+                if in_section:
+                    if first_idx is not None:
+                        break
+                    in_section = False
                 continue
             text = b.get("text", "").strip()
             if not text:
@@ -232,12 +282,47 @@ class AmendmentNoticeExtractor:
                 continue
             if STOP_SECTION.match(text):
                 break
-            if SKIP_LINE.match(text) or PLACEHOLDER_TEXT.fullmatch(text):
+            if SKIP_LINE.match(text) or not _is_substantive_amendment_text(text):
                 continue
             span = doc.block_span(b["index"])
             if not span.text:
                 continue
-            return span
+            if first_idx is None:
+                first_idx = b["index"]
+                last_idx = b["index"]
+                total_len = len(span.text)
+            else:
+                if total_len + len(span.text) > 800 or (b["index"] - (last_idx or b["index"])) > 1 or (b["index"] - first_idx + 1) > 8:
+                    break
+                last_idx = b["index"]
+                total_len += len(span.text)
+        if first_idx is not None:
+            if last_idx is not None and last_idx > first_idx:
+                return doc.join_blocks(first_idx, last_idx)
+            return doc.block_span(first_idx)
+        if labeled is not None and _is_substantive_amendment_text(labeled.text):
+            return labeled
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            grid = doc.table_grid(b["index"])
+            if len(grid) < 2:
+                continue
+            hdr = [re.sub(r"\s+", "", c.text) if c else "" for c in grid[0]]
+            pref_cols = [
+                i for i, h in enumerate(hdr)
+                if re.search(r"更正后|更正内容|变更后|变更内容|修改后|修改内容|调整后|更正项|变更项|修改项", h)
+            ]
+            if pref_cols:
+                for row in grid[1:]:
+                    for ci in pref_cols:
+                        if ci < len(row) and row[ci] is not None and _is_substantive_amendment_text(row[ci].text):
+                            return row[ci]
+            for row in grid:
+                if len(row) >= 2 and row[0] is not None and row[1] is not None:
+                    k = re.sub(r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)", "", re.sub(r"\s+", "", row[0].text)).rstrip("：:")
+                    if k in SUMMARY_LABELS and _is_substantive_amendment_text(row[1].text):
+                        return row[1]
         return None
 
     @staticmethod
@@ -269,8 +354,8 @@ class AmendmentNoticeExtractor:
                     span = u.span(start, end)
                     if not PLACEHOLDER_TEXT.fullmatch(span.text.strip()):
                         return span
-        exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
-        exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+        exact = re.compile(rf"^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:{alt})\s*[：:]?\s*$")
+        exact_colon = re.compile(rf"^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:{alt})\s*[：:]\s*$")
         for b in doc.blocks:
             if b["kind"] != "table":
                 continue
@@ -329,9 +414,10 @@ class AmendmentNoticeExtractor:
                     "更正后投标截止时间", "变更后投标截止时间", "延期后投标截止时间",
                     "投标文件递交截止时间", "提交投标文件截止时间", "响应文件提交截止时间",
                     "递交响应文件截止时间", "递交投标文件截止时间", "投标截止时间",
+                    "投标截止日期", "响应文件提交截止日期", "递交截止日期",
                 ],
             ),
-            ("bid_opening", ["更正后开标时间", "变更后开标时间", "开标时间", "开启时间"]),
+            ("bid_opening", ["更正后开标时间", "变更后开标时间", "开标时间", "开启时间", "开标日期", "开启日期"]),
             ("doc_obtain_end", ["更正后招标文件获取截止时间", "招标文件获取截止时间", "招标文件售卖截止时间"]),
         ):
             if typ in found_types:
@@ -343,10 +429,12 @@ class AmendmentNoticeExtractor:
         return out
 
     @staticmethod
-    def _amended_amounts(doc: Document, ctx: ExtractionContext) -> tuple[dict | None, dict | None]:
+    def _amended_amounts(doc: Document, ctx: ExtractionContext, title_text: str = "") -> tuple[dict | None, dict | None]:
         budget_span: Span | None = None
         max_price_span: Span | None = None
-        for b in doc.blocks:
+        max_price_unit: str | None = None
+        blocks = doc.blocks
+        for idx, b in enumerate(blocks):
             if b["kind"] == "table":
                 continue
             text = b.get("text", "")
@@ -369,8 +457,32 @@ class AmendmentNoticeExtractor:
                     budget_span = amt_span
                 if is_max_price:
                     max_price_span = amt_span
+        if max_price_span is None and any(k in title_text for k in ("最高限价", "招标控制价", "控制价")):
+            mp_sp, mp_unit = find_labeled_money(doc, ["最高投标限价", "最高限价", "招标控制价", "最高控制价", "控制价"])
+            if mp_sp is not None and parse_money(mp_sp.text, default_unit=mp_unit) is not None:
+                max_price_span = mp_sp
+                max_price_unit = mp_unit
+        if max_price_span is None and any(k in title_text for k in ("最高限价", "招标控制价", "控制价")):
+            for idx, b in enumerate(blocks):
+                if b["kind"] == "table":
+                    continue
+                text = b.get("text", "")
+                if ATTACHMENT_LINE.match(text.strip()) or STOP_SECTION.match(text.strip()):
+                    break
+                if (cm := re.search(r"(?:招标控制价|最高(?:投标)?限价)为[^\n。]{0,40}?([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", text)):
+                    sp = TextUnit(text, b["index"]).span(cm.start(1), cm.end(1))
+                    if parse_money(sp.text) is not None:
+                        max_price_span = sp
+                        break
+                if re.search(r"(?:招标控制价|最高(?:投标)?限价)为[^\n]*$", text.strip()) and idx + 1 < len(blocks) and blocks[idx + 1]["kind"] != "table":
+                    nxt = blocks[idx + 1].get("text", "")
+                    if (nm := re.search(r"^\s*[（(]?[¥￥]?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", nxt)):
+                        sp = TextUnit(nxt, blocks[idx + 1]["index"]).span(nm.start(1), nm.end(1))
+                        if parse_money(sp.text) is not None:
+                            max_price_span = sp
+                            break
         amended_budget = ctx.money(budget_span) if budget_span is not None else None
-        amended_max_price = ctx.money(max_price_span) if max_price_span is not None else None
+        amended_max_price = ctx.money(max_price_span, default_unit=max_price_unit) if max_price_span is not None else None
         return amended_budget, amended_max_price
 
     @staticmethod
@@ -392,18 +504,24 @@ class AmendmentNoticeExtractor:
                 hdr = [re.sub(r"\s+", "", c.text) if c else "" for c in grid[0]]
                 before_col = next((i for i, h in enumerate(hdr) if re.search(r"原(?:公告)?(?:内容|信息|事项)|更正前|变更前|修改前", h)), None)
                 after_col = next((i for i, h in enumerate(hdr) if re.search(r"更正后|更正内容|变更后|变更内容|修改后|修改内容|调整后|更正为", h)), None)
-                label_col = next((i for i, h in enumerate(hdr) if re.search(r"更正事项|变更事项|修改事项|项目|事项", h) and i not in (before_col, after_col)), None)
-                if after_col is None:
+                label_col = next((i for i, h in enumerate(hdr) if re.search(r"更正事项|变更事项|修改事项|项目|事项|更正项|变更项|修改项|条款|更正内容|变更内容", h) and i not in (before_col, after_col)), None)
+                if after_col is not None:
+                    for row in grid[1:]:
+                        a_sp = row[after_col] if after_col < len(row) else None
+                        b_sp = row[before_col] if (before_col is not None and before_col < len(row) and row[before_col] is not None and not PLACEHOLDER_TEXT.fullmatch(row[before_col].text.strip())) else None
+                        lbl_sp = row[label_col] if (label_col is not None and label_col < len(row)) else None
+                        lbl_txt = lbl_sp.text if lbl_sp is not None else ""
+                        if (a_sp is None or not _is_substantive_amendment_text(a_sp.text)) and lbl_sp is not None and _is_substantive_amendment_text(lbl_sp.text) and len(lbl_sp.text.strip()) >= 6:
+                            a_sp = lbl_sp
+                        if a_sp is None or not _is_substantive_amendment_text(a_sp.text):
+                            continue
+                        raw_pairs.append((b_sp, a_sp, f"{lbl_txt} {b_sp.text if b_sp else ''}"))
                     continue
-                for row in grid[1:]:
-                    if after_col >= len(row) or row[after_col] is None:
-                        continue
-                    a_sp = row[after_col]
-                    if PLACEHOLDER_TEXT.fullmatch(a_sp.text.strip()):
-                        continue
-                    b_sp = row[before_col] if (before_col is not None and before_col < len(row) and row[before_col] is not None and not PLACEHOLDER_TEXT.fullmatch(row[before_col].text.strip())) else None
-                    lbl_txt = row[label_col].text if (label_col is not None and label_col < len(row) and row[label_col] is not None) else ""
-                    raw_pairs.append((b_sp, a_sp, f"{lbl_txt} {b_sp.text if b_sp else ''}"))
+                for row in grid:
+                    if len(row) >= 2 and row[0] is not None and row[1] is not None:
+                        k = re.sub(r"^(?:[一二三四五六七八九十\d]+[、.．]\s*)", "", re.sub(r"\s+", "", row[0].text)).rstrip("：:")
+                        if k in SUMMARY_LABELS and _is_substantive_amendment_text(row[1].text):
+                            raw_pairs.append((None, row[1], k))
                 continue
 
             text = b.get("text", "")
@@ -411,7 +529,9 @@ class AmendmentNoticeExtractor:
             if ATTACHMENT_LINE.match(stripped) or STOP_SECTION.match(stripped):
                 break
             unit = TextUnit(text, b["index"])
+            matched_inline = False
             for m in _PAIR_INLINE_RE.finditer(text):
+                matched_inline = True
                 b_raw, a_raw = m.group(1), m.group(2)
                 b_l = len(b_raw) - len(b_raw.lstrip())
                 b_r = len(b_raw.rstrip(" ；;。"))
@@ -421,6 +541,14 @@ class AmendmentNoticeExtractor:
                     b_sp = unit.span(m.start(1) + b_l, m.start(1) + b_r) if b_r > b_l else None
                     a_sp = unit.span(m.start(2) + a_l, m.start(2) + a_r)
                     raw_pairs.append((b_sp, a_sp, b_sp.text if b_sp else ""))
+            if not matched_inline:
+                for pm in re.finditer(
+                    r"(?:^|[\n；;。]\s*)(?:\d+[、.．]\s*|[（(]?\d+[）)]\s*)?原(?!公告(?:的)?(?:项目|采购)?(?:名称|编号))([^\n；;。]{4,120}?)\s*(?:现?(?:更正为|变更为|更改为|修改为|调整为|延期至|顺延至))\s*[：:]?\s*([^\n。；;]{4,180})",
+                    text,
+                ):
+                    b_sp = unit.span(pm.start(1), pm.end(1))
+                    a_sp = unit.span(pm.start(2), pm.end(2))
+                    raw_pairs.append((b_sp, a_sp, f"{b_sp.text} {a_sp.text}"))
             if (bm := _PAIR_BEFORE_PREFIX_RE.match(text)) and b_idx + 1 < len(blocks) and blocks[b_idx + 1]["kind"] != "table":
                 nb = blocks[b_idx + 1]
                 ntext = nb.get("text", "")
@@ -471,3 +599,53 @@ class AmendmentNoticeExtractor:
                 chg["before"] = ctx.text(b_sp, 0.9)
             changes.append(chg)
             text_idx += 1
+
+    @staticmethod
+    def _section_body_changes(
+        doc: Document,
+        ctx: ExtractionContext,
+        lot_key: str,
+        changes: list[dict],
+        summary_span: Span | None,
+    ) -> None:
+        in_section = False
+        sec_idx = 0
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                if in_section and sec_idx > 0:
+                    break
+                continue
+            text = b.get("text", "").strip()
+            if not text:
+                continue
+            if ATTACHMENT_LINE.match(text):
+                break
+            if not in_section:
+                if SUMMARY_SECTION_HEAD.search(text):
+                    in_section = True
+                continue
+            if STOP_SECTION.match(text):
+                break
+            if SKIP_LINE.match(text) or not _is_substantive_amendment_text(text):
+                continue
+            sp = doc.block_span(b["index"])
+            if not _is_substantive_amendment_text(sp.text):
+                continue
+            after_txt = ctx.text(sp, 0.9)
+            changes.append({
+                "id": ctx.new_id("amd", lot_key, "sec", str(sec_idx)),
+                "field_path": "/amendment/summary",
+                "after": after_txt,
+                "prov": copy.deepcopy(after_txt["prov"]),
+            })
+            sec_idx += 1
+            if sec_idx >= 10:
+                break
+        if not changes and summary_span is not None and _is_substantive_amendment_text(summary_span.text) and len(summary_span.text.strip()) >= 6:
+            after_txt = ctx.text(summary_span, 0.9)
+            changes.append({
+                "id": ctx.new_id("amd", lot_key, "sum", "0"),
+                "field_path": "/amendment/summary",
+                "after": after_txt,
+                "prov": copy.deepcopy(after_txt["prov"]),
+            })

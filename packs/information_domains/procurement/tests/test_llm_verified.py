@@ -2494,3 +2494,18 @@ def test_wave18b_disqualification_guard_and_llm_lot_key_canonicalization():
     assert len(merged_td["lots"]) == 1
     assert merged_td["lots"][0]["lot_key"] == "1"
     assert [r["text"]["value"] for r in merged_td["lots"][0]["requirements"]] == ["具备医疗器械经营许可证"]
+
+
+def test_e2_2_disqualification_precision_and_art22_preservation():
+    """E2.2: preserve Article 22 credit & scoring proof requirements while blocking real disqualification rationales."""
+    from miaoqia_pack_procurement.extractors.llm_verified import _is_disqualification_reason
+
+    assert _is_disqualification_reason(
+        "在“信用中国”网站查询，无被列入失信被执行人、重大税收违法案件当事人名单、政府采购严重失信行为记录名单及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录。"
+    ) is False
+    assert _is_disqualification_reason(
+        "提供加盖业主单位公章的工作经验证明材料，证明材料缺项或未提供的不得分。"
+    ) is False
+    assert _is_disqualification_reason("乙公司未填报任何业绩，资格文件不合格") is True
+    assert _is_disqualification_reason("未提供不分包声明") is True
+    assert _is_disqualification_reason("中标候选人不符合资格要求，资格审查不通过") is True

@@ -2463,6 +2463,24 @@ func TestWave18BTimelineDedupContractItemsBrandAndDisqualificationFilter(t *test
 	}
 }
 
+func TestE22DisqualificationVsArt22Precision(t *testing.T) {
+	if isDisqualificationReasonText("在“信用中国”网站查询，无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录") {
+		t.Fatalf("Article 22 prospective credit requirement must NOT be filtered as disqualification")
+	}
+	if isDisqualificationReasonText("提供加盖业主公章的证明材料，未提供的不得分") {
+		t.Fatalf("prospective scoring rule must NOT be filtered as disqualification")
+	}
+	for _, disq := range []string{
+		"资格审查不合格",
+		"未提供不分包声明",
+		"某投标人因不满足招标文件要求被否决",
+	} {
+		if !isDisqualificationReasonText(disq) {
+			t.Fatalf("expected disqualification text filtered: %q", disq)
+		}
+	}
+}
+
 func anyToStringSlice(raw any) []string {
 	if ss, ok := raw.([]string); ok {
 		return ss

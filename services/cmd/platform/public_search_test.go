@@ -4159,3 +4159,61 @@ func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
 		t.Fatal("expected contract consortium supplier to match lead and member roles")
 	}
 }
+
+func TestE23NormalizeProcurementCategoryAndITSubcategoryTagsParity(t *testing.T) {
+	catCases := []struct {
+		rawCat string
+		title  string
+		subj   []string
+		want   string
+	}{
+		{"", "广州工程职业技术学院校园监控系统采购项目", []string{"security_weak_current"}, "goods"},
+		{"works", "广州工程职业技术学院校园监控系统采购项目", []string{"security_weak_current"}, "goods"},
+		{"", "某信息系统采购项目", []string{"it_software"}, "goods"},
+		{"works", "某信息系统采购项目", []string{"it_software"}, "goods"},
+		{"", "中铁某局某高速EPC总承包项目部办公家具采购", []string{"office_supplies"}, "goods"},
+		{"works", "中铁某局某高速EPC总承包项目部办公家具采购", []string{"office_supplies"}, "goods"},
+		{"", "某高校软件开发服务项目", []string{"it_software"}, "services"},
+	}
+	for _, tc := range catCases {
+		if got := normalizeProcurementCategory(tc.rawCat, tc.title, tc.subj); got != tc.want {
+			t.Errorf("normalizeProcurementCategory(%q, %q) = %q, want %q", tc.rawCat, tc.title, got, tc.want)
+		}
+	}
+
+	var fCOTS publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"notice_type":"tender",
+		"procurement_category":"goods",
+		"title":{"value":"2026年WPS正版化与CAD软件采购项目"},
+		"subject_categories":[{"category":{"code":"it_software"}}],
+		"semantic_tags":[{"tag":"信创"}]
+	}`), &fCOTS)
+	if got := fCOTS.semanticTags(); !slices.Equal(got, []string{"IT-商用成品软件", "信创"}) {
+		t.Fatalf("unexpected COTS semanticTags: %v", got)
+	}
+
+	var fMulti publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"notice_type":"tender",
+		"procurement_category":"services",
+		"title":{"value":"智慧医院弱电系统集成与HIS/OA系统定制开发、等保运维服务"},
+		"subject_categories":[{"category":{"code":"it_software"}},{"category":{"code":"security_weak_current"}}],
+		"lots":[{"lot_key":"1","items":[{"name":{"value":"GPU服务器、LED显示屏"}}]}]
+	}`), &fMulti)
+	wantMulti := []string{"IT-软件开发", "IT-硬件算力网络", "IT-系统集成与机房", "IT-安全与运维"}
+	if got := fMulti.semanticTags(); !slices.Equal(got, wantMulti) {
+		t.Fatalf("unexpected multi IT semanticTags: %v, want %v", got, wantMulti)
+	}
+
+	var fNonIT publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"notice_type":"tender",
+		"procurement_category":"goods",
+		"title":{"value":"某医院MRI/CT医学影像设备及售后服务采购项目"},
+		"subject_categories":[{"category":{"code":"medical_equipment"}}]
+	}`), &fNonIT)
+	if got := fNonIT.semanticTags(); len(got) != 0 {
+		t.Fatalf("expected no IT subcategory tags on non-IT fact, got %v", got)
+	}
+}

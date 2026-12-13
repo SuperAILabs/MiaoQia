@@ -49,7 +49,7 @@ UNIT_RATE_INLINE_RE = re.compile(
     re.IGNORECASE,
 )
 BODY_TERMINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("terminated", re.compile(r"(?:更正|变更)事项\s*[：:]\s*[^\n]{0,40}?(?:终止|废标|流标|作废)")),
+    ("terminated", re.compile(r"(?:更正|变更)事项\s*[：:]\s*[^\n]{0,40}?(?:终止|废标|流标|作废)|(?:^|\n)\s*[一二三四五六七八九十\d]+[、.．]\s*项目(?:终止|废标|流标)的原因")),
     ("failed_bid", re.compile(r"(?<!如)(?<!若)有效投标人不足\s*(?:三|3|法定)[^。\n]{0,20}(?:流标|废标|终止)")),
     ("voided", re.compile(r"(?:做|作)废标处理")),
     ("terminated", re.compile(r"(?<![如若将拟可能])本项目(?:现|已)?(?:研究)?(?:决定)?(?:终止|流标|作废|做?废标处理)")),
@@ -1231,7 +1231,7 @@ _PCAT_GOODS_EXC_RE = re.compile(r"工程|施工|服务")
 _PCAT_SVC_LBL_RE = re.compile(r"服务|监理|勘察|设计|咨询|运维|物业|代理|检测|测绘|审计")
 _PCAT_SVC_EXC_RE = re.compile(r"工程总承包|施工总承包|施工")
 _PCAT_WORKS_LBL_RE = re.compile(r"工程总承包|施工总承包|施工|房建|市政|水利|交通|建筑工程|建设工程|工程类|工程")
-_PCAT_WORKS_EXC_RE = re.compile(r"工程咨询|工程监理|工程设计|工程勘察|工程检测|工程造价")
+_PCAT_WORKS_EXC_RE = re.compile(r"工程咨询|工程监理|工程设计|工程勘察|工程检测|工程造价|工程大学|工程学院|工程职业|工程系|工程中心|工程研究院")
 _PCAT_BODY_WORKS_RE = re.compile(
     r"建安工程造价|建筑安装工程费|建筑安装工程造价|交易公告\s*/\s*建设工程"
     r"|工程建设\s*>\s*(?:房建市政|交通工程|水利工程|其他工程)|施工总承包|工程总承包|施工图预算|工程量清单"

@@ -49,6 +49,7 @@ from ..domain.notice_projection import (
     effective_region_code,
     extract_search_metadata_fields,
     has_junk_project_code,
+    is_disqualification_reason_text,
     is_junk_project_code,
     repair_spaced_decimal_money as _repair_spaced_decimal_money,
     sanitize_published_at,
@@ -924,7 +925,7 @@ def _merge_lot_member_fields(
     ):
         clean_reqs = [
             r for r in req_vals
-            if isinstance(r, dict) and not (_requirement_text(r) and _DISQUALIFICATION_REASON_RE.search(_requirement_text(r)))
+            if isinstance(r, dict) and not (_requirement_text(r) and is_disqualification_reason_text(_requirement_text(r)))
         ]
         if clean_reqs:
             entry["requirements"] = clean_reqs

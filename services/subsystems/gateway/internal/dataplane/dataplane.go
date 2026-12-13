@@ -973,11 +973,38 @@ var (
 	disqualificationReasonRe = regexp.MustCompile(`不满足|不符合|未提供|未按(?:照)?(?:招标|采购|磋商|谈判)?文件要求|未响应|响应无效|资格审查不(?:通过|合格)|初步评审不(?:通过|合格)|形式评审不通过|否决(?:投标|原因)|被否决|废标|无效标|串标|围标|弄虚作假|低于成本价|报价超(?:过|出)`)
 	dpBranchOrgSuffixRe      = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
 	tlTitleStripRe           = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
+	hardDisqualificationCues = []string{
+		"资格审查不通过", "资格审查不合格", "资格后审不通过", "资格后审不合格",
+		"初步评审不通过", "初步评审不合格", "形式评审不通过", "形式评审不合格",
+		"响应性评审不通过", "符合性审查不通过", "被否决", "否决其投标", "否决其响应",
+		"否决投标原因", "废标原因", "无效标", "作废标处理", "未通过审查",
+		"未填报任何业绩", "未提供不分包声明", "未提供管理人员",
+	}
+	prospectiveEligibilityCues = []string{
+		"无被列入", "不存在被列入", "政府采购法》第二十二条", "政府采购法第二十二条",
+		"须提供", "应提供", "应当提供", "不得分", "加分",
+	}
 )
 
 func isDisqualificationReasonText(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
-	return trimmed != "" && disqualificationReasonRe.MatchString(trimmed)
+	if trimmed == "" {
+		return false
+	}
+	for _, k := range hardDisqualificationCues {
+		if strings.Contains(trimmed, k) {
+			return true
+		}
+	}
+	if !disqualificationReasonRe.MatchString(trimmed) {
+		return false
+	}
+	for _, k := range prospectiveEligibilityCues {
+		if strings.Contains(trimmed, k) {
+			return false
+		}
+	}
+	return true
 }
 
 func ownerBrandsExactOrBranchFromMap(org map[string]any, allowBranchStrip bool) []string {

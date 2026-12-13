@@ -40,6 +40,7 @@ from miaoqia.sdk.zh import parse_money
 
 from ._common import (
     MAX_ORG_NAME_BYTES,
+    _iter_lines_with_offsets,
     attach_org_uscc,
     attach_procurement_category,
     attach_title_subject_categories,
@@ -228,7 +229,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.21"
+    version = "0.2.22"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -1573,11 +1574,16 @@ class ResultNoticeExtractor:
         for b in doc.blocks:
             if b["kind"] != "table":
                 continue
+            if _preceding_block_matches_skip_banner(doc, b["index"]):
+                continue
             grid = doc.table_grid(b["index"])
             if not grid:
                 continue
             unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
             if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
+                continue
+            compact_row0 = [re.sub(r"\s+", "", s.text) if s else "" for s in grid[0]]
+            if _is_non_candidate_table_header(compact_row0):
                 continue
             col0_counts: dict[str, int] = {}
             for row in grid:
@@ -1607,6 +1613,13 @@ class ResultNoticeExtractor:
                     ),
                     None,
                 )
+                if name_row is not None and grid[name_row][0] is not None and KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(grid[name_row][0].text)):
+                    continue
+                if name_row is not None and any(
+                    c is not None and KV_CANDIDATE_PRICE.fullmatch(_clean_kv_label(c.text))
+                    for c in grid[name_row][start_col:]
+                ):
+                    continue
                 rank_row = next(
                     (
                         r for r, row in enumerate(grid)
@@ -1618,8 +1631,8 @@ class ResultNoticeExtractor:
                 price_row = next(
                     (
                         r for r, row in enumerate(grid)
-                        if (row[0] is not None and any(t in re.sub(r"\s+", "", row[0].text) for t in ("报价", "投标价", "响应价")))
-                        or (len(row) >= 2 and row[1] is not None and any(t in _clean_kv_label(row[1].text) for t in ("报价", "投标价", "响应价")))
+                        if (row[0] is not None and any(t in re.sub(r"\s+", "", row[0].text) for t in ("报价", "投标价", "响应价", "评标总价", "中标价")))
+                        or (len(row) >= 2 and row[1] is not None and any(t in _clean_kv_label(row[1].text) for t in ("报价", "投标价", "响应价", "评标总价", "中标价")))
                     ),
                     None,
                 )
@@ -1635,16 +1648,34 @@ class ResultNoticeExtractor:
                     None,
                 )
                 rank_row = next((r for k, r in label.items() if k in ("名次", "排名", "排序")), None)
-                price_row = next((r for k, r in label.items() if any(t in k for t in ("报价", "投标价", "响应价"))), None)
+                price_row = next((r for k, r in label.items() if any(t in k for t in ("报价", "投标价", "响应价", "评标总价", "中标价"))), None)
+                # Transposed candidate matrix: row 0 = ["中标候选人", "第一候选人", ...], row r = ["单位名称", org1, org2, ...]
+                if name_row == 0 and len(grid) >= 2:
+                    sub_name_row = next(
+                        (
+                            r for r, row in enumerate(grid[1:], start=1)
+                            if row[0] is not None and _clean_kv_label(row[0].text) in _CANDIDATE_SUB_LABELS
+                        ),
+                        None,
+                    )
+                    hdr_cells = [c.text.strip() for c in grid[0][start_col:] if c is not None and c.text.strip()]
+                    if sub_name_row is not None and hdr_cells and all(
+                        KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(t)) or "候选人" in t or t.startswith("第")
+                        for t in hdr_cells
+                    ):
+                        name_row = sub_name_row
+                        if rank_row is None:
+                            rank_row = 0
             if name_row is None:
                 continue
             row_next_label = label_text(grid[name_row + 1][0]) if name_row + 1 < len(grid) and grid[name_row + 1] else ""
-            if not has_col1_sublabels and not _TRANSPOSED_CANDIDATE_ROW_RE.search(row_next_label) and any(
+            if not _TRANSPOSED_CANDIDATE_ROW_RE.search(row_next_label) and any(
                 c is not None and (
                     any(kw in re.sub(r"\s+", "", c.text) for kw in (
                         "代码", "报价", "名次", "排名", "工期", "质量", "项目负责人",
                         "得分", "评审", "标段", "信用", "备注", "否决", "理由", "条款", "专家", "评分",
                         "人员类别", "姓名", "职务", "职称", "专业", "资格", "证书", "注册", "业绩", "合同", "签订时间", "主要人员",
+                        "资质", "技术标", "商务标", "综合标", "经济标", "资信标",
                     ))
                     or _is_rank_header(c.text)
                     or _is_candidate_price_header(c.text)
@@ -1671,7 +1702,7 @@ class ResultNoticeExtractor:
                 slot_rank += 1
                 rank = slot_rank
                 if rank_row is not None and grid[rank_row][c] is not None:
-                    raw = grid[rank_row][c].text.replace("第", "").replace("名", "").strip()
+                    raw = grid[rank_row][c].text.replace("第", "").replace("名", "").replace("中标", "").replace("成交", "").replace("候选人", "").strip()
                     rank = _parse_rank(raw, rank)
                 created = self._append_cell_org_results(
                     ctx, "1", "candidate", results, org_spans, raw_cell.text,
@@ -1692,27 +1723,36 @@ class ResultNoticeExtractor:
         for b in doc.blocks:
             if b["kind"] != "table":
                 continue
+            if _preceding_block_matches_skip_banner(doc, b["index"]):
+                continue
             grid = doc.table_grid(b["index"])
             if len(grid) < 2:
                 continue
             unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
-            if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
-                continue
-            header = [s.text if s else "" for s in grid[0]]
+            header_idx = 0
+            if len(unique_row0) == 1:
+                if _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
+                    continue
+                if len(grid) >= 3:
+                    row1_hdr = [s.text if s else "" for s in grid[1]]
+                    if any(_is_candidate_name_header(h) for h in row1_hdr):
+                        header_idx = 1
+            header = [s.text if s else "" for s in grid[header_idx]]
             compact_header = [re.sub(r"\s+", "", h) for h in header]
-            if (
-                any("人员类别" in h or "业绩名称" in h or "合同签订时间" in h for h in compact_header)
-                or (any("姓名" in h for h in compact_header) and any("职务" in h or "岗位" in h for h in compact_header))
-            ):
+            if _is_non_candidate_table_header(compact_header):
                 continue
             name_col = next((i for i, h in enumerate(header) if _is_candidate_name_header(h)), None)
             if name_col is None:
                 continue
             if name_col == 1 and header[0] and KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(header[0])):
                 continue
+            if name_col == 0 and len(grid) > header_idx + 1 and grid[header_idx + 1] and grid[header_idx + 1][0] is not None:
+                lbl_r1 = _clean_kv_label(grid[header_idx + 1][0].text)
+                if lbl_r1 in _CANDIDATE_SUB_LABELS:
+                    continue
             if name_col == 0 and any(
                 len(r_cells) > 0 and r_cells[0] is not None and _TRANSPOSED_CANDIDATE_ROW_RE.search(re.sub(r"\s+", "", r_cells[0].text))
-                for r_cells in grid[1:min(6, len(grid))]
+                for r_cells in grid[header_idx + 1 : min(header_idx + 6, len(grid))]
             ):
                 continue
             rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
@@ -1736,7 +1776,16 @@ class ResultNoticeExtractor:
                 unit = "亿元" if "亿元" in ph else ("万元" if "万元" in ph else ("元" if "元" in ph else None))
             results: list[dict] = []
             row_rank = 0
-            for r, row in enumerate(grid[1:], start=1):
+            for r, row in enumerate(grid[header_idx + 1 :], start=header_idx + 1):
+                if len(row) >= 3 and _row_is_single_merged_banner(row):
+                    if results:
+                        break
+                    continue
+                compact_row = [re.sub(r"\s+", "", c.text) if c else "" for c in row]
+                if _is_non_candidate_table_header(compact_row):
+                    if results:
+                        break
+                    continue
                 if _is_candidate_stop_row(row, name_col) and (results or _row_is_single_merged_banner(row)):
                     break
                 if rank_col is not None and rank_col < len(row) and (rcell := row[rank_col]) is not None and rcell.row == r:
@@ -1747,8 +1796,17 @@ class ResultNoticeExtractor:
                             break
                         if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) or re.fullmatch(r"[\u4e00-\u9fa5]{2,12}", raw_r_orig):
                             continue
-                raw_cell = row[name_col]
+                raw_cell = row[name_col] if name_col < len(row) else None
                 if raw_cell is None or raw_cell.row != r or raw_cell.col != name_col:
+                    continue
+                # Full-row or merged status text spanning name column and price column (e.g. failed lot notice inside table).
+                if (
+                    price_col is not None
+                    and price_col != name_col
+                    and price_col < len(row)
+                    and row[price_col] is not None
+                    and (row[price_col].row, row[price_col].col) == (raw_cell.row, raw_cell.col)
+                ):
                     continue
                 org_spans = [
                     s
@@ -1795,7 +1853,13 @@ class ResultNoticeExtractor:
         for b in doc.blocks:
             if b["kind"] != "table":
                 continue
+            if _preceding_block_matches_skip_banner(doc, b["index"]):
+                continue
             grid = doc.table_grid(b["index"])
+            if not grid:
+                continue
+            if _is_non_candidate_table_header([re.sub(r"\s+", "", c.text) if c else "" for c in grid[0]]):
+                continue
             pending_result: dict | None = None
             for r, row in enumerate(grid):
                 for c, cell in enumerate(row):
@@ -1963,6 +2027,25 @@ class ResultNoticeExtractor:
                             header=pm.group(0),
                             force_unit=is_unit,
                         )
+        if not results:
+            # Explicit unranked single-candidate heading line (e.g. "七、中标候选人：福建玖大建设工程有限公司 ，资质为：...").
+            for b in doc.blocks:
+                if b["kind"] == "table":
+                    continue
+                text = b.get("text", "")
+                unit = TextUnit(text, b["index"])
+                for offset_base, line in _iter_lines_with_offsets(text):
+                    if (sm := re.match(r"^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:中标|成交)候选(?:人|供应商)(?:名称)?\s*[：:]\s*([^，,；;。\n]{3,80})", line)):
+                        res = _add_candidate(
+                            unit,
+                            len(results) + 1,
+                            offset_base + sm.start(1),
+                            offset_base + sm.end(1),
+                            require_org_or_uscc=True,
+                        )
+                        if res is not None and (pm := re.search(r"(?:投标报价|响应报价|投标价格|报价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                            p_sp = unit.span(offset_base + pm.start(1), offset_base + pm.end(1))
+                            self._attach_candidate_price(ctx, res, p_sp, header=line)
 
         return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
 
@@ -1993,7 +2076,8 @@ _NO_PRICE_AWARD_ANCHOR_RE = re.compile(
 _CANDIDATE_TABLE_STOP_RE = re.compile(
     r"^(?:异议|提出异议|异议与投诉|投诉|监督|行政监督|监管部门|公示时间|公示期|公示期限|公示开始|公示截止|公示结束"
     r"|联系方式|联系方法|招标人|采购人|建设单位|业主单位|代理机构|招标代理|采购代理|评标委员会|评标情况|评审情况"
-    r"|被否决|否决投标|废标|无效标|其他投标人|未中标|附表|附件|备注|说明|发布媒介|信息发布)"
+    r"|被否决|否决投标|废标|无效标|其他投标人|未中标|附表|附件|备注|说明|发布媒介|信息发布"
+    r"|不合格原因|否决原因|废标原因|无效原因|定标方法|定标方式)"
 )
 _ORG_DATE_OR_TIME_RE = re.compile(
     r"(?:^|\b)(?:19|20)\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$|^\d{1,2}:\d{2}(?::\d{2})?$"
@@ -2011,18 +2095,56 @@ _HEADER_NOISE_ORG_NAMES = frozenset({
     "职务", "岗位", "姓名", "职称", "专业", "执业资格", "证书编号", "注册编号", "资格证书", "拟派项目经理", "总监理工程师",
     "合同签订时间", "合同签署时间", "签订时间", "签约时间", "合同金额", "履约期限", "合同名称", "项目名称",
     "业绩名称", "人员类别", "主要人员", "招标人名称", "采购人名称",
+    "技术标", "商务标", "综合标", "经济标", "资信标", "评标总价", "评标总价（万元）", "评标总价(万元)",
+    "资质等级", "质量", "资格条件",
 })
 _TRANSPOSED_CANDIDATE_ROW_RE = re.compile(
-    r"投标报价|响应报价|报价|质量目标|工期|安全目标|环保目标|项目经理|项目负责人|资质证书|安全生产许可证|施工员|质量员|材料员|资料员|安全员|详细评|职务|岗位|职称|执业资格|证书编号|注册编号|资格证书|拟派项目经理|总监理工程师"
+    r"投标报价|响应报价|报价|质量目标|工期|安全目标|环保目标|项目经理|项目负责人|资质证书|安全生产许可证|施工员|质量员|材料员|资料员|安全员|详细评|职务|岗位|职称|执业资格|证书编号|注册编号|资格证书|拟派项目经理|总监理工程师|评标总价|中标价|单位名称"
 )
 _CANDIDATE_SKIP_BANNER_RE = re.compile(
     r"其他投标人|除中标候选人之外|否决投标|废标情况|评审情况|类似业绩|项目管理机构|评标专家|主要人员"
+    r"|打分|评分情况|评标委员会对.*打分|被确定为废标|废标投标|不合格投标|无效投标|报价修正|定标投票|得票数"
 )
 _AWARD_WINNER_BANNER_RE = re.compile(r"^(?:中标|成交)(?:人|单位|供应商)(?:信息|情况|名单)?$")
 _EXPERT_NOISE_ORG_RE = re.compile(r"^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+)$")
 _EVAL_TABLE_NOISE_ORG_RE = re.compile(
     r"综合评估得分|综合评标得分|经评审的投标价|否决投标|评分项|评审情况|除中标候选人之外"
 )
+
+
+_NON_CANDIDATE_HEADER_KEYWORDS = (
+    "不合格原因", "否决原因", "废标原因", "无效原因", "修正原因",
+    "得票数", "资审得分", "人员类别", "业绩名称", "合同签订时间",
+)
+
+
+def _preceding_block_matches_skip_banner(doc: Document, block_index: int) -> bool:
+    checked = 0
+    for i in range(block_index - 1, -1, -1):
+        blk = doc.blocks[i]
+        if blk.get("kind") == "table":
+            break
+        txt = (blk.get("text") or "").strip()
+        if not txt:
+            continue
+        if _CANDIDATE_SKIP_BANNER_RE.search(txt):
+            return True
+        checked += 1
+        if checked >= 2:
+            break
+    return False
+
+
+def _is_non_candidate_table_header(compact_header: list[str]) -> bool:
+    if any(kw in h for h in compact_header for kw in _NON_CANDIDATE_HEADER_KEYWORDS):
+        return True
+    if "评审结果" in compact_header and any("原因" in h for h in compact_header):
+        return True
+    if sum(1 for h in compact_header if "评委" in h or "专家" in h) >= 2:
+        return True
+    if any("姓名" in h for h in compact_header) and any("职务" in h or "岗位" in h for h in compact_header):
+        return True
+    return False
 
 
 def _is_header_noise_org(raw: str) -> bool:

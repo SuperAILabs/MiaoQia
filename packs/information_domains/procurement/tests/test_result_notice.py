@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 
 from miaoqia.sdk import ExtractionContext
+from miaoqia.sdk.canon import clean_org_name
 from miaoqia.sdk.corpus import load_reviewed_sample
 from miaoqia.sdk.document import Document
 from miaoqia.sdk.testing import html_to_document
@@ -744,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.21"
+    assert ex.version == "0.2.22"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.21"
+    assert ex.version == "0.2.22"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2125,3 +2126,149 @@ def test_e1_candidate_uscc_brackets_split_blocks_and_bank_account_guard():
     assert "uscc" not in c4_res.facts[0]["buyer"]
     assert c4_res.facts[0]["agency"]["uscc"] == "911101087481059966"
     assert set(c4_ctx.evidence) == {ref for _, ref in evidence_links(c4_res.facts)}
+
+
+def test_e2_1_candidate_table_boundary_hardening():
+    """E2.1: guard merged banners, KV cards, transposed matrices, scoring tables, disq tables, and voting tables."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+    ex = ResultNoticeExtractor()
+
+    def _run_cand(html: str, snap_suffix: str) -> dict:
+        doc = Document(prod_html(html, "snp_" + snap_suffix * 26))
+        ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+        res = ex.extract(doc, ctx)
+        assert not validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=procurement_validate)
+        assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+        return res.facts[0]
+
+    # 1. Rowspan col0 '不排序中标候选人' + col1 '单位名称' + '资质等级'/'质量标准' (ntc_01M9D6P8SHMKEZ86EDCF6987NA)
+    f1 = _run_cand("""
+    <h1>明月风和二期建设工程施工项目（二次）中标候选人公示</h1>
+    <p>六、中标候选人投标情况：</p>
+    <table>
+      <tr><th>不排序中标候选人</th><th>单位名称</th><th>资质等级</th><th>质量 标准</th><th>工期</th><th>投标报价（元）</th></tr>
+      <tr><td rowspan="3">不排序中标候选人</td><td>山东地鑫实业集团建筑工程有限公司</td><td>建筑工程施工总承包壹级</td><td>合格</td><td>17个月</td><td>45904301.23</td></tr>
+      <tr><td>山东强瑞建筑工程有限公司</td><td>建筑工程施工总承包贰级</td><td>合格</td><td>17个月</td><td>45535605.56</td></tr>
+      <tr><td>山东省乐建建筑工程有限公司</td><td>建筑工程施工总承包壹级</td><td>合格</td><td>17个月</td><td>45600222.26</td></tr>
+    </table>
+    """, "a")
+    assert [(b["bidder"]["name_raw"], b["price"]["value"]) for b in f1["lots"][0]["bid_results"]] == [
+        ("山东地鑫实业集团建筑工程有限公司", "45904301.23"),
+        ("山东强瑞建筑工程有限公司", "45535605.56"),
+        ("山东省乐建建筑工程有限公司", "45600222.26"),
+    ]
+
+    # 2. Jiangsu GGZY 3 KV card tables + scoring tables (ntc_01M9FPNKKQCNXYMPRJ43KTKAV7)
+    f2 = _run_cand("""
+    <h1>胡庄初中西侧地块开发项目中标候选人公示</h1>
+    <p>1、中标候选人情况</p>
+    <table>
+      <tr><td rowspan="2">第一中标候选人</td><td>单位名称</td><td>中科华创国际工程设计顾问集团有限公司</td><td>投标报价</td><td>268900.00元</td></tr>
+      <tr><td>项目负责人</td><td>魏孟秋</td><td>证书编号</td><td>20235102962</td></tr>
+    </table>
+    <table>
+      <tr><td rowspan="2">第二中标候选人</td><td>单位名称</td><td>悉地（苏州）勘察设计顾问有限公司</td><td>投标报价</td><td>318600.00元</td></tr>
+      <tr><td>项目负责人</td><td>胡艳伟</td><td>证书编号</td><td>20133202184</td></tr>
+    </table>
+    <table>
+      <tr><td rowspan="2">第三中标候选人</td><td>单位名称</td><td>典筑设计集团有限公司</td><td>投标报价</td><td>339700.00元</td></tr>
+      <tr><td>暂估价</td><td>工程</td><td>材料</td><td>0</td></tr>
+    </table>
+    <table>
+      <tr><th>序号</th><th>单位名称</th><th>评委A</th><th>评委B</th><th>评委C</th></tr>
+      <tr><td>1</td><td>中科华创国际工程设计顾问集团有限公司</td><td>60.0</td><td>67.5</td><td>56.5</td></tr>
+    </table>
+    """, "b")
+    assert [(b["rank"], b["bidder"]["name_raw"], b["price"]["value"]) for b in f2["lots"][0]["bid_results"]] == [
+        (1, "中科华创国际工程设计顾问集团有限公司", "268900"),
+        (2, "悉地（苏州）勘察设计顾问有限公司", "318600"),
+        (3, "典筑设计集团有限公司", "339700"),
+    ]
+
+    # 3. Guangzhou GGZY transposed matrix (ntc_01M9K3K1Q91A1BJ2XXJPB85XDW)
+    f3 = _run_cand("""
+    <h1>2026年车辆扶杆拉手等备件采购项目中标候选人公示</h1>
+    <table>
+      <tr><td>中标候选人</td><td>第一候选人</td><td>第二候选人</td><td>第三候选人</td></tr>
+      <tr><td>单位名称</td><td>广州迈拓机车车辆配件有限公司</td><td>常州长青科技股份有限公司</td><td>广东优铁轨道交通装备有限公司</td></tr>
+      <tr><td>评标总价（万元）</td><td>431.932104</td><td>466.69009</td><td>477.03506</td></tr>
+    </table>
+    """, "c")
+    assert [(b["rank"], b["bidder"]["name_raw"], b["price"]["value"]) for b in f3["lots"][0]["bid_results"]] == [
+        (1, "广州迈拓机车车辆配件有限公司", "4319321.04"),
+        (2, "常州长青科技股份有限公司", "4666900.9"),
+        (3, "广东优铁轨道交通装备有限公司", "4770350.6"),
+    ]
+
+    # 4. Paragraph consortiums + scoring matrix with 评委1..评委5 (ntc_01M9GE9MHCPY4MN0FVVV8XHGEC)
+    f4 = _run_cand("""
+    <h1>洛宁县永宁河湾及悦城水岸建设项目(EPC+O)工程总承包中标候选人公示</h1>
+    <p>第一中标候选人：中国建筑第五工程局有限公司（联合体牵头人）</p>
+    <p>投标总报价：875584025.02元</p>
+    <p>第二中标候选人：中诚投建工集团有限公司</p>
+    <p>投标总报价：875525800.71元</p>
+    <p>第三中标候选人：中成永峰建设集团有限公司</p>
+    <p>投标总报价：875021117.83元</p>
+    <p>2、评标委员会对中标候选人的评审打分情况：</p>
+    <table>
+      <tr><th></th><th></th><th>评委1</th><th>评委2</th><th>评委3</th></tr>
+      <tr><td>第一中标候选人</td><td>技术标</td><td>40.8</td><td>40.2</td><td>38.25</td></tr>
+      <tr><td>第二中标候选人</td><td>技术标</td><td>37.4</td><td>39.6</td><td>36.2</td></tr>
+    </table>
+    """, "d")
+    assert [clean_org_name(b["bidder"]["name_raw"]) for b in f4["lots"][0]["bid_results"]] == [
+        "中国建筑第五工程局有限公司",
+        "中诚投建工集团有限公司",
+        "中成永峰建设集团有限公司",
+    ]
+
+    # 5. Disqualification banner/table + explicit single-candidate line (ntc_01M9N8WH7E50CWSC3VV4JH4V6N)
+    f5 = _run_cand("""
+    <h1>2026年高标准农田建设示范项目中标候选人公示</h1>
+    <p>六、被确定为废标投标单位及原因：</p>
+    <table>
+      <tr><th>投标人名称</th><th>评审结果</th><th>原因</th><th>备注</th></tr>
+      <tr><td colspan="4">福建六鑫建设有限公司：拟派出的施工现场管理人员不满足要求，资格文件不合格</td></tr>
+    </table>
+    <p>七、中标候选人：福建玖大建设工程有限公司 ，资质为：市政二级；投标报价：5415348元；工期：365日历天</p>
+    """, "e")
+    assert [(b["bidder"]["name_raw"], b["price"]["value"]) for b in f5["lots"][0]["bid_results"]] == [
+        ("福建玖大建设工程有限公司", "5415348"),
+    ]
+
+    # 6. Multi-row candidate table with failed lot cell spanning name + price columns (ntc_01M8TYK2VTG5NX9FJMM2N91G01)
+    f6 = _run_cand("""
+    <h1>广东电网公司物资专项招标中标候选人公示</h1>
+    <table>
+      <tr><th>序号</th><th>标的</th><th>标包</th><th>中标候选人排序</th><th>中标候选人名称</th><th>投标报价（万元）</th><th>质量</th></tr>
+      <tr><td>1</td><td>航空警示灯</td><td>标包1</td><td>1</td><td>湖南辰东科技有限公司</td><td>600.0102</td><td>满足要求</td></tr>
+      <tr><td>2</td><td>综合监测系统</td><td>标包1</td><td>1</td><td>南方电网电力科技股份有限公司</td><td>489.6</td><td>满足要求</td></tr>
+      <tr><td>3</td><td>海缆保护区航标</td><td>标包1</td><td>1</td><td colspan="3">通过初评的投标人数量不足，招标失败</td></tr>
+    </table>
+    """, "f")
+    assert [b["bidder"]["name_raw"] for b in f6["lots"][0]["bid_results"]] == [
+        "湖南辰东科技有限公司",
+        "南方电网电力科技股份有限公司",
+    ]
+
+    # 7. Voting table with '得票数' and '第1轮' must be skipped (ntc_01M9N9DE1FHB7ER320DWW1J1Z2)
+    f7 = _run_cand("""
+    <h1>珠海大桥维修加固工程施工中标候选人公示</h1>
+    <table>
+      <tr><th>投标人</th><th>得票数</th></tr>
+      <tr><td colspan="2">第1轮</td></tr>
+      <tr><td>保利长大工程有限公司</td><td>7</td></tr>
+    </table>
+    <table>
+      <tr><th>序号</th><th>投标人名称</th><th>投标报价(元)</th></tr>
+      <tr><td>1</td><td>保利长大工程有限公司</td><td>113686765.89</td></tr>
+      <tr><td>2</td><td>中交路桥建设有限公司</td><td>114194217.30</td></tr>
+    </table>
+    """, "g")
+    assert [b["bidder"]["name_raw"] for b in f7["lots"][0]["bid_results"]] == [
+        "保利长大工程有限公司",
+        "中交路桥建设有限公司",
+    ]

@@ -805,8 +805,8 @@ var (
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
 	constructionAgencyRe       = regexp.MustCompile(`建设工程(?:咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)`)
-	designInstituteRe          = regexp.MustCompile(`(?:检验检测|检测|综合服务|事务服务|便民服务|政务服务|管理服务|技术服务|保障服务|卫生服务|服务)中心|设计(?:研究)?院`)
-	explicitGoodsPurchaseRe    = regexp.MustCompile(`设备采购|仪器采购|货物采购|物资采购|硬件采购|服务器采购|电脑采购|终端采购|家具采购|车辆采购|耗材采购|药品采购|食材采购|设备更新|设备购置|仪器购置`)
+	designInstituteRe          = regexp.MustCompile(`(?:检验检测|检测|综合服务|事务服务|便民服务|政务服务|管理服务|技术服务|保障服务|卫生服务|服务)中心|设计(?:研究)?院|(?:[一-龥]{0,10})?工程(?:大学|学院|职业技术(?:大学|学院)|职业学院|技术学院|技术大学|系|研究院|研究所|中心|技术研究中心|实验室)|(?:EPC|EPCO|工程|施工)总承包项目部`)
+	explicitGoodsPurchaseRe    = regexp.MustCompile(`设备采购|仪器采购|货物采购|物资采购|硬件采购|服务器采购|电脑采购|终端采购|家具采购|车辆采购|耗材采购|药品采购|食材采购|设备更新|设备购置|仪器购置|软件采购|信息系统采购|监控系统采购|视频监管系统采购`)
 	pureEngServiceTitleRe      = regexp.MustCompile(`(?i)监理|造价咨询|全过程(?:工程)?咨询|工程咨询|工程造价|造价审核|造价服务|全过程造价|结算审核|决算审核|预算评审|预算编制|工程量清单编制|工程勘察|地质勘察|岩土勘察|岩土工程勘察|水文勘察|勘察设计|勘察[、及与和]设计|勘察(?:招标|采购|项目|标段|标包|合同|服务|比选|结果|中标|候选人|公示|公告|$)|勘测(?:服务|项目)|物探|管线探测|航测|方案设计|初步设计|施工图设计|施工图审查|图审|工程设计|施工图及相关专项设计|专项设计|可行性报告编制|工程检测|试验检测|质量检测|第三方检测|桩基检测|基坑监测|变形监测|安全监测|交工检测|竣工检测|消防检测|防雷检测|环境监测|监测服务|检测服务|检测项目|检验检测|见证取样|无损检测|实体检测|地基基础检测|钢结构检测|沉降观测|消防维保|消防设施(?:维保|检测|维护)|维保检测|安全评估|风险评估|稳定性评估|抗震鉴定|安全鉴定|检测评估|检测鉴定|检测(?:服务|项目|招标|采购|标段|标包|机构|合同)|工程测绘|测绘服务|地形测绘|竣工测绘|不动产测绘|可行性研究|可研|招标代理|项目管理(?:服务)?|代建(?:服务|项目)?|跟踪审计|第三方评估|后评价|咨询服务|前期咨询|环境影响评价|环评|环境保护技术服务|水土保持(?:监测|方案)|安全评价|评估咨询|项目评估|防洪评价|交通影响评价|规划编制|专项规划|运行维护|运维服务|系统运维|信息化运维|网络运维|机房运维|设备运维|数据中心运维|安全运维|云运维|IT运维|技术运维|代维(?:服务)?|综合代维|代维|年度运维|驻场运维|运维保障|运维外包|无人机运维|运维(?:服务|项目|招标|采购|标段|标包|合同)|(?:网络|线路|通信|光缆|基站|设备|系统|平台|机房|站点|监控|安防|弱电|电力|空调|电梯|暖通|水务|污水|排水)(?:维护|运维|维保|代维)|维修维护|综合维护|维护服务|维护项目|(?:机电|公路|道路|桥梁|隧道|绿化|市政|河道|航道|园林|照明|路灯|交通|设施|管网|日常)(?:养护|管养|维护|维保)|养护服务|养护项目|维保(?:服务|项目|招标|采购|合同)?|软件开发|定制开发|系统开发|应用开发|平台开发|研发服务|技术开发|信息系统建设|信息化建设|数据平台建设|数字孪生|人工智能平台|大模型(?:建设|服务)?|云算力(?:服务|租赁)?|算力服务|算力租赁|云服务|云资源(?:租赁|服务)?|系统集成(?:服务)?|集成服务|信息系统集成|等保测评|密码测评|密评|信息安全服务|网络安全服务|继续教育|业务培训|培训服务|培训项目|宣传服务|宣传片|媒体宣传|广告宣传|文艺汇演|演出服务|晚会|校车|班车|通勤车|接送服务|车辆租赁|物业管理|物业服务|保安服务|安保服务|保洁服务|法律顾问|法律服务|财务审计|会计师事务所|体检服务|健康体检|设计服务|设计咨询|项目设计|(?:工程|项目|标段|一期|二期|三期)[）)]?\s*设计(?:[/／、，,\s（(]|招标|采购|中标|成交|结果|候选人|合同|比选|竞争性|公开|邀请|询价|服务|标段|标包|$)|(?:规划|建筑|景观|园林|室内|装饰|装修|市政|水利|电力|照明|幕墙|暖通|机电|深化|概念|总体|详细|优化|改造|修缮|改扩建|勘测|道路|公路|桥梁|隧道|管网|排水|给排水|房建|土建|工艺|消防|弱电|智能化|结构|展陈|人防|装配式)设计|设计(?:招标|采购|标段|标包|项目|合同)|[（(]设计[）)]|化粪池(?:清掏|清理|抽粪|吸污|疏通|运维|运营|维护|管护|维修|服务)?|清掏|抽粪|吸污|清淤疏通|管网疏通|管道疏通|管网(?:清淤|运维|管护|养护|维护)|设施(?:运维|管护|养护|运营)|(?:污水|排水|环卫|公厕|农村改厕).{0,8}(?:清掏|运维|运营|管护|养护|维护|托管)|日常(?:运维|维护|管护|养护|保洁)|物业化管理|平台运维|运维项目|运营维护|维保项目|维保服务`)
 	packagedSoftwareGoodsRe    = regexp.MustCompile(`(?i)(?:WPS|OFD|办公软件|正版软件|版式软件|操作系统|数据库软件|杀毒软件|防病毒软件|安全软件|工具软件|通用软件|商业软件|CAD软件|软件许可|软件授权|正版化|信创数据库|国产数据库|Adobe|Microsoft|Windows|Office|SQL\s*Server|Oracle|VMware|AutoCAD|MATLAB|SPSS|SAS|Ansys|SolidWorks|CATIA|ArcGIS|Photoshop|中望CAD|浩辰CAD|达梦数据库|人大金仓|南大通用|高斯数据库|麒麟(?:操作系统|软件)|统信(?:UOS|操作系统|软件)|中间件|虚拟化软件|备份软件|终端安全软件|正版(?:办公|系统|工具|杀毒)?软件|软件(?:使用权|订阅|License|授权许可)|数据库(?:采购|授权|许可))`)
 	customSoftwareDevRe        = regexp.MustCompile(`开发|定制|运维|维保|升级改造|对接开发|系统建设|运行维护|技术服务|咨询服务|整合项目|系统整合|云算力(?:服务|租赁)?|算力服务|算力租赁|系统集成(?:服务)?|集成服务|信息系统集成|云资源(?:租赁|服务)`)
@@ -1881,18 +1881,29 @@ var goodsSubjectCategories = map[string]bool{
 	"vehicles_fuel":        true,
 }
 
+func cleanWorkTitle(title string) (string, string) {
+	strippedCore := canon.StripAgencyAboutPrefix(title)
+	strippedWork := strings.ReplaceAll(strippedCore, "检验检测设备", "设备")
+	strippedWork = strings.ReplaceAll(strippedWork, "检验检测仪器", "仪器")
+	strippedWork = designInstituteRe.ReplaceAllString(strippedWork, "")
+	if strippedWork == "" {
+		strippedWork = strippedCore
+	}
+	return strippedCore, strippedWork
+}
+
 func matchesWorksInferTitle(title string) bool {
-	stripped := canon.StripAgencyAboutPrefix(title)
-	return worksInferTitleRe.MatchString(constructionAgencyRe.ReplaceAllString(stripped, ""))
+	_, strippedWork := cleanWorkTitle(title)
+	return worksInferTitleRe.MatchString(constructionAgencyRe.ReplaceAllString(strippedWork, ""))
 }
 
 func normalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
 	cat := strings.TrimSpace(rawCat)
 	pureEngSvc := isPureAncillaryTitle(title)
-	strippedWork := canon.StripAgencyAboutPrefix(title)
+	strippedCore, strippedWork := cleanWorkTitle(title)
 	consultingOnlySvc := slices.Contains(subjectCats, "consulting_design") &&
 		!civilWorksSafeguardRe.MatchString(strippedWork) &&
-		(strippedWork == strings.TrimSpace(title) || canon.MatchesPositiveSubject("consulting_design", strippedWork))
+		(strippedCore == strings.TrimSpace(title) || canon.MatchesPositiveSubject("consulting_design", strippedWork))
 	worksInfer := matchesWorksInferTitle(title)
 	isPackagedSW := packagedSoftwareGoodsRe.MatchString(title) &&
 		!customSoftwareDevRe.MatchString(title) &&
@@ -1900,10 +1911,14 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	isPureMaterialGoods := pureMaterialGoodsProcRe.MatchString(strippedWork) &&
 		!worksConstructionExempt.MatchString(strippedWork) &&
 		!worksMaterialExemptRe.MatchString(strippedWork)
+	isExplicitGoodsNoCivil := explicitGoodsPurchaseRe.MatchString(strippedWork) &&
+		!worksConstructionExempt.MatchString(strippedWork) &&
+		!civilWorksSafeguardRe.MatchString(strippedWork) &&
+		!customSoftwareDevRe.MatchString(strippedWork)
 	if cat == "works" && (pureEngSvc || (consultingOnlySvc && !isPackagedSW)) {
 		return "services"
 	}
-	if cat == "works" && isPureMaterialGoods {
+	if cat == "works" && (isPureMaterialGoods || isExplicitGoodsNoCivil) {
 		return "goods"
 	}
 	if cat == "services" && isPackagedSW && !pureEngSvc {
@@ -1923,7 +1938,7 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if pureEngSvc || (consultingOnlySvc && !isPackagedSW) {
 		return "services"
 	}
-	if isPureMaterialGoods {
+	if isPureMaterialGoods || isExplicitGoodsNoCivil {
 		return "goods"
 	}
 	if worksInfer {
@@ -2721,8 +2736,152 @@ func (f publicFactFields) categoryCodes() []string {
 	return uniqueCappedStrings(filtered, 8, 128)
 }
 
-func (f publicFactFields) semanticTags() []string {
+var (
+	itPackagedSWCues = []string{
+		"办公软件", "正版软件", "版式软件", "操作系统", "数据库软件", "杀毒软件", "防病毒软件",
+		"安全软件", "商业软件", "cad软件", "软件许可", "软件授权", "正版化", "达梦", "人大金仓",
+		"南大通用", "高斯数据库", "麒麟", "统信", "中间件", "虚拟化软件", "备份软件", "软件采购",
+	}
+	itPackagedSWASCII = []string{"wps", "ofd", "uos", "oracle", "vmware", "adobe", "microsoft", "matlab", "autocad"}
+	itCustomDevCues   = []string{
+		"软件开发", "定制开发", "系统开发", "应用开发", "平台开发", "研发服务", "升级改造",
+		"适配改造", "功能扩展", "信创改造", "管理系统", "信息系统", "管理平台", "服务平台",
+		"数据平台", "质控平台", "大模型", "智能体", "人工智能", "小程序", "电子病历",
+		"网站建设", "门户建设", "数据治理", "oa系统",
+	}
+	itCustomDevASCII = []string{"his", "pacs", "lis", "erp"}
+	itHardwareCues   = []string{
+		"服务器", "超融合", "交换机", "路由器", "负载均衡", "存储设备", "算力设备", "智算设备",
+		"集群设备", "超节点", "防火墙", "密码机", "堡垒机", "信创终端", "信创电脑",
+		"网络设备", "安全设备", "硬件设备", "硬件采购", "算力硬件", "全流量探针", "探针设备",
+		"光模块", "机柜",
+	}
+	itHardwareASCII = []string{"gpu", "ups", "roce"}
+	itSICues        = []string{
+		"系统集成", "信息系统集成", "集成服务", "弱电", "智能化", "机房建设", "数据中心",
+		"智慧校园", "智慧医院", "智慧政务", "智慧城市", "智慧园区", "智慧交通", "指挥中心",
+		"视频监控", "安防监控", "门禁系统", "一卡通", "拼接屏", "led显示屏",
+	}
+	itSecOpsCues = []string{
+		"等保", "等级保护", "密评", "密码测评", "网络安全", "信息安全", "攻防", "态势感知",
+		"安全服务", "运维", "运行维护", "维保", "代维", "云服务", "云算力", "算力租赁",
+		"云资源", "云主机", "云存储", "专线", "宽带接入",
+	}
+)
+
+func isASCIIAlnumByte(b byte) bool {
+	return b < 128 && ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9'))
+}
+
+func hasASCIITokenCI(hayLow, tok string) bool {
+	pos := 0
+	tlen := len(tok)
+	hlen := len(hayLow)
+	for pos <= hlen-tlen {
+		rel := strings.Index(hayLow[pos:], tok)
+		if rel < 0 {
+			return false
+		}
+		idx := pos + rel
+		leftOK := idx == 0 || !isASCIIAlnumByte(hayLow[idx-1])
+		rightOK := idx+tlen == hlen || !isASCIIAlnumByte(hayLow[idx+tlen])
+		if leftOK && rightOK {
+			return true
+		}
+		pos = idx + 1
+	}
+	return false
+}
+
+func containsAnySubstr(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyASCIIToken(hayLow string, toks []string) bool {
+	for _, tok := range toks {
+		if hasASCIITokenCI(hayLow, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func deriveITSubcategoryTags(title string, itemNames, categories []string, procurementCategory string) []string {
+	if !slices.Contains(categories, "it_software") && !slices.Contains(categories, "security_weak_current") {
+		return nil
+	}
+	nItems := min(len(itemNames), 8)
+	hayRaw := strings.TrimSpace(strings.TrimSpace(title) + " " + strings.Join(itemNames[:nItems], " "))
+	if hayRaw == "" {
+		return nil
+	}
+	hayLow := strings.ToLower(hayRaw)
 	var tags []string
+	hasDevCue := containsAnySubstr(hayRaw, []string{"软件开发", "定制开发", "系统开发", "平台开发"})
+	isCOTS := (containsAnySubstr(hayLow, itPackagedSWCues) || containsAnyASCIIToken(hayLow, itPackagedSWASCII)) && !hasDevCue
+	if isCOTS || (procurementCategory == "goods" && strings.Contains(hayRaw, "软件") && !hasDevCue) {
+		tags = append(tags, "IT-商用成品软件")
+	}
+	if containsAnySubstr(hayLow, itCustomDevCues) || containsAnyASCIIToken(hayLow, itCustomDevASCII) {
+		tags = append(tags, "IT-软件开发")
+	}
+	if containsAnySubstr(hayLow, itHardwareCues) || containsAnyASCIIToken(hayLow, itHardwareASCII) {
+		tags = append(tags, "IT-硬件算力网络")
+	}
+	if containsAnySubstr(hayLow, itSICues) {
+		tags = append(tags, "IT-系统集成与机房")
+	}
+	if containsAnySubstr(hayLow, itSecOpsCues) {
+		tags = append(tags, "IT-安全与运维")
+	}
+	return tags
+}
+
+func (f publicFactFields) uniqueItemNamesForTags() []string {
+	var out []string
+	seen := make(map[string]bool, 8)
+	add := func(raw string) bool {
+		v := strings.TrimSpace(raw)
+		if v == "" || seen[v] {
+			return false
+		}
+		seen[v] = true
+		out = append(out, v)
+		return len(out) >= 8
+	}
+	for _, lot := range f.Lots {
+		for _, item := range lot.Items {
+			if add(item.Name.Value) {
+				return out
+			}
+		}
+		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners} {
+			for _, br := range brList {
+				for _, aitem := range br.AwardedItems {
+					if add(aitem.Name.Value) {
+						return out
+					}
+				}
+			}
+		}
+	}
+	if f.Contract != nil {
+		for _, citem := range f.Contract.Items {
+			if add(citem.Name.Value) {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func (f publicFactFields) semanticTags() []string {
+	tags := deriveITSubcategoryTags(f.Title.Value, f.uniqueItemNamesForTags(), f.categoryCodes(), f.effectiveProcurementCategory())
 	for _, st := range f.SemanticTags {
 		if t := strings.TrimSpace(st.Tag); t != "" {
 			tags = append(tags, t)

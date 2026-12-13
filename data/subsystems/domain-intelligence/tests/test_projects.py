@@ -2100,7 +2100,7 @@ def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(
 
     # 2. Reverse-linking: pending_buyer candidate BEFORE tender, AND pending_buyer award AFTER tender
     n_cand_pre = _mk(
-        award, "w17b2-rev-cand", ntype="candidate", drop_buyer=True, code="W17B2-REV-2026-01",
+        award, "w17b2-rev-cand", ntype="candidate", drop_buyer=True, code="W17B2-REV-2026-1001-01",
         title="某园区智慧管网二期工程评标结果候选人公示",
         pub_at="2026-10-08T08:00:00Z",
         lots=[{
@@ -2109,7 +2109,7 @@ def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(
         }],
     )
     n_tender_rev = _mk(
-        tender, "w17b2-rev-t", code="W17B2-REV-2026", buyer="某高新区管委会",
+        tender, "w17b2-rev-t", code="W17B2-REV-2026-1001", buyer="某高新区管委会",
         title="某园区智慧管网二期工程施工招标公告",
         pub_at="2026-10-01T08:00:00Z",
         lots=[{"lot_key": "seg:1", "name": {"value": "管网施工第一标段", "prov": prov}}],
@@ -2122,12 +2122,12 @@ def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(
     )
     # 3. Drifted buyer / whole-vs-lot same-source adoption (different buyer string but substring/high-dice + same code_base_norm)
     n_award_drift = _mk(
-        award, "w17b2-rev-drift", ntype="award", code="W17B2-REV-2026-01", buyer="某高新区管委会(基建办)",
+        award, "w17b2-rev-drift", ntype="award", code="W17B2-REV-2026-1001-01", buyer="某高新区管委会(基建办)",
         title="某园区智慧管网二期工程施工合同结果补充公告",
         pub_at="2026-10-18T08:00:00Z",
         lots=[{"lot_key": "1"}],
     )
-    p_rev = next(p for p in _projects(plane) if p["project_code"]["value"] == "W17B2-REV-2026")
+    p_rev = next(p for p in _projects(plane) if p["project_code"]["value"] == "W17B2-REV-2026-1001")
     assert set(p_rev["notice_ids"]) == {n_tender_rev["id"], n_cand_pre["id"], n_award_post["id"], n_award_drift["id"]}
     assert len(p_rev["lots"]) == 1
     assert p_rev["lots"][0]["candidates"][0]["bidder"]["name_raw"] == "中建某局集团有限公司"
@@ -2163,14 +2163,14 @@ def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(
 
     # 6. Classification / rights_tags provenance boundary: restricted notice sharing HE base code must NOT taint public pp_*
     _mk(
-        tender, "w17b2-isol-pub", code="W17B2-ISOL-2026", buyer="某公立医院",
+        tender, "w17b2-isol-pub", code="W17B2-ISOL-2026-1001", buyer="某公立医院",
         title="某公立医院CT设备采购招标公告", pub_at="2026-10-01T08:00:00Z",
     )
     f_rest = copy.deepcopy(list(award.facts))
     f_rest[0]["notice_type"] = "award"
     f_rest[0]["classification"] = "restricted"
     f_rest[0]["rights_tags"] = ["internal:secret"]
-    f_rest[0]["project_code"] = {"value": "W17B2-ISOL-2026-01", "prov": prov}
+    f_rest[0]["project_code"] = {"value": "W17B2-ISOL-2026-1001-01", "prov": prov}
     f_rest[0]["buyer"] = {"name_raw": "某公立医院(内控)", "prov": prov}
     f_rest[0]["title"] = {"value": "某公立医院CT设备采购结果公告", "prov": prov}
     rev_rest = dataclasses.replace(
@@ -2178,7 +2178,7 @@ def test_wave17b2_linking_lot_codes_candidate_merge_and_rebid_deadlines_real_pg(
         rights_tags=("internal:secret",), facts=tuple(f_rest),
     )
     _materialize(plane, rev_rest)
-    p_isol_pub = next(p for p in _projects(plane) if p["project_code"]["value"] == "W17B2-ISOL-2026")
+    p_isol_pub = next(p for p in _projects(plane) if p["project_code"]["value"] == "W17B2-ISOL-2026-1001")
     assert len(p_isol_pub["notice_ids"]) == 1
     assert p_isol_pub["classification"] == "public"
     assert p_isol_pub["rights_tags"] == [f"public:{src}"]

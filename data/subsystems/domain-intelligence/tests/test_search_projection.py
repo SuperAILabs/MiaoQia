@@ -3448,5 +3448,52 @@ def test_b23_pruning_active_amounts_and_stage_dup_failover_parity(plane):
     assert muts_fail[fi["id"]].get("is_content_dup") is False
 
 
+def test_e2_3_it_subcategory_tags_and_e2_2_eligibility_precision():
+    """E2.3 & E2.2: deterministic IT subcategory semantic_tags + Article 22 vs disqualification precision."""
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        derive_it_subcategory_tags,
+        extract_search_metadata_fields,
+        is_disqualification_reason_text,
+    )
+
+    # Disqualification precision parity with llm_verified & Go dataplane
+    assert is_disqualification_reason_text(
+        "在“信用中国”网站查询，无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录"
+    ) is False
+    assert is_disqualification_reason_text("须提供类似业绩合同，未提供者不得分") is False
+    assert is_disqualification_reason_text("资格审查不通过，未提供不分包声明") is True
+
+    # IT subcategories
+    assert "IT-商用成品软件" in derive_it_subcategory_tags("某单位WPS正版办公软件及达梦数据库采购项目", [], ["it_software"], "goods")
+    assert "IT-软件开发" in derive_it_subcategory_tags("某医院AI电子病历软件开发与信创改造项目", [], ["it_software"], "services")
+    assert "IT-硬件算力网络" in derive_it_subcategory_tags("某中心GPU服务器及交换机采购项目", [], ["it_software"], "goods")
+    assert "IT-系统集成与机房" in derive_it_subcategory_tags("某政务中心机房建设与视频监控系统集成", [], ["security_weak_current"], "works")
+    assert "IT-安全与运维" in derive_it_subcategory_tags("某厅网络安全等级保护测评及信息系统运维服务", [], ["it_software"], "services")
+    assert derive_it_subcategory_tags("某医院超声诊断仪采购项目", [], ["medical_equipment"], "goods") == []
+
+    meta = extract_search_metadata_fields({
+        "id": "ntc_01M89W00000000000000000099",
+        "notice_type": "tender",
+        "procurement_category": "goods",
+        "title": {"value": "某市政务大模型开发与GPU服务器集群及正版软件采购项目"},
+        "subject_categories": [{"category": {"code": "it_software"}}],
+        "semantic_tags": [{"tag": "接受联合体"}, {"tag": "IT-软件开发"}],
+        "lots": [{
+            "requirements": [
+                {"kind": "credit", "text": {"value": "无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录"}},
+                {"kind": "qualification", "text": {"value": "资格审查不通过，未提供不分包声明"}},
+            ],
+        }],
+    })
+    assert "IT-软件开发" in meta["semantic_tags"]
+    assert "IT-硬件算力网络" in meta["semantic_tags"]
+    assert "IT-商用成品软件" in meta["semantic_tags"]
+    assert "接受联合体" in meta["semantic_tags"]
+    assert meta["semantic_tags"].count("IT-软件开发") == 1
+    assert meta["requirements"] == [
+        "无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录",
+    ]
+
+
 
 

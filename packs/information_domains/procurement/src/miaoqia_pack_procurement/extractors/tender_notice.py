@@ -114,7 +114,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.12"
+    version = "0.5.13"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -524,8 +524,39 @@ class TenderNoticeExtractor:
 
     def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
         """资格要求章节中的“（n）类别：要求”条目。"""
-        start = next((b["index"] for b in doc.blocks if b["kind"] != "table" and "资格" in b.get("text", "")
-                      and SECTION.match(b.get("text", ""))), None)
+        _disq_hard = (
+            "资格审查不通过", "资格审查不合格", "资格后审不通过", "资格后审不合格",
+            "初步评审不通过", "初步评审不合格", "形式评审不通过", "形式评审不合格",
+            "响应性评审不通过", "符合性审查不通过", "被否决", "否决其投标", "否决其响应",
+            "否决投标原因", "废标原因", "无效标", "作废标处理", "未通过审查",
+            "未填报任何业绩", "未提供不分包声明", "未提供管理人员",
+        )
+        _disq_soft = ("否决", "废标", "不通过", "不合格", "淘汰")
+        _prospective = (
+            "无被列入", "不存在被列入", "政府采购法》第二十二条", "政府采购法第二十二条",
+            "须提供", "应提供", "应当提供", "不得分", "加分",
+        )
+        _disq_stop_heads = ("否决投标", "废标条件", "废标情况", "无效标情形")
+
+        def _is_disq(txt: str) -> bool:
+            s = (txt or "").strip()
+            if not s:
+                return False
+            if any(k in s for k in _disq_hard):
+                return True
+            return any(k in s for k in _disq_soft) and not any(k in s for k in _prospective)
+
+        start = next(
+            (
+                b["index"]
+                for b in doc.blocks
+                if b["kind"] != "table"
+                and "资格" in b.get("text", "")
+                and SECTION.match(b.get("text", ""))
+                and not any(k in b.get("text", "") for k in ("否决", "废标", "不通过", "不合格", "无效标", "淘汰"))
+            ),
+            None,
+        )
         if start is None:
             return []
         out = []
@@ -536,16 +567,23 @@ class TenderNoticeExtractor:
             text = b.get("text", "")
             if b["kind"] == "table" or SECTION.match(text):
                 break
+            if any(k in text.strip()[:24] for k in _disq_stop_heads):
+                break
             m = re.match(r"^[（(]\s*\d+\s*[）)]\s*([^：:]{2,10})[：:]", text)
             if not m:
                 idx += 1
                 continue
             label = m.group(1)
+            if _is_disq(label) or _is_disq(text):
+                idx += 1
+                continue
             kind = next((k for word, k in REQ_KINDS if word in label), "other")
             tail = text[m.end():].strip()
             if tail and not _EMPTY_REQ_TAIL_RE.fullmatch(tail):
-                out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
-                            "text": ctx.text(doc.block_span(b["index"]), confidence=0.9)})
+                sp = doc.block_span(b["index"])
+                if not _is_disq(sp.text):
+                    out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                                "text": ctx.text(sp, confidence=0.9)})
                 idx += 1
                 continue
             end_block = b["index"]
@@ -556,7 +594,9 @@ class TenderNoticeExtractor:
                 if nb["kind"] == "table" or SECTION.match(ntext) or _TOP_REQ_HEADING_RE.match(ntext):
                     break
                 nstripped = ntext.strip()
-                if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped):
+                if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
+                    break
+                if _is_disq(nstripped):
                     break
                 if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 8:
                     end_block = nb["index"]
@@ -565,8 +605,9 @@ class TenderNoticeExtractor:
                     break
             if end_block > b["index"]:
                 joined_span = doc.join_blocks(b["index"], end_block)
-                out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
-                            "text": ctx.text(joined_span, confidence=0.88)})
+                if not _is_disq(joined_span.text):
+                    out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                                "text": ctx.text(joined_span, confidence=0.88)})
                 idx = scan
             else:
                 idx += 1

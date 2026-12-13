@@ -316,6 +316,13 @@ org_clean:
   - {id: oc_125, raw: "湖州南太湖新区管理委员会", exp_clean: "湖州南太湖新区管理委员会", exp_key: "湖州南太湖新区管理委员会", exp_junk: false}
   - {id: oc_126, op: expand_aliases, raw: "浙大二院", exp_contains: ["浙江大学医学院附属第二医院", "浙大二院"]}
   - {id: oc_127, op: expand_aliases, raw: "深圳迈瑞", exp_contains: ["深圳迈瑞生物医疗电子股份有限公司", "迈瑞医疗", "深圳迈瑞"]}
+  - {id: oc_128, raw: "河南酬安建设工程有限公司 中标价：4988982元", exp_clean: "河南酬安建设工程有限公司", exp_key: "河南酬安建设工程有限公司", exp_junk: false}
+  - {id: oc_129, raw: "厦门仁铭工程顾问有限公司，资质等级：工程设计水利行业专业乙级", exp_clean: "厦门仁铭工程顾问有限公司", exp_key: "厦门仁铭工程顾问有限公司", exp_junk: false}
+  - {id: oc_130, raw: "00元", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_131, raw: "第1轮", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_132, raw: "技术标", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_133, raw: "评标总价（万元）", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_134, raw: "通过初评的投标人数量不足，招标失败", exp_clean: "", exp_key: "", exp_junk: true}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -387,3 +394,17 @@ taxonomy:
   - {id: tx_067, op: classify_title, title: "某某大学学术电子期刊数据库采购项目", expected: []}
   - {id: tx_068, op: classify_title, title: "某冷却塔水处理化学药剂采购", expected: []}
   - {id: tx_069, op: classify_title, title: "某项目EPC总承包工程监理招标公告", expected: ["consulting_design"]}
+  - {id: tx_070, op: classify_title, title: "上海科技大学硬X射线自由电子激光装置-束配和波荡器大功率电源的合同公告", expected: []}
+  - {id: tx_071, op: classify_title, title: "某大学化学化工学院400MHz核磁共振波谱仪采购项目", expected: ["education_research"]}
+  - {id: tx_072, op: classify_title, title: "某市人民医院常用医用耗材一批采购项目", expected: []}
+  - {id: tx_073, op: classify_title, title: "某人民医院国产医用试剂（第十三批）采购项目", expected: []}
+  - {id: tx_074, op: classify_title, title: "某医院4K关节镜手术系统及配套耗材采购项目", expected: ["medical_equipment"]}
+  - {id: tx_075, op: classify_title, title: "某省人民医院检验设备及配套试剂采购项目", expected: ["medical_equipment"]}
+  - {id: tx_076, op: classify_title, title: "某医学科学院附属医院串联质谱仪采购项目", expected: ["medical_equipment", "education_research"]}
+  - {id: tx_077, op: classify_title, title: "某中医医院新院区后勤家具设备及通用设备项目", expected: []}
+  - {id: tx_078, op: classify_title, title: "大连市工业和信息化局办公场所物业综合服务项目", expected: ["property_service"]}
+  - {id: tx_079, op: classify_title, title: "深圳市大数据资源管理中心坂田数据中心与梅林数据中心物业管理服务项目", expected: ["property_service"]}
+  - {id: tx_080, op: classify_title, title: "临湘市数据局2026年临湘市智慧政务中心食堂托管项目", expected: []}
+  - {id: tx_081, op: classify_title, title: "某大学2027年图书馆数据库资源采购项目-ACS等6个数据库", expected: []}
+  - {id: tx_082, op: classify_title, title: "四川农业大学2027年电子资源数据库服务项目", expected: []}
+  - {id: tx_083, op: classify_title, title: "罗田县第一中学迁建智慧校园建设项目招标公告", expected: []}

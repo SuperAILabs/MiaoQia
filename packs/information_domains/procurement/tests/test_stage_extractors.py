@@ -973,3 +973,102 @@ def test_wave18b_active_tender_deadlines_multilot_and_single_source():
     s_res, _ = _run_and_validate(TenderNoticeExtractor(), ss_doc)
     sfact = s_res.facts[0]
     assert sfact["single_source_supplier"]["name_raw"] == "深圳迈瑞生物医疗电子股份有限公司"
+
+
+def test_e2_2_tender_disqualification_isolation_and_art22_preservation():
+    """E2.2: isolate disqualification headings/clauses while preserving Article 22 credit clauses."""
+    doc = _doc(
+        "<h1>某医院医疗设备采购招标公告</h1>"
+        "<p>采购人：某市第一人民医院</p>"
+        "<p>二、申请人的资格要求</p>"
+        "<p>（1）信用要求：在“信用中国”网站查询，无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录</p>"
+        "<p>（2）否决投标：未按招标文件要求密封的投标文件将被否决</p>"
+        "<p>三、废标或否决投标情形</p>"
+        "<p>（1）不合格原因：未提供有效营业执照的资格审查不合格</p>"
+    )
+    res, _ = _run_and_validate(TenderNoticeExtractor(), doc)
+    reqs = [r["text"]["value"] for r in res.facts[0]["lots"][0]["requirements"]]
+    assert len(reqs) == 1
+    assert "第二十二条" in reqs[0]
+    assert all("否决" not in r and "不合格" not in r for r in reqs)
+
+
+def test_e2_4_amendment_changes_and_summary_real_dom():
+    """E2.4: cover table placeholder fallback, multi-block summary, reversed postpone phrasing, dated deadline labels, control-price fallback, and termination routing."""
+    # 1. Bare '更正内容：' label + table with '详见采购文件' in before/after cols -> fall back to label_col (ntc_01M9QCC71QCTNEMQRWJF2HNXEP)
+    d1 = _doc(
+        "<h1>某中学校园全域安防监控升级改造项目更正公告</h1>"
+        "<p>原公告的采购项目名称：某中学校园全域安防监控升级改造项目</p>"
+        "<p>二、更正信息</p>"
+        "<p>更正事项：采购公告、采购文件</p>"
+        "<p>更正内容：</p>"
+        "<table>"
+        "<tr><th>序号</th><th>更正项</th><th>更正前内容</th><th>更正后内容</th></tr>"
+        "<tr><td>1</td><td>谈判文件第三部分监控技术参数已调整；第五部分响应格式调整</td><td>详见采购文件</td><td>详见采购文件</td></tr>"
+        "</table>"
+    )
+    r1, _ = _run_and_validate(AmendmentNoticeExtractor(), d1)
+    a1 = r1.facts[0]["amendment"]
+    assert "监控技术参数" in a1["summary"]["value"]
+    assert a1["summary"]["value"] != "更正内容："
+    assert len(a1["changes"]) >= 1
+    assert "监控技术参数" in a1["changes"][0]["after"]["value"]
+
+    # 2. Multi-block summary + reversed '现更正一致为采购文件获取截止时间...' (ntc_01M9Q4N3PWA2ASFNTEYGNPAW5Y)
+    d2 = _doc(
+        "<h1>达孜区第五届年货节采购项目更正公告</h1>"
+        "<p>原公告的项目名称：达孜区第五届年货节采购项目</p>"
+        "<p>更正内容：</p>"
+        "<p>1、开标时间不变</p>"
+        "<p>2、因潜在投标人提出磋商文件中报名时间不一致，现更正一致为采购文件获取截止时间2026-12-13 23:59:59。</p>"
+        "<p>3、供应商须知表冲突部分以最新下载采购文件为准。</p>"
+        "<p>三、其他补充事宜：无</p>"
+    )
+    r2, _ = _run_and_validate(AmendmentNoticeExtractor(), d2)
+    f2 = r2.facts[0]
+    assert "供应商须知表冲突部分" in f2["amendment"]["summary"]["value"]
+    assert any(d["type"] == "doc_obtain_end" and d["at"]["value"] == "2026-12-13T15:59:59Z" for d in f2["lots"][0].get("deadlines", []))
+    assert len(f2["amendment"]["changes"]) >= 1
+
+    # 3. KV table '六、投标截止日期:' -> bid_submission deadline (ntc_01M9QB07087NNZ3QQ55FDF7F67)
+    d3 = _doc(
+        "<h1>莱阳市2026年住宅老旧电梯更新项目变更公告</h1>"
+        "<p>原项目名称：莱阳市2026年住宅老旧电梯更新项目</p>"
+        "<table>"
+        "<tr><td>一、项目名称:</td><td>莱阳市2026年住宅老旧电梯更新项目</td></tr>"
+        "<tr><td>六、投标截止日期:</td><td>2026年12月23日 09:00</td></tr>"
+        "</table>"
+    )
+    r3, _ = _run_and_validate(AmendmentNoticeExtractor(), d3)
+    f3 = r3.facts[0]
+    assert any(d["type"] == "bid_submission" and d["at"]["value"] == "2026-12-23T01:00:00Z" for d in f3["lots"][0].get("deadlines", []))
+    assert len(f3["amendment"]["changes"]) >= 1
+
+    # 4. Control price notices -> max_price + /max_price change (ntc_01M9QXGZ8E4V4JFZ47C44NN45Q & ntc_01M9N6S331FA1DZ6Z7Q2Q6FYAQ)
+    d4a = _doc(
+        "<h1>原保丽森厂房维修项目一期施工-最高限价公示</h1>"
+        "<table><tr><td>最高限价(元)：</td><td>5252856.800</td></tr></table>"
+    )
+    r4a, _ = _run_and_validate(AmendmentNoticeExtractor(), d4a)
+    assert r4a.facts[0]["max_price"]["value"] == "5252856.8"
+    assert any(ch["field_path"] == "/max_price" for ch in r4a.facts[0]["amendment"]["changes"])
+
+    d4b = _doc(
+        "<h1>南宁市供水改造工程招标控制价公示</h1>"
+        "<p>1.本项目的招标控制价为人民币陆佰叁拾叁万贰仟陆佰叁拾贰元肆角叁分</p>"
+        "<p>（¥6332632.43元）。</p>"
+    )
+    r4b, _ = _run_and_validate(AmendmentNoticeExtractor(), d4b)
+    assert r4b.facts[0]["max_price"]["value"] == "6332632.43"
+    assert any(ch["field_path"] == "/max_price" for ch in r4b.facts[0]["amendment"]["changes"])
+
+    # 5. Disguised termination under '更正公告' title routes to TerminationNoticeExtractor (ntc_01M9QN4NDKSX62Z9AZWK4E9TW3)
+    d5 = _doc(
+        "<h1>临汾市公安局采购项目的更正公告</h1>"
+        "<p>二、项目终止的原因</p>"
+        "<p>因采购计划有变，重新开展采购活动</p>"
+    )
+    assert AmendmentNoticeExtractor().applies(d5, {}) is False
+    assert TerminationNoticeExtractor().applies(d5, {}) is True
+    r5, _ = _run_and_validate(TerminationNoticeExtractor(), d5)
+    assert r5.facts[0]["notice_type"] == "termination"

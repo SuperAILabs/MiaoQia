@@ -758,6 +758,26 @@ _DISQUALIFICATION_REASON_RE = re.compile(
     r"|资格审查不(?:通过|合格)|初步评审不(?:通过|合格)|形式评审不通过"
     r"|否决(?:投标|原因)|被否决|废标|无效标|串标|围标|弄虚作假|低于成本价|报价超(?:过|出)"
 )
+_HARD_DISQUALIFICATION_CUES = (
+    "资格审查不通过", "资格审查不合格", "资格后审不通过", "资格后审不合格",
+    "初步评审不通过", "初步评审不合格", "形式评审不通过", "形式评审不合格",
+    "响应性评审不通过", "符合性审查不通过", "被否决", "否决其投标", "否决其响应",
+    "否决投标原因", "废标原因", "无效标", "作废标处理", "未通过审查",
+    "未填报任何业绩", "未提供不分包声明", "未提供管理人员",
+)
+_PROSPECTIVE_ELIGIBILITY_CUES = (
+    "无被列入", "不存在被列入", "政府采购法》第二十二条", "政府采购法第二十二条",
+    "须提供", "应提供", "应当提供", "不得分", "加分",
+)
+
+
+def is_disqualification_reason_text(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    s = value.strip()
+    if any(k in s for k in _HARD_DISQUALIFICATION_CUES):
+        return True
+    return bool(_DISQUALIFICATION_REASON_RE.search(s)) and not any(k in s for k in _PROSPECTIVE_ELIGIBILITY_CUES)
 _BRANCH_SUFFIX_STRIP_RE = re.compile(r"(公司|集团|院|所)(?:[（(]?[\u4e00-\u9fffA-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$")
 
 
@@ -936,6 +956,85 @@ def _is_org_brand_keyword(kw: str, org_names: tuple[str, ...]) -> bool:
     return kw.endswith(_ORG_KEYWORD_SUFFIXES)
 
 
+_IT_PACKAGED_SW_CUES = (
+    "办公软件", "正版软件", "版式软件", "操作系统", "数据库软件", "杀毒软件", "防病毒软件",
+    "安全软件", "商业软件", "cad软件", "软件许可", "软件授权", "正版化", "达梦", "人大金仓",
+    "南大通用", "高斯数据库", "麒麟", "统信", "中间件", "虚拟化软件", "备份软件", "软件采购",
+)
+_IT_PACKAGED_SW_ASCII = ("wps", "ofd", "uos", "oracle", "vmware", "adobe", "microsoft", "matlab", "autocad")
+_IT_CUSTOM_DEV_CUES = (
+    "软件开发", "定制开发", "系统开发", "应用开发", "平台开发", "研发服务", "升级改造",
+    "适配改造", "功能扩展", "信创改造", "管理系统", "信息系统", "管理平台", "服务平台",
+    "数据平台", "质控平台", "大模型", "智能体", "人工智能", "小程序", "电子病历",
+    "网站建设", "门户建设", "数据治理", "oa系统",
+)
+_IT_CUSTOM_DEV_ASCII = ("his", "pacs", "lis", "erp")
+_IT_HARDWARE_CUES = (
+    "服务器", "超融合", "交换机", "路由器", "负载均衡", "存储设备", "算力设备", "智算设备",
+    "集群设备", "超节点", "防火墙", "密码机", "堡垒机", "信创终端", "信创电脑",
+    "网络设备", "安全设备", "硬件设备", "硬件采购", "算力硬件", "全流量探针", "探针设备",
+    "光模块", "机柜",
+)
+_IT_HARDWARE_ASCII = ("gpu", "ups", "roce")
+_IT_SI_CUES = (
+    "系统集成", "信息系统集成", "集成服务", "弱电", "智能化", "机房建设", "数据中心",
+    "智慧校园", "智慧医院", "智慧政务", "智慧城市", "智慧园区", "智慧交通", "指挥中心",
+    "视频监控", "安防监控", "门禁系统", "一卡通", "拼接屏", "led显示屏",
+)
+_IT_SEC_OPS_CUES = (
+    "等保", "等级保护", "密评", "密码测评", "网络安全", "信息安全", "攻防", "态势感知",
+    "安全服务", "运维", "运行维护", "维保", "代维", "云服务", "云算力", "算力租赁",
+    "云资源", "云主机", "云存储", "专线", "宽带接入",
+)
+
+
+def _has_ascii_token_ci(hay_low: str, tok: str) -> bool:
+    pos = 0
+    tlen = len(tok)
+    hlen = len(hay_low)
+    while True:
+        idx = hay_low.find(tok, pos)
+        if idx < 0:
+            return False
+        left_ok = idx == 0 or not hay_low[idx - 1].isascii() or not hay_low[idx - 1].isalnum()
+        right_ok = idx + tlen == hlen or not hay_low[idx + tlen].isascii() or not hay_low[idx + tlen].isalnum()
+        if left_ok and right_ok:
+            return True
+        pos = idx + 1
+
+
+def derive_it_subcategory_tags(
+    title: str,
+    item_names: list[str] | tuple[str, ...] = (),
+    categories: list[str] | tuple[str, ...] = (),
+    procurement_category: str | None = None,
+) -> list[str]:
+    """Derive deterministic IT subcategory tags (COTS software, custom dev, hardware, SI, security/ops)."""
+    if "it_software" not in categories and "security_weak_current" not in categories:
+        return []
+    hay_raw = f"{title or ''} {' '.join(item_names[:8])}".strip()
+    if not hay_raw:
+        return []
+    hay_low = hay_raw.lower()
+    tags: list[str] = []
+    has_dev_cue = any(k in hay_raw for k in ("软件开发", "定制开发", "系统开发", "平台开发"))
+    is_cots = (
+        any(k in hay_low for k in _IT_PACKAGED_SW_CUES)
+        or any(_has_ascii_token_ci(hay_low, t) for t in _IT_PACKAGED_SW_ASCII)
+    ) and not has_dev_cue
+    if is_cots or (procurement_category == "goods" and "软件" in hay_raw and not has_dev_cue):
+        tags.append("IT-商用成品软件")
+    if any(k in hay_low for k in _IT_CUSTOM_DEV_CUES) or any(_has_ascii_token_ci(hay_low, t) for t in _IT_CUSTOM_DEV_ASCII):
+        tags.append("IT-软件开发")
+    if any(k in hay_low for k in _IT_HARDWARE_CUES) or any(_has_ascii_token_ci(hay_low, t) for t in _IT_HARDWARE_ASCII):
+        tags.append("IT-硬件算力网络")
+    if any(k in hay_low for k in _IT_SI_CUES):
+        tags.append("IT-系统集成与机房")
+    if any(k in hay_low for k in _IT_SEC_OPS_CUES):
+        tags.append("IT-安全与运维")
+    return tags
+
+
 def extract_search_metadata_fields(fact: dict) -> dict:
     """Extract cleaned structured search metadata from a notice or procurement_project fact.
 
@@ -1065,7 +1164,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             for req in lot.get("requirements") or []:
                 if isinstance(req, dict):
                     rtext = _text_value(req.get("text"))
-                    if rtext and _DISQUALIFICATION_REASON_RE.search(rtext):
+                    if rtext and is_disqualification_reason_text(rtext):
                         continue
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
                     if req.get("kind") == "authorization" and rtext:
@@ -1240,6 +1339,16 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         sk["keyword"].strip() for sk in (fact.get("search_keywords") or [])
         if isinstance(sk, dict) and isinstance(sk.get("keyword"), str) and sk["keyword"].strip()
     ]
+    merged_semantic_tags: list[str] = list(
+        derive_it_subcategory_tags(title_str, item_names, categories, norm_proc_cat)
+    )
+    seen_sem_tags: set[str] = set(merged_semantic_tags)
+    for st in (fact.get("semantic_tags") or []):
+        if isinstance(st, dict) and isinstance(st.get("tag"), str) and st["tag"].strip():
+            sv = st["tag"].strip()
+            if sv not in seen_sem_tags:
+                seen_sem_tags.add(sv)
+                merged_semantic_tags.append(sv)
     if not is_medical and "富士施乐" in brands and "富士" in brands:
         brands = [b for b in brands if b != "富士"]
 
@@ -1266,10 +1375,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     for key, values, f_cap, i_cap in (
         ("brands", brands, 1024, 512),
         ("search_keywords", search_kw_values, 1536, 128),
-        ("semantic_tags", [
-            st["tag"].strip() for st in (fact.get("semantic_tags") or [])
-            if isinstance(st, dict) and isinstance(st.get("tag"), str) and st["tag"].strip()
-        ], 512, 128),
+        ("semantic_tags", merged_semantic_tags, 512, 128),
         ("flexible_attributes", [
             f"{fa['key'].strip()}: {fa['value'].strip()}"
             for fa in (fact.get("flexible_attributes") or [])
