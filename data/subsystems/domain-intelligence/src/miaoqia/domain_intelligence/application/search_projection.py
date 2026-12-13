@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import lru_cache
+import json
 import re
 import time
 
@@ -22,7 +23,7 @@ from ..domain.award_lines import (
     extract_award_lines,
     resolve_cluster_line_activity,
 )
-from ..domain.clustering import elect_cluster_representatives, project_stage_rank
+from ..domain.clustering import project_stage_rank
 from ..domain.notice_projection import (
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
@@ -93,13 +94,14 @@ def _kind(object_type, fact_id):
     return kind
 
 
-def _sources(conn, fact):
+def _sources_from_closure(fact, closure_or_exc):
     if fact["classification"] != "public":
         return frozenset()
-    try:
-        closure = requirements.read(conn, fact)
-    except Unbound:
+    if isinstance(closure_or_exc, Unbound):
         return frozenset()
+    if isinstance(closure_or_exc, Exception):
+        raise closure_or_exc
+    closure = closure_or_exc
     # Pure public source input only. References and derivations with special tags
     # require a separately reviewed discovery contract.
     if closure.references or not 1 <= len(closure.sources) <= 64 or not closure.dependencies:
@@ -110,6 +112,29 @@ def _sources(conn, fact):
     if sorted(fact["rights_tags"]) != sorted(f"public:{source}" for source in sources):
         raise ProjectionUnavailable("fact metadata disagrees with its source closure")
     return sources
+
+
+def _sources(conn, fact):
+    if fact["classification"] != "public":
+        return frozenset()
+    try:
+        closure = requirements.read(conn, fact)
+    except Unbound:
+        return frozenset()
+    return _sources_from_closure(fact, closure)
+
+
+def _sources_batch(conn, facts, *, has_req_table: bool | None = None):
+    public_facts = [f for f in facts if f["classification"] == "public"]
+    closures = requirements.read_batch(conn, public_facts, has_table=has_req_table)
+    out = {}
+    for f in facts:
+        if f["classification"] != "public":
+            out[(f["id"], int(f["version"]))] = frozenset()
+        else:
+            key = (f["id"], int(f["version"]))
+            out[key] = _sources_from_closure(f, closures[key])
+    return out
 
 
 def _wrapped(fact, field, key="value"):
@@ -207,8 +232,50 @@ def _safe_float_cny(val: object) -> float | None:
     return float(dec.quantize(Decimal("0.01")))
 
 
+def _line_fact_with_defaults(fact: dict, cur_pub: object = None) -> dict:
+    if fact.get("notice_type") and fact.get("observed_at") and fact.get("recorded_at"):
+        return fact
+    fallback_ts = (
+        cur_pub.isoformat()
+        if isinstance(cur_pub, datetime)
+        else datetime(1970, 1, 1, tzinfo=timezone.utc).isoformat()
+    )
+    return {
+        **fact,
+        "notice_type": fact.get("notice_type") or "tender",
+        "observed_at": fact.get("observed_at") or fallback_ts,
+        "recorded_at": fact.get("recorded_at") or fallback_ts,
+    }
+
+
+def _cluster_stage_from_award_lines(rows: list[dict], approved_sources: frozenset[str]) -> str | None:
+    best_stage: str | None = None
+    best_rank = 0
+    for r in rows:
+        sid = str(r.get("source_id") or "")
+        if sid and sid not in approved_sources:
+            continue
+        for cand in (r.get("project_stage"), _STAGE_FROM_NOTICE_TYPE.get(str(r.get("notice_type") or "").strip(), "announced")):
+            if isinstance(cand, str) and (rk := project_stage_rank(cand)) > best_rank:
+                best_rank = rk
+                best_stage = cand
+    return best_stage
+
+
+_STAGE_FROM_NOTICE_TYPE = {
+    "contract": "contracted",
+    "award": "awarded",
+    "candidate": "candidate_published",
+    "amendment": "amended",
+    "clarification": "amended",
+    "termination": "terminated",
+    "failure": "terminated",
+    "intent": "intent",
+}
+
+
 def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: list[dict]) -> dict:
-    """Build dedup_roles, winner_entries, buyer_entities, buyers, and brand_entries from Two-Grain lines."""
+    """Build dedup_roles, active_*_cny totals, and active-only nested entries from Two-Grain lines."""
     roles: list[str] = []
     if any(bool(r.get("is_project_active")) for r in fact_lines):
         roles.append("cluster_rep")
@@ -218,11 +285,44 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
         roles.append("budget_active")
     out: dict = {"dedup_roles": sorted(roles)}
 
-    # Precompute lot-level budget / max_price split evenly across winning lines in each lot
-    # so multi-winner awards never double-count lot budgets on winner_entries.
+    # Root-level active non-double-counted amounts for partially superseded multi-lot notices (Step 2 P1-2).
+    act_aw_vals = [
+        Decimal(str(r["pro_rata_amount_cny"]))
+        for r in fact_lines
+        if bool(r.get("is_project_active")) and r.get("stage") in ("award", "contract") and r.get("pro_rata_amount_cny") is not None
+    ]
+    if act_aw_vals and (fv := _safe_float_cny(sum(act_aw_vals, Decimal(0)))) is not None:
+        out["active_award_amount_cny"] = fv
+
+    act_eff_vals = [
+        Decimal(str(r["effective_amount_cny"]))
+        for r in fact_lines
+        if bool(r.get("is_project_active")) and r.get("effective_amount_cny") is not None
+    ]
+    if act_eff_vals and (fv := _safe_float_cny(sum(act_eff_vals, Decimal(0)))) is not None:
+        out["active_effective_amount_cny"] = fv
+
+    act_bud_vals = [
+        Decimal(str(r["budget_cny"]))
+        for r in fact_lines
+        if bool(r.get("is_budget_active")) and r.get("budget_cny") is not None
+    ]
+    if act_bud_vals and (fv := _safe_float_cny(sum(act_bud_vals, Decimal(0)))) is not None:
+        out["active_budget_cny"] = fv
+
+    act_mp_vals = [
+        Decimal(str(r["max_price_cny"]))
+        for r in fact_lines
+        if bool(r.get("is_budget_active")) and r.get("max_price_cny") is not None
+    ]
+    if act_mp_vals and (fv := _safe_float_cny(sum(act_mp_vals, Decimal(0)))) is not None:
+        out["active_max_price_cny"] = fv
+
+    # Prune dead winner rows: only project-active or stage-active winners are ever queried in OpenSearch.
     raw_winner_rows = [
         r for r in fact_lines
-        if r.get("stage") in ("award", "contract")
+        if (bool(r.get("is_project_active")) or bool(r.get("is_stage_active")))
+        and r.get("stage") in ("award", "contract")
         and r.get("winner_role") in ("winner", "consortium_member", "supplier")
         and isinstance(r.get("winner_name"), str)
         and r["winner_name"].strip()
@@ -295,7 +395,7 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
     if winner_entries:
         out["winner_entries"] = winner_entries
 
-    # Buyer entities: collect ordered distinct buyers (capped at 16) and split non-duplicating lot sums 1/K per activity group.
+    # Buyer entities: collect ordered distinct buyers (capped at 16) and split non-duplicating lot sums 1/K per ACTIVE activity group.
     buyer_pairs: list[tuple[str, str | None]] = []
     seen_buyers: set[str] = set()
     for r in fact_lines:
@@ -328,12 +428,12 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
         k_buyers = len(buyer_pairs)
         grouped_lines: dict[tuple[bool, bool, bool], list[dict]] = {}
         for r in fact_lines:
-            gkey = (
-                bool(r.get("is_project_active")),
-                bool(r.get("is_stage_active")),
-                bool(r.get("is_budget_active")),
-            )
-            grouped_lines.setdefault(gkey, []).append(r)
+            pa = bool(r.get("is_project_active"))
+            sa = bool(r.get("is_stage_active"))
+            ba = bool(r.get("is_budget_active"))
+            if not (pa or sa or ba):
+                continue
+            grouped_lines.setdefault((pa, sa, ba), []).append(r)
         ordered_groups = sorted(
             grouped_lines.items(),
             key=lambda kv: (not kv[0][0], not kv[0][1], not kv[0][2]),
@@ -378,20 +478,19 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
         if buyer_entities:
             out["buyer_entities"] = buyer_entities
 
-    # Brand entries: aggregate dom_award_brand_lines by (brand, attribution_basis, is_project_active, is_stage_active, is_budget_active)
+    # Brand entries: aggregate ONLY active dom_award_brand_lines (prune dead inactive rows from Lucene).
     brand_groups: dict[tuple[str, str, bool, bool, bool], dict[str, Decimal]] = {}
     for br in fact_brand_lines:
+        pa = bool(br.get("is_project_active"))
+        sa = bool(br.get("is_stage_active"))
+        ba = bool(br.get("is_budget_active"))
+        if not (pa or sa or ba):
+            continue
         b_name = str(br.get("brand") or "").strip()[:256]
         if not b_name:
             continue
         basis = str(br.get("attribution_basis") or "equal_split")
-        bkey = (
-            b_name,
-            basis,
-            bool(br.get("is_project_active")),
-            bool(br.get("is_stage_active")),
-            bool(br.get("is_budget_active")),
-        )
+        bkey = (b_name, basis, pa, sa, ba)
         acc = brand_groups.setdefault(bkey, {})
         for fld in ("budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny", "candidate_rank1_amount_cny"):
             if br.get(fld) is not None:
@@ -725,6 +824,23 @@ class Projection:
     def _prepare(self, conn, rows, deadline, *, trigger=None):
         versions, candidates = {}, []
         notice_ids = []
+        reg = (
+            conn.execute(text("""
+                SELECT
+                    to_regclass('public.dom_version_requirements') IS NOT NULL AS has_req,
+                    to_regclass('public.dom_project_cluster_members') IS NOT NULL AS has_clusters,
+                    to_regclass('public.dom_award_lines') IS NOT NULL AS has_al,
+                    to_regclass('public.dom_award_brand_lines') IS NOT NULL AS has_abl,
+                    to_regclass('public.dom_proc_notices_current') IS NOT NULL AS has_curr,
+                    to_regclass('public.dom_notice_link_resolutions') IS NOT NULL AS has_res
+            """)).mappings().one()
+            if rows else {
+                "has_req": False, "has_clusters": False, "has_al": False,
+                "has_abl": False, "has_curr": False, "has_res": False,
+            }
+        )
+        facts_in_page = []
+        kinds_in_page = []
         for row in rows:
             fact = row["content"]
             fact_id, version = row["id"], row["current_version"]
@@ -732,101 +848,180 @@ class Projection:
                 raise ProjectionUnavailable("fixed fact identity mismatch")
             kind = _kind(row["object_type"], fact_id)
             versions[fact_id] = version
-            try:
-                sources = _sources(conn, fact)
-            except ProvenanceIntegrityError as exc:
-                raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
-            candidates.append((fact, kind, sources))
+            facts_in_page.append(fact)
+            kinds_in_page.append(kind)
             if kind == "notice":
                 notice_ids.append(fact_id)
 
-        cluster_id_by_fact: dict[str, str] = {}
-        members_by_cluster: dict[str, list[dict]] = {}
-        cluster_sources: set[str] = set()
-        if notice_ids and conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
-            cluster_rows = conn.execute(
-                text("""
-                    WITH target_clusters AS (
-                        SELECT DISTINCT cluster_id
-                        FROM dom_project_cluster_members
+        try:
+            sources_by_key = _sources_batch(conn, facts_in_page, has_req_table=bool(reg["has_req"]))
+        except ProvenanceIntegrityError as exc:
+            raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
+        for fact, kind in zip(facts_in_page, kinds_in_page):
+            candidates.append((fact, kind, sources_by_key[(fact["id"], int(fact["version"]))]))
+
+        # Prefetch dom_search_projection + dom_proc_notices_current in 1 round-trip each.
+        old_proj_by_fid: dict[str, dict] = {}
+        curr_by_fid: dict[str, dict] = {}
+        resolved_project_by_fid: dict[str, dict] = {}
+        proj_sources_all: set[str] = set()
+        if facts_in_page:
+            all_fids = [f["id"] for f in facts_in_page]
+            for pr in conn.execute(
+                text("SELECT fact_id, public_version, revision, digest, source_ids, chunk_slots FROM dom_search_projection WHERE fact_id = ANY(:fids)"),
+                {"fids": all_fids},
+            ).mappings().all():
+                old_proj_by_fid[str(pr["fact_id"])] = dict(pr)
+
+        if notice_ids:
+            if reg["has_curr"]:
+                for cr in conn.execute(
+                    text("""
+                        SELECT fact_id, project_id, published_at, published_at_source, published_at_estimated, first_observed_at
+                        FROM dom_proc_notices_current
                         WHERE fact_id = ANY(:fids)
+                    """),
+                    {"fids": notice_ids},
+                ).mappings().all():
+                    curr_by_fid[str(cr["fact_id"])] = dict(cr)
+
+            # Batch-resolve linked procurement_project_ids and project metadata/deadlines.
+            res_join = (
+                "LEFT JOIN LATERAL ("
+                "  SELECT r.project_id FROM dom_notice_link_resolutions r "
+                "  WHERE r.notice_id = req.fid AND r.notice_version = req.ver AND r.status = 'confirmed' "
+                "  ORDER BY r.recorded_at DESC LIMIT 1"
+                ") res ON true"
+                if reg["has_res"] else "LEFT JOIN (SELECT CAST(NULL AS text) AS project_id) res ON true"
+            )
+            ntc_pairs = [(f["id"], int(f["version"])) for f, kind, srcs in candidates if kind == "notice" and srcs]
+            pid_by_nid: dict[str, str] = {}
+            if ntc_pairs:
+                for lr in conn.execute(
+                    text(f"""
+                        SELECT req.fid,
+                               COALESCE(res.project_id, lnk.project_id) AS project_id
+                        FROM unnest(CAST(:fids AS text[]), CAST(:vers AS integer[])) AS req(fid, ver)
+                        {res_join}
+                        LEFT JOIN LATERAL (
+                            SELECT l.project_id FROM dom_notice_links l
+                            WHERE l.notice_id = req.fid AND l.notice_version = req.ver AND l.status = 'confirmed'
+                            LIMIT 1
+                        ) lnk ON true
+                    """),
+                    {"fids": [p[0] for p in ntc_pairs], "vers": [p[1] for p in ntc_pairs]},
+                ).all():
+                    nid_k = str(lr[0])
+                    pid_val = lr[1] or (curr_by_fid.get(nid_k) or {}).get("project_id")
+                    if isinstance(pid_val, str) and pid_val:
+                        pid_by_nid[nid_k] = pid_val
+
+            distinct_pids = sorted(set(pid_by_nid.values()))
+            pp_by_pid: dict[str, tuple[dict, frozenset[str]]] = {}
+            if distinct_pids:
+                pp_rows = conn.execute(
+                    text("""
+                        SELECT f.id, v.content
+                        FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.id = ANY(:pids)
+                    """),
+                    {"pids": distinct_pids},
+                ).all()
+                valid_pp_docs = [
+                    (str(pid), content)
+                    for pid, content in pp_rows
+                    if isinstance(content, dict) and not has_junk_project_code(content)
+                ]
+                if valid_pp_docs:
+                    pp_closures = requirements.read_batch(
+                        conn, [doc for _, doc in valid_pp_docs], has_table=bool(reg["has_req"])
                     )
-                    SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
-                           k.notice_type, k.completeness_score, k.source_tier,
-                           k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
-                           k.subproject_token, k.code_norm,
-                           dv.content->'title'->>'value' AS member_title,
-                           dv.content->'acceptance'->>'result' AS acceptance_result,
-                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
-                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
-                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
-                           COALESCE(cur.award_amount_cny, cur.budget_cny) AS effective_amount_cny
-                    FROM target_clusters tc
-                    JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
-                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
-                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
-                    JOIN dom_facts df ON df.id = m.fact_id
-                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-                    WHERE dv.content->>'classification' = 'public'
-                      AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
-                """),
-                {"fids": notice_ids},
-            ).mappings().all()
-            target_set = set(notice_ids)
-            for cr in cluster_rows:
-                rec = dict(cr)
-                rec["project_stage"] = derive_fallback_project_stage({
-                    "notice_type": rec.get("notice_type"),
-                    "title": {"value": rec.get("member_title") or ""},
-                    "acceptance": {"result": rec.pop("acceptance_result", None)},
-                })
-                cid = rec["cluster_id"]
-                members_by_cluster.setdefault(cid, []).append(rec)
-                if rec["fact_id"] in target_set:
-                    cluster_id_by_fact[rec["fact_id"]] = cid
-                if isinstance(rec.get("source_id"), str) and rec["source_id"]:
-                    cluster_sources.add(rec["source_id"])
+                    non_term_refs: list[tuple[str, str, int]] = []
+                    for pid, doc in valid_pp_docs:
+                        key = (doc["id"], int(doc["version"]))
+                        try:
+                            p_srcs = _sources_from_closure(doc, pp_closures[key])
+                        except ProvenanceIntegrityError:
+                            continue
+                        if not p_srcs:
+                            continue
+                        pp_by_pid[pid] = (doc, p_srcs)
+                        proj_sources_all |= p_srcs
+                        stage_val = doc.get("stage")
+                        if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
+                            for ref in doc.get("notice_refs") or ():
+                                if isinstance(ref, dict) and isinstance(ref.get("id"), str) and isinstance(ref.get("version"), int):
+                                    non_term_refs.append((pid, ref["id"], ref["version"]))
+
+                    member_contents_by_pid: dict[str, list[dict]] = {}
+                    if non_term_refs:
+                        uniq_m_pairs = sorted({(fid_r, ver_r) for _, fid_r, ver_r in non_term_refs})
+                        mv_rows = conn.execute(
+                            text("""
+                                SELECT req.fid, req.ver, v.content
+                                FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
+                                JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
+                            """),
+                            {"mids": [p[0] for p in uniq_m_pairs], "mvers": [p[1] for p in uniq_m_pairs]},
+                        ).all()
+                        mv_map = {(str(fid_m), int(ver_m)): cnt for fid_m, ver_m, cnt in mv_rows if isinstance(cnt, dict)}
+                        for pid, fid_r, ver_r in non_term_refs:
+                            if (fid_r, ver_r) in mv_map:
+                                member_contents_by_pid.setdefault(pid, []).append(mv_map[(fid_r, ver_r)])
+
+                    for pid, (doc, p_srcs) in pp_by_pid.items():
+                        meta = {"project_id": pid, "project_group_key": pid, "_proj_sources": p_srcs}
+                        stage_val = doc.get("stage")
+                        if isinstance(stage_val, str) and stage_val:
+                            meta["project_stage"] = stage_val
+                        p_nids = doc.get("notice_ids")
+                        meta["project_notice_count"] = max(1, len(p_nids) if isinstance(p_nids, list) else 1)
+                        if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
+                            m_contents = member_contents_by_pid.get(pid) or ()
+                            if m_contents:
+                                for ts_key, ts_val in derive_project_effective_deadlines(stage_val, m_contents).items():
+                                    meta[f"_effective_{ts_key}"] = ts_val
+                        resolved_project_by_fid[pid] = meta
+                for nid_k, pid_v in list(pid_by_nid.items()):
+                    if pid_v in resolved_project_by_fid:
+                        resolved_project_by_fid[nid_k] = resolved_project_by_fid[pid_v]
 
         al_by_fact: dict[str, list[dict]] = {}
         al_by_cluster: dict[str, list[dict]] = {}
         abl_by_fact: dict[str, list[dict]] = {}
         al_sources: set[str] = set()
-        if notice_ids:
-            has_al = conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
-            if has_al:
-                seed_cids = sorted(set(cluster_id_by_fact.values()))
-                al_rows = conn.execute(
-                    text("""
-                        WITH seed_clusters AS (
-                            SELECT DISTINCT cluster_id
-                            FROM dom_award_lines
-                            WHERE fact_id = ANY(:fids)
-                               OR (cardinality(CAST(:cids AS text[])) > 0 AND cluster_id = ANY(:cids))
-                        )
-                        SELECT al.line_id, al.fact_id, al.fact_version, al.source_id, al.notice_type,
-                               al.project_id, al.cluster_id, al.is_content_dup, al.lot_key_norm, al.lot_name,
-                               al.stage, al.stage_rank, al.is_stage_active, al.is_project_active, al.is_budget_active,
-                               al.superseded_by_line_id, al.superseded_reason,
-                               al.buyer_name, al.buyer_org_id, al.buyer_names, al.buyer_org_ids,
-                               al.winner_name, al.winner_org_id, al.winner_role, al.candidate_rank,
-                               al.consortium_size, al.is_lead,
-                               al.budget_cny, al.max_price_cny, al.lot_amount_cny, al.full_lot_award_cny,
-                               al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
-                               al.published_at
-                        FROM dom_award_lines al
-                        JOIN seed_clusters sc ON sc.cluster_id = al.cluster_id
-                    """),
-                    {"fids": notice_ids, "cids": seed_cids},
-                ).mappings().all()
-                for ar in al_rows:
-                    d = dict(ar)
-                    al_by_fact.setdefault(str(d["fact_id"]), []).append(d)
-                    if d.get("cluster_id"):
-                        al_by_cluster.setdefault(str(d["cluster_id"]), []).append(d)
-                    if isinstance(d.get("source_id"), str) and d["source_id"]:
-                        al_sources.add(d["source_id"])
-            has_abl = conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None
-            if has_abl:
+        if notice_ids and reg["has_al"]:
+            al_rows = conn.execute(
+                text("""
+                    WITH seed_clusters AS (
+                        SELECT DISTINCT cluster_id
+                        FROM dom_award_lines
+                        WHERE fact_id = ANY(:fids)
+                    )
+                    SELECT al.line_id, al.fact_id, al.fact_version, al.source_id, al.notice_type,
+                           al.project_id, al.cluster_id, al.is_content_dup, al.lot_key_norm, al.lot_name,
+                           al.stage, al.stage_rank, al.is_stage_active, al.is_project_active, al.is_budget_active,
+                           al.superseded_by_line_id, al.superseded_reason,
+                           al.buyer_name, al.buyer_org_id, al.buyer_names, al.buyer_org_ids,
+                           al.winner_name, al.winner_org_id, al.winner_role, al.candidate_rank,
+                           al.consortium_size, al.is_lead, al.project_stage,
+                           al.budget_cny, al.max_price_cny, al.lot_amount_cny, al.full_lot_award_cny,
+                           al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
+                           al.published_at
+                    FROM dom_award_lines al
+                    JOIN seed_clusters sc ON sc.cluster_id = al.cluster_id
+                """),
+                {"fids": notice_ids},
+            ).mappings().all()
+            for ar in al_rows:
+                d = dict(ar)
+                al_by_fact.setdefault(str(d["fact_id"]), []).append(d)
+                if d.get("cluster_id"):
+                    al_by_cluster.setdefault(str(d["cluster_id"]), []).append(d)
+                if isinstance(d.get("source_id"), str) and d["source_id"]:
+                    al_sources.add(d["source_id"])
+            if reg["has_abl"]:
                 abl_rows = conn.execute(
                     text("""
                         SELECT line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
@@ -843,7 +1038,58 @@ class Projection:
                     d = dict(abr)
                     abl_by_fact.setdefault(str(d["fact_id"]), []).append(d)
 
-        source_ids = frozenset().union(*(groups for _, _, groups in candidates)) | frozenset(cluster_sources) | frozenset(al_sources)
+        # Only query dom_project_cluster_members for synthetic fixtures lacking dom_award_lines rows.
+        fallback_fids = [
+            fid for fid in notice_ids
+            if not (al_by_fact.get(fid) and all(int(r.get("fact_version") or 0) == int(versions[fid]) for r in al_by_fact[fid]))
+        ]
+        fb_cluster_id_by_fact: dict[str, str] = {}
+        fb_members_by_cluster: dict[str, list[dict]] = {}
+        fb_sources: set[str] = set()
+        if fallback_fids and reg["has_clusters"]:
+            fb_curr_join = (
+                "LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id"
+                if reg["has_curr"] else ""
+            )
+            fb_curr_cols = (
+                "cur.published_at AS cur_published_at, cur.first_observed_at AS cur_first_observed_at, cur.project_stage AS cur_project_stage"
+                if reg["has_curr"] else "NULL::timestamptz AS cur_published_at, NULL::timestamptz AS cur_first_observed_at, NULL::text AS cur_project_stage"
+            )
+            fb_rows = conn.execute(
+                text(f"""
+                    WITH target_clusters AS (
+                        SELECT DISTINCT cluster_id
+                        FROM dom_project_cluster_members
+                        WHERE fact_id = ANY(:fids)
+                    )
+                    SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
+                           dv.content, {fb_curr_cols}
+                    FROM target_clusters tc
+                    JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
+                    JOIN dom_facts df ON df.id = m.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    {fb_curr_join}
+                    WHERE dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
+                """),
+                {"fids": fallback_fids},
+            ).mappings().all()
+            fb_set = set(fallback_fids)
+            for cr in fb_rows:
+                rec = dict(cr)
+                cid = str(rec["cluster_id"])
+                fb_members_by_cluster.setdefault(cid, []).append(rec)
+                if str(rec["fact_id"]) in fb_set:
+                    fb_cluster_id_by_fact[str(rec["fact_id"])] = cid
+                if isinstance(rec.get("source_id"), str) and rec["source_id"]:
+                    fb_sources.add(rec["source_id"])
+
+        source_ids = (
+            frozenset().union(*(groups for _, _, groups in candidates))
+            | frozenset(al_sources)
+            | frozenset(fb_sources)
+            | frozenset(proj_sources_all)
+        )
         if trigger is not None:
             source_id, previous = trigger
             source_ids |= {source_id}
@@ -856,46 +1102,52 @@ class Projection:
         mutations, revisions = [], {}
         approved = decision.approved if decision is not None else frozenset()
         recomputed_clusters_cache: dict[str, list[dict]] = {}
+        fallback_resolved_cache: dict[str, tuple[list[dict], list[dict], str | None]] = {}
+        projection_upserts: list[tuple[str, int, int, str, list[str], int]] = []
+
         for fact, kind, sources in candidates:
-            live = bool(sources and sources <= decision.approved)
-            cid = cluster_id_by_fact.get(fact["id"]) if live and kind == "notice" else None
-            c_info = (cid, members_by_cluster[cid]) if cid and cid in members_by_cluster else None
+            fid = fact["id"]
+            live = bool(sources and sources <= approved)
+            old = old_proj_by_fid.get(fid)
+            if not live and old is None:
+                continue
+
+            cur_notice = curr_by_fid.get(fid)
+            proj_meta = None
             award_lines_pair = None
+            cluster_state = None  # (cluster_id, is_cluster_rep, is_content_dup, cluster_stage)
+
             if live and kind == "notice":
-                fid = fact["id"]
+                raw_pm = resolved_project_by_fid.get(fid)
+                if raw_pm and raw_pm["_proj_sources"] <= approved:
+                    proj_meta = {k: v for k, v in raw_pm.items() if k != "_proj_sources"}
+
                 persisted_fl = al_by_fact.get(fid)
                 if persisted_fl and all(int(r.get("fact_version") or 0) == int(fact["version"]) for r in persisted_fl):
-                    al_cid = str(persisted_fl[0].get("cluster_id") or cid or fid)
+                    al_cid = str(persisted_fl[0].get("cluster_id") or fid)
                     cluster_lines = al_by_cluster.get(al_cid, persisted_fl)
-                    elected_by_fact = (
-                        elect_cluster_representatives(members_by_cluster[cid], approved).get("by_fact") or {}
-                        if cid and cid in members_by_cluster
-                        else {}
-                    )
                     needs_recompute = any(
-                        ((str(r.get("source_id") or "") not in approved) != (r.get("superseded_reason") == "source_excluded"))
-                        or (
-                            str(r["fact_id"]) in elected_by_fact
-                            and bool(r.get("is_content_dup")) != bool(elected_by_fact[str(r["fact_id"])]["is_content_dup"])
-                        )
+                        (str(r.get("source_id") or "") not in approved) != (r.get("superseded_reason") == "source_excluded")
                         for r in cluster_lines
                     )
                     if needs_recompute:
                         resolved_cl = recomputed_clusters_cache.get(al_cid)
                         if resolved_cl is None:
-                            work_lines = [dict(r) for r in cluster_lines]
-                            for r in work_lines:
-                                if str(r["fact_id"]) in elected_by_fact:
-                                    r["is_content_dup"] = bool(elected_by_fact[str(r["fact_id"])]["is_content_dup"])
                             unapproved_in_cl = {
                                 str(r.get("source_id") or "")
-                                for r in work_lines
+                                for r in cluster_lines
                                 if str(r.get("source_id") or "") not in approved
                             }
-                            resolved_cl = resolve_cluster_line_activity(work_lines, excluded_sources=unapproved_in_cl)
+                            resolved_cl = resolve_cluster_line_activity(
+                                [dict(r) for r in cluster_lines],
+                                excluded_sources=unapproved_in_cl,
+                            )
                             recomputed_clusters_cache[al_cid] = resolved_cl
                         fact_lines = [r for r in resolved_cl if str(r["fact_id"]) == fid]
                         flags_by_lot: dict[str, tuple[bool, bool, bool]] = {}
+                        fact_sa = any(bool(r.get("is_stage_active")) for r in fact_lines)
+                        fact_pa = any(bool(r.get("is_project_active")) for r in fact_lines)
+                        fact_ba = any(bool(r.get("is_budget_active")) for r in fact_lines)
                         for r in fact_lines:
                             lk = str(r.get("lot_key_norm") or "1")
                             prev_f = flags_by_lot.get(lk, (False, False, False))
@@ -908,126 +1160,179 @@ class Projection:
                         for br in abl_by_fact.get(fid, ()):
                             nbr = dict(br)
                             lk = str(nbr.get("lot_key_norm") or "1")
-                            sa, pa, ba = flags_by_lot.get(lk, (False, False, False))
+                            sa, pa, ba = flags_by_lot.get(
+                                lk,
+                                (fact_sa, fact_pa, fact_ba) if (lk == "1" or lk.startswith("1::")) else (False, False, False),
+                            )
                             nbr["is_stage_active"] = sa
                             nbr["is_project_active"] = pa
                             nbr["is_budget_active"] = ba
                             fact_brand_lines.append(nbr)
+                        c_stage = _cluster_stage_from_award_lines(resolved_cl, approved)
                     else:
                         fact_lines = persisted_fl
                         fact_brand_lines = list(abl_by_fact.get(fid, ()))
+                        c_stage = _cluster_stage_from_award_lines(cluster_lines, approved)
+
+                    is_rep = any(bool(r.get("is_project_active")) for r in fact_lines)
+                    is_dup = bool(fact_lines) and all(r.get("superseded_reason") == "content_dup" for r in fact_lines)
+                    cluster_state = (
+                        al_cid if al_cid.startswith("pcl_") else None,
+                        is_rep,
+                        is_dup,
+                        c_stage,
+                    )
                     award_lines_pair = (fact_lines, fact_brand_lines)
-            projected = self._record(
-                conn, fact, kind, sources, live, deadline,
-                approved_sources=approved, cluster_info=c_info, award_lines_info=award_lines_pair,
+                elif (fb_cid := fb_cluster_id_by_fact.get(fid)) and fb_cid in fb_members_by_cluster:
+                    cached = fallback_resolved_cache.get(fb_cid)
+                    if cached is None:
+                        raw_cl: list[dict] = []
+                        raw_br_by_fid: dict[str, list[dict]] = {}
+                        unapproved_fb: set[str] = set()
+                        for mr in fb_members_by_cluster[fb_cid]:
+                            m_fid = str(mr["fact_id"])
+                            m_src = str(mr["source_id"])
+                            if m_src not in approved:
+                                unapproved_fb.add(m_src)
+                            m_doc = mr["content"]
+                            m_line_fact = _line_fact_with_defaults(m_doc, mr.get("cur_published_at"))
+                            m_lines = extract_award_lines(
+                                m_line_fact,
+                                source_id=m_src,
+                                cluster_id=fb_cid,
+                                project_id=None,
+                                project_stage=mr.get("cur_project_stage") or derive_fallback_project_stage(m_doc),
+                                is_content_dup=bool(mr.get("is_content_dup", False)),
+                                first_observed_at=mr.get("cur_first_observed_at"),
+                                published_at_override=mr.get("cur_published_at"),
+                            )
+                            raw_cl.extend(m_lines)
+                            raw_br_by_fid[m_fid] = extract_award_brand_lines(
+                                m_line_fact,
+                                source_id=m_src,
+                                cluster_id=fb_cid,
+                                project_id=None,
+                                is_content_dup=bool(mr.get("is_content_dup", False)),
+                                outcome_rows=m_lines,
+                                first_observed_at=mr.get("cur_first_observed_at"),
+                                published_at_override=mr.get("cur_published_at"),
+                            )
+                        res_cl = resolve_cluster_line_activity(raw_cl, excluded_sources=unapproved_fb)
+                        fb_stage = _cluster_stage_from_award_lines(res_cl, approved)
+                        all_fb_brands = [br for brs in raw_br_by_fid.values() for br in brs]
+                        cached = (res_cl, all_fb_brands, fb_stage)
+                        fallback_resolved_cache[fb_cid] = cached
+                    res_cl, all_fb_brands, fb_stage = cached
+                    fact_lines = [r for r in res_cl if str(r["fact_id"]) == fid]
+                    fact_sa = any(bool(r.get("is_stage_active")) for r in fact_lines)
+                    fact_pa = any(bool(r.get("is_project_active")) for r in fact_lines)
+                    fact_ba = any(bool(r.get("is_budget_active")) for r in fact_lines)
+                    flags_by_lot = {}
+                    for r in fact_lines:
+                        lk = str(r.get("lot_key_norm") or "1")
+                        pf = flags_by_lot.get(lk, (False, False, False))
+                        flags_by_lot[lk] = (
+                            pf[0] or bool(r.get("is_stage_active")),
+                            pf[1] or bool(r.get("is_project_active")),
+                            pf[2] or bool(r.get("is_budget_active")),
+                        )
+                    fact_brand_lines = []
+                    for br in all_fb_brands:
+                        if str(br.get("fact_id")) != fid:
+                            continue
+                        nbr = dict(br)
+                        lk = str(nbr.get("lot_key_norm") or "1")
+                        sa, pa, ba = flags_by_lot.get(
+                            lk,
+                            (fact_sa, fact_pa, fact_ba) if (lk == "1" or lk.startswith("1::")) else (False, False, False),
+                        )
+                        nbr["is_stage_active"] = sa
+                        nbr["is_project_active"] = pa
+                        nbr["is_budget_active"] = ba
+                        fact_brand_lines.append(nbr)
+                    is_rep = any(bool(r.get("is_project_active")) for r in fact_lines)
+                    is_dup = bool(fact_lines) and all(r.get("superseded_reason") == "content_dup" for r in fact_lines)
+                    cluster_state = (fb_cid, is_rep, is_dup, fb_stage)
+                    award_lines_pair = (fact_lines, fact_brand_lines)
+
+            projected, upsert_item = self._build_mutation_bundle(
+                fact, kind, sources, live, deadline,
+                old=old,
+                current_notice=cur_notice,
+                proj_meta=proj_meta,
+                cluster_state=cluster_state,
+                award_lines_info=award_lines_pair,
             )
             if projected:
                 mutations.extend(projected)
-                revisions[fact["id"]] = projected[0]["revision"]
+                revisions[fid] = projected[0]["revision"]
+            if upsert_item is not None:
+                projection_upserts.append(upsert_item)
+
+        if projection_upserts:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_search_projection(fact_id, public_version, revision, digest, source_ids, chunk_slots)
+                    SELECT u.fact_id, u.public_version, u.revision, u.digest, u.source_ids, u.chunk_slots
+                    FROM unnest(
+                        CAST(:fids AS text[]),
+                        CAST(:vers AS integer[]),
+                        CAST(:revs AS integer[]),
+                        CAST(:digs AS text[]),
+                        CAST(:srcs AS text[]),
+                        CAST(:slots AS integer[])
+                    ) AS req(fact_id, public_version, revision, digest, srcs_json, chunk_slots)
+                    CROSS JOIN LATERAL (
+                        SELECT req.fact_id, req.public_version, req.revision, req.digest,
+                               ARRAY(SELECT jsonb_array_elements_text(CAST(req.srcs_json AS jsonb))) AS source_ids,
+                               req.chunk_slots
+                    ) AS u
+                    ON CONFLICT(fact_id) DO UPDATE SET
+                        public_version = excluded.public_version,
+                        revision = excluded.revision,
+                        digest = excluded.digest,
+                        source_ids = excluded.source_ids,
+                        chunk_slots = excluded.chunk_slots
+                """),
+                {
+                    "fids": [u[0] for u in projection_upserts],
+                    "vers": [u[1] for u in projection_upserts],
+                    "revs": [u[2] for u in projection_upserts],
+                    "digs": [u[3] for u in projection_upserts],
+                    "srcs": [json.dumps(u[4]) for u in projection_upserts],
+                    "slots": [u[5] for u in projection_upserts],
+                },
+            )
         _budget(conn, deadline)
         return Prepared(mutations, self, versions, revisions, source_ids, decision)
 
-    def _resolve_notice_project(self, conn, fact, approved_sources):
+    def _build_mutation_bundle(
+        self,
+        fact,
+        kind,
+        sources,
+        live,
+        deadline,
+        *,
+        old,
+        current_notice=None,
+        proj_meta=None,
+        cluster_state=None,
+        award_lines_info=None,
+    ):
         fact_id = fact["id"]
-        version = fact["version"]
-        has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-        has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-        res_expr = (
-            "(SELECT r.project_id FROM dom_notice_link_resolutions r "
-            "WHERE r.notice_id = :nid AND r.notice_version = :ver AND r.status = 'confirmed' "
-            "ORDER BY r.recorded_at DESC LIMIT 1)"
-            if has_res else "CAST(NULL AS text)"
-        )
-        curr_expr = (
-            "(SELECT c.project_id FROM dom_proc_notices_current c "
-            "WHERE c.fact_id = :nid AND c.project_id IS NOT NULL LIMIT 1)"
-            if has_curr else "CAST(NULL AS text)"
-        )
-        project_id = conn.execute(
-            text(f"""
-                SELECT COALESCE(
-                    {res_expr},
-                    (SELECT l.project_id FROM dom_notice_links l
-                     WHERE l.notice_id = :nid AND l.notice_version = :ver AND l.status = 'confirmed' LIMIT 1),
-                    {curr_expr}
-                )
-            """),
-            {"nid": fact_id, "ver": version},
-        ).scalar_one_or_none()
-        if not project_id:
-            return None
-        proj_content = conn.execute(
-            text("""SELECT v.content FROM dom_facts f
-                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                    WHERE f.id = :pid"""),
-            {"pid": project_id},
-        ).scalar_one_or_none()
-        if not isinstance(proj_content, dict):
-            return None
-        if has_junk_project_code(proj_content):
-            return None
-        try:
-            proj_sources = _sources(conn, proj_content)
-        except ProvenanceIntegrityError:
-            return None
-        if not proj_sources or not proj_sources <= approved_sources:
-            return None
-        out = {"project_id": project_id, "project_group_key": project_id}
-        stage = proj_content.get("stage")
-        if isinstance(stage, str) and stage:
-            out["project_stage"] = stage
-        notice_ids = proj_content.get("notice_ids")
-        out["project_notice_count"] = max(1, len(notice_ids) if isinstance(notice_ids, list) else 1)
-        if isinstance(stage, str) and stage not in TERMINAL_PROJECT_STAGES:
-            refs = [
-                (ref["id"], ref["version"])
-                for ref in (proj_content.get("notice_refs") or ())
-                if isinstance(ref, dict) and isinstance(ref.get("id"), str) and isinstance(ref.get("version"), int)
-            ]
-            if refs:
-                m_contents = [
-                    c for c in conn.execute(
-                        text("""
-                            SELECT v.content
-                            FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
-                            JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
-                        """),
-                        {"mids": [r[0] for r in refs], "mvers": [r[1] for r in refs]},
-                    ).scalars().all()
-                    if isinstance(c, dict)
-                ]
-                eff_deadlines = derive_project_effective_deadlines(stage, m_contents)
-                for ts_key, ts_val in eff_deadlines.items():
-                    out[f"_effective_{ts_key}"] = ts_val
-        return out
-
-    def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset(), cluster_info=None, award_lines_info=None):
-        fact_id = fact["id"]
-        old = conn.execute(text("SELECT * FROM dom_search_projection WHERE fact_id=:id"),
-                           {"id": fact_id}).mappings().one_or_none()
         if not live and old is None:
-            return []
+            return [], None
         version = fact["version"] if live else old["public_version"]
         mutation = {
             "ref": {"kind": kind, "domain": DOMAIN, "id": fact_id, "version": str(version)},
             "withdrawn": not live,
         }
-        current_notice = None
-        if live and kind == "notice":
-            has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-            if has_curr:
-                row = conn.execute(text("""
-                    SELECT published_at, published_at_source, published_at_estimated, first_observed_at
-                    FROM dom_proc_notices_current WHERE fact_id = :id
-                """), {"id": fact_id}).mappings().one_or_none()
-                if row is not None:
-                    current_notice = dict(row)
         if live:
             mutation["source_ids"] = sorted(sources)
             mutation.update(_metadata(fact, current_notice=current_notice))
             if kind == "notice":
                 mutation["project_group_key"] = fact_id
-                proj_meta = self._resolve_notice_project(conn, fact, approved_sources)
                 if proj_meta:
                     eff_bid = proj_meta.pop("_effective_bid_submission_at", None)
                     eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
@@ -1048,27 +1353,18 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
-                self_election_roles: set[str] | None = None
-                if cluster_info is not None:
-                    cluster_id, cluster_members = cluster_info
-                    elected = elect_cluster_representatives(cluster_members, approved_sources)
-                    self_member = next((m for m in cluster_members if m["fact_id"] == fact_id), None)
-                    is_dup = bool(self_member["is_content_dup"]) if self_member else False
-                    self_election = elected["by_fact"].get(fact_id) or {
-                        "is_cluster_rep": not is_dup,
-                        "is_content_dup": is_dup,
-                        "dedup_roles": [],
-                    }
-                    self_election_roles = set(self_election["dedup_roles"])
-                    mutation["cluster_id"] = cluster_id
-                    mutation["project_group_key"] = cluster_id
-                    mutation["is_content_dup"] = bool(self_election["is_content_dup"])
-                    mutation["is_cluster_rep"] = bool(self_election["is_cluster_rep"])
-                    cluster_stage = elected["cluster_stage"]
-                    if isinstance(cluster_stage, str) and project_stage_rank(cluster_stage) > project_stage_rank(
+
+                if cluster_state is not None:
+                    c_id, is_rep, is_dup, c_stage = cluster_state
+                    if c_id:
+                        mutation["cluster_id"] = c_id
+                        mutation["project_group_key"] = c_id
+                    mutation["is_content_dup"] = bool(is_dup)
+                    mutation["is_cluster_rep"] = bool(is_rep)
+                    if isinstance(c_stage, str) and project_stage_rank(c_stage) > project_stage_rank(
                         mutation.get("project_stage")
                     ):
-                        mutation["project_stage"] = cluster_stage
+                        mutation["project_stage"] = c_stage
                 else:
                     mutation["is_content_dup"] = False
                     mutation["is_cluster_rep"] = True
@@ -1078,20 +1374,10 @@ class Projection:
                 else:
                     src_id = sorted(sources)[0] if sources else ""
                     eff_cl_id = mutation.get("cluster_id") or mutation.get("project_id") or fact_id
-                    if fact.get("notice_type") and fact.get("observed_at") and fact.get("recorded_at"):
-                        line_fact = fact
-                    else:
-                        fallback_ts = (
-                            current_notice["published_at"].isoformat()
-                            if isinstance(current_notice, dict) and isinstance(current_notice.get("published_at"), datetime)
-                            else datetime(1970, 1, 1, tzinfo=timezone.utc).isoformat()
-                        )
-                        line_fact = {
-                            **fact,
-                            "notice_type": fact.get("notice_type") or "tender",
-                            "observed_at": fact.get("observed_at") or fallback_ts,
-                            "recorded_at": fact.get("recorded_at") or fallback_ts,
-                        }
+                    line_fact = _line_fact_with_defaults(
+                        fact,
+                        current_notice.get("published_at") if isinstance(current_notice, dict) else None,
+                    )
                     raw_lines = extract_award_lines(
                         line_fact,
                         source_id=src_id,
@@ -1103,14 +1389,6 @@ class Projection:
                         published_at_override=(current_notice.get("published_at") if isinstance(current_notice, dict) else None),
                     )
                     fact_lines = resolve_cluster_line_activity(raw_lines)
-                    if self_election_roles is not None:
-                        rep_proj = "cluster_rep" in self_election_roles
-                        rep_stage = "stage_rep" in self_election_roles
-                        for r in fact_lines:
-                            r["is_project_active"] = bool(r.get("is_project_active")) and rep_proj
-                            r["is_stage_active"] = bool(r.get("is_stage_active")) and rep_stage
-                            if not rep_stage and not rep_proj:
-                                r["is_budget_active"] = False
                     raw_brand_lines = extract_award_brand_lines(
                         line_fact,
                         source_id=src_id,
@@ -1142,9 +1420,19 @@ class Projection:
                 tg = _build_two_grain_search_entries(fact_lines, fact_brand_lines)
                 mutation["dedup_roles"] = tg["dedup_roles"]
                 mutation.pop("brand_entries", None)
-                for tg_key in ("winner_entries", "buyer_entities", "buyers", "brand_entries"):
+                for tg_key in (
+                    "winner_entries",
+                    "buyer_entities",
+                    "buyers",
+                    "brand_entries",
+                    "active_award_amount_cny",
+                    "active_effective_amount_cny",
+                    "active_budget_cny",
+                    "active_max_price_cny",
+                ):
                     if tg_key in tg:
                         mutation[tg_key] = tg[tg_key]
+
         texts = ()
         if live and kind == "notice" and self.notice_chunks is not None:
             document = self.notice_chunks.read(
@@ -1170,17 +1458,11 @@ class Projection:
             chunk_mutations.append(piece)
         digest = fingerprint([mutation, *chunk_mutations]) if chunk_slots else fingerprint(mutation)
         revision = old["revision"] if old else 0
+        upsert_item = None
         if old is None or old["digest"] != digest:
             revision += 1
-            conn.execute(text("""
-                INSERT INTO dom_search_projection(fact_id,public_version,revision,digest,source_ids,chunk_slots)
-                VALUES(:id,:version,:revision,:digest,:sources,:slots)
-                ON CONFLICT(fact_id) DO UPDATE SET public_version=excluded.public_version,
-                    revision=excluded.revision,digest=excluded.digest,source_ids=excluded.source_ids,
-                    chunk_slots=excluded.chunk_slots
-            """), {"id": fact_id, "version": version, "revision": revision,
-                    "digest": digest, "sources": sorted(sources) if live else old["source_ids"], "slots": chunk_slots})
-        return [{**row, "revision": revision} for row in (mutation, *chunk_mutations)]
+            upsert_item = (fact_id, version, revision, digest, sorted(sources) if live else list(old["source_ids"]), chunk_slots)
+        return [{**row, "revision": revision} for row in (mutation, *chunk_mutations)], upsert_item
 
     def confirm(self, prepared, *, deadline):
         if prepared.versions:

@@ -411,7 +411,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			return map[string]any{
 				"terms": termsSpec,
 				"aggs": map[string]any{
-					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 10000}},
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 1000}},
 				},
 			}
 		}

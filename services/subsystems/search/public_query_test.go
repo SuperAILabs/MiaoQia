@@ -1675,9 +1675,9 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 	if err != nil || projPage.Facets == nil || len(projPage.Facets.Regions) != 1 || projPage.Facets.Regions[0].Count != 2 {
 		t.Fatalf("expected project_count=2 on collapsed facet, got %+v err=%v", projPage.Facets, err)
 	}
-	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":10000}}`) ||
+	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":1000}}`) ||
 		!strings.Contains(capturedBodies[0], `"collect_mode":"breadth_first"`) {
-		t.Fatalf("expected breadth_first facet with precision_threshold=10000 in collapsed DSL: %s", capturedBodies[0])
+		t.Fatalf("expected breadth_first facet with precision_threshold=1000 in collapsed DSL: %s", capturedBodies[0])
 	}
 
 	// 2. Explicit group_by='none' uncollapsed search omits collapse and uses doc_count.

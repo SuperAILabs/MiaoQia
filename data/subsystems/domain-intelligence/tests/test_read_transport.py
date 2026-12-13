@@ -44,6 +44,42 @@ class Facts:
         self.calls.append(("fact_units", fact_id, basis, version))
         return Page(basis, ({"key": "lot-1"},), None)
 
+    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, recorded_cutoff=None, deadline=None):
+        return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
+
+    def org_later_count_from_award_lines(self, org_ids, *, section, allowed_sources, recorded_cutoff, deadline=None):
+        return 0
+
+    def org_won_history_lines(self, org_ids, *, allowed_sources, limit=200, recorded_cutoff=None, deadline=None):
+        return []
+
+    def org_procured_history_lines(self, org_ids, *, allowed_sources, limit=200, recorded_cutoff=None, deadline=None):
+        return []
+
+    def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, allowed_sources, recorded_cutoff=None, deadline=None):
+        return {"direct_rows": [], "channel_rows": []}
+
+    def org_statistics_from_award_lines(self, org_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+        return {
+            "distinct_notice_count": 0,
+            "award_count": 0,
+            "buyer_count": 0,
+            "candidate_count": 0,
+            "supplier_count": 0,
+            "total_award_cny": 0.0,
+            "solo_award_cny": 0.0,
+            "consortium_award_cny": 0.0,
+            "consortium_award_pro_rata_cny": 0.0,
+            "consortium_attribution_mode": "full_contract_value",
+            "total_budget_cny": 0.0,
+            "roles_breakdown": {},
+            "top_regions": [],
+            "top_categories": [],
+        }
+
+    def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
+        return {cid: (0, 0) for cid in org_id_groups}
+
 
 class Evidence:
     def resolve(self, evidence_ref, *, deadline=None):
@@ -453,19 +489,421 @@ class _FakeOrgProfiles:
 
 
 class _OrgFacts(Facts):
-    def __init__(self, fact_meta):
+    """Test stub implementing the B2 dom_award_lines query contract over in-memory org mentions + fact_meta."""
+
+    def __init__(self, fact_meta, org_profiles=None):
         super().__init__()
         self._fact_meta = dict(fact_meta)
+        self._org_profiles = org_profiles
 
-    def org_mention_facts_batch(self, items, *, allowed_sources, recorded_cutoff=None, deadline=None):
+    @staticmethod
+    def _parse_lot_br(field_path: str) -> tuple[int | None, int | None]:
+        parts = [p for p in str(field_path or "").split("/") if p]
+        if len(parts) >= 4 and parts[0] == "lots" and parts[2] == "bid_results":
+            try:
+                return int(parts[1]), int(parts[3])
+            except ValueError:
+                return None, None
+        return None, None
+
+    @staticmethod
+    def _parse_pub_dt(val) -> datetime | None:
+        if isinstance(val, datetime):
+            return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+        if isinstance(val, str) and val:
+            try:
+                return datetime.fromisoformat(val.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        return None
+
+    def _matched_mentions(self, org_ids, *, allowed_sources, recorded_cutoff=None):
+        oid_set = {o for o in org_ids if isinstance(o, str) and o}
+        if not oid_set or not allowed_sources or self._org_profiles is None:
+            return []
+        matched_keys = set()
+        for p in self._org_profiles._profiles:
+            if p.linked_org_id in oid_set or p.public_org_id in oid_set:
+                matched_keys.add(p.profile_key)
+        rows = []
+        seen_slot = set()
+        later = 0
+        for pk in matched_keys:
+            for m in self._org_profiles._mentions.get(pk, []):
+                if m.source_id not in allowed_sources:
+                    continue
+                meta = self._fact_meta.get(m.fact_id)
+                if meta is None or meta.get("source_id") not in allowed_sources:
+                    continue
+                rec_at = meta.get("recorded_at") or m.recorded_at
+                if recorded_cutoff is not None and rec_at > recorded_cutoff:
+                    later += 1
+                    continue
+                slot = (m.fact_id, m.role, m.field_path)
+                if slot in seen_slot:
+                    continue
+                seen_slot.add(slot)
+                rows.append((m, meta, rec_at))
+        return rows
+
+    def _effective_role_and_meta(self, m, dto: dict) -> tuple[str, dict | None, int | None, int | None]:
+        lot_idx, br_idx = self._parse_lot_br(m.field_path)
+        br_map = dto.get("_bid_results_meta") or {}
+        br_meta = br_map.get(f"{lot_idx}:{br_idx}") if lot_idx is not None and br_idx is not None else None
+        role = m.role
+        if isinstance(br_meta, dict):
+            if br_meta.get("stage") == "candidate" or br_meta.get("is_winner") is False:
+                role = "candidate"
+        return role, br_meta if isinstance(br_meta, dict) else None, lot_idx, br_idx
+
+    def _won_clusters(self, org_ids, *, allowed_sources, recorded_cutoff=None):
+        matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        by_fact: dict[str, dict] = {}
+        for m, meta, rec_at in matched:
+            dto = meta.get("dto") or {}
+            role, br_meta, lot_idx, _ = self._effective_role_and_meta(m, dto)
+            if role not in ("winner", "consortium_member", "supplier"):
+                continue
+            nt = dto.get("notice_type") or ("contract" if role == "supplier" else "award")
+            if nt not in ("award", "contract", "single_source"):
+                continue
+            rec = by_fact.get(m.fact_id)
+            if rec is None:
+                rec = {
+                    "fact_id": m.fact_id,
+                    "fact_version": m.fact_version,
+                    "source_id": m.source_id,
+                    "role": role,
+                    "notice_type": nt,
+                    "dto": dto,
+                    "evidence_ref": m.evidence_ref,
+                    "observed_at": m.observed_at,
+                    "recorded_at": rec_at,
+                    "published_at": self._parse_pub_dt(dto.get("published_at")) or m.observed_at,
+                    "lots": {},
+                    "is_consortium": False,
+                    "is_cons_lead": False,
+                    "cons_member_count": 0,
+                }
+                by_fact[m.fact_id] = rec
+            if br_meta is not None:
+                if br_meta.get("is_consortium"):
+                    rec["is_consortium"] = True
+                    if role == "winner":
+                        rec["is_cons_lead"] = True
+                    rec["cons_member_count"] = max(rec["cons_member_count"], int(br_meta.get("consortium_member_count") or 0))
+                l_key = lot_idx if lot_idx is not None else len(rec["lots"])
+                if l_key not in rec["lots"]:
+                    p_val = br_meta.get("price_cny")
+                    if p_val is None:
+                        p_val = br_meta.get("lot_award_cny")
+                    rec["lots"][l_key] = float(p_val) if p_val is not None else None
+            elif role == "consortium_member":
+                rec["is_consortium"] = True
+            if role == "winner" and br_meta is None and rec["role"] == "consortium_member":
+                rec["role"] = "winner"
+
+        # Compute per-notice won amount
+        for rec in by_fact.values():
+            dto = rec["dto"]
+            lot_vals = [v for v in rec["lots"].values() if v is not None]
+            if rec["lots"] and lot_vals:
+                amt = sum(lot_vals)
+            else:
+                raw_amt = dto.get("award_amount_cny")
+                if raw_amt is None:
+                    raw_amt = dto.get("effective_amount_cny")
+                if raw_amt is None:
+                    raw_amt = dto.get("_contract_amount_cny")
+                amt = float(raw_amt) if raw_amt is not None else None
+            rec["award_amount_cny"] = amt
+            rec["ckey"] = dto.get("procurement_project_id") or dto.get("cluster_id") or rec["fact_id"]
+            if dto.get("region") and dto.get("_core_title"):
+                rec["soft_key"] = (dto.get("region"), dto.get("_core_title"))
+            else:
+                rec["soft_key"] = None
+
+        # Cluster + procurement_project_id + standalone soft-key dedup (mirrors dom_award_lines / read_transport contract)
+        def _rank(r):
+            dto = r["dto"]
+            return (
+                1 if r["award_amount_cny"] is not None else 0,
+                1 if not dto.get("is_content_dup") else 0,
+                -(int(dto.get("source_tier") or 5)),
+                int(dto.get("completeness_score") or 0),
+                1 if r["notice_type"] == "award" else 0,
+                r["published_at"].timestamp(),
+                r["fact_id"],
+            )
+
+        best_by_ckey: dict[str, dict] = {}
+        for r in by_fact.values():
+            prev = best_by_ckey.get(r["ckey"])
+            if prev is None or _rank(r) > _rank(prev):
+                best_by_ckey[r["ckey"]] = r
+
+        deduped = list(best_by_ckey.values())
+        best_by_soft: dict[tuple, dict] = {}
+        final_rows: list[dict] = []
+        for r in deduped:
+            sk = r["soft_key"]
+            if sk is None:
+                final_rows.append(r)
+                continue
+            prev = best_by_soft.get(sk)
+            if prev is None:
+                best_by_soft[sk] = r
+            else:
+                a1 = prev["award_amount_cny"] or 0.0
+                a2 = r["award_amount_cny"] or 0.0
+                if max(a1, a2) == 0.0 or abs(a1 - a2) / max(a1, a2) <= 0.01:
+                    if _rank(r) > _rank(prev):
+                        best_by_soft[sk] = r
+                else:
+                    final_rows.append(r)
+        final_rows.extend(best_by_soft.values())
+        final_rows.sort(key=lambda r: (r["published_at"], r["observed_at"], r["fact_id"]), reverse=True)
+        return final_rows
+
+    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, recorded_cutoff=None, deadline=None):
+        matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        if not matched:
+            return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
+        clean_uscc = uscc.strip().upper() if isinstance(uscc, str) and uscc.strip() else None
+        latest_rec = max(rec_at for _, _, rec_at in matched)
+        uscc_ev = None
+        if clean_uscc:
+            for _, meta, _ in matched:
+                ev_map = (meta.get("dto") or {}).get("_uscc_evidence_refs") or {}
+                if isinstance(ev_map.get(clean_uscc), str):
+                    uscc_ev = ev_map[clean_uscc]
+                    break
+        return {"has_rows": True, "latest_recorded_at": latest_rec, "uscc_evidence_ref": uscc_ev}
+
+    def org_later_count_from_award_lines(self, org_ids, *, section, allowed_sources, recorded_cutoff, deadline=None):
+        oid_set = {o for o in org_ids if isinstance(o, str) and o}
+        if not oid_set or not allowed_sources or self._org_profiles is None:
+            return 0
+        matched_keys = {
+            p.profile_key for p in self._org_profiles._profiles
+            if p.linked_org_id in oid_set or p.public_org_id in oid_set
+        }
+        later_fids = set()
+        for pk in matched_keys:
+            for m in self._org_profiles._mentions.get(pk, []):
+                if m.source_id not in allowed_sources:
+                    continue
+                meta = self._fact_meta.get(m.fact_id)
+                if meta is None or meta.get("source_id") not in allowed_sources:
+                    continue
+                rec_at = meta.get("recorded_at") or m.recorded_at
+                if rec_at > recorded_cutoff:
+                    later_fids.add(m.fact_id)
+        return len(later_fids)
+
+    def org_won_history_lines(self, org_ids, *, allowed_sources, limit=200, recorded_cutoff=None, deadline=None):
+        rows = self._won_clusters(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        out = []
+        for r in rows[:limit]:
+            dto = r["dto"]
+            item = {
+                "notice_id": r["fact_id"],
+                "notice_version": r["fact_version"],
+                "role": r["role"],
+                "title": dto.get("title") or r["fact_id"],
+                "notice_type": r["notice_type"],
+                "source_id": r["source_id"],
+                "evidence_ref": r["evidence_ref"],
+                "observed_at": r["observed_at"].isoformat().replace("+00:00", "Z"),
+                "published_at": r["published_at"].isoformat().replace("+00:00", "Z"),
+                "is_consortium": r["is_consortium"],
+            }
+            if dto.get("procurement_project_id"):
+                item["procurement_project_id"] = dto["procurement_project_id"]
+            if dto.get("region"):
+                item["region"] = dto["region"]
+            if r["award_amount_cny"] is not None:
+                aw = round(float(r["award_amount_cny"]), 2)
+                item["award_amount_cny"] = aw
+                item["effective_amount_cny"] = aw
+            if r["is_consortium"]:
+                item["consortium_role"] = "lead" if r["is_cons_lead"] else "member"
+                if r["cons_member_count"]:
+                    item["consortium_member_count"] = r["cons_member_count"]
+            if dto.get("categories"):
+                item["categories"] = list(dto["categories"])
+            out.append(item)
+        return out
+
+    def org_procured_history_lines(self, org_ids, *, allowed_sources, limit=200, recorded_cutoff=None, deadline=None):
+        matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        seen = {}
+        for m, meta, _ in matched:
+            if m.role not in ("buyer", "project_owner"):
+                continue
+            dto = meta.get("dto") or {}
+            ckey = dto.get("cluster_id") or m.fact_id
+            if ckey not in seen:
+                seen[ckey] = {
+                    "notice_id": m.fact_id,
+                    "notice_version": m.fact_version,
+                    "role": m.role,
+                    "title": dto.get("title") or m.fact_id,
+                    "notice_type": dto.get("notice_type") or "tender",
+                    "source_id": m.source_id,
+                    "evidence_ref": m.evidence_ref,
+                    "observed_at": m.observed_at.isoformat().replace("+00:00", "Z"),
+                }
+        return list(seen.values())[:limit]
+
+    def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, allowed_sources, recorded_cutoff=None, deadline=None):
+        matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        direct_rows = []
+        direct_fids: set[str] = set()
+        seen_fb = set()
+        tender_brands: dict[str, list[str]] = {}
+        if hasattr(self, "project_tender_brands_batch") and matched:
+            pp_ids = sorted({
+                (meta.get("dto") or {}).get("procurement_project_id")
+                for _, meta, _ in matched
+                if isinstance((meta.get("dto") or {}).get("procurement_project_id"), str)
+            })
+            if pp_ids:
+                tender_brands = self.project_tender_brands_batch(
+                    pp_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff, deadline=deadline
+                )
+
+        # Group matched win mentions by fact_id
+        by_fact_wins: dict[str, list] = {}
+        for m, meta, _ in matched:
+            dto = meta.get("dto") or {}
+            role, br_meta, lot_idx, br_idx = self._effective_role_and_meta(m, dto)
+            if role not in ("winner", "consortium_member", "supplier"):
+                continue
+            nt = dto.get("notice_type") or ("contract" if role == "supplier" else "award")
+            if nt not in ("award", "contract", "single_source"):
+                continue
+            by_fact_wins.setdefault(m.fact_id, []).append((m, dto, br_meta))
+
+        for fid, entries in by_fact_wins.items():
+            pub_dt = self._parse_pub_dt(entries[0][1].get("published_at")) or entries[0][0].observed_at
+            dto = entries[0][1]
+            cats = list(dto.get("categories") or ())
+            ev_ref = entries[0][0].evidence_ref
+            per_bidder_brands: list[str] = []
+            any_explicit = False
+            for _, _, br_meta in entries:
+                if isinstance(br_meta, dict) and br_meta.get("brands"):
+                    any_explicit = True
+                    per_bidder_brands.extend(br_meta["brands"])
+            if not any_explicit and any(isinstance((bm or {}).get("brands"), list) for bm in (dto.get("_bid_results_meta") or {}).values()):
+                # Multi-winner isolation: other bidder won explicit brands, this winner won none
+                brands_for_org: list[str] = []
+            elif per_bidder_brands:
+                brands_for_org = per_bidder_brands
+            elif dto.get("brands"):
+                brands_for_org = list(dto["brands"])
+            elif dto.get("procurement_project_id") in tender_brands:
+                brands_for_org = list(tender_brands[dto["procurement_project_id"]])
+            elif owner_brands:
+                brands_for_org = list(owner_brands)
+            else:
+                brands_for_org = []
+
+            for b in brands_for_org:
+                if (fid, b) in seen_fb:
+                    continue
+                seen_fb.add((fid, b))
+                direct_rows.append({
+                    "brand": b,
+                    "fact_id": fid,
+                    "source_id": entries[0][0].source_id,
+                    "published_at": pub_dt,
+                    "evidence_ref": ev_ref,
+                    "categories": cats,
+                })
+                direct_fids.add(fid)
+
+        channel_rows = []
+        if owner_brands and recorded_cutoff is None and hasattr(self, "brand_channel_summary"):
+            channel_rows = self.brand_channel_summary(
+                list(owner_brands), exclude_fact_ids=sorted(direct_fids), deadline=deadline
+            )
+        return {"direct_rows": direct_rows, "channel_rows": channel_rows}
+
+    def org_statistics_from_award_lines(self, org_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+        matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        won = self._won_clusters(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
+        distinct_fids = {m.fact_id for m, _, _ in matched}
+        cand_clusters = set()
+        buyer_clusters = set()
+        buyer_budgets: dict[str, float] = {}
+        reg_cnt: dict[str, int] = {}
+        cat_cnt: dict[str, int] = {}
+        for m, meta, _ in matched:
+            dto = meta.get("dto") or {}
+            role, _, _, _ = self._effective_role_and_meta(m, dto)
+            ckey = dto.get("procurement_project_id") or dto.get("cluster_id") or m.fact_id
+            if role == "candidate":
+                cand_clusters.add(dto.get("cluster_id") or m.fact_id)
+            elif role in ("buyer", "project_owner"):
+                bkey = dto.get("cluster_id") or m.fact_id
+                buyer_clusters.add(bkey)
+                if dto.get("budget_cny") is not None and ckey not in buyer_budgets:
+                    buyer_budgets[ckey] = float(dto["budget_cny"])
+            if dto.get("region"):
+                reg_cnt[dto["region"]] = reg_cnt.get(dto["region"], 0) + 1
+            for c in dto.get("categories") or ():
+                cat_cnt[c] = cat_cnt.get(c, 0) + 1
+
+        solo_amt = 0.0
+        cons_amt = 0.0
+        cons_pr_amt = 0.0
+        win_cl = 0
+        sup_cl = 0
+        for r in won:
+            amt = float(r["award_amount_cny"] or 0.0)
+            if r["is_consortium"]:
+                cons_amt += amt
+                cnt_m = max(int(r["cons_member_count"] or 0), 2)
+                cons_pr_amt += amt / cnt_m
+            else:
+                solo_amt += amt
+            if r["role"] == "supplier":
+                sup_cl += 1
+            else:
+                win_cl += 1
+        roles_bd: dict[str, int] = {}
+        if win_cl > 0:
+            roles_bd["winner"] = win_cl
+        if buyer_clusters:
+            roles_bd["buyer"] = len(buyer_clusters)
+        if cand_clusters:
+            roles_bd["candidate"] = len(cand_clusters)
+        if sup_cl > 0:
+            roles_bd["supplier"] = sup_cl
+        return {
+            "distinct_notice_count": len(distinct_fids),
+            "award_count": len(won),
+            "buyer_count": len(buyer_clusters),
+            "candidate_count": len(cand_clusters),
+            "supplier_count": sup_cl,
+            "total_award_cny": round(solo_amt + cons_amt, 2),
+            "solo_award_cny": round(solo_amt, 2),
+            "consortium_award_cny": round(cons_amt, 2),
+            "consortium_award_pro_rata_cny": round(cons_pr_amt, 2),
+            "consortium_attribution_mode": "full_contract_value",
+            "total_budget_cny": round(sum(buyer_budgets.values()), 2),
+            "roles_breakdown": roles_bd,
+            "top_regions": [k for k, _ in sorted(reg_cnt.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+            "top_categories": [k for k, _ in sorted(cat_cnt.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+        }
+
+    def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
         out = {}
-        for fid, _ver in items:
-            meta = self._fact_meta.get(fid)
-            if meta is None or meta["source_id"] not in allowed_sources:
-                continue
-            if recorded_cutoff is not None and meta["recorded_at"] > recorded_cutoff:
-                continue
-            out[fid] = dict(meta["dto"])
+        for cid, oids in org_id_groups.items():
+            st = self.org_statistics_from_award_lines(oids, allowed_sources=allowed_sources, deadline=deadline)
+            out[cid] = (st["award_count"], st["buyer_count"])
         return out
 
 
@@ -610,7 +1048,7 @@ def test_org_dossier_and_lookup_routes_fail_closed_and_polish_fixes():
 
             return Reader()
 
-    facts_obj = _OrgFacts(fact_meta)
+    facts_obj = _OrgFacts(fact_meta, org_profiles)
     handlers = routes(
         facts_obj,
         Evidence(),
@@ -768,7 +1206,7 @@ def test_org_lookup_and_dossier_unambiguous_consolidation_and_fail_closed():
     facts_obj = _OrgFacts({
         n_u: {"source_id": "src-u", "recorded_at": t0, "dto": {"title": "USCC中标", "notice_type": "award"}},
         n_n: {"source_id": "src-n1", "recorded_at": t0, "dto": {"title": "无USCC中标", "notice_type": "award"}},
-    })
+    }, reader)
 
     admit_calls = []
     denied = set()
@@ -801,7 +1239,7 @@ def test_org_lookup_and_dossier_unambiguous_consolidation_and_fail_closed():
         assert look.payload["items"][0]["org_id"] == u_id
         assert look.payload["items"][0]["uscc"] == uscc_val
         assert look.payload["items"][0]["mention_count"] == 13
-        assert look.payload["items"][0]["award_count"] == 10
+        assert look.payload["items"][0]["award_count"] == 2
 
         # 2. Querying old name_only ID n_id promotes cleanly to u_id and includes both mentions!
         hist = get_dossier({"org_id": n_id, "basis": basis, "section": "won_history"}, 10.0)
@@ -910,6 +1348,7 @@ def test_wave14b_org_dossier_dedups_cross_portal_cluster_mirrors():
         {pk: mentions},
         {},
     )
+    facts_obj._org_profiles = reader
     denied: set[str] = set()
 
     def admit(op, inputs, deadline):
@@ -1512,7 +1951,7 @@ def test_wave15a_b_project_link_won_history_and_statistics_accuracy(plane):
 
     profiles_stub = _FakeOrgProfiles([profile], {"uscc:91110000W15BTEST01": {src}}, {"uscc:91110000W15BTEST01": mentions})
     dossier_handlers = routes(
-        _OrgFacts(fact_meta),
+        _OrgFacts(fact_meta, profiles_stub),
         None,
         admit=_recording_auth([]).prepare,
         evidence_groups=lambda ref, deadline: [],
@@ -1575,37 +2014,37 @@ def test_wave16c_consortium_dossier_reconciliation_and_tender_brands():
         _FakeOrgMention(
             fact_id=f_lead_aw, fact_version=1, source_id=src, role="winner",
             name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
-            evidence_ref="ev_W16C1", field_path="/lots/0/bid_results/0/bidder",
+            evidence_ref="ev_01W16C00000000000000000001", field_path="/lots/0/bid_results/0/bidder",
             observed_at=t0, recorded_at=t0,
         ),
         _FakeOrgMention(
             fact_id=f_mem_aw, fact_version=1, source_id=src, role="consortium_member",
             name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
-            evidence_ref="ev_W16C2", field_path="/lots/0/bid_results/0/consortium_members/0",
+            evidence_ref="ev_01W16C00000000000000000002", field_path="/lots/0/bid_results/0/consortium_members/0",
             observed_at=t0, recorded_at=t0,
         ),
         _FakeOrgMention(
             fact_id=f_solo_aw_no_amt, fact_version=1, source_id=src, role="winner",
             name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
-            evidence_ref="ev_W16C3", field_path="/lots/0/bid_results/0/bidder",
+            evidence_ref="ev_01W16C00000000000000000003", field_path="/lots/0/bid_results/0/bidder",
             observed_at=t0, recorded_at=t0,
         ),
         _FakeOrgMention(
             fact_id=f_solo_ctr_amt, fact_version=1, source_id=src, role="supplier",
             name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
-            evidence_ref="ev_W16C4", field_path="/contract/supplier",
+            evidence_ref="ev_01W16C00000000000000000004", field_path="/contract/supplier",
             observed_at=t0, recorded_at=t0,
         ),
         _FakeOrgMention(
             fact_id=f_st_aw, fact_version=1, source_id=src, role="winner",
             name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
-            evidence_ref="ev_W16C5", field_path="/lots/0/bid_results/0/bidder",
+            evidence_ref="ev_01W16C00000000000000000005", field_path="/lots/0/bid_results/0/bidder",
             observed_at=t0, recorded_at=t0,
         ),
         _FakeOrgMention(
             fact_id=f_st_ctr, fact_version=1, source_id=src, role="supplier",
             name_raw="华信联合建设股份有限公司", name_norm="华信联合建设股份有限公司", uscc="91110000W16CTEST01",
-            evidence_ref="ev_W16C6", field_path="/contract/supplier",
+            evidence_ref="ev_01W16C00000000000000000006", field_path="/contract/supplier",
             observed_at=t0, recorded_at=t0,
         ),
     ]
@@ -1678,7 +2117,7 @@ def test_wave16c_consortium_dossier_reconciliation_and_tender_brands():
 
     profiles_stub = _FakeOrgProfiles([profile], {"uscc:91110000W16CTEST01": {src}}, {"uscc:91110000W16CTEST01": mentions})
     dossier_handlers = routes(
-        _OrgFactsWithTenderBrands(fact_meta),
+        _OrgFactsWithTenderBrands(fact_meta, profiles_stub),
         None,
         admit=_recording_auth([]).prepare,
         evidence_groups=lambda ref, deadline: [],
@@ -1795,7 +2234,7 @@ def test_wave16e_multi_winner_supplied_brands_isolated_per_winner():
         },
     )
     handlers = routes(
-        _FactsMulti(fact_meta),
+        _FactsMulti(fact_meta, profiles_stub),
         None,
         admit=_recording_auth([]).prepare,
         evidence_groups=lambda ref, deadline: [],
@@ -1888,7 +2327,7 @@ def test_wave17a_statistics_total_budget_excludes_agency_and_awards():
         },
     }
     profiles_stub = _FakeOrgProfiles([profile], {profile.profile_key: {src}}, {profile.profile_key: mentions})
-    handlers = routes(_OrgFacts(fact_meta), None, admit=_recording_auth([]).prepare, evidence_groups=lambda r, d: [], org_profiles=profiles_stub)
+    handlers = routes(_OrgFacts(fact_meta, profiles_stub), None, admit=_recording_auth([]).prepare, evidence_groups=lambda r, d: [], org_profiles=profiles_stub)
     fn_sec = handlers["/internal/v1/data/get-organization-dossier"][1]
     ctx = reqctx.Context(reqctx.Principal("u_w17a", "user"), "tnt_1", "cell", "interactive")
     with reqctx.use(ctx):
@@ -2086,6 +2525,15 @@ def test_wave17c1_lookup_organizations_resorts_after_sibling_consolidation_and_p
         def brand_matches_summary(self, terms, *, limit=5, deadline=None):
             return []
 
+        def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
+            cnt_map = {
+                p_noise.public_org_id: (2, 0),
+                p_mindray_u.public_org_id: (11, 0),
+                p_sub_low.public_org_id: (3, 0),
+                p_sub_high_u.public_org_id: (11, 0),
+            }
+            return {cid: cnt_map.get(cid, (0, 0)) for cid in org_id_groups}
+
     ctx = reqctx.Context(reqctx.Principal("u_w17c1", "user"), "tnt_1", "cell", "interactive")
     handlers = routes(
         _EmptyBrandFacts(),
@@ -2234,7 +2682,7 @@ def test_wave17c2_oem_supplied_brands_direct_fallback_consortium_pro_rata_and_us
 
     profiles_stub = _FakeOrgProfiles([p_uih], {p_uih.profile_key: {src_direct}}, {p_uih.profile_key: mentions})
     handlers = routes(
-        _OEMFacts(fact_meta),
+        _OEMFacts(fact_meta, profiles_stub),
         None,
         admit=_admit_with_denial,
         evidence_groups=lambda ref, deadline: [],
@@ -2509,6 +2957,7 @@ def test_wave18a4_lookup_statistics_won_history_exact_reconciliation():
         f_cons: {"source_id": "src-1", "recorded_at": t0, "dto": {"title": "联合体项目中标", "notice_type": "award", "award_amount_cny": 5000000.0, "cluster_id": "pcl_c1"}},
         f_sup: {"source_id": "src-1", "recorded_at": t0, "dto": {"title": "合同公告项目", "notice_type": "contract", "award_amount_cny": 3000000.0, "cluster_id": "pcl_s1"}},
     })
+    facts_obj._org_profiles = reader
     handlers = routes(
         facts_obj,
         Evidence(),
@@ -2583,6 +3032,7 @@ def test_wave18c4_mindray_manufacturer_supplied_brands_no_direct_inflation():
             },
         },
     })
+    facts_obj._org_profiles = reader
     handlers = routes(
         facts_obj,
         Evidence(),

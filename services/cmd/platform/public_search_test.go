@@ -4035,6 +4035,10 @@ func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
 			"notice_type": "award",
 			"title": "联合体中标结果",
 			"dedup_roles": ["budget_active", "cluster_rep", "stage_rep"],
+			"active_budget_cny": 1200000.0,
+			"active_max_price_cny": 1150000.0,
+			"active_award_amount_cny": 600000.0,
+			"active_effective_amount_cny": 600000.0,
 			"buyers": ["甲单位", "乙单位"],
 			"buyer_entities": [{
 				"buyer_name": %q,
@@ -4069,7 +4073,8 @@ func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
 	page, err := decodePublicMutationPage(strings.NewReader(okPayload), "")
 	if err != nil || len(page.Mutations) != 1 ||
 		len(page.Mutations[0].WinnerEntries) != 1 ||
-		len(page.Mutations[0].BuyerEntities) != 1 {
+		len(page.Mutations[0].BuyerEntities) != 1 ||
+		page.Mutations[0].ActiveAwardAmountCNY == nil || *page.Mutations[0].ActiveAwardAmountCNY != 600000.0 {
 		t.Fatalf("expected valid Two-Grain mutation decode, got page=%+v err=%v", page, err)
 	}
 
@@ -4080,6 +4085,7 @@ func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":0,"consortium_role":"lead"}]}]}`, testPublicNotice),
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":2,"consortium_role":"boss"}]}]}`, testPublicNotice),
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":1,"consortium_role":"solo","lot_key_norm":%q}]}]}`, testPublicNotice, strings.Repeat("包", 257)),
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","active_award_amount_cny":-1}]}`, testPublicNotice),
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":true,"winner_entries":[{"winner_name":"A","consortium_size":1,"consortium_role":"solo"}]}]}`, testPublicNotice),
 	} {
 		if _, err := decodePublicMutationPage(strings.NewReader(badMut), ""); err == nil {

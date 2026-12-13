@@ -112,6 +112,10 @@ type PublicMutation struct {
 	MaxPriceCNY             *float64
 	AwardAmountCNY          *float64
 	EffectiveAmountCNY      *float64
+	ActiveBudgetCNY         *float64
+	ActiveMaxPriceCNY       *float64
+	ActiveAwardAmountCNY    *float64
+	ActiveEffectiveAmountCNY *float64
 	CandidateRank1AmountCNY *float64
 	PublishedAt             *time.Time
 	PublishedAtSource       string
@@ -169,11 +173,15 @@ type publicDocument struct {
 	ConsortiumAllowed       *bool                `json:"consortium_allowed,omitempty"`
 	AuthorizationRequired   *bool                `json:"authorization_required,omitempty"`
 	SMEReserved             *bool                `json:"sme_reserved,omitempty"`
-	BudgetCNY               *float64             `json:"budget_cny,omitempty"`
-	MaxPriceCNY             *float64             `json:"max_price_cny,omitempty"`
-	AwardAmountCNY          *float64             `json:"award_amount_cny,omitempty"`
-	EffectiveAmountCNY      *float64             `json:"effective_amount_cny,omitempty"`
-	CandidateRank1AmountCNY *float64             `json:"candidate_rank1_amount_cny,omitempty"`
+	BudgetCNY                *float64             `json:"budget_cny,omitempty"`
+	MaxPriceCNY              *float64             `json:"max_price_cny,omitempty"`
+	AwardAmountCNY           *float64             `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY       *float64             `json:"effective_amount_cny,omitempty"`
+	ActiveBudgetCNY          *float64             `json:"active_budget_cny,omitempty"`
+	ActiveMaxPriceCNY        *float64             `json:"active_max_price_cny,omitempty"`
+	ActiveAwardAmountCNY     *float64             `json:"active_award_amount_cny,omitempty"`
+	ActiveEffectiveAmountCNY *float64             `json:"active_effective_amount_cny,omitempty"`
+	CandidateRank1AmountCNY  *float64             `json:"candidate_rank1_amount_cny,omitempty"`
 	PublishedAt             *time.Time           `json:"published_at,omitempty"`
 	ObservedAt              *time.Time           `json:"observed_at,omitempty"`
 	EffectivePublishedAt    *time.Time           `json:"effective_published_at,omitempty"`
@@ -241,6 +249,8 @@ func (m PublicMutation) document() (publicDocument, error) {
 	if !m.Withdrawn {
 		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) ||
 			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) ||
+			!validPublicAmount(m.ActiveBudgetCNY) || !validPublicAmount(m.ActiveMaxPriceCNY) ||
+			!validPublicAmount(m.ActiveAwardAmountCNY) || !validPublicAmount(m.ActiveEffectiveAmountCNY) ||
 			!validPublicAmount(m.CandidateRank1AmountCNY) ||
 			(m.ProjectNoticeCount != nil && *m.ProjectNoticeCount < 1) {
 			return publicDocument{}, errors.New("search: projection amount or project count out of bounds")
@@ -349,6 +359,10 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.MaxPriceCNY = m.MaxPriceCNY
 		doc.AwardAmountCNY = m.AwardAmountCNY
 		doc.EffectiveAmountCNY = m.EffectiveAmountCNY
+		doc.ActiveBudgetCNY = m.ActiveBudgetCNY
+		doc.ActiveMaxPriceCNY = m.ActiveMaxPriceCNY
+		doc.ActiveAwardAmountCNY = m.ActiveAwardAmountCNY
+		doc.ActiveEffectiveAmountCNY = m.ActiveEffectiveAmountCNY
 		doc.CandidateRank1AmountCNY = m.CandidateRank1AmountCNY
 		doc.PublishedAt = m.PublishedAt
 		doc.ObservedAt = m.ObservedAt
@@ -429,6 +443,10 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "active_budget_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "active_max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "active_award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "active_effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "candidate_rank1_amount_cny": {"type": "double"},
 	      "bid_entries": {
 	        "type": "nested",
@@ -505,6 +523,10 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	    }
 	}`)
 	return s.acknowledged(ctx, http.MethodPut, "/"+s.prefix+generation, map[string]any{
+		"settings": map[string]any{
+			"number_of_shards":   1,
+			"number_of_replicas": 0,
+		},
 		"mappings": mapping,
 		"aliases":  map[string]any{s.writeAlias(generation): map[string]any{"is_write_index": true}},
 	})

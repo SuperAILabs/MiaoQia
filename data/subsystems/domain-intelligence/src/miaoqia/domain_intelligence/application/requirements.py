@@ -24,6 +24,41 @@ def read(conn, fact):
     return closure
 
 
+def read_batch(conn, facts, *, has_table: bool | None = None):
+    """Fetch and verify dom_version_requirements rows for many fixed facts in one SQL round-trip."""
+    if not facts:
+        return {}
+    if has_table is None:
+        has_table = conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is not None
+    if not has_table:
+        return {(f["id"], int(f["version"])): Unbound("fact closure schema unavailable") for f in facts}
+    fids = [f["id"] for f in facts]
+    vers = [int(f["version"]) for f in facts]
+    rows = conn.execute(
+        text("""
+            SELECT r.fact_id, r.version, r.subject_hash, r.closure, r.proof_hash
+            FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[])) AS req(fid, ver)
+            JOIN dom_version_requirements r ON r.fact_id = req.fid AND r.version = req.ver
+        """),
+        {"ids": fids, "vers": vers},
+    ).mappings().all()
+    by_key = {(str(r["fact_id"]), int(r["version"])): r for r in rows}
+    out = {}
+    for f in facts:
+        key = (f["id"], int(f["version"]))
+        row = by_key.get(key)
+        if row is None:
+            out[key] = Unbound("fact closure unavailable")
+            continue
+        closure = Closure.parse(row["closure"])
+        digest = fingerprint(f)
+        if row["subject_hash"] != digest or row["proof_hash"] != closure.proof(digest):
+            out[key] = ProvenanceIntegrityError("fact closure mismatch")
+            continue
+        out[key] = closure
+    return out
+
+
 def put(conn, fact, closure, *, actor="writer", reason="fixed input closure"):
     closure = Closure.parse(closure.dto())
     digest = fingerprint(fact)

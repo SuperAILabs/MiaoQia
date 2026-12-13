@@ -57,6 +57,27 @@ def _record_org_uscc_ev(org: object, dst: dict[str, str]) -> None:
         dst.setdefault(uscc_clean, ev)
 
 
+def _collect_uscc_evidence_refs(fact: object) -> dict[str, str]:
+    """Collect grounded {USCC: ev_*} mappings across notice org roles and lot bid_results."""
+    refs: dict[str, str] = {}
+    if not isinstance(fact, dict):
+        return refs
+    for top_org_key in ("buyer", "agency", "project_owner", "single_source_supplier"):
+        _record_org_uscc_ev(fact.get(top_org_key), refs)
+    if isinstance(fact.get("contract"), dict):
+        _record_org_uscc_ev(fact["contract"].get("supplier"), refs)
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for br in lot.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            _record_org_uscc_ev(br.get("bidder"), refs)
+            for cm in br.get("consortium_members") or ():
+                _record_org_uscc_ev(cm, refs)
+    return refs
+
+
 def _prov_ev_ref(obj: object) -> str | None:
     if not isinstance(obj, dict):
         return None
@@ -1453,6 +1474,7 @@ class Queries:
         *,
         allowed_sources: frozenset[str],
         limit: int = 200,
+        recorded_cutoff: datetime | None = None,
         deadline=None,
     ) -> list[dict]:
         """Return project-deduped won_history items with inline enrichment directly from dom_award_lines."""
@@ -1466,10 +1488,19 @@ class Queries:
         if not oids or not allowed_sources:
             return []
 
+        cut_join = (
+            "JOIN dom_fact_versions dv_cut ON dv_cut.fact_id = al.fact_id AND dv_cut.version = al.fact_version "
+            if recorded_cutoff is not None else ""
+        )
+        cut_where = "AND dv_cut.recorded_at <= :cutoff " if recorded_cutoff is not None else ""
+        q_params: dict = {"oids": oids, "sources": sorted(allowed_sources), "limit": limit}
+        if recorded_cutoff is not None:
+            q_params["cutoff"] = recorded_cutoff
+
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             rows = conn.execute(
-                text("""
+                text(f"""
                     WITH dedup_lots AS MATERIALIZED (
                         SELECT DISTINCT ON (COALESCE(al.cluster_id, al.fact_id), al.lot_key_norm)
                             COALESCE(al.cluster_id, al.fact_id) AS ckey,
@@ -1497,11 +1528,13 @@ class Queries:
                             al.published_at,
                             al.observed_at
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
                           AND al.is_project_active = true
                           AND al.stage IN ('award', 'contract')
                           AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                         ORDER BY
                             COALESCE(al.cluster_id, al.fact_id),
                             al.lot_key_norm,
@@ -1595,7 +1628,7 @@ class Queries:
                       AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
                     ORDER BY tr.published_at DESC, tr.observed_at DESC, tr.fact_id DESC
                 """),
-                {"oids": oids, "sources": sorted(allowed_sources), "limit": limit},
+                q_params,
             ).mappings().all()
 
         items: list[dict] = []
@@ -1672,6 +1705,7 @@ class Queries:
         *,
         allowed_sources: frozenset[str],
         limit: int = 200,
+        recorded_cutoff: datetime | None = None,
         deadline=None,
     ) -> list[dict]:
         """Return project-deduped procured_history items with inline enrichment directly from dom_award_lines."""
@@ -1685,23 +1719,36 @@ class Queries:
         if not oids or not allowed_sources:
             return []
 
+        cut_join = (
+            "JOIN dom_fact_versions dv_cut ON dv_cut.fact_id = al.fact_id AND dv_cut.version = al.fact_version "
+            if recorded_cutoff is not None else ""
+        )
+        cut_where = "AND dv_cut.recorded_at <= :cutoff " if recorded_cutoff is not None else ""
+        q_params: dict = {"oids": oids, "sources": sorted(allowed_sources), "limit": limit}
+        if recorded_cutoff is not None:
+            q_params["cutoff"] = recorded_cutoff
+
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             rows = conn.execute(
-                text("""
+                text(f"""
                     WITH buyer_lines AS MATERIALIZED (
                         SELECT al.*
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
                           AND al.is_stage_active = true
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                         UNION ALL
                         SELECT al.*
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.buyer_org_ids && CAST(:oids AS text[])
                           AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
                           AND al.is_stage_active = true
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                     ),
                     cluster_rep AS (
                         SELECT DISTINCT ON (COALESCE(bl.cluster_id, bl.fact_id))
@@ -1763,7 +1810,7 @@ class Queries:
                       AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
                     ORDER BY tr.published_at DESC, tr.observed_at DESC, tr.fact_id DESC
                 """),
-                {"oids": oids, "sources": sorted(allowed_sources), "limit": limit},
+                q_params,
             ).mappings().all()
 
         items: list[dict] = []
@@ -1836,6 +1883,7 @@ class Queries:
         org_ids: Sequence[str],
         *,
         allowed_sources: frozenset[str],
+        recorded_cutoff: datetime | None = None,
         deadline=None,
     ) -> dict:
         """Compute exact organization statistics directly from dom_award_lines (<15ms)."""
@@ -1864,10 +1912,19 @@ class Queries:
             return empty
 
         srcs = sorted(allowed_sources)
+        cut_join = (
+            "JOIN dom_fact_versions dv_cut ON dv_cut.fact_id = al.fact_id AND dv_cut.version = al.fact_version "
+            if recorded_cutoff is not None else ""
+        )
+        cut_where = "AND dv_cut.recorded_at <= :cutoff " if recorded_cutoff is not None else ""
+        q_params: dict = {"oids": oids, "sources": srcs}
+        if recorded_cutoff is not None:
+            q_params["cutoff"] = recorded_cutoff
+
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             row = conn.execute(
-                text("""
+                text(f"""
                     WITH won_lots AS MATERIALIZED (
                         SELECT DISTINCT ON (COALESCE(al.cluster_id, al.fact_id), al.lot_key_norm)
                             COALESCE(al.cluster_id, al.fact_id) AS ckey,
@@ -1881,11 +1938,13 @@ class Queries:
                             al.stage_rank,
                             al.published_at
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
                           AND al.is_project_active = true
                           AND al.stage IN ('award', 'contract')
                           AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                         ORDER BY
                             COALESCE(al.cluster_id, al.fact_id),
                             al.lot_key_norm,
@@ -1900,26 +1959,32 @@ class Queries:
                         SELECT al.fact_id, al.cluster_id, al.is_budget_active, al.budget_cny, al.max_price_cny,
                                al.region_code, al.categories, al.stage_rank, al.published_at
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
                           AND al.is_stage_active = true
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                         UNION ALL
                         SELECT al.fact_id, al.cluster_id, al.is_budget_active, al.budget_cny, al.max_price_cny,
                                al.region_code, al.categories, al.stage_rank, al.published_at
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.buyer_org_ids && CAST(:oids AS text[])
                           AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
                           AND al.is_stage_active = true
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                     ),
                     cand_lines AS MATERIALIZED (
                         SELECT al.fact_id, COALESCE(al.cluster_id, al.fact_id) AS ckey,
                                al.region_code, al.categories, al.stage_rank, al.published_at
                         FROM dom_award_lines al
+                        {cut_join}
                         WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
                           AND al.is_stage_active = true
                           AND al.stage = 'candidate'
                           AND al.source_id = ANY(:sources)
+                          {cut_where}
                     ),
                     won_agg AS (
                         SELECT
@@ -1987,11 +2052,11 @@ class Queries:
                         b.buyer_count,
                         b.total_budget_cny,
                         ca.candidate_count,
-                        COALESCE(tr.regions, '{}'::text[]) AS top_regions,
-                        COALESCE(tc.cats, '{}'::text[]) AS top_categories
+                        COALESCE(tr.regions, '{{}}'::text[]) AS top_regions,
+                        COALESCE(tc.cats, '{{}}'::text[]) AS top_categories
                     FROM won_agg w, buyer_agg b, cand_agg ca, top_reg tr, top_cat tc
                 """),
-                {"oids": oids, "sources": srcs},
+                q_params,
             ).mappings().one()
 
         solo = round(float(row["solo_award_cny"] or 0.0), 2)
@@ -2036,6 +2101,7 @@ class Queries:
         *,
         owner_brands: list[str] | tuple[str, ...],
         allowed_sources: frozenset[str],
+        recorded_cutoff: datetime | None = None,
         deadline=None,
     ) -> dict:
         """Return direct brand records and OEM channel summaries from dom_award_brand_lines + dom_award_lines."""
@@ -2045,20 +2111,37 @@ class Queries:
             raise PermissionError("缺少用途")
         oids = sorted({o for o in org_ids if isinstance(o, str) and o})
         clean_owner_brands = [b.strip() for b in owner_brands if isinstance(b, str) and b.strip()][:16]
-        if (not oids or not allowed_sources) and not clean_owner_brands:
+        if (not oids or not allowed_sources) and (not clean_owner_brands or recorded_cutoff is not None):
             return {"direct_rows": [], "channel_rows": []}
 
         srcs = sorted(allowed_sources)
         direct_rows: list[dict] = []
         direct_fids: set[str] = set()
         channel_rows: list[dict] = []
+        abl_cut_join = (
+            "JOIN dom_fact_versions dv_cut ON dv_cut.fact_id = abl.fact_id AND dv_cut.version = abl.fact_version "
+            if recorded_cutoff is not None else ""
+        )
+        al_cut_join = (
+            "JOIN dom_fact_versions dv_cut ON dv_cut.fact_id = al.fact_id AND dv_cut.version = al.fact_version "
+            if recorded_cutoff is not None else ""
+        )
+        tb_cut_join = (
+            "JOIN dom_fact_versions dv_tb ON dv_tb.fact_id = tb.fact_id AND dv_tb.version = tb.fact_version "
+            if recorded_cutoff is not None else ""
+        )
+        cut_where = "AND dv_cut.recorded_at <= :cutoff " if recorded_cutoff is not None else ""
+        tb_cut_where = "AND dv_tb.recorded_at <= :cutoff " if recorded_cutoff is not None else ""
+        q_params: dict = {"oids": oids, "sources": srcs}
+        if recorded_cutoff is not None:
+            q_params["cutoff"] = recorded_cutoff
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             if oids and allowed_sources:
                 # 1a) Direct brand lines on active award / contract / single_source notices
                 explicit_rows = conn.execute(
-                    text("""
+                    text(f"""
                         SELECT
                             abl.brand,
                             abl.fact_id,
@@ -2067,21 +2150,23 @@ class Queries:
                             abl.brand_evidence_ref,
                             COALESCE(
                                 (SELECT al.categories FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1),
-                                '{}'::text[]
+                                '{{}}'::text[]
                             ) AS categories
                         FROM dom_award_brand_lines abl
+                        {abl_cut_join}
                         WHERE abl.winner_org_ids && CAST(:oids AS text[])
                           AND abl.is_project_active = true
                           AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
                           AND abl.source_id = ANY(:sources)
+                          {cut_where}
                     """),
-                    {"oids": oids, "sources": srcs},
+                    q_params,
                 ).mappings().all()
 
                 # 1b) Cluster tender-brand inheritance ONLY when the won award notice has 0 brand rows
                 # and does NOT isolate brands per winner across peer winners.
                 inherited_rows = conn.execute(
-                    text("""
+                    text(f"""
                         WITH won_no_brand AS MATERIALIZED (
                             SELECT DISTINCT ON (al.fact_id)
                                 al.cluster_id,
@@ -2090,11 +2175,13 @@ class Queries:
                                 al.published_at,
                                 al.categories
                             FROM dom_award_lines al
+                            {al_cut_join}
                             WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
                               AND al.is_project_active = true
                               AND al.stage IN ('award', 'contract')
                               AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
                               AND al.source_id = ANY(:sources)
+                              {cut_where}
                               AND NOT EXISTS (
                                   SELECT 1 FROM dom_award_brand_lines self_abl WHERE self_abl.fact_id = al.fact_id
                               )
@@ -2117,9 +2204,11 @@ class Queries:
                          AND tb.stage = 'tender'
                          AND tb.is_stage_active = true
                          AND tb.source_id = ANY(:sources)
+                        {tb_cut_join}
+                        {tb_cut_where}
                         ORDER BY tb.brand, w.fact_id, tb.published_at DESC
                     """),
-                    {"oids": oids, "sources": srcs},
+                    q_params,
                 ).mappings().all()
 
                 seen_fact_brand: set[tuple[str, str]] = set()
@@ -2147,7 +2236,7 @@ class Queries:
                 # 1c) OEM own-brand fallback on direct won notices with zero extracted brands
                 if clean_owner_brands:
                     fb_rows = conn.execute(
-                        text("""
+                        text(f"""
                             SELECT DISTINCT ON (al.fact_id)
                                 al.fact_id,
                                 al.source_id,
@@ -2155,17 +2244,19 @@ class Queries:
                                 COALESCE(al.winner_evidence_ref, al.amount_evidence_ref) AS ev_ref,
                                 al.categories
                             FROM dom_award_lines al
+                            {al_cut_join}
                             WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
                               AND al.is_project_active = true
                               AND al.stage IN ('award', 'contract')
                               AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
                               AND al.source_id = ANY(:sources)
+                              {cut_where}
                               AND NOT EXISTS (
                                   SELECT 1 FROM dom_award_brand_lines peer WHERE peer.fact_id = al.fact_id
                               )
                             ORDER BY al.fact_id, al.line_id ASC
                         """),
-                        {"oids": oids, "sources": srcs},
+                        q_params,
                     ).mappings().all()
                     for r in fb_rows:
                         fid = str(r["fact_id"])
@@ -2210,7 +2301,7 @@ class Queries:
                             content = ev_contents.get(r["fallback_content_fact_id"]) or {}
                             r["evidence_ref"] = _extract_brand_sample_evidence_ref(content, r["brand"]) or _first_valid_ev_ref(content)
 
-            if clean_owner_brands:
+            if clean_owner_brands and recorded_cutoff is None:
                 excl_fids = sorted(direct_fids)
                 excl_sql = "AND NOT (abl.fact_id = ANY(CAST(:excl_fids AS text[])))" if excl_fids else ""
                 ch_params: dict = {"brands": clean_owner_brands}
@@ -2293,6 +2384,174 @@ class Queries:
                     })
 
         return {"direct_rows": direct_rows, "channel_rows": channel_rows}
+
+    def org_summary_meta_from_award_lines(
+        self,
+        org_ids: Sequence[str],
+        *,
+        allowed_sources: frozenset[str],
+        uscc: str | None = None,
+        recorded_cutoff: datetime | None = None,
+        deadline=None,
+    ) -> dict:
+        """Resolve existence, latest recorded_at, and grounded USCC evidence_ref from dom_award_lines."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        oids = sorted({o for o in org_ids if isinstance(o, str) and o})
+        if not oids or not allowed_sources:
+            return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
+
+        srcs = sorted(allowed_sources)
+        clean_uscc = uscc.strip().upper() if isinstance(uscc, str) and uscc.strip() else None
+        cut_where = "AND dv.recorded_at <= :cutoff" if recorded_cutoff is not None else ""
+        q_params: dict = {"oids": oids, "sources": srcs, "uscc": clean_uscc}
+        if recorded_cutoff is not None:
+            q_params["cutoff"] = recorded_cutoff
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            row = conn.execute(
+                text(f"""
+                    WITH matched AS (
+                        SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
+                               al.winner_evidence_ref, al.observed_at
+                        FROM dom_award_lines al
+                        WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.source_id = ANY(:sources)
+                          AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
+                        UNION ALL
+                        SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
+                               al.winner_evidence_ref, al.observed_at
+                        FROM dom_award_lines al
+                        WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.source_id = ANY(:sources)
+                          AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
+                        UNION ALL
+                        SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
+                               al.winner_evidence_ref, al.observed_at
+                        FROM dom_award_lines al
+                        WHERE al.buyer_org_ids && CAST(:oids AS text[])
+                          AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
+                          AND al.source_id = ANY(:sources)
+                          AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
+                    ),
+                    filtered AS (
+                        SELECT m.fact_id, m.fact_version, m.winner_uscc, m.buyer_uscc,
+                               m.winner_evidence_ref, m.observed_at, dv.recorded_at
+                        FROM matched m
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = m.fact_id AND dv.version = m.fact_version
+                        WHERE 1=1 {cut_where}
+                    ),
+                    uscc_cand AS (
+                        SELECT f.fact_id, f.fact_version, f.winner_evidence_ref, dv.content
+                        FROM filtered f
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = f.fact_id AND dv.version = f.fact_version
+                        WHERE CAST(:uscc AS text) IS NOT NULL
+                          AND (f.winner_uscc = :uscc OR f.buyer_uscc = :uscc)
+                        ORDER BY f.observed_at DESC, f.recorded_at DESC, f.fact_id DESC
+                        LIMIT 1
+                    )
+                    SELECT
+                        (SELECT count(*)::bigint FROM filtered) AS row_cnt,
+                        (SELECT max(recorded_at) FROM filtered) AS latest_recorded_at,
+                        (SELECT winner_evidence_ref FROM uscc_cand) AS uscc_winner_ev,
+                        (SELECT content FROM uscc_cand) AS uscc_content
+                """),
+                q_params,
+            ).mappings().one()
+
+        uscc_ev = None
+        if clean_uscc:
+            content = row["uscc_content"] if isinstance(row["uscc_content"], dict) else None
+            if content is not None:
+                ev_map = _collect_uscc_evidence_refs(content)
+                cand_ev = ev_map.get(clean_uscc)
+                if isinstance(cand_ev, str) and _STRICT_EV_ID_RE.fullmatch(cand_ev):
+                    uscc_ev = cand_ev
+            if uscc_ev is None:
+                w_ev = row["uscc_winner_ev"]
+                if isinstance(w_ev, str) and _STRICT_EV_ID_RE.fullmatch(w_ev):
+                    uscc_ev = w_ev
+
+        return {
+            "has_rows": int(row["row_cnt"] or 0) > 0,
+            "latest_recorded_at": row["latest_recorded_at"],
+            "uscc_evidence_ref": uscc_ev,
+        }
+
+    def org_later_count_from_award_lines(
+        self,
+        org_ids: Sequence[str],
+        *,
+        section: str,
+        allowed_sources: frozenset[str],
+        recorded_cutoff: datetime,
+        deadline=None,
+    ) -> int:
+        """Count distinct notices recorded strictly after recorded_cutoff for known_at dossiers."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        oids = sorted({o for o in org_ids if isinstance(o, str) and o})
+        if not oids or not allowed_sources:
+            return 0
+
+        srcs = sorted(allowed_sources)
+        if section == "won_history":
+            branch_sql = """
+                SELECT al.fact_id
+                FROM dom_award_lines al
+                JOIN dom_fact_versions dv ON dv.fact_id = al.fact_id AND dv.version = al.fact_version
+                WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                  AND al.is_project_active = true
+                  AND al.stage IN ('award', 'contract')
+                  AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                  AND al.source_id = ANY(:sources)
+                  AND dv.recorded_at > :cutoff
+            """
+        elif section == "procured_history":
+            branch_sql = """
+                SELECT al.fact_id
+                FROM dom_award_lines al
+                JOIN dom_fact_versions dv ON dv.fact_id = al.fact_id AND dv.version = al.fact_version
+                WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
+                  AND al.is_stage_active = true
+                  AND al.source_id = ANY(:sources)
+                  AND dv.recorded_at > :cutoff
+                UNION ALL
+                SELECT al.fact_id
+                FROM dom_award_lines al
+                JOIN dom_fact_versions dv ON dv.fact_id = al.fact_id AND dv.version = al.fact_version
+                WHERE al.buyer_org_ids && CAST(:oids AS text[])
+                  AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
+                  AND al.is_stage_active = true
+                  AND al.source_id = ANY(:sources)
+                  AND dv.recorded_at > :cutoff
+            """
+        else:
+            branch_sql = """
+                SELECT abl.fact_id
+                FROM dom_award_brand_lines abl
+                JOIN dom_fact_versions dv ON dv.fact_id = abl.fact_id AND dv.version = abl.fact_version
+                WHERE abl.winner_org_ids && CAST(:oids AS text[])
+                  AND abl.is_project_active = true
+                  AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                  AND abl.source_id = ANY(:sources)
+                  AND dv.recorded_at > :cutoff
+            """
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            cnt = conn.execute(
+                text(f"SELECT count(DISTINCT fact_id)::bigint FROM ({branch_sql}) s"),
+                {"oids": oids, "sources": srcs, "cutoff": recorded_cutoff},
+            ).scalar_one()
+        return int(cnt or 0)
 
     def org_mention_facts_batch(
         self,

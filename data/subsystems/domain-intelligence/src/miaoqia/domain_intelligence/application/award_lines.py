@@ -164,6 +164,7 @@ def recompute_cluster_award_lines(
     by_lid = {r["line_id"]: r for r in raw_lines}
 
     lids: list[str] = []
+    lks: list[str] = []
     sas: list[bool] = []
     pas: list[bool] = []
     bas: list[bool] = []
@@ -171,14 +172,17 @@ def recompute_cluster_award_lines(
     sup_reasons: list[str | None] = []
     for upd in resolved:
         orig = by_lid[upd["line_id"]]
+        new_lk = str(upd.get("lot_key_norm") or "1")[:256]
         if (
-            bool(orig["is_stage_active"]) != bool(upd["is_stage_active"])
+            str(orig.get("lot_key_norm") or "1") != new_lk
+            or bool(orig["is_stage_active"]) != bool(upd["is_stage_active"])
             or bool(orig["is_project_active"]) != bool(upd["is_project_active"])
             or bool(orig["is_budget_active"]) != bool(upd["is_budget_active"])
             or orig["superseded_by_line_id"] != upd["superseded_by_line_id"]
             or orig["superseded_reason"] != upd["superseded_reason"]
         ):
             lids.append(str(upd["line_id"]))
+            lks.append(new_lk)
             sas.append(bool(upd["is_stage_active"]))
             pas.append(bool(upd["is_project_active"]))
             bas.append(bool(upd["is_budget_active"]))
@@ -189,7 +193,8 @@ def recompute_cluster_award_lines(
         conn.execute(
             text("""
                 UPDATE dom_award_lines AS t
-                SET is_stage_active = u.sa,
+                SET lot_key_norm = u.lot_key_norm,
+                    is_stage_active = u.sa,
                     is_project_active = u.pa,
                     is_budget_active = u.ba,
                     superseded_by_line_id = u.sup_by,
@@ -197,26 +202,51 @@ def recompute_cluster_award_lines(
                     updated_at = now()
                 FROM unnest(
                     CAST(:lids AS text[]),
+                    CAST(:lks AS text[]),
                     CAST(:sas AS boolean[]),
                     CAST(:pas AS boolean[]),
                     CAST(:bas AS boolean[]),
                     CAST(:sup_bys AS text[]),
                     CAST(:sup_reasons AS text[])
-                ) AS u(lid, sa, pa, ba, sup_by, sup_reason)
+                ) AS u(lid, lot_key_norm, sa, pa, ba, sup_by, sup_reason)
                 WHERE t.line_id = u.lid
             """),
-            {"lids": lids, "sas": sas, "pas": pas, "bas": bas, "sup_bys": sup_bys, "sup_reasons": sup_reasons},
+            {"lids": lids, "lks": lks, "sas": sas, "pas": pas, "bas": bas, "sup_bys": sup_bys, "sup_reasons": sup_reasons},
         )
 
     if _award_brand_lines_table_ready(conn):
         conn.execute(
             text("""
                 UPDATE dom_award_brand_lines AS b
-                SET is_stage_active = agg.sa,
-                    is_project_active = agg.pa,
-                    is_budget_active = agg.ba,
+                SET lot_key_norm = lk_agg.lk,
                     updated_at = now()
                 FROM (
+                    SELECT fact_id, min(lot_key_norm) AS lk
+                    FROM dom_award_lines
+                    WHERE cluster_id = :cid
+                    GROUP BY fact_id
+                    HAVING count(DISTINCT lot_key_norm) = 1
+                ) AS lk_agg
+                WHERE b.cluster_id = :cid
+                  AND b.fact_id = lk_agg.fact_id
+                  AND (b.lot_key_norm = '1' OR starts_with(b.lot_key_norm, '1::'))
+                  AND b.lot_key_norm IS DISTINCT FROM lk_agg.lk
+            """),
+            {"cid": cluster_id},
+        )
+        conn.execute(
+            text("""
+                WITH lot_agg AS (
+                    SELECT fact_id,
+                           lot_key_norm,
+                           bool_or(is_stage_active) AS sa,
+                           bool_or(is_project_active) AS pa,
+                           bool_or(is_budget_active) AS ba
+                    FROM dom_award_lines
+                    WHERE cluster_id = :cid
+                    GROUP BY fact_id, lot_key_norm
+                ),
+                fact_agg AS (
                     SELECT fact_id,
                            bool_or(is_stage_active) AS sa,
                            bool_or(is_project_active) AS pa,
@@ -224,13 +254,28 @@ def recompute_cluster_award_lines(
                     FROM dom_award_lines
                     WHERE cluster_id = :cid
                     GROUP BY fact_id
-                ) AS agg
-                WHERE b.cluster_id = :cid
-                  AND b.fact_id = agg.fact_id
+                ),
+                resolved AS (
+                    SELECT b2.line_id,
+                           COALESCE(la.sa, fa.sa) AS sa,
+                           COALESCE(la.pa, fa.pa) AS pa,
+                           COALESCE(la.ba, fa.ba) AS ba
+                    FROM dom_award_brand_lines b2
+                    JOIN fact_agg fa ON fa.fact_id = b2.fact_id
+                    LEFT JOIN lot_agg la ON la.fact_id = b2.fact_id AND la.lot_key_norm = b2.lot_key_norm
+                    WHERE b2.cluster_id = :cid
+                )
+                UPDATE dom_award_brand_lines AS b
+                SET is_stage_active = r.sa,
+                    is_project_active = r.pa,
+                    is_budget_active = r.ba,
+                    updated_at = now()
+                FROM resolved r
+                WHERE b.line_id = r.line_id
                   AND (
-                      b.is_stage_active IS DISTINCT FROM agg.sa
-                      OR b.is_project_active IS DISTINCT FROM agg.pa
-                      OR b.is_budget_active IS DISTINCT FROM agg.ba
+                      b.is_stage_active IS DISTINCT FROM r.sa
+                      OR b.is_project_active IS DISTINCT FROM r.pa
+                      OR b.is_budget_active IS DISTINCT FROM r.ba
                   )
             """),
             {"cid": cluster_id},
@@ -541,6 +586,45 @@ def backfill_award_lines(
     }
 
 
+def _recompute_clusters_list(
+    database,
+    cluster_ids: Sequence[str],
+    *,
+    excluded_sources: AbstractSet[str],
+    batch_size: int = 200,
+    dry_run: bool = False,
+) -> dict:
+    """Recompute activity flags across a bounded list of cluster_ids."""
+    chunk_size = max(1, min(int(batch_size), 500))
+    clusters_recomputed = 0
+    rows_changed = 0
+    errors: list[dict] = []
+    for idx in range(0, len(cluster_ids), chunk_size):
+        chunk = cluster_ids[idx : idx + chunk_size]
+        with database.tx() as conn:
+            for cid in chunk:
+                try:
+                    with conn.begin_nested():
+                        rows_changed += recompute_cluster_award_lines(
+                            conn, cid, excluded_sources=excluded_sources
+                        )
+                    clusters_recomputed += 1
+                except Exception as exc:  # noqa: BLE001
+                    errors.append({"cluster_id": cid, "error": str(exc)[:200]})
+            if dry_run:
+                conn.rollback()
+
+    return {
+        "excluded_sources_count": len(excluded_sources),
+        "clusters_found": len(cluster_ids),
+        "clusters_recomputed": clusters_recomputed,
+        "rows_changed": rows_changed,
+        "errors": errors[:20],
+        "error_count": len(errors),
+        "dry_run": dry_run,
+    }
+
+
 def repair_b2_award_lines(
     database,
     *,
@@ -682,7 +766,6 @@ def recompute_excluded_clusters(
     """Recompute cluster activity flags for every cluster touching excluded/revoked or previously source_excluded rows."""
     eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(str(s) for s in excluded_sources if s)
     excl_list = sorted(eff_excluded)
-    chunk_size = max(1, min(int(batch_size), 500))
 
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -718,30 +801,69 @@ def recompute_excluded_clusters(
                 if r[0]
             ]
 
-    clusters_recomputed = 0
-    rows_changed = 0
-    errors: list[dict] = []
-    for idx in range(0, len(cluster_ids), chunk_size):
-        chunk = cluster_ids[idx : idx + chunk_size]
-        with database.tx() as conn:
-            for cid in chunk:
-                try:
-                    with conn.begin_nested():
-                        rows_changed += recompute_cluster_award_lines(
-                            conn, cid, excluded_sources=eff_excluded
-                        )
-                    clusters_recomputed += 1
-                except Exception as exc:  # noqa: BLE001
-                    errors.append({"cluster_id": cid, "error": str(exc)[:200]})
-            if dry_run:
-                conn.rollback()
+    return _recompute_clusters_list(
+        database,
+        cluster_ids,
+        excluded_sources=eff_excluded,
+        batch_size=batch_size,
+        dry_run=dry_run,
+    )
 
-    return {
-        "excluded_sources_count": len(excl_list),
-        "clusters_found": len(cluster_ids),
-        "clusters_recomputed": clusters_recomputed,
-        "rows_changed": rows_changed,
-        "errors": errors[:20],
-        "error_count": len(errors),
-        "dry_run": dry_run,
-    }
+
+def recompute_b23_clusters(
+    database,
+    *,
+    excluded_sources: AbstractSet[str] | None = None,
+    batch_size: int = 200,
+    dry_run: bool = False,
+) -> dict:
+    """Recompute all clusters affected by B2.3 fixes (source exclusion, content_dup failover, or lot_key='1' multi-fact disambiguation)."""
+    eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(str(s) for s in excluded_sources if s)
+    excl_list = sorted(eff_excluded)
+
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        if not _award_lines_table_ready(conn):
+            raise RuntimeError("dom_award_lines table missing (run migration 0010 first)")
+        cluster_ids = [
+            str(r[0])
+            for r in conn.execute(
+                text("""
+                    WITH multi_slot1 AS (
+                        SELECT cluster_id
+                        FROM dom_award_lines
+                        WHERE cluster_id IS NOT NULL
+                          AND (lot_key_norm = '1' OR starts_with(lot_key_norm, '1::'))
+                        GROUP BY cluster_id, stage
+                        HAVING count(DISTINCT fact_id) >= 2
+                    ),
+                    dup_or_excl AS (
+                        SELECT DISTINCT cluster_id
+                        FROM dom_award_lines
+                        WHERE cluster_id IS NOT NULL
+                          AND (
+                              is_content_dup = true
+                              OR superseded_reason = 'source_excluded'
+                              OR (cardinality(CAST(:excl AS text[])) > 0 AND source_id = ANY(:excl))
+                          )
+                    )
+                    SELECT DISTINCT cluster_id
+                    FROM (
+                        SELECT cluster_id FROM multi_slot1
+                        UNION
+                        SELECT cluster_id FROM dup_or_excl
+                    ) u
+                    ORDER BY cluster_id ASC
+                """),
+                {"excl": excl_list},
+            ).all()
+            if r[0]
+        ]
+
+    return _recompute_clusters_list(
+        database,
+        cluster_ids,
+        excluded_sources=eff_excluded,
+        batch_size=batch_size,
+        dry_run=dry_run,
+    )

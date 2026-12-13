@@ -133,7 +133,9 @@ def test_exact_dto_for_notice_and_project(plane, export):
         "single_source_supplier", "funding_source",
         "lot_names", "item_names", "item_specs", "brands", "brand_entries", "requirements", "scopes", "sme_policies", "sme_reserved",
         "evaluation_methods", "consortium_allowed", "authorization_required",
-        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny", "candidate_rank1_amount_cny",
+        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny",
+        "active_budget_cny", "active_max_price_cny", "active_award_amount_cny", "active_effective_amount_cny",
+        "candidate_rank1_amount_cny",
         "published_at", "published_at_source", "published_at_estimated", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
     }
     assert all(set(row) <= allowed and row["withdrawn"] is False for row in rows)
@@ -3278,6 +3280,172 @@ def test_milestone_b2_two_grain_projection_entries_and_failover(plane):
     hf_mut_after = hf_after_muts[hf_fid]
     assert "cluster_rep" in hf_mut_after["dedup_roles"]
     assert any(b.get("is_project_active") for b in hf_mut_after.get("buyer_entities", ()))
+
+
+def test_b23_pruning_active_amounts_and_stage_dup_failover_parity(plane):
+    """B2.3: inactive nested rows are pruned, partial multi-lot emits active_*_cny, and inquiry dup failover matches award_lines 100%."""
+    from miaoqia.domain_intelligence.application.award_lines import sync_award_lines_for_notice
+    from miaoqia.domain_intelligence.application.search_projection import (
+        Projection,
+        _build_two_grain_search_entries,
+    )
+    from miaoqia.domain_intelligence.api.search_projection import DiscoveryDecision
+
+    # 1a) Dead nested row pruning: completely superseded/content-dup notice omits nested arrays & active_*_cny
+    dead = _build_two_grain_search_entries(
+        [
+            {
+                "line_id": "awl_01BBBBBBBBBBBBBBBBBBBB01",
+                "lot_key_norm": "1",
+                "stage": "award",
+                "is_project_active": False,
+                "is_stage_active": False,
+                "is_budget_active": False,
+                "buyer_names": ["某医院"],
+                "buyer_org_ids": ["org_01BBBBBBBBBBBBBBBBBBBB01"],
+                "winner_name": "已失效中标商",
+                "winner_org_id": "org_01BBBBBBBBBBBBBBBBBBBB02",
+                "winner_role": "winner",
+                "pro_rata_amount_cny": 500000,
+                "effective_amount_cny": 500000,
+                "budget_cny": 600000,
+            }
+        ],
+        [
+            {
+                "brand": "品牌X",
+                "attribution_basis": "item",
+                "is_project_active": False,
+                "is_stage_active": False,
+                "is_budget_active": False,
+                "award_amount_cny": 500000,
+            }
+        ],
+    )
+    assert dead["dedup_roles"] == []
+    assert "winner_entries" not in dead
+    assert "buyer_entities" not in dead
+    assert "brand_entries" not in dead
+    assert "active_award_amount_cny" not in dead
+    assert "active_budget_cny" not in dead
+
+    # 1b) Partially superseded multi-lot notice emits active_*_cny over ONLY active lines
+    partial = _build_two_grain_search_entries(
+        [
+            {
+                "line_id": "awl_01BBBBBBBBBBBBBBBBBBBB02",
+                "lot_key_norm": "1",
+                "stage": "award",
+                "is_project_active": True,
+                "is_stage_active": True,
+                "is_budget_active": True,
+                "buyer_name": "某中心",
+                "buyer_org_id": "org_01BBBBBBBBBBBBBBBBBBBB03",
+                "winner_name": "一标段胜出方",
+                "winner_org_id": "org_01BBBBBBBBBBBBBBBBBBBB04",
+                "winner_role": "winner",
+                "pro_rata_amount_cny": 1000000,
+                "effective_amount_cny": 1000000,
+                "budget_cny": 1200000,
+                "max_price_cny": 1150000,
+            },
+            {
+                "line_id": "awl_01BBBBBBBBBBBBBBBBBBBB03",
+                "lot_key_norm": "2",
+                "stage": "award",
+                "is_project_active": False,
+                "is_stage_active": False,
+                "is_budget_active": False,
+                "buyer_name": "某中心",
+                "buyer_org_id": "org_01BBBBBBBBBBBBBBBBBBBB03",
+                "winner_name": "二标段已被合同替代方",
+                "winner_org_id": "org_01BBBBBBBBBBBBBBBBBBBB05",
+                "winner_role": "winner",
+                "pro_rata_amount_cny": 500000,
+                "effective_amount_cny": 500000,
+                "budget_cny": 700000,
+                "max_price_cny": 650000,
+            },
+        ],
+        [],
+    )
+    assert partial["active_award_amount_cny"] == 1000000.0
+    assert partial["active_effective_amount_cny"] == 1000000.0
+    assert partial["active_budget_cny"] == 1200000.0
+    assert partial["active_max_price_cny"] == 1150000.0
+    assert [w["winner_name"] for w in partial["winner_entries"]] == ["一标段胜出方"]
+
+    # 2) Real-PG parity on inquiry (content_dup) vs tender donor across approved vs revoked donor source
+    class _Policy:
+        def __init__(self, approved):
+            self.approved = approved
+
+        def resolve(self, source_ids, *, deadline):
+            return DiscoveryDecision(epoch=1, approved=self.approved & source_ids)
+
+    art_donor = replace(
+        corpus_artifact(CORPUS / "official-building-tender-20261026"),
+        source_id="hefei-ggzy-engineer",
+        source_key="b23-sp-donor",
+        rights_tags=["public:hefei-ggzy-engineer"],
+    )
+    art_inq = replace(
+        corpus_artifact(CORPUS / "official-building-tender-20261026"),
+        source_id="anhui-ggzy-construction",
+        source_key="b23-sp-inq",
+        rights_tags=["public:anhui-ggzy-construction"],
+    )
+    with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+        rd = plane[2].ingest(conn, art_donor).revisions[0]
+        ri = plane[2].ingest(conn, art_inq).revisions[0]
+    rev_d = plane[3].extractions.revision(rd)
+    rev_i = plane[3].extractions.revision(ri)
+    inq_facts = list(rev_i.facts)
+    inq_facts[0] = {**inq_facts[0], "notice_type": "inquiry"}
+    rev_i = replace(rev_i, facts=tuple(inq_facts))
+    [fd] = _materialize(plane, rev_d)
+    [fi] = _materialize(plane, rev_i)
+    from miaoqia.kernel import ids
+    pcl_shared = ids.new("pcl")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        for sql_stmt in (
+            "DELETE FROM dom_project_cluster_members WHERE fact_id IN (:f1, :f2)",
+            "DELETE FROM dom_project_clusters WHERE cluster_id NOT IN (SELECT DISTINCT cluster_id FROM dom_project_cluster_members)",
+            "DELETE FROM dom_award_lines WHERE fact_id IN (:f1, :f2)",
+            "DELETE FROM dom_award_brand_lines WHERE fact_id IN (:f1, :f2)",
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (:cid, 'b23-sp-dup', 'works', '34', false, 2, :f1)",
+            "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, is_content_dup, confidence) "
+            "VALUES (:cid, :f1, 'hefei-ggzy-engineer', 2, 'title', false, 0.9), "
+            "(:cid, :f2, 'anhui-ggzy-construction', 2, 'title', true, 0.9)",
+        ):
+            conn.execute(text(sql_stmt), {"cid": pcl_shared, "f1": fd["id"], "f2": fi["id"]})
+        sync_award_lines_for_notice(conn, fd, source_id="hefei-ggzy-engineer", cluster_id=pcl_shared, is_content_dup=False)
+        sync_award_lines_for_notice(conn, fi, source_id="anhui-ggzy-construction", cluster_id=pcl_shared, is_content_dup=True)
+
+    events = _facts_events(plane)
+    inq_ev = next(e for e in events if e["data"]["fact_id"] == fi["id"])
+
+    both_proj = Projection(plane[1], _Policy(frozenset({"hefei-ggzy-engineer", "anhui-ggzy-construction"})))
+    with reqctx.use(WORKER):
+        muts_both = {
+            m["ref"]["id"]: m
+            for m in both_proj.prepare(inq_ev, deadline=time.monotonic() + 5).mutations
+            if m["ref"]["kind"] == "notice"
+        }
+    assert muts_both[fi["id"]]["dedup_roles"] == []
+    assert muts_both[fi["id"]].get("is_content_dup") is True
+    assert "buyer_entities" not in muts_both[fi["id"]]
+
+    fail_proj = Projection(plane[1], _Policy(frozenset({"anhui-ggzy-construction"})))
+    with reqctx.use(WORKER):
+        muts_fail = {
+            m["ref"]["id"]: m
+            for m in fail_proj.prepare(inq_ev, deadline=time.monotonic() + 5).mutations
+            if m["ref"]["kind"] == "notice"
+        }
+    assert sorted(muts_fail[fi["id"]]["dedup_roles"]) == ["budget_active", "cluster_rep", "stage_rep"]
+    assert muts_fail[fi["id"]].get("is_content_dup") is False
 
 
 

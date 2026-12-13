@@ -668,20 +668,38 @@ def run_cross_object_invariants(
                                   AND NOT al.is_lead
                                 GROUP BY al.fact_id
                             ) b
+                        ),
+                        lot1_collision AS (
+                            SELECT count(DISTINCT cluster_id) AS cnt FROM (
+                                SELECT al.cluster_id, al.stage
+                                FROM dom_award_lines al
+                                WHERE {al_filt}
+                                  AND al.cluster_id IS NOT NULL
+                                  AND al.is_stage_active = true
+                                  AND al.lot_key_norm = '1'
+                                GROUP BY al.cluster_id, al.stage
+                                HAVING count(DISTINCT al.fact_id) >= 2
+                            ) c
                         )
                         SELECT
                             (SELECT count(*) FROM multi_cl) AS multi_lot_clusters,
                             ((SELECT cnt FROM solo_bad) + (SELECT cnt FROM cons_bad)) AS mismatch_lots,
-                            (SELECT cnt FROM budget_dup_bad) AS budget_dup_facts
+                            (SELECT cnt FROM budget_dup_bad) AS budget_dup_facts,
+                            (SELECT cnt FROM lot1_collision) AS lot1_collision_clusters
                     """),
                     params,
                 ).mappings().one()
-                ok_multi = int(multi["mismatch_lots"]) == 0 and int(multi["budget_dup_facts"]) == 0
+                ok_multi = (
+                    int(multi["mismatch_lots"]) == 0
+                    and int(multi["budget_dup_facts"]) == 0
+                    and int(multi["lot1_collision_clusters"]) == 0
+                )
                 checks["multi_lot_mega_project_parity"] = {
                     "status": "PASS" if ok_multi else "FAIL",
                     "multi_lot_award_clusters": int(multi["multi_lot_clusters"]),
                     "pro_rata_mismatch_count": int(multi["mismatch_lots"]),
                     "budget_cartesian_dup_facts": int(multi["budget_dup_facts"]),
+                    "lot1_collision_clusters": int(multi["lot1_collision_clusters"]),
                 }
 
             # 3. notice_boundary_hygiene

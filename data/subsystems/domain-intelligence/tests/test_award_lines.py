@@ -1176,3 +1176,204 @@ def test_real_pg_repair_b2_award_lines(pg_factory):
                 assert h_keys[f_h3["id"]] == ("3", True)
     finally:
         app_db.close()
+
+
+def test_b23_canonical_stage_content_dup_failover_parity():
+    """B2.3: inquiry/price_limit content_dup shares canonical stage ('tender') with tender donor in both award_lines & clustering."""
+    from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives
+
+    f_donor = ids.new("ntc")
+    f_dup = ids.new("ntc")
+    now_dt = datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+    donor_fact = _base_fact(notice_type="tender", title="某设备询价采购公告", budget="400000", fact_id=f_donor)
+    dup_fact = _base_fact(notice_type="inquiry", title="某设备询价采购公告", budget="400000", fact_id=f_dup)
+
+    raw_lines = [
+        *extract_award_lines(donor_fact, source_id="src-donor", cluster_id="pcl_b23_dup", is_content_dup=False, first_observed_at=now_dt),
+        *extract_award_lines(dup_fact, source_id="src-fallback", cluster_id="pcl_b23_dup", is_content_dup=True, first_observed_at=now_dt),
+    ]
+    members = [
+        {"fact_id": f_donor, "source_id": "src-donor", "notice_type": "tender", "is_content_dup": False, "source_tier": 2, "completeness_score": 90, "observed_at": now_dt},
+        {"fact_id": f_dup, "source_id": "src-fallback", "notice_type": "inquiry", "is_content_dup": True, "source_tier": 4, "completeness_score": 60, "observed_at": now_dt},
+    ]
+
+    # 1. Both approved -> donor wins, inquiry dup stays suppressed (NOT promoted as a separate notice_type).
+    res_both = {r["fact_id"]: r for r in resolve_cluster_line_activity(raw_lines, excluded_sources=frozenset())}
+    el_both = elect_cluster_representatives(members, approved_sources={"src-donor", "src-fallback"})
+    assert res_both[f_donor]["is_project_active"] is True and res_both[f_donor]["is_stage_active"] is True
+    assert res_both[f_dup]["is_project_active"] is False and res_both[f_dup]["superseded_reason"] == "content_dup"
+    assert el_both["by_fact"][f_donor]["is_cluster_rep"] is True
+    assert "stage_rep" not in el_both["by_fact"][f_dup]["dedup_roles"]
+
+    # 2. Donor excluded -> inquiry content_dup promotes identically in both engines.
+    res_fail = {r["fact_id"]: r for r in resolve_cluster_line_activity(raw_lines, excluded_sources=frozenset({"src-donor"}))}
+    el_fail = elect_cluster_representatives(members, approved_sources={"src-fallback"})
+    assert res_fail[f_donor]["superseded_reason"] == "source_excluded"
+    assert res_fail[f_dup]["is_project_active"] is True
+    assert res_fail[f_dup]["is_stage_active"] is True
+    assert res_fail[f_dup]["is_budget_active"] is True
+    assert el_fail["by_fact"][f_dup]["is_cluster_rep"] is True
+    assert "stage_rep" in el_fail["by_fact"][f_dup]["dedup_roles"]
+    assert el_fail["by_fact"][f_dup]["is_content_dup"] is False
+
+
+def test_real_pg_b23_epc_sublot_disambiguation_and_recompute_b23_clusters(pg_factory):
+    """B2.3: Persist lot_key_norm='1::<norm_name>' for multi-sublot EPC cluster, prevent mirror dup, sum won/procured lots, and verify recompute_b23_clusters."""
+    from miaoqia.domain_intelligence.application.award_lines import recompute_b23_clusters
+    from miaoqia.domain_intelligence.application.queries import Queries
+
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    now = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    ev_w = ids.new("ev")
+
+    buyer = "广州市净水有限公司"
+    winner_main = "广州市市政工程设计研究总院有限公司"
+    pp = "pp_01M9BWW9D5VA0QRTGTXX0YA8DJ"
+    pcl = ids.new("pcl")
+
+    def _sublot_fact(lot_title: str, winner: str, price: str, brand: str, *, notice_type: str = "award", fact_id: str | None = None) -> dict:
+        lot = {
+            "lot_key": "1",
+            "name": {"value": lot_title, "prov": {"evidence_ref": ev_w}},
+            "bid_results": [{
+                "stage": "contract" if notice_type == "contract" else "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": winner, "prov": {"evidence_ref": ev_w}},
+                "price": {"value": price, "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                "awarded_items": [{"name": {"value": "工程设备", "prov": {"evidence_ref": ev_w}}, "brand": {"value": brand, "prov": {"evidence_ref": ev_w}}}],
+            }],
+        }
+        if notice_type == "contract":
+            return _base_fact(
+                notice_type="contract",
+                title=f"净水厂EPC {lot_title}合同公告",
+                buyer_name=buyer,
+                lots=[lot],
+                contract={
+                    "supplier": {"name_raw": winner, "prov": {"evidence_ref": ev_w}},
+                    "amount": {"value": price, "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "items": [{"name": {"value": "工程设备", "prov": {"evidence_ref": ev_w}}, "brand": {"value": brand, "prov": {"evidence_ref": ev_w}}}],
+                },
+                fact_id=fact_id,
+            )
+        return _base_fact(notice_type="award", title=f"净水厂EPC {lot_title}中标公告", buyer_name=buyer, lots=[lot], fact_id=fact_id)
+
+    f_sub1 = _sublot_fact("猎德污水处理厂工程总承包", winner_main, "2372000000", "华为")
+    f_sub2 = _sublot_fact("沥滘污水处理厂扩建总承包", winner_main, "1833000000", "新华三")
+    f_sub2_dup = _sublot_fact("沥滘污水处理厂扩建总承包", winner_main, "1833000000", "新华三")
+    f_sub3 = _sublot_fact("大坦沙污水厂升级总承包", "另一中标工程公司A", "50000000", "海康威视")
+    f_sub4 = _sublot_fact("西朗污水厂提标工程总承包", "另一中标工程公司B", "60000000", "迈瑞")
+    f_sub5 = _sublot_fact("石井净水厂管网工程总承包", "另一中标工程公司C", "70000000", "联影")
+    f_sub1_ctr = _sublot_fact("猎德污水处理厂工程总承包", winner_main, "2372000000", "华为", notice_type="contract")
+
+    specs = [
+        (f_sub1, "gzggzy", False, 2372000000),
+        (f_sub2, "gzggzy", False, 1833000000),
+        (f_sub2_dup, "national-public-resources", True, 1833000000),
+        (f_sub3, "gzggzy", False, 50000000),
+        (f_sub4, "gzggzy", False, 60000000),
+        (f_sub5, "gzggzy", False, 70000000),
+        (f_sub1_ctr, "gzggzy", False, 2372000000),
+    ]
+    with psycopg.connect(pg["owner"]) as c:
+        c.execute(
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, %s, 'works', '44', false, %s, %s)",
+            (pcl, f"epc-{pcl}", len(specs), f_sub1["id"]),
+        )
+        for idx, (fobj, sid, is_dup, amt) in enumerate(specs):
+            fid = fobj["id"]
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (fid, sid, f"b23-epc-{idx}"),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (fid, json.dumps(fobj, ensure_ascii=False), f"sha256:{hashlib.sha256(f'b23-{idx}'.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), json.dumps([f"public:{sid}"]), now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, %s, %s, 'works', %s, %s, %s, '440100', NULL, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, sid, fobj["notice_type"], fobj["title"]["value"], pp, buyer, amt, now, now, now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, is_content_dup, confidence) "
+                "VALUES (%s, %s, %s, 2, 'title', %s, 0.9)",
+                (pcl, fid, sid, is_dup),
+            )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            with app_db.tx() as conn:
+                for fobj, sid, is_dup, _ in specs:
+                    sync_award_lines_for_notice(conn, fobj, source_id=sid, cluster_id=pcl, project_id=pp, is_content_dup=is_dup)
+                assert recompute_cluster_award_lines(conn, pcl) == 0  # idempotent on 2nd run
+
+                al_rows = conn.execute(
+                    text("""
+                        SELECT fact_id, is_content_dup, lot_key_norm, is_stage_active, is_project_active, superseded_reason
+                        FROM dom_award_lines
+                        WHERE cluster_id = :cid
+                    """),
+                    {"cid": pcl},
+                ).mappings().all()
+                by_fid = {r["fact_id"]: dict(r) for r in al_rows}
+                assert all(r["lot_key_norm"].startswith("1::") for r in al_rows if not r["is_content_dup"]), al_rows
+                assert by_fid[f_sub2_dup["id"]]["superseded_reason"] == "content_dup"
+                assert by_fid[f_sub2_dup["id"]]["is_project_active"] is False
+                # f_sub1_ctr supersedes f_sub1 inside sublot-1 bucket ONLY, leaving f_sub2..f_sub5 active!
+                assert by_fid[f_sub1_ctr["id"]]["lot_key_norm"] == by_fid[f_sub1["id"]]["lot_key_norm"]
+                assert by_fid[f_sub1_ctr["id"]]["is_project_active"] is True
+                assert by_fid[f_sub1["id"]]["is_project_active"] is False
+                for fid_active in (f_sub2["id"], f_sub3["id"], f_sub4["id"], f_sub5["id"], f_sub1_ctr["id"]):
+                    assert by_fid[fid_active]["is_project_active"] is True
+
+                abl_lks = {
+                    r["fact_id"]: r["lot_key_norm"]
+                    for r in conn.execute(
+                        text("SELECT fact_id, lot_key_norm FROM dom_award_brand_lines WHERE cluster_id = :cid AND NOT is_content_dup"),
+                        {"cid": pcl},
+                    ).mappings().all()
+                }
+                assert len(abl_lks) == 6 and all(v.startswith("1::") for v in abl_lks.values())
+
+            with reqctx.use(reqctx.Context(reqctx.Principal("u_b23", "user"), "tenant", "cell", "interactive")):
+                q = Queries(app_db)
+                w_oid = sdk_public_org_id_for(org_profile_key(winner_main, None))
+                b_oid = sdk_public_org_id_for(org_profile_key(buyer, None))
+                allowed = frozenset({"gzggzy", "national-public-resources"})
+                won = q.org_won_history_lines([w_oid], allowed_sources=allowed, limit=20)
+                st = q.org_statistics_from_award_lines([w_oid], allowed_sources=allowed)
+                proc = q.org_procured_history_lines([b_oid], allowed_sources=allowed, limit=20)
+                assert len(won) == 1
+                assert won[0]["lot_count"] == 2
+                assert won[0]["award_amount_cny"] == 4205000000.0
+                assert st["total_award_cny"] == 4205000000.0
+                assert len(proc) == 1
+                assert proc[0]["lot_count"] == 5
+
+            # Simulate pre-B2.3 collapsed lot_key_norm='1' rows and verify recompute_b23_clusters repairs both tables.
+            with app_db.tx() as conn:
+                conn.execute(text("UPDATE dom_award_lines SET lot_key_norm = '1' WHERE cluster_id = :cid"), {"cid": pcl})
+                conn.execute(text("UPDATE dom_award_brand_lines SET lot_key_norm = '1' WHERE cluster_id = :cid"), {"cid": pcl})
+            summary = recompute_b23_clusters(app_db, excluded_sources=frozenset())
+            assert summary["error_count"] == 0 and summary["clusters_recomputed"] == 1
+            with app_db.tx() as conn:
+                repaired_al = conn.execute(
+                    text("SELECT count(*) FROM dom_award_lines WHERE cluster_id = :cid AND starts_with(lot_key_norm, '1::')"),
+                    {"cid": pcl},
+                ).scalar_one()
+                repaired_abl = conn.execute(
+                    text("SELECT count(*) FROM dom_award_brand_lines WHERE cluster_id = :cid AND starts_with(lot_key_norm, '1::')"),
+                    {"cid": pcl},
+                ).scalar_one()
+                assert repaired_al == 6
+                assert repaired_abl == 6
+    finally:
+        app_db.close()

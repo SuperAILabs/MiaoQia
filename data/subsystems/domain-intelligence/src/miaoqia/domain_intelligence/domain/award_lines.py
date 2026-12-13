@@ -1177,12 +1177,12 @@ def _best_fact_id(fact_groups: dict[str, list[dict]]) -> str:
 
 
 def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
-    """Group non-dup lines within one stage into effective deduplication buckets, separating distinct lot_name=1 sections."""
+    """Group eligible lines within one stage into effective deduplication buckets, persisting disambiguated 1::lot keys."""
     buckets: dict[str, list[dict]] = {}
     default_slot_lines: list[dict] = []
     for row in stage_lines:
         lk = str(row.get("lot_key_norm") or "1")
-        if lk == "1":
+        if lk == "1" or lk.startswith("1::"):
             default_slot_lines.append(row)
         else:
             buckets.setdefault(lk, []).append(row)
@@ -1195,7 +1195,8 @@ def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
         by_fact.setdefault(str(row["fact_id"]), []).append(row)
 
     # Disambiguate genuinely distinct single-lot sub-projects/sections within the same stage (e.g. 5-section EPC cluster)
-    # when >=2 distinct fact_ids share lot_key_norm=='1', have distinct normalized lot_names (len>=6), positive amounts, and are not shortlists.
+    # when >=2 distinct fact_ids share the default slot ('1' or '1::...'), have distinct normalized lot_names (len>=6),
+    # positive amounts, and are not shortlists. Persist the winning bucket key back onto row["lot_key_norm"].
     if len(by_fact) >= 2 and not any(_FRAMEWORK_SHORTLIST_RE.search(str(r.get("lot_name") or "")) for r in default_slot_lines):
         per_fact_meta: list[tuple[str, str, int, tuple[str, ...]]] = []
         all_valid_sublots = True
@@ -1209,14 +1210,14 @@ def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
                 break
             per_fact_meta.append((fid, lnorm, amt_key, winners))
         if all_valid_sublots and len({m[1] for m in per_fact_meta}) >= 2:
-            # First group by normalized lot_name; then merge cross-portal mirrors sharing identical price+winners (or identical price when winners empty).
+            # First group by normalized lot_name; then merge cross-portal mirrors sharing identical price+winners.
             sub_key_by_fact: dict[str, str] = {}
             by_lnorm: dict[str, list[tuple[str, int, tuple[str, ...]]]] = {}
             for fid, lnorm, amt_key, winners in per_fact_meta:
                 by_lnorm.setdefault(lnorm, []).append((fid, amt_key, winners))
             by_sig: dict[tuple[int, tuple[str, ...]], str] = {}
-            for lnorm, items in by_lnorm.items():
-                canonical_bucket = f"1::{lnorm}"
+            for lnorm, items in sorted(by_lnorm.items()):
+                canonical_bucket = f"1::{lnorm}"[:256]
                 for fid, amt_key, winners in items:
                     sig = (amt_key, winners)
                     if sig in by_sig:
@@ -1227,9 +1228,13 @@ def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
             if len(set(sub_key_by_fact.values())) >= 2:
                 for row in default_slot_lines:
                     bkey = sub_key_by_fact[str(row["fact_id"])]
+                    row["lot_key_norm"] = bkey
                     buckets.setdefault(bkey, []).append(row)
                 return buckets
 
+    for row in default_slot_lines:
+        if str(row.get("lot_key_norm") or "").startswith("1::"):
+            row["lot_key_norm"] = "1"
     buckets.setdefault("1", []).extend(default_slot_lines)
     return buckets
 
@@ -1252,14 +1257,36 @@ def resolve_cluster_line_activity(
         r["superseded_by_line_id"] = None
         r["superseded_reason"] = None
 
-    non_dup: list[dict] = []
+    eligible: list[dict] = []
     for r in out:
         if excl and str(r.get("source_id") or "") in excl:
             r["superseded_reason"] = "source_excluded"
-        elif r.get("is_content_dup"):
-            r["superseded_reason"] = "content_dup"
         else:
-            non_dup.append(r)
+            eligible.append(r)
+
+    # Promote the best eligible content_dup per canonical stage ONLY when its canonical non-dup donor was excluded.
+    non_dup: list[dict] = []
+    by_eligible_stage: dict[str, list[dict]] = {}
+    for r in eligible:
+        by_eligible_stage.setdefault(str(r["stage"]), []).append(r)
+    for stg_eligible in by_eligible_stage.values():
+        if any(not r.get("is_content_dup") for r in stg_eligible):
+            for r in stg_eligible:
+                if r.get("is_content_dup"):
+                    r["superseded_reason"] = "content_dup"
+                else:
+                    non_dup.append(r)
+        else:
+            by_f_dup: dict[str, list[dict]] = {}
+            for r in stg_eligible:
+                by_f_dup.setdefault(str(r["fact_id"]), []).append(r)
+            win_dup_fid = _best_fact_id(by_f_dup)
+            for fid, frows in by_f_dup.items():
+                if fid == win_dup_fid:
+                    non_dup.extend(frows)
+                else:
+                    for r in frows:
+                        r["superseded_reason"] = "content_dup"
 
     if not non_dup:
         return out
@@ -1336,11 +1363,13 @@ def resolve_cluster_line_activity(
 
     # Group per effective lot bucket so distinct lot_name='1::...' sections (e.g. multi-subproject EPC awards)
     # supersede cleanly per sublot across award -> contract without collapsing unrelated active sub-lots.
-    has_sublot_buckets_in_1 = len({
-        stage_rep_bucket_by_row.get(str(r["line_id"]), "1")
+    existing_sublot_buckets = {
+        sb
         for r in active_stage_lines
-        if str(r.get("lot_key_norm") or "1") == "1" and str(stage_rep_bucket_by_row.get(str(r["line_id"]), "")).startswith("1::")
-    }) >= 2
+        if (sb := (stage_rep_bucket_by_row.get(str(r["line_id"]), "") or str(r.get("lot_key_norm") or "")))
+        and sb.startswith("1::")
+    }
+    has_sublot_buckets_in_1 = len(existing_sublot_buckets) >= 2
 
     def _cross_stage_lot_bucket(r: dict) -> str:
         lk = str(r.get("lot_key_norm") or "1")
@@ -1352,7 +1381,10 @@ def resolve_cluster_line_activity(
                 return sb
             lnorm = _norm_lot_name(r.get("lot_name"))
             if len(lnorm) >= 6:
-                return f"1::{lnorm}"
+                cand = f"1::{lnorm}"[:256]
+                if cand in existing_sublot_buckets:
+                    r["lot_key_norm"] = cand
+                return cand
         return "1"
 
     def _lot_qualifies_as_higher_stage(r: dict, lot_peers: list[dict]) -> bool:

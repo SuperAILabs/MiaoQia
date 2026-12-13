@@ -158,16 +158,16 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	}
 	rawJSON, _ := json.Marshal(lastReq)
 	for _, want := range []string{
-		`"ref.kind":"notice"`, `"withdrawn":false`, `"award_amount_cny"`,
+		`"ref.kind":"notice"`, `"withdrawn":false`, `"active_award_amount_cny"`, `"award_amount_cny"`,
 		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
-		`"order":{"amount_sum":"desc"}`, `"shard_size":200`, `"size":5`,
+		`"order":{"amount_sum":"desc"}`, `"shard_size":120`, `"size":5`,
 		`"超声"`, `"彩超"`, `"维保"`,
 		`"nested":{"path":"winner_entries"}`, `"field":"winner_entries.winner_name.raw"`, `"field":"winner_entries.pro_rata_amount_cny"`,
 		`"nested":{"path":"buyer_entities"}`, `"field":"buyer_entities.buyer_name.raw"`, `"field":"buyer_entities.award_amount_cny"`,
 		`"nested":{"path":"brand_entries"}`, `"field":"brand_entries.brand"`, `"field":"brand_entries.award_amount_cny"`,
 		`"nested":{"path":"bid_entries"}`, `"term":{"bid_entries.rank":1}`, `"field":"bid_entries.bidder_name"`,
 		`"reverse_nested":{}`, `"field":"bid_entries.price_cny"`,
-		`"precision_threshold":10000`,
+		`"precision_threshold":1000`,
 	} {
 		if !strings.Contains(string(rawJSON), want) {
 			t.Fatalf("missing %s in OpenSearch analytics request: %s", want, rawJSON)
@@ -213,7 +213,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		}
 	}
 
-	// Verify count mode sets breadth_first and nested notice_count reverse_nested sort.
+	// Verify count mode sets breadth_first (pruning nested buckets before reverse_nested cardinality) and omits value_count.
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query:  api.PublicQuery{Region: "340000"},
 		RankBy: api.PublicRankByCount,
@@ -228,9 +228,14 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		t.Fatalf("encode count request: %v", err)
 	}
 	rawCount := rawCountBuf.String()
-	for _, want := range []string{`"collect_mode":"breadth_first"`, `"order":{"notices>notice_count":"desc"}`, `"notice_count":{"value_count":{"field":"key"}}`} {
+	for _, want := range []string{`"collect_mode":"breadth_first"`, `"precision_threshold":1000`, `"project_group_key"`} {
 		if !strings.Contains(rawCount, want) {
 			t.Fatalf("missing %s in count analytics request: %s", want, rawCount)
+		}
+	}
+	for _, forbid := range []string{`"notices>notice_count"`, `"value_count"`} {
+		if strings.Contains(rawCount, forbid) {
+			t.Fatalf("unexpected %s in breadth_first count analytics request: %s", forbid, rawCount)
 		}
 	}
 }
@@ -511,7 +516,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected dedup_scope with cluster_rep, got %s", dslAuto)
 	}
 
-	// 2. auto + no notice_type + budget amount_field -> dedup_roles=budget_active + nested is_budget_active, no award_scope/budget_rep.
+	// 2. auto + no notice_type + budget amount_field -> dedup_roles=budget_active + active_budget_cny + nested is_budget_active.
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query:       api.PublicQuery{Region: "340000"},
 		AmountField: api.PublicAmountBudget,
@@ -522,6 +527,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	dslBudget, _ := json.Marshal(lastReq)
 	for _, want := range []string{
 		`"dedup_roles":"budget_active"`,
+		`"field":"active_budget_cny"`,
 		`"buyer_entities.is_budget_active":true`,
 		`"brand_entries.is_budget_active":true`,
 	} {
@@ -549,8 +555,9 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	if !strings.Contains(string(dslStage), `"dedup_roles":"stage_rep"`) ||
 		!strings.Contains(string(dslStage), `"winner_entries.is_stage_active":true`) ||
 		!strings.Contains(string(dslStage), `"buyer_entities.is_stage_active":true`) ||
+		strings.Contains(string(dslStage), `"active_effective_amount_cny"`) ||
 		strings.Contains(string(dslStage), `"award_scope"`) {
-		t.Fatalf("expected stage_rep + nested is_stage_active without award_scope for tender auto mode, got %s", dslStage)
+		t.Fatalf("expected stage_rep + nested is_stage_active + non-active effective_amount_cny for tender auto mode, got %s", dslStage)
 	}
 
 	// 3b. auto + candidate_bid amount_field -> stage_rep + nested is_stage_active on buyer_entities/brand_entries.
@@ -584,17 +591,19 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected winner_entries.consortium_role:lead in top_winners agg: %s", dslCons)
 	}
 
-	// 4. explicit project overrides notice_type=tender back to cluster_rep.
+	// 4. explicit project overrides notice_type=tender back to cluster_rep + active_award_amount_cny.
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
-		Query:     api.PublicQuery{Region: "340000", NoticeType: "tender"},
-		DedupMode: api.PublicDedupModeProject,
+		Query:       api.PublicQuery{Region: "340000", NoticeType: "tender"},
+		AmountField: api.PublicAmountAward,
+		DedupMode:   api.PublicDedupModeProject,
 	})
 	if err != nil {
 		t.Fatalf("explicit project Analyze failed: %v", err)
 	}
 	dslProject, _ := json.Marshal(lastReq)
-	if !strings.Contains(string(dslProject), `"dedup_roles":"cluster_rep"`) {
-		t.Fatalf("expected cluster_rep override, got %s", dslProject)
+	if !strings.Contains(string(dslProject), `"dedup_roles":"cluster_rep"`) ||
+		!strings.Contains(string(dslProject), `"field":"active_award_amount_cny"`) {
+		t.Fatalf("expected cluster_rep + active_award_amount_cny override, got %s", dslProject)
 	}
 
 	// 5. raw -> excludes is_content_dup=true without dedup_scope wrapper.
@@ -660,7 +669,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected raw TotalNotices=16921, got %d (err=%v)", respRawCount.TotalNotices, err)
 	}
 
-	// Milestone B2: verify convertNestedAnalyticsBuckets parses active.items.buckets cleanly.
+	// Milestone B2: verify convertNestedAnalyticsBuckets parses active.items.buckets and sorts count mode by NoticeCount DESC.
 	nestedBrands := convertNestedAnalyticsBuckets(&rawNestedTermsAgg{
 		Active: &struct {
 			Items *struct {
@@ -716,7 +725,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 				},
 			},
 		},
-	})
+	}, api.PublicRankByCount)
 	if len(nestedBrands) != 1 || nestedBrands[0].Value != "华为" || nestedBrands[0].NoticeCount != 3 {
 		t.Fatalf("expected nested brand bucket, got %+v", nestedBrands)
 	}

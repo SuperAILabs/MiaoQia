@@ -593,12 +593,12 @@ def elect_cluster_representatives(
             "" if m.get("fact_id") is None else m["fact_id"],
         )
 
-    # Promote the best approved duplicate per notice_type when its canonical sibling is unapproved.
+    # Promote the best approved duplicate per canonical stage_bucket when its canonical sibling is unapproved.
     effective_dup_by_fact: dict[str, bool] = {}
-    by_nt_all: dict[str, list[dict]] = {}
+    by_sb_all: dict[str, list[dict]] = {}
     for m in approved:
-        by_nt_all.setdefault(m.get("notice_type") or "tender", []).append(m)
-    for items in by_nt_all.values():
+        by_sb_all.setdefault(stage_bucket_for(m.get("notice_type")), []).append(m)
+    for items in by_sb_all.values():
         if any(not m.get("is_content_dup") for m in items):
             for m in items:
                 effective_dup_by_fact[m["fact_id"]] = bool(m.get("is_content_dup"))
