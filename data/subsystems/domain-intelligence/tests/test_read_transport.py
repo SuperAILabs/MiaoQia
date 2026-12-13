@@ -2528,4 +2528,80 @@ def test_wave18a4_lookup_statistics_won_history_exact_reconciliation():
         assert lk["buyer_count"] == st["buyer_count"] == 0
 
 
+def test_wave18c4_mindray_manufacturer_supplied_brands_no_direct_inflation():
+    """Wave 18C.4: role='manufacturer' yields oem_channel supplied_brands with direct_notice_count=0 and won_history=[]."""
+    from miaoqia.domain_intelligence.application.read_transport import routes
+
+    t0 = datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+    org_id = "org_01W18C4M1NDRAY000000000001"
+    uscc = "914403007084678371"
+    name = "深圳迈瑞生物医疗电子股份有限公司"
+    prof = _FakeOrgProfile(
+        profile_key=f"uscc:{uscc}",
+        identity_basis="uscc",
+        display_name=name,
+        name_norm=name,
+        uscc=uscc,
+        source_coverage="public_procurement_notice",
+        mention_count=2,
+        award_count=0,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id=org_id,
+    )
+    f_ch = "ntc_01W18C40000000000000000001"
+    ev_ch = "ev_01W18C40000000000000000002"
+    mentions = [
+        _FakeOrgMention(f_ch, 1, "src-1", "manufacturer", name, name, uscc, ev_ch, "/lots/0/bid_results/0/awarded_items/0/brand", t0, t0),
+    ]
+
+    class _ChannelFacts(_OrgFacts):
+        def brand_channel_summary(self, brands, *, exclude_fact_ids=(), deadline=None):
+            return [{
+                "source_id": "src-1",
+                "brand": "迈瑞",
+                "notice_count": 5,
+                "latest_at": t0,
+                "sample_notice_id": f_ch,
+                "sample_evidence_ref": ev_ch,
+                "categories": ["medical_equipment"],
+            }]
+
+    reader = _FakeOrgProfiles([prof], {prof.profile_key: {"src-1"}}, {prof.profile_key: mentions})
+    facts_obj = _ChannelFacts({
+        f_ch: {
+            "source_id": "src-1",
+            "recorded_at": t0,
+            "dto": {
+                "title": "邵逸夫医院呼吸机等设备一批中标结果公告",
+                "notice_type": "award",
+                "brands": ["迈瑞", "飞利浦"],
+                "categories": ["medical_equipment"],
+                "cluster_id": "pcl_mr1",
+            },
+        },
+    })
+    handlers = routes(
+        facts_obj,
+        Evidence(),
+        admit=lambda op, inputs, deadline: (lambda rem: None),
+        evidence_groups=lambda ref, deadline: INPUTS,
+        org_profiles=reader,
+    )
+    get_dossier = handlers["/internal/v1/data/get-organization-dossier"][1]
+    basis = {"view": "current", "recorded_cutoff": None}
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        won = get_dossier({"org_id": org_id, "basis": basis, "section": "won_history"}, 10.0).payload["history_items"]
+        sb = get_dossier({"org_id": org_id, "basis": basis, "section": "supplied_brands"}, 10.0).payload["supplied_brands"]
+        assert won == []
+        assert len(sb) == 1
+        assert sb[0]["brand"] == "迈瑞"
+        assert sb[0]["direct_notice_count"] == 0
+        assert sb[0]["channel_notice_count"] == 5
+        assert sb[0]["notice_count"] == 5
+        assert sb[0]["attribution_mode"] == "oem_channel"
+
+
 

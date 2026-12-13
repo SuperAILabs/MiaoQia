@@ -660,3 +660,12 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert canon.split_consortium_orgs(
         "中国电建集团重庆工程有限公司&中国电建集团江西省电力设计院有限公司联合体项目负责人:徐本财身份证号:512225196905******"
     ) == ["中国电建集团重庆工程有限公司", "中国电建集团江西省电力设计院有限公司"]
+    # Wave 18C.4: 联合: prefix, (联合:/) / (联合招标人) / (主办方) suffixes, and major EPC prime aliases
+    assert canon.clean_org_name("联合:中晏建设集团有限公司") == "中晏建设集团有限公司"
+    assert canon.clean_org_name("四川公路桥梁建设集团有限公司(联合:/)") == "四川公路桥梁建设集团有限公司"
+    assert canon.clean_org_name("平煤神马建工集团有限公司(联合招标人)") == "平煤神马建工集团有限公司"
+    assert canon.clean_org_name("上海公路桥梁(集团)有限公司(主办方)") == "上海公路桥梁(集团)有限公司"
+    assert "四川公路桥梁建设集团有限公司" in canon.expand_org_aliases("四川路桥")
+    assert "四川路桥" in canon.expand_org_aliases("四川公路桥梁建设集团有限公司")
+    assert "中铁建工集团有限公司" in canon.expand_org_aliases("中铁建工")
+    assert "安徽建工集团股份有限公司" in canon.expand_org_aliases("安徽建工")

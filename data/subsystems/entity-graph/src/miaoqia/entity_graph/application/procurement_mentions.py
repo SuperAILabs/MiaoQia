@@ -251,6 +251,14 @@ class OrganizationProfileReader:
     _HOSPITAL_INTENT_RE = re.compile(
         r"医院|卫生院|保健院|疾控中心|血站|医学院|医学部|诊所|卫生服务中心|中医院|妇幼"
     )
+    _HOSPITAL_GEO_PREFIXES: tuple[str, ...] = (
+        "北京", "上海", "天津", "重庆", "武汉", "成都", "杭州", "南京", "广州", "深圳",
+        "西安", "长沙", "郑州", "济南", "苏州", "福州", "合肥", "南昌", "太原", "沈阳",
+        "大连", "长春", "哈尔滨", "昆明", "贵阳", "南宁", "海口", "兰州", "银川", "西宁",
+        "拉萨", "乌鲁木齐", "河北", "山西", "辽宁", "吉林", "江苏", "浙江", "安徽", "福建",
+        "江西", "山东", "河南", "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南",
+        "陕西", "甘肃", "青海", "内蒙古", "广西", "西藏", "宁夏", "新疆",
+    )
     _MEDICAL_PROFILE_CUE_RE = re.compile(
         r"医院|医疗|医学|卫生|保健|疾控|临床|急救|血站|康复|口腔|眼科|肿瘤|妇幼|中医|诊所|药|医|院区|健康"
     )
@@ -318,6 +326,11 @@ class OrganizationProfileReader:
         contains_list: list[str] = []
         contains_seen: set[str] = set()
         surface_norm = normalize_org_name(surface)
+        surface_geo_tags = (
+            tuple(g for g in cls._HOSPITAL_GEO_PREFIXES if g in surface_norm)
+            if cls._HOSPITAL_INTENT_RE.search(surface_norm)
+            else ()
+        )
 
         def _add(raw: str | None, *, as_prefix: bool = True) -> None:
             if not isinstance(raw, str):
@@ -349,6 +362,10 @@ class OrganizationProfileReader:
                 _add(expanded[0], as_prefix=True)
             _add(raw, as_prefix=True)
             for item in expanded:
+                if surface_geo_tags and expanded and item != expanded[0]:
+                    item_norm = normalize_org_name(item)
+                    if not any(g in item_norm for g in surface_geo_tags):
+                        continue
                 _add(item, as_prefix=(expand_sub_contains or len(item) >= 6))
 
         _add_with_org_aliases(surface)

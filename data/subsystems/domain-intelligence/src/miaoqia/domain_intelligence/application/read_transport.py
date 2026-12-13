@@ -1511,34 +1511,50 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             brand_acc: dict[str, dict] = {}
             seen_notice_brand: set[tuple[str, str]] = set()
             direct_fact_ids: set[str] = set()
+            has_ch_summary = cutoff is None and hasattr(facts, "brand_channel_summary")
             for m in eligible_brand_mentions:
                 fmeta = fact_map[m.fact_id]
                 latest_ts = fmeta.get("published_at") or _isoformat_utc(m.observed_at)
                 eff_brands = _mention_brands(m, fmeta, pp_tender_brands)
-                if not eff_brands and owner_brands and m.role in _WON_HISTORY_ROLES:
+                is_mfr = m.role == "manufacturer"
+                if is_mfr and owner_brands:
+                    eff_brands = tuple(b for b in eff_brands if b in owner_brands) or owner_brands
+                elif not eff_brands and owner_brands and m.role in _WON_HISTORY_ROLES:
                     eff_brands = owner_brands
                 for brand in eff_brands:
-                    if brand in owner_brands:
+                    if is_mfr and brand in owner_brands and has_ch_summary:
+                        # Consolidated via brand_channel_summary below without inflating direct_notice_count.
+                        continue
+                    if not is_mfr and brand in owner_brands:
                         direct_fact_ids.add(m.fact_id)
                     if (m.fact_id, brand) in seen_notice_brand:
                         continue
                     seen_notice_brand.add((m.fact_id, brand))
                     rec = brand_acc.get(brand)
+                    direct_inc = 0 if is_mfr else 1
+                    channel_inc = 1 if is_mfr else 0
                     if rec is None:
                         brand_acc[brand] = {
                             "brand": brand,
                             "notice_count": 1,
-                            "direct_notice_count": 1,
-                            "channel_notice_count": 0,
-                            "attribution_mode": "direct",
+                            "direct_notice_count": direct_inc,
+                            "channel_notice_count": channel_inc,
+                            "attribution_mode": "oem_channel" if is_mfr else "direct",
                             "latest_at": latest_ts,
                             "sample_notice_id": m.fact_id,
                             "sample_evidence_ref": m.evidence_ref,
                             "categories": list(fmeta.get("categories") or ()),
                         }
                     else:
-                        rec["notice_count"] += 1
-                        rec["direct_notice_count"] += 1
+                        rec["direct_notice_count"] += direct_inc
+                        rec["channel_notice_count"] += channel_inc
+                        rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
+                        if rec["direct_notice_count"] > 0 and rec["channel_notice_count"] > 0:
+                            rec["attribution_mode"] = "direct_and_channel"
+                        elif rec["channel_notice_count"] > 0:
+                            rec["attribution_mode"] = "oem_channel"
+                        else:
+                            rec["attribution_mode"] = "direct"
                         for c_code in fmeta.get("categories") or ():
                             if c_code not in rec["categories"]:
                                 rec["categories"].append(c_code)

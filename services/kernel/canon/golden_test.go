@@ -638,4 +638,24 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 	if !foundPUMCH {
 		t.Errorf("expected ExpandOrgAliases(\"协和\") to retain 北京协和医院")
 	}
+	// Wave 18C.4: 联合: prefix, (联合:/) / (联合招标人) / (主办方) suffixes, and major EPC prime aliases
+	for in, want := range map[string]string{
+		"联合:中晏建设集团有限公司":          "中晏建设集团有限公司",
+		"四川公路桥梁建设集团有限公司(联合:/)":    "四川公路桥梁建设集团有限公司",
+		"平煤神马建工集团有限公司(联合招标人)":     "平煤神马建工集团有限公司",
+		"上海公路桥梁(集团)有限公司(主办方)":     "上海公路桥梁(集团)有限公司",
+	} {
+		if got := CleanOrgName(in); got != want {
+			t.Errorf("CleanOrgName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, pair := range [][2]string{
+		{"四川路桥", "四川公路桥梁建设集团有限公司"},
+		{"中铁建工", "中铁建工集团有限公司"},
+		{"安徽建工", "安徽建工集团股份有限公司"},
+	} {
+		if got := ExpandOrgAliases(pair[0]); !slices.Contains(got, pair[1]) {
+			t.Errorf("ExpandOrgAliases(%q) missing %q in %v", pair[0], pair[1], got)
+		}
+	}
 }

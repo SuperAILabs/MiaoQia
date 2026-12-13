@@ -1365,3 +1365,48 @@ def test_wave18c1_lookup_profiles_cjk_strpos_and_ascii_ilike_parity(ent_db):
         hits_cscec3 = [p.display_name for p, _ in reader.lookup_profiles(query="中建三局", limit=10)]
         assert hits_cscec3 == ["中建三局集团有限公司"], hits_cscec3
 
+
+def test_wave18c4_brand_manufacturer_harvest_and_hospital_geo_guard(ent_db):
+    """Wave 18C.4: harvest curated OEM full corporate names from awarded_items[].brand and guard hospital city qualifiers."""
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        fact_mindray = _notice_base(notice_type="award", observed_at="2026-12-12T03:00:00Z")
+        fact_mindray["buyer"] = _org("浙江大学医学院附属邵逸夫医院")
+        fact_mindray["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "bidder": _org("杭州义远贸易有限公司"),
+                "awarded_items": [
+                    {
+                        "name": {"value": "呼吸机等设备一批", "prov": {"evidence_ref": "ev_01W18C40000000000000000001"}},
+                        "brand": {"value": "深圳迈瑞生物医疗电子股份有限公司/中国", "prov": {"evidence_ref": "ev_01W18C40000000000000000002"}},
+                    },
+                    {
+                        "name": {"value": "不锈钢推车", "prov": {"evidence_ref": "ev_01W18C40000000000000000003"}},
+                        "brand": {"value": "义乌市鑫颖不锈钢制品有限公司", "prov": {"evidence_ref": "ev_01W18C40000000000000000004"}},
+                    },
+                ],
+            }],
+        }]
+        harvest_procurement_notice(conn, fact_mindray, source_id="zhejiang-zfcg")
+
+        fact_xiehe_fj = _notice_base(notice_type="award", observed_at="2026-12-12T04:00:00Z")
+        fact_xiehe_fj["buyer"] = _org("福建医科大学附属协和医院")
+        harvest_procurement_notice(conn, fact_xiehe_fj, source_id="fujian-zfcg")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits_mr = [p for p, _ in reader.lookup_profiles(query="深圳迈瑞", limit=10)]
+        assert [p.display_name for p in hits_mr] == ["深圳迈瑞生物医疗电子股份有限公司"]
+        assert hits_mr[0].award_count == 0
+        assert hits_mr[0].buyer_count == 0
+        assert [p.display_name for p, _ in reader.lookup_profiles(query="义乌市鑫颖不锈钢制品有限公司", limit=10)] == []
+
+        hits_bj_xh = [p.display_name for p, _ in reader.lookup_profiles(query="北京协和医院", limit=10)]
+        assert "福建医科大学附属协和医院" not in hits_bj_xh
+        hits_any_xh = [p.display_name for p, _ in reader.lookup_profiles(query="协和医院", limit=10)]
+        assert "福建医科大学附属协和医院" in hits_any_xh
+

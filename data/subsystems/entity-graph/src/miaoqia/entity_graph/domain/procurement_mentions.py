@@ -19,6 +19,7 @@ from miaoqia.sdk.canon import (
     has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_junk_org,
+    owner_brands_for_org,
     split_consortium_orgs,
     strip_cjk_inner_spaces,
     to_halfwidth_ascii,
@@ -54,6 +55,10 @@ NTC_ID_RE = re.compile(r"^ntc_[0-9A-HJKMNP-TV-Z]{26}$")
 EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
 ORG_ID_RE = re.compile(r"^org_[0-9A-HJKMNP-TV-Z]{26}$")
 USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+_BRAND_ORIGIN_SUFFIX_RE = re.compile(
+    r"\s*[/／]\s*(?:中国(?:大陆|台湾|香港)?|国产|进口|境内|境外|德国|美国|日本|瑞士|荷兰|韩国|英国|法国|意大利|瑞典|芬兰|丹麦|以色列|奥地利|比利时|爱尔兰|新加坡|澳大利亚|加拿大)\s*$"
+)
+_LEGAL_CORP_SUFFIX_RE = re.compile(r"(?:有限责任公司|股份有限公司|有限公司)$")
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -419,6 +424,24 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
                 )
             )
 
+    def _collect_brand_manufacturer(brand_obj: object, field_path: str) -> None:
+        if not isinstance(brand_obj, dict):
+            return
+        val = brand_obj.get("value")
+        prov = brand_obj.get("prov")
+        if not isinstance(val, str) or not isinstance(prov, dict):
+            return
+        ev_ref = prov.get("evidence_ref")
+        if not isinstance(ev_ref, str) or not EV_ID_RE.fullmatch(ev_ref):
+            return
+        stripped = _BRAND_ORIGIN_SUFFIX_RE.sub("", val.strip()).strip()
+        cleaned = clean_org_name(stripped)
+        if not cleaned or not _LEGAL_CORP_SUFFIX_RE.search(cleaned):
+            return
+        if not owner_brands_for_org(cleaned):
+            return
+        _collect({"name_raw": cleaned, "prov": prov}, "manufacturer", field_path)
+
     _collect(fact.get("buyer"), "buyer", "/buyer")
     _collect(fact.get("agency"), "agency", "/agency")
     _collect(fact.get("project_owner"), "project_owner", "/project_owner")
@@ -450,11 +473,18 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
                     awarded_items = br.get("awarded_items")
                     if isinstance(awarded_items, list):
                         for item_idx, item in enumerate(awarded_items):
-                            if isinstance(item, dict) and item.get("manufacturer") is not None:
+                            if not isinstance(item, dict):
+                                continue
+                            if item.get("manufacturer") is not None:
                                 _collect(
                                     item.get("manufacturer"),
                                     "manufacturer",
                                     f"/lots/{lot_idx}/bid_results/{br_idx}/awarded_items/{item_idx}/manufacturer",
+                                )
+                            if item.get("brand") is not None:
+                                _collect_brand_manufacturer(
+                                    item.get("brand"),
+                                    f"/lots/{lot_idx}/bid_results/{br_idx}/awarded_items/{item_idx}/brand",
                                 )
 
                 members = br.get("consortium_members")
@@ -470,11 +500,18 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
     if fact.get("notice_type") == "contract" and isinstance(fact.get("contract"), dict):
         _collect(fact["contract"].get("supplier"), "supplier", "/contract/supplier")
         for item_idx, item in enumerate(fact["contract"].get("items") or []):
-            if isinstance(item, dict) and item.get("manufacturer") is not None:
+            if not isinstance(item, dict):
+                continue
+            if item.get("manufacturer") is not None:
                 _collect(
                     item.get("manufacturer"),
                     "manufacturer",
                     f"/contract/items/{item_idx}/manufacturer",
+                )
+            if item.get("brand") is not None:
+                _collect_brand_manufacturer(
+                    item.get("brand"),
+                    f"/contract/items/{item_idx}/brand",
                 )
 
     return mentions
