@@ -340,6 +340,15 @@ func TestWave13DResidualOrgCleanAndSplitParity(t *testing.T) {
 	if got := SplitConsortiumOrgs("陆丰市市政建设工程公司/广东省建筑设计研究院集团股份有限公司/中国二冶集团有限公司<联合体>"); !slices.Equal(got, []string{"陆丰市市政建设工程公司", "广东省建筑设计研究院集团股份有限公司", "中国二冶集团有限公司"}) {
 		t.Errorf("SplitConsortiumOrgs(陆丰) = %v", got)
 	}
+	if got := CleanOrgName("太原市第一建筑工程集团有限公司(联合体单位)"); got != "太原市第一建筑工程集团有限公司" {
+		t.Errorf("CleanOrgName(联合体单位) = %q", got)
+	}
+	if got := CleanOrgName("皓筠工程设计有限公司（联合体单位）"); got != "皓筠工程设计有限公司" {
+		t.Errorf("CleanOrgName(全角联合体单位) = %q", got)
+	}
+	if got := SplitConsortiumOrgs("中国电建集团重庆工程有限公司&中国电建集团江西省电力设计院有限公司联合体项目负责人:徐本财身份证号:512225196905******"); !slices.Equal(got, []string{"中国电建集团重庆工程有限公司", "中国电建集团江西省电力设计院有限公司"}) {
+		t.Errorf("SplitConsortiumOrgs(重庆&江西联合体项目负责人) = %v", got)
+	}
 	if got := CleanOrgName("北京蓝波今朝科技\n有限公司"); got != "北京蓝波今朝科技有限公司" {
 		t.Errorf("CleanOrgName(wrapped 北京蓝波今朝科技) = %q", got)
 	}

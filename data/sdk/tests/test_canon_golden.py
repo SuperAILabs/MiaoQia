@@ -654,3 +654,9 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert canon.clean_org_name(":瑞金市陆空口岸管理有限公司") == "瑞金市陆空口岸管理有限公司"
     assert "协和" not in canon.expand_org_aliases("北京协和医院")
     assert "中国医学科学院北京协和医院" in canon.expand_org_aliases("协和")
+    # Wave 18C.3: (联合体单位) suffix & glued 联合体项目负责人:...+身份证号:... stripping
+    assert canon.clean_org_name("太原市第一建筑工程集团有限公司(联合体单位)") == "太原市第一建筑工程集团有限公司"
+    assert canon.clean_org_name("皓筠工程设计有限公司（联合体单位）") == "皓筠工程设计有限公司"
+    assert canon.split_consortium_orgs(
+        "中国电建集团重庆工程有限公司&中国电建集团江西省电力设计院有限公司联合体项目负责人:徐本财身份证号:512225196905******"
+    ) == ["中国电建集团重庆工程有限公司", "中国电建集团江西省电力设计院有限公司"]
