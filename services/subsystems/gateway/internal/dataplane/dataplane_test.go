@@ -1314,9 +1314,16 @@ func TestOrganizationDossierResolveSectionsAndLookup(t *testing.T) {
 						"notice_type":    "award",
 						"source_id":      "zhejiang-zfcg",
 						"evidence_ref":   "ev_01JAAAAAAAAAAAAAAAAAAAAAAA",
-						"observed_at":    t1.Format(time.RFC3339),
-						"published_at":   t2.Format(time.RFC3339),
-						"categories":     []string{"CAT-VALVE"},
+						"observed_at":         t1.Format(time.RFC3339),
+						"published_at":        t2.Format(time.RFC3339),
+						"categories":          []string{"CAT-VALVE"},
+						"buyer_name":          "杭州市水务局",
+						"winners":             []string{"杭州某阀门供应商"},
+						"brands":              []string{"FocusedPhotonics"},
+						"project_stage":       "awarded",
+						"lot_count":           2,
+						"lot_name":            "标段一：水质监测设备",
+						"pro_rata_amount_cny": 600000.0,
 					},
 					map[string]any{
 						"notice_id":      ntc2,
@@ -1424,6 +1431,18 @@ func TestOrganizationDossierResolveSectionsAndLookup(t *testing.T) {
 	}
 	if _, leaked := wonPage1.Items[0]["source_id"]; leaked {
 		t.Fatalf("won_history section must not leak internal source_id, got %+v", wonPage1.Items[0])
+	}
+	if wonPage1.Items[0]["buyer_name"] != "杭州市水务局" ||
+		wonPage1.Items[0]["project_stage"] != "awarded" ||
+		wonPage1.Items[0]["lot_count"] != 2 ||
+		wonPage1.Items[0]["lot_name"] != "标段一：水质监测设备" ||
+		wonPage1.Items[0]["pro_rata_amount_cny"] != 600000.0 {
+		t.Fatalf("won_history section missing inline enriched fields, got %+v", wonPage1.Items[0])
+	}
+	winnersList, _ := wonPage1.Items[0]["winners"].([]string)
+	brandsList, _ := wonPage1.Items[0]["brands"].([]string)
+	if len(winnersList) != 1 || winnersList[0] != "杭州某阀门供应商" || len(brandsList) != 1 || brandsList[0] != "FocusedPhotonics" {
+		t.Fatalf("won_history winners/brands mismatch: %+v", wonPage1.Items[0])
 	}
 	wonFiltered, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "won_history", Basis: current, Limit: 20, Categories: []string{"CAT-VALVE"}})
 	if err != nil || wonFiltered.Status != "ok" || len(wonFiltered.Items) != 1 || wonFiltered.Items[0]["notice_id"] != ntc1 {

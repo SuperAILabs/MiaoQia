@@ -16,6 +16,7 @@ from miaoqia.domain_intelligence.application.award_lines import (
     backfill_award_lines,
     recompute_cluster_award_lines,
     recompute_excluded_clusters,
+    repair_b2_award_lines,
     sync_award_lines_for_notice,
 )
 from miaoqia.domain_intelligence.domain.award_lines import (
@@ -869,5 +870,309 @@ def test_default_excluded_sources_and_recompute_excluded_clusters(pg_factory):
             assert al_rows["china-post-cg"]["superseded_reason"] == "source_excluded"
             assert abl_rows["zhejiang-ggzy"]["is_project_active"] is True
             assert abl_rows["china-post-cg"]["is_project_active"] is False
+    finally:
+        app_db.close()
+
+
+def test_b2_multi_winner_brand_isolation_joint_buyers_and_hyphenated_lot_keys():
+    ev_w = ids.new("ev")
+    f_multi_br = _base_fact(
+        notice_type="award",
+        title="某医院影像设备分包中标公告",
+        buyer_name="杭州市第一人民医院、浙江大学医学院附属医院",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "杭州甲医疗科技有限公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [
+                        {"name": {"value": "CT", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev_w}}},
+                    ],
+                },
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "上海乙医疗器械有限公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "900000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [
+                        {"name": {"value": "DR", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "联影", "prov": {"evidence_ref": ev_w}}},
+                    ],
+                },
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "浙江丙系统集成有限公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "500000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [
+                        {"name": {"value": "配套机房改造", "prov": {"evidence_ref": ev_w}}},
+                    ],
+                },
+            ],
+        }],
+    )
+    f_multi_br["project_owner"] = {"name_raw": "杭州市卫健委", "prov": {"evidence_ref": ev_w}}
+
+    lines = extract_award_lines(f_multi_br, source_id="zhejiang-ggzy", cluster_id="pcl_b2u")
+    assert len(lines) == 3
+    by_winner = {r["winner_name"]: r for r in lines}
+    assert by_winner["杭州甲医疗科技有限公司"]["brands"] == ["GE"]
+    assert by_winner["上海乙医疗器械有限公司"]["brands"] == ["联影"]
+    assert by_winner["浙江丙系统集成有限公司"]["brands"] == []
+
+    expected_buyers = ["杭州市第一人民医院", "浙江大学医学院附属医院", "杭州市卫健委"]
+    expected_buyer_ids = [sdk_public_org_id_for(org_profile_key(n, None)) for n in expected_buyers]
+    for r in lines:
+        assert r["buyer_names"] == expected_buyers
+        assert r["buyer_org_ids"] == expected_buyer_ids
+
+    blines = extract_award_brand_lines(
+        f_multi_br,
+        source_id="zhejiang-ggzy",
+        cluster_id="pcl_b2u",
+        outcome_rows=lines,
+    )
+    by_brand = {r["brand"]: r for r in blines}
+    assert by_brand["GE"]["winner_org_ids"] == [by_winner["杭州甲医疗科技有限公司"]["winner_org_id"]]
+    assert by_brand["联影"]["winner_org_ids"] == [by_winner["上海乙医疗器械有限公司"]["winner_org_id"]]
+
+    # Hyphenated section lot keys in same cluster keep both lots distinct & active
+    f_lot7 = _base_fact(
+        notice_type="award",
+        title="某医院设备采购项目中标公告",
+        lots=[{
+            "lot_key": "1",
+            "name": {"value": "WCYCXTJ-7标段", "prov": {"evidence_ref": ev_w}},
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "公司A", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "300000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    f_lot3 = _base_fact(
+        notice_type="award",
+        title="某医院设备采购项目中标公告WCYCXTJ-3标段",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "公司B", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "400000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    l7 = extract_award_lines(f_lot7, source_id="zhejiang-ggzy", cluster_id="pcl_hyph")
+    l3 = extract_award_lines(f_lot3, source_id="zhejiang-ggzy", cluster_id="pcl_hyph")
+    assert l7[0]["lot_key_norm"] == "7"
+    assert l3[0]["lot_key_norm"] == "3"
+    resolved_h = resolve_cluster_line_activity([*l7, *l3])
+    assert all(r["is_project_active"] for r in resolved_h)
+
+
+def test_real_pg_repair_b2_award_lines(pg_factory):
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    now = datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+    ev_w = ids.new("ev")
+
+    f_single = _base_fact(
+        notice_type="award",
+        title="单采购人历史行",
+        buyer_name="深圳市南山区人民医院",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "迈瑞合作商A", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "500000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    f_multi_br = _base_fact(
+        notice_type="award",
+        title="多中标人品牌隔离待修复",
+        buyer_name="浙江省中医院",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "杭州中标一公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "600000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "CT", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev_w}}}],
+                },
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "杭州中标二公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "700000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "DR", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "联影", "prov": {"evidence_ref": ev_w}}}],
+                },
+            ],
+        }],
+    )
+    f_joint = _base_fact(
+        notice_type="tender",
+        title="联合采购人招标待修复",
+        buyer_name="甲方医院、乙方医院",
+        budget="800000",
+    )
+    f_h7 = _base_fact(
+        notice_type="award",
+        title="某中心设备采购项目中标",  # Hyphenated lot token only inside lot_name!
+        buyer_name="某中心",
+        lots=[{
+            "lot_key": "1",
+            "name": {"value": "WCYCXTJ-7标段", "prov": {"evidence_ref": ev_w}},
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "中标七公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "300000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    f_h3 = _base_fact(
+        notice_type="award",
+        title="某中心设备WCYCXTJ-3标段中标",
+        buyer_name="某中心",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "中标三公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "400000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+
+    pcl_single = ids.new("pcl")
+    pcl_br = ids.new("pcl")
+    pcl_joint = ids.new("pcl")
+    pcl_hyph = ids.new("pcl")
+    pp = ids.new("pp")
+
+    with psycopg.connect(pg["owner"]) as c:
+        specs = [
+            (f_single, pcl_single, "深圳市南山区人民医院", None, 500000),
+            (f_multi_br, pcl_br, "浙江省中医院", None, 1300000),
+            # Realistic ingested state: dom_proc_notices_current.buyer_name stores only parts[0],
+            # while full joint-buyer string remains inside dv.content->'buyer'->>'name_raw'.
+            (f_joint, pcl_joint, "甲方医院", 800000, None),
+            (f_h7, pcl_hyph, "某中心", None, 300000),
+            (f_h3, pcl_hyph, "某中心", None, 400000),
+        ]
+        created_clusters: set[str] = set()
+        for idx, (fobj, pcl, b_raw, b_amt, a_amt) in enumerate(specs):
+            fid = fobj["id"]
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-ggzy', %s, 0, 1)",
+                (fid, f"b2-{idx}"),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-ggzy\"]'::jsonb, %s, %s)",
+                (fid, json.dumps(fobj), f"sha256:{hashlib.sha256(f'b2-{idx}'.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, 'zhejiang-ggzy', %s, 'goods', %s, %s, %s, '330100', %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, fobj["notice_type"], fobj["title"]["value"], pp, b_raw, b_amt, a_amt, now, now, now, now),
+            )
+            if pcl not in created_clusters:
+                created_clusters.add(pcl)
+                c.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, %s, 'goods', '33', false, %s, %s)",
+                    (pcl, f"key-{pcl}", 2 if pcl == pcl_hyph else 1, fid),
+                )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (%s, %s, 'zhejiang-ggzy', 2, 'title', 0.9)",
+                (pcl, fid),
+            )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            with app_db.tx() as conn:
+                for fobj, pcl in ((f_single, pcl_single), (f_multi_br, pcl_br), (f_joint, pcl_joint), (f_h7, pcl_hyph), (f_h3, pcl_hyph)):
+                    sync_award_lines_for_notice(conn, fobj, source_id="zhejiang-ggzy", cluster_id=pcl, project_id=pp)
+                # Simulate pre-0011 legacy defects: empty buyer arrays, polluted multi-winner brand winner_org_ids, collapsed lot_key='1'
+                conn.execute(text("UPDATE dom_award_lines SET buyer_names = '{}', buyer_org_ids = '{}'"))
+                all_wids = [
+                    r[0]
+                    for r in conn.execute(
+                        text("SELECT DISTINCT winner_org_id FROM dom_award_lines WHERE fact_id = :fid"),
+                        {"fid": f_multi_br["id"]},
+                    ).all()
+                ]
+                conn.execute(
+                    text("UPDATE dom_award_brand_lines SET winner_org_ids = :wids WHERE fact_id = :fid"),
+                    {"wids": all_wids, "fid": f_multi_br["id"]},
+                )
+                conn.execute(
+                    text("UPDATE dom_award_lines SET lot_key_norm = '1' WHERE fact_id = ANY(:fids)"),
+                    {"fids": [f_h7["id"], f_h3["id"]]},
+                )
+
+            dry = repair_b2_award_lines(app_db, excluded_sources=frozenset(), dry_run=True)
+            assert dry["error_count"] == 0
+            assert dry["buyer_arrays_updated"] >= 1
+            assert dry["target_fact_ids"] == 4
+            with app_db.tx() as conn:
+                still_empty = conn.execute(text("SELECT count(*) FROM dom_award_lines WHERE buyer_org_ids = '{}'")).scalar_one()
+                assert still_empty >= 1
+
+            res = repair_b2_award_lines(app_db, excluded_sources=frozenset(), dry_run=False)
+            assert res["error_count"] == 0
+            assert res["target_fact_ids"] == 4
+            with app_db.tx() as conn:
+                rem_empty = conn.execute(
+                    text("SELECT count(*) FROM dom_award_lines WHERE buyer_org_id IS NOT NULL AND buyer_org_ids = '{}'"),
+                ).scalar_one()
+                assert rem_empty == 0
+                j_row = conn.execute(
+                    text("SELECT buyer_names FROM dom_award_lines WHERE fact_id = :fid"),
+                    {"fid": f_joint["id"]},
+                ).scalar_one()
+                assert j_row == ["甲方医院", "乙方医院"]
+                br_lens = {
+                    r["brand"]: len(r["winner_org_ids"])
+                    for r in conn.execute(
+                        text("SELECT brand, winner_org_ids FROM dom_award_brand_lines WHERE fact_id = :fid"),
+                        {"fid": f_multi_br["id"]},
+                    ).mappings().all()
+                }
+                assert br_lens == {"GE": 1, "联影": 1}
+                h_keys = {
+                    r["fact_id"]: (r["lot_key_norm"], r["is_project_active"])
+                    for r in conn.execute(
+                        text("SELECT fact_id, lot_key_norm, is_project_active FROM dom_award_lines WHERE cluster_id = :cid"),
+                        {"cid": pcl_hyph},
+                    ).mappings().all()
+                }
+                assert h_keys[f_h7["id"]] == ("7", True)
+                assert h_keys[f_h3["id"]] == ("3", True)
     finally:
         app_db.close()

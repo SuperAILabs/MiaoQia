@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import re
 
@@ -329,58 +329,27 @@ def _build_full_org_mention_item(row, *, recorded_cutoff: datetime | None) -> di
     return item
 
 
-def _build_compact_org_mention_item(row) -> dict:
-    fid = row["fact_id"]
-    raw_title = row["cur_title"]
-    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else fid
-    notice_type = str(row["cur_notice_type"] or "tender")
-    item: dict = {
-        "notice_id": fid,
-        "notice_version": int(row["fact_version"]),
-        "source_id": row["source_id"],
-        "title": title,
-        "notice_type": notice_type,
-        "recorded_at": row["recorded_at"].astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
-    }
-    cn_pub = row["cur_published_at"]
-    if isinstance(cn_pub, datetime):
-        item["published_at"] = cn_pub.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    proj_id = row["project_id"]
-    if isinstance(proj_id, str) and proj_id.startswith("pp_"):
-        item["procurement_project_id"] = proj_id
-    reg = row["cur_region_code"]
-    if isinstance(reg, str) and reg:
-        item["region"] = reg
-    budget_cny = float(row["cur_budget_cny"]) if row["cur_budget_cny"] is not None else None
-    award_cny = float(row["cur_award_amount_cny"]) if row["cur_award_amount_cny"] is not None else None
-    cand_cny = float(row["cur_cand_amount_cny"]) if row["cur_cand_amount_cny"] is not None else None
-    if budget_cny is not None:
-        item["budget_cny"] = budget_cny
-    if award_cny is not None:
-        item["award_amount_cny"] = award_cny
-    if notice_type in ("award", "contract") and award_cny is not None:
-        eff_cny = award_cny
-    elif budget_cny is not None:
-        eff_cny = budget_cny
-    elif award_cny is not None:
-        eff_cny = award_cny
-    else:
-        eff_cny = cand_cny
-    if eff_cny is not None:
-        item["effective_amount_cny"] = eff_cny
-    _attach_cluster_row_meta(item, row)
+def _first_valid_ev_ref(node: object) -> str | None:
+    if isinstance(node, dict):
+        if ev := _prov_ev_ref(node):
+            return ev
+        for val in node.values():
+            if found := _first_valid_ev_ref(val):
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            if found := _first_valid_ev_ref(item):
+                return found
+    elif isinstance(node, str) and _STRICT_EV_ID_RE.fullmatch(node):
+        return node
+    return None
 
-    br_meta, notice_winner_count = _collect_bid_results_meta(row["lots_json"], include_rich=False)
-    if br_meta:
-        item["_bid_results_meta"] = br_meta
-        item["_notice_winner_count"] = notice_winner_count
-    if notice_type == "contract":
-        ctr_amt = _extract_contract_amount_cny(row["contract_json"], row["raw_award_amount_json"])
-        if ctr_amt is not None:
-            item["_contract_amount_cny"] = ctr_amt
-    item["_buyer_norm"] = normalize_buyer_equiv_name(row["cur_buyer_name"])
-    item["_core_title"] = normalize_core_title(title)
-    return item
+
+def _isoformat_utc(val: object) -> str | None:
+    if isinstance(val, datetime):
+        dt = val if val.tzinfo is not None else val.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return None
 
 
 class Queries:
@@ -1397,93 +1366,933 @@ class Queries:
         ids = list(dedup_pairs.keys())
         return ids, [dedup_pairs[fid] for fid in ids]
 
-    def org_mention_counts_batch(
+    def org_award_and_buyer_counts_batch(
         self,
-        pairs: list[tuple[str, int]],
+        org_id_groups: dict[str, list[str]],
         *,
         allowed_sources: frozenset[str],
-        recorded_cutoff: datetime | None = None,
         deadline=None,
-    ) -> dict[str, dict]:
-        """Lightweight read of dom_proc_notices_current + minimal JSON fields for lookup count reconciliation."""
+    ) -> dict[str, tuple[int, int]]:
+        """Compute exact cluster/project win and buyer counts across multiple org_ids from dom_award_lines."""
         context = reqctx.current()
         context.validate()
         if not context.purpose:
             raise PermissionError("缺少用途")
-        if not pairs or not allowed_sources:
-            return {}
-        if recorded_cutoff is not None:
-            return self.org_mention_facts_batch(
-                pairs, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff, deadline=deadline,
-            )
-        ids, vers = self._normalize_fact_version_pairs(pairs)
-        if not ids:
-            return {}
+        if not org_id_groups or not allowed_sources:
+            return {cid: (0, 0) for cid in org_id_groups}
+
+        cids: list[str] = []
+        oids: list[str] = []
+        for canonical_id, group_oids in org_id_groups.items():
+            seen_g: set[str] = set()
+            for oid in group_oids:
+                if isinstance(oid, str) and oid and oid not in seen_g:
+                    seen_g.add(oid)
+                    cids.append(canonical_id)
+                    oids.append(oid)
+        out: dict[str, tuple[int, int]] = {cid: (0, 0) for cid in org_id_groups}
+        if not cids:
+            return out
+
+        srcs = sorted(allowed_sources)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_cur, has_clusters = self._detect_read_tables(conn)
-            if not has_cur:
-                return self.org_mention_facts_batch(
-                    pairs, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff, deadline=deadline,
-                )
-            cluster_cols = (
-                ", pcm.cluster_id, nck.source_tier, nck.is_content_dup, nck.completeness_score"
-                if has_clusters
-                else ", CAST(NULL AS text) AS cluster_id, CAST(NULL AS smallint) AS source_tier, "
-                "CAST(NULL AS boolean) AS is_content_dup, CAST(NULL AS smallint) AS completeness_score"
-            )
-            cluster_join = (
-                "LEFT JOIN dom_project_cluster_members pcm ON pcm.fact_id = df.id "
-                "LEFT JOIN dom_notice_canonical_keys nck ON nck.fact_id = df.id"
-                if has_clusters
-                else ""
-            )
-            rows = conn.execute(
-                text(f"""
-                    WITH targets AS (
-                        SELECT id AS fact_id, ver AS fact_version
-                        FROM UNNEST(CAST(:ids AS text[]), CAST(:vers AS bigint[])) AS t(id, ver)
+            win_rows = conn.execute(
+                text("""
+                    WITH mapping AS MATERIALIZED (
+                        SELECT cid, oid
+                        FROM UNNEST(CAST(:cids AS text[]), CAST(:oids AS text[])) AS m(cid, oid)
                     )
-                    SELECT df.id AS fact_id, df.source_id, dv.version AS fact_version, dv.recorded_at,
-                           CASE WHEN c.fact_id IS NULL THEN dv.content ELSE NULL END AS content,
-                           CASE WHEN c.fact_id IS NOT NULL AND c.notice_type IN ('award', 'candidate', 'contract', 'single_source')
-                                THEN dv.content->'lots' ELSE NULL END AS lots_json,
-                           CASE WHEN c.fact_id IS NOT NULL AND c.notice_type = 'contract'
-                                THEN dv.content->'contract' ELSE NULL END AS contract_json,
-                           CASE WHEN c.fact_id IS NOT NULL AND c.notice_type = 'contract'
-                                THEN dv.content->'award_amount' ELSE NULL END AS raw_award_amount_json,
-                           c.fact_id AS cur_fact_id, c.title AS cur_title, c.notice_type AS cur_notice_type,
-                           c.region_code AS cur_region_code, c.buyer_name AS cur_buyer_name,
-                           c.budget_cny AS cur_budget_cny, c.award_amount_cny AS cur_award_amount_cny,
-                           c.candidate_rank1_amount_cny AS cur_cand_amount_cny,
-                           c.project_id, c.published_at AS cur_published_at,
-                           c.published_at_source AS cur_pub_src, c.first_observed_at AS cur_first_obs
-                           {cluster_cols}
-                    FROM targets t
-                    JOIN dom_facts df ON df.id = t.fact_id
-                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = t.fact_version
-                    LEFT JOIN dom_proc_notices_current c ON c.fact_id = df.id AND c.current_version = dv.version
-                    {cluster_join}
-                    WHERE df.info_domain = 'INF-PROC'
-                      AND df.object_type = 'tendering.notice'
-                      AND df.source_id = ANY(:sources)
-                      AND df.current_version = dv.version
-                      AND dv.content->>'classification' = 'public'
-                      AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                    SELECT m.cid,
+                           count(DISTINCT COALESCE(al.cluster_id, al.fact_id))::bigint AS win_cnt
+                    FROM mapping m
+                    JOIN dom_award_lines al ON al.winner_org_id = m.oid
+                    WHERE al.is_project_active = true
+                      AND al.stage IN ('award', 'contract')
+                      AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                      AND al.source_id = ANY(:sources)
+                    GROUP BY m.cid
                 """),
-                {"ids": ids, "vers": vers, "sources": sorted(allowed_sources)},
+                {"cids": cids, "oids": oids, "sources": srcs},
+            ).all()
+            buy_rows = conn.execute(
+                text("""
+                    WITH mapping AS MATERIALIZED (
+                        SELECT cid, oid
+                        FROM UNNEST(CAST(:cids AS text[]), CAST(:oids AS text[])) AS m(cid, oid)
+                    ),
+                    buyer_hits AS (
+                        SELECT m.cid, COALESCE(al.cluster_id, al.fact_id) AS ckey
+                        FROM mapping m
+                        JOIN dom_award_lines al ON al.buyer_org_id = m.oid
+                        WHERE al.is_stage_active = true
+                          AND al.source_id = ANY(:sources)
+                        UNION
+                        SELECT m.cid, COALESCE(al.cluster_id, al.fact_id) AS ckey
+                        FROM mapping m
+                        JOIN dom_award_lines al ON al.buyer_org_ids @> ARRAY[m.oid]
+                        WHERE al.is_stage_active = true
+                          AND al.source_id = ANY(:sources)
+                    )
+                    SELECT cid, count(DISTINCT ckey)::bigint AS buy_cnt
+                    FROM buyer_hits
+                    GROUP BY cid
+                """),
+                {"cids": cids, "oids": oids, "sources": srcs},
+            ).all()
+
+        win_map = {str(cid): int(cnt or 0) for cid, cnt in win_rows}
+        buy_map = {str(cid): int(cnt or 0) for cid, cnt in buy_rows}
+        for cid in org_id_groups:
+            out[cid] = (win_map.get(cid, 0), buy_map.get(cid, 0))
+        return out
+
+    def org_won_history_lines(
+        self,
+        org_ids: Sequence[str],
+        *,
+        allowed_sources: frozenset[str],
+        limit: int = 200,
+        deadline=None,
+    ) -> list[dict]:
+        """Return project-deduped won_history items with inline enrichment directly from dom_award_lines."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        if type(limit) is not int or not (1 <= limit <= 200):
+            raise ValueError("limit must be in [1, 200]")
+        oids = sorted({o for o in org_ids if isinstance(o, str) and o})
+        if not oids or not allowed_sources:
+            return []
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text("""
+                    WITH dedup_lots AS MATERIALIZED (
+                        SELECT DISTINCT ON (COALESCE(al.cluster_id, al.fact_id), al.lot_key_norm)
+                            COALESCE(al.cluster_id, al.fact_id) AS ckey,
+                            al.lot_key_norm,
+                            al.lot_name,
+                            al.fact_id,
+                            al.fact_version,
+                            al.source_id,
+                            al.notice_type,
+                            al.stage_rank,
+                            al.winner_role,
+                            al.winner_name,
+                            al.buyer_name,
+                            al.project_id,
+                            al.project_stage,
+                            al.region_code,
+                            al.categories,
+                            al.brands,
+                            al.consortium_size,
+                            al.is_lead,
+                            al.full_lot_award_cny,
+                            al.pro_rata_amount_cny,
+                            al.winner_evidence_ref,
+                            al.amount_evidence_ref,
+                            al.published_at,
+                            al.observed_at
+                        FROM dom_award_lines al
+                        WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.is_project_active = true
+                          AND al.stage IN ('award', 'contract')
+                          AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                          AND al.source_id = ANY(:sources)
+                        ORDER BY
+                            COALESCE(al.cluster_id, al.fact_id),
+                            al.lot_key_norm,
+                            al.stage_rank DESC,
+                            al.is_lead DESC,
+                            al.full_lot_award_cny DESC NULLS LAST,
+                            al.published_at DESC,
+                            al.fact_id DESC,
+                            al.line_id ASC
+                    ),
+                    cluster_rep AS (
+                        SELECT DISTINCT ON (dl.ckey)
+                            dl.ckey,
+                            dl.fact_id,
+                            dl.fact_version,
+                            dl.source_id,
+                            dl.notice_type,
+                            dl.winner_role,
+                            dl.winner_name,
+                            dl.buyer_name,
+                            dl.project_id,
+                            dl.project_stage,
+                            dl.region_code,
+                            dl.categories,
+                            dl.winner_evidence_ref,
+                            dl.amount_evidence_ref,
+                            dl.published_at,
+                            dl.observed_at
+                        FROM dedup_lots dl
+                        ORDER BY
+                            dl.ckey,
+                            dl.stage_rank DESC,
+                            (dl.full_lot_award_cny IS NOT NULL) DESC,
+                            dl.published_at DESC,
+                            dl.observed_at DESC,
+                            dl.fact_id DESC
+                    ),
+                    cluster_brands AS (
+                        SELECT
+                            dl.ckey,
+                            array_agg(DISTINCT b ORDER BY b) FILTER (WHERE b IS NOT NULL AND b <> '') AS brands
+                        FROM dedup_lots dl
+                        LEFT JOIN LATERAL unnest(dl.brands) AS b ON true
+                        GROUP BY dl.ckey
+                    ),
+                    cluster_agg AS (
+                        SELECT
+                            dl.ckey,
+                            count(*)::int AS lot_count,
+                            CASE WHEN count(*) = 1 THEN min(dl.lot_name) ELSE NULL END AS lot_name,
+                            sum(dl.full_lot_award_cny) AS award_amount_cny,
+                            sum(dl.pro_rata_amount_cny) AS pro_rata_amount_cny,
+                            bool_or(dl.consortium_size > 1) AS is_consortium,
+                            COALESCE(bool_or(dl.is_lead) FILTER (WHERE dl.consortium_size > 1), false) AS is_cons_lead,
+                            max(dl.consortium_size) FILTER (WHERE dl.consortium_size > 1) AS cons_member_count
+                        FROM dedup_lots dl
+                        GROUP BY dl.ckey
+                    ),
+                    top_rows AS (
+                        SELECT
+                            cr.*,
+                            cb.brands AS won_brands,
+                            ca.lot_count,
+                            ca.lot_name,
+                            ca.award_amount_cny,
+                            ca.pro_rata_amount_cny,
+                            ca.is_consortium,
+                            ca.is_cons_lead,
+                            ca.cons_member_count
+                        FROM cluster_agg ca
+                        JOIN cluster_rep cr ON cr.ckey = ca.ckey
+                        LEFT JOIN cluster_brands cb ON cb.ckey = ca.ckey
+                        ORDER BY cr.published_at DESC, cr.observed_at DESC, cr.fact_id DESC
+                        LIMIT :limit
+                    )
+                    SELECT
+                        tr.*,
+                        c.title AS cur_title,
+                        c.winner_names AS cur_winner_names,
+                        c.budget_cny AS cur_budget_cny,
+                        c.brands AS cur_brands,
+                        dv.content AS content
+                    FROM top_rows tr
+                    JOIN dom_facts df
+                      ON df.id = tr.fact_id AND df.info_domain = 'INF-PROC' AND df.object_type = 'tendering.notice'
+                    JOIN dom_fact_versions dv
+                      ON dv.fact_id = df.id AND dv.version = df.current_version
+                    LEFT JOIN dom_proc_notices_current c
+                      ON c.fact_id = df.id AND c.current_version = df.current_version
+                    WHERE dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                    ORDER BY tr.published_at DESC, tr.observed_at DESC, tr.fact_id DESC
+                """),
+                {"oids": oids, "sources": sorted(allowed_sources), "limit": limit},
             ).mappings().all()
 
-        out: dict[str, dict] = {}
-        for row in rows:
-            item = (
-                _build_compact_org_mention_item(row)
-                if row["cur_fact_id"] is not None
-                else _build_full_org_mention_item(row, recorded_cutoff=None)
+        items: list[dict] = []
+        for r in rows:
+            ev_ref = r["winner_evidence_ref"] or r["amount_evidence_ref"]
+            if not (isinstance(ev_ref, str) and _STRICT_EV_ID_RE.fullmatch(ev_ref)):
+                content = r["content"] if isinstance(r["content"], dict) else {}
+                ev_ref = _prov_ev_ref(content.get("title")) or _first_valid_ev_ref(content)
+            if not (isinstance(ev_ref, str) and _STRICT_EV_ID_RE.fullmatch(ev_ref)):
+                continue
+            obs_iso = _isoformat_utc(r["observed_at"])
+            if not obs_iso:
+                continue
+            title = (r["cur_title"] or "").strip() if isinstance(r["cur_title"], str) else ""
+            if not title and isinstance(r["content"], dict):
+                t_val = (r["content"].get("title") or {}).get("value")
+                title = t_val.strip() if isinstance(t_val, str) else ""
+            item: dict = {
+                "notice_id": str(r["fact_id"]),
+                "notice_version": int(r["fact_version"]),
+                "role": str(r["winner_role"] or "winner"),
+                "title": title or str(r["fact_id"]),
+                "notice_type": str(r["notice_type"] or "award"),
+                "source_id": str(r["source_id"]),
+                "evidence_ref": ev_ref,
+                "observed_at": obs_iso,
+            }
+            if pub_iso := _isoformat_utc(r["published_at"]):
+                item["published_at"] = pub_iso
+            if isinstance(r["project_id"], str) and r["project_id"].startswith("pp_"):
+                item["procurement_project_id"] = r["project_id"]
+            if isinstance(r["region_code"], str) and r["region_code"]:
+                item["region"] = r["region_code"]
+            if r["cur_budget_cny"] is not None:
+                item["budget_cny"] = round(float(r["cur_budget_cny"]), 2)
+            if r["award_amount_cny"] is not None:
+                aw_val = round(float(r["award_amount_cny"]), 2)
+                item["award_amount_cny"] = aw_val
+                item["effective_amount_cny"] = aw_val
+            if r["pro_rata_amount_cny"] is not None:
+                item["pro_rata_amount_cny"] = round(float(r["pro_rata_amount_cny"]), 2)
+            cats = [c for c in (r["categories"] or ()) if isinstance(c, str) and c]
+            if cats:
+                item["categories"] = cats
+            if r["is_consortium"]:
+                item["is_consortium"] = True
+                item["consortium_role"] = "lead" if r["is_cons_lead"] else "member"
+                if r["cons_member_count"]:
+                    item["consortium_member_count"] = int(r["cons_member_count"])
+            else:
+                item["is_consortium"] = False
+            if isinstance(r["buyer_name"], str) and r["buyer_name"].strip():
+                item["buyer_name"] = r["buyer_name"].strip()[:512]
+            winners_raw = [w.strip() for w in (r["cur_winner_names"] or ()) if isinstance(w, str) and w.strip()]
+            if not winners_raw and isinstance(r["winner_name"], str) and r["winner_name"].strip():
+                winners_raw = [r["winner_name"].strip()]
+            if winners_raw:
+                item["winners"] = winners_raw[:16]
+            brands_raw = [b.strip() for b in (r["won_brands"] or ()) if isinstance(b, str) and b.strip()]
+            if brands_raw:
+                item["brands"] = brands_raw[:16]
+            if isinstance(r["project_stage"], str) and r["project_stage"].strip():
+                item["project_stage"] = r["project_stage"].strip()[:64]
+            if int(r["lot_count"] or 0) >= 1:
+                item["lot_count"] = int(r["lot_count"])
+            if int(r["lot_count"] or 0) == 1 and isinstance(r["lot_name"], str) and r["lot_name"].strip():
+                item["lot_name"] = r["lot_name"].strip()[:512]
+            items.append(item)
+        return items
+
+    def org_procured_history_lines(
+        self,
+        org_ids: Sequence[str],
+        *,
+        allowed_sources: frozenset[str],
+        limit: int = 200,
+        deadline=None,
+    ) -> list[dict]:
+        """Return project-deduped procured_history items with inline enrichment directly from dom_award_lines."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        if type(limit) is not int or not (1 <= limit <= 200):
+            raise ValueError("limit must be in [1, 200]")
+        oids = sorted({o for o in org_ids if isinstance(o, str) and o})
+        if not oids or not allowed_sources:
+            return []
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text("""
+                    WITH buyer_lines AS MATERIALIZED (
+                        SELECT al.*
+                        FROM dom_award_lines al
+                        WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.is_stage_active = true
+                          AND al.source_id = ANY(:sources)
+                        UNION ALL
+                        SELECT al.*
+                        FROM dom_award_lines al
+                        WHERE al.buyer_org_ids && CAST(:oids AS text[])
+                          AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
+                          AND al.is_stage_active = true
+                          AND al.source_id = ANY(:sources)
+                    ),
+                    cluster_rep AS (
+                        SELECT DISTINCT ON (COALESCE(bl.cluster_id, bl.fact_id))
+                            COALESCE(bl.cluster_id, bl.fact_id) AS ckey,
+                            bl.fact_id,
+                            bl.fact_version,
+                            bl.source_id,
+                            bl.notice_type,
+                            bl.buyer_name,
+                            bl.project_id,
+                            bl.project_stage,
+                            bl.region_code,
+                            bl.categories,
+                            bl.amount_evidence_ref,
+                            bl.published_at,
+                            bl.observed_at
+                        FROM buyer_lines bl
+                        ORDER BY
+                            COALESCE(bl.cluster_id, bl.fact_id),
+                            bl.is_project_active DESC,
+                            bl.stage_rank DESC,
+                            bl.published_at DESC,
+                            bl.observed_at DESC,
+                            bl.fact_id DESC
+                    ),
+                    cluster_agg AS (
+                        SELECT
+                            COALESCE(bl.cluster_id, bl.fact_id) AS ckey,
+                            count(DISTINCT bl.lot_key_norm)::int AS lot_count,
+                            CASE WHEN count(DISTINCT bl.lot_key_norm) = 1 THEN min(bl.lot_name) ELSE NULL END AS lot_name,
+                            sum(COALESCE(bl.budget_cny, bl.max_price_cny)) FILTER (WHERE bl.is_budget_active) AS cluster_budget_cny
+                        FROM buyer_lines bl
+                        GROUP BY COALESCE(bl.cluster_id, bl.fact_id)
+                    ),
+                    top_rows AS (
+                        SELECT cr.*, ca.lot_count, ca.lot_name, ca.cluster_budget_cny
+                        FROM cluster_rep cr
+                        JOIN cluster_agg ca ON ca.ckey = cr.ckey
+                        ORDER BY cr.published_at DESC, cr.observed_at DESC, cr.fact_id DESC
+                        LIMIT :limit
+                    )
+                    SELECT
+                        tr.*,
+                        c.title AS cur_title,
+                        c.buyer_name AS cur_buyer_name,
+                        c.winner_names AS cur_winner_names,
+                        c.brands AS cur_brands,
+                        c.budget_cny AS cur_budget_cny,
+                        c.award_amount_cny AS cur_award_amount_cny,
+                        dv.content AS content
+                    FROM top_rows tr
+                    JOIN dom_facts df
+                      ON df.id = tr.fact_id AND df.info_domain = 'INF-PROC' AND df.object_type = 'tendering.notice'
+                    JOIN dom_fact_versions dv
+                      ON dv.fact_id = df.id AND dv.version = df.current_version
+                    LEFT JOIN dom_proc_notices_current c
+                      ON c.fact_id = df.id AND c.current_version = df.current_version
+                    WHERE dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                    ORDER BY tr.published_at DESC, tr.observed_at DESC, tr.fact_id DESC
+                """),
+                {"oids": oids, "sources": sorted(allowed_sources), "limit": limit},
+            ).mappings().all()
+
+        items: list[dict] = []
+        for r in rows:
+            content = r["content"] if isinstance(r["content"], dict) else {}
+            ev_ref = (
+                _prov_ev_ref(content.get("buyer"))
+                or _prov_ev_ref(content.get("project_owner"))
+                or _prov_ev_ref(content.get("title"))
+                or r["amount_evidence_ref"]
+                or _first_valid_ev_ref(content)
             )
-            if item is not None:
-                out[row["fact_id"]] = item
-        return out
+            if not (isinstance(ev_ref, str) and _STRICT_EV_ID_RE.fullmatch(ev_ref)):
+                continue
+            obs_iso = _isoformat_utc(r["observed_at"])
+            if not obs_iso:
+                continue
+            title = (r["cur_title"] or "").strip() if isinstance(r["cur_title"], str) else ""
+            if not title and isinstance(content.get("title"), dict):
+                t_val = content["title"].get("value")
+                title = t_val.strip() if isinstance(t_val, str) else ""
+            item: dict = {
+                "notice_id": str(r["fact_id"]),
+                "notice_version": int(r["fact_version"]),
+                "role": "buyer",
+                "title": title or str(r["fact_id"]),
+                "notice_type": str(r["notice_type"] or "tender"),
+                "source_id": str(r["source_id"]),
+                "evidence_ref": ev_ref,
+                "observed_at": obs_iso,
+            }
+            if pub_iso := _isoformat_utc(r["published_at"]):
+                item["published_at"] = pub_iso
+            if isinstance(r["project_id"], str) and r["project_id"].startswith("pp_"):
+                item["procurement_project_id"] = r["project_id"]
+            if isinstance(r["region_code"], str) and r["region_code"]:
+                item["region"] = r["region_code"]
+            b_amt = r["cluster_budget_cny"] if r["cluster_budget_cny"] is not None else r["cur_budget_cny"]
+            a_amt = r["cur_award_amount_cny"]
+            if b_amt is not None:
+                item["budget_cny"] = round(float(b_amt), 2)
+            if a_amt is not None:
+                item["award_amount_cny"] = round(float(a_amt), 2)
+            eff = a_amt if (str(r["notice_type"]) in ("award", "contract") and a_amt is not None) else (b_amt if b_amt is not None else a_amt)
+            if eff is not None:
+                item["effective_amount_cny"] = round(float(eff), 2)
+            cats = [c for c in (r["categories"] or ()) if isinstance(c, str) and c]
+            if cats:
+                item["categories"] = cats
+            b_name = r["buyer_name"] or r["cur_buyer_name"]
+            if isinstance(b_name, str) and b_name.strip():
+                item["buyer_name"] = b_name.strip()[:512]
+            winners_raw = [w.strip() for w in (r["cur_winner_names"] or ()) if isinstance(w, str) and w.strip()]
+            if winners_raw:
+                item["winners"] = winners_raw[:16]
+            brands_raw = [b.strip() for b in (r["cur_brands"] or ()) if isinstance(b, str) and b.strip()]
+            if brands_raw:
+                item["brands"] = brands_raw[:16]
+            if isinstance(r["project_stage"], str) and r["project_stage"].strip():
+                item["project_stage"] = r["project_stage"].strip()[:64]
+            if int(r["lot_count"] or 0) >= 1:
+                item["lot_count"] = int(r["lot_count"])
+            if int(r["lot_count"] or 0) == 1 and isinstance(r["lot_name"], str) and r["lot_name"].strip():
+                item["lot_name"] = r["lot_name"].strip()[:512]
+            items.append(item)
+        return items
+
+    def org_statistics_from_award_lines(
+        self,
+        org_ids: Sequence[str],
+        *,
+        allowed_sources: frozenset[str],
+        deadline=None,
+    ) -> dict:
+        """Compute exact organization statistics directly from dom_award_lines (<15ms)."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        oids = sorted({o for o in org_ids if isinstance(o, str) and o})
+        empty = {
+            "distinct_notice_count": 0,
+            "award_count": 0,
+            "buyer_count": 0,
+            "candidate_count": 0,
+            "supplier_count": 0,
+            "total_award_cny": 0.0,
+            "solo_award_cny": 0.0,
+            "consortium_award_cny": 0.0,
+            "consortium_award_pro_rata_cny": 0.0,
+            "consortium_attribution_mode": "full_contract_value",
+            "total_budget_cny": 0.0,
+            "roles_breakdown": {},
+            "top_regions": [],
+            "top_categories": [],
+        }
+        if not oids or not allowed_sources:
+            return empty
+
+        srcs = sorted(allowed_sources)
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            row = conn.execute(
+                text("""
+                    WITH won_lots AS MATERIALIZED (
+                        SELECT DISTINCT ON (COALESCE(al.cluster_id, al.fact_id), al.lot_key_norm)
+                            COALESCE(al.cluster_id, al.fact_id) AS ckey,
+                            al.fact_id,
+                            al.winner_role,
+                            al.consortium_size,
+                            al.full_lot_award_cny,
+                            al.pro_rata_amount_cny,
+                            al.region_code,
+                            al.categories,
+                            al.stage_rank,
+                            al.published_at
+                        FROM dom_award_lines al
+                        WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.is_project_active = true
+                          AND al.stage IN ('award', 'contract')
+                          AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                          AND al.source_id = ANY(:sources)
+                        ORDER BY
+                            COALESCE(al.cluster_id, al.fact_id),
+                            al.lot_key_norm,
+                            al.stage_rank DESC,
+                            al.is_lead DESC,
+                            al.full_lot_award_cny DESC NULLS LAST,
+                            al.published_at DESC,
+                            al.fact_id DESC,
+                            al.line_id ASC
+                    ),
+                    buyer_lines AS MATERIALIZED (
+                        SELECT al.fact_id, al.cluster_id, al.is_budget_active, al.budget_cny, al.max_price_cny,
+                               al.region_code, al.categories, al.stage_rank, al.published_at
+                        FROM dom_award_lines al
+                        WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.is_stage_active = true
+                          AND al.source_id = ANY(:sources)
+                        UNION ALL
+                        SELECT al.fact_id, al.cluster_id, al.is_budget_active, al.budget_cny, al.max_price_cny,
+                               al.region_code, al.categories, al.stage_rank, al.published_at
+                        FROM dom_award_lines al
+                        WHERE al.buyer_org_ids && CAST(:oids AS text[])
+                          AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
+                          AND al.is_stage_active = true
+                          AND al.source_id = ANY(:sources)
+                    ),
+                    cand_lines AS MATERIALIZED (
+                        SELECT al.fact_id, COALESCE(al.cluster_id, al.fact_id) AS ckey,
+                               al.region_code, al.categories, al.stage_rank, al.published_at
+                        FROM dom_award_lines al
+                        WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                          AND al.is_stage_active = true
+                          AND al.stage = 'candidate'
+                          AND al.source_id = ANY(:sources)
+                    ),
+                    won_agg AS (
+                        SELECT
+                            count(DISTINCT ckey)::bigint AS award_count,
+                            count(DISTINCT ckey) FILTER (WHERE winner_role = 'supplier')::bigint AS supplier_count,
+                            count(DISTINCT ckey) FILTER (WHERE winner_role = 'consortium_member')::bigint AS cons_cluster_count,
+                            count(DISTINCT ckey) FILTER (WHERE winner_role IN ('winner', 'consortium_member'))::bigint AS winner_cluster_count,
+                            COALESCE(sum(full_lot_award_cny) FILTER (WHERE consortium_size = 1), 0) AS solo_award_cny,
+                            COALESCE(sum(full_lot_award_cny) FILTER (WHERE consortium_size > 1), 0) AS consortium_award_cny,
+                            COALESCE(sum(pro_rata_amount_cny) FILTER (WHERE consortium_size > 1), 0) AS consortium_award_pro_rata_cny
+                        FROM won_lots
+                    ),
+                    buyer_agg AS (
+                        SELECT
+                            count(DISTINCT COALESCE(cluster_id, fact_id))::bigint AS buyer_count,
+                            COALESCE(sum(COALESCE(budget_cny, max_price_cny)) FILTER (WHERE is_budget_active), 0) AS total_budget_cny
+                        FROM buyer_lines
+                    ),
+                    cand_agg AS (
+                        SELECT count(DISTINCT ckey)::bigint AS candidate_count FROM cand_lines
+                    ),
+                    all_facts AS (
+                        SELECT fact_id, ckey, region_code, categories, stage_rank, published_at FROM won_lots
+                        UNION ALL
+                        SELECT fact_id, COALESCE(cluster_id, fact_id) AS ckey, region_code, categories, stage_rank, published_at FROM buyer_lines
+                        UNION ALL
+                        SELECT fact_id, ckey, region_code, categories, stage_rank, published_at FROM cand_lines
+                    ),
+                    cluster_meta AS (
+                        SELECT DISTINCT ON (ckey) ckey, region_code, categories
+                        FROM all_facts
+                        ORDER BY ckey, stage_rank DESC, published_at DESC, fact_id DESC
+                    ),
+                    top_reg AS (
+                        SELECT array_agg(region_code ORDER BY cnt DESC, region_code ASC) AS regions
+                        FROM (
+                            SELECT region_code, count(*) AS cnt
+                            FROM cluster_meta
+                            WHERE region_code IS NOT NULL AND region_code <> ''
+                            GROUP BY region_code
+                            ORDER BY cnt DESC, region_code ASC
+                            LIMIT 10
+                        ) r
+                    ),
+                    top_cat AS (
+                        SELECT array_agg(cat ORDER BY cnt DESC, cat ASC) AS cats
+                        FROM (
+                            SELECT cat, count(*) AS cnt
+                            FROM cluster_meta, unnest(categories) AS cat
+                            WHERE cat IS NOT NULL AND cat <> ''
+                            GROUP BY cat
+                            ORDER BY cnt DESC, cat ASC
+                            LIMIT 10
+                        ) c
+                    )
+                    SELECT
+                        (SELECT count(DISTINCT fact_id)::bigint FROM all_facts) AS distinct_notice_count,
+                        w.award_count,
+                        w.supplier_count,
+                        w.cons_cluster_count,
+                        w.winner_cluster_count,
+                        w.solo_award_cny,
+                        w.consortium_award_cny,
+                        w.consortium_award_pro_rata_cny,
+                        b.buyer_count,
+                        b.total_budget_cny,
+                        ca.candidate_count,
+                        COALESCE(tr.regions, '{}'::text[]) AS top_regions,
+                        COALESCE(tc.cats, '{}'::text[]) AS top_categories
+                    FROM won_agg w, buyer_agg b, cand_agg ca, top_reg tr, top_cat tc
+                """),
+                {"oids": oids, "sources": srcs},
+            ).mappings().one()
+
+        solo = round(float(row["solo_award_cny"] or 0.0), 2)
+        cons = round(float(row["consortium_award_cny"] or 0.0), 2)
+        cons_pr = round(float(row["consortium_award_pro_rata_cny"] or 0.0), 2)
+        total_aw = round(solo + cons, 2)
+        aw_cnt = int(row["award_count"] or 0)
+        sup_cnt = int(row["supplier_count"] or 0)
+        win_cl_cnt = int(row["winner_cluster_count"] or 0)
+        buy_cnt = int(row["buyer_count"] or 0)
+        cand_cnt = int(row["candidate_count"] or 0)
+        roles_breakdown: dict[str, int] = {}
+        if win_cl_cnt > 0:
+            roles_breakdown["winner"] = win_cl_cnt
+        if buy_cnt > 0:
+            roles_breakdown["buyer"] = buy_cnt
+        if cand_cnt > 0:
+            roles_breakdown["candidate"] = cand_cnt
+        if sup_cnt > 0:
+            roles_breakdown["supplier"] = sup_cnt
+
+        return {
+            "distinct_notice_count": int(row["distinct_notice_count"] or 0),
+            "award_count": aw_cnt,
+            "buyer_count": buy_cnt,
+            "candidate_count": cand_cnt,
+            "supplier_count": sup_cnt,
+            "total_award_cny": total_aw,
+            "solo_award_cny": solo,
+            "consortium_award_cny": cons,
+            "consortium_award_pro_rata_cny": cons_pr,
+            "consortium_attribution_mode": "full_contract_value",
+            "total_budget_cny": round(float(row["total_budget_cny"] or 0.0), 2),
+            "roles_breakdown": roles_breakdown,
+            "top_regions": [str(x) for x in (row["top_regions"] or ()) if x][:10],
+            "top_categories": [str(x) for x in (row["top_categories"] or ()) if x][:10],
+        }
+
+    def org_supplied_brands_from_award_lines(
+        self,
+        org_ids: Sequence[str],
+        *,
+        owner_brands: list[str] | tuple[str, ...],
+        allowed_sources: frozenset[str],
+        deadline=None,
+    ) -> dict:
+        """Return direct brand records and OEM channel summaries from dom_award_brand_lines + dom_award_lines."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        oids = sorted({o for o in org_ids if isinstance(o, str) and o})
+        clean_owner_brands = [b.strip() for b in owner_brands if isinstance(b, str) and b.strip()][:16]
+        if (not oids or not allowed_sources) and not clean_owner_brands:
+            return {"direct_rows": [], "channel_rows": []}
+
+        srcs = sorted(allowed_sources)
+        direct_rows: list[dict] = []
+        direct_fids: set[str] = set()
+        channel_rows: list[dict] = []
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if oids and allowed_sources:
+                # 1a) Direct brand lines on active award / contract / single_source notices
+                explicit_rows = conn.execute(
+                    text("""
+                        SELECT
+                            abl.brand,
+                            abl.fact_id,
+                            abl.source_id,
+                            abl.published_at,
+                            abl.brand_evidence_ref,
+                            COALESCE(
+                                (SELECT al.categories FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1),
+                                '{}'::text[]
+                            ) AS categories
+                        FROM dom_award_brand_lines abl
+                        WHERE abl.winner_org_ids && CAST(:oids AS text[])
+                          AND abl.is_project_active = true
+                          AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                          AND abl.source_id = ANY(:sources)
+                    """),
+                    {"oids": oids, "sources": srcs},
+                ).mappings().all()
+
+                # 1b) Cluster tender-brand inheritance ONLY when the won award notice has 0 brand rows
+                # and does NOT isolate brands per winner across peer winners.
+                inherited_rows = conn.execute(
+                    text("""
+                        WITH won_no_brand AS MATERIALIZED (
+                            SELECT DISTINCT ON (al.fact_id)
+                                al.cluster_id,
+                                al.fact_id,
+                                al.source_id,
+                                al.published_at,
+                                al.categories
+                            FROM dom_award_lines al
+                            WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                              AND al.is_project_active = true
+                              AND al.stage IN ('award', 'contract')
+                              AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                              AND al.source_id = ANY(:sources)
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_award_brand_lines self_abl WHERE self_abl.fact_id = al.fact_id
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_award_lines peer WHERE peer.fact_id = al.fact_id AND cardinality(peer.brands) > 0
+                              )
+                            ORDER BY al.fact_id, al.line_id ASC
+                        )
+                        SELECT DISTINCT ON (tb.brand, w.fact_id)
+                            tb.brand,
+                            w.fact_id,
+                            w.source_id,
+                            w.published_at,
+                            tb.brand_evidence_ref,
+                            tb.fact_id AS tender_fact_id,
+                            w.categories
+                        FROM won_no_brand w
+                        JOIN dom_award_brand_lines tb
+                          ON tb.cluster_id = w.cluster_id
+                         AND tb.stage = 'tender'
+                         AND tb.is_stage_active = true
+                         AND tb.source_id = ANY(:sources)
+                        ORDER BY tb.brand, w.fact_id, tb.published_at DESC
+                    """),
+                    {"oids": oids, "sources": srcs},
+                ).mappings().all()
+
+                seen_fact_brand: set[tuple[str, str]] = set()
+                for row in [*explicit_rows, *inherited_rows]:
+                    brand = row["brand"]
+                    fid = str(row["fact_id"])
+                    if not isinstance(brand, str) or not brand.strip():
+                        continue
+                    b_clean = brand.strip()
+                    if (fid, b_clean) in seen_fact_brand:
+                        continue
+                    seen_fact_brand.add((fid, b_clean))
+                    direct_rows.append({
+                        "brand": b_clean,
+                        "fact_id": fid,
+                        "source_id": str(row["source_id"]),
+                        "published_at": row["published_at"],
+                        "evidence_ref": row["brand_evidence_ref"],
+                        "fallback_content_fact_id": str(row.get("tender_fact_id") or fid),
+                        "categories": [str(c) for c in (row["categories"] or ()) if c],
+                    })
+                    if b_clean in clean_owner_brands:
+                        direct_fids.add(fid)
+
+                # 1c) OEM own-brand fallback on direct won notices with zero extracted brands
+                if clean_owner_brands:
+                    fb_rows = conn.execute(
+                        text("""
+                            SELECT DISTINCT ON (al.fact_id)
+                                al.fact_id,
+                                al.source_id,
+                                al.published_at,
+                                COALESCE(al.winner_evidence_ref, al.amount_evidence_ref) AS ev_ref,
+                                al.categories
+                            FROM dom_award_lines al
+                            WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                              AND al.is_project_active = true
+                              AND al.stage IN ('award', 'contract')
+                              AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                              AND al.source_id = ANY(:sources)
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_award_brand_lines peer WHERE peer.fact_id = al.fact_id
+                              )
+                            ORDER BY al.fact_id, al.line_id ASC
+                        """),
+                        {"oids": oids, "sources": srcs},
+                    ).mappings().all()
+                    for r in fb_rows:
+                        fid = str(r["fact_id"])
+                        if any(existing["fact_id"] == fid for existing in direct_rows):
+                            continue
+                        for own_b in clean_owner_brands:
+                            if (fid, own_b) in seen_fact_brand:
+                                continue
+                            seen_fact_brand.add((fid, own_b))
+                            direct_rows.append({
+                                "brand": own_b,
+                                "fact_id": fid,
+                                "source_id": str(r["source_id"]),
+                                "published_at": r["published_at"],
+                                "evidence_ref": r["ev_ref"],
+                                "fallback_content_fact_id": fid,
+                                "categories": [str(c) for c in (r["categories"] or ()) if c],
+                            })
+                            direct_fids.add(fid)
+
+                # Resolve missing evidence_refs from dom_fact_versions in 1 tiny lookup if needed
+                need_ev_fids = sorted({
+                    r["fallback_content_fact_id"]
+                    for r in direct_rows
+                    if not (isinstance(r.get("evidence_ref"), str) and _STRICT_EV_ID_RE.fullmatch(r["evidence_ref"]))
+                })
+                if need_ev_fids:
+                    ev_contents = {
+                        str(sr["fact_id"]): sr["content"]
+                        for sr in conn.execute(
+                            text("""
+                                SELECT df.id AS fact_id, dv.content
+                                FROM dom_facts df
+                                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                                WHERE df.id = ANY(CAST(:ids AS text[]))
+                            """),
+                            {"ids": need_ev_fids},
+                        ).mappings().all()
+                    }
+                    for r in direct_rows:
+                        if not (isinstance(r.get("evidence_ref"), str) and _STRICT_EV_ID_RE.fullmatch(r["evidence_ref"])):
+                            content = ev_contents.get(r["fallback_content_fact_id"]) or {}
+                            r["evidence_ref"] = _extract_brand_sample_evidence_ref(content, r["brand"]) or _first_valid_ev_ref(content)
+
+            if clean_owner_brands:
+                excl_fids = sorted(direct_fids)
+                excl_sql = "AND NOT (abl.fact_id = ANY(CAST(:excl_fids AS text[])))" if excl_fids else ""
+                ch_params: dict = {"brands": clean_owner_brands}
+                if excl_fids:
+                    ch_params["excl_fids"] = excl_fids
+                raw_ch = conn.execute(
+                    text(f"""
+                        SELECT
+                            abl.brand,
+                            abl.source_id,
+                            count(DISTINCT abl.fact_id)::bigint AS notice_count,
+                            max(abl.published_at) AS latest_at,
+                            (array_agg(abl.fact_id ORDER BY abl.published_at DESC, abl.fact_id DESC))[1] AS sample_notice_id,
+                            (array_agg(abl.brand_evidence_ref ORDER BY abl.published_at DESC, abl.fact_id DESC) FILTER (WHERE abl.brand_evidence_ref IS NOT NULL))[1] AS sample_evidence_ref,
+                            jsonb_agg(COALESCE(al_cats.cats, '{{}}'::text[])) AS cat_lists
+                        FROM dom_award_brand_lines abl
+                        LEFT JOIN LATERAL (
+                            SELECT al.categories AS cats FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
+                        ) al_cats ON true
+                        WHERE abl.brand = ANY(CAST(:brands AS text[]))
+                          AND abl.is_project_active = true
+                          AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                          {excl_sql}
+                        GROUP BY abl.brand, abl.source_id
+                        ORDER BY notice_count DESC, abl.brand ASC, abl.source_id ASC
+                    """),
+                    ch_params,
+                ).mappings().all()
+
+                need_ch_ev = sorted({
+                    str(r["sample_notice_id"])
+                    for r in raw_ch
+                    if r["sample_notice_id"] and not (isinstance(r["sample_evidence_ref"], str) and _STRICT_EV_ID_RE.fullmatch(r["sample_evidence_ref"]))
+                })
+                ch_contents: dict[str, dict] = {}
+                if need_ch_ev:
+                    ch_contents = {
+                        str(sr["fact_id"]): sr["content"]
+                        for sr in conn.execute(
+                            text("""
+                                SELECT df.id AS fact_id, dv.content
+                                FROM dom_facts df
+                                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                                WHERE df.id = ANY(CAST(:ids AS text[]))
+                            """),
+                            {"ids": need_ch_ev},
+                        ).mappings().all()
+                        if isinstance(sr["content"], dict)
+                    }
+                for row in raw_ch:
+                    b_str = str(row["brand"] or "").strip()
+                    s_nid = row["sample_notice_id"]
+                    s_ev = row["sample_evidence_ref"]
+                    if not b_str or not isinstance(s_nid, str):
+                        continue
+                    if not (isinstance(s_ev, str) and _STRICT_EV_ID_RE.fullmatch(s_ev)):
+                        s_ev = _extract_brand_sample_evidence_ref(ch_contents.get(s_nid) or {}, b_str) or _first_valid_ev_ref(ch_contents.get(s_nid))
+                    if not (isinstance(s_ev, str) and _STRICT_EV_ID_RE.fullmatch(s_ev)):
+                        continue
+                    cats: list[str] = []
+                    seen_cats: set[str] = set()
+                    for cat_arr in row["cat_lists"] or ():
+                        if isinstance(cat_arr, list):
+                            for c_code in cat_arr:
+                                if isinstance(c_code, str) and c_code.strip() and c_code not in seen_cats:
+                                    seen_cats.add(c_code)
+                                    cats.append(c_code.strip())
+                                    if len(cats) >= 32:
+                                        break
+                        if len(cats) >= 32:
+                            break
+                    channel_rows.append({
+                        "brand": b_str[:128],
+                        "source_id": str(row["source_id"]),
+                        "notice_count": int(row["notice_count"] or 0),
+                        "latest_at": row["latest_at"],
+                        "sample_notice_id": s_nid,
+                        "sample_evidence_ref": s_ev,
+                        "categories": cats,
+                    })
+
+        return {"direct_rows": direct_rows, "channel_rows": channel_rows}
 
     def org_mention_facts_batch(
         self,

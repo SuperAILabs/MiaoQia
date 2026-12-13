@@ -779,6 +779,19 @@ components:
         is_consortium: {type: boolean}
         consortium_role: {type: string, enum: [lead, member]}
         consortium_member_count: {type: integer, minimum: 1}
+        buyer_name: {type: string, minLength: 1, maxLength: 512}
+        winners:
+          type: array
+          maxItems: 16
+          items: *nonempty
+        brands:
+          type: array
+          maxItems: 16
+          items: *nonempty
+        project_stage: {type: string, minLength: 1, maxLength: 64}
+        lot_count: {type: integer, minimum: 1}
+        lot_name: {type: string, minLength: 1, maxLength: 512}
+        pro_rata_amount_cny: {type: number, minimum: 0}
     OrganizationSuppliedBrand:
       type: object
       additionalProperties: false

@@ -505,6 +505,27 @@ fixtures:
   - name: 历史条目允许携带项目标识与金额
     valid: true
     patch: [{op: add, path: /procurement_project_id, value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1}, {op: add, path: /award_amount_cny, value: 1200000}]
+  - name: 历史条目允许携带内联采购人中标人品牌及标段信息
+    valid: true
+    patch:
+    - op: add
+      path: /buyer_name
+      value: 某市人民医院
+    - op: add
+      path: /winners
+      value: [某中标供应商]
+    - op: add
+      path: /brands
+      value: [迈瑞]
+    - op: add
+      path: /project_stage
+      value: awarded
+    - op: add
+      path: /lot_count
+      value: 2
+    - op: add
+      path: /pro_rata_amount_cny
+      value: 600000
   - name: 历史条目拒绝未知角色
     valid: false
     patch: [{op: replace, path: /role, value: unknown_role}]

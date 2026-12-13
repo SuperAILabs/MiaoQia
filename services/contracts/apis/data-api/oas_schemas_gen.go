@@ -5573,6 +5573,13 @@ type OrganizationHistoryItem struct {
 	IsConsortium          OptBool                                   `json:"is_consortium"`
 	ConsortiumRole        OptOrganizationHistoryItemConsortiumRole  `json:"consortium_role"`
 	ConsortiumMemberCount OptInt                                    `json:"consortium_member_count"`
+	BuyerName             OptString                                 `json:"buyer_name"`
+	Winners               []string                                  `json:"winners"`
+	Brands                []string                                  `json:"brands"`
+	ProjectStage          OptString                                 `json:"project_stage"`
+	LotCount              OptInt                                    `json:"lot_count"`
+	LotName               OptString                                 `json:"lot_name"`
+	ProRataAmountCny      OptFloat64                                `json:"pro_rata_amount_cny"`
 }
 
 // GetNoticeID returns the value of NoticeID.
@@ -5680,6 +5687,41 @@ func (s *OrganizationHistoryItem) GetConsortiumMemberCount() OptInt {
 	return s.ConsortiumMemberCount
 }
 
+// GetBuyerName returns the value of BuyerName.
+func (s *OrganizationHistoryItem) GetBuyerName() OptString {
+	return s.BuyerName
+}
+
+// GetWinners returns the value of Winners.
+func (s *OrganizationHistoryItem) GetWinners() []string {
+	return s.Winners
+}
+
+// GetBrands returns the value of Brands.
+func (s *OrganizationHistoryItem) GetBrands() []string {
+	return s.Brands
+}
+
+// GetProjectStage returns the value of ProjectStage.
+func (s *OrganizationHistoryItem) GetProjectStage() OptString {
+	return s.ProjectStage
+}
+
+// GetLotCount returns the value of LotCount.
+func (s *OrganizationHistoryItem) GetLotCount() OptInt {
+	return s.LotCount
+}
+
+// GetLotName returns the value of LotName.
+func (s *OrganizationHistoryItem) GetLotName() OptString {
+	return s.LotName
+}
+
+// GetProRataAmountCny returns the value of ProRataAmountCny.
+func (s *OrganizationHistoryItem) GetProRataAmountCny() OptFloat64 {
+	return s.ProRataAmountCny
+}
+
 // SetNoticeID sets the value of NoticeID.
 func (s *OrganizationHistoryItem) SetNoticeID(val string) {
 	s.NoticeID = val
@@ -5783,6 +5825,41 @@ func (s *OrganizationHistoryItem) SetConsortiumRole(val OptOrganizationHistoryIt
 // SetConsortiumMemberCount sets the value of ConsortiumMemberCount.
 func (s *OrganizationHistoryItem) SetConsortiumMemberCount(val OptInt) {
 	s.ConsortiumMemberCount = val
+}
+
+// SetBuyerName sets the value of BuyerName.
+func (s *OrganizationHistoryItem) SetBuyerName(val OptString) {
+	s.BuyerName = val
+}
+
+// SetWinners sets the value of Winners.
+func (s *OrganizationHistoryItem) SetWinners(val []string) {
+	s.Winners = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *OrganizationHistoryItem) SetBrands(val []string) {
+	s.Brands = val
+}
+
+// SetProjectStage sets the value of ProjectStage.
+func (s *OrganizationHistoryItem) SetProjectStage(val OptString) {
+	s.ProjectStage = val
+}
+
+// SetLotCount sets the value of LotCount.
+func (s *OrganizationHistoryItem) SetLotCount(val OptInt) {
+	s.LotCount = val
+}
+
+// SetLotName sets the value of LotName.
+func (s *OrganizationHistoryItem) SetLotName(val OptString) {
+	s.LotName = val
+}
+
+// SetProRataAmountCny sets the value of ProRataAmountCny.
+func (s *OrganizationHistoryItem) SetProRataAmountCny(val OptFloat64) {
+	s.ProRataAmountCny = val
 }
 
 type OrganizationHistoryItemAttributionMode string

@@ -25,6 +25,7 @@ from .notice_projection import (
     _is_implausible_small_facility_amount,
     _is_implausible_tiny_unit_rate,
     _positive_decimal,
+    _safe_org_names,
     _text_value,
     _works_bid_floor,
     derive_fallback_project_stage,
@@ -40,6 +41,9 @@ _HEADER_OR_EXPERT_NOISE_RE = re.compile(
 )
 _EXPLICIT_LOT1_NAME_RE = re.compile(
     r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:标段|标包|分包|包件|标项|包)|(?:标段|标包|分包|包件|标项|包)\s*0*[1一ⅠA](?![0-9A-Za-z]))"
+)
+_HYPHEN_LOT_KEY_RE = re.compile(
+    r"(?:[A-Za-z]{1,12}[-_])0*([1-9]\d{0,2})\s*(?:标段|标包|分包|包件|标项)"
 )
 
 _UNPARTITIONED_LOT_KEYS = frozenset({"1", "01", "0", "all", "default", "unpartitioned"})
@@ -282,16 +286,31 @@ def _item_brand_ev(item: dict, *, is_awarded: bool) -> str | None:
     return None
 
 
+def _single_hyphen_lot_key(text_val: str | None) -> str | None:
+    if not isinstance(text_val, str) or not text_val:
+        return None
+    matches = _HYPHEN_LOT_KEY_RE.findall(text_val)
+    uniq = sorted(set(matches))
+    if len(uniq) == 1:
+        return uniq[0]
+    return None
+
+
 def _effective_lot_key_for_notice(raw_lot_key: object, *, total_lots: int, title: str, project_code: str | None, lot_name: str | None) -> str:
     ckey = canonical_lot_key(raw_lot_key)
     if ckey != "1":
         return ckey
-    if total_lots == 1:
+    if total_lots <= 1:
         exp = extract_explicit_lot_key(title, project_code, lot_name)
         if exp and not exp.startswith("phase:"):
             norm_exp = canonical_lot_key(exp)
             if norm_exp:
                 return norm_exp
+        hyphen_exp = _single_hyphen_lot_key(lot_name) or _single_hyphen_lot_key(title)
+        if hyphen_exp:
+            norm_h = canonical_lot_key(hyphen_exp)
+            if norm_h:
+                return norm_h
     return "1"
 
 
@@ -329,6 +348,32 @@ def extract_award_lines(
     buyer_name = proj.get("buyer_name")
     buyer_uscc = _clean_uscc(proj.get("buyer_uscc"))
     buyer_org_id = _safe_org_id(buyer_name, buyer_uscc)
+    buyer_obj = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    owner_obj = fact.get("project_owner") if isinstance(fact.get("project_owner"), dict) else {}
+    buyer_raw_parts = _safe_org_names(buyer_obj)
+    if not buyer_raw_parts and buyer_name:
+        buyer_raw_parts = [buyer_name]
+    buyer_names_list: list[str] = []
+    buyer_org_ids_list: list[str] = []
+    seen_buyer_ids: set[str] = set()
+    for bn in buyer_raw_parts:
+        b_uscc_part = buyer_uscc if len(buyer_raw_parts) == 1 else None
+        boid = _safe_org_id(bn, b_uscc_part)
+        if boid and boid not in seen_buyer_ids:
+            seen_buyer_ids.add(boid)
+            buyer_names_list.append(bn)
+            buyer_org_ids_list.append(boid)
+    owner_uscc = _clean_uscc(owner_obj.get("uscc"))
+    owner_parts = _safe_org_names(owner_obj)
+    for oname in owner_parts:
+        o_uscc_part = owner_uscc if len(owner_parts) == 1 else None
+        ooid = _safe_org_id(oname, o_uscc_part)
+        if ooid and ooid not in seen_buyer_ids:
+            seen_buyer_ids.add(ooid)
+            buyer_names_list.append(oname)
+            buyer_org_ids_list.append(ooid)
+    if buyer_org_id is None and buyer_org_ids_list:
+        buyer_org_id = buyer_org_ids_list[0]
     agency_name = None
     if isinstance(fact.get("agency"), dict):
         ag_clean = _canon.clean_org_name(fact["agency"].get("name_raw"))
@@ -406,6 +451,8 @@ def extract_award_lines(
             "buyer_name": buyer_name,
             "buyer_uscc": buyer_uscc,
             "buyer_org_id": buyer_org_id,
+            "buyer_names": buyer_names_list,
+            "buyer_org_ids": buyer_org_ids_list,
             "agency_name": agency_name,
             "winner_name": winner_name,
             "winner_uscc": winner_uscc,
@@ -532,6 +579,17 @@ def extract_award_lines(
         elif unpriced_entries and notice_award_cny is not None and notice_award_cny > priced_sum:
             equal_entry_shares = _split_dec(notice_award_cny - priced_sum, len(unpriced_entries))
 
+        has_any_per_winner_brands = any(
+            bool(
+                _extract_items_brands(
+                    [it for it in (br_cand.get("awarded_items") or ()) if isinstance(it, dict)],
+                    is_medical=is_medical,
+                    is_awarded=True,
+                )
+            )
+            for _, _, _, _, br_cand, _, _, _ in winning_entries
+        )
+
         for lot_idx, lkey, lot_name, br_idx, br, members, br_price, br_price_ev in winning_entries:
             k_size = len(members)
             aw_items = [it for it in (br.get("awarded_items") or ()) if isinstance(it, dict)]
@@ -550,7 +608,11 @@ def extract_award_lines(
                 else:
                     use_explicit_items = items_sum <= MAX_CNY_AMOUNT
 
-            br_brands = _extract_items_brands(aw_items, is_medical=is_medical, is_awarded=True) or notice_brands
+            own_br_brands = _extract_items_brands(aw_items, is_medical=is_medical, is_awarded=True)
+            if len(winning_entries) > 1 and has_any_per_winner_brands:
+                br_brands = own_br_brands
+            else:
+                br_brands = own_br_brands or notice_brands
             first_aw_name = _text_value(aw_items[0].get("name")) if aw_items else None
             first_aw_model = (_text_value(aw_items[0].get("model")) or _text_value(aw_items[0].get("spec"))) if aw_items else None
             br_brand_ev = _item_brand_ev(aw_items[0], is_awarded=True) if aw_items else None
@@ -1015,11 +1077,20 @@ def extract_award_brand_lines(
         published_at_override=published_at_override,
     )
     buyer_org_id = _safe_org_id(proj.get("buyer_name"), _clean_uscc(proj.get("buyer_uscc")))
-    winner_org_ids = sorted({
-        str(r["winner_org_id"])
-        for r in outcomes
-        if isinstance(r.get("winner_org_id"), str) and r["winner_org_id"]
-    })
+    all_winner_org_ids: set[str] = set()
+    winners_by_brand: dict[str, set[str]] = {}
+    has_per_outcome_brands = False
+    for r in outcomes:
+        woid = r.get("winner_org_id")
+        if not isinstance(woid, str) or not woid:
+            continue
+        all_winner_org_ids.add(woid)
+        for rb in r.get("brands") or ():
+            if isinstance(rb, str) and rb:
+                has_per_outcome_brands = True
+                winners_by_brand.setdefault(rb, set()).add(woid)
+    winner_org_ids = sorted(all_winner_org_ids)
+    isolate_winners_per_brand = len(all_winner_org_ids) > 1 and has_per_outcome_brands
     pub_at = published_at_override if isinstance(published_at_override, datetime) else proj["published_at"]
     obs_at = proj["observed_at"]
     rights_tags = list(fact.get("rights_tags") or (f"public:{source_id}",))
@@ -1030,6 +1101,9 @@ def extract_award_brand_lines(
     brand_rows: list[dict] = []
     for ent in entries:
         b = str(ent["brand"])
+        row_winner_org_ids = (
+            sorted(winners_by_brand.get(b, ())) if isolate_winners_per_brand else winner_org_ids
+        )
         brand_rows.append({
             "line_id": award_brand_line_id_for(fact_id, lkey, b),
             "fact_id": fact_id,
@@ -1048,7 +1122,7 @@ def extract_award_brand_lines(
             "brand": b,
             "attribution_basis": str(ent.get("attribution_basis") or "equal_split"),
             "buyer_org_id": buyer_org_id,
-            "winner_org_ids": winner_org_ids,
+            "winner_org_ids": row_winner_org_ids,
             "budget_cny": _dec_or_none(ent.get("budget_cny")),
             "max_price_cny": _dec_or_none(ent.get("max_price_cny")),
             "award_amount_cny": _dec_or_none(ent.get("award_amount_cny")),

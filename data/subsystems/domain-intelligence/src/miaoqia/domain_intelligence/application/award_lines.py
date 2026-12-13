@@ -72,7 +72,7 @@ _INSERT_AWARD_LINE_SQL = text("""
         line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id,
         is_content_dup, lot_key_norm, lot_name, stage, stage_rank,
         is_stage_active, is_project_active, is_budget_active, superseded_by_line_id, superseded_reason,
-        buyer_name, buyer_uscc, buyer_org_id, agency_name,
+        buyer_name, buyer_uscc, buyer_org_id, buyer_names, buyer_org_ids, agency_name,
         winner_name, winner_uscc, winner_org_id, winner_role, candidate_rank,
         consortium_size, is_lead, brands, primary_brand, item_name, model_spec,
         procurement_category, categories, region_code, province_code, city_code,
@@ -85,7 +85,7 @@ _INSERT_AWARD_LINE_SQL = text("""
         :line_id, :fact_id, :fact_version, :source_id, :notice_type, :project_id, :cluster_id,
         :is_content_dup, :lot_key_norm, :lot_name, :stage, :stage_rank,
         :is_stage_active, :is_project_active, :is_budget_active, :superseded_by_line_id, :superseded_reason,
-        :buyer_name, :buyer_uscc, :buyer_org_id, :agency_name,
+        :buyer_name, :buyer_uscc, :buyer_org_id, :buyer_names, :buyer_org_ids, :agency_name,
         :winner_name, :winner_uscc, :winner_org_id, :winner_role, :candidate_rank,
         :consortium_size, :is_lead, :brands, :primary_brand, :item_name, :model_spec,
         :procurement_category, :categories, :region_code, :province_code, :city_code,
@@ -537,6 +537,137 @@ def backfill_award_lines(
         "allocation_breakdown": alloc_breakdown,
         "errors": errors[:20],
         "error_count": len(errors),
+        "dry_run": dry_run,
+    }
+
+
+def repair_b2_award_lines(
+    database,
+    *,
+    excluded_sources: AbstractSet[str] | None = None,
+    batch_size: int = 500,
+    dry_run: bool = False,
+) -> dict:
+    """Fast targeted repair for Milestone B2 fields (buyer arrays, multi-winner brands, hyphenated section lots)."""
+    eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(str(s) for s in excluded_sources if s)
+    chunk_lines = 5000
+    buyer_arrays_updated = 0
+
+    line_cursor = ""
+    while True:
+        with database.tx() as conn:
+            if not _award_lines_table_ready(conn):
+                raise RuntimeError("dom_award_lines table missing (run migration 0011 first)")
+            target_lids = [
+                str(r[0])
+                for r in conn.execute(
+                    text("""
+                        SELECT line_id
+                        FROM dom_award_lines
+                        WHERE line_id > :after
+                          AND buyer_org_id IS NOT NULL
+                          AND buyer_org_ids = '{}'
+                        ORDER BY line_id ASC
+                        LIMIT :lim
+                    """),
+                    {"after": line_cursor, "lim": chunk_lines},
+                ).all()
+            ]
+            if not target_lids:
+                break
+            line_cursor = target_lids[-1]
+            res_upd = conn.execute(
+                text("""
+                    UPDATE dom_award_lines
+                    SET buyer_names = CASE WHEN buyer_name IS NOT NULL AND buyer_name <> '' THEN ARRAY[buyer_name] ELSE '{}' END,
+                        buyer_org_ids = ARRAY[buyer_org_id],
+                        updated_at = now()
+                    WHERE line_id = ANY(:lids)
+                """),
+                {"lids": target_lids},
+            )
+            buyer_arrays_updated += int(res_upd.rowcount or 0)
+            if dry_run:
+                conn.rollback()
+
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        fids: set[str] = set()
+        if _award_brand_lines_table_ready(conn):
+            for (fid,) in conn.execute(
+                text("SELECT DISTINCT fact_id FROM dom_award_brand_lines WHERE array_length(winner_org_ids, 1) > 1")
+            ).all():
+                if fid:
+                    fids.add(str(fid))
+        buyer_sep_re = r"([、,，/;；&+\r\n]|(?:公司|院|局|委|校|厅|部|所|馆|站|社|行|学|处|心|署|办|会)[和及与])"
+        for (fid,) in conn.execute(
+            text("""
+                SELECT c.fact_id
+                FROM dom_proc_notices_current c
+                JOIN dom_facts df ON df.id = c.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE COALESCE(dv.content->'buyer'->>'name_raw', c.buyer_name, '') ~ :buyer_sep_re
+                   OR COALESCE(c.buyer_name, '') ~ :buyer_sep_re
+                   OR COALESCE(dv.content->'project_owner'->>'name_raw', '') <> ''
+            """),
+            {"buyer_sep_re": buyer_sep_re},
+        ).all():
+            if fid:
+                fids.add(str(fid))
+        if _has_cluster_tables(conn):
+            hyph_lot_re = r"[A-Za-z]{1,12}[-_][0-9]{1,3}\s*(标段|标包|分包|包件|标项)"
+            for (fid,) in conn.execute(
+                text("""
+                    SELECT DISTINCT m.fact_id
+                    FROM dom_project_cluster_members m
+                    JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
+                    WHERE m.cluster_id IN (
+                        SELECT cluster_id
+                        FROM dom_project_cluster_members
+                        GROUP BY cluster_id
+                        HAVING count(*) >= 2
+                    )
+                      AND (
+                          c.title ~ :hyph_lot_re
+                          OR EXISTS (
+                              SELECT 1
+                              FROM dom_award_lines al
+                              WHERE al.fact_id = m.fact_id
+                                AND al.lot_name ~ :hyph_lot_re
+                          )
+                      )
+                """),
+                {"hyph_lot_re": hyph_lot_re},
+            ).all():
+                if fid:
+                    fids.add(str(fid))
+
+    sorted_fids = sorted(fids)
+    rebackfill = (
+        backfill_award_lines(
+            database,
+            batch_size=batch_size,
+            fact_ids=sorted_fids,
+            dry_run=dry_run,
+            excluded_sources=eff_excluded,
+        )
+        if sorted_fids
+        else {
+            "notices_scanned": 0,
+            "clusters_recomputed": 0,
+            "unique_clusters_touched": 0,
+            "lines_written": 0,
+            "brand_lines_written": 0,
+            "errors": [],
+            "error_count": 0,
+            "dry_run": dry_run,
+        }
+    )
+    return {
+        "buyer_arrays_updated": buyer_arrays_updated,
+        "target_fact_ids": len(sorted_fids),
+        "rebackfill": rebackfill,
+        "error_count": int(rebackfill.get("error_count", 0)),
         "dry_run": dry_run,
     }
 

@@ -298,20 +298,22 @@ def test_cross_object_invariants_gateway_items_stats_and_strict_parity(bench_dbs
     th.start()
     try:
         gw_url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
-        # Non-strict mode passes when sections/statistics items[0].award_count == won_history length, recording drift
-        res_ok = run_cross_object_invariants(
-            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok", strict_org_parity=False,
+        # Intentional drift != 0 must fail unconditionally after Milestone B2
+        res_fail = run_cross_object_invariants(
+            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok",
         )
-        assert res_ok["verdict"] == "PASS", res_ok
-        assert res_ok["checks"]["award_lines_coverage"]["status"] == "PASS"
-        assert res_ok["checks"]["gateway_org_and_analytics_parity"]["orgs"][0]["lookup_stats_drift"] == 2
+        assert res_fail["verdict"] == "FAIL", res_fail
+        assert res_fail["checks"]["award_lines_coverage"]["status"] == "PASS"
+        assert res_fail["checks"]["gateway_org_and_analytics_parity"]["status"] == "FAIL"
+        assert res_fail["checks"]["gateway_org_and_analytics_parity"]["orgs"][0]["lookup_stats_drift"] == 2
 
-        # Strict mode fails on lookup_stats_drift != 0
-        res_strict = run_cross_object_invariants(
-            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok", strict_org_parity=True,
+        # When drift == 0, both run_cross_object_invariants and CLI pass cleanly
+        lookup_award_count = 3
+        res_pass = run_cross_object_invariants(
+            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok",
         )
-        assert res_strict["verdict"] == "FAIL"
-        assert res_strict["checks"]["gateway_org_and_analytics_parity"]["status"] == "FAIL"
+        assert res_pass["verdict"] == "PASS", res_pass
+        assert res_pass["checks"]["gateway_org_and_analytics_parity"]["orgs"][0]["lookup_stats_drift"] == 0
 
         # CLI exercises --gateway-ca parameter wiring (even if invalid file isn't read unless URL is HTTPS, here test bearer-file)
         bf = tmp_path / "tok.txt"

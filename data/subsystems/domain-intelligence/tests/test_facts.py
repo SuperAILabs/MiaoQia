@@ -908,124 +908,293 @@ def test_queries_org_mention_facts_batch_real_pg(plane):
         assert q.org_mention_facts_batch([(f_pub, 1)], allowed_sources=frozenset({"zhejiang-zfcg"}), recorded_cutoff=t_before) == {}
 
 
-def test_wave18c1_org_mention_counts_batch_matches_full_batch_win_counts(plane):
-    """Wave 18C.1: org_mention_counts_batch reconciles identical win entries as org_mention_facts_batch without TOAST/regex overhead."""
-    from dataclasses import dataclass
+def test_b2_two_grain_org_queries_award_history_stats_and_brands(plane):
+    """Milestone B2.1: direct Two-Grain SQL Queries (counts, won/procured history, statistics, brand isolation/inheritance/OEM)."""
     from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.application.award_lines import recompute_cluster_award_lines, sync_award_lines_for_notice
     from miaoqia.domain_intelligence.application.queries import Queries
-    from miaoqia.domain_intelligence.application.read_transport import _build_deduped_won_entries
     from miaoqia.kernel import ids
+    from miaoqia.sdk.canon import org_profile_key, owner_brands_for_org, public_org_id_for
 
-    @dataclass
-    class _M:
-        fact_id: str
-        fact_version: int
-        source_id: str
-        role: str
-        field_path: str
-        evidence_ref: str
-        observed_at: datetime
-
-    _, dom_db, _, _, _ = plane
+    _, dom_db, _, _, dom_cfg = plane
     q = Queries(dom_db)
-    ts = datetime(2026, 11, 15, 2, 0, tzinfo=timezone.utc)
-    f_aw, f_cand, f_ctr_same_pp, f_ctr_standalone, f_fallback = (
-        ids.new("ntc"), ids.new("ntc"), ids.new("ntc"), ids.new("ntc"), ids.new("ntc"),
-    )
-    pp_shared, snp_id, exr_id, ev = ids.new("pp"), ids.new("snp"), ids.new("exr"), "ev_01W18C10000000000000000001"
+    ts_early = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)
+    ts_mid = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc)
+    ts_late = datetime(2026, 12, 12, 2, 0, tzinfo=timezone.utc)
 
-    docs = {
-        f_aw: (
-            "某项目公开招标中标结果公告", "award", pp_shared, 5000000.0,
+    hw_name = "华为技术有限公司"
+    hw_uscc = "914403001922038216"
+    hw_uscc_oid = public_org_id_for(org_profile_key(hw_name, hw_uscc))
+    hw_name_oid = public_org_id_for(org_profile_key(hw_name, None))
+    partner_name = "神州数码系统集成服务有限公司"
+    partner_oid = public_org_id_for(org_profile_key(partner_name, None))
+    buyer_a = "杭州市第一人民医院"
+    buyer_b = "浙江大学医学院附属医院"
+    buyer_b_oid = public_org_id_for(org_profile_key(buyer_b, None))
+    mr_name = "深圳迈瑞生物医疗电子股份有限公司"
+    mr_oid = public_org_id_for(org_profile_key(mr_name, "914403007084678371"))
+
+    ev = "ev_01W18C10000000000000000001"
+    f_multi = ids.new("ntc")
+    f_cons = ids.new("ntc")
+    f_sup = ids.new("ntc")
+    f_tend_inh = ids.new("ntc")
+    f_aw_inh = ids.new("ntc")
+    f_mr_ch = ids.new("ntc")
+    f_revoked = ids.new("ntc")
+
+    pcl_multi = ids.new("pcl")
+    pcl_cons = ids.new("pcl")
+    pcl_sup = ids.new("pcl")
+    pcl_inh = ids.new("pcl")
+    pcl_mr = ids.new("pcl")
+    pcl_rev = ids.new("pcl")
+    pp = ids.new("pp")
+
+    docs = [
+        (
+            f_multi, "zhejiang-zfcg", "award", pcl_multi, ts_late, "杭州市政务云两标段采购中标公告", buyer_a, 10000000, 8000000,
             {
-                "id": f_aw, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "id": f_multi, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "award", "project_stage": "awarded",
+                "procurement_category": "goods",
+                "title": {"value": "杭州市政务云两标段采购中标公告", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": buyer_a, "prov": {"evidence_ref": ev}},
+                "location": {"region_code": "330100", "prov": {"evidence_ref": ev}},
+                "budget": {"value": "10000000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-12T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-12T02:00:00Z", "recorded_at": "2026-12-12T02:01:00Z",
+                "lots": [
+                    {
+                        "lot_key": "1", "name": {"value": "一标段硬件", "prov": {"evidence_ref": ev}},
+                        "bid_results": [{
+                            "stage": "award", "is_winner": True, "price_kind": "total",
+                            "bidder": {"name_raw": hw_name, "uscc": hw_uscc, "prov": {"evidence_ref": ev}},
+                            "price": {"value": "5000000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                            "awarded_items": [{"name": {"value": "服务器", "prov": {"evidence_ref": ev}}, "brand": {"value": "华为", "prov": {"evidence_ref": ev}}}],
+                        }],
+                    },
+                    {
+                        "lot_key": "2", "name": {"value": "二标段网络", "prov": {"evidence_ref": ev}},
+                        "bid_results": [{
+                            "stage": "award", "is_winner": True, "price_kind": "total",
+                            "bidder": {"name_raw": hw_name},  # Intentional no-USCC & no-ev_ref on lot 2 to test sibling IDs & fallback
+                            "price": {"value": "3000000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                        }],
+                    },
+                ],
+            },
+        ),
+        (
+            f_cons, "zhejiang-zfcg", "award", pcl_cons, ts_mid, "省级数字平台联合体中标公告", f"{buyer_a}、{buyer_b}", None, 6000000,
+            {
+                "id": f_cons, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
                 "classification": "public", "notice_type": "award",
-                "title": {"value": "某项目公开招标中标结果公告"},
-                "published_at": {"value": "2026-11-15T01:00:00Z"},
-                "buyer": {"name_raw": "某市人民医院"},
-                "award_amount": {"value": "5000000", "currency": "CNY"},
-                "lots": [{"lot_key": "1", "award_amount": {"value": "5000000", "currency": "CNY"}, "bid_results": [
-                    {"stage": "award", "is_winner": True, "bidder": {"name_raw": "华为技术有限公司"}, "price": {"value": "5000000", "currency": "CNY"}},
+                "procurement_category": "services",
+                "title": {"value": "省级数字平台联合体中标公告", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": f"{buyer_a}、{buyer_b}", "prov": {"evidence_ref": ev}},
+                "location": {"region_code": "330100", "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-10T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-10T02:00:00Z", "recorded_at": "2026-12-10T02:01:00Z",
+                "lots": [{
+                    "lot_key": "1",
+                    "bid_results": [{
+                        "stage": "award", "is_winner": True, "price_kind": "total",
+                        "bidder": {"name_raw": f"{partner_name}（联合体牵头人）", "prov": {"evidence_ref": ev}},
+                        "consortium_members": [
+                            {"name_raw": partner_name, "prov": {"evidence_ref": ev}},
+                            {"name_raw": hw_name, "uscc": hw_uscc, "prov": {"evidence_ref": ev}},
+                        ],
+                        "price": {"value": "6000000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                    }],
+                }],
+            },
+        ),
+        (
+            f_sup, "zhejiang-zfcg", "contract", pcl_sup, ts_early, "独立运维合同公告", buyer_b, 2000000, 1200000,
+            {
+                "id": f_sup, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "contract",
+                "procurement_category": "services",
+                "title": {"value": "独立运维合同公告", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": buyer_b, "prov": {"evidence_ref": ev}},
+                "location": {"region_code": "330200", "prov": {"evidence_ref": ev}},
+                "budget": {"value": "2000000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-01T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-01T02:00:00Z", "recorded_at": "2026-12-01T02:01:00Z",
+                "contract": {
+                    "supplier": {"name_raw": hw_name, "prov": {"evidence_ref": ev}},
+                    "amount": {"value": "1200000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                },
+            },
+        ),
+        (
+            f_tend_inh, "zhejiang-zfcg", "tender", pcl_inh, ts_early, "医疗迈瑞超声招标公告", buyer_a, 1500000, None,
+            {
+                "id": f_tend_inh, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "tender", "procurement_category": "goods",
+                "title": {"value": "医疗迈瑞超声招标公告", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": buyer_a, "prov": {"evidence_ref": ev}},
+                "location": {"region_code": "330100", "prov": {"evidence_ref": ev}},
+                "budget": {"value": "1500000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-01T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-01T02:00:00Z", "recorded_at": "2026-12-01T02:01:00Z",
+                "lots": [{"lot_key": "1", "items": [
+                    {"name": {"value": "彩超", "prov": {"evidence_ref": ev}}, "brand_required": {"value": "迈瑞", "prov": {"evidence_ref": ev}},
+                     "categories": [{"category": {"code": "medical_equipment"}}]},
                 ]}],
             },
         ),
-        f_cand: (
-            "某项目中标候选人公示", "candidate", ids.new("pp"), None,
+        (
+            f_aw_inh, "zhejiang-zfcg", "award", pcl_inh, ts_mid, "医疗超声中标公告", buyer_a, None, 1400000,
             {
-                "id": f_cand, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
-                "classification": "public", "notice_type": "candidate",
-                "title": {"value": "某项目中标候选人公示"},
-                "published_at": {"value": "2026-11-15T01:00:00Z"},
-                "lots": [{"lot_key": "1", "bid_results": [
-                    {"stage": "candidate", "rank": 3, "is_winner": False, "bidder": {"name_raw": "华为技术有限公司"}, "price": {"value": "4900000", "currency": "CNY"}},
-                ]}],
+                "id": f_aw_inh, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "award", "procurement_category": "goods",
+                "title": {"value": "医疗超声中标公告", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": buyer_a, "prov": {"evidence_ref": ev}},
+                "location": {"region_code": "330100", "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-10T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-10T02:00:00Z", "recorded_at": "2026-12-10T02:01:00Z",
+                "lots": [{"lot_key": "1", "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": partner_name, "prov": {"evidence_ref": ev}},
+                    "price": {"value": "1400000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                }]}],
             },
         ),
-        f_ctr_same_pp: (
-            "某项目合同公告", "contract", pp_shared, 5000000.0,
+        (
+            f_mr_ch, "zhejiang-zfcg", "award", pcl_mr, ts_late, "医院迈瑞监护仪采购结果", buyer_b, None, 900000,
             {
-                "id": f_ctr_same_pp, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
-                "classification": "public", "notice_type": "contract",
-                "title": {"value": "某项目合同公告"},
-                "published_at": {"value": "2026-11-15T01:00:00Z"},
-                "contract": {"supplier": {"name_raw": "华为技术有限公司"}, "amount": {"value": "5000000", "currency": "CNY"}},
+                "id": f_mr_ch, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "award", "procurement_category": "goods",
+                "title": {"value": "医院迈瑞监护仪采购结果", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": buyer_b, "prov": {"evidence_ref": ev}},
+                "location": {"region_code": "330200", "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-12T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-12T02:00:00Z", "recorded_at": "2026-12-12T02:01:00Z",
+                "lots": [{"lot_key": "1", "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": "杭州经销公司", "prov": {"evidence_ref": ev}},
+                    "price": {"value": "900000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                    "awarded_items": [{
+                        "name": {"value": "监护仪", "prov": {"evidence_ref": ev}},
+                        "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev}},
+                        "categories": [{"category": {"code": "medical_equipment"}}],
+                    }],
+                }]}],
             },
         ),
-        f_ctr_standalone: (
-            "独立合同公告", "contract", ids.new("pp"), 1200000.0,
+        (
+            f_revoked, "revoked-src", "award", pcl_rev, ts_late, "未授权来源中标公告", buyer_b, None, 9999999,
             {
-                "id": f_ctr_standalone, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
-                "classification": "public", "notice_type": "contract",
-                "title": {"value": "独立合同公告"},
-                "published_at": {"value": "2026-11-15T01:00:00Z"},
-                "contract": {"supplier": {"name_raw": "华为技术有限公司"}, "amount": {"value": "1200000", "currency": "CNY"}},
-            },
-        ),
-        f_fallback: (
-            "无current行中标公告", "award", None, None,
-            {
-                "id": f_fallback, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "id": f_revoked, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
                 "classification": "public", "notice_type": "award",
-                "title": {"value": "无current行中标公告"},
-                "published_at": {"value": "2026-11-15T01:00:00Z"},
-                "lots": [{"lot_key": "1", "bid_results": [
-                    {"stage": "award", "is_winner": True, "bidder": {"name_raw": "华为技术有限公司"}, "price": {"value": "800000", "currency": "CNY"}},
-                ]}],
+                "title": {"value": "未授权来源中标公告", "prov": {"evidence_ref": ev}},
+                "buyer": {"name_raw": buyer_b, "prov": {"evidence_ref": ev}},
+                "published_at": {"value": "2026-12-12T01:00:00Z", "prov": {"evidence_ref": ev}},
+                "observed_at": "2026-12-12T02:00:00Z", "recorded_at": "2026-12-12T02:01:00Z",
+                "lots": [{"lot_key": "1", "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": hw_name, "uscc": hw_uscc, "prov": {"evidence_ref": ev}},
+                    "price": {"value": "9999999", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                }]}],
             },
         ),
-    }
-
-    with reqctx.use(reqctx.service("org-counts-test")), dom_db.tx() as conn:
-        for fid, (title, ntype, pp_id, aw_amt, doc) in docs.items():
-            conn.execute(
-                text("INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) VALUES (:fid, 'INF-PROC', 'tendering.notice', 'zhejiang-zfcg', :sk, 0, 1)"),
-                {"fid": fid, "sk": f"notice:{fid}"},
-            )
-            conn.execute(
-                text("INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) VALUES (:fid, 1, CAST(:c AS jsonb), :vh, '1.3.0', :snp, :exr, '[\"/title\"]'::jsonb, '[\"public:zhejiang-zfcg\"]'::jsonb, :ts, :ts)"),
-                {"fid": fid, "c": json.dumps(doc, ensure_ascii=False), "vh": "sha256:" + "b" * 64, "snp": snp_id, "exr": exr_id, "ts": ts},
-            )
-            if fid != f_fallback:
-                conn.execute(
-                    text("INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, project_id, title, buyer_name, award_amount_cny, published_at, published_at_source, published_at_estimated, first_observed_at, observed_at, recorded_at) VALUES (:fid, 1, 'zhejiang-zfcg', :nt, :pp, :t, :b, :aw, :ts, 'notice_body', false, :ts, :ts, :ts)"),
-                    {"fid": fid, "nt": ntype, "pp": pp_id, "t": title, "b": "某市人民医院" if fid == f_aw else None, "aw": aw_amt, "ts": ts},
-                )
-
-    mentions = [
-        _M(f_aw, 1, "zhejiang-zfcg", "winner", "/lots/0/bid_results/0/bidder", ev, ts),
-        _M(f_cand, 1, "zhejiang-zfcg", "winner", "/lots/0/bid_results/0/bidder", ev, ts),
-        _M(f_ctr_same_pp, 1, "zhejiang-zfcg", "supplier", "/contract/supplier", ev, ts),
-        _M(f_ctr_standalone, 1, "zhejiang-zfcg", "supplier", "/contract/supplier", ev, ts),
-        _M(f_fallback, 1, "zhejiang-zfcg", "winner", "/lots/0/bid_results/0/bidder", ev, ts),
     ]
-    pairs = [(m.fact_id, m.fact_version) for m in mentions]
+
+    with psycopg.connect(dom_cfg["owner"]) as c:
+        created_cl: set[str] = set()
+        for idx, (fid, sid, ntype, pcl, ts, title, b_raw, b_amt, aw_amt, doc) in enumerate(docs):
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (fid, sid, f"b2f-{idx}"),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (fid, json.dumps(doc, ensure_ascii=False), "sha256:" + f"{idx:064x}", ids.new("snp"), ids.new("exr"), json.dumps([f"public:{sid}"]), ts, ts),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, sid, ntype, doc.get("procurement_category", "goods"), title, pp, b_raw, (doc.get("location") or {}).get("region_code"), b_amt, aw_amt, ts, ts, ts, ts),
+            )
+            if pcl not in created_cl:
+                created_cl.add(pcl)
+                c.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, %s, 'goods', '33', false, 1, %s)",
+                    (pcl, f"cl-{pcl}", fid),
+                )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (%s, %s, %s, 2, 'title', 0.9)",
+                (pcl, fid, sid),
+            )
+        c.commit()
+
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        for fid, sid, _nt, pcl, _ts, _title, _b_raw, _b_amt, _aw_amt, doc in docs:
+            sync_award_lines_for_notice(conn, doc, source_id=sid, cluster_id=pcl, project_id=pp, recompute_cluster=False)
+        for pcl in {x[3] for x in docs}:
+            recompute_cluster_award_lines(conn, pcl, excluded_sources=frozenset())
+
     srcs = frozenset({"zhejiang-zfcg"})
+    hw_ids = [hw_uscc_oid, hw_name_oid]
     with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
-        full_map = q.org_mention_facts_batch(pairs, allowed_sources=srcs)
-        compact_map = q.org_mention_counts_batch(pairs, allowed_sources=srcs)
-        full_wins = _build_deduped_won_entries([m for m in mentions if m.fact_id in full_map], full_map)
-        compact_wins = _build_deduped_won_entries([m for m in mentions if m.fact_id in compact_map], compact_map)
-        assert len(compact_wins) == len(full_wins) == 3
-        assert {w["notice_id"] for w in compact_wins} == {w["notice_id"] for w in full_wins} == {f_aw, f_ctr_standalone, f_fallback}
+        # 1. Exact counts batch (USCC + sibling name_only, joint buyer via buyer_org_ids, revoked-src excluded)
+        cnts = q.org_award_and_buyer_counts_batch(
+            {"hw": hw_ids, "buyer_b": [buyer_b_oid]},
+            allowed_sources=srcs,
+        )
+        assert cnts["hw"] == (3, 0)
+        assert cnts["buyer_b"] == (0, 3)
+
+        # 2. won_history inline enrichment & multi-lot/consortium aggregation
+        won = q.org_won_history_lines(hw_ids, allowed_sources=srcs, limit=20)
+        assert len(won) == 3
+        won_by_fid = {w["notice_id"]: w for w in won}
+        assert f_revoked not in won_by_fid
+        w_multi = won_by_fid[f_multi]
+        assert w_multi["lot_count"] == 2
+        assert "lot_name" not in w_multi
+        assert w_multi["award_amount_cny"] == 8000000.0
+        assert w_multi["pro_rata_amount_cny"] == 8000000.0
+        assert w_multi["buyer_name"] == buyer_a
+        assert w_multi["brands"] == ["华为"]
+        assert w_multi["project_stage"] == "awarded"
+        w_cons = won_by_fid[f_cons]
+        assert w_cons["is_consortium"] is True
+        assert w_cons["consortium_role"] == "member"
+        assert w_cons["consortium_member_count"] == 2
+        assert w_cons["pro_rata_amount_cny"] == 3000000.0
+
+        # 3. procured_history via joint buyer_org_ids &&
+        proc = q.org_procured_history_lines([buyer_b_oid], allowed_sources=srcs, limit=20)
+        assert {p["notice_id"] for p in proc} == {f_cons, f_sup, f_mr_ch}
+        assert all(p["lot_count"] == 1 for p in proc)
+
+        # 4. statistics matches won/procured counts & amounts accurately
+        st_hw = q.org_statistics_from_award_lines(hw_ids, allowed_sources=srcs)
+        assert st_hw["award_count"] == 3
+        assert st_hw["supplier_count"] == 1
+        assert st_hw["solo_award_cny"] == 9200000.0
+        assert st_hw["consortium_award_cny"] == 6000000.0
+        assert st_hw["consortium_award_pro_rata_cny"] == 3000000.0
+        assert st_hw["total_award_cny"] == 15200000.0
+        st_b = q.org_statistics_from_award_lines([buyer_b_oid], allowed_sources=srcs)
+        assert st_b["buyer_count"] == 3
+        assert st_b["total_budget_cny"] == 2000000.0
+
+        # 5. supplied_brands: cluster tender inheritance + OEM oem_channel
+        sb_partner = q.org_supplied_brands_from_award_lines([partner_oid], owner_brands=[], allowed_sources=srcs)
+        assert [(r["brand"], r["fact_id"]) for r in sb_partner["direct_rows"]] == [("迈瑞", f_aw_inh)]
+
+        mr_brands = owner_brands_for_org(mr_name)
+        assert "迈瑞" in mr_brands
+        sb_mr = q.org_supplied_brands_from_award_lines([mr_oid], owner_brands=mr_brands, allowed_sources=srcs)
+        assert sb_mr["direct_rows"] == []
+        assert any(r["brand"] == "迈瑞" and r["notice_count"] == 1 for r in sb_mr["channel_rows"])
 
 

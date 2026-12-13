@@ -548,7 +548,6 @@ def run_cross_object_invariants(
     gateway_url: str | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
     bearer: str | None = None,
-    strict_org_parity: bool = False,
 ) -> dict[str, Any]:
     """Run cross-notice, cross-project, and cross-endpoint invariants over PG and optional Gateway."""
     acq_db = open_pg_database(acq_dsn) if acq_dsn else None
@@ -797,7 +796,7 @@ def run_cross_object_invariants(
                 drift = lk_aw - st_aw
                 if not wh_more and st_aw != wh_len:
                     gw_failures.append(f"org_stats_won_mismatch({q}): st={st_aw} wh={wh_len} more={wh_more}")
-                if strict_org_parity and (lk_aw != st_aw or (not wh_more and lk_aw != wh_len)):
+                if lk_aw != st_aw or (not wh_more and lk_aw != wh_len):
                     gw_failures.append(f"org_reconcile({q}): lk={lk_aw} st={st_aw} wh={wh_len} more={wh_more}")
                 org_checked.append({
                     "query": q,
@@ -959,7 +958,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gateway-ca", default=os.environ.get("MIAOQIA_GATEWAY_CA"))
     ap.add_argument("--bearer-token", default=os.environ.get("MIAOQIA_GATEWAY_BEARER"))
     ap.add_argument("--bearer-file")
-    ap.add_argument("--strict-org-parity", action="store_true")
     ap.add_argument("--out", type=Path, help="Write JSON scorecard to PATH")
     args = ap.parse_args(argv)
 
@@ -1012,7 +1010,6 @@ def main(argv: list[str] | None = None) -> int:
                 gateway_url=args.gateway_url,
                 gateway_ssl=gw_ssl,
                 bearer=bearer,
-                strict_org_parity=args.strict_org_parity,
             )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-golden-bench failed: {exc}", file=sys.stderr)

@@ -15,6 +15,7 @@ from miaoqia.domain_intelligence.application.award_lines import (
     _load_default_excluded_sources,
     backfill_award_lines,
     recompute_excluded_clusters,
+    repair_b2_award_lines,
 )
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
@@ -69,6 +70,11 @@ def main(argv=None) -> int:
         action="store_true",
         help="Surgically recompute only clusters touching staged/revoked or source_excluded rows",
     )
+    parser.add_argument(
+        "--repair-b2-fields",
+        action="store_true",
+        help="Fast targeted Milestone B2 repair (buyer_names/org_ids, multi-winner brands, hyphenated section lots)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Roll back writes and emit summary")
     args = parser.parse_args(argv)
 
@@ -86,10 +92,17 @@ def main(argv=None) -> int:
             excluded_sources = _resolve_excluded_sources(
                 args.packs,
                 args.acq_dsn,
-                allow_default_packs=args.recompute_excluded_clusters,
+                allow_default_packs=args.recompute_excluded_clusters or args.repair_b2_fields,
             )
             if args.recompute_excluded_clusters:
                 summary = recompute_excluded_clusters(
+                    database,
+                    excluded_sources=excluded_sources,
+                    batch_size=args.batch_size,
+                    dry_run=args.dry_run,
+                )
+            elif args.repair_b2_fields:
+                summary = repair_b2_award_lines(
                     database,
                     excluded_sources=excluded_sources,
                     batch_size=args.batch_size,

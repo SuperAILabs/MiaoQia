@@ -694,6 +694,49 @@ def list_profile_mentions(
     return [_row_to_mention(r) for r in rows], later_count
 
 
+def count_profile_role_facts(
+    conn: Connection,
+    *,
+    uscc: str | None,
+    name_norm: str | None,
+    role: str,
+    allowed_sources: frozenset[str],
+    include_name_only: bool = False,
+) -> int:
+    """Count distinct latest-version facts where this org profile appears in the given role."""
+    if not allowed_sources or not role or (uscc is None and not name_norm):
+        return 0
+    scope_sql = _profile_scope_clause(uscc, "m", include_name_only=bool(include_name_only and name_norm))
+    return int(
+        conn.execute(
+            text(f"""
+                WITH candidate_facts AS MATERIALIZED (
+                    SELECT DISTINCT m.fact_id
+                    FROM ent_public_org_mentions m
+                    WHERE {scope_sql}
+                      AND m.role = :role
+                      AND m.source_id = ANY(:sources)
+                ),
+                latest_versions AS (
+                    SELECT m.fact_id, max(m.fact_version) AS fact_version
+                    FROM ent_public_org_mentions m
+                    JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                    WHERE m.source_id = ANY(:sources)
+                    GROUP BY m.fact_id
+                )
+                SELECT count(DISTINCT m.fact_id)::bigint
+                FROM ent_public_org_mentions m
+                JOIN latest_versions lv
+                  ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+                WHERE {scope_sql}
+                  AND m.role = :role
+            """),
+            {"uscc": uscc, "name_norm": name_norm, "role": role, "sources": sorted(allowed_sources)},
+        ).scalar_one()
+        or 0
+    )
+
+
 def list_org_aliases(conn: Connection, *, name_norm: str) -> list[str]:
     if not name_norm or conn.execute(text("SELECT to_regclass('public.ent_canonical_aliases')")).scalar_one() is None:
         return []

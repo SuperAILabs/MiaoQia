@@ -2604,4 +2604,198 @@ def test_wave18c4_mindray_manufacturer_supplied_brands_no_direct_inflation():
         assert sb[0]["attribution_mode"] == "oem_channel"
 
 
+def test_b2_live_read_transport_uses_two_grain_award_lines_end_to_end(plane, monkeypatch):
+    """Milestone B2.1: live lookup + dossier sections execute directly against dom_award_lines without mention batching."""
+    import json
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application.award_lines import sync_award_lines_for_notice
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.kernel import ids
+    from miaoqia.sdk.canon import org_profile_key, public_org_id_for
+
+    def _forbid_mention_batch(*args, **kwargs):
+        raise AssertionError("must not call legacy mention batch")
+
+    monkeypatch.setattr(Queries, "org_mention_facts_batch", _forbid_mention_batch)
+
+    _, dom_db, _, _, dom_cfg = plane
+    import psycopg
+
+    t0 = datetime(2026, 12, 12, 6, 0, tzinfo=timezone.utc)
+    uscc = "91330108MA27Y5M51P"
+    name = "新华三技术有限公司"
+    linked_id = ids.new("org")
+    pub_uscc_oid = public_org_id_for(org_profile_key(name, uscc))
+    pub_name_oid = public_org_id_for(org_profile_key(name, None))
+    buyer_name = "杭州市政务服务中心"
+    buyer_oid = public_org_id_for(org_profile_key(buyer_name, None))
+    ev = "ev_01B2E2E0000000000000000001"
+    f_win = ids.new("ntc")
+    f_buy = ids.new("ntc")
+    pcl_w, pcl_b, pp = ids.new("pcl"), ids.new("pcl"), ids.new("pp")
+
+    doc_win = {
+        "id": f_win, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+        "classification": "public", "notice_type": "award", "project_stage": "awarded",
+        "procurement_category": "goods",
+        "title": {"value": "核心交换机扩容中标公告", "prov": {"evidence_ref": ev}},
+        "buyer": {"name_raw": buyer_name, "prov": {"evidence_ref": ev}},
+        "location": {"region_code": "330100", "prov": {"evidence_ref": ev}},
+        "published_at": {"value": "2026-12-12T05:00:00Z", "prov": {"evidence_ref": ev}},
+        "observed_at": "2026-12-12T06:00:00Z", "recorded_at": "2026-12-12T06:01:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "主会场核心交换机包", "prov": {"evidence_ref": ev}},
+            "bid_results": [{
+                "stage": "award", "is_winner": True, "price_kind": "total",
+                "bidder": {"name_raw": name, "uscc": uscc, "prov": {"evidence_ref": ev}},
+                "price": {"value": "2400000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                "awarded_items": [{"name": {"value": "交换机", "prov": {"evidence_ref": ev}}, "brand": {"value": "H3C", "prov": {"evidence_ref": ev}}}],
+            }],
+        }],
+    }
+    doc_buy = {
+        "id": f_buy, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+        "classification": "public", "notice_type": "tender", "procurement_category": "goods",
+        "title": {"value": "数据中心扩容招标", "prov": {"evidence_ref": ev}},
+        "buyer": {"name_raw": name, "prov": {"evidence_ref": ev}},  # name_only sibling match!
+        "location": {"region_code": "330100", "prov": {"evidence_ref": ev}},
+        "budget": {"value": "1500000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+        "published_at": {"value": "2026-12-11T05:00:00Z", "prov": {"evidence_ref": ev}},
+        "observed_at": "2026-12-11T06:00:00Z", "recorded_at": "2026-12-11T06:01:00Z",
+    }
+
+    with psycopg.connect(dom_cfg["owner"]) as c:
+        for idx, (fid, pcl, ntype, b_name, b_amt, a_amt, doc) in enumerate((
+            (f_win, pcl_w, "award", buyer_name, None, 2400000, doc_win),
+            (f_buy, pcl_b, "tender", name, 1500000, None, doc_buy),
+        )):
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-zfcg', %s, 0, 1)",
+                (fid, f"b2rt-{idx}"),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-zfcg\"]'::jsonb, %s, %s)",
+                (fid, json.dumps(doc, ensure_ascii=False), "sha256:" + f"{idx + 10:064x}", ids.new("snp"), ids.new("exr"), t0, t0),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, winner_names, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, 'zhejiang-zfcg', %s, 'goods', %s, %s, %s, %s, '330100', %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, ntype, doc["title"]["value"], pp, b_name, [name] if ntype == "award" else [], b_amt, a_amt, t0, t0, t0, t0),
+            )
+            c.execute(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES (%s, %s, 'goods', '33', false, 1, %s)",
+                (pcl, f"rt-{pcl}", fid),
+            )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (%s, %s, 'zhejiang-zfcg', 2, 'title', 0.9)",
+                (pcl, fid),
+            )
+        c.commit()
+
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        sync_award_lines_for_notice(conn, doc_win, source_id="zhejiang-zfcg", cluster_id=pcl_w, project_id=pp)
+        sync_award_lines_for_notice(conn, doc_buy, source_id="zhejiang-zfcg", cluster_id=pcl_b, project_id=pp)
+
+    p_uscc = _FakeOrgProfile(
+        profile_key=f"uscc:{uscc}",
+        identity_basis="uscc",
+        display_name=name,
+        name_norm=name,
+        uscc=uscc,
+        source_coverage="public_procurement_notice",
+        mention_count=12,
+        award_count=99,  # Intentional stale counter to verify SQL override
+        buyer_count=99,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=linked_id,
+        public_org_id=pub_uscc_oid,
+    )
+    p_name = _FakeOrgProfile(
+        profile_key=f"name:{name}",
+        identity_basis="name",
+        display_name=name,
+        name_norm=name,
+        uscc=None,
+        source_coverage="public_procurement_notice",
+        mention_count=3,
+        award_count=0,
+        buyer_count=99,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id=pub_name_oid,
+    )
+
+    class _TwoGrainProfiles(_FakeOrgProfiles):
+        def get_profile_with_sibling(self, org_id, *, deadline=None):
+            if org_id in (linked_id, pub_uscc_oid):
+                return p_uscc, p_name, {"zhejiang-zfcg"}, {"zhejiang-zfcg"}
+            if org_id == pub_name_oid:
+                return p_name, p_uscc, {"zhejiang-zfcg"}, {"zhejiang-zfcg"}
+            return None, None, set(), set()
+
+        def lookup_profiles_with_siblings(self, *, query=None, name=None, uscc=None, limit=20, deadline=None):
+            return (
+                [(p_uscc, {"zhejiang-zfcg"}), (p_name, {"zhejiang-zfcg"})],
+                {
+                    p_uscc.profile_key: (p_name, {"zhejiang-zfcg"}),
+                    p_name.profile_key: (p_uscc, {"zhejiang-zfcg"}),
+                },
+            )
+
+        def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            assert role == "agency" and include_name_only is True
+            return 2
+
+    reader = _TwoGrainProfiles([p_uscc, p_name], {p_uscc.profile_key: {"zhejiang-zfcg"}, p_name.profile_key: {"zhejiang-zfcg"}}, {})
+    q_obj = Queries(dom_db)
+    handlers = routes(
+        q_obj,
+        Evidence(),
+        admit=lambda op, inputs, deadline: (lambda rem: None),
+        evidence_groups=lambda ref, deadline: [SourceInput("zhejiang-zfcg", ("public:zhejiang-zfcg",)).dto()],
+        org_profiles=reader,
+    )
+    lookup_orgs = handlers["/internal/v1/data/lookup-organizations"][1]
+    get_dossier = handlers["/internal/v1/data/get-organization-dossier"][1]
+    import time
+    dl = time.monotonic() + 10.0
+    basis = {"view": "current", "recorded_cutoff": None}
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        lk = lookup_orgs({"query": "新华三", "limit": 5}, dl).payload["items"][0]
+        assert lk["org_id"] == linked_id
+        assert lk["award_count"] == 1
+        assert lk["buyer_count"] == 1
+
+        st = get_dossier({"org_id": linked_id, "basis": basis, "section": "statistics"}, dl).payload["statistics"]
+        assert st["award_count"] == 1
+        assert st["buyer_count"] == 1
+        assert st["agency_count"] == 2
+        assert st["total_award_cny"] == 2400000.0
+        assert st["total_budget_cny"] == 1500000.0
+
+        won = get_dossier({"org_id": linked_id, "basis": basis, "section": "won_history"}, dl).payload["history_items"]
+        assert len(won) == 1
+        assert won[0]["buyer_name"] == buyer_name
+        assert won[0]["winners"] == [name]
+        assert won[0]["brands"] == ["新华三"]
+        assert won[0]["project_stage"] == "awarded"
+        assert won[0]["lot_count"] == 1
+        assert won[0]["lot_name"] == "主会场核心交换机包"
+        assert won[0]["pro_rata_amount_cny"] == 2400000.0
+
+        proc = get_dossier({"org_id": linked_id, "basis": basis, "section": "procured_history"}, dl).payload["history_items"]
+        assert len(proc) == 1 and proc[0]["notice_id"] == f_buy
+        assert proc[0]["buyer_name"] == name
+
+        sb = get_dossier({"org_id": linked_id, "basis": basis, "section": "supplied_brands"}, dl).payload["supplied_brands"]
+        assert len(sb) == 1 and sb[0]["brand"] == "新华三" and sb[0]["direct_notice_count"] == 1
+
+
 

@@ -10970,9 +10970,59 @@ func (s *OrganizationHistoryItem) encodeFields(e *jx.Encoder) {
 			s.ConsortiumMemberCount.Encode(e)
 		}
 	}
+	{
+		if s.BuyerName.Set {
+			e.FieldStart("buyer_name")
+			s.BuyerName.Encode(e)
+		}
+	}
+	{
+		if s.Winners != nil {
+			e.FieldStart("winners")
+			e.ArrStart()
+			for _, elem := range s.Winners {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Brands != nil {
+			e.FieldStart("brands")
+			e.ArrStart()
+			for _, elem := range s.Brands {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.ProjectStage.Set {
+			e.FieldStart("project_stage")
+			s.ProjectStage.Encode(e)
+		}
+	}
+	{
+		if s.LotCount.Set {
+			e.FieldStart("lot_count")
+			s.LotCount.Encode(e)
+		}
+	}
+	{
+		if s.LotName.Set {
+			e.FieldStart("lot_name")
+			s.LotName.Encode(e)
+		}
+	}
+	{
+		if s.ProRataAmountCny.Set {
+			e.FieldStart("pro_rata_amount_cny")
+			s.ProRataAmountCny.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfOrganizationHistoryItem = [21]string{
+var jsonFieldsNameOfOrganizationHistoryItem = [28]string{
 	0:  "notice_id",
 	1:  "notice_version",
 	2:  "procurement_project_id",
@@ -10994,6 +11044,13 @@ var jsonFieldsNameOfOrganizationHistoryItem = [21]string{
 	18: "is_consortium",
 	19: "consortium_role",
 	20: "consortium_member_count",
+	21: "buyer_name",
+	22: "winners",
+	23: "brands",
+	24: "project_stage",
+	25: "lot_count",
+	26: "lot_name",
+	27: "pro_rata_amount_cny",
 }
 
 // Decode decodes OrganizationHistoryItem from json.
@@ -11001,7 +11058,7 @@ func (s *OrganizationHistoryItem) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode OrganizationHistoryItem to nil")
 	}
-	var requiredBitSet [3]uint8
+	var requiredBitSet [4]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -11238,6 +11295,94 @@ func (s *OrganizationHistoryItem) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"consortium_member_count\"")
 			}
+		case "buyer_name":
+			if err := func() error {
+				s.BuyerName.Reset()
+				if err := s.BuyerName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyer_name\"")
+			}
+		case "winners":
+			if err := func() error {
+				s.Winners = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Winners = append(s.Winners, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winners\"")
+			}
+		case "brands":
+			if err := func() error {
+				s.Brands = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Brands = append(s.Brands, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brands\"")
+			}
+		case "project_stage":
+			if err := func() error {
+				s.ProjectStage.Reset()
+				if err := s.ProjectStage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
+		case "lot_count":
+			if err := func() error {
+				s.LotCount.Reset()
+				if err := s.LotCount.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"lot_count\"")
+			}
+		case "lot_name":
+			if err := func() error {
+				s.LotName.Reset()
+				if err := s.LotName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"lot_name\"")
+			}
+		case "pro_rata_amount_cny":
+			if err := func() error {
+				s.ProRataAmountCny.Reset()
+				if err := s.ProRataAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"pro_rata_amount_cny\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -11247,9 +11392,10 @@ func (s *OrganizationHistoryItem) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [3]uint8{
+	for i, mask := range [4]uint8{
 		0b11111011,
 		0b00000001,
+		0b00000000,
 		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {

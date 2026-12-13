@@ -1235,6 +1235,22 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         if not admitted_sources and reg_info is None:
             return PreparedResponse(None, confirm_all)
 
+        use_award_lines = bool(
+            cutoff is None
+            and section in ("won_history", "procured_history", "supplied_brands", "statistics")
+            and hasattr(facts, "org_statistics_from_award_lines")
+        )
+        target_org_ids: list[str] = []
+        for cand_oid in (
+            reg_info[0].organization.org_id if reg_info is not None else None,
+            profile.canonical_org_id if profile is not None else None,
+            profile.public_org_id if profile is not None else None,
+            consolidated_name_profile.canonical_org_id if (include_name_only_sibling and consolidated_name_profile is not None) else None,
+            consolidated_name_profile.public_org_id if (include_name_only_sibling and consolidated_name_profile is not None) else None,
+        ):
+            if isinstance(cand_oid, str) and cand_oid and cand_oid not in target_org_ids:
+                target_org_ids.append(cand_oid)
+
         roles_filter: tuple[str, ...] | None = None
         fetch_limit = 200
         if section == "won_history":
@@ -1254,7 +1270,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         mentions = []
         later_count = 0
         fact_map: dict[str, dict] = {}
-        if profile is not None and admitted_sources:
+        if profile is not None and admitted_sources and not use_award_lines:
             try:
                 mention_kwargs = {
                     "allowed_sources": frozenset(admitted_sources),
@@ -1414,390 +1430,639 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             }
 
         if section == "won_history":
-            history_items = _build_deduped_won_entries(verified_mentions, fact_map)
-            payload["history_items"] = history_items[:limit]
-            payload["later_count"] = later_count
+            if use_award_lines:
+                try:
+                    history_items = (
+                        facts.org_won_history_lines(
+                            target_org_ids,
+                            allowed_sources=frozenset(admitted_sources),
+                            limit=limit,
+                            deadline=deadline,
+                        )
+                        if target_org_ids and admitted_sources
+                        else []
+                    )
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                payload["history_items"] = history_items[:limit]
+                payload["later_count"] = 0
+            else:
+                history_items = _build_deduped_won_entries(verified_mentions, fact_map)
+                payload["history_items"] = history_items[:limit]
+                payload["later_count"] = later_count
 
         if section == "procured_history":
-            best_by_cluster: dict[str, tuple[tuple, dict]] = {}
-            seen_facts: set[str] = set()
-            for m in verified_mentions:
-                fmeta = fact_map[m.fact_id]
-                if m.fact_id in seen_facts:
-                    continue
-                seen_facts.add(m.fact_id)
-                entry: dict = {
-                    "notice_id": m.fact_id,
-                    "notice_version": m.fact_version,
-                    "role": m.role,
-                    "title": fmeta["title"],
-                    "notice_type": fmeta["notice_type"],
-                    "source_id": m.source_id,
-                    "evidence_ref": m.evidence_ref,
-                    "observed_at": _isoformat_utc(m.observed_at),
-                }
-                for opt_k in ("procurement_project_id", "published_at", "region", "budget_cny", "award_amount_cny", "effective_amount_cny", "categories"):
-                    if opt_k in fmeta and fmeta[opt_k] is not None:
-                        entry[opt_k] = fmeta[opt_k]
-                dedup_key = fmeta.get("cluster_id") or m.fact_id
-                rank = (
-                    0 if fmeta.get("is_content_dup") else 1,
-                    1 if entry["role"] == "buyer" else 0,
-                    1 if (
-                        entry.get("award_amount_cny") is not None
-                        or entry.get("budget_cny") is not None
-                        or entry.get("effective_amount_cny") is not None
-                    ) else 0,
-                    int(fmeta.get("completeness_score") or 0),
-                    -int(fmeta.get("source_tier") or 3),
-                    entry.get("published_at") or entry["observed_at"],
-                    entry["notice_id"],
+            if use_award_lines:
+                try:
+                    history_items = (
+                        facts.org_procured_history_lines(
+                            target_org_ids,
+                            allowed_sources=frozenset(admitted_sources),
+                            limit=limit,
+                            deadline=deadline,
+                        )
+                        if target_org_ids and admitted_sources
+                        else []
+                    )
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                payload["history_items"] = history_items[:limit]
+                payload["later_count"] = 0
+            else:
+                best_by_cluster: dict[str, tuple[tuple, dict]] = {}
+                seen_facts: set[str] = set()
+                for m in verified_mentions:
+                    fmeta = fact_map[m.fact_id]
+                    if m.fact_id in seen_facts:
+                        continue
+                    seen_facts.add(m.fact_id)
+                    entry: dict = {
+                        "notice_id": m.fact_id,
+                        "notice_version": m.fact_version,
+                        "role": m.role,
+                        "title": fmeta["title"],
+                        "notice_type": fmeta["notice_type"],
+                        "source_id": m.source_id,
+                        "evidence_ref": m.evidence_ref,
+                        "observed_at": _isoformat_utc(m.observed_at),
+                    }
+                    for opt_k in ("procurement_project_id", "published_at", "region", "budget_cny", "award_amount_cny", "effective_amount_cny", "categories"):
+                        if opt_k in fmeta and fmeta[opt_k] is not None:
+                            entry[opt_k] = fmeta[opt_k]
+                    dedup_key = fmeta.get("cluster_id") or m.fact_id
+                    rank = (
+                        0 if fmeta.get("is_content_dup") else 1,
+                        1 if entry["role"] == "buyer" else 0,
+                        1 if (
+                            entry.get("award_amount_cny") is not None
+                            or entry.get("budget_cny") is not None
+                            or entry.get("effective_amount_cny") is not None
+                        ) else 0,
+                        int(fmeta.get("completeness_score") or 0),
+                        -int(fmeta.get("source_tier") or 3),
+                        entry.get("published_at") or entry["observed_at"],
+                        entry["notice_id"],
+                    )
+                    prev_best = best_by_cluster.get(dedup_key)
+                    if prev_best is None or rank > prev_best[0]:
+                        best_by_cluster[dedup_key] = (rank, entry)
+                history_items = [pair[1] for pair in best_by_cluster.values()]
+                history_items.sort(
+                    key=lambda it: (it.get("published_at") or it["observed_at"], it["observed_at"], it["notice_id"]),
+                    reverse=True,
                 )
-                prev_best = best_by_cluster.get(dedup_key)
-                if prev_best is None or rank > prev_best[0]:
-                    best_by_cluster[dedup_key] = (rank, entry)
-            history_items = [pair[1] for pair in best_by_cluster.values()]
-            history_items.sort(
-                key=lambda it: (it.get("published_at") or it["observed_at"], it["observed_at"], it["notice_id"]),
-                reverse=True,
-            )
-            payload["history_items"] = history_items[:limit]
-            payload["later_count"] = later_count
+                payload["history_items"] = history_items[:limit]
+                payload["later_count"] = later_count
 
         if section == "supplied_brands":
-            def _has_per_winner_brands(fmeta: dict) -> bool:
-                br_map = fmeta.get("_bid_results_meta")
-                return isinstance(br_map, dict) and any(
-                    isinstance(v, dict) and bool(v.get("brands")) for v in br_map.values()
-                )
-
-            def _mention_brands(m, fmeta: dict, tender_brands_by_pp: dict[str, list[str]]) -> list[str] | tuple[str, ...]:
-                br_map = fmeta.get("_bid_results_meta")
-                fpath = getattr(m, "field_path", "") or ""
-                if isinstance(br_map, dict):
-                    if match := _BID_RESULT_PATH_RE.match(fpath):
-                        brm = br_map.get(f"{match.group(1)}:{match.group(2)}")
-                        if isinstance(brm, dict) and (brm_brands := brm.get("brands")):
-                            return brm_brands
-                    if int(fmeta.get("_notice_winner_count") or 0) > 1 and _has_per_winner_brands(fmeta):
-                        return ()
-                return fmeta.get("brands") or tender_brands_by_pp.get(fmeta.get("procurement_project_id") or "") or ()
-
-            eligible_brand_mentions: list = []
-            missing_brand_pp_ids: list[str] = []
-            seen_missing_pp: set[str] = set()
-            for m in verified_mentions:
-                fmeta = fact_map[m.fact_id]
-                if m.role in _WON_HISTORY_ROLES and not _is_confirmed_win_mention(m, fmeta):
-                    continue
-                eligible_brand_mentions.append(m)
-                if not _mention_brands(m, fmeta, {}) and not (
-                    int(fmeta.get("_notice_winner_count") or 0) > 1 and _has_per_winner_brands(fmeta)
-                ):
-                    pp_id = fmeta.get("procurement_project_id")
-                    if isinstance(pp_id, str) and pp_id and pp_id not in seen_missing_pp:
-                        seen_missing_pp.add(pp_id)
-                        missing_brand_pp_ids.append(pp_id)
-            pp_tender_brands: dict[str, list[str]] = {}
-            if missing_brand_pp_ids and hasattr(facts, "project_tender_brands_batch"):
-                pp_tender_brands = facts.project_tender_brands_batch(
-                    missing_brand_pp_ids,
-                    allowed_sources=frozenset(admitted_sources),
-                    recorded_cutoff=cutoff,
-                    deadline=deadline,
-                )
-
-            owner_brands = owner_brands_for_org(display_name)
-            brand_acc: dict[str, dict] = {}
-            seen_notice_brand: set[tuple[str, str]] = set()
-            direct_fact_ids: set[str] = set()
-            has_ch_summary = cutoff is None and hasattr(facts, "brand_channel_summary")
-            for m in eligible_brand_mentions:
-                fmeta = fact_map[m.fact_id]
-                latest_ts = fmeta.get("published_at") or _isoformat_utc(m.observed_at)
-                eff_brands = _mention_brands(m, fmeta, pp_tender_brands)
-                is_mfr = m.role == "manufacturer"
-                if is_mfr and owner_brands:
-                    eff_brands = tuple(b for b in eff_brands if b in owner_brands) or owner_brands
-                elif not eff_brands and owner_brands and m.role in _WON_HISTORY_ROLES:
-                    eff_brands = owner_brands
-                for brand in eff_brands:
-                    if is_mfr and brand in owner_brands and has_ch_summary:
-                        # Consolidated via brand_channel_summary below without inflating direct_notice_count.
+            if use_award_lines:
+                owner_brands = owner_brands_for_org(display_name)
+                try:
+                    sb_res = (
+                        facts.org_supplied_brands_from_award_lines(
+                            target_org_ids,
+                            owner_brands=owner_brands,
+                            allowed_sources=frozenset(admitted_sources),
+                            deadline=deadline,
+                        )
+                        if (target_org_ids and admitted_sources) or owner_brands
+                        else {"direct_rows": [], "channel_rows": []}
+                    )
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                brand_acc: dict[str, dict] = {}
+                seen_notice_brand: set[tuple[str, str]] = set()
+                for row in sb_res.get("direct_rows") or ():
+                    brand = row.get("brand")
+                    fid = row.get("fact_id")
+                    ev_ref = row.get("evidence_ref")
+                    raw_ts = row.get("published_at")
+                    ts_iso = _isoformat_utc(raw_ts) if isinstance(raw_ts, datetime) else (str(raw_ts) if raw_ts else "")
+                    if (
+                        not isinstance(brand, str)
+                        or not brand
+                        or not isinstance(fid, str)
+                        or not isinstance(ev_ref, str)
+                        or not _STRICT_EV_ID.fullmatch(ev_ref)
+                        or not ts_iso
+                    ):
                         continue
-                    if not is_mfr and brand in owner_brands:
-                        direct_fact_ids.add(m.fact_id)
-                    if (m.fact_id, brand) in seen_notice_brand:
+                    if (fid, brand) in seen_notice_brand:
                         continue
-                    seen_notice_brand.add((m.fact_id, brand))
+                    seen_notice_brand.add((fid, brand))
                     rec = brand_acc.get(brand)
-                    direct_inc = 0 if is_mfr else 1
-                    channel_inc = 1 if is_mfr else 0
                     if rec is None:
                         brand_acc[brand] = {
                             "brand": brand,
                             "notice_count": 1,
-                            "direct_notice_count": direct_inc,
-                            "channel_notice_count": channel_inc,
-                            "attribution_mode": "oem_channel" if is_mfr else "direct",
-                            "latest_at": latest_ts,
-                            "sample_notice_id": m.fact_id,
-                            "sample_evidence_ref": m.evidence_ref,
-                            "categories": list(fmeta.get("categories") or ()),
-                        }
-                    else:
-                        rec["direct_notice_count"] += direct_inc
-                        rec["channel_notice_count"] += channel_inc
-                        rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
-                        if rec["direct_notice_count"] > 0 and rec["channel_notice_count"] > 0:
-                            rec["attribution_mode"] = "direct_and_channel"
-                        elif rec["channel_notice_count"] > 0:
-                            rec["attribution_mode"] = "oem_channel"
-                        else:
-                            rec["attribution_mode"] = "direct"
-                        for c_code in fmeta.get("categories") or ():
-                            if c_code not in rec["categories"]:
-                                rec["categories"].append(c_code)
-                        if latest_ts > rec["latest_at"]:
-                            rec["latest_at"] = latest_ts
-                            rec["sample_notice_id"] = m.fact_id
-                            rec["sample_evidence_ref"] = m.evidence_ref
-            if owner_brands and cutoff is None and hasattr(facts, "brand_channel_summary"):
-                raw_ch_rows = facts.brand_channel_summary(
-                    owner_brands,
-                    exclude_fact_ids=sorted(direct_fact_ids),
-                    deadline=deadline,
-                )
-                ch_sources = {
-                    r["source_id"]
-                    for r in raw_ch_rows
-                    if isinstance(r.get("source_id"), str) and r["source_id"]
-                }
-                if requested_approved is not None:
-                    ch_sources &= requested_approved
-                new_ch_sources = {s for s in ch_sources if s not in admit_cache}
-                if new_ch_sources:
-                    ch_admit, ch_confirms = _admit_sources_batched(
-                        _GET_ORGANIZATION_DOSSIER,
-                        new_ch_sources,
-                        deadline,
-                        current_verified=True,
-                    )
-                    admit_cache.update(ch_admit)
-                    extra_confirms.extend(ch_confirms)
-                    confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
-                admitted_channel_sources: set[str] = set()
-                for row in raw_ch_rows:
-                    sid = row.get("source_id")
-                    if not isinstance(sid, str) or admit_cache.get(sid) is not True:
-                        continue
-                    if requested_approved is not None and sid not in requested_approved:
-                        continue
-                    brand = row.get("brand")
-                    sample_nid = row.get("sample_notice_id")
-                    sample_ev = row.get("sample_evidence_ref")
-                    ch_cnt = int(row.get("notice_count") or 0)
-                    raw_ts = row.get("latest_at")
-                    ch_ts = _isoformat_utc(raw_ts) if isinstance(raw_ts, datetime) else (str(raw_ts) if raw_ts else "")
-                    if (
-                        not isinstance(brand, str)
-                        or not brand
-                        or ch_cnt <= 0
-                        or not isinstance(sample_nid, str)
-                        or not isinstance(sample_ev, str)
-                        or not _STRICT_EV_ID.fullmatch(sample_ev)
-                        or not ch_ts
-                    ):
-                        continue
-                    admitted_channel_sources.add(sid)
-                    rec = brand_acc.get(brand)
-                    if rec is None:
-                        brand_acc[brand] = {
-                            "brand": brand,
-                            "notice_count": ch_cnt,
-                            "direct_notice_count": 0,
-                            "channel_notice_count": ch_cnt,
-                            "attribution_mode": "oem_channel",
-                            "latest_at": ch_ts,
-                            "sample_notice_id": sample_nid,
-                            "sample_evidence_ref": sample_ev,
+                            "direct_notice_count": 1,
+                            "channel_notice_count": 0,
+                            "attribution_mode": "direct",
+                            "latest_at": ts_iso,
+                            "sample_notice_id": fid,
+                            "sample_evidence_ref": ev_ref,
                             "categories": list(row.get("categories") or ()),
                         }
                     else:
-                        rec["channel_notice_count"] += ch_cnt
+                        rec["direct_notice_count"] += 1
                         rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
-                        rec["attribution_mode"] = "direct_and_channel" if rec["direct_notice_count"] > 0 else "oem_channel"
                         for c_code in row.get("categories") or ():
                             if c_code not in rec["categories"]:
                                 rec["categories"].append(c_code)
-                        if ch_ts > rec["latest_at"]:
-                            rec["latest_at"] = ch_ts
-                            rec["sample_notice_id"] = sample_nid
-                            rec["sample_evidence_ref"] = sample_ev
-                if admitted_channel_sources:
-                    payload["rights_tags"] = sorted(
-                        {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
+                        if ts_iso > rec["latest_at"]:
+                            rec["latest_at"] = ts_iso
+                            rec["sample_notice_id"] = fid
+                            rec["sample_evidence_ref"] = ev_ref
+
+                raw_ch_rows = sb_res.get("channel_rows") or []
+                if raw_ch_rows:
+                    ch_sources = {
+                        r["source_id"]
+                        for r in raw_ch_rows
+                        if isinstance(r.get("source_id"), str) and r["source_id"]
+                    }
+                    if requested_approved is not None:
+                        ch_sources &= requested_approved
+                    new_ch_sources = {s for s in ch_sources if s not in admit_cache}
+                    if new_ch_sources:
+                        ch_admit, ch_confirms = _admit_sources_batched(
+                            _GET_ORGANIZATION_DOSSIER,
+                            new_ch_sources,
+                            deadline,
+                            current_verified=True,
+                        )
+                        admit_cache.update(ch_admit)
+                        extra_confirms.extend(ch_confirms)
+                        confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+                    admitted_channel_sources: set[str] = set()
+                    for row in raw_ch_rows:
+                        sid = row.get("source_id")
+                        if not isinstance(sid, str) or admit_cache.get(sid) is not True:
+                            continue
+                        if requested_approved is not None and sid not in requested_approved:
+                            continue
+                        brand = row.get("brand")
+                        sample_nid = row.get("sample_notice_id")
+                        sample_ev = row.get("sample_evidence_ref")
+                        ch_cnt = int(row.get("notice_count") or 0)
+                        raw_ts = row.get("latest_at")
+                        ch_ts = _isoformat_utc(raw_ts) if isinstance(raw_ts, datetime) else (str(raw_ts) if raw_ts else "")
+                        if (
+                            not isinstance(brand, str)
+                            or not brand
+                            or ch_cnt <= 0
+                            or not isinstance(sample_nid, str)
+                            or not isinstance(sample_ev, str)
+                            or not _STRICT_EV_ID.fullmatch(sample_ev)
+                            or not ch_ts
+                        ):
+                            continue
+                        admitted_channel_sources.add(sid)
+                        rec = brand_acc.get(brand)
+                        if rec is None:
+                            brand_acc[brand] = {
+                                "brand": brand,
+                                "notice_count": ch_cnt,
+                                "direct_notice_count": 0,
+                                "channel_notice_count": ch_cnt,
+                                "attribution_mode": "oem_channel",
+                                "latest_at": ch_ts,
+                                "sample_notice_id": sample_nid,
+                                "sample_evidence_ref": sample_ev,
+                                "categories": list(row.get("categories") or ()),
+                            }
+                        else:
+                            rec["channel_notice_count"] += ch_cnt
+                            rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
+                            rec["attribution_mode"] = "direct_and_channel" if rec["direct_notice_count"] > 0 else "oem_channel"
+                            for c_code in row.get("categories") or ():
+                                if c_code not in rec["categories"]:
+                                    rec["categories"].append(c_code)
+                            if ch_ts > rec["latest_at"]:
+                                rec["latest_at"] = ch_ts
+                                rec["sample_notice_id"] = sample_nid
+                                rec["sample_evidence_ref"] = sample_ev
+                    if admitted_channel_sources:
+                        payload["rights_tags"] = sorted(
+                            {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
+                        )
+                payload["supplied_brands"] = sorted(
+                    brand_acc.values(),
+                    key=lambda b: (-b["notice_count"], b["brand"]),
+                )[:limit]
+                payload["later_count"] = 0
+            else:
+                def _has_per_winner_brands(fmeta: dict) -> bool:
+                    br_map = fmeta.get("_bid_results_meta")
+                    return isinstance(br_map, dict) and any(
+                        isinstance(v, dict) and bool(v.get("brands")) for v in br_map.values()
                     )
-            brands_out = sorted(
-                brand_acc.values(),
-                key=lambda b: (-b["notice_count"], b["brand"]),
-            )[:limit]
-            payload["supplied_brands"] = brands_out
-            payload["later_count"] = later_count
+
+                def _mention_brands(m, fmeta: dict, tender_brands_by_pp: dict[str, list[str]]) -> list[str] | tuple[str, ...]:
+                    br_map = fmeta.get("_bid_results_meta")
+                    fpath = getattr(m, "field_path", "") or ""
+                    if isinstance(br_map, dict):
+                        if match := _BID_RESULT_PATH_RE.match(fpath):
+                            brm = br_map.get(f"{match.group(1)}:{match.group(2)}")
+                            if isinstance(brm, dict) and (brm_brands := brm.get("brands")):
+                                return brm_brands
+                        if int(fmeta.get("_notice_winner_count") or 0) > 1 and _has_per_winner_brands(fmeta):
+                            return ()
+                    return fmeta.get("brands") or tender_brands_by_pp.get(fmeta.get("procurement_project_id") or "") or ()
+
+                eligible_brand_mentions: list = []
+                missing_brand_pp_ids: list[str] = []
+                seen_missing_pp: set[str] = set()
+                for m in verified_mentions:
+                    fmeta = fact_map[m.fact_id]
+                    if m.role in _WON_HISTORY_ROLES and not _is_confirmed_win_mention(m, fmeta):
+                        continue
+                    eligible_brand_mentions.append(m)
+                    if not _mention_brands(m, fmeta, {}) and not (
+                        int(fmeta.get("_notice_winner_count") or 0) > 1 and _has_per_winner_brands(fmeta)
+                    ):
+                        pp_id = fmeta.get("procurement_project_id")
+                        if isinstance(pp_id, str) and pp_id and pp_id not in seen_missing_pp:
+                            seen_missing_pp.add(pp_id)
+                            missing_brand_pp_ids.append(pp_id)
+                pp_tender_brands: dict[str, list[str]] = {}
+                if missing_brand_pp_ids and hasattr(facts, "project_tender_brands_batch"):
+                    pp_tender_brands = facts.project_tender_brands_batch(
+                        missing_brand_pp_ids,
+                        allowed_sources=frozenset(admitted_sources),
+                        recorded_cutoff=cutoff,
+                        deadline=deadline,
+                    )
+
+                owner_brands = owner_brands_for_org(display_name)
+                brand_acc: dict[str, dict] = {}
+                seen_notice_brand: set[tuple[str, str]] = set()
+                direct_fact_ids: set[str] = set()
+                has_ch_summary = cutoff is None and hasattr(facts, "brand_channel_summary")
+                for m in eligible_brand_mentions:
+                    fmeta = fact_map[m.fact_id]
+                    latest_ts = fmeta.get("published_at") or _isoformat_utc(m.observed_at)
+                    eff_brands = _mention_brands(m, fmeta, pp_tender_brands)
+                    is_mfr = m.role == "manufacturer"
+                    if is_mfr and owner_brands:
+                        eff_brands = tuple(b for b in eff_brands if b in owner_brands) or owner_brands
+                    elif not eff_brands and owner_brands and m.role in _WON_HISTORY_ROLES:
+                        eff_brands = owner_brands
+                    for brand in eff_brands:
+                        if is_mfr and brand in owner_brands and has_ch_summary:
+                            # Consolidated via brand_channel_summary below without inflating direct_notice_count.
+                            continue
+                        if not is_mfr and brand in owner_brands:
+                            direct_fact_ids.add(m.fact_id)
+                        if (m.fact_id, brand) in seen_notice_brand:
+                            continue
+                        seen_notice_brand.add((m.fact_id, brand))
+                        rec = brand_acc.get(brand)
+                        direct_inc = 0 if is_mfr else 1
+                        channel_inc = 1 if is_mfr else 0
+                        if rec is None:
+                            brand_acc[brand] = {
+                                "brand": brand,
+                                "notice_count": 1,
+                                "direct_notice_count": direct_inc,
+                                "channel_notice_count": channel_inc,
+                                "attribution_mode": "oem_channel" if is_mfr else "direct",
+                                "latest_at": latest_ts,
+                                "sample_notice_id": m.fact_id,
+                                "sample_evidence_ref": m.evidence_ref,
+                                "categories": list(fmeta.get("categories") or ()),
+                            }
+                        else:
+                            rec["direct_notice_count"] += direct_inc
+                            rec["channel_notice_count"] += channel_inc
+                            rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
+                            if rec["direct_notice_count"] > 0 and rec["channel_notice_count"] > 0:
+                                rec["attribution_mode"] = "direct_and_channel"
+                            elif rec["channel_notice_count"] > 0:
+                                rec["attribution_mode"] = "oem_channel"
+                            else:
+                                rec["attribution_mode"] = "direct"
+                            for c_code in fmeta.get("categories") or ():
+                                if c_code not in rec["categories"]:
+                                    rec["categories"].append(c_code)
+                            if latest_ts > rec["latest_at"]:
+                                rec["latest_at"] = latest_ts
+                                rec["sample_notice_id"] = m.fact_id
+                                rec["sample_evidence_ref"] = m.evidence_ref
+                if owner_brands and cutoff is None and hasattr(facts, "brand_channel_summary"):
+                    raw_ch_rows = facts.brand_channel_summary(
+                        owner_brands,
+                        exclude_fact_ids=sorted(direct_fact_ids),
+                        deadline=deadline,
+                    )
+                    ch_sources = {
+                        r["source_id"]
+                        for r in raw_ch_rows
+                        if isinstance(r.get("source_id"), str) and r["source_id"]
+                    }
+                    if requested_approved is not None:
+                        ch_sources &= requested_approved
+                    new_ch_sources = {s for s in ch_sources if s not in admit_cache}
+                    if new_ch_sources:
+                        ch_admit, ch_confirms = _admit_sources_batched(
+                            _GET_ORGANIZATION_DOSSIER,
+                            new_ch_sources,
+                            deadline,
+                            current_verified=True,
+                        )
+                        admit_cache.update(ch_admit)
+                        extra_confirms.extend(ch_confirms)
+                        confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+                    admitted_channel_sources: set[str] = set()
+                    for row in raw_ch_rows:
+                        sid = row.get("source_id")
+                        if not isinstance(sid, str) or admit_cache.get(sid) is not True:
+                            continue
+                        if requested_approved is not None and sid not in requested_approved:
+                            continue
+                        brand = row.get("brand")
+                        sample_nid = row.get("sample_notice_id")
+                        sample_ev = row.get("sample_evidence_ref")
+                        ch_cnt = int(row.get("notice_count") or 0)
+                        raw_ts = row.get("latest_at")
+                        ch_ts = _isoformat_utc(raw_ts) if isinstance(raw_ts, datetime) else (str(raw_ts) if raw_ts else "")
+                        if (
+                            not isinstance(brand, str)
+                            or not brand
+                            or ch_cnt <= 0
+                            or not isinstance(sample_nid, str)
+                            or not isinstance(sample_ev, str)
+                            or not _STRICT_EV_ID.fullmatch(sample_ev)
+                            or not ch_ts
+                        ):
+                            continue
+                        admitted_channel_sources.add(sid)
+                        rec = brand_acc.get(brand)
+                        if rec is None:
+                            brand_acc[brand] = {
+                                "brand": brand,
+                                "notice_count": ch_cnt,
+                                "direct_notice_count": 0,
+                                "channel_notice_count": ch_cnt,
+                                "attribution_mode": "oem_channel",
+                                "latest_at": ch_ts,
+                                "sample_notice_id": sample_nid,
+                                "sample_evidence_ref": sample_ev,
+                                "categories": list(row.get("categories") or ()),
+                            }
+                        else:
+                            rec["channel_notice_count"] += ch_cnt
+                            rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
+                            rec["attribution_mode"] = "direct_and_channel" if rec["direct_notice_count"] > 0 else "oem_channel"
+                            for c_code in row.get("categories") or ():
+                                if c_code not in rec["categories"]:
+                                    rec["categories"].append(c_code)
+                            if ch_ts > rec["latest_at"]:
+                                rec["latest_at"] = ch_ts
+                                rec["sample_notice_id"] = sample_nid
+                                rec["sample_evidence_ref"] = sample_ev
+                    if admitted_channel_sources:
+                        payload["rights_tags"] = sorted(
+                            {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
+                        )
+                brands_out = sorted(
+                    brand_acc.values(),
+                    key=lambda b: (-b["notice_count"], b["brand"]),
+                )[:limit]
+                payload["supplied_brands"] = brands_out
+                payload["later_count"] = later_count
 
         if section == "statistics":
-            distinct_facts: set[str] = set()
-            role_facts: dict[str, set[str]] = {}
-            role_clusters: dict[str, set[str]] = {}
-            best_cluster_meta: dict[str, tuple[tuple, dict]] = {}
-            budget_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
-            spend_fallback_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
-            budget_pp_ids: set[str] = set()
-            min_obs = None
-            max_obs = None
-            for m in verified_mentions:
-                distinct_facts.add(m.fact_id)
-                fmeta = fact_map[m.fact_id]
-                cid = fmeta.get("cluster_id") or m.fact_id
-                eff_role = m.role
-                if m.role in _WON_HISTORY_ROLES and not _is_confirmed_win_mention(m, fmeta):
-                    eff_role = "candidate"
-                role_facts.setdefault(eff_role, set()).add(m.fact_id)
-                role_clusters.setdefault(eff_role, set()).add(cid)
-                if min_obs is None or m.observed_at < min_obs:
-                    min_obs = m.observed_at
-                if max_obs is None or m.observed_at > max_obs:
-                    max_obs = m.observed_at
-                meta_rank = (
-                    0 if fmeta.get("is_content_dup") else 1,
-                    int(fmeta.get("completeness_score") or 0),
-                    -int(fmeta.get("source_tier") or 3),
+            if use_award_lines:
+                try:
+                    al_st = (
+                        facts.org_statistics_from_award_lines(
+                            target_org_ids,
+                            allowed_sources=frozenset(admitted_sources),
+                            deadline=deadline,
+                        )
+                        if target_org_ids and admitted_sources
+                        else facts.org_statistics_from_award_lines([], allowed_sources=frozenset())
+                    )
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                agency_cnt = 0
+                if profile is not None and admitted_sources and hasattr(org_profiles, "count_role_facts"):
+                    agency_cnt = int(
+                        org_profiles.count_role_facts(
+                            profile,
+                            role="agency",
+                            allowed_sources=frozenset(admitted_sources),
+                            include_name_only=include_name_only_sibling,
+                            deadline=deadline,
+                        )
+                        or 0
+                    )
+                roles_bd = dict(al_st.get("roles_breakdown") or {})
+                if agency_cnt > 0:
+                    roles_bd["agency"] = agency_cnt
+                all_sources_admitted = bool(
+                    profile is not None and raw_sources and admitted_sources == raw_sources and cutoff is None
                 )
-                prev_meta = best_cluster_meta.get(cid)
-                if prev_meta is None or meta_rank > prev_meta[0]:
-                    best_cluster_meta[cid] = (meta_rank, fmeta)
-                if eff_role in ("buyer", "project_owner"):
-                    pp_id = fmeta.get("procurement_project_id")
-                    b_val = fmeta.get("budget_cny")
-                    if isinstance(b_val, (int, float)):
-                        fval = float(b_val)
-                        val_rank = (*meta_rank, fval)
-                        prev_b = budget_by_cluster.get(cid)
-                        if prev_b is None or val_rank > prev_b[0]:
-                            budget_by_cluster[cid] = (val_rank, fval, pp_id)
-                        if isinstance(pp_id, str) and pp_id:
-                            budget_pp_ids.add(pp_id)
-                    elif fmeta.get("notice_type") not in ("award", "contract", "acceptance"):
-                        fb_val = fmeta.get("max_price_cny")
-                        if not isinstance(fb_val, (int, float)):
-                            fb_val = fmeta.get("effective_amount_cny")
-                        if isinstance(fb_val, (int, float)):
-                            fval = float(fb_val)
-                            val_rank = (*meta_rank, fval)
-                            prev_fb = spend_fallback_by_cluster.get(cid)
-                            if prev_fb is None or val_rank > prev_fb[0]:
-                                spend_fallback_by_cluster[cid] = (val_rank, fval, pp_id)
+                min_obs = None
+                max_obs = None
+                if consolidated_name_profile is not None and profile is not None:
+                    mention_count = (
+                        int(profile.mention_count + consolidated_name_profile.mention_count)
+                        if all_sources_admitted
+                        else int(al_st.get("distinct_notice_count") or 0)
+                    )
+                    if all_sources_admitted:
+                        min_obs = min(profile.first_seen_at, consolidated_name_profile.first_seen_at)
+                        max_obs = max(profile.last_seen_at, consolidated_name_profile.last_seen_at)
+                elif profile is not None:
+                    mention_count = (
+                        int(profile.mention_count)
+                        if all_sources_admitted
+                        else int(al_st.get("distinct_notice_count") or 0)
+                    )
+                    if all_sources_admitted:
+                        min_obs = profile.first_seen_at
+                        max_obs = profile.last_seen_at
+                else:
+                    mention_count = int(al_st.get("distinct_notice_count") or 0)
 
-            deduped_won_items = _build_deduped_won_entries(verified_mentions, fact_map)
-            solo_award_cny = round(
-                sum(
-                    float(it["award_amount_cny"])
-                    for it in deduped_won_items
-                    if isinstance(it.get("award_amount_cny"), (int, float)) and not it.get("is_consortium")
-                ),
-                2,
-            )
-            consortium_award_cny = round(
-                sum(
-                    float(it["award_amount_cny"])
-                    for it in deduped_won_items
-                    if isinstance(it.get("award_amount_cny"), (int, float)) and it.get("is_consortium")
-                ),
-                2,
-            )
-            consortium_award_pro_rata_cny = round(
-                sum(
-                    float(it["award_amount_cny"]) / max(2, int(it.get("consortium_member_count") or 2))
-                    for it in deduped_won_items
-                    if isinstance(it.get("award_amount_cny"), (int, float)) and it.get("is_consortium")
-                ),
-                2,
-            )
-            total_award = round(solo_award_cny + consortium_award_cny, 2)
-
-            reg_counts: dict[str, int] = {}
-            cat_counts: dict[str, int] = {}
-            for _, fmeta in best_cluster_meta.values():
-                if r_code := fmeta.get("region"):
-                    reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
-                for c_code in fmeta.get("categories") or ():
-                    cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
-            seen_budget_pps: set[str] = set()
-            total_budget = 0.0
-            for _, val, pp_id in budget_by_cluster.values():
-                if isinstance(pp_id, str) and pp_id:
-                    if pp_id in seen_budget_pps:
-                        continue
-                    seen_budget_pps.add(pp_id)
-                total_budget += val
-            for cid, (_, val, pp_id) in spend_fallback_by_cluster.items():
-                if cid in budget_by_cluster:
-                    continue
-                if isinstance(pp_id, str) and pp_id:
-                    if pp_id in budget_pp_ids or pp_id in seen_budget_pps:
-                        continue
-                    seen_budget_pps.add(pp_id)
-                total_budget += val
-
-            all_sources_admitted = bool(
-                profile is not None
-                and raw_sources
-                and admitted_sources == raw_sources
-                and cutoff is None
-                and len(verified_mentions) == len(mentions)
-            )
-            if consolidated_name_profile is not None:
-                mention_count = (
-                    (profile.mention_count + consolidated_name_profile.mention_count)
-                    if all_sources_admitted else len(verified_mentions)
-                )
-                if all_sources_admitted:
-                    min_obs = min(profile.first_seen_at, consolidated_name_profile.first_seen_at)
-                    max_obs = max(profile.last_seen_at, consolidated_name_profile.last_seen_at)
+                stats_obj: dict = {
+                    "mention_count": int(mention_count),
+                    "distinct_notice_count": int(al_st.get("distinct_notice_count") or 0),
+                    "award_count": int(al_st.get("award_count") or 0),
+                    "buyer_count": int(al_st.get("buyer_count") or 0),
+                    "agency_count": int(agency_cnt),
+                    "candidate_count": int(al_st.get("candidate_count") or 0),
+                    "supplier_count": int(al_st.get("supplier_count") or 0),
+                    "total_award_cny": float(al_st.get("total_award_cny") or 0.0),
+                    "solo_award_cny": float(al_st.get("solo_award_cny") or 0.0),
+                    "consortium_award_cny": float(al_st.get("consortium_award_cny") or 0.0),
+                    "consortium_award_pro_rata_cny": float(al_st.get("consortium_award_pro_rata_cny") or 0.0),
+                    "consortium_attribution_mode": "full_contract_value",
+                    "total_budget_cny": float(al_st.get("total_budget_cny") or 0.0),
+                    "roles_breakdown": roles_bd,
+                    "top_regions": list(al_st.get("top_regions") or ()),
+                    "top_categories": list(al_st.get("top_categories") or ()),
+                }
+                if f_iso := _isoformat_utc(min_obs):
+                    stats_obj["first_seen_at"] = f_iso
+                if l_iso := _isoformat_utc(max_obs):
+                    stats_obj["last_seen_at"] = l_iso
+                payload["statistics"] = stats_obj
             else:
-                mention_count = profile.mention_count if all_sources_admitted else len(verified_mentions)
-                if profile is not None and all_sources_admitted:
-                    min_obs = profile.first_seen_at
-                    max_obs = profile.last_seen_at
+                distinct_facts: set[str] = set()
+                role_facts: dict[str, set[str]] = {}
+                role_clusters: dict[str, set[str]] = {}
+                best_cluster_meta: dict[str, tuple[tuple, dict]] = {}
+                budget_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
+                spend_fallback_by_cluster: dict[str, tuple[tuple, float, str | None]] = {}
+                budget_pp_ids: set[str] = set()
+                min_obs = None
+                max_obs = None
+                for m in verified_mentions:
+                    distinct_facts.add(m.fact_id)
+                    fmeta = fact_map[m.fact_id]
+                    cid = fmeta.get("cluster_id") or m.fact_id
+                    eff_role = m.role
+                    if m.role in _WON_HISTORY_ROLES and not _is_confirmed_win_mention(m, fmeta):
+                        eff_role = "candidate"
+                    role_facts.setdefault(eff_role, set()).add(m.fact_id)
+                    role_clusters.setdefault(eff_role, set()).add(cid)
+                    if min_obs is None or m.observed_at < min_obs:
+                        min_obs = m.observed_at
+                    if max_obs is None or m.observed_at > max_obs:
+                        max_obs = m.observed_at
+                    meta_rank = (
+                        0 if fmeta.get("is_content_dup") else 1,
+                        int(fmeta.get("completeness_score") or 0),
+                        -int(fmeta.get("source_tier") or 3),
+                    )
+                    prev_meta = best_cluster_meta.get(cid)
+                    if prev_meta is None or meta_rank > prev_meta[0]:
+                        best_cluster_meta[cid] = (meta_rank, fmeta)
+                    if eff_role in ("buyer", "project_owner"):
+                        pp_id = fmeta.get("procurement_project_id")
+                        b_val = fmeta.get("budget_cny")
+                        if isinstance(b_val, (int, float)):
+                            fval = float(b_val)
+                            val_rank = (*meta_rank, fval)
+                            prev_b = budget_by_cluster.get(cid)
+                            if prev_b is None or val_rank > prev_b[0]:
+                                budget_by_cluster[cid] = (val_rank, fval, pp_id)
+                            if isinstance(pp_id, str) and pp_id:
+                                budget_pp_ids.add(pp_id)
+                        elif fmeta.get("notice_type") not in ("award", "contract", "acceptance"):
+                            fb_val = fmeta.get("max_price_cny")
+                            if not isinstance(fb_val, (int, float)):
+                                fb_val = fmeta.get("effective_amount_cny")
+                            if isinstance(fb_val, (int, float)):
+                                fval = float(fb_val)
+                                val_rank = (*meta_rank, fval)
+                                prev_fb = spend_fallback_by_cluster.get(cid)
+                                if prev_fb is None or val_rank > prev_fb[0]:
+                                    spend_fallback_by_cluster[cid] = (val_rank, fval, pp_id)
 
-            # Guarantee statistics.award_count == len(won_history) (all _WON_HISTORY_ROLES, cluster/lot deduped)
-            # and statistics.buyer_count == procured_history buyer|project_owner cluster count.
-            award_count = len(deduped_won_items)
-            buyer_count = len(role_clusters.get("buyer", set()) | role_clusters.get("project_owner", set()))
+                deduped_won_items = _build_deduped_won_entries(verified_mentions, fact_map)
+                solo_award_cny = round(
+                    sum(
+                        float(it["award_amount_cny"])
+                        for it in deduped_won_items
+                        if isinstance(it.get("award_amount_cny"), (int, float)) and not it.get("is_consortium")
+                    ),
+                    2,
+                )
+                consortium_award_cny = round(
+                    sum(
+                        float(it["award_amount_cny"])
+                        for it in deduped_won_items
+                        if isinstance(it.get("award_amount_cny"), (int, float)) and it.get("is_consortium")
+                    ),
+                    2,
+                )
+                consortium_award_pro_rata_cny = round(
+                    sum(
+                        float(it["award_amount_cny"]) / max(2, int(it.get("consortium_member_count") or 2))
+                        for it in deduped_won_items
+                        if isinstance(it.get("award_amount_cny"), (int, float)) and it.get("is_consortium")
+                    ),
+                    2,
+                )
+                total_award = round(solo_award_cny + consortium_award_cny, 2)
 
-            stats_obj: dict = {
-                "mention_count": int(mention_count),
-                "distinct_notice_count": len(distinct_facts),
-                "award_count": int(award_count),
-                "buyer_count": int(buyer_count),
-                "agency_count": len(role_clusters.get("agency", set())),
-                "candidate_count": len(role_clusters.get("candidate", set())),
-                "supplier_count": len(role_clusters.get("supplier", set())),
-                "total_award_cny": total_award,
-                "solo_award_cny": solo_award_cny,
-                "consortium_award_cny": consortium_award_cny,
-                "consortium_award_pro_rata_cny": consortium_award_pro_rata_cny,
-                "consortium_attribution_mode": "full_contract_value",
-                "total_budget_cny": round(total_budget, 2),
-                "roles_breakdown": {r: len(cids) for r, cids in sorted(role_clusters.items())},
-                "top_regions": [k for k, _ in sorted(reg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
-                "top_categories": [k for k, _ in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
-            }
-            if f_iso := _isoformat_utc(min_obs):
-                stats_obj["first_seen_at"] = f_iso
-            if l_iso := _isoformat_utc(max_obs):
-                stats_obj["last_seen_at"] = l_iso
-            payload["statistics"] = stats_obj
+                reg_counts: dict[str, int] = {}
+                cat_counts: dict[str, int] = {}
+                for _, fmeta in best_cluster_meta.values():
+                    if r_code := fmeta.get("region"):
+                        reg_counts[r_code] = reg_counts.get(r_code, 0) + 1
+                    for c_code in fmeta.get("categories") or ():
+                        cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
+                seen_budget_pps: set[str] = set()
+                total_budget = 0.0
+                for _, val, pp_id in budget_by_cluster.values():
+                    if isinstance(pp_id, str) and pp_id:
+                        if pp_id in seen_budget_pps:
+                            continue
+                        seen_budget_pps.add(pp_id)
+                    total_budget += val
+                for cid, (_, val, pp_id) in spend_fallback_by_cluster.items():
+                    if cid in budget_by_cluster:
+                        continue
+                    if isinstance(pp_id, str) and pp_id:
+                        if pp_id in budget_pp_ids or pp_id in seen_budget_pps:
+                            continue
+                        seen_budget_pps.add(pp_id)
+                    total_budget += val
+
+                all_sources_admitted = bool(
+                    profile is not None
+                    and raw_sources
+                    and admitted_sources == raw_sources
+                    and cutoff is None
+                    and len(verified_mentions) == len(mentions)
+                )
+                if consolidated_name_profile is not None:
+                    mention_count = (
+                        (profile.mention_count + consolidated_name_profile.mention_count)
+                        if all_sources_admitted else len(verified_mentions)
+                    )
+                    if all_sources_admitted:
+                        min_obs = min(profile.first_seen_at, consolidated_name_profile.first_seen_at)
+                        max_obs = max(profile.last_seen_at, consolidated_name_profile.last_seen_at)
+                else:
+                    mention_count = profile.mention_count if all_sources_admitted else len(verified_mentions)
+                    if profile is not None and all_sources_admitted:
+                        min_obs = profile.first_seen_at
+                        max_obs = profile.last_seen_at
+
+                # Guarantee statistics.award_count == len(won_history) (all _WON_HISTORY_ROLES, cluster/lot deduped)
+                # and statistics.buyer_count == procured_history buyer|project_owner cluster count.
+                award_count = len(deduped_won_items)
+                buyer_count = len(role_clusters.get("buyer", set()) | role_clusters.get("project_owner", set()))
+
+                stats_obj: dict = {
+                    "mention_count": int(mention_count),
+                    "distinct_notice_count": len(distinct_facts),
+                    "award_count": int(award_count),
+                    "buyer_count": int(buyer_count),
+                    "agency_count": len(role_clusters.get("agency", set())),
+                    "candidate_count": len(role_clusters.get("candidate", set())),
+                    "supplier_count": len(role_clusters.get("supplier", set())),
+                    "total_award_cny": total_award,
+                    "solo_award_cny": solo_award_cny,
+                    "consortium_award_cny": consortium_award_cny,
+                    "consortium_award_pro_rata_cny": consortium_award_pro_rata_cny,
+                    "consortium_attribution_mode": "full_contract_value",
+                    "total_budget_cny": round(total_budget, 2),
+                    "roles_breakdown": {r: len(cids) for r, cids in sorted(role_clusters.items())},
+                    "top_regions": [k for k, _ in sorted(reg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+                    "top_categories": [k for k, _ in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]],
+                }
+                if f_iso := _isoformat_utc(min_obs):
+                    stats_obj["first_seen_at"] = f_iso
+                if l_iso := _isoformat_utc(max_obs):
+                    stats_obj["last_seen_at"] = l_iso
+                payload["statistics"] = stats_obj
 
         return PreparedResponse(payload, confirm_all)
 
@@ -1925,7 +2190,28 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             prepared_candidates.append((profile, sib_profile, include_sib, raw_union, eff_sources, cid))
 
         reconciled_counts: dict[str, tuple[int, int]] = {}
-        if prepared_candidates and hasattr(org_profiles, "profiles_mentions_batch"):
+        if prepared_candidates and hasattr(facts, "org_award_and_buyer_counts_batch"):
+            by_sources: dict[frozenset[str], dict[str, list[str]]] = {}
+            for profile, sib_profile, include_sib, _raw_union, eff_sources, cid in prepared_candidates:
+                oids = [cid]
+                for cand_oid in (
+                    profile.canonical_org_id,
+                    profile.public_org_id,
+                    sib_profile.canonical_org_id if (include_sib and sib_profile is not None) else None,
+                    sib_profile.public_org_id if (include_sib and sib_profile is not None) else None,
+                ):
+                    if isinstance(cand_oid, str) and cand_oid and cand_oid not in oids:
+                        oids.append(cand_oid)
+                by_sources.setdefault(frozenset(eff_sources), {})[cid] = oids
+            for src_group, id_groups in by_sources.items():
+                reconciled_counts.update(
+                    facts.org_award_and_buyer_counts_batch(
+                        id_groups,
+                        allowed_sources=src_group,
+                        deadline=deadline,
+                    )
+                )
+        elif prepared_candidates and hasattr(org_profiles, "profiles_mentions_batch"):
             dedup_batch_profiles = list({p.profile_key: p for p in batch_profiles}.values())
             mentions_by_pkey = org_profiles.profiles_mentions_batch(
                 dedup_batch_profiles,
@@ -1940,9 +2226,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     for m in ms
                 )
             )
-            batch_fact_fn = getattr(facts, "org_mention_counts_batch", None) or facts.org_mention_facts_batch
             cand_fact_map = (
-                batch_fact_fn(
+                facts.org_mention_facts_batch(
                     all_pairs,
                     allowed_sources=frozenset(all_admitted_union),
                     deadline=deadline,

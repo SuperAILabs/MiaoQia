@@ -3824,6 +3824,27 @@ func orgHistoryItemToMap(it dataapi.OrganizationHistoryItem) map[string]any {
 	if v, ok := it.ConsortiumMemberCount.Get(); ok {
 		m["consortium_member_count"] = v
 	}
+	if v, ok := it.BuyerName.Get(); ok && v != "" {
+		m["buyer_name"] = v
+	}
+	if len(it.Winners) > 0 {
+		m["winners"] = append([]string{}, it.Winners...)
+	}
+	if len(it.Brands) > 0 {
+		m["brands"] = append([]string{}, it.Brands...)
+	}
+	if v, ok := it.ProjectStage.Get(); ok && v != "" {
+		m["project_stage"] = v
+	}
+	if v, ok := it.LotCount.Get(); ok {
+		m["lot_count"] = v
+	}
+	if v, ok := it.LotName.Get(); ok && v != "" {
+		m["lot_name"] = v
+	}
+	if v, ok := it.ProRataAmountCny.Get(); ok {
+		m["pro_rata_amount_cny"] = v
+	}
 	return m
 }
 
