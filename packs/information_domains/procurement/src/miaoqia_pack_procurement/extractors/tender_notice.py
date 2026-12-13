@@ -848,7 +848,7 @@ class TenderNoticeExtractor:
                         if single_lot_footer and footer_cell is not None:
                             if (built := ctx.money(footer_cell[0], default_unit=footer_cell[3])) is not None:
                                 target_lot[field_name] = built
-                        else:
+                        elif sum(Decimal(val) for _, _, val, _, _ in entries) > 0:
                             first_money = ctx.money(entries[0][1], default_unit=entries[0][4])
                             if first_money is not None:
                                 summed = self._format_cny_money_sum(

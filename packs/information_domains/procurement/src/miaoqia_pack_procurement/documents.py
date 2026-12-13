@@ -6,7 +6,7 @@ from html import escape
 import json
 import re
 
-from miaoqia.sdk.canon import is_six_digits, region_display_name
+from miaoqia.sdk.canon import is_plausible_uscc, is_six_digits, region_display_name
 
 _CHINA_TZ = timezone(timedelta(hours=8))
 _JUNK_ENV_VAL_RE = re.compile(r"^[-—/\\无暂无空nullnoneN/Ana0]+$", re.IGNORECASE)
@@ -51,7 +51,7 @@ def extract_json_envelope_rows(payload: dict) -> list[tuple[str, str]]:
             rows.append(("采购人", raw_buyer.strip()))
             for u_key in ("purchaserCode", "tendereeCode", "buyerOrgCode", "purchaserCreditCode"):
                 raw_u = payload.get(u_key)
-                if isinstance(raw_u, str) and len(raw_u.strip()) == 18:
+                if isinstance(raw_u, str) and is_plausible_uscc(raw_u.strip()):
                     rows.append(("统一社会信用代码", raw_u.strip().upper()))
                     break
             break

@@ -2109,3 +2109,19 @@ def test_e1_candidate_uscc_brackets_split_blocks_and_bank_account_guard():
     assert not validate_extraction(b_doc, b_res.facts, b_ctx.evidence)
     assert "uscc" not in b_res.facts[0]["buyer"]
     assert b_res.facts[0]["agency"]["uscc"] == "911101087481059966"
+
+    # 4) 4-column horizontal cross-role boundary guard: right-hand buyer at col=3 must NOT steal agency USCC when agency role starts at col=0 on next row
+    cross_4col_html = """
+    <h1>某医院设备采购招标公告</h1>
+    <table>
+      <tr><td>项目名称</td><td>XX检验设备采购项目</td><td>采购人</td><td>某市人民医院</td></tr>
+      <tr><td>招标代理机构</td><td>某招标代理有限公司</td><td>统一社会信用代码</td><td>911101087481059966</td></tr>
+    </table>
+    """
+    c4_doc = Document(prod_html(cross_4col_html, "snp_" + "x" * 26))
+    c4_ctx = ExtractionContext(c4_doc, f"{tex.id}@{tex.version}")
+    c4_res = tex.extract(c4_doc, c4_ctx)
+    assert not validate_extraction(c4_doc, c4_res.facts, c4_ctx.evidence)
+    assert "uscc" not in c4_res.facts[0]["buyer"]
+    assert c4_res.facts[0]["agency"]["uscc"] == "911101087481059966"
+    assert set(c4_ctx.evidence) == {ref for _, ref in evidence_links(c4_res.facts)}

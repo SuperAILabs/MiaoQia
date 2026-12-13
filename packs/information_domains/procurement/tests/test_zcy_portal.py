@@ -257,3 +257,30 @@ def test_zcy_json_envelope_preserves_project_code_and_district_for_contract_noti
     assert fact["project_code"]["value"] == "331000260850010000063-ZJGYZX-2026-TZ05"
     assert fact["buyer"]["name_raw"] == "利辛县人民医院"
     assert fact["location"]["code"] == "341623"
+
+    # Non-USCC 18-char purchaserCode (bank account / internal code) must NOT be injected, whereas valid GB 32100 USCC IS injected
+    bogus_raw = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "title": "某医院检验设备采购合同公告",
+                "purchaserName": "利辛县人民医院",
+                "purchaserCode": "990204012101002010",
+                "content": "<p>采购人：利辛县人民医院</p><p>合同金额：500000元</p>",
+            }
+        },
+    }).encode("utf-8")
+    assert "990204012101002010" not in anhui_ccgp_html(bogus_raw)
+
+    valid_raw = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "title": "某医院检验设备采购合同公告",
+                "purchaserName": "深圳市某医院",
+                "purchaserCode": "914403007084678371",
+                "content": "<p>采购人：深圳市某医院</p><p>合同金额：500000元</p>",
+            }
+        },
+    }).encode("utf-8")
+    assert "914403007084678371" in anhui_ccgp_html(valid_raw)

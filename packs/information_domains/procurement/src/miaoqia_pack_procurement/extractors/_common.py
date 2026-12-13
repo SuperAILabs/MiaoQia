@@ -1138,12 +1138,20 @@ def attach_org_uscc(
         # Check following KV rows in 2-col or 4-col side-by-side contact tables (scoped to this org's label/value column pair)
         lbl_col_cand = span.col - 1 if span.col >= 1 else 0
         if len(row_cells) in (2, 4) and lbl_col_cand + 1 == span.col:
+            _role_boundary_re = re.compile(
+                r"^(?:名称|单位名称|采购人|招标人|代理机构|采购代理|招标代理|供应商|中标人|成交人|候选人|第[一二三四五六七八九十\d]+)"
+            )
             for nr in range(span.row + 1, min(len(grid), span.row + 5)):
                 if span.col >= len(grid[nr]):
                     break
+                if len(row_cells) == 4 and span.col == 3:
+                    left_c = grid[nr][0]
+                    left_compact = re.sub(r"\s+", "", left_c.text) if left_c is not None else ""
+                    if left_compact and _role_boundary_re.search(left_compact):
+                        break
                 lbl_c, val_c = grid[nr][lbl_col_cand], grid[nr][span.col]
                 lbl_compact = re.sub(r"\s+", "", lbl_c.text) if lbl_c is not None else ""
-                if lbl_compact and re.search(r"^(?:名称|单位名称|采购人|招标人|代理机构|采购代理|招标代理|供应商|中标人|成交人|候选人|第[一二三四五六七八九十\d]+)", lbl_compact):
+                if lbl_compact and _role_boundary_re.search(lbl_compact):
                     break
                 if lbl_c is not None and val_c is not None and re.search(_USCC_LABEL_PART, lbl_c.text):
                     raw_vt = rows[val_c.row][val_c.col]["text"]
