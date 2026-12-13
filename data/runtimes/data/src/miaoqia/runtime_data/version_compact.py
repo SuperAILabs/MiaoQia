@@ -35,6 +35,71 @@ TABLE_SPEC_BY_NAME: dict[str, tuple[str, str, str]] = {t: spec for spec in ALL_T
 _DEFAULT_ZSTD_LEVEL = 6
 _DRY_RUN_SAMPLE_ROWS = 200
 _VACUUM_SAFETY_MULTIPLIER = 1.5
+_TABLE_PK_EXPR: dict[str, str] = {
+    "dom_fact_versions": "t.fact_id || ':' || t.version::text",
+    "dom_version_requirements": "t.fact_id || ':' || t.version::text",
+    "dom_notice_links": "t.notice_id || ':' || t.notice_version::text",
+    "dom_notice_link_resolutions": "t.notice_id || ':' || t.notice_version::text || ':' || t.rule_version",
+    "dom_project_dependencies": "t.project_id || ':' || t.project_version::text || ':' || t.notice_id",
+    "evd_extraction_revisions": "t.id",
+}
+_DEFAULT_WRITER_ROLES_BY_DB: dict[str, tuple[str, ...]] = {
+    "dom": ("dom_app",),
+    "evd": ("evd_app",),
+}
+
+
+def _compute_prunable_pk_fingerprint(
+    cur: psycopg.Cursor,
+    *,
+    table_name: str,
+    predicate_sql: str,
+) -> dict[str, Any]:
+    """Compute an order-independent PK-set cardinality + hash fingerprint for archival/delete parity."""
+    pk_expr = _TABLE_PK_EXPR[table_name]
+    cur.execute(
+        f"""
+        SELECT
+            count(*)::bigint,
+            COALESCE(bit_xor(hashtextextended(({pk_expr})::text, 0)), 0)::bigint,
+            COALESCE(sum(hashtextextended(({pk_expr})::text, 1)::numeric), 0)::text
+        FROM public.{table_name} t
+        WHERE {predicate_sql}
+        """
+    )
+    row_cnt, xor_hash, sum_hash = cur.fetchone()
+    return {
+        "row_count": int(row_cnt or 0),
+        "pk_xor_hash": int(xor_hash or 0),
+        "pk_sum_hash": str(sum_hash or "0"),
+    }
+
+
+def _assert_no_active_writers(
+    cur: psycopg.Cursor,
+    *,
+    db_name: str,
+    writer_roles: tuple[str, ...],
+) -> None:
+    """Fail closed if any writer role holds an active/open session in the target database."""
+    if not writer_roles:
+        return
+    cur.execute(
+        """
+        SELECT pid, usename, COALESCE(state, ''), COALESCE(application_name, '')
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND pid <> pg_backend_pid()
+          AND usename = ANY(%s)
+        ORDER BY pid
+        LIMIT 10
+        """,
+        (list(writer_roles),),
+    )
+    sessions = cur.fetchall()
+    if sessions:
+        desc = ", ".join(f"{r[1]}(pid={r[0]},state={r[2]})" for r in sessions)
+        raise RuntimeError(f"Refusing compaction on {db_name}: active writer session(s) detected: {desc}")
 
 
 @dataclass(frozen=True)
@@ -488,6 +553,14 @@ def _archive_table_prunable_rows(
     sink: ArchiveSink,
     chunk_rows: int,
 ) -> dict[str, Any]:
+    with conn.cursor() as fcur:
+        pk_fingerprint = _compute_prunable_pk_fingerprint(fcur, table_name=table_name, predicate_sql=predicate_sql)
+    if pk_fingerprint["row_count"] != expected_rows:
+        raise RuntimeError(
+            f"Prunable row count mismatch during fingerprint on {table_name}: "
+            f"fp={pk_fingerprint['row_count']} expected={expected_rows}"
+        )
+
     parts: list[ArchivePart] = []
     total_rows = 0
     total_raw = 0
@@ -531,6 +604,7 @@ def _archive_table_prunable_rows(
         "database": db_name,
         "table": table_name,
         "total_rows": total_rows,
+        "pk_fingerprint": pk_fingerprint,
         "total_raw_bytes": total_raw,
         "total_compressed_bytes": total_comp,
         "zstd_level": _DEFAULT_ZSTD_LEVEL,
@@ -580,6 +654,8 @@ def _delete_and_vacuum_single_table(
     predicate_sql: str,
     setup_keep_fn,
     expected_delete_rows: int,
+    expected_pk_fingerprint: dict[str, Any],
+    writer_roles: tuple[str, ...],
     est_live_bytes: int,
     disk_path: str | Path,
     min_headroom_bytes: int,
@@ -594,14 +670,21 @@ def _delete_and_vacuum_single_table(
 
     with psycopg.connect(owner_dsn, autocommit=False) as conn:
         with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtext('miaoqia:version_compact'), hashtext(%s))",
+                    (f"{db_name}:{table_name}",),
+                )
+                if not bool(cur.fetchone()[0]):
+                    raise RuntimeError(f"Refusing compaction on {table_name}: concurrent version_compact lock held")
+                _assert_no_active_writers(cur, db_name=db_name, writer_roles=writer_roles)
             setup_keep_fn(conn)
             with conn.cursor() as cur:
-                cur.execute(f"SELECT count(*)::bigint FROM public.{table_name} t WHERE {predicate_sql}")
-                current_prunable = int(cur.fetchone()[0])
-                if current_prunable != expected_delete_rows:
+                current_fp = _compute_prunable_pk_fingerprint(cur, table_name=table_name, predicate_sql=predicate_sql)
+                if current_fp != expected_pk_fingerprint or current_fp["row_count"] != expected_delete_rows:
                     raise RuntimeError(
-                        f"Prunable row count drifted between archive and delete on {table_name}: "
-                        f"archived={expected_delete_rows} current={current_prunable}"
+                        f"Prunable PK-set fingerprint drifted between archive and delete on {table_name}: "
+                        f"archived={expected_pk_fingerprint} current={current_fp}"
                     )
                 cur.execute(f"ALTER TABLE public.{table_name} DISABLE TRIGGER {trigger_name}")
                 cleared_cleaning_runs = 0
@@ -664,6 +747,7 @@ def run_version_compaction(
     min_free_headroom_bytes: int = int(1.5 * 1024**3),
     chunk_rows: int = 5000,
     run_id: str | None = None,
+    writer_roles_by_db: dict[str, tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """Run ADR-0011 dry-run or serial single-table archival + compaction on dom/evd version tables."""
     if chunk_rows < 1 or chunk_rows > 50000:
@@ -689,6 +773,13 @@ def run_version_compaction(
     table_reports: list[dict[str, Any]] = []
     dom_specs = [s for s in selected_specs if s[0] == "dom"]
     evd_specs = [s for s in selected_specs if s[0] == "evd"]
+    eff_writer_roles = writer_roles_by_db if writer_roles_by_db is not None else _DEFAULT_WRITER_ROLES_BY_DB
+
+    if execute:
+        for dsn, check_db in ((dom_owner_dsn, "dom"), (evd_owner_dsn, "evd")):
+            if (check_db == "dom" and dom_specs) or (check_db == "evd" and evd_specs):
+                with psycopg.connect(dsn, autocommit=True) as wconn, wconn.cursor() as wcur:
+                    _assert_no_active_writers(wcur, db_name=check_db, writer_roles=eff_writer_roles.get(check_db, ()))
 
     if not execute:
         with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
@@ -765,6 +856,8 @@ def run_version_compaction(
                 predicate_sql=pred,
                 setup_keep_fn=_populate_dom_keep_temp_table,
                 expected_delete_rows=int(manifest["total_rows"]),
+                expected_pk_fingerprint=manifest["pk_fingerprint"],
+                writer_roles=eff_writer_roles.get("dom", ()),
                 est_live_bytes=int(plan["estimated_live_bytes"]),
                 disk_path=disk_path,
                 min_headroom_bytes=min_free_headroom_bytes,
@@ -833,6 +926,8 @@ def run_version_compaction(
                     predicate_sql=pred,
                     setup_keep_fn=_setup_evd_keep,
                     expected_delete_rows=int(manifest["total_rows"]),
+                    expected_pk_fingerprint=manifest["pk_fingerprint"],
+                    writer_roles=eff_writer_roles.get("evd", ()),
                     est_live_bytes=int(plan["estimated_live_bytes"]),
                     disk_path=disk_path,
                     min_headroom_bytes=min_free_headroom_bytes,

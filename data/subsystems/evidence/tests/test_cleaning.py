@@ -2585,3 +2585,67 @@ def test_c1_reextract_rule_upgrades_skips_unchanged_and_supports_notice_types(cl
     assert clean_cli.main(["--reextract-rules", "--force-all", "--notice-types", "award,contract"]) == 0
     assert captured == [(False, ["award", "contract"])]
 
+
+def test_reextract_advisory_lock_skips_concurrently_locked_snapshot(cleaning_env):
+    """P0-3: pg_try_advisory_xact_lock skips concurrently locked snapshots in both reextract paths cleanly."""
+    from miaoqia.evidence.application.cleaning import reextract_legacy_snapshots, reextract_rule_upgrades
+
+    database, store, pipeline, dsns = cleaning_env
+    obs_ts = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    art = Artifact(
+        source_id="bfjsjt-tender",
+        source_key="k-lock-test",
+        media_type="text/html",
+        raw=(
+            "<html><body><h1>并发锁测试项目招标公告</h1>"
+            "<p>招标编号：AH-LOCK-2026</p>"
+            "<p>需求单位：合肥市某单位</p>"
+            "<p>预算金额：100万元</p>"
+            "</body></html>"
+        ).encode("utf-8"),
+        rights_tags=("public-official-review",),
+        observed_at=obs_ts,
+        source_url="https://zb.bfjsjt.com/detail/lock-test",
+    )
+    snap = _ingest(database, pipeline, art)
+    sid = snap.snapshot_ref
+    with psycopg.connect(dsns["app"]) as ac:
+        orig_rev_id, cur_ext = ac.execute(
+            "SELECT id, extractor FROM evd_extraction_revisions WHERE snapshot_id = %s",
+            (sid,),
+        ).fetchone()
+        revs_before = 1
+    old_ext = cur_ext.split("@", 1)[0] + "@0.0.1-prev"
+    with psycopg.connect(dsns["owner"]) as oc:
+        oc.execute("ALTER TABLE evd_extraction_revisions DISABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.execute("UPDATE evd_extraction_revisions SET extractor = %s WHERE id = %s", (old_ext, orig_rev_id))
+        oc.execute("ALTER TABLE evd_extraction_revisions ENABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.commit()
+
+    # Hold session-level advisory lock with the exact (hashtext('evd:reextract'), hashtext(sid)) key pair
+    with psycopg.connect(dsns["app"], autocommit=True) as locker:
+        locker.execute("SELECT pg_advisory_lock(hashtext('evd:reextract'), hashtext(%s))", (sid,))
+        try:
+            leg = reextract_legacy_snapshots(database, store, pipeline, {}, snapshot_ids=[sid], limit=10)
+            assert leg.errors == 0
+            assert leg.new_revisions == 0
+            assert leg.skipped >= 1
+
+            rul = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], only_if_changed=False, limit=10)
+            assert rul.scanned == 1
+            assert rul.errors == 0
+            assert rul.new_revisions == 0
+            assert rul.skipped >= 1
+        finally:
+            locker.execute("SELECT pg_advisory_unlock(hashtext('evd:reextract'), hashtext(%s))", (sid,))
+
+    with psycopg.connect(dsns["app"]) as ac:
+        revs_during = ac.execute("SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = %s", (sid,)).fetchone()[0]
+        assert revs_during == revs_before
+
+    # After unlock, reextract proceeds normally and writes new revision
+    rul_ok = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], only_if_changed=False, limit=10)
+    assert rul_ok.scanned == 1 and rul_ok.reextracted == 1 and rul_ok.new_revisions == 1 and rul_ok.errors == 0 and rul_ok.skipped == 0
+
+
+

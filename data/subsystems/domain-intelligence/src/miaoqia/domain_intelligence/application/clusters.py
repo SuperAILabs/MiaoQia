@@ -318,6 +318,49 @@ def _extract_multi_winner_table_sig(fact: dict) -> frozenset[tuple[str, str]] | 
     return frozenset(pairs) if len(pairs) >= 2 else None
 
 
+def _sync_award_lines_cluster_state(
+    conn: Connection,
+    *,
+    fact_id: str,
+    target_cid: str,
+    is_content_dup: bool,
+    old_cids: list[str],
+    acquire_locks: bool = True,
+) -> None:
+    """Keep dom_award_lines / dom_award_brand_lines aligned after cluster assignment, split, or dedup flip."""
+    if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is None:
+        return
+    from .award_lines import recompute_cluster_award_lines
+
+    conn.execute(
+        text("""
+            UPDATE dom_award_lines
+            SET cluster_id = :target,
+                is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END,
+                updated_at = now()
+            WHERE fact_id = :fid
+              AND (cluster_id IS DISTINCT FROM :target OR (NOT is_content_dup AND :dup))
+        """),
+        {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
+    )
+    if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+        conn.execute(
+            text("""
+                UPDATE dom_award_brand_lines
+                SET cluster_id = :target,
+                    is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END,
+                    updated_at = now()
+                WHERE fact_id = :fid
+                  AND (cluster_id IS DISTINCT FROM :target OR (NOT is_content_dup AND :dup))
+            """),
+            {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
+        )
+    recompute_cluster_award_lines(conn, target_cid, acquire_locks=acquire_locks)
+    for ocid in sorted({c for c in old_cids if c and c != target_cid}):
+        if conn.execute(text("SELECT 1 FROM dom_project_clusters WHERE cluster_id = :c"), {"c": ocid}).first():
+            recompute_cluster_award_lines(conn, ocid, acquire_locks=acquire_locks)
+
+
 def cluster_notice(
     conn: Connection,
     fact: dict,
@@ -326,10 +369,18 @@ def cluster_notice(
     project_id: str | None = None,
     effective_pub_at: datetime | None = None,
     published_at_source: str = "observed_fallback",
+    acquire_locks: bool = True,
 ) -> dict:
     """Persistently assign/merge a materialized notice into dom_project_clusters."""
     if not _cluster_tables_ready(conn):
-        return {"cluster_id": None, "is_content_dup": False}
+        return {
+            "cluster_id": None,
+            "is_content_dup": False,
+            "previous_cluster_id": None,
+            "was_content_dup": False,
+            "rep_changed": False,
+            "merged_from_clusters": [],
+        }
 
     fact_id = fact["id"]
     is_pure_public = (
@@ -337,12 +388,15 @@ def cluster_notice(
         and sorted(fact.get("rights_tags") or ()) == [f"public:{source_id}"]
     )
     if not is_pure_public:
-        prev_cid = conn.execute(
-            text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :fid"),
+        prev_row = conn.execute(
+            text("SELECT cluster_id, is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
             {"fid": fact_id},
-        ).scalar_one_or_none()
+        ).first()
+        prev_cid = prev_row[0] if prev_row is not None else None
+        prev_was_dup = bool(prev_row[1]) if prev_row is not None else False
         if prev_cid:
-            _advisory_lock_keys(conn, "pcl:", [prev_cid])
+            if acquire_locks:
+                _advisory_lock_keys(conn, "pcl:", [prev_cid])
             conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = :fid"), {"fid": fact_id})
             conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = :fid"), {"fid": fact_id})
             _recompute_or_delete_cluster(conn, prev_cid)
@@ -351,8 +405,15 @@ def cluster_notice(
                 conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
                 if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
                     conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
-                recompute_cluster_award_lines(conn, prev_cid)
-        return {"cluster_id": None, "is_content_dup": False}
+                recompute_cluster_award_lines(conn, prev_cid, acquire_locks=acquire_locks)
+        return {
+            "cluster_id": None,
+            "is_content_dup": False,
+            "previous_cluster_id": prev_cid,
+            "was_content_dup": prev_was_dup,
+            "rep_changed": False,
+            "merged_from_clusters": [],
+        }
 
     if project_id is None or effective_pub_at is None:
         cur_row = conn.execute(
@@ -410,7 +471,8 @@ def cluster_notice(
         match_lock_keys.append(f"title:{rec['scope']}:{rec['orig_ref_title']}")
     if rec["project_id"]:
         match_lock_keys.append(f"pp:{rec['project_id']}")
-    _advisory_lock_keys(conn, "pcl-key:", match_lock_keys)
+    if acquire_locks:
+        _advisory_lock_keys(conn, "pcl-key:", match_lock_keys)
 
     candidates = _load_candidates(conn, rec)
     matched: list[tuple[dict, tuple[int, str, float]]] = []
@@ -585,7 +647,7 @@ def cluster_notice(
         rec["is_content_dup"] = True
         rec["content_dup_of"] = primary["fact_id"]
 
-    conn.execute(
+    key_upsert_res = conn.execute(
         text("""
             INSERT INTO dom_notice_canonical_keys (
                 fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope,
@@ -638,19 +700,50 @@ def cluster_notice(
                 orig_ref_title = EXCLUDED.orig_ref_title,
                 project_id = COALESCE(EXCLUDED.project_id, dom_notice_canonical_keys.project_id),
                 updated_at = now()
+            WHERE
+                dom_notice_canonical_keys.fact_version IS DISTINCT FROM EXCLUDED.fact_version
+                OR dom_notice_canonical_keys.source_tier IS DISTINCT FROM EXCLUDED.source_tier
+                OR dom_notice_canonical_keys.notice_type IS DISTINCT FROM EXCLUDED.notice_type
+                OR dom_notice_canonical_keys.stage_bucket IS DISTINCT FROM EXCLUDED.stage_bucket
+                OR dom_notice_canonical_keys.scope IS DISTINCT FROM EXCLUDED.scope
+                OR dom_notice_canonical_keys.region_code IS DISTINCT FROM EXCLUDED.region_code
+                OR dom_notice_canonical_keys.province_prefix IS DISTINCT FROM EXCLUDED.province_prefix
+                OR dom_notice_canonical_keys.code_norm IS DISTINCT FROM EXCLUDED.code_norm
+                OR dom_notice_canonical_keys.code_base_norm IS DISTINCT FROM EXCLUDED.code_base_norm
+                OR dom_notice_canonical_keys.subproject_token IS DISTINCT FROM EXCLUDED.subproject_token
+                OR dom_notice_canonical_keys.code_high_entropy IS DISTINCT FROM EXCLUDED.code_high_entropy
+                OR dom_notice_canonical_keys.buyer_equiv_key IS DISTINCT FROM EXCLUDED.buyer_equiv_key
+                OR dom_notice_canonical_keys.buyer_name_norm IS DISTINCT FROM EXCLUDED.buyer_name_norm
+                OR dom_notice_canonical_keys.core_title_norm IS DISTINCT FROM EXCLUDED.core_title_norm
+                OR dom_notice_canonical_keys.title_stem_len IS DISTINCT FROM EXCLUDED.title_stem_len
+                OR dom_notice_canonical_keys.body_sha256 IS DISTINCT FROM EXCLUDED.body_sha256
+                OR dom_notice_canonical_keys.body_simhash IS DISTINCT FROM EXCLUDED.body_simhash
+                OR (NOT dom_notice_canonical_keys.is_content_dup AND EXCLUDED.is_content_dup)
+                OR (dom_notice_canonical_keys.content_dup_of IS NULL AND EXCLUDED.content_dup_of IS NOT NULL)
+                OR dom_notice_canonical_keys.completeness_score IS DISTINCT FROM EXCLUDED.completeness_score
+                OR dom_notice_canonical_keys.effective_pub_at IS DISTINCT FROM EXCLUDED.effective_pub_at
+                OR dom_notice_canonical_keys.has_amount IS DISTINCT FROM EXCLUDED.has_amount
+                OR dom_notice_canonical_keys.has_budget IS DISTINCT FROM EXCLUDED.has_budget
+                OR dom_notice_canonical_keys.has_award IS DISTINCT FROM EXCLUDED.has_award
+                OR dom_notice_canonical_keys.orig_ref_code IS DISTINCT FROM EXCLUDED.orig_ref_code
+                OR dom_notice_canonical_keys.orig_ref_title IS DISTINCT FROM EXCLUDED.orig_ref_title
+                OR (EXCLUDED.project_id IS NOT NULL AND dom_notice_canonical_keys.project_id IS DISTINCT FROM EXCLUDED.project_id)
         """),
         rec,
     )
+    key_changed = bool(key_upsert_res.rowcount)
     persisted_dup = conn.execute(
         text("SELECT is_content_dup FROM dom_notice_canonical_keys WHERE fact_id = :fid"),
         {"fid": fact_id},
     ).scalar_one()
     rec["is_content_dup"] = bool(persisted_dup)
 
-    existing_self = conn.execute(
-        text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :fid"),
+    existing_member = conn.execute(
+        text("SELECT cluster_id, is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
         {"fid": fact_id},
-    ).scalar_one_or_none()
+    ).first()
+    existing_self = existing_member[0] if existing_member is not None else None
+    existing_was_dup = bool(existing_member[1]) if existing_member is not None else False
 
     # Best match per cluster_id
     by_cluster: dict[str, tuple[int, str, float, dict]] = {}
@@ -666,57 +759,58 @@ def cluster_notice(
     max_locked_hash: int | None = None
     probe_fids = list({fact_id, *(c["fact_id"] for c, _ in matched)})
 
-    for _ in range(4):
-        needed_cids = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
-        new_cids = sorted(set(needed_cids) - locked_cids)
-        if not new_cids:
-            break
-        hash_rows = conn.execute(
-            text("""
-                SELECT k, hashtext('pcl:' || k) AS h
-                FROM unnest(CAST(:ks AS text[])) AS k
-                ORDER BY h
-            """),
-            {"ks": new_cids},
-        ).all()
-        min_new_h = min(r.h for r in hash_rows)
-        if max_locked_hash is None or min_new_h > max_locked_hash:
-            new_max = _advisory_lock_keys(conn, "pcl:", new_cids)
-            locked_cids.update(new_cids)
-            if new_max is not None:
-                max_locked_hash = new_max if max_locked_hash is None else max(max_locked_hash, new_max)
-        else:
-            # Non-blocking try-lock avoids AB-BA hash order inversion across concurrent cluster merges
-            for r in hash_rows:
-                acquired = bool(conn.execute(text("SELECT pg_try_advisory_xact_lock(:h)"), {"h": r.h}).scalar_one())
-                if acquired:
-                    locked_cids.add(r.k)
-                    max_locked_hash = max(max_locked_hash, r.h)
-                elif r.k in by_cluster:
-                    by_cluster.pop(r.k, None)
+    if acquire_locks:
+        for _ in range(4):
+            needed_cids = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
+            new_cids = sorted(set(needed_cids) - locked_cids)
+            if not new_cids:
+                break
+            hash_rows = conn.execute(
+                text("""
+                    SELECT k, hashtext('pcl:' || k) AS h
+                    FROM unnest(CAST(:ks AS text[])) AS k
+                    ORDER BY h
+                """),
+                {"ks": new_cids},
+            ).all()
+            min_new_h = min(r.h for r in hash_rows)
+            if max_locked_hash is None or min_new_h > max_locked_hash:
+                new_max = _advisory_lock_keys(conn, "pcl:", new_cids)
+                locked_cids.update(new_cids)
+                if new_max is not None:
+                    max_locked_hash = new_max if max_locked_hash is None else max(max_locked_hash, new_max)
+            else:
+                # Non-blocking try-lock avoids AB-BA hash order inversion across concurrent cluster merges
+                for r in hash_rows:
+                    acquired = bool(conn.execute(text("SELECT pg_try_advisory_xact_lock(:h)"), {"h": r.h}).scalar_one())
+                    if acquired:
+                        locked_cids.add(r.k)
+                        max_locked_hash = max(max_locked_hash, r.h)
+                    elif r.k in by_cluster:
+                        by_cluster.pop(r.k, None)
 
-        # Re-query current cluster_ids under held advisory locks to reflect concurrent merges
-        fresh_cluster_by_fid = {
-            r["fact_id"]: r["cluster_id"]
-            for r in conn.execute(
-                text("SELECT fact_id, cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
-                {"fids": probe_fids},
-            ).mappings().all()
-        }
-        existing_self = fresh_cluster_by_fid.get(fact_id)
-        by_cluster = {}
-        for cand, ev in matched:
-            cid = fresh_cluster_by_fid.get(cand["fact_id"])
-            if not cid:
-                continue
-            prev_best = by_cluster.get(cid)
-            if prev_best is None or (ev[0], -ev[2]) < (prev_best[0], -prev_best[2]):
-                by_cluster[cid] = (ev[0], ev[1], ev[2], cand)
+            # Re-query current cluster_ids under held advisory locks to reflect concurrent merges
+            fresh_cluster_by_fid = {
+                r["fact_id"]: r["cluster_id"]
+                for r in conn.execute(
+                    text("SELECT fact_id, cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                    {"fids": probe_fids},
+                ).mappings().all()
+            }
+            existing_self = fresh_cluster_by_fid.get(fact_id)
+            by_cluster = {}
+            for cand, ev in matched:
+                cid = fresh_cluster_by_fid.get(cand["fact_id"])
+                if not cid:
+                    continue
+                prev_best = by_cluster.get(cid)
+                if prev_best is None or (ev[0], -ev[2]) < (prev_best[0], -prev_best[2]):
+                    by_cluster[cid] = (ev[0], ev[1], ev[2], cand)
 
-    if any(cid not in locked_cids for cid in by_cluster):
-        for cid in list(by_cluster):
-            if cid not in locked_cids:
-                by_cluster.pop(cid, None)
+        if any(cid not in locked_cids for cid in by_cluster):
+            for cid in list(by_cluster):
+                if cid not in locked_cids:
+                    by_cluster.pop(cid, None)
 
     all_cids_cand = sorted(set(by_cluster) | ({existing_self} if existing_self else set()))
     cluster_scopes: dict[str, set[str]] = {}
@@ -851,6 +945,14 @@ def cluster_notice(
             match_rule="seed",
             details={"scope": rec["scope"], "code_norm": rec["code_norm"]},
         )
+        _sync_award_lines_cluster_state(
+            conn,
+            fact_id=fact_id,
+            target_cid=cluster_id,
+            is_content_dup=rec["is_content_dup"],
+            old_cids=[detached_from_self or "", existing_self or ""],
+            acquire_locks=acquire_locks,
+        )
         return {
             "cluster_id": cluster_id,
             "match_tier": 0,
@@ -858,6 +960,10 @@ def cluster_notice(
             "is_content_dup": rec["is_content_dup"],
             "rep_fact_id": elected["rep_fact_id"],
             "member_count": 1,
+            "previous_cluster_id": detached_from_self or existing_self,
+            "was_content_dup": existing_was_dup,
+            "rep_changed": True,
+            "merged_from_clusters": [],
         }
 
     # Choose primary target cluster (lexicographically smallest surviving matched cluster, or existing_self)
@@ -889,6 +995,15 @@ def cluster_notice(
                 """),
                 {"dup": rec["is_content_dup"], "fid": fact_id},
             )
+            if existing_was_dup != rec["is_content_dup"]:
+                _sync_award_lines_cluster_state(
+                    conn,
+                    fact_id=fact_id,
+                    target_cid=existing_self,
+                    is_content_dup=rec["is_content_dup"],
+                    old_cids=[detached_from_self or ""],
+                    acquire_locks=acquire_locks,
+                )
             self_row = cluster_rows[existing_self]
             return {
                 "cluster_id": existing_self,
@@ -897,6 +1012,10 @@ def cluster_notice(
                 "is_content_dup": rec["is_content_dup"],
                 "rep_fact_id": self_row["rep_fact_id"],
                 "member_count": int(self_row["member_count"]),
+                "previous_cluster_id": existing_self,
+                "was_content_dup": existing_was_dup,
+                "rep_changed": False,
+                "merged_from_clusters": [],
             }
         # Isolate into a fresh cluster instead of creating a mega-cluster
         new_cid = ids.new("pcl")
@@ -926,6 +1045,14 @@ def cluster_notice(
             """),
             {"cid": new_cid, "fid": fact_id, "sid": source_id, "dup": rec["is_content_dup"]},
         )
+        _sync_award_lines_cluster_state(
+            conn,
+            fact_id=fact_id,
+            target_cid=new_cid,
+            is_content_dup=rec["is_content_dup"],
+            old_cids=[detached_from_self or "", existing_self or ""],
+            acquire_locks=acquire_locks,
+        )
         return {
             "cluster_id": new_cid,
             "match_tier": 0,
@@ -933,6 +1060,10 @@ def cluster_notice(
             "is_content_dup": rec["is_content_dup"],
             "rep_fact_id": elected["rep_fact_id"],
             "member_count": 1,
+            "previous_cluster_id": detached_from_self or existing_self,
+            "was_content_dup": existing_was_dup,
+            "rep_changed": True,
+            "merged_from_clusters": [],
         }
 
     # Transitive merges of any other matched clusters into target_cid
@@ -947,6 +1078,7 @@ def cluster_notice(
     if rec_he_code:
         target_he_codes.add(rec_he_code)
     merged_away: set[str] = set()
+    merged_details: list[dict] = []
     blocked_existing_self = False
 
     for other_cid in all_cids:
@@ -1012,6 +1144,19 @@ def cluster_notice(
                 )
         conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})
         merged_away.add(other_cid)
+        merged_details.append(
+            {
+                "target_cluster_id": target_cid,
+                "merged_from_cluster_id": other_cid,
+                "match_rule": rule_other,
+                "match_tier": int(tier_other),
+                "trigger_fact_id": fact_id,
+                "target_rep_fact_id": target_row["rep_fact_id"],
+                "merged_from_rep_fact_id": other_row["rep_fact_id"],
+                "target_member_count_before": int(target_row["member_count"]),
+                "merged_from_member_count_before": int(other_row["member_count"]),
+            }
+        )
         running_count = combined_count
         target_has_he = pair_he
         target_scopes |= other_scopes
@@ -1029,6 +1174,7 @@ def cluster_notice(
         )
 
     if blocked_existing_self and existing_self is not None and existing_self in cluster_rows:
+        old_self_rep = cluster_rows[existing_self]["rep_fact_id"]
         conn.execute(
             text("""
                 UPDATE dom_project_cluster_members
@@ -1038,13 +1184,47 @@ def cluster_notice(
             {"dup": rec["is_content_dup"], "fid": fact_id},
         )
         recomputed = _recompute_or_delete_cluster(conn, existing_self)
+        new_self_rep = recomputed["rep_fact_id"] if recomputed else None
+        if existing_was_dup != rec["is_content_dup"] or old_self_rep != new_self_rep:
+            _sync_award_lines_cluster_state(
+                conn,
+                fact_id=fact_id,
+                target_cid=existing_self,
+                is_content_dup=rec["is_content_dup"],
+                old_cids=[detached_from_self or ""],
+                acquire_locks=acquire_locks,
+            )
         return {
             "cluster_id": existing_self,
             "match_tier": 0,
             "match_rule": "circuit_breaker_blocked",
             "is_content_dup": rec["is_content_dup"],
-            "rep_fact_id": recomputed["rep_fact_id"] if recomputed else None,
+            "rep_fact_id": new_self_rep,
             "member_count": recomputed["member_count"] if recomputed else 0,
+            "previous_cluster_id": existing_self,
+            "was_content_dup": existing_was_dup,
+            "rep_changed": (old_self_rep != new_self_rep),
+            "merged_from_clusters": merged_details,
+        }
+
+    if (
+        existing_self == target_cid
+        and not merged_away
+        and not key_changed
+        and target_row.get("rep_fact_id") is not None
+        and (not rec["is_content_dup"] or existing_was_dup)
+    ):
+        return {
+            "cluster_id": target_cid,
+            "match_tier": target_tier,
+            "match_rule": target_rule,
+            "is_content_dup": existing_was_dup,
+            "rep_fact_id": target_row["rep_fact_id"],
+            "member_count": int(target_row["member_count"]),
+            "previous_cluster_id": existing_self,
+            "was_content_dup": existing_was_dup,
+            "rep_changed": False,
+            "merged_from_clusters": [],
         }
 
     if existing_self == target_cid and target_cid not in by_cluster:
@@ -1087,15 +1267,36 @@ def cluster_notice(
         )
 
     if existing_self is not None and existing_self != target_cid and existing_self not in merged_away:
-        _recompute_or_delete_cluster(conn, existing_self)
+        leftover_recomp = _recompute_or_delete_cluster(conn, existing_self)
+        if leftover_recomp is None and detached_from_self is None:
+            merged_details.append(
+                {
+                    "target_cluster_id": target_cid,
+                    "merged_from_cluster_id": existing_self,
+                    "match_rule": target_rule,
+                    "match_tier": int(target_tier),
+                    "trigger_fact_id": fact_id,
+                    "target_rep_fact_id": target_row["rep_fact_id"],
+                    "merged_from_rep_fact_id": fact_id,
+                    "target_member_count_before": int(target_row["member_count"]),
+                    "merged_from_member_count_before": 1,
+                }
+            )
 
     old_rep = target_row["rep_fact_id"]
     recomputed_target = _recompute_or_delete_cluster(conn, target_cid)
-    if merged_away and conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-        from .award_lines import recompute_cluster_award_lines
-        recompute_cluster_award_lines(conn, target_cid)
     new_rep = recomputed_target["rep_fact_id"] if recomputed_target else None
     member_cnt = recomputed_target["member_count"] if recomputed_target else 0
+    prior_cid = detached_from_self or existing_self
+    if merged_away or prior_cid != target_cid or existing_was_dup != rec["is_content_dup"] or old_rep != new_rep:
+        _sync_award_lines_cluster_state(
+            conn,
+            fact_id=fact_id,
+            target_cid=target_cid,
+            is_content_dup=rec["is_content_dup"],
+            old_cids=[detached_from_self or "", existing_self if existing_self not in merged_away else ""],
+            acquire_locks=acquire_locks,
+        )
     if existing_self is None:
         _log_cluster_event(
             conn,
@@ -1121,6 +1322,10 @@ def cluster_notice(
         "is_content_dup": rec["is_content_dup"],
         "rep_fact_id": new_rep,
         "member_count": member_cnt,
+        "previous_cluster_id": detached_from_self or existing_self,
+        "was_content_dup": existing_was_dup,
+        "rep_changed": (old_rep != new_rep),
+        "merged_from_clusters": merged_details,
     }
 
 
@@ -1299,6 +1504,100 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
     }
 
 
+def _emit_fact_upserted_outbox(conn: Connection, fact_ids: list[str] | tuple[str, ...]) -> int:
+    """Append domain.fact.upserted.v1 events inside the active transaction for cluster re-projection."""
+    uniq = sorted({fid for fid in fact_ids if isinstance(fid, str) and fid})
+    if not uniq or conn.execute(text("SELECT to_regclass('public.kernel_outbox')")).scalar_one() is None:
+        return 0
+    from miaoqia.kernel import outbox, payloads
+    from ..api import FACT_UPSERTED
+    from . import facts as _facts_mod
+
+    rows = conn.execute(
+        text("""
+            SELECT f.id, f.info_domain, f.object_type, f.current_version,
+                   v.schema_version, v.snapshot_ref, v.revision_ref, v.changed_fields, v.rights_tags
+            FROM dom_facts f
+            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+            WHERE f.id = ANY(:fids)
+            ORDER BY f.id COLLATE "C"
+        """),
+        {"fids": uniq},
+    ).mappings().all()
+    validator = payloads.validator(FACT_UPSERTED, {})
+    emitted = 0
+    for row in rows:
+        fid = row["id"]
+        data = {
+            "info_domain": row["info_domain"],
+            "fact_id": fid,
+            "changed_fields": list(row["changed_fields"]),
+            "rights_tags": list(row["rights_tags"]),
+            "snapshot_ref": row["snapshot_ref"],
+            "revision_ref": row["revision_ref"],
+            "object_type": row["object_type"],
+            "fact_version": int(row["current_version"]),
+            "schema_version": row["schema_version"],
+        }
+        validator.validate(data)
+        _facts_mod.writer.append(conn, outbox.Event(type=FACT_UPSERTED, subject=fid, partition_key=fid, data=data))
+        emitted += 1
+    return emitted
+
+
+def _enrich_merged_pair_samples(conn: Connection, raw_pairs: list[dict]) -> list[dict]:
+    """Attach notice metadata (title, project_code, buyer_name, source_id) to merged cluster samples."""
+    if not raw_pairs:
+        return []
+    fids = sorted({
+        fid
+        for pair in raw_pairs
+        for fid in (
+            pair.get("target_rep_fact_id"),
+            pair.get("merged_from_rep_fact_id"),
+            pair.get("trigger_fact_id"),
+        )
+        if isinstance(fid, str) and fid
+    })
+    meta_by_fid: dict[str, dict] = {}
+    if fids and conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
+        rows = conn.execute(
+            text("""
+                SELECT fact_id, source_id, notice_type, title, project_code, buyer_name
+                FROM dom_proc_notices_current
+                WHERE fact_id = ANY(:fids)
+            """),
+            {"fids": fids},
+        ).mappings().all()
+        for r in rows:
+            meta_by_fid[r["fact_id"]] = {
+                "fact_id": r["fact_id"],
+                "source_id": r["source_id"],
+                "notice_type": r["notice_type"],
+                "title": r["title"],
+                "project_code": r["project_code"],
+                "buyer_name": r["buyer_name"],
+            }
+    enriched: list[dict] = []
+    for pair in raw_pairs:
+        t_fid = pair.get("target_rep_fact_id") or pair.get("trigger_fact_id")
+        m_fid = pair.get("merged_from_rep_fact_id")
+        enriched.append(
+            {
+                "target_cluster_id": pair["target_cluster_id"],
+                "merged_from_cluster_id": pair["merged_from_cluster_id"],
+                "match_rule": pair["match_rule"],
+                "match_tier": pair["match_tier"],
+                "trigger_fact_id": pair["trigger_fact_id"],
+                "target_member_count_before": pair["target_member_count_before"],
+                "merged_from_member_count_before": pair["merged_from_member_count_before"],
+                "target_sample": meta_by_fid.get(t_fid) if t_fid else None,
+                "merged_from_sample": meta_by_fid.get(m_fid) if m_fid else None,
+            }
+        )
+    return enriched
+
+
 def backfill_clusters(
     database,
     *,
@@ -1318,10 +1617,15 @@ def backfill_clusters(
     scanned = 0
     clustered = 0
     content_dups = 0
+    merges_recorded = 0
+    outbox_events_emitted = 0
     cursor = after
+    raw_merge_samples: list[dict] = []
+    all_affected_cids: set[str] = set()
+    direct_changed_fids: set[str] = set()
 
-    def _run_batch(conn: Connection, lim: int) -> int:
-        nonlocal scanned, clustered, content_dups, cursor
+    def _run_batch(conn: Connection, lim: int, *, emit_outbox: bool, acquire_locks: bool) -> int:
+        nonlocal scanned, clustered, content_dups, merges_recorded, outbox_events_emitted, cursor
         conn.execute(text("SET LOCAL work_mem = '16MB'"))
         rows = conn.execute(
             text("""
@@ -1340,6 +1644,8 @@ def backfill_clusters(
         ).all()
         if not rows:
             return 0
+        batch_sync_cids: set[str] = set()
+        batch_direct_fids: set[str] = set()
         for r in rows:
             out = cluster_notice(
                 conn,
@@ -1348,25 +1654,83 @@ def backfill_clusters(
                 project_id=r.project_id,
                 effective_pub_at=r.published_at,
                 published_at_source=r.published_at_source or "observed_fallback",
+                acquire_locks=acquire_locks,
             )
             clustered += 1
             if out.get("is_content_dup"):
                 content_dups += 1
+            merges = out.get("merged_from_clusters") or []
+            if merges:
+                merges_recorded += len(merges)
+                for m in merges:
+                    if len(raw_merge_samples) < 20:
+                        raw_merge_samples.append(m)
+            prev_cid = out.get("previous_cluster_id")
+            new_cid = out.get("cluster_id")
+            rep_changed = bool(out.get("rep_changed"))
+            dup_changed = bool(out.get("was_content_dup")) != bool(out.get("is_content_dup"))
+            if prev_cid != new_cid or merges or rep_changed or dup_changed:
+                if new_cid:
+                    batch_sync_cids.add(new_cid)
+                    all_affected_cids.add(new_cid)
+                else:
+                    batch_direct_fids.add(r.id)
+                    direct_changed_fids.add(r.id)
+                merged_away_cids = {m["merged_from_cluster_id"] for m in merges}
+                if prev_cid and prev_cid != new_cid and prev_cid not in merged_away_cids:
+                    batch_sync_cids.add(prev_cid)
+                    all_affected_cids.add(prev_cid)
+        if emit_outbox and (batch_sync_cids or batch_direct_fids):
+            emit_fids = set(batch_direct_fids)
+            if batch_sync_cids:
+                rep_rows = conn.execute(
+                    text("""
+                        SELECT COALESCE(
+                            c.rep_fact_id,
+                            (SELECT min(m.fact_id) FROM dom_project_cluster_members m WHERE m.cluster_id = c.cluster_id)
+                        ) AS sync_fid
+                        FROM dom_project_clusters c
+                        WHERE c.cluster_id = ANY(:cids)
+                    """),
+                    {"cids": sorted(batch_sync_cids)},
+                ).scalars().all()
+                for sf in rep_rows:
+                    if sf:
+                        emit_fids.add(sf)
+            outbox_events_emitted += _emit_fact_upserted_outbox(conn, sorted(emit_fids))
         scanned += len(rows)
         cursor = rows[-1].id
         return len(rows)
+
+    def _count_affected_notices(conn: Connection) -> int:
+        affected: set[str] = set(direct_changed_fids)
+        if all_affected_cids:
+            m_fids = conn.execute(
+                text("SELECT fact_id FROM dom_project_cluster_members WHERE cluster_id = ANY(:cids)"),
+                {"cids": sorted(all_affected_cids)},
+            ).scalars().all()
+            affected.update(m_fids)
+        return len(affected)
 
     if dry_run:
         class _DryRunRollback(Exception):
             pass
 
+        clusters_before = 0
+        clusters_after = 0
+        affected_notices_count = 0
+        merged_pair_samples: list[dict] = []
         summary: dict = {}
         try:
             with database.tx() as conn:
+                clusters_before = int(conn.execute(text("SELECT count(*)::int FROM dom_project_clusters")).scalar_one())
                 while limit == 0 or scanned < limit:
                     fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
-                    if _run_batch(conn, fetch) == 0:
+                    if _run_batch(conn, fetch, emit_outbox=False, acquire_locks=False) == 0:
                         break
+                clusters_after = int(conn.execute(text("SELECT count(*)::int FROM dom_project_clusters")).scalar_one())
+                affected_notices_count = _count_affected_notices(conn)
+                merged_pair_samples = _enrich_merged_pair_samples(conn, raw_merge_samples)
                 summary = _collect_cluster_summary(conn, top_n=20)
                 raise _DryRunRollback()
         except _DryRunRollback:
@@ -1376,18 +1740,33 @@ def backfill_clusters(
             "scanned": scanned,
             "clustered": clustered,
             "batch_content_dups": content_dups,
+            "clusters_before": clusters_before,
+            "clusters_after": clusters_after,
+            "net_clusters_merged": clusters_before - clusters_after,
+            "merges_recorded": merges_recorded,
+            "affected_notices_count": affected_notices_count,
+            "outbox_events_emitted": 0,
+            "merged_pair_samples": merged_pair_samples,
             "last_notice_id": cursor,
             **summary,
         }
 
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        clusters_before = int(conn.execute(text("SELECT count(*)::int FROM dom_project_clusters")).scalar_one())
+
     while limit == 0 or scanned < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
         with database.tx() as conn:
-            got = _run_batch(conn, fetch)
+            got = _run_batch(conn, fetch, emit_outbox=True, acquire_locks=True)
         if got == 0:
             break
 
     with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        clusters_after = int(conn.execute(text("SELECT count(*)::int FROM dom_project_clusters")).scalar_one())
+        affected_notices_count = _count_affected_notices(conn)
+        merged_pair_samples = _enrich_merged_pair_samples(conn, raw_merge_samples)
         summary = _collect_cluster_summary(conn, top_n=20)
 
     return {
@@ -1395,6 +1774,13 @@ def backfill_clusters(
         "scanned": scanned,
         "clustered": clustered,
         "batch_content_dups": content_dups,
+        "clusters_before": clusters_before,
+        "clusters_after": clusters_after,
+        "net_clusters_merged": clusters_before - clusters_after,
+        "merges_recorded": merges_recorded,
+        "affected_notices_count": affected_notices_count,
+        "outbox_events_emitted": outbox_events_emitted,
+        "merged_pair_samples": merged_pair_samples,
         "last_notice_id": cursor,
         **summary,
     }

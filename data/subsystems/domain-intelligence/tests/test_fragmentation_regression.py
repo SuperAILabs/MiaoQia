@@ -56,6 +56,13 @@ CASES: tuple[dict, ...] = (
         "uscc": "11341500003152194D",
     },
     {
+        # Exact 5-sublot / 15-active-row ledger across the 8 fixture notices (24 raw consortium rows):
+        #   1) 南侧厂区 (Notice 0 mirrored by Notice 6): 4 consortium members = 2,372,233,664.26 CNY (4 deduped rows)
+        #   2) 广州大道—科韵路区间 (Notice 1 mirrored by Notice 3): 2 consortium members = 1,833,491,346.01 CNY (2 deduped rows)
+        #   3) 东圃—化龙区间 (Notice 2 mirrored by Notice 4): 3 consortium members = 1,507,772,963.13 CNY (3 deduped rows)
+        #   4) 北侧厂区 (Notice 5): 4 consortium members = 3,157,390,843.78 CNY
+        #   5) 临时用电 (Notice 7): 2 consortium members = 49,474,442.07 CNY
+        #   Total active rows = 4 + 2 + 3 + 4 + 2 = 15 rows = 8,920,363,259.25 CNY.
         "group": "guangzhou_jingshui_epc",
         "expected_notices": 8,
         "expected_active_award_sum": Decimal("8920363259.25"),

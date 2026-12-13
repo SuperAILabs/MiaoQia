@@ -309,24 +309,38 @@ def reextract_legacy_snapshots(
 
             token = otel_context.attach(tracing.context_from(root_traceparent()))
             try:
+                lock_missed = False
+                ingested = None
                 with database.tx() as conn:
-                    attachments = _load_attachments(conn, snap_id)
-                    art = Artifact(
-                        source_id=src_id,
-                        source_key=src_key,
-                        media_type=media_type,
-                        raw=raw,
-                        rights_tags=tags,
-                        observed_at=observed_at,
-                        published_on=published_on,
-                        source_url=source_url,
-                        html=html,
-                        attachments=attachments,
+                    locked = bool(
+                        conn.execute(
+                            text("SELECT pg_try_advisory_xact_lock(hashtext('evd:reextract'), hashtext(:sid))"),
+                            {"sid": snap_id},
+                        ).scalar_one()
                     )
-                    ingested = pipeline.ingest(conn, art, archived_ref=artifact_ref)
-                if ingested.snapshot_created:
-                    summary.reextracted += 1
-                summary.new_revisions += len(ingested.revisions)
+                    if not locked:
+                        lock_missed = True
+                    else:
+                        attachments = _load_attachments(conn, snap_id)
+                        art = Artifact(
+                            source_id=src_id,
+                            source_key=src_key,
+                            media_type=media_type,
+                            raw=raw,
+                            rights_tags=tags,
+                            observed_at=observed_at,
+                            published_on=published_on,
+                            source_url=source_url,
+                            html=html,
+                            attachments=attachments,
+                        )
+                        ingested = pipeline.ingest(conn, art, archived_ref=artifact_ref)
+                if lock_missed or ingested is None:
+                    summary.skipped += 1
+                else:
+                    if ingested.snapshot_created:
+                        summary.reextracted += 1
+                    summary.new_revisions += len(ingested.revisions)
             except Exception as exc:  # noqa: BLE001
                 log.warning("legacy reextract ingest failed snapshot=%s source=%s error=%s", snap_id, src_id, exc)
                 summary.errors += 1
@@ -496,7 +510,17 @@ def reextract_rule_upgrades(
 
                 token = otel_context.attach(tracing.context_from(root_traceparent()))
                 try:
-                    with database.tx() as conn:
+                    def _apply_locked_tx(conn) -> tuple[bool, int, int]:
+                        locked = bool(
+                            conn.execute(
+                                text("SELECT pg_try_advisory_xact_lock(hashtext('evd:reextract'), hashtext(:sid))"),
+                                {"sid": snap_id},
+                            ).scalar_one()
+                        )
+                        if not locked:
+                            return True, 0, 0
+                        created_local = 0
+                        unchanged_local = 0
                         attachments = _load_attachments(conn, snap_id)
                         art = Artifact(
                             source_id=src_id,
@@ -508,8 +532,6 @@ def reextract_rule_upgrades(
                             source_url=doc_dict.get("source_url"),
                             attachments=attachments,
                         )
-                        created_here = 0
-                        unchanged_here = 0
                         last_rule_rev_id: str | None = None
                         prior_llm_fact: dict | None = None
                         if cleaner is not None:
@@ -575,13 +597,13 @@ def reextract_rule_upgrades(
                                         """),
                                         {"sid": snap_id, "ver": pe.ref, "rev_id": prior_same_fam[0]},
                                     )
-                                    unchanged_here += 1
+                                    unchanged_local += 1
                                     continue
                             rev_id, _ = pipeline._extract(conn, doc, art, pe, persist_empty=True)
                             if rev_id is not None:
-                                created_here += 1
+                                created_local += 1
                                 last_rule_rev_id = rev_id
-                        if created_here > 0 and last_rule_rev_id is not None and prior_llm_fact is not None and cleaner is not None:
+                        if created_local > 0 and last_rule_rev_id is not None and prior_llm_fact is not None and cleaner is not None:
                             rule_row = conn.execute(
                                 text("SELECT facts, quality_status, created_at FROM evd_extraction_revisions WHERE id = :id"),
                                 {"id": last_rule_rev_id},
@@ -612,8 +634,14 @@ def reextract_rule_upgrades(
                                     created_at=overlay_ts,
                                 )
                                 if o_status == "restored" and o_rev is not None:
-                                    created_here += 1
-                    if created_here > 0:
+                                    created_local += 1
+                        return False, created_local, unchanged_local
+
+                    with database.tx() as conn:
+                        lock_missed, created_here, unchanged_here = _apply_locked_tx(conn)
+                    if lock_missed:
+                        summary.skipped += 1
+                    elif created_here > 0:
                         summary.reextracted += 1
                         summary.new_revisions += created_here
                     elif unchanged_here > 0:

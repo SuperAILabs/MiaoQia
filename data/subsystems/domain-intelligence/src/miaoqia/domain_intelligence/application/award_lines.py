@@ -138,11 +138,13 @@ def recompute_cluster_award_lines(
     cluster_id: str,
     *,
     excluded_sources: AbstractSet[str] | None = None,
+    acquire_locks: bool = True,
 ) -> int:
     """Re-evaluate intra-stage dedup, cross-stage supersession, and brand flags across one cluster in batched SQL."""
     if not cluster_id or not _award_lines_table_ready(conn):
         return 0
-    _advisory_lock_clusters(conn, [cluster_id])
+    if acquire_locks:
+        _advisory_lock_clusters(conn, [cluster_id])
     rows = conn.execute(
         text("""
             SELECT line_id, fact_id, source_id, notice_type, cluster_id, is_content_dup,

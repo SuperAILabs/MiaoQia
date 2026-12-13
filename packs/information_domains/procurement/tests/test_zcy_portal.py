@@ -284,3 +284,24 @@ def test_zcy_json_envelope_preserves_project_code_and_district_for_contract_noti
         },
     }).encode("utf-8")
     assert "914403007084678371" in anhui_ccgp_html(valid_raw)
+
+
+def test_origin_envelope_junk_regex_preserves_alphanumeric_and_filters_placeholders():
+    """P2-4: _JUNK_ENV_VAL_RE alternation must keep valid codes/names like A0/LEON/Anna while filtering null/N/A/暂无."""
+    from miaoqia_pack_procurement.documents import extract_json_envelope_rows, render_origin_envelope_table
+
+    # Valid alphanumeric project codes / buyer names containing N/A/0/n/o/e/l characters must survive
+    for keep_val in ("A0", "LEON", "Anna", "000A", "N0A0"):
+        tbl = render_origin_envelope_table([("项目编号", keep_val)])
+        assert keep_val in tbl, keep_val
+
+    for keep_code in ("A0-2026", "LEON-01", "000A-99"):
+        rows = extract_json_envelope_rows({"projectCode": keep_code, "purchaserName": "Anna医院"})
+        assert ("项目编号", keep_code) in rows
+        assert ("采购人", "Anna医院") in rows
+
+    # Placeholder / null strings must still be filtered cleanly
+    for junk_val in ("null", "NULL", "none", "N/A", "n/a", "NA", "暂无", "无", "空", "---", "0000"):
+        assert render_origin_envelope_table([("项目编号", junk_val)]) == "", junk_val
+        assert extract_json_envelope_rows({"projectCode": junk_val, "purchaserName": junk_val}) == [], junk_val
+

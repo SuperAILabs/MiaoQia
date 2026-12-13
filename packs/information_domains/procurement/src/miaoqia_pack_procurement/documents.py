@@ -9,7 +9,7 @@ import re
 from miaoqia.sdk.canon import is_plausible_uscc, is_six_digits, region_display_name
 
 _CHINA_TZ = timezone(timedelta(hours=8))
-_JUNK_ENV_VAL_RE = re.compile(r"^[-—/\\无暂无空nullnoneN/Ana0]+$", re.IGNORECASE)
+_JUNK_ENV_VAL_RE = re.compile(r"^(?:[-—/\\\s]+|无|暂无|空|null|none|n/?a|0+)$", re.IGNORECASE)
 
 
 def render_origin_envelope_table(rows: list[tuple[str, str]]) -> str:

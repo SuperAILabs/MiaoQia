@@ -384,3 +384,85 @@ def test_c1_aborts_before_archive_when_incoming_fk_index_missing(c1_dbs, tmp_pat
     assert not list(arch_dir.rglob("*"))
     with psycopg.connect(c1_dbs["evd_owner"]) as ec:
         assert ec.execute("SELECT count(*) FROM evd_extraction_revisions").fetchone()[0] == 5
+
+
+def test_c1_aborts_on_pk_fingerprint_drift_and_active_writers(c1_dbs, tmp_path: Path):
+    """P2-6: Verify order-independent PK-set fingerprint mismatch (same row count!) & active writer session abort."""
+    from miaoqia.runtime_data.version_compact import (
+        _archive_table_prunable_rows,
+        _compute_prunable_pk_fingerprint,
+        _delete_and_vacuum_single_table,
+        _evd_prunable_predicate,
+        _load_active_extractor_refs,
+        _collect_kept_dom_revision_refs,
+        _populate_evd_keep_temp_table,
+    )
+
+    _seed_c1_fixture(c1_dbs)
+
+    # 1) Same row count (1 row) but drifted PK between archive & delete -> must abort BEFORE trigger disable / delete
+    arch_dir = tmp_path / "fp-drift"
+    sink = LocalArchiveSink(arch_dir, "fp-drift")
+    with psycopg.connect(c1_dbs["dom_owner"]) as dc:
+        kept_refs = _collect_kept_dom_revision_refs(dc)
+    active_refs = _load_active_extractor_refs(PACKS_DIR)
+
+    with psycopg.connect(c1_dbs["evd_owner"], autocommit=False) as ec:
+        _populate_evd_keep_temp_table(ec, kept_refs, active_refs)
+        pred = _evd_prunable_predicate()
+        manifest = _archive_table_prunable_rows(
+            ec,
+            run_id="fp-test",
+            db_name="evd",
+            table_name="evd_extraction_revisions",
+            predicate_sql=pred,
+            expected_rows=2,
+            sink=sink,
+            chunk_rows=100,
+        )
+        ec.rollback()
+
+    bad_fp = {
+        **manifest["pk_fingerprint"],
+        "pk_xor_hash": int(manifest["pk_fingerprint"]["pk_xor_hash"]) ^ 12345,
+    }
+    with pytest.raises(RuntimeError, match="fingerprint drifted"):
+        _delete_and_vacuum_single_table(
+            c1_dbs["evd_owner"],
+            db_name="evd",
+            table_name="evd_extraction_revisions",
+            trigger_name="evd_extraction_revisions_immutable",
+            predicate_sql=_evd_prunable_predicate(),
+            setup_keep_fn=lambda conn: _populate_evd_keep_temp_table(conn, kept_refs, active_refs),
+            expected_delete_rows=2,
+            expected_pk_fingerprint=bad_fp,
+            writer_roles=(),
+            est_live_bytes=4096,
+            disk_path=tmp_path,
+            min_headroom_bytes=1024,
+        )
+    with psycopg.connect(c1_dbs["evd_owner"]) as ec:
+        assert ec.execute("SELECT count(*) FROM evd_extraction_revisions").fetchone()[0] == 5
+        assert ec.execute(
+            "SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.evd_extraction_revisions'::regclass AND tgname = 'evd_extraction_revisions_immutable'"
+        ).fetchone()[0] == "O"
+
+    # 2) Active writer session present in pg_stat_activity -> refuse --execute immediately before archiving
+    app_role = urlsplit(c1_dbs["dom_app"]).username
+    assert app_role is not None
+    with psycopg.connect(c1_dbs["dom_app"]) as _active_writer:
+        sink2 = LocalArchiveSink(tmp_path / "writer-abort", "writer-abort")
+        with pytest.raises(RuntimeError, match="active writer session"):
+            run_version_compaction(
+                dom_owner_dsn=c1_dbs["dom_owner"],
+                evd_owner_dsn=c1_dbs["evd_owner"],
+                packs_dir=PACKS_DIR,
+                sink=sink2,
+                tables=["dom_fact_versions"],
+                execute=True,
+                disk_path=tmp_path,
+                min_free_headroom_bytes=1024,
+                writer_roles_by_db={"dom": (app_role,)},
+            )
+    assert not list((tmp_path / "writer-abort").rglob("*"))
+

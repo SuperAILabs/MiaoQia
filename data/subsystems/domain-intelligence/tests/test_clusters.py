@@ -1779,3 +1779,103 @@ def test_wave17b2_high_entropy_code_base_cluster_whole_vs_lot_only():
         "body_sha256": "c" * 64,
     }
     assert evaluate_cluster_match(seq40, seq30) is None
+
+
+def test_backfill_clusters_dry_run_merge_samples_and_live_outbox_sync(plane):
+    """P0-2: dry_run emits merge pair samples without committing; live mode emits FACT_UPSERTED outbox & syncs award_lines."""
+    tender, award = _revisions(plane)
+    rev_t = _clone_rev(
+        tender,
+        source_id="nanjing-ggzy",
+        source_key="bf-outbox-1",
+        title="某医院医疗设备双源聚类同步测试项目",
+        project_code="NJ-SYNC-2026",
+        buyer_name="南京某人民医院",
+        buyer_uscc=None,
+        region_code="320100",
+    )
+    rev_a = _clone_rev(
+        award,
+        source_id="jiangsu-ggzy-construction",
+        source_key="bf-outbox-2",
+        title="某医院医疗设备双源聚类同步测试项目中标公告",
+        project_code="NJ-SYNC-2026",
+        buyer_name="南京某人民医院",
+        buyer_uscc=None,
+        region_code="320000",
+    )
+    ntc_t = _materialize(plane, rev_t)[0]["id"]
+    ntc_a = _materialize(plane, rev_a)[0]["id"]
+
+    # Artificially split the two notices into separate clusters with separate dom_award_lines rows
+    pcl_1 = ids.new("pcl")
+    pcl_2 = ids.new("pcl")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(text("DELETE FROM dom_project_cluster_events"))
+        conn.execute(text("DELETE FROM dom_project_cluster_members"))
+        conn.execute(text("DELETE FROM dom_project_clusters"))
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES (:c1, :ck1, 'goods', '32', false, 1, :f1), (:c2, :ck2, 'goods', '32', false, 1, :f2)"
+            ),
+            {"c1": pcl_1, "ck1": f"goods|pcl:{pcl_1}", "f1": ntc_t, "c2": pcl_2, "ck2": f"goods|pcl:{pcl_2}", "f2": ntc_a},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (:c1, :f1, 'nanjing-ggzy', 0, 'seed', 1.0), (:c2, :f2, 'jiangsu-ggzy-construction', 0, 'seed', 1.0)"
+            ),
+            {"c1": pcl_1, "f1": ntc_t, "c2": pcl_2, "f2": ntc_a},
+        )
+        conn.execute(text("UPDATE dom_award_lines SET cluster_id = :c WHERE fact_id = :f"), {"c": pcl_1, "f": ntc_t})
+        conn.execute(text("UPDATE dom_award_lines SET cluster_id = :c WHERE fact_id = :f"), {"c": pcl_2, "f": ntc_a})
+        outbox_before = int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one())
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        dry = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=True)
+
+    assert dry["dry_run"] is True
+    assert dry["clusters_before"] == 2
+    assert dry["clusters_after"] == 1
+    assert dry["net_clusters_merged"] == 1
+    assert dry["affected_notices_count"] == 2
+    assert dry["outbox_events_emitted"] == 0
+    assert len(dry["merged_pair_samples"]) == 1
+    sample = dry["merged_pair_samples"][0]
+    assert sample["target_sample"] is not None and sample["target_sample"]["project_code"] == "NJ-SYNC-2026"
+    assert sample["merged_from_sample"] is not None and sample["merged_from_sample"]["buyer_name"] == "南京某人民医院"
+
+    # Dry-run MUST roll back completely (2 clusters, 0 new outbox events)
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        assert int(conn.execute(text("SELECT count(*) FROM dom_project_clusters")).scalar_one()) == 2
+        assert int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one()) == outbox_before
+
+    # Live backfill commits merge, syncs dom_award_lines, and emits domain.fact.upserted.v1 in-tx
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        live = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=False)
+    assert live["dry_run"] is False
+    assert live["clusters_before"] == 2
+    assert live["clusters_after"] == 1
+    assert live["net_clusters_merged"] == 1
+    assert live["affected_notices_count"] == 2
+    assert live["outbox_events_emitted"] >= 1
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        surviving_cid = conn.execute(text("SELECT cluster_id FROM dom_project_clusters")).scalar_one()
+        al_cids = set(conn.execute(text("SELECT cluster_id FROM dom_award_lines")).scalars().all())
+        assert al_cids == {surviving_cid}
+        outbox_after = int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one())
+        assert outbox_after == outbox_before + live["outbox_events_emitted"]
+        new_events = conn.execute(
+            text("SELECT envelope->>'type', envelope->>'subject' FROM kernel_outbox WHERE envelope->>'type' = 'domain.fact.upserted.v1'")
+        ).all()
+        assert len(new_events) >= 1
+
+    # Second idempotent run -> 0 merges, 0 affected notices, 0 outbox events
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        live2 = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=False)
+    assert live2["net_clusters_merged"] == 0
+    assert live2["affected_notices_count"] == 0
+    assert live2["outbox_events_emitted"] == 0
+
