@@ -2391,96 +2391,139 @@ class Queries:
         *,
         allowed_sources: frozenset[str],
         uscc: str | None = None,
+        owner_brands: Sequence[str] = (),
         recorded_cutoff: datetime | None = None,
         deadline=None,
     ) -> dict:
-        """Resolve existence, latest recorded_at, and grounded USCC evidence_ref from dom_award_lines."""
+        """Resolve existence, latest recorded_at, and grounded USCC evidence_ref from award/brand lines."""
         context = reqctx.current()
         context.validate()
         if not context.purpose:
             raise PermissionError("缺少用途")
         oids = sorted({o for o in org_ids if isinstance(o, str) and o})
-        if not oids or not allowed_sources:
-            return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
+        srcs = sorted(s for s in allowed_sources if isinstance(s, str) and s)
+        clean_owner_brands = sorted({b.strip() for b in owner_brands if isinstance(b, str) and b.strip()})
+        if not clean_owner_brands and (not oids or not srcs):
+            return {
+                "has_rows": False,
+                "latest_recorded_at": None,
+                "uscc_evidence_ref": None,
+                "channel_source_latest": {},
+            }
 
-        srcs = sorted(allowed_sources)
         clean_uscc = uscc.strip().upper() if isinstance(uscc, str) and uscc.strip() else None
         cut_where = "AND dv.recorded_at <= :cutoff" if recorded_cutoff is not None else ""
-        q_params: dict = {"oids": oids, "sources": srcs, "uscc": clean_uscc}
-        if recorded_cutoff is not None:
-            q_params["cutoff"] = recorded_cutoff
+        has_direct_rows = False
+        latest_recorded_at: datetime | None = None
+        uscc_ev: str | None = None
+        channel_source_latest: dict[str, datetime] = {}
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            row = conn.execute(
-                text(f"""
-                    WITH matched AS (
-                        SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
-                               al.winner_evidence_ref, al.observed_at
-                        FROM dom_award_lines al
-                        WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
-                          AND al.source_id = ANY(:sources)
-                          AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
-                        UNION ALL
-                        SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
-                               al.winner_evidence_ref, al.observed_at
-                        FROM dom_award_lines al
-                        WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
-                          AND al.source_id = ANY(:sources)
-                          AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
-                        UNION ALL
-                        SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
-                               al.winner_evidence_ref, al.observed_at
-                        FROM dom_award_lines al
-                        WHERE al.buyer_org_ids && CAST(:oids AS text[])
-                          AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
-                          AND al.source_id = ANY(:sources)
-                          AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
-                    ),
-                    filtered AS (
-                        SELECT m.fact_id, m.fact_version, m.winner_uscc, m.buyer_uscc,
-                               m.winner_evidence_ref, m.observed_at, dv.recorded_at
-                        FROM matched m
-                        JOIN dom_fact_versions dv
-                          ON dv.fact_id = m.fact_id AND dv.version = m.fact_version
-                        WHERE 1=1 {cut_where}
-                    ),
-                    uscc_cand AS (
-                        SELECT f.fact_id, f.fact_version, f.winner_evidence_ref, dv.content
-                        FROM filtered f
-                        JOIN dom_fact_versions dv
-                          ON dv.fact_id = f.fact_id AND dv.version = f.fact_version
-                        WHERE CAST(:uscc AS text) IS NOT NULL
-                          AND (f.winner_uscc = :uscc OR f.buyer_uscc = :uscc)
-                        ORDER BY f.observed_at DESC, f.recorded_at DESC, f.fact_id DESC
-                        LIMIT 1
-                    )
-                    SELECT
-                        (SELECT count(*)::bigint FROM filtered) AS row_cnt,
-                        (SELECT max(recorded_at) FROM filtered) AS latest_recorded_at,
-                        (SELECT winner_evidence_ref FROM uscc_cand) AS uscc_winner_ev,
-                        (SELECT content FROM uscc_cand) AS uscc_content
-                """),
-                q_params,
-            ).mappings().one()
+            if oids and srcs:
+                q_params: dict = {"oids": oids, "sources": srcs, "uscc": clean_uscc}
+                if recorded_cutoff is not None:
+                    q_params["cutoff"] = recorded_cutoff
+                row = conn.execute(
+                    text(f"""
+                        WITH matched AS (
+                            SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
+                                   al.winner_evidence_ref, al.observed_at
+                            FROM dom_award_lines al
+                            WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
+                              AND al.source_id = ANY(:sources)
+                              AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
+                            UNION ALL
+                            SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
+                                   al.winner_evidence_ref, al.observed_at
+                            FROM dom_award_lines al
+                            WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
+                              AND al.source_id = ANY(:sources)
+                              AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
+                            UNION ALL
+                            SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
+                                   al.winner_evidence_ref, al.observed_at
+                            FROM dom_award_lines al
+                            WHERE al.buyer_org_ids && CAST(:oids AS text[])
+                              AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
+                              AND al.source_id = ANY(:sources)
+                              AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
+                        ),
+                        filtered AS (
+                            SELECT m.fact_id, m.fact_version, m.winner_uscc, m.buyer_uscc,
+                                   m.winner_evidence_ref, m.observed_at, dv.recorded_at
+                            FROM matched m
+                            JOIN dom_fact_versions dv
+                              ON dv.fact_id = m.fact_id AND dv.version = m.fact_version
+                            WHERE 1=1 {cut_where}
+                        ),
+                        uscc_cand AS (
+                            SELECT f.fact_id, f.fact_version, f.winner_evidence_ref, dv.content
+                            FROM filtered f
+                            JOIN dom_fact_versions dv
+                              ON dv.fact_id = f.fact_id AND dv.version = f.fact_version
+                            WHERE CAST(:uscc AS text) IS NOT NULL
+                              AND (f.winner_uscc = :uscc OR f.buyer_uscc = :uscc)
+                            ORDER BY f.observed_at DESC, f.recorded_at DESC, f.fact_id DESC
+                            LIMIT 1
+                        )
+                        SELECT
+                            (SELECT count(*)::bigint FROM filtered) AS row_cnt,
+                            (SELECT max(recorded_at) FROM filtered) AS latest_recorded_at,
+                            (SELECT winner_evidence_ref FROM uscc_cand) AS uscc_winner_ev,
+                            (SELECT content FROM uscc_cand) AS uscc_content
+                    """),
+                    q_params,
+                ).mappings().one()
+                has_direct_rows = int(row["row_cnt"] or 0) > 0
+                latest_recorded_at = row["latest_recorded_at"]
+                if clean_uscc:
+                    content = row["uscc_content"] if isinstance(row["uscc_content"], dict) else None
+                    if content is not None:
+                        ev_map = _collect_uscc_evidence_refs(content)
+                        cand_ev = ev_map.get(clean_uscc)
+                        if isinstance(cand_ev, str) and _STRICT_EV_ID_RE.fullmatch(cand_ev):
+                            uscc_ev = cand_ev
+                    if uscc_ev is None:
+                        w_ev = row["uscc_winner_ev"]
+                        if isinstance(w_ev, str) and _STRICT_EV_ID_RE.fullmatch(w_ev):
+                            uscc_ev = w_ev
 
-        uscc_ev = None
-        if clean_uscc:
-            content = row["uscc_content"] if isinstance(row["uscc_content"], dict) else None
-            if content is not None:
-                ev_map = _collect_uscc_evidence_refs(content)
-                cand_ev = ev_map.get(clean_uscc)
-                if isinstance(cand_ev, str) and _STRICT_EV_ID_RE.fullmatch(cand_ev):
-                    uscc_ev = cand_ev
-            if uscc_ev is None:
-                w_ev = row["uscc_winner_ev"]
-                if isinstance(w_ev, str) and _STRICT_EV_ID_RE.fullmatch(w_ev):
-                    uscc_ev = w_ev
+            if clean_owner_brands:
+                ch_params: dict = {"owner_brands": clean_owner_brands}
+                if recorded_cutoff is not None:
+                    ch_params["cutoff"] = recorded_cutoff
+                ch_rows = conn.execute(
+                    text(f"""
+                        SELECT abl.source_id, max(dv.recorded_at) AS latest_recorded_at
+                        FROM dom_award_brand_lines abl
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = abl.fact_id AND dv.version = abl.fact_version
+                        WHERE abl.brand = ANY(CAST(:owner_brands AS text[]))
+                          AND abl.is_project_active = true
+                          AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                          {cut_where}
+                        GROUP BY abl.source_id
+                    """),
+                    ch_params,
+                ).mappings().all()
+                for cr in ch_rows:
+                    sid = cr["source_id"]
+                    if isinstance(sid, str) and sid and cr["latest_recorded_at"] is not None:
+                        channel_source_latest[sid] = cr["latest_recorded_at"]
+
+        has_rows = has_direct_rows
+        for sid, dt in channel_source_latest.items():
+            if sid in allowed_sources:
+                has_rows = True
+                if latest_recorded_at is None or dt > latest_recorded_at:
+                    latest_recorded_at = dt
 
         return {
-            "has_rows": int(row["row_cnt"] or 0) > 0,
-            "latest_recorded_at": row["latest_recorded_at"],
+            "has_rows": has_rows,
+            "latest_recorded_at": latest_recorded_at,
             "uscc_evidence_ref": uscc_ev,
+            "channel_source_latest": channel_source_latest,
         }
 
     def org_later_count_from_award_lines(

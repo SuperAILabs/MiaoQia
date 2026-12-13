@@ -1000,9 +1000,6 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             for fn in confirmations:
                 fn(remaining_deadline)
 
-        if not admitted_sources and reg_info is None:
-            return PreparedResponse(None, confirm_all)
-
         target_org_ids: list[str] = []
         for cand_oid in (
             reg_info[0].organization.org_id if reg_info is not None else None,
@@ -1015,15 +1012,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 target_org_ids.append(cand_oid)
 
         reg_read, reg_groups = reg_info if reg_info is not None else (None, ())
-        rights_tags = sorted(
-            {*(f"public:{s}" for s in admitted_sources), *(g.tags[0] for g in reg_groups if g.tags)}
-        )
-
         canonical_id = reg_read.organization.org_id if reg_read is not None else profile.canonical_org_id
         display_name = reg_read.organization.name if reg_read is not None else profile.display_name
         uscc_val = reg_read.organization.identifier.value if reg_read is not None else profile.uscc
         identity_basis = profile.identity_basis if profile is not None else "uscc"
         source_coverage = profile.source_coverage if profile is not None else "public_procurement_notice"
+        owner_brands = owner_brands_for_org(display_name)
 
         reg_uscc_ev = None
         if reg_read is not None:
@@ -1031,9 +1025,17 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             if isinstance(cand_ev, str) and _STRICT_EV_ID.fullmatch(cand_ev):
                 reg_uscc_ev = cand_ev
 
-        summary_meta = {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
-        need_summary_meta = bool(target_org_ids and admitted_sources) and (
-            section in ("summary", "registration") or (uscc_val is not None and reg_uscc_ev is None)
+        summary_meta = {
+            "has_rows": False,
+            "latest_recorded_at": None,
+            "uscc_evidence_ref": None,
+            "channel_source_latest": {},
+        }
+        need_summary_meta = (
+            (bool(target_org_ids and admitted_sources) and (
+                section in ("summary", "registration") or (uscc_val is not None and reg_uscc_ev is None)
+            ))
+            or (bool(owner_brands) and (section in ("summary", "registration") or not admitted_sources))
         )
         if need_summary_meta:
             try:
@@ -1041,11 +1043,41 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     target_org_ids,
                     allowed_sources=frozenset(admitted_sources),
                     uscc=uscc_val,
+                    owner_brands=owner_brands,
                     recorded_cutoff=cutoff,
                     deadline=deadline,
                 )
             except (ValueError, TypeError):
                 raise Problem(503) from None
+
+            ch_source_latest = summary_meta.get("channel_source_latest") or {}
+            ch_sources = {s for s in ch_source_latest if isinstance(s, str) and s}
+            if requested_approved is not None:
+                ch_sources &= requested_approved
+            new_ch_sources = {s for s in ch_sources if s not in admit_cache}
+            if new_ch_sources:
+                ch_admit, ch_confirms = _admit_sources_batched(
+                    _GET_ORGANIZATION_DOSSIER, new_ch_sources, deadline, current_verified=True,
+                )
+                admit_cache.update(ch_admit)
+                extra_confirms.extend(ch_confirms)
+                confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+            admitted_ch_sources = {s for s in ch_sources if admit_cache.get(s) is True}
+            if admitted_ch_sources:
+                admitted_sources = admitted_sources | admitted_ch_sources
+                latest_dt = summary_meta.get("latest_recorded_at")
+                for sid in admitted_ch_sources:
+                    ch_dt = ch_source_latest.get(sid)
+                    if ch_dt is not None and (latest_dt is None or ch_dt > latest_dt):
+                        latest_dt = ch_dt
+                summary_meta = {**summary_meta, "has_rows": True, "latest_recorded_at": latest_dt}
+
+        if not admitted_sources and reg_info is None:
+            return PreparedResponse(None, confirm_all)
+
+        rights_tags = sorted(
+            {*(f"public:{s}" for s in admitted_sources), *(g.tags[0] for g in reg_groups if g.tags)}
+        )
 
         if section in ("summary", "registration") and reg_info is None and not summary_meta.get("has_rows"):
             has_agency_rows = False

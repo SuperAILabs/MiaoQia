@@ -1197,4 +1197,105 @@ def test_b2_two_grain_org_queries_award_history_stats_and_brands(plane):
         assert sb_mr["direct_rows"] == []
         assert any(r["brand"] == "迈瑞" and r["notice_count"] == 1 for r in sb_mr["channel_rows"])
 
+        # 6. org_summary_meta_from_award_lines: channel-only OEMs (Mindray & GE Healthcare)
+        ge_name = "通用电气医疗系统贸易发展(上海)有限公司"
+        ge_oid = ids.new("org")
+        ge_brands = owner_brands_for_org(ge_name)
+        assert "GE" in ge_brands
+
+        # Mindray has 0 dom_award_lines rows, 1 active channel brand row in zhejiang-zfcg
+        meta_mr_ok = q.org_summary_meta_from_award_lines([mr_oid], owner_brands=mr_brands, allowed_sources=srcs)
+        assert meta_mr_ok["has_rows"] is True
+        assert meta_mr_ok["latest_recorded_at"] == ts_late
+        assert meta_mr_ok["channel_source_latest"] == {"zhejiang-zfcg": ts_late}
+
+        # Fail-closed when channel source is not in allowed_sources
+        meta_mr_denied = q.org_summary_meta_from_award_lines(
+            [mr_oid], owner_brands=mr_brands, allowed_sources=frozenset({"other-src"}),
+        )
+        assert meta_mr_denied["has_rows"] is False
+        assert meta_mr_denied["latest_recorded_at"] is None
+        assert meta_mr_denied["channel_source_latest"] == {"zhejiang-zfcg": ts_late}
+
+        # Temporal cutoff excludes brand rows recorded after cutoff
+        from datetime import timedelta
+        meta_mr_cut = q.org_summary_meta_from_award_lines(
+            [mr_oid], owner_brands=mr_brands, allowed_sources=srcs,
+            recorded_cutoff=ts_late - timedelta(seconds=1),
+        )
+        assert meta_mr_cut["has_rows"] is False
+        assert meta_mr_cut["latest_recorded_at"] is None
+        assert meta_mr_cut["channel_source_latest"] == {}
+
+        # GE Healthcare with 1 active award brand row + 1 inactive/tender-only brand row (must ignore tender-only)
+        f_ge_aw = ids.new("ntc")
+        f_ge_ten = ids.new("ntc")
+        pcl_ge_aw = ids.new("pcl")
+        pcl_ge_ten = ids.new("pcl")
+        ts_ge = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)
+        ts_ge_ten = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+        ge_docs = [
+            (
+                f_ge_aw, "award", pcl_ge_aw, ts_ge, "省医院CT采购中标公告",
+                {
+                    "id": f_ge_aw, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                    "classification": "public", "notice_type": "award",
+                    "title": {"value": "省医院CT采购中标公告", "prov": {"evidence_ref": ev}},
+                    "buyer": {"name_raw": buyer_a, "prov": {"evidence_ref": ev}},
+                    "published_at": {"value": "2026-12-11T05:00:00Z", "prov": {"evidence_ref": ev}},
+                    "observed_at": "2026-12-11T06:00:00Z", "recorded_at": "2026-12-11T06:00:00Z",
+                    "lots": [{"lot_key": "1", "bid_results": [{
+                        "stage": "award", "is_winner": True, "price_kind": "total",
+                        "bidder": {"name_raw": "杭州经销公司", "prov": {"evidence_ref": ev}},
+                        "price": {"value": "3500000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                        "awarded_items": [{"name": {"value": "CT", "prov": {"evidence_ref": ev}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev}}}],
+                    }]}],
+                },
+            ),
+            (
+                f_ge_ten, "tender", pcl_ge_ten, ts_ge_ten, "省医院MRI招标公告",
+                {
+                    "id": f_ge_ten, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                    "classification": "public", "notice_type": "tender",
+                    "title": {"value": "省医院MRI招标公告", "prov": {"evidence_ref": ev}},
+                    "buyer": {"name_raw": buyer_a, "prov": {"evidence_ref": ev}},
+                    "published_at": {"value": "2026-12-12T08:00:00Z", "prov": {"evidence_ref": ev}},
+                    "observed_at": "2026-12-12T09:00:00Z", "recorded_at": "2026-12-12T09:00:00Z",
+                    "lots": [{"lot_key": "1", "budget_cny": {"value": "5000000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                              "awarded_items": [{"name": {"value": "MRI", "prov": {"evidence_ref": ev}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev}}}]}],
+                },
+            ),
+        ]
+        with psycopg.connect(dom_cfg["owner"]) as c:
+            for j, (fid, ntype, pcl, ts, title, doc) in enumerate(ge_docs):
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-zfcg', %s, 0, 1)",
+                    (fid, f"ge-ch-{j}"),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-zfcg\"]'::jsonb, %s, %s)",
+                    (fid, json.dumps(doc, ensure_ascii=False), "sha256:" + f"9{j:063x}", ids.new("snp"), ids.new("exr"), ts, ts),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, %s, 'goods', '33', false, 1, %s)",
+                    (pcl, f"cl-{pcl}", fid),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                    "VALUES (%s, %s, 'zhejiang-zfcg', 2, 'title', 0.9)",
+                    (pcl, fid),
+                )
+            c.commit()
+        with dom_db.tx() as conn:
+            for fid, _nt, pcl, _ts, _t, doc in ge_docs:
+                sync_award_lines_for_notice(conn, doc, source_id="zhejiang-zfcg", cluster_id=pcl, project_id=pp, recompute_cluster=False)
+                recompute_cluster_award_lines(conn, pcl, excluded_sources=frozenset())
+
+        meta_ge = q.org_summary_meta_from_award_lines([ge_oid], owner_brands=ge_brands, allowed_sources=srcs)
+        assert meta_ge["has_rows"] is True
+        assert meta_ge["latest_recorded_at"] == ts_ge  # ignores tender-only ts_ge_ten
+
 

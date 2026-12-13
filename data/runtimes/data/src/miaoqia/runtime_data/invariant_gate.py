@@ -543,7 +543,7 @@ def check_inv04_canon_and_org_dossiers(
     gateway_url: str | None = None,
     bearer: str | None = None,
     opensearch_url: str | None = None,
-    opensearch_index: str = "mq-public-procurement",
+    opensearch_index: str = "mq-public-procurement-current",
     opensearch_ssl: ssl.SSLContext | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
     max_org_lookup_ms: float = 500.0,
@@ -1052,7 +1052,7 @@ def check_inv06_rights_access_and_watches(
     acq_db=None,
     search_db=None,
     opensearch_url: str | None = None,
-    opensearch_index: str = "mq-public-procurement",
+    opensearch_index: str = "mq-public-procurement-current",
     opensearch_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     """INV-06 (P0): Zero revoked/staged source leaks, clean deferred_access_review discovery, zero stale watches."""
@@ -1161,7 +1161,7 @@ def check_inv07_parity_replay_and_smoke(
     replay_status_json: str | Path | None = None,
     search_db=None,
     opensearch_url: str | None = None,
-    opensearch_index: str = "mq-public-procurement",
+    opensearch_index: str = "mq-public-procurement-current",
     gateway_url: str | None = None,
     bearer: str | None = None,
     opensearch_ssl: ssl.SSLContext | None = None,
@@ -1822,7 +1822,7 @@ def run_invariant_gate(
     search_dsn: str | None = None,
     public_search_dsn: str | None = None,
     opensearch_url: str | None = None,
-    opensearch_index: str = "mq-public-procurement",
+    opensearch_index: str = "mq-public-procurement-current",
     opensearch_ca: str | None = None,
     opensearch_cert: str | None = None,
     opensearch_key: str | None = None,
@@ -1972,7 +1972,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search-dsn", default=os.environ.get("MIAOQIA_SEARCH_DB_DSN"))
     ap.add_argument("--public-search-dsn", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_DB_DSN"))
     ap.add_argument("--opensearch-url", default=os.environ.get("MIAOQIA_OPENSEARCH_URL"))
-    ap.add_argument("--opensearch-index", default="mq-public-procurement")
+    ap.add_argument("--opensearch-index", default="mq-public-procurement-current")
     ap.add_argument("--opensearch-ca", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_OPENSEARCH_TLS_CA"))
     ap.add_argument("--opensearch-cert", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_OPENSEARCH_TLS_CERT"))
     ap.add_argument("--opensearch-key", default=os.environ.get("MIAOQIA_PUBLIC_SEARCH_OPENSEARCH_TLS_KEY"))

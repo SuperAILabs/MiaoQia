@@ -44,8 +44,8 @@ class Facts:
         self.calls.append(("fact_units", fact_id, basis, version))
         return Page(basis, ({"key": "lot-1"},), None)
 
-    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, recorded_cutoff=None, deadline=None):
-        return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
+    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), recorded_cutoff=None, deadline=None):
+        return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None, "channel_source_latest": {}}
 
     def org_later_count_from_award_lines(self, org_ids, *, section, allowed_sources, recorded_cutoff, deadline=None):
         return 0
@@ -665,10 +665,10 @@ class _OrgFacts(Facts):
         final_rows.sort(key=lambda r: (r["published_at"], r["observed_at"], r["fact_id"]), reverse=True)
         return final_rows
 
-    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, recorded_cutoff=None, deadline=None):
+    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), recorded_cutoff=None, deadline=None):
         matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
         if not matched:
-            return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None}
+            return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None, "channel_source_latest": {}}
         clean_uscc = uscc.strip().upper() if isinstance(uscc, str) and uscc.strip() else None
         latest_rec = max(rec_at for _, _, rec_at in matched)
         uscc_ev = None
@@ -678,7 +678,7 @@ class _OrgFacts(Facts):
                 if isinstance(ev_map.get(clean_uscc), str):
                     uscc_ev = ev_map[clean_uscc]
                     break
-        return {"has_rows": True, "latest_recorded_at": latest_rec, "uscc_evidence_ref": uscc_ev}
+        return {"has_rows": True, "latest_recorded_at": latest_rec, "uscc_evidence_ref": uscc_ev, "channel_source_latest": {}}
 
     def org_later_count_from_award_lines(self, org_ids, *, section, allowed_sources, recorded_cutoff, deadline=None):
         oid_set = {o for o in org_ids if isinstance(o, str) and o}
@@ -3246,6 +3246,173 @@ def test_b2_live_read_transport_uses_two_grain_award_lines_end_to_end(plane, mon
 
         sb = get_dossier({"org_id": linked_id, "basis": basis, "section": "supplied_brands"}, dl).payload["supplied_brands"]
         assert len(sb) == 1 and sb[0]["brand"] == "新华三" and sb[0]["direct_notice_count"] == 1
+
+
+def test_channel_only_oem_org_summary_and_sections_fail_closed(plane):
+    """P1 #4: Channel-only OEMs (e.g., Mindray) resolve /sections/summary and fail closed when channel sources are denied or post-cutoff."""
+    from datetime import timedelta
+    import json
+    import psycopg
+    from miaoqia.domain_intelligence.application.award_lines import sync_award_lines_for_notice
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.application.read_transport import routes
+    from miaoqia.kernel import ids
+    from miaoqia.sdk.canon import org_profile_key, public_org_id_for
+
+    _, dom_db, _, _, dom_cfg = plane
+
+    mr_name = "深圳迈瑞生物医疗电子股份有限公司"
+    mr_oid = public_org_id_for(org_profile_key(mr_name, None))
+    dealer_name = "安徽瑞康医疗器械有限公司"
+    buyer_name = "安徽省立医院"
+
+    f_ch = ids.new("ntc")
+    pcl_ch = ids.new("pcl")
+    pp_ch = ids.new("pp")
+    ev_win = ids.new("ev")
+
+    t_obs = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    t_rec = datetime(2026, 12, 10, 8, 5, tzinfo=timezone.utc)
+
+    doc_ch = {
+        "id": f_ch,
+        "schema_version": "1.3.0",
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "snapshot_ref": ids.new("snp"),
+        "revision_ref": ids.new("exr"),
+        "rights_tags": ["public:anhui-ggzy-gp"],
+        "classification": "public",
+        "observed_at": "2026-12-10T08:00:00Z",
+        "recorded_at": "2026-12-10T08:05:00Z",
+        "notice_type": "award",
+        "procurement_category": "goods",
+        "title": {"value": "安徽省立医院监护仪设备采购中标公告", "prov": {"evidence_ref": ev_win}},
+        "published_at": {"value": "2026-12-10T07:30:00Z", "prov": {"evidence_ref": ev_win}},
+        "location": {"region_code": "340100", "prov": {"evidence_ref": ev_win}},
+        "buyer": {"name_raw": buyer_name, "prov": {"evidence_ref": ev_win}},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": dealer_name, "prov": {"evidence_ref": ev_win}},
+                "price": {"value": "1200000", "currency": "CNY", "prov": {"evidence_ref": ev_win}},
+                "awarded_items": [{
+                    "name": {"value": "病人监护仪", "prov": {"evidence_ref": ev_win}},
+                    "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_win}},
+                }],
+            }],
+        }],
+    }
+
+    with psycopg.connect(dom_cfg["owner"]) as c:
+        c.execute(
+            "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+            "VALUES (%s, 'INF-PROC', 'tendering.notice', 'anhui-ggzy-gp', 'ch-mr-1', 0, 1)",
+            (f_ch,),
+        )
+        c.execute(
+            "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+            "VALUES (%s, 1, %s::jsonb, 'sha256:" + ("a" * 64) + "', '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:anhui-ggzy-gp\"]'::jsonb, %s, %s)",
+            (f_ch, json.dumps(doc_ch, ensure_ascii=False), doc_ch["snapshot_ref"], doc_ch["revision_ref"], t_obs, t_rec),
+        )
+        c.execute(
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, %s, 'goods', '34', false, 1, %s)",
+            (pcl_ch, f"rt-{pcl_ch}", f_ch),
+        )
+        c.execute(
+            "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+            "VALUES (%s, %s, 'anhui-ggzy-gp', 2, 'title', 0.9)",
+            (pcl_ch, f_ch),
+        )
+        c.commit()
+
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        sync_award_lines_for_notice(conn, doc_ch, source_id="anhui-ggzy-gp", cluster_id=pcl_ch, project_id=pp_ch)
+
+    p_mr = _FakeOrgProfile(
+        profile_key=org_profile_key(mr_name, None),
+        identity_basis="name_only",
+        display_name=mr_name,
+        name_norm=mr_name,
+        uscc=None,
+        source_coverage="public_procurement_notice",
+        mention_count=1,
+        award_count=0,
+        buyer_count=0,
+        first_seen_at=t_obs,
+        last_seen_at=t_obs,
+        linked_org_id=None,
+        public_org_id=mr_oid,
+    )
+    # Simulate OEM only having an excluded/non-award mention source on its profile while its channel rows live on anhui-ggzy-gp.
+    reader = _FakeOrgProfiles([p_mr], {p_mr.profile_key: set()}, {})
+    q_obj = Queries(dom_db)
+    import time
+    dl = time.monotonic() + 10.0
+
+    # 1) Admitted channel source -> summary & supplied_brands & statistics return 200
+    handlers_allow = routes(
+        q_obj,
+        Evidence(),
+        admit=lambda op, inputs, deadline: (lambda rem: None),
+        evidence_groups=lambda ref, deadline: [SourceInput("anhui-ggzy-gp", ("public:anhui-ggzy-gp",)).dto()],
+        org_profiles=reader,
+    )
+    get_allow = handlers_allow["/internal/v1/data/get-organization-dossier"][1]
+    basis_cur = {"view": "current", "recorded_cutoff": None}
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        sum_res = get_allow({"org_id": mr_oid, "basis": basis_cur, "section": "summary"}, dl)
+        assert sum_res.payload is not None
+        assert sum_res.payload["org_id"] == mr_oid
+        assert sum_res.payload["rights_tags"] == ["public:anhui-ggzy-gp"]
+        assert sum_res.payload["as_of"] == "2026-12-10T08:05:00Z"
+
+        sb_res = get_allow({"org_id": mr_oid, "basis": basis_cur, "section": "supplied_brands"}, dl)
+        assert sb_res.payload is not None
+        assert sb_res.payload["supplied_brands"][0]["brand"] == "迈瑞"
+        assert sb_res.payload["supplied_brands"][0]["channel_notice_count"] == 1
+
+        # approved_sources excluding the channel source -> fail-closed 404
+        excl = get_allow(
+            {"org_id": mr_oid, "basis": basis_cur, "section": "summary", "approved_sources": ["zhejiang-zfcg"]},
+            dl,
+        )
+        assert excl.payload is None
+
+        # known_at cutoff before recorded_at -> 404; at/after recorded_at -> 200
+        cut_before = (t_rec - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert get_allow(
+            {"org_id": mr_oid, "basis": {"view": "known_at", "recorded_cutoff": cut_before}, "section": "summary"},
+            dl,
+        ).payload is None
+        cut_at = t_rec.strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert get_allow(
+            {"org_id": mr_oid, "basis": {"view": "known_at", "recorded_cutoff": cut_at}, "section": "summary"},
+            dl,
+        ).payload is not None
+
+    # 2) Revoked / denied channel source -> fail-closed 404 even with owner_brands
+    def _deny_channel(op, inputs, deadline):
+        if any((inp.get("source_id") if isinstance(inp, dict) else getattr(inp, "source_id", None)) == "anhui-ggzy-gp" for inp in inputs):
+            raise PermissionError("source_denied")
+        return lambda rem: None
+
+    handlers_deny = routes(
+        q_obj,
+        Evidence(),
+        admit=_deny_channel,
+        evidence_groups=lambda ref, deadline: [SourceInput("anhui-ggzy-gp", ("public:anhui-ggzy-gp",)).dto()],
+        org_profiles=reader,
+    )
+    get_deny = handlers_deny["/internal/v1/data/get-organization-dossier"][1]
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        assert get_deny({"org_id": mr_oid, "basis": basis_cur, "section": "summary"}, dl).payload is None
+        assert get_deny({"org_id": mr_oid, "basis": basis_cur, "section": "supplied_brands"}, dl).payload is None
 
 
 
