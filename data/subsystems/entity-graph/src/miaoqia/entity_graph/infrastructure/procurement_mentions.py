@@ -345,6 +345,10 @@ def _escape_like(value: str) -> str:
     return _LIKE_ESCAPE_RE.sub(r"\\\1", value)
 
 
+def _has_ascii_alpha(s: str) -> bool:
+    return any("a" <= ch <= "z" or "A" <= ch <= "Z" for ch in s)
+
+
 def lookup_profiles(
     conn: Connection,
     *,
@@ -355,7 +359,7 @@ def lookup_profiles(
     contains_queries: tuple[str, ...] = (),
     limit: int = 20,
 ) -> list[PublicOrgProfile]:
-    """Search public org profiles by USCC, normalized exact/alias names, and/or bounded OR ILIKE terms."""
+    """Search public org profiles by USCC, normalized exact/alias names, and/or bounded OR terms."""
     if uscc is not None and not USCC_RE.fullmatch(uscc):
         return []
     clean_exact = tuple(dict.fromkeys(n for n in exact_names if n))
@@ -388,15 +392,23 @@ def lookup_profiles(
         like_parts: list[str] = []
         for idx, term in enumerate(clean_contains):
             pkey = f"like_pat_{idx}"
-            like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
-            params[pkey] = f"%{_escape_like(term)}%"
+            if _has_ascii_alpha(term):
+                like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
+                params[pkey] = f"%{_escape_like(term)}%"
+            else:
+                like_parts.append(f"strpos(name_norm, :{pkey}) > 0")
+                params[pkey] = term
         clauses.append("(" + " OR ".join(like_parts) + ")")
 
     pref_parts: list[str] = []
     for idx, pref in enumerate(clean_prefixes):
         pkey = f"pref_pat_{idx}"
-        pref_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
-        params[pkey] = f"{_escape_like(pref)}%"
+        if _has_ascii_alpha(pref):
+            pref_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
+            params[pkey] = f"{_escape_like(pref)}%"
+        else:
+            pref_parts.append(f"starts_with(name_norm, :{pkey})")
+            params[pkey] = pref
 
     where_sql = " OR ".join(clauses)
     rank_expr = "CASE "

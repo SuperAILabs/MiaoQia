@@ -438,7 +438,7 @@ _PURE_MATERIAL_GOODS_PROC_RE = re.compile(
     r"(?:材料|物资|设备|货物|块石|砂石|石料|碎石|混凝土|水泥|钢筋|钢材|管材|电缆|沥青|构件|管片|商品混凝土|苗木|管件|建材|钢结构构件|预制构件|机电设备|消防设备|照明灯具).{0,12}(?:框架)?(?:采购|招标|供应|供货)"
 )
 _WORKS_MATERIAL_EXEMPT_RE = re.compile(
-    r"施工|安装工程|总承包|EPC|EPCO|劳务分包|土建|房建|装修|修缮|改造工程|维修工程|零星工程|绿化工程|拆除工程"
+    r"施工|安装工程|总承包|EPC|EPCO|劳务分包|土建|房建|装修|修缮|改造工程|维修工程|零星工程|绿化工程|拆除工程|含[^）)]{0,8}(?:设备|材料|物资)"
 )
 _CIVIL_WORKS_SAFEGUARD_RE = re.compile(
     r"施工|工程总承包|施工总承包|EPC|EPCO|土建|房建|建筑工程|改扩建|迁建|机电工程|安装工程|机房建设|装修|修缮|管网|道路|桥梁|隧道|水利"
@@ -533,14 +533,14 @@ def normalize_procurement_category(
         and not _CUSTOM_SOFTWARE_DEV_RE.search(t)
         and not _WORKS_INFER_TITLE_RE.search(t_work)
     )
-    if cat == "works" and (is_pure_eng_svc or is_consulting_only_svc):
-        return "services"
-    if (
-        cat == "works"
-        and _PURE_MATERIAL_GOODS_PROC_RE.search(t_work)
+    is_pure_material_goods = bool(
+        _PURE_MATERIAL_GOODS_PROC_RE.search(t_work)
         and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t_work)
         and not _WORKS_MATERIAL_EXEMPT_RE.search(t_work)
-    ):
+    )
+    if cat == "works" and (is_pure_eng_svc or is_consulting_only_svc):
+        return "services"
+    if cat == "works" and is_pure_material_goods:
         return "goods"
     if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
@@ -560,6 +560,8 @@ def normalize_procurement_category(
         return cat
     if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):
         return "services"
+    if is_pure_material_goods:
+        return "goods"
     if _WORKS_INFER_TITLE_RE.search(t_work):
         return "works"
     if is_packaged_sw:

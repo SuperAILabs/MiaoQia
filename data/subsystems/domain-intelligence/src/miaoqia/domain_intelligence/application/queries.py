@@ -138,6 +138,251 @@ def _extract_brand_sample_evidence_ref(fact: dict, brand: str) -> str | None:
     return None
 
 
+def _collect_bid_results_meta(
+    raw_lots: object,
+    *,
+    is_medical: bool = False,
+    include_rich: bool = True,
+    uscc_ev_refs: dict[str, str] | None = None,
+) -> tuple[dict[str, dict], int]:
+    """Parse lot bid_results into normalized metadata for award attribution and win counting."""
+    br_meta: dict[str, dict] = {}
+    notice_winner_count = 0
+    if not isinstance(raw_lots, list):
+        return br_meta, notice_winner_count
+    for l_idx, lot in enumerate(raw_lots):
+        if not isinstance(lot, dict):
+            continue
+        brs = lot.get("bid_results")
+        if not isinstance(brs, list):
+            continue
+        lot_win_entries: list[tuple[int, dict, float | None]] = []
+        for b_idx, br in enumerate(brs):
+            if not isinstance(br, dict):
+                continue
+            b_stage = br.get("stage")
+            b_is_win = br.get("is_winner")
+            b_rk = br.get("result_kind")
+            b_pk = br.get("price_kind")
+            price_cny: float | None = None
+            if b_pk in (None, "", "total"):
+                dec_p = _cny_decimal(br.get("price"))
+                if dec_p is not None:
+                    price_cny = float(dec_p)
+            entry_meta: dict = {
+                "stage": b_stage,
+                "is_winner": b_is_win,
+                "result_kind": b_rk,
+                "price_cny": price_cny,
+            }
+            if include_rich:
+                if uscc_ev_refs is not None:
+                    _record_org_uscc_ev(br.get("bidder"), uscc_ev_refs)
+                    if isinstance(br.get("consortium_members"), list):
+                        for cm in br["consortium_members"]:
+                            _record_org_uscc_ev(cm, uscc_ev_refs)
+                lead_raw = ((br.get("bidder") or {}).get("name_raw") or "").strip() if isinstance(br.get("bidder"), dict) else ""
+                raw_parts = _canon.split_consortium_orgs(lead_raw) if lead_raw else []
+                raw_cm = br.get("consortium_members")
+                if isinstance(raw_cm, list):
+                    for cm in raw_cm:
+                        if isinstance(cm, dict) and isinstance(cm.get("name_raw"), str) and cm["name_raw"].strip():
+                            raw_parts.extend(_canon.split_consortium_orgs(cm["name_raw"].strip()))
+                cleaned_members: list[str] = []
+                seen_cm: set[str] = set()
+                for mp in raw_parts:
+                    cmp = _canon.clean_org_name(mp) or mp.strip()
+                    if cmp and cmp not in seen_cm:
+                        seen_cm.add(cmp)
+                        cleaned_members.append(cmp)
+                is_consortium = bool(raw_cm) or (
+                    len(cleaned_members) > 1
+                    and (b_stage == "candidate" or _canon.has_explicit_consortium_cue(lead_raw))
+                )
+                entry_meta["is_consortium"] = is_consortium
+                if is_consortium:
+                    entry_meta["consortium_member_count"] = max(len(cleaned_members), 2)
+                br_brands = extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical)
+                if br_brands:
+                    entry_meta["brands"] = br_brands
+            br_meta[f"{l_idx}:{b_idx}"] = entry_meta
+            if b_stage == "award" and b_rk != "framework_shortlist" and b_is_win is not False:
+                lot_win_entries.append((b_idx, entry_meta, price_cny))
+        lot_win_cnt = len(lot_win_entries)
+        notice_winner_count += lot_win_cnt
+        lot_aw_dec = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)
+        lot_aw_val = float(lot_aw_dec) if lot_aw_dec is not None else None
+        if lot_aw_val is None and lot_win_entries and all(p is not None for _, _, p in lot_win_entries):
+            lot_aw_val = sum(p for _, _, p in lot_win_entries if p is not None)
+        for _, entry_meta, _ in lot_win_entries:
+            entry_meta["lot_winner_count"] = lot_win_cnt
+            if lot_aw_val is not None:
+                entry_meta["lot_award_cny"] = lot_aw_val
+    return br_meta, notice_winner_count
+
+
+def _extract_contract_amount_cny(contract_obj: object, raw_award_amount: object) -> float | None:
+    if not isinstance(contract_obj, dict):
+        return None
+    ctr_ak = contract_obj.get("amount_kind")
+    ctr_dec = None if ctr_ak in ("ceiling", "estimated") else _cny_decimal(contract_obj.get("amount"))
+    if ctr_dec is None:
+        ctr_dec = _cny_decimal(raw_award_amount, allow_multi_lot=True)
+    return float(ctr_dec) if ctr_dec is not None else None
+
+
+def _attach_cluster_row_meta(item: dict, row) -> None:
+    if isinstance(row.get("cluster_id"), str) and row["cluster_id"]:
+        item["cluster_id"] = row["cluster_id"]
+    if row.get("source_tier") is not None:
+        item["source_tier"] = int(row["source_tier"])
+    if row.get("is_content_dup") is not None:
+        item["is_content_dup"] = bool(row["is_content_dup"])
+    if row.get("completeness_score") is not None:
+        item["completeness_score"] = int(row["completeness_score"])
+
+
+def _build_full_org_mention_item(row, *, recorded_cutoff: datetime | None) -> dict | None:
+    fact = row["content"]
+    if not isinstance(fact, dict):
+        return None
+    fid = row["fact_id"]
+    extracted = extract_search_metadata_fields(fact)
+    title_obj = fact.get("title")
+    title = title_obj.get("value", "").strip() if isinstance(title_obj, dict) and isinstance(title_obj.get("value"), str) else ""
+    if not title:
+        title = fid
+
+    obs_raw = fact.get("observed_at")
+    obs_dt = None
+    if isinstance(obs_raw, str) and obs_raw.strip():
+        try:
+            obs_dt = datetime.fromisoformat(obs_raw.strip().replace("Z", "+00:00"))
+        except ValueError:
+            obs_dt = None
+    body_pub_raw = (fact.get("published_at") or {}).get("value") if isinstance(fact.get("published_at"), dict) else None
+    body_pub_dt = None
+    if isinstance(body_pub_raw, str) and body_pub_raw.strip():
+        try:
+            body_pub_dt = datetime.fromisoformat(body_pub_raw.strip().replace("Z", "+00:00"))
+        except ValueError:
+            body_pub_dt = None
+    if body_pub_dt is not None and body_pub_dt.tzinfo is None:
+        body_pub_dt = body_pub_dt.replace(tzinfo=timezone.utc)
+    if obs_dt is not None and obs_dt.tzinfo is None:
+        obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+
+    cn_pub = row["cur_published_at"]
+    cn_src = row["cur_pub_src"]
+    if recorded_cutoff is None and isinstance(cn_pub, datetime) and isinstance(cn_src, str) and cn_src:
+        eff_pub_dt = cn_pub
+    else:
+        eff_pub_dt, _, _ = resolve_effective_published_at(
+            sanitize_published_at(body_pub_dt, obs_dt), None, row["cur_first_obs"], obs_dt,
+        )
+
+    item: dict = {
+        "notice_id": fid,
+        "notice_version": int(row["fact_version"]),
+        "source_id": row["source_id"],
+        "title": title,
+        "notice_type": str(fact.get("notice_type") or "tender"),
+        "recorded_at": row["recorded_at"].astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if eff_pub_dt is not None:
+        item["published_at"] = eff_pub_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    proj_id = row["project_id"]
+    if recorded_cutoff is None and isinstance(proj_id, str) and proj_id.startswith("pp_"):
+        item["procurement_project_id"] = proj_id
+    if reg := effective_region_code(fact):
+        item["region"] = reg
+    for money_key in ("budget_cny", "award_amount_cny", "effective_amount_cny"):
+        if money_key in extracted and extracted[money_key] is not None:
+            item[money_key] = float(extracted[money_key])
+    if cats := extracted.get("categories"):
+        item["categories"] = list(cats)
+    if brands := extracted.get("brands"):
+        item["brands"] = list(brands)
+    _attach_cluster_row_meta(item, row)
+
+    uscc_ev_refs: dict[str, str] = {}
+    for top_org_key in ("buyer", "agency", "project_owner", "single_source_supplier"):
+        _record_org_uscc_ev(fact.get(top_org_key), uscc_ev_refs)
+    if isinstance(fact.get("contract"), dict):
+        _record_org_uscc_ev(fact["contract"].get("supplier"), uscc_ev_refs)
+    is_medical = "medical_equipment" in (extracted.get("categories") or ())
+    br_meta, notice_winner_count = _collect_bid_results_meta(
+        fact.get("lots"), is_medical=is_medical, include_rich=True, uscc_ev_refs=uscc_ev_refs,
+    )
+    if br_meta:
+        item["_bid_results_meta"] = br_meta
+        item["_notice_winner_count"] = notice_winner_count
+    if item["notice_type"] == "contract":
+        ctr_amt = _extract_contract_amount_cny(fact.get("contract"), fact.get("award_amount"))
+        if ctr_amt is not None:
+            item["_contract_amount_cny"] = ctr_amt
+    buyer_obj = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    item["_buyer_norm"] = normalize_buyer_equiv_name(buyer_obj.get("name_raw"))
+    item["_core_title"] = normalize_core_title(item["title"])
+    if uscc_ev_refs:
+        item["_uscc_evidence_refs"] = uscc_ev_refs
+    return item
+
+
+def _build_compact_org_mention_item(row) -> dict:
+    fid = row["fact_id"]
+    raw_title = row["cur_title"]
+    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else fid
+    notice_type = str(row["cur_notice_type"] or "tender")
+    item: dict = {
+        "notice_id": fid,
+        "notice_version": int(row["fact_version"]),
+        "source_id": row["source_id"],
+        "title": title,
+        "notice_type": notice_type,
+        "recorded_at": row["recorded_at"].astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    cn_pub = row["cur_published_at"]
+    if isinstance(cn_pub, datetime):
+        item["published_at"] = cn_pub.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    proj_id = row["project_id"]
+    if isinstance(proj_id, str) and proj_id.startswith("pp_"):
+        item["procurement_project_id"] = proj_id
+    reg = row["cur_region_code"]
+    if isinstance(reg, str) and reg:
+        item["region"] = reg
+    budget_cny = float(row["cur_budget_cny"]) if row["cur_budget_cny"] is not None else None
+    award_cny = float(row["cur_award_amount_cny"]) if row["cur_award_amount_cny"] is not None else None
+    cand_cny = float(row["cur_cand_amount_cny"]) if row["cur_cand_amount_cny"] is not None else None
+    if budget_cny is not None:
+        item["budget_cny"] = budget_cny
+    if award_cny is not None:
+        item["award_amount_cny"] = award_cny
+    if notice_type in ("award", "contract") and award_cny is not None:
+        eff_cny = award_cny
+    elif budget_cny is not None:
+        eff_cny = budget_cny
+    elif award_cny is not None:
+        eff_cny = award_cny
+    else:
+        eff_cny = cand_cny
+    if eff_cny is not None:
+        item["effective_amount_cny"] = eff_cny
+    _attach_cluster_row_meta(item, row)
+
+    br_meta, notice_winner_count = _collect_bid_results_meta(row["lots_json"], include_rich=False)
+    if br_meta:
+        item["_bid_results_meta"] = br_meta
+        item["_notice_winner_count"] = notice_winner_count
+    if notice_type == "contract":
+        ctr_amt = _extract_contract_amount_cny(row["contract_json"], row["raw_award_amount_json"])
+        if ctr_amt is not None:
+            item["_contract_amount_cny"] = ctr_amt
+    item["_buyer_norm"] = normalize_buyer_equiv_name(row["cur_buyer_name"])
+    item["_core_title"] = normalize_core_title(title)
+    return item
+
+
 class Queries:
     def __init__(self, database: db.Database, allowed: Callable[[tuple[str, ...], str], bool] | None = None, *, authorize=None, provenance=None):
         if allowed is not None and authorize is not None:
@@ -146,6 +391,18 @@ class Queries:
         self.database = database
         self.allowed = allowed
         self._collect_requirements = None
+        self._has_cur_table = False
+        self._has_cluster_tables = False
+
+    def _detect_read_tables(self, conn) -> tuple[bool, bool]:
+        if not self._has_cur_table:
+            self._has_cur_table = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
+        if not self._has_cluster_tables:
+            self._has_cluster_tables = (
+                conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+                and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None
+            )
+        return self._has_cur_table, self._has_cluster_tables
 
     def _require_access(self):
         context = reqctx.current()
@@ -1130,6 +1387,104 @@ class Queries:
             return None
         return self.notice_temporals_batch([fact], deadline=deadline).get(fact["id"])
 
+    @staticmethod
+    def _normalize_fact_version_pairs(pairs: list[tuple[str, int]]) -> tuple[list[str], list[int]]:
+        dedup_pairs: dict[str, int] = {}
+        for fid, ver in pairs:
+            if isinstance(fid, str) and fid.startswith("ntc_") and type(ver) is int and ver >= 1:
+                if fid not in dedup_pairs or ver > dedup_pairs[fid]:
+                    dedup_pairs[fid] = ver
+        ids = list(dedup_pairs.keys())
+        return ids, [dedup_pairs[fid] for fid in ids]
+
+    def org_mention_counts_batch(
+        self,
+        pairs: list[tuple[str, int]],
+        *,
+        allowed_sources: frozenset[str],
+        recorded_cutoff: datetime | None = None,
+        deadline=None,
+    ) -> dict[str, dict]:
+        """Lightweight read of dom_proc_notices_current + minimal JSON fields for lookup count reconciliation."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        if not pairs or not allowed_sources:
+            return {}
+        if recorded_cutoff is not None:
+            return self.org_mention_facts_batch(
+                pairs, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff, deadline=deadline,
+            )
+        ids, vers = self._normalize_fact_version_pairs(pairs)
+        if not ids:
+            return {}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_cur, has_clusters = self._detect_read_tables(conn)
+            if not has_cur:
+                return self.org_mention_facts_batch(
+                    pairs, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff, deadline=deadline,
+                )
+            cluster_cols = (
+                ", pcm.cluster_id, nck.source_tier, nck.is_content_dup, nck.completeness_score"
+                if has_clusters
+                else ", CAST(NULL AS text) AS cluster_id, CAST(NULL AS smallint) AS source_tier, "
+                "CAST(NULL AS boolean) AS is_content_dup, CAST(NULL AS smallint) AS completeness_score"
+            )
+            cluster_join = (
+                "LEFT JOIN dom_project_cluster_members pcm ON pcm.fact_id = df.id "
+                "LEFT JOIN dom_notice_canonical_keys nck ON nck.fact_id = df.id"
+                if has_clusters
+                else ""
+            )
+            rows = conn.execute(
+                text(f"""
+                    WITH targets AS (
+                        SELECT id AS fact_id, ver AS fact_version
+                        FROM UNNEST(CAST(:ids AS text[]), CAST(:vers AS bigint[])) AS t(id, ver)
+                    )
+                    SELECT df.id AS fact_id, df.source_id, dv.version AS fact_version, dv.recorded_at,
+                           CASE WHEN c.fact_id IS NULL THEN dv.content ELSE NULL END AS content,
+                           CASE WHEN c.fact_id IS NOT NULL AND c.notice_type IN ('award', 'candidate', 'contract', 'single_source')
+                                THEN dv.content->'lots' ELSE NULL END AS lots_json,
+                           CASE WHEN c.fact_id IS NOT NULL AND c.notice_type = 'contract'
+                                THEN dv.content->'contract' ELSE NULL END AS contract_json,
+                           CASE WHEN c.fact_id IS NOT NULL AND c.notice_type = 'contract'
+                                THEN dv.content->'award_amount' ELSE NULL END AS raw_award_amount_json,
+                           c.fact_id AS cur_fact_id, c.title AS cur_title, c.notice_type AS cur_notice_type,
+                           c.region_code AS cur_region_code, c.buyer_name AS cur_buyer_name,
+                           c.budget_cny AS cur_budget_cny, c.award_amount_cny AS cur_award_amount_cny,
+                           c.candidate_rank1_amount_cny AS cur_cand_amount_cny,
+                           c.project_id, c.published_at AS cur_published_at,
+                           c.published_at_source AS cur_pub_src, c.first_observed_at AS cur_first_obs
+                           {cluster_cols}
+                    FROM targets t
+                    JOIN dom_facts df ON df.id = t.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = t.fact_version
+                    LEFT JOIN dom_proc_notices_current c ON c.fact_id = df.id AND c.current_version = dv.version
+                    {cluster_join}
+                    WHERE df.info_domain = 'INF-PROC'
+                      AND df.object_type = 'tendering.notice'
+                      AND df.source_id = ANY(:sources)
+                      AND df.current_version = dv.version
+                      AND dv.content->>'classification' = 'public'
+                      AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
+                """),
+                {"ids": ids, "vers": vers, "sources": sorted(allowed_sources)},
+            ).mappings().all()
+
+        out: dict[str, dict] = {}
+        for row in rows:
+            item = (
+                _build_compact_org_mention_item(row)
+                if row["cur_fact_id"] is not None
+                else _build_full_org_mention_item(row, recorded_cutoff=None)
+            )
+            if item is not None:
+                out[row["fact_id"]] = item
+        return out
+
     def org_mention_facts_batch(
         self,
         pairs: list[tuple[str, int]],
@@ -1145,22 +1500,12 @@ class Queries:
             raise PermissionError("缺少用途")
         if not pairs or not allowed_sources:
             return {}
-        dedup_pairs: dict[str, int] = {}
-        for fid, ver in pairs:
-            if isinstance(fid, str) and fid.startswith("ntc_") and type(ver) is int and ver >= 1:
-                if fid not in dedup_pairs or ver > dedup_pairs[fid]:
-                    dedup_pairs[fid] = ver
-        if not dedup_pairs:
+        ids, vers = self._normalize_fact_version_pairs(pairs)
+        if not ids:
             return {}
-        ids = list(dedup_pairs.keys())
-        vers = [dedup_pairs[fid] for fid in ids]
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-            has_clusters = (
-                conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-                and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None
-            )
+            has_cur, has_clusters = self._detect_read_tables(conn)
             cur_cols = (
                 "c.project_id, c.published_at AS cur_published_at, "
                 "c.published_at_source AS cur_pub_src, c.published_at_estimated AS cur_pub_est, "
@@ -1214,168 +1559,9 @@ class Queries:
 
         out: dict[str, dict] = {}
         for row in rows:
-            fact = row["content"]
-            if not isinstance(fact, dict):
-                continue
-            fid = row["fact_id"]
-            extracted = extract_search_metadata_fields(fact)
-            title_obj = fact.get("title")
-            title = title_obj.get("value", "").strip() if isinstance(title_obj, dict) and isinstance(title_obj.get("value"), str) else ""
-            if not title:
-                title = fid
-
-            obs_raw = fact.get("observed_at")
-            obs_dt = None
-            if isinstance(obs_raw, str) and obs_raw.strip():
-                try:
-                    obs_dt = datetime.fromisoformat(obs_raw.strip().replace("Z", "+00:00"))
-                except ValueError:
-                    obs_dt = None
-            body_pub_raw = (fact.get("published_at") or {}).get("value") if isinstance(fact.get("published_at"), dict) else None
-            body_pub_dt = None
-            if isinstance(body_pub_raw, str) and body_pub_raw.strip():
-                try:
-                    body_pub_dt = datetime.fromisoformat(body_pub_raw.strip().replace("Z", "+00:00"))
-                except ValueError:
-                    body_pub_dt = None
-            if body_pub_dt is not None and body_pub_dt.tzinfo is None:
-                body_pub_dt = body_pub_dt.replace(tzinfo=timezone.utc)
-            if obs_dt is not None and obs_dt.tzinfo is None:
-                obs_dt = obs_dt.replace(tzinfo=timezone.utc)
-
-            cn_pub = row["cur_published_at"]
-            cn_src = row["cur_pub_src"]
-            if recorded_cutoff is None and isinstance(cn_pub, datetime) and isinstance(cn_src, str) and cn_src:
-                eff_pub_dt = cn_pub
-            else:
-                eff_pub_dt, _, _ = resolve_effective_published_at(
-                    sanitize_published_at(body_pub_dt, obs_dt), None, row["cur_first_obs"], obs_dt,
-                )
-
-            item: dict = {
-                "notice_id": fid,
-                "notice_version": int(row["fact_version"]),
-                "source_id": row["source_id"],
-                "title": title,
-                "notice_type": str(fact.get("notice_type") or "tender"),
-                "recorded_at": row["recorded_at"].astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
-            }
-            if eff_pub_dt is not None:
-                item["published_at"] = eff_pub_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-            proj_id = row["project_id"]
-            if recorded_cutoff is None and isinstance(proj_id, str) and proj_id.startswith("pp_"):
-                item["procurement_project_id"] = proj_id
-            if reg := effective_region_code(fact):
-                item["region"] = reg
-            for money_key in ("budget_cny", "award_amount_cny", "effective_amount_cny"):
-                if money_key in extracted and extracted[money_key] is not None:
-                    item[money_key] = float(extracted[money_key])
-            if cats := extracted.get("categories"):
-                item["categories"] = list(cats)
-            if brands := extracted.get("brands"):
-                item["brands"] = list(brands)
-            if isinstance(row.get("cluster_id"), str) and row["cluster_id"]:
-                item["cluster_id"] = row["cluster_id"]
-            if row.get("source_tier") is not None:
-                item["source_tier"] = int(row["source_tier"])
-            if row.get("is_content_dup") is not None:
-                item["is_content_dup"] = bool(row["is_content_dup"])
-            if row.get("completeness_score") is not None:
-                item["completeness_score"] = int(row["completeness_score"])
-
-            br_meta: dict[str, dict] = {}
-            notice_winner_count = 0
-            uscc_ev_refs: dict[str, str] = {}
-            for top_org_key in ("buyer", "agency", "project_owner", "single_source_supplier"):
-                _record_org_uscc_ev(fact.get(top_org_key), uscc_ev_refs)
-            if isinstance(fact.get("contract"), dict):
-                _record_org_uscc_ev(fact["contract"].get("supplier"), uscc_ev_refs)
-            is_medical = "medical_equipment" in (extracted.get("categories") or ())
-            raw_lots = fact.get("lots")
-            if isinstance(raw_lots, list):
-                for l_idx, lot in enumerate(raw_lots):
-                    if not isinstance(lot, dict):
-                        continue
-                    brs = lot.get("bid_results")
-                    if not isinstance(brs, list):
-                        continue
-                    lot_win_entries: list[tuple[int, dict, float | None]] = []
-                    for b_idx, br in enumerate(brs):
-                        if not isinstance(br, dict):
-                            continue
-                        _record_org_uscc_ev(br.get("bidder"), uscc_ev_refs)
-                        if isinstance(br.get("consortium_members"), list):
-                            for cm in br["consortium_members"]:
-                                _record_org_uscc_ev(cm, uscc_ev_refs)
-                        b_stage = br.get("stage")
-                        b_is_win = br.get("is_winner")
-                        b_rk = br.get("result_kind")
-                        b_pk = br.get("price_kind")
-                        price_cny: float | None = None
-                        if b_pk in (None, "", "total"):
-                            dec_p = _cny_decimal(br.get("price"))
-                            if dec_p is not None:
-                                price_cny = float(dec_p)
-                        lead_raw = ((br.get("bidder") or {}).get("name_raw") or "").strip() if isinstance(br.get("bidder"), dict) else ""
-                        raw_parts = _canon.split_consortium_orgs(lead_raw) if lead_raw else []
-                        raw_cm = br.get("consortium_members")
-                        if isinstance(raw_cm, list):
-                            for cm in raw_cm:
-                                if isinstance(cm, dict) and isinstance(cm.get("name_raw"), str) and cm["name_raw"].strip():
-                                    raw_parts.extend(_canon.split_consortium_orgs(cm["name_raw"].strip()))
-                        cleaned_members: list[str] = []
-                        seen_cm: set[str] = set()
-                        for mp in raw_parts:
-                            cmp = _canon.clean_org_name(mp) or mp.strip()
-                            if cmp and cmp not in seen_cm:
-                                seen_cm.add(cmp)
-                                cleaned_members.append(cmp)
-                        is_consortium = bool(raw_cm) or (
-                            len(cleaned_members) > 1
-                            and (b_stage == "candidate" or _canon.has_explicit_consortium_cue(lead_raw))
-                        )
-                        entry_meta = {
-                            "stage": b_stage,
-                            "is_winner": b_is_win,
-                            "result_kind": b_rk,
-                            "price_cny": price_cny,
-                            "is_consortium": is_consortium,
-                        }
-                        if is_consortium:
-                            entry_meta["consortium_member_count"] = max(len(cleaned_members), 2)
-                        br_brands = extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical)
-                        if br_brands:
-                            entry_meta["brands"] = br_brands
-                        br_meta[f"{l_idx}:{b_idx}"] = entry_meta
-                        if b_stage == "award" and b_rk != "framework_shortlist" and b_is_win is not False:
-                            lot_win_entries.append((b_idx, entry_meta, price_cny))
-                    lot_win_cnt = len(lot_win_entries)
-                    notice_winner_count += lot_win_cnt
-                    lot_aw_dec = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)
-                    lot_aw_val = float(lot_aw_dec) if lot_aw_dec is not None else None
-                    if lot_aw_val is None and lot_win_entries and all(p is not None for _, _, p in lot_win_entries):
-                        lot_aw_val = sum(p for _, _, p in lot_win_entries if p is not None)
-                    for _, entry_meta, _ in lot_win_entries:
-                        entry_meta["lot_winner_count"] = lot_win_cnt
-                        if lot_aw_val is not None:
-                            entry_meta["lot_award_cny"] = lot_aw_val
-            if br_meta:
-                item["_bid_results_meta"] = br_meta
-                item["_notice_winner_count"] = notice_winner_count
-            if item["notice_type"] == "contract" and isinstance(fact.get("contract"), dict):
-                ctr = fact["contract"]
-                ctr_ak = ctr.get("amount_kind")
-                ctr_dec = None if ctr_ak in ("ceiling", "estimated") else _cny_decimal(ctr.get("amount"))
-                if ctr_dec is None:
-                    ctr_dec = _cny_decimal(fact.get("award_amount"), allow_multi_lot=True)
-                if ctr_dec is not None:
-                    item["_contract_amount_cny"] = float(ctr_dec)
-            buyer_obj = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
-            item["_buyer_norm"] = normalize_buyer_equiv_name(buyer_obj.get("name_raw"))
-            item["_core_title"] = normalize_core_title(item["title"])
-            if uscc_ev_refs:
-                item["_uscc_evidence_refs"] = uscc_ev_refs
-            out[fid] = item
+            item = _build_full_org_mention_item(row, recorded_cutoff=recorded_cutoff)
+            if item is not None:
+                out[row["fact_id"]] = item
         return out
 
     def project_tender_brands_batch(

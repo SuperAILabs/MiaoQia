@@ -3917,6 +3917,23 @@ func TestWave18CTaxonomyAndRegionDisplayName(t *testing.T) {
 			t.Fatalf("expected works -> services for %q, got %q", svcTitle, got)
 		}
 	}
+	// Wave 18C.1: symmetric material-in-engineering inference when rawCat is "" or "works"
+	for _, tc := range []struct {
+		title string
+		want  string
+	}{
+		{"G4212合安高速公路凉亭枢纽至安庆互通段改扩建工程钢筋采购招标候选人公示", "goods"},
+		{"中国铁建24局南昌铁路工程有限公司赣龙线既有隧道病害整治工程项目（水泥）采购招标公告", "goods"},
+		{"2026年11月包钢股份三回收脱硫系统提升改造项目电仪设备招标采购候选人公示", "goods"},
+		{"四川省宜宾市屏山县2026年和美乡村建设项目——锦屏镇片区农村有机废弃物综合利用及产业配套设施（含专业技术设备）项目招标公告", "works"},
+		{"某高速公路改扩建工程施工总承包及材料采购招标公告", "works"},
+	} {
+		for _, raw := range []string{"", "works"} {
+			if got := normalizeProcurementCategory(raw, tc.title, nil); got != tc.want {
+				t.Fatalf("normalizeProcurementCategory(%q, %q) = %q, want %q", raw, tc.title, got, tc.want)
+			}
+		}
+	}
 
 	var fDCSuper publicFactFields
 	if err := json.Unmarshal([]byte(`{

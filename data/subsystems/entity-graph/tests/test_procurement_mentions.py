@@ -1340,3 +1340,28 @@ def test_wave18c_hospital_lookup_and_leading_colon_org_hygiene(ent_db):
         hits_rj_port = [p.display_name for p, _ in reader.lookup_profiles(query="瑞金市陆空口岸管理有限公司", limit=10)]
         assert hits_rj_port == ["瑞金市陆空口岸管理有限公司"], hits_rj_port
 
+
+def test_wave18c1_lookup_profiles_cjk_strpos_and_ascii_ilike_parity(ent_db):
+    """Wave 18C.1: CJK strpos/starts_with fast path and mixed-case ASCII ILIKE lookup both match accurately."""
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([
+            "HuaweiTech云计算有限公司",
+            "华为技术有限公司",
+            "中建三局集团有限公司",
+        ]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx}T02:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zfcg")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits_ascii_lower = [p.display_name for p, _ in reader.lookup_profiles(query="huaweitech", limit=10)]
+        assert hits_ascii_lower == ["HuaweiTech云计算有限公司"], hits_ascii_lower
+
+        hits_cjk = [p.display_name for p, _ in reader.lookup_profiles(query="华为", limit=10)]
+        assert "华为技术有限公司" in hits_cjk, hits_cjk
+
+        hits_cscec3 = [p.display_name for p, _ in reader.lookup_profiles(query="中建三局", limit=10)]
+        assert hits_cscec3 == ["中建三局集团有限公司"], hits_cscec3
+

@@ -1924,8 +1924,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     for m in ms
                 )
             )
+            batch_fact_fn = getattr(facts, "org_mention_counts_batch", None) or facts.org_mention_facts_batch
             cand_fact_map = (
-                facts.org_mention_facts_batch(
+                batch_fact_fn(
                     all_pairs,
                     allowed_sources=frozenset(all_admitted_union),
                     deadline=deadline,

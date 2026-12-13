@@ -908,3 +908,124 @@ def test_queries_org_mention_facts_batch_real_pg(plane):
         assert q.org_mention_facts_batch([(f_pub, 1)], allowed_sources=frozenset({"zhejiang-zfcg"}), recorded_cutoff=t_before) == {}
 
 
+def test_wave18c1_org_mention_counts_batch_matches_full_batch_win_counts(plane):
+    """Wave 18C.1: org_mention_counts_batch reconciles identical win entries as org_mention_facts_batch without TOAST/regex overhead."""
+    from dataclasses import dataclass
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.application.read_transport import _build_deduped_won_entries
+    from miaoqia.kernel import ids
+
+    @dataclass
+    class _M:
+        fact_id: str
+        fact_version: int
+        source_id: str
+        role: str
+        field_path: str
+        evidence_ref: str
+        observed_at: datetime
+
+    _, dom_db, _, _, _ = plane
+    q = Queries(dom_db)
+    ts = datetime(2026, 11, 15, 2, 0, tzinfo=timezone.utc)
+    f_aw, f_cand, f_ctr_same_pp, f_ctr_standalone, f_fallback = (
+        ids.new("ntc"), ids.new("ntc"), ids.new("ntc"), ids.new("ntc"), ids.new("ntc"),
+    )
+    pp_shared, snp_id, exr_id, ev = ids.new("pp"), ids.new("snp"), ids.new("exr"), "ev_01W18C10000000000000000001"
+
+    docs = {
+        f_aw: (
+            "某项目公开招标中标结果公告", "award", pp_shared, 5000000.0,
+            {
+                "id": f_aw, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "award",
+                "title": {"value": "某项目公开招标中标结果公告"},
+                "published_at": {"value": "2026-11-15T01:00:00Z"},
+                "buyer": {"name_raw": "某市人民医院"},
+                "award_amount": {"value": "5000000", "currency": "CNY"},
+                "lots": [{"lot_key": "1", "award_amount": {"value": "5000000", "currency": "CNY"}, "bid_results": [
+                    {"stage": "award", "is_winner": True, "bidder": {"name_raw": "华为技术有限公司"}, "price": {"value": "5000000", "currency": "CNY"}},
+                ]}],
+            },
+        ),
+        f_cand: (
+            "某项目中标候选人公示", "candidate", ids.new("pp"), None,
+            {
+                "id": f_cand, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "candidate",
+                "title": {"value": "某项目中标候选人公示"},
+                "published_at": {"value": "2026-11-15T01:00:00Z"},
+                "lots": [{"lot_key": "1", "bid_results": [
+                    {"stage": "candidate", "rank": 3, "is_winner": False, "bidder": {"name_raw": "华为技术有限公司"}, "price": {"value": "4900000", "currency": "CNY"}},
+                ]}],
+            },
+        ),
+        f_ctr_same_pp: (
+            "某项目合同公告", "contract", pp_shared, 5000000.0,
+            {
+                "id": f_ctr_same_pp, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "contract",
+                "title": {"value": "某项目合同公告"},
+                "published_at": {"value": "2026-11-15T01:00:00Z"},
+                "contract": {"supplier": {"name_raw": "华为技术有限公司"}, "amount": {"value": "5000000", "currency": "CNY"}},
+            },
+        ),
+        f_ctr_standalone: (
+            "独立合同公告", "contract", ids.new("pp"), 1200000.0,
+            {
+                "id": f_ctr_standalone, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "contract",
+                "title": {"value": "独立合同公告"},
+                "published_at": {"value": "2026-11-15T01:00:00Z"},
+                "contract": {"supplier": {"name_raw": "华为技术有限公司"}, "amount": {"value": "1200000", "currency": "CNY"}},
+            },
+        ),
+        f_fallback: (
+            "无current行中标公告", "award", None, None,
+            {
+                "id": f_fallback, "version": 1, "info_domain": "INF-PROC", "object_type": "tendering.notice",
+                "classification": "public", "notice_type": "award",
+                "title": {"value": "无current行中标公告"},
+                "published_at": {"value": "2026-11-15T01:00:00Z"},
+                "lots": [{"lot_key": "1", "bid_results": [
+                    {"stage": "award", "is_winner": True, "bidder": {"name_raw": "华为技术有限公司"}, "price": {"value": "800000", "currency": "CNY"}},
+                ]}],
+            },
+        ),
+    }
+
+    with reqctx.use(reqctx.service("org-counts-test")), dom_db.tx() as conn:
+        for fid, (title, ntype, pp_id, aw_amt, doc) in docs.items():
+            conn.execute(
+                text("INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) VALUES (:fid, 'INF-PROC', 'tendering.notice', 'zhejiang-zfcg', :sk, 0, 1)"),
+                {"fid": fid, "sk": f"notice:{fid}"},
+            )
+            conn.execute(
+                text("INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) VALUES (:fid, 1, CAST(:c AS jsonb), :vh, '1.3.0', :snp, :exr, '[\"/title\"]'::jsonb, '[\"public:zhejiang-zfcg\"]'::jsonb, :ts, :ts)"),
+                {"fid": fid, "c": json.dumps(doc, ensure_ascii=False), "vh": "sha256:" + "b" * 64, "snp": snp_id, "exr": exr_id, "ts": ts},
+            )
+            if fid != f_fallback:
+                conn.execute(
+                    text("INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, project_id, title, buyer_name, award_amount_cny, published_at, published_at_source, published_at_estimated, first_observed_at, observed_at, recorded_at) VALUES (:fid, 1, 'zhejiang-zfcg', :nt, :pp, :t, :b, :aw, :ts, 'notice_body', false, :ts, :ts, :ts)"),
+                    {"fid": fid, "nt": ntype, "pp": pp_id, "t": title, "b": "某市人民医院" if fid == f_aw else None, "aw": aw_amt, "ts": ts},
+                )
+
+    mentions = [
+        _M(f_aw, 1, "zhejiang-zfcg", "winner", "/lots/0/bid_results/0/bidder", ev, ts),
+        _M(f_cand, 1, "zhejiang-zfcg", "winner", "/lots/0/bid_results/0/bidder", ev, ts),
+        _M(f_ctr_same_pp, 1, "zhejiang-zfcg", "supplier", "/contract/supplier", ev, ts),
+        _M(f_ctr_standalone, 1, "zhejiang-zfcg", "supplier", "/contract/supplier", ev, ts),
+        _M(f_fallback, 1, "zhejiang-zfcg", "winner", "/lots/0/bid_results/0/bidder", ev, ts),
+    ]
+    pairs = [(m.fact_id, m.fact_version) for m in mentions]
+    srcs = frozenset({"zhejiang-zfcg"})
+    with reqctx.use(reqctx.Context(reqctx.Principal("u1", "user"), "tnt_1", "cell-01", "interactive")):
+        full_map = q.org_mention_facts_batch(pairs, allowed_sources=srcs)
+        compact_map = q.org_mention_counts_batch(pairs, allowed_sources=srcs)
+        full_wins = _build_deduped_won_entries([m for m in mentions if m.fact_id in full_map], full_map)
+        compact_wins = _build_deduped_won_entries([m for m in mentions if m.fact_id in compact_map], compact_map)
+        assert len(compact_wins) == len(full_wins) == 3
+        assert {w["notice_id"] for w in compact_wins} == {w["notice_id"] for w in full_wins} == {f_aw, f_ctr_standalone, f_fallback}
+
+

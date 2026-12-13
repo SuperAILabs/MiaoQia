@@ -621,6 +621,16 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert canon.normalize_procurement_category("works", "某某高速机电养护项目") == "services"
     assert canon.normalize_procurement_category("works", "某某网络维护服务项目") == "services"
     assert canon.normalize_procurement_category("works", "某某工程施工标段监理项目") == "services"
+    # Wave 18C.1: symmetric material-in-engineering inference when raw_cat is None or works
+    for title, expected in (
+        ("G4212合安高速公路凉亭枢纽至安庆互通段改扩建工程钢筋采购招标候选人公示", "goods"),
+        ("中国铁建24局南昌铁路工程有限公司赣龙线既有隧道病害整治工程项目（水泥）采购招标公告", "goods"),
+        ("2026年11月包钢股份三回收脱硫系统提升改造项目电仪设备招标采购候选人公示", "goods"),
+        ("四川省宜宾市屏山县2026年和美乡村建设项目——锦屏镇片区农村有机废弃物综合利用及产业配套设施（含专业技术设备）项目招标公告", "works"),
+        ("某高速公路改扩建工程施工总承包及材料采购招标公告", "works"),
+    ):
+        assert canon.normalize_procurement_category(None, title) == expected, (None, title)
+        assert canon.normalize_procurement_category("works", title) == expected, ("works", title)
 
     for code, want in (
         ("430105", "湖南省长沙市开福区"),
