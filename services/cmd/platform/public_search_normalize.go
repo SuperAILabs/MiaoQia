@@ -165,6 +165,14 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.Tags = search.MapSliceAliases(q.Tags, nil)
 	q.Brand = search.NormalizeBrand(q.Brand)
+	switch strings.ToLower(strings.TrimSpace(q.ConsortiumRole)) {
+	case "牵头人", "牵头方", "主办方", "lead":
+		q.ConsortiumRole = "lead"
+	case "成员", "成员方", "联合体成员", "member":
+		q.ConsortiumRole = "member"
+	default:
+		q.ConsortiumRole = strings.ToLower(strings.TrimSpace(q.ConsortiumRole))
+	}
 	return q, conflictDetail
 }
 
@@ -261,8 +269,8 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 }
 
 func validatePublicAnalyticsRequestDetail(req searchapi.PublicAnalyticsRequest) string {
-	if req.TopN < 1 || req.TopN > 30 {
-		return fmt.Sprintf("top_n=%d 超出范围，必须在 1 到 30 之间", req.TopN)
+	if req.TopN < 1 || req.TopN > 100 {
+		return fmt.Sprintf("top_n=%d 超出范围，必须在 1 到 100 之间", req.TopN)
 	}
 	switch req.AmountField {
 	case searchapi.PublicAmountEffective, searchapi.PublicAmountBudget, searchapi.PublicAmountMaxPrice, searchapi.PublicAmountAward, searchapi.PublicAmountCandidateBid:
@@ -336,6 +344,9 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 	if q.MinAmountCNY != nil && q.MaxAmountCNY != nil && *q.MinAmountCNY > *q.MaxAmountCNY {
 		return "query.min_amount_cny 不能大于 query.max_amount_cny"
 	}
+	if q.ConsortiumRole != "" && q.ConsortiumRole != "lead" && q.ConsortiumRole != "member" {
+		return fmt.Sprintf("query.consortium_role=%q 无效，支持: lead, member", q.ConsortiumRole)
+	}
 	for _, f := range []struct {
 		name string
 		val  string
@@ -346,7 +357,7 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 		{"query.method", q.Method}, {"query.trading_system", q.TradingSystem},
 		{"query.project_id", q.ProjectID}, {"query.project_stage", q.ProjectStage},
 		{"query.buyer", q.Buyer}, {"query.agency", q.Agency}, {"query.project_owner", q.ProjectOwner},
-		{"query.winner", q.Winner}, {"query.candidate", q.Candidate}, {"query.single_source_supplier", q.SingleSourceSupplier},
+		{"query.winner", q.Winner}, {"query.consortium_role", q.ConsortiumRole}, {"query.candidate", q.Candidate}, {"query.single_source_supplier", q.SingleSourceSupplier},
 		{"query.funding_source", q.FundingSource}, {"query.brand", q.Brand},
 		{"query.requirement", q.Requirement}, {"query.sme_policy", q.SMEPolicy},
 		{"query.tag", q.Tag}, {"query.evaluation_method", q.EvaluationMethod},

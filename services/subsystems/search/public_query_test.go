@@ -1675,9 +1675,9 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 	if err != nil || projPage.Facets == nil || len(projPage.Facets.Regions) != 1 || projPage.Facets.Regions[0].Count != 2 {
 		t.Fatalf("expected project_count=2 on collapsed facet, got %+v err=%v", projPage.Facets, err)
 	}
-	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":100}}`) ||
+	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":10000}}`) ||
 		!strings.Contains(capturedBodies[0], `"collect_mode":"breadth_first"`) {
-		t.Fatalf("expected breadth_first facet with precision_threshold=100 in collapsed DSL: %s", capturedBodies[0])
+		t.Fatalf("expected breadth_first facet with precision_threshold=10000 in collapsed DSL: %s", capturedBodies[0])
 	}
 
 	// 2. Explicit group_by='none' uncollapsed search omits collapse and uses doc_count.
@@ -1935,5 +1935,45 @@ func TestWave18A6cTotalHitsPreservedOnFilterDriftAndWipedOnRightsDenial(t *testi
 	}
 	if pageDenied.TotalHits != nil || pageDenied.TotalRelation != "" || pageDenied.Facets != nil {
 		t.Fatalf("expected nil TotalHits & Facets when RightsDeniedOrStale=true, got %+v", pageDenied)
+	}
+}
+
+func TestMilestoneB2ConsortiumRoleQueryAndValidation(t *testing.T) {
+	if !validPublicQueryFilters(api.PublicQuery{ConsortiumRole: "lead"}) ||
+		!validPublicQueryFilters(api.PublicQuery{ConsortiumRole: "member"}) {
+		t.Fatal("expected lead/member consortium_role to pass validation")
+	}
+	for _, bad := range []string{"boss", "solo", "leader"} {
+		if validPublicQueryFilters(api.PublicQuery{ConsortiumRole: bad}) {
+			t.Fatalf("expected invalid consortium_role %q to fail validation", bad)
+		}
+	}
+
+	pairedDSL, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
+		Winner:         "中建三局",
+		ConsortiumRole: "lead",
+	}, false))
+	sPaired := string(pairedDSL)
+	for _, want := range []string{
+		`"ref.kind":"notice"`,
+		`"path":"winner_entries"`,
+		`"winner_entries.consortium_role":"lead"`,
+		`"winner_entries.winner_name"`,
+		`中建三局`,
+	} {
+		if !strings.Contains(sPaired, want) {
+			t.Fatalf("paired consortium query missing %s: %s", want, sPaired)
+		}
+	}
+	if strings.Contains(sPaired, `"winners"`) {
+		t.Fatalf("expected consortium_role + winner to use paired nested winner_entries filter rather than flat winners: %s", sPaired)
+	}
+
+	roleOnlyDSL, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
+		ConsortiumRole: "member",
+	}, false))
+	sOnly := string(roleOnlyDSL)
+	if !strings.Contains(sOnly, `"path":"winner_entries"`) || !strings.Contains(sOnly, `"winner_entries.consortium_role":"member"`) {
+		t.Fatalf("role-only consortium query missing nested winner_entries filter: %s", sOnly)
 	}
 }

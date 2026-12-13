@@ -706,6 +706,52 @@ func (o OptPublicAnalyticsRequestInterval) Or(d PublicAnalyticsRequestInterval) 
 	return d
 }
 
+// NewOptPublicAnalyticsRequestQueryConsortiumRole returns new OptPublicAnalyticsRequestQueryConsortiumRole with value set to v.
+func NewOptPublicAnalyticsRequestQueryConsortiumRole(v PublicAnalyticsRequestQueryConsortiumRole) OptPublicAnalyticsRequestQueryConsortiumRole {
+	return OptPublicAnalyticsRequestQueryConsortiumRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsRequestQueryConsortiumRole is optional PublicAnalyticsRequestQueryConsortiumRole.
+type OptPublicAnalyticsRequestQueryConsortiumRole struct {
+	Value PublicAnalyticsRequestQueryConsortiumRole
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsRequestQueryConsortiumRole was set.
+func (o OptPublicAnalyticsRequestQueryConsortiumRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsRequestQueryConsortiumRole) Reset() {
+	var v PublicAnalyticsRequestQueryConsortiumRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsRequestQueryConsortiumRole) SetTo(v PublicAnalyticsRequestQueryConsortiumRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsRequestQueryConsortiumRole) Get() (v PublicAnalyticsRequestQueryConsortiumRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsRequestQueryConsortiumRole) Or(d PublicAnalyticsRequestQueryConsortiumRole) PublicAnalyticsRequestQueryConsortiumRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicAnalyticsRequestQueryKind returns new OptPublicAnalyticsRequestQueryKind with value set to v.
 func NewOptPublicAnalyticsRequestQueryKind(v PublicAnalyticsRequestQueryKind) OptPublicAnalyticsRequestQueryKind {
 	return OptPublicAnalyticsRequestQueryKind{
@@ -1114,6 +1160,52 @@ func (o OptPublicSearchRequestGroupBy) Get() (v PublicSearchRequestGroupBy, ok b
 
 // Or returns value if set, or given parameter if does not.
 func (o OptPublicSearchRequestGroupBy) Or(d PublicSearchRequestGroupBy) PublicSearchRequestGroupBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicSearchRequestQueryConsortiumRole returns new OptPublicSearchRequestQueryConsortiumRole with value set to v.
+func NewOptPublicSearchRequestQueryConsortiumRole(v PublicSearchRequestQueryConsortiumRole) OptPublicSearchRequestQueryConsortiumRole {
+	return OptPublicSearchRequestQueryConsortiumRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicSearchRequestQueryConsortiumRole is optional PublicSearchRequestQueryConsortiumRole.
+type OptPublicSearchRequestQueryConsortiumRole struct {
+	Value PublicSearchRequestQueryConsortiumRole
+	Set   bool
+}
+
+// IsSet returns true if OptPublicSearchRequestQueryConsortiumRole was set.
+func (o OptPublicSearchRequestQueryConsortiumRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicSearchRequestQueryConsortiumRole) Reset() {
+	var v PublicSearchRequestQueryConsortiumRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicSearchRequestQueryConsortiumRole) SetTo(v PublicSearchRequestQueryConsortiumRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicSearchRequestQueryConsortiumRole) Get() (v PublicSearchRequestQueryConsortiumRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicSearchRequestQueryConsortiumRole) Or(d PublicSearchRequestQueryConsortiumRole) PublicSearchRequestQueryConsortiumRole {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -2022,64 +2114,65 @@ func (s *PublicAnalyticsRequestInterval) UnmarshalText(data []byte) error {
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 // 按有效金额（预算→最高限价→中标/合同额）筛选。.
 type PublicAnalyticsRequestQuery struct {
-	Kind                  OptPublicAnalyticsRequestQueryKind `json:"kind"`
-	Text                  OptString                          `json:"text"`
-	Identifier            OptString                          `json:"identifier"`
-	Domain                OptString                          `json:"domain"`
-	KeywordsAny           []string                           `json:"keywords_any"`
-	KeywordsAll           []string                           `json:"keywords_all"`
-	ExcludeKeywords       []string                           `json:"exclude_keywords"`
-	TitleKeywords         []string                           `json:"title_keywords"`
-	Region                OptString                          `json:"region"`
-	Regions               []string                           `json:"regions"`
-	NoticeType            OptString                          `json:"notice_type"`
-	NoticeTypes           []string                           `json:"notice_types"`
-	ProcurementCategory   OptString                          `json:"procurement_category"`
-	ProcurementCategories []string                           `json:"procurement_categories"`
-	Category              OptString                          `json:"category"`
-	Categories            []string                           `json:"categories"`
-	ExcludeCategories     []string                           `json:"exclude_categories"`
-	Method                OptString                          `json:"method"`
-	Methods               []string                           `json:"methods"`
-	ExcludeMethods        []string                           `json:"exclude_methods"`
-	TradingSystem         OptString                          `json:"trading_system"`
-	TradingSystems        []string                           `json:"trading_systems"`
-	Buyer                 OptString                          `json:"buyer"`
-	Agency                OptString                          `json:"agency"`
-	ProjectOwner          OptString                          `json:"project_owner"`
-	Winner                OptString                          `json:"winner"`
-	Candidate             OptString                          `json:"candidate"`
-	SingleSourceSupplier  OptString                          `json:"single_source_supplier"`
-	FundingSource         OptString                          `json:"funding_source"`
-	Brand                 OptString                          `json:"brand"`
-	Requirement           OptString                          `json:"requirement"`
-	SmePolicy             OptString                          `json:"sme_policy"`
-	Tag                   OptString                          `json:"tag"`
-	Tags                  []string                           `json:"tags"`
-	EvaluationMethod      OptString                          `json:"evaluation_method"`
-	EvaluationMethods     []string                           `json:"evaluation_methods"`
-	ConsortiumAllowed     OptBool                            `json:"consortium_allowed"`
-	AuthorizationRequired OptBool                            `json:"authorization_required"`
-	SmeReserved           OptBool                            `json:"sme_reserved"`
-	ExcludeSmeReserved    OptBool                            `json:"exclude_sme_reserved"`
-	MinBudgetCny          OptFloat64                         `json:"min_budget_cny"`
-	MaxBudgetCny          OptFloat64                         `json:"max_budget_cny"`
-	MinMaxPriceCny        OptFloat64                         `json:"min_max_price_cny"`
-	MaxMaxPriceCny        OptFloat64                         `json:"max_max_price_cny"`
-	MinAwardCny           OptFloat64                         `json:"min_award_cny"`
-	MaxAwardCny           OptFloat64                         `json:"max_award_cny"`
-	MinAmountCny          OptFloat64                         `json:"min_amount_cny"`
-	MaxAmountCny          OptFloat64                         `json:"max_amount_cny"`
-	From                  OptDateTime                        `json:"from"`
-	Before                OptDateTime                        `json:"before"`
-	DeadlineFrom          OptDateTime                        `json:"deadline_from"`
-	DeadlineBefore        OptDateTime                        `json:"deadline_before"`
-	DocObtainFrom         OptDateTime                        `json:"doc_obtain_from"`
-	DocObtainBefore       OptDateTime                        `json:"doc_obtain_before"`
-	ProjectID             OptString                          `json:"project_id"`
-	ProjectStage          OptString                          `json:"project_stage"`
-	ProjectStages         []string                           `json:"project_stages"`
-	ExcludeProjectStages  []string                           `json:"exclude_project_stages"`
+	Kind                  OptPublicAnalyticsRequestQueryKind           `json:"kind"`
+	Text                  OptString                                    `json:"text"`
+	Identifier            OptString                                    `json:"identifier"`
+	Domain                OptString                                    `json:"domain"`
+	KeywordsAny           []string                                     `json:"keywords_any"`
+	KeywordsAll           []string                                     `json:"keywords_all"`
+	ExcludeKeywords       []string                                     `json:"exclude_keywords"`
+	TitleKeywords         []string                                     `json:"title_keywords"`
+	Region                OptString                                    `json:"region"`
+	Regions               []string                                     `json:"regions"`
+	NoticeType            OptString                                    `json:"notice_type"`
+	NoticeTypes           []string                                     `json:"notice_types"`
+	ProcurementCategory   OptString                                    `json:"procurement_category"`
+	ProcurementCategories []string                                     `json:"procurement_categories"`
+	Category              OptString                                    `json:"category"`
+	Categories            []string                                     `json:"categories"`
+	ExcludeCategories     []string                                     `json:"exclude_categories"`
+	Method                OptString                                    `json:"method"`
+	Methods               []string                                     `json:"methods"`
+	ExcludeMethods        []string                                     `json:"exclude_methods"`
+	TradingSystem         OptString                                    `json:"trading_system"`
+	TradingSystems        []string                                     `json:"trading_systems"`
+	Buyer                 OptString                                    `json:"buyer"`
+	Agency                OptString                                    `json:"agency"`
+	ProjectOwner          OptString                                    `json:"project_owner"`
+	Winner                OptString                                    `json:"winner"`
+	ConsortiumRole        OptPublicAnalyticsRequestQueryConsortiumRole `json:"consortium_role"`
+	Candidate             OptString                                    `json:"candidate"`
+	SingleSourceSupplier  OptString                                    `json:"single_source_supplier"`
+	FundingSource         OptString                                    `json:"funding_source"`
+	Brand                 OptString                                    `json:"brand"`
+	Requirement           OptString                                    `json:"requirement"`
+	SmePolicy             OptString                                    `json:"sme_policy"`
+	Tag                   OptString                                    `json:"tag"`
+	Tags                  []string                                     `json:"tags"`
+	EvaluationMethod      OptString                                    `json:"evaluation_method"`
+	EvaluationMethods     []string                                     `json:"evaluation_methods"`
+	ConsortiumAllowed     OptBool                                      `json:"consortium_allowed"`
+	AuthorizationRequired OptBool                                      `json:"authorization_required"`
+	SmeReserved           OptBool                                      `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool                                      `json:"exclude_sme_reserved"`
+	MinBudgetCny          OptFloat64                                   `json:"min_budget_cny"`
+	MaxBudgetCny          OptFloat64                                   `json:"max_budget_cny"`
+	MinMaxPriceCny        OptFloat64                                   `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptFloat64                                   `json:"max_max_price_cny"`
+	MinAwardCny           OptFloat64                                   `json:"min_award_cny"`
+	MaxAwardCny           OptFloat64                                   `json:"max_award_cny"`
+	MinAmountCny          OptFloat64                                   `json:"min_amount_cny"`
+	MaxAmountCny          OptFloat64                                   `json:"max_amount_cny"`
+	From                  OptDateTime                                  `json:"from"`
+	Before                OptDateTime                                  `json:"before"`
+	DeadlineFrom          OptDateTime                                  `json:"deadline_from"`
+	DeadlineBefore        OptDateTime                                  `json:"deadline_before"`
+	DocObtainFrom         OptDateTime                                  `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime                                  `json:"doc_obtain_before"`
+	ProjectID             OptString                                    `json:"project_id"`
+	ProjectStage          OptString                                    `json:"project_stage"`
+	ProjectStages         []string                                     `json:"project_stages"`
+	ExcludeProjectStages  []string                                     `json:"exclude_project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -2210,6 +2303,11 @@ func (s *PublicAnalyticsRequestQuery) GetProjectOwner() OptString {
 // GetWinner returns the value of Winner.
 func (s *PublicAnalyticsRequestQuery) GetWinner() OptString {
 	return s.Winner
+}
+
+// GetConsortiumRole returns the value of ConsortiumRole.
+func (s *PublicAnalyticsRequestQuery) GetConsortiumRole() OptPublicAnalyticsRequestQueryConsortiumRole {
+	return s.ConsortiumRole
 }
 
 // GetCandidate returns the value of Candidate.
@@ -2502,6 +2600,11 @@ func (s *PublicAnalyticsRequestQuery) SetWinner(val OptString) {
 	s.Winner = val
 }
 
+// SetConsortiumRole sets the value of ConsortiumRole.
+func (s *PublicAnalyticsRequestQuery) SetConsortiumRole(val OptPublicAnalyticsRequestQueryConsortiumRole) {
+	s.ConsortiumRole = val
+}
+
 // SetCandidate sets the value of Candidate.
 func (s *PublicAnalyticsRequestQuery) SetCandidate(val OptString) {
 	s.Candidate = val
@@ -2660,6 +2763,47 @@ func (s *PublicAnalyticsRequestQuery) SetProjectStages(val []string) {
 // SetExcludeProjectStages sets the value of ExcludeProjectStages.
 func (s *PublicAnalyticsRequestQuery) SetExcludeProjectStages(val []string) {
 	s.ExcludeProjectStages = val
+}
+
+type PublicAnalyticsRequestQueryConsortiumRole string
+
+const (
+	PublicAnalyticsRequestQueryConsortiumRoleLead   PublicAnalyticsRequestQueryConsortiumRole = "lead"
+	PublicAnalyticsRequestQueryConsortiumRoleMember PublicAnalyticsRequestQueryConsortiumRole = "member"
+)
+
+// AllValues returns all PublicAnalyticsRequestQueryConsortiumRole values.
+func (PublicAnalyticsRequestQueryConsortiumRole) AllValues() []PublicAnalyticsRequestQueryConsortiumRole {
+	return []PublicAnalyticsRequestQueryConsortiumRole{
+		PublicAnalyticsRequestQueryConsortiumRoleLead,
+		PublicAnalyticsRequestQueryConsortiumRoleMember,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicAnalyticsRequestQueryConsortiumRole) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicAnalyticsRequestQueryConsortiumRoleLead:
+		return []byte(s), nil
+	case PublicAnalyticsRequestQueryConsortiumRoleMember:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicAnalyticsRequestQueryConsortiumRole) UnmarshalText(data []byte) error {
+	switch PublicAnalyticsRequestQueryConsortiumRole(data) {
+	case PublicAnalyticsRequestQueryConsortiumRoleLead:
+		*s = PublicAnalyticsRequestQueryConsortiumRoleLead
+		return nil
+	case PublicAnalyticsRequestQueryConsortiumRoleMember:
+		*s = PublicAnalyticsRequestQueryConsortiumRoleMember
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type PublicAnalyticsRequestQueryKind string
@@ -4276,64 +4420,65 @@ func (s *PublicSearchRequestGroupBy) UnmarshalText(data []byte) error {
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 // 按有效金额（预算→最高限价→中标/合同额）筛选。.
 type PublicSearchRequestQuery struct {
-	Kind                  OptPublicSearchRequestQueryKind `json:"kind"`
-	Text                  OptString                       `json:"text"`
-	Identifier            OptString                       `json:"identifier"`
-	Domain                OptString                       `json:"domain"`
-	KeywordsAny           []string                        `json:"keywords_any"`
-	KeywordsAll           []string                        `json:"keywords_all"`
-	ExcludeKeywords       []string                        `json:"exclude_keywords"`
-	TitleKeywords         []string                        `json:"title_keywords"`
-	Region                OptString                       `json:"region"`
-	Regions               []string                        `json:"regions"`
-	NoticeType            OptString                       `json:"notice_type"`
-	NoticeTypes           []string                        `json:"notice_types"`
-	ProcurementCategory   OptString                       `json:"procurement_category"`
-	ProcurementCategories []string                        `json:"procurement_categories"`
-	Category              OptString                       `json:"category"`
-	Categories            []string                        `json:"categories"`
-	ExcludeCategories     []string                        `json:"exclude_categories"`
-	Method                OptString                       `json:"method"`
-	Methods               []string                        `json:"methods"`
-	ExcludeMethods        []string                        `json:"exclude_methods"`
-	TradingSystem         OptString                       `json:"trading_system"`
-	TradingSystems        []string                        `json:"trading_systems"`
-	Buyer                 OptString                       `json:"buyer"`
-	Agency                OptString                       `json:"agency"`
-	ProjectOwner          OptString                       `json:"project_owner"`
-	Winner                OptString                       `json:"winner"`
-	Candidate             OptString                       `json:"candidate"`
-	SingleSourceSupplier  OptString                       `json:"single_source_supplier"`
-	FundingSource         OptString                       `json:"funding_source"`
-	Brand                 OptString                       `json:"brand"`
-	Requirement           OptString                       `json:"requirement"`
-	SmePolicy             OptString                       `json:"sme_policy"`
-	Tag                   OptString                       `json:"tag"`
-	Tags                  []string                        `json:"tags"`
-	EvaluationMethod      OptString                       `json:"evaluation_method"`
-	EvaluationMethods     []string                        `json:"evaluation_methods"`
-	ConsortiumAllowed     OptBool                         `json:"consortium_allowed"`
-	AuthorizationRequired OptBool                         `json:"authorization_required"`
-	SmeReserved           OptBool                         `json:"sme_reserved"`
-	ExcludeSmeReserved    OptBool                         `json:"exclude_sme_reserved"`
-	MinBudgetCny          OptFloat64                      `json:"min_budget_cny"`
-	MaxBudgetCny          OptFloat64                      `json:"max_budget_cny"`
-	MinMaxPriceCny        OptFloat64                      `json:"min_max_price_cny"`
-	MaxMaxPriceCny        OptFloat64                      `json:"max_max_price_cny"`
-	MinAwardCny           OptFloat64                      `json:"min_award_cny"`
-	MaxAwardCny           OptFloat64                      `json:"max_award_cny"`
-	MinAmountCny          OptFloat64                      `json:"min_amount_cny"`
-	MaxAmountCny          OptFloat64                      `json:"max_amount_cny"`
-	From                  OptDateTime                     `json:"from"`
-	Before                OptDateTime                     `json:"before"`
-	DeadlineFrom          OptDateTime                     `json:"deadline_from"`
-	DeadlineBefore        OptDateTime                     `json:"deadline_before"`
-	DocObtainFrom         OptDateTime                     `json:"doc_obtain_from"`
-	DocObtainBefore       OptDateTime                     `json:"doc_obtain_before"`
-	ProjectID             OptString                       `json:"project_id"`
-	ProjectStage          OptString                       `json:"project_stage"`
-	ProjectStages         []string                        `json:"project_stages"`
-	ExcludeProjectStages  []string                        `json:"exclude_project_stages"`
+	Kind                  OptPublicSearchRequestQueryKind           `json:"kind"`
+	Text                  OptString                                 `json:"text"`
+	Identifier            OptString                                 `json:"identifier"`
+	Domain                OptString                                 `json:"domain"`
+	KeywordsAny           []string                                  `json:"keywords_any"`
+	KeywordsAll           []string                                  `json:"keywords_all"`
+	ExcludeKeywords       []string                                  `json:"exclude_keywords"`
+	TitleKeywords         []string                                  `json:"title_keywords"`
+	Region                OptString                                 `json:"region"`
+	Regions               []string                                  `json:"regions"`
+	NoticeType            OptString                                 `json:"notice_type"`
+	NoticeTypes           []string                                  `json:"notice_types"`
+	ProcurementCategory   OptString                                 `json:"procurement_category"`
+	ProcurementCategories []string                                  `json:"procurement_categories"`
+	Category              OptString                                 `json:"category"`
+	Categories            []string                                  `json:"categories"`
+	ExcludeCategories     []string                                  `json:"exclude_categories"`
+	Method                OptString                                 `json:"method"`
+	Methods               []string                                  `json:"methods"`
+	ExcludeMethods        []string                                  `json:"exclude_methods"`
+	TradingSystem         OptString                                 `json:"trading_system"`
+	TradingSystems        []string                                  `json:"trading_systems"`
+	Buyer                 OptString                                 `json:"buyer"`
+	Agency                OptString                                 `json:"agency"`
+	ProjectOwner          OptString                                 `json:"project_owner"`
+	Winner                OptString                                 `json:"winner"`
+	ConsortiumRole        OptPublicSearchRequestQueryConsortiumRole `json:"consortium_role"`
+	Candidate             OptString                                 `json:"candidate"`
+	SingleSourceSupplier  OptString                                 `json:"single_source_supplier"`
+	FundingSource         OptString                                 `json:"funding_source"`
+	Brand                 OptString                                 `json:"brand"`
+	Requirement           OptString                                 `json:"requirement"`
+	SmePolicy             OptString                                 `json:"sme_policy"`
+	Tag                   OptString                                 `json:"tag"`
+	Tags                  []string                                  `json:"tags"`
+	EvaluationMethod      OptString                                 `json:"evaluation_method"`
+	EvaluationMethods     []string                                  `json:"evaluation_methods"`
+	ConsortiumAllowed     OptBool                                   `json:"consortium_allowed"`
+	AuthorizationRequired OptBool                                   `json:"authorization_required"`
+	SmeReserved           OptBool                                   `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool                                   `json:"exclude_sme_reserved"`
+	MinBudgetCny          OptFloat64                                `json:"min_budget_cny"`
+	MaxBudgetCny          OptFloat64                                `json:"max_budget_cny"`
+	MinMaxPriceCny        OptFloat64                                `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptFloat64                                `json:"max_max_price_cny"`
+	MinAwardCny           OptFloat64                                `json:"min_award_cny"`
+	MaxAwardCny           OptFloat64                                `json:"max_award_cny"`
+	MinAmountCny          OptFloat64                                `json:"min_amount_cny"`
+	MaxAmountCny          OptFloat64                                `json:"max_amount_cny"`
+	From                  OptDateTime                               `json:"from"`
+	Before                OptDateTime                               `json:"before"`
+	DeadlineFrom          OptDateTime                               `json:"deadline_from"`
+	DeadlineBefore        OptDateTime                               `json:"deadline_before"`
+	DocObtainFrom         OptDateTime                               `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime                               `json:"doc_obtain_before"`
+	ProjectID             OptString                                 `json:"project_id"`
+	ProjectStage          OptString                                 `json:"project_stage"`
+	ProjectStages         []string                                  `json:"project_stages"`
+	ExcludeProjectStages  []string                                  `json:"exclude_project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -4464,6 +4609,11 @@ func (s *PublicSearchRequestQuery) GetProjectOwner() OptString {
 // GetWinner returns the value of Winner.
 func (s *PublicSearchRequestQuery) GetWinner() OptString {
 	return s.Winner
+}
+
+// GetConsortiumRole returns the value of ConsortiumRole.
+func (s *PublicSearchRequestQuery) GetConsortiumRole() OptPublicSearchRequestQueryConsortiumRole {
+	return s.ConsortiumRole
 }
 
 // GetCandidate returns the value of Candidate.
@@ -4756,6 +4906,11 @@ func (s *PublicSearchRequestQuery) SetWinner(val OptString) {
 	s.Winner = val
 }
 
+// SetConsortiumRole sets the value of ConsortiumRole.
+func (s *PublicSearchRequestQuery) SetConsortiumRole(val OptPublicSearchRequestQueryConsortiumRole) {
+	s.ConsortiumRole = val
+}
+
 // SetCandidate sets the value of Candidate.
 func (s *PublicSearchRequestQuery) SetCandidate(val OptString) {
 	s.Candidate = val
@@ -4914,6 +5069,47 @@ func (s *PublicSearchRequestQuery) SetProjectStages(val []string) {
 // SetExcludeProjectStages sets the value of ExcludeProjectStages.
 func (s *PublicSearchRequestQuery) SetExcludeProjectStages(val []string) {
 	s.ExcludeProjectStages = val
+}
+
+type PublicSearchRequestQueryConsortiumRole string
+
+const (
+	PublicSearchRequestQueryConsortiumRoleLead   PublicSearchRequestQueryConsortiumRole = "lead"
+	PublicSearchRequestQueryConsortiumRoleMember PublicSearchRequestQueryConsortiumRole = "member"
+)
+
+// AllValues returns all PublicSearchRequestQueryConsortiumRole values.
+func (PublicSearchRequestQueryConsortiumRole) AllValues() []PublicSearchRequestQueryConsortiumRole {
+	return []PublicSearchRequestQueryConsortiumRole{
+		PublicSearchRequestQueryConsortiumRoleLead,
+		PublicSearchRequestQueryConsortiumRoleMember,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PublicSearchRequestQueryConsortiumRole) MarshalText() ([]byte, error) {
+	switch s {
+	case PublicSearchRequestQueryConsortiumRoleLead:
+		return []byte(s), nil
+	case PublicSearchRequestQueryConsortiumRoleMember:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PublicSearchRequestQueryConsortiumRole) UnmarshalText(data []byte) error {
+	switch PublicSearchRequestQueryConsortiumRole(data) {
+	case PublicSearchRequestQueryConsortiumRoleLead:
+		*s = PublicSearchRequestQueryConsortiumRoleLead
+		return nil
+	case PublicSearchRequestQueryConsortiumRoleMember:
+		*s = PublicSearchRequestQueryConsortiumRoleMember
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type PublicSearchRequestQueryKind string

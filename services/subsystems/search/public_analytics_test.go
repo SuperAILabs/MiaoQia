@@ -58,20 +58,36 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 					"amount_percentiles": map[string]any{
 						"values": map[string]any{"25.0": 50000.0, "50.0": 150000.333, "75.0": 350000.666, "90.0": 900000.0},
 					},
-					"top_buyers": map[string]any{"buckets": []map[string]any{
-						{"key": "合肥市第一人民医院", "doc_count": 10, "project_count": map[string]any{"value": 14}, "amount_sum": map[string]any{"value": 1234567.894}},
-						{"key": "   ", "doc_count": 2},
-					}},
-					"top_winners":           map[string]any{"buckets": []map[string]any{{"key": "中标医疗公司", "doc_count": 6, "project_count": map[string]any{"value": 5}, "amount_sum": map[string]any{"value": 980000.0}}}},
+					"top_buyers": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "合肥市第一人民医院", "notices": map[string]any{"doc_count": 10, "project_count": map[string]any{"value": 14}}, "amount_sum": map[string]any{"value": 1234567.894}},
+									{"key": "   ", "notices": map[string]any{"doc_count": 2}},
+								},
+							},
+						},
+					},
+					"top_winners": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "中标医疗公司", "notices": map[string]any{"doc_count": 6, "project_count": map[string]any{"value": 5}}, "amount_sum": map[string]any{"value": 980000.0}},
+								},
+							},
+						},
+					},
 					"top_candidates":        map[string]any{"buckets": []map[string]any{{"key": "候选人公司", "doc_count": 4, "project_count": map[string]any{"value": 4}, "amount_sum": map[string]any{"value": 0.0}}}},
 					"top_agencies":          map[string]any{"buckets": []map[string]any{{"key": "安徽省招标集团", "doc_count": 12, "project_count": map[string]any{"value": 10}, "amount_sum": map[string]any{"value": 4500000.0}}}},
 					"top_brands": map[string]any{
-						"brands": map[string]any{
-							"buckets": []map[string]any{
-								{
-									"key":        "迈瑞",
-									"notices":    map[string]any{"doc_count": 7, "project_count": map[string]any{"value": 7}},
-									"amount_sum": map[string]any{"value": 5929600.0},
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{
+										"key":        "迈瑞",
+										"notices":    map[string]any{"doc_count": 7, "project_count": map[string]any{"value": 7}},
+										"amount_sum": map[string]any{"value": 5929600.0},
+									},
 								},
 							},
 						},
@@ -144,18 +160,21 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	for _, want := range []string{
 		`"ref.kind":"notice"`, `"withdrawn":false`, `"award_amount_cny"`,
 		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
-		`"order":{"amount_sum":"desc"}`, `"shard_size":100`, `"size":5`,
+		`"order":{"amount_sum":"desc"}`, `"shard_size":200`, `"size":5`,
 		`"超声"`, `"彩超"`, `"维保"`,
-		`"arr":"winners.raw"`, `"nested":{"path":"brand_entries"}`, `"field":"brand_entries.brand"`, `"field":"brand_entries.award_amount_cny"`,
+		`"nested":{"path":"winner_entries"}`, `"field":"winner_entries.winner_name.raw"`, `"field":"winner_entries.pro_rata_amount_cny"`,
+		`"nested":{"path":"buyer_entities"}`, `"field":"buyer_entities.buyer_name.raw"`, `"field":"buyer_entities.award_amount_cny"`,
+		`"nested":{"path":"brand_entries"}`, `"field":"brand_entries.brand"`, `"field":"brand_entries.award_amount_cny"`,
 		`"nested":{"path":"bid_entries"}`, `"term":{"bid_entries.rank":1}`, `"field":"bid_entries.bidder_name"`,
 		`"reverse_nested":{}`, `"field":"bid_entries.price_cny"`,
-		`"precision_threshold":100`,
-		`"doc[params.amt].size() == 0 ? 0.0 : doc[params.amt].value / Math.max(1, doc[params.arr].size())"`,
-		`"arr":"buyer.raw"`,
+		`"precision_threshold":10000`,
 	} {
 		if !strings.Contains(string(rawJSON), want) {
 			t.Fatalf("missing %s in OpenSearch analytics request: %s", want, rawJSON)
 		}
+	}
+	if strings.Contains(string(rawJSON), "painless") {
+		t.Fatalf("expected ZERO painless script in Two-Grain analytics request: %s", rawJSON)
 	}
 
 	// Verify response parsing, rounding & HLL clamping.
@@ -272,7 +291,13 @@ func TestPublicAnalyticsFailClosedAndValidation(t *testing.T) {
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 40},
 					"amount_stats":   map[string]any{"count": 42, "sum": 999999.0},
-					"top_buyers":     map[string]any{"buckets": []map[string]any{{"key": "私密采购人", "doc_count": 42}}},
+					"top_buyers": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{{"key": "私密采购人", "notices": map[string]any{"doc_count": 42}}},
+							},
+						},
+					},
 				},
 			})
 		default:
@@ -322,12 +347,15 @@ func TestPublicAnalyticsFailClosedAndValidation(t *testing.T) {
 		{Query: api.PublicQuery{Region: "340000"}, Interval: "year"},
 		{Query: api.PublicQuery{Region: "340000"}, RankBy: "score"},
 		{Query: api.PublicQuery{Region: "340000"}, TopN: -1},
-		{Query: api.PublicQuery{Region: "340000"}, TopN: 31},
+		{Query: api.PublicQuery{Region: "340000"}, TopN: 101},
 		{Query: api.PublicQuery{Region: "340000"}, DedupMode: "bad"},
 	} {
 		if _, err := analyzer.Analyze(ctx, bad); !errors.Is(err, api.ErrPublicRequest) {
 			t.Fatalf("expected ErrPublicRequest for %+v, got %v", bad, err)
 		}
+	}
+	if _, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{Region: "340000"}, TopN: 100}); err != nil {
+		t.Fatalf("expected TopN=100 to succeed, got %v", err)
 	}
 
 	// Withhold all probe refs -> fail-closed zeroed response.
@@ -426,12 +454,20 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 				},
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 4},
+					"top_buyers": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "医院A", "notices": map[string]any{"doc_count": 2, "project_count": map[string]any{"value": 2}}, "amount_sum": map[string]any{"value": 6000}},
+								},
+							},
+						},
+					},
 					"dedup_scope": map[string]any{
 						"doc_count":          4,
 						"total_projects":     map[string]any{"value": 4},
 						"amount_stats":       map[string]any{"count": 3, "min": 1000, "max": 5000, "avg": 3000, "sum": 9000},
 						"amount_percentiles": map[string]any{"values": map[string]any{"50.0": 3000, "75.0": 4000}},
-						"top_buyers":         map[string]any{"buckets": []map[string]any{{"key": "医院A", "doc_count": 2, "project_count": map[string]any{"value": 2}, "amount_sum": map[string]any{"value": 6000}}}},
 						"trend":              map[string]any{"buckets": []map[string]any{{"key": 1793491200000, "doc_count": 4, "project_count": map[string]any{"value": 4}, "amount_sum": map[string]any{"value": 9000}}}},
 					},
 				},
@@ -475,7 +511,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected dedup_scope with cluster_rep, got %s", dslAuto)
 	}
 
-	// 2. auto + no notice_type + budget amount_field -> budget_rep + award_scope.
+	// 2. auto + no notice_type + budget amount_field -> dedup_roles=budget_active + nested is_budget_active, no award_scope/budget_rep.
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query:       api.PublicQuery{Region: "340000"},
 		AmountField: api.PublicAmountBudget,
@@ -484,12 +520,22 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("auto budget Analyze failed: %v", err)
 	}
 	dslBudget, _ := json.Marshal(lastReq)
-	if !strings.Contains(string(dslBudget), `"dedup_roles":"budget_rep"`) ||
-		!strings.Contains(string(dslBudget), `"award_scope"`) {
-		t.Fatalf("expected budget_rep + award_scope for auto budget mode, got %s", dslBudget)
+	for _, want := range []string{
+		`"dedup_roles":"budget_active"`,
+		`"buyer_entities.is_budget_active":true`,
+		`"brand_entries.is_budget_active":true`,
+	} {
+		if !strings.Contains(string(dslBudget), want) {
+			t.Fatalf("expected %s for auto budget mode, got %s", want, dslBudget)
+		}
+	}
+	for _, forbid := range []string{`"award_scope"`, `"budget_rep"`, `"award_rep"`, `"painless"`} {
+		if strings.Contains(string(dslBudget), forbid) {
+			t.Fatalf("unexpected legacy token %s for auto budget mode: %s", forbid, dslBudget)
+		}
 	}
 
-	// 3. auto + notice_type=tender -> stage_rep without award_scope.
+	// 3. auto + notice_type=tender -> stage_rep + nested is_stage_active, without award_scope.
 	respStage, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query: api.PublicQuery{Region: "340000", NoticeType: "tender"},
 	})
@@ -501,8 +547,41 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	}
 	dslStage, _ := json.Marshal(lastReq)
 	if !strings.Contains(string(dslStage), `"dedup_roles":"stage_rep"`) ||
+		!strings.Contains(string(dslStage), `"winner_entries.is_stage_active":true`) ||
+		!strings.Contains(string(dslStage), `"buyer_entities.is_stage_active":true`) ||
 		strings.Contains(string(dslStage), `"award_scope"`) {
-		t.Fatalf("expected stage_rep without award_scope for tender auto mode, got %s", dslStage)
+		t.Fatalf("expected stage_rep + nested is_stage_active without award_scope for tender auto mode, got %s", dslStage)
+	}
+
+	// 3b. auto + candidate_bid amount_field -> stage_rep + nested is_stage_active on buyer_entities/brand_entries.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:       api.PublicQuery{Region: "340000"},
+		AmountField: api.PublicAmountCandidateBid,
+	})
+	if err != nil {
+		t.Fatalf("auto candidate_bid Analyze failed: %v", err)
+	}
+	dslCand, _ := json.Marshal(lastReq)
+	for _, want := range []string{
+		`"dedup_roles":"stage_rep"`,
+		`"buyer_entities.is_stage_active":true`,
+		`"brand_entries.is_stage_active":true`,
+	} {
+		if !strings.Contains(string(dslCand), want) {
+			t.Fatalf("expected %s for auto candidate_bid mode, got %s", want, dslCand)
+		}
+	}
+
+	// 3c. consortium_role filters nested winner_entries inside top_winners.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query: api.PublicQuery{Region: "340000", ConsortiumRole: "lead"},
+	})
+	if err != nil {
+		t.Fatalf("consortium_role Analyze failed: %v", err)
+	}
+	dslCons, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dslCons), `"winner_entries.consortium_role":"lead"`) {
+		t.Fatalf("expected winner_entries.consortium_role:lead in top_winners agg: %s", dslCons)
 	}
 
 	// 4. explicit project overrides notice_type=tender back to cluster_rep.
@@ -581,12 +660,65 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected raw TotalNotices=16921, got %d (err=%v)", respRawCount.TotalNotices, err)
 	}
 
-	// Wave 17C-2: verify convertBrandAnalyticsBuckets supports both nested brand_entries and legacy flat buckets fallback.
-	legacyBrands := convertBrandAnalyticsBuckets(&rawBrandAgg{
-		Buckets: []rawAnalyticsBucket{{Key: "华为", DocCount: 3}},
+	// Milestone B2: verify convertNestedAnalyticsBuckets parses active.items.buckets cleanly.
+	nestedBrands := convertNestedAnalyticsBuckets(&rawNestedTermsAgg{
+		Active: &struct {
+			Items *struct {
+				Buckets []struct {
+					Key     string `json:"key"`
+					Notices *struct {
+						DocCount     int64 `json:"doc_count"`
+						ProjectCount *struct {
+							Value int64 `json:"value"`
+						} `json:"project_count"`
+					} `json:"notices"`
+					AmountSum *struct {
+						Value *float64 `json:"value"`
+					} `json:"amount_sum"`
+				} `json:"buckets"`
+			} `json:"items"`
+		}{
+			Items: &struct {
+				Buckets []struct {
+					Key     string `json:"key"`
+					Notices *struct {
+						DocCount     int64 `json:"doc_count"`
+						ProjectCount *struct {
+							Value int64 `json:"value"`
+						} `json:"project_count"`
+					} `json:"notices"`
+					AmountSum *struct {
+						Value *float64 `json:"value"`
+					} `json:"amount_sum"`
+				} `json:"buckets"`
+			}{
+				Buckets: []struct {
+					Key     string `json:"key"`
+					Notices *struct {
+						DocCount     int64 `json:"doc_count"`
+						ProjectCount *struct {
+							Value int64 `json:"value"`
+						} `json:"project_count"`
+					} `json:"notices"`
+					AmountSum *struct {
+						Value *float64 `json:"value"`
+					} `json:"amount_sum"`
+				}{
+					{
+						Key: "华为",
+						Notices: &struct {
+							DocCount     int64 `json:"doc_count"`
+							ProjectCount *struct {
+								Value int64 `json:"value"`
+							} `json:"project_count"`
+						}{DocCount: 3},
+					},
+				},
+			},
+		},
 	})
-	if len(legacyBrands) != 1 || legacyBrands[0].Value != "华为" || legacyBrands[0].NoticeCount != 3 {
-		t.Fatalf("expected legacy flat brand fallback, got %+v", legacyBrands)
+	if len(nestedBrands) != 1 || nestedBrands[0].Value != "华为" || nestedBrands[0].NoticeCount != 3 {
+		t.Fatalf("expected nested brand bucket, got %+v", nestedBrands)
 	}
 }
 

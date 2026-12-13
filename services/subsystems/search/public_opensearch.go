@@ -83,9 +83,11 @@ type PublicMutation struct {
 	ProjectNoticeCount    *int64
 	Buyer                 string
 	Buyers                []string
+	BuyerEntities         []api.PublicBuyerEntity
 	Agency                string
 	ProjectOwner          string
 	Winners                 []string
+	WinnerEntries           []api.PublicWinnerEntry
 	Candidates              []string
 	BidEntries              []api.PublicBidEntry
 	SingleSourceSupplier    string
@@ -142,10 +144,12 @@ type publicDocument struct {
 	ProjectNoticeCount      *int64               `json:"project_notice_count,omitempty"`
 	Buyer                   string               `json:"-"`
 	BuyerField              any                  `json:"buyer,omitempty"`
-	Agency                  string               `json:"agency,omitempty"`
-	ProjectOwner            string               `json:"project_owner,omitempty"`
-	Winners                 []string             `json:"winners,omitempty"`
-	Candidates              []string             `json:"candidates,omitempty"`
+	Agency                  string                  `json:"agency,omitempty"`
+	ProjectOwner            string                  `json:"project_owner,omitempty"`
+	BuyerEntities           []api.PublicBuyerEntity `json:"buyer_entities,omitempty"`
+	Winners                 []string                `json:"winners,omitempty"`
+	WinnerEntries           []api.PublicWinnerEntry `json:"winner_entries,omitempty"`
+	Candidates              []string                `json:"candidates,omitempty"`
 	BidEntries              []api.PublicBidEntry `json:"bid_entries,omitempty"`
 	SingleSourceSupplier    string               `json:"single_source_supplier,omitempty"`
 	FundingSource           string               `json:"funding_source,omitempty"`
@@ -267,10 +271,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 			} else if m.IsClusterRep == nil && m.ClusterID == "" && !isDup {
 				roles := []string{"cluster_rep", "stage_rep"}
 				if m.BudgetCNY != nil || m.MaxPriceCNY != nil {
-					roles = append(roles, "budget_rep")
-				}
-				if m.AwardAmountCNY != nil || len(m.Winners) > 0 {
-					roles = append(roles, "award_rep")
+					roles = append(roles, "budget_active")
 				}
 				doc.DedupRoles = roles
 			}
@@ -321,7 +322,9 @@ func (m PublicMutation) document() (publicDocument, error) {
 		}
 		doc.Agency = m.Agency
 		doc.ProjectOwner = m.ProjectOwner
+		doc.BuyerEntities = m.BuyerEntities
 		doc.Winners = m.Winners
+		doc.WinnerEntries = m.WinnerEntries
 		doc.Candidates = m.Candidates
 		doc.BidEntries = m.BidEntries
 		doc.SingleSourceSupplier = m.SingleSourceSupplier
@@ -437,11 +440,49 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	          "price_kind": {"type": "keyword"}
 	        }
 	      },
+	      "winner_entries": {
+	        "type": "nested",
+	        "properties": {
+	          "winner_name": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
+	          "winner_org_id": {"type": "keyword"},
+	          "winner_role": {"type": "keyword"},
+	          "consortium_role": {"type": "keyword"},
+	          "is_lead": {"type": "boolean"},
+	          "consortium_size": {"type": "integer"},
+	          "lot_key_norm": {"type": "keyword"},
+	          "stage": {"type": "keyword"},
+	          "is_project_active": {"type": "boolean"},
+	          "is_stage_active": {"type": "boolean"},
+	          "full_lot_award_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "pro_rata_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "max_price_cny": {"type": "scaled_float", "scaling_factor": 100}
+	        }
+	      },
+	      "buyer_entities": {
+	        "type": "nested",
+	        "properties": {
+	          "buyer_name": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
+	          "buyer_org_id": {"type": "keyword"},
+	          "is_project_active": {"type": "boolean"},
+	          "is_stage_active": {"type": "boolean"},
+	          "is_budget_active": {"type": "boolean"},
+	          "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "candidate_rank1_amount_cny": {"type": "double"}
+	        }
+	      },
 	      "brand_entries": {
 	        "type": "nested",
 	        "properties": {
 	          "brand": {"type": "keyword"},
 	          "attribution_basis": {"type": "keyword"},
+	          "is_project_active": {"type": "boolean"},
+	          "is_stage_active": {"type": "boolean"},
+	          "is_budget_active": {"type": "boolean"},
 	          "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
 	          "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	          "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},

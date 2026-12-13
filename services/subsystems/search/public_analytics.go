@@ -15,10 +15,12 @@ import (
 )
 
 const (
-	defaultAnalyticsTopN     = 10
-	maxAnalyticsTopN         = 30
-	analyticsProbeSize       = minPublicAuthChunk
-	maxAnalyticsTrendBuckets = 1000
+	defaultAnalyticsTopN       = 10
+	maxAnalyticsTopN           = 100
+	analyticsProbeSize         = minPublicAuthChunk
+	maxAnalyticsTrendBuckets   = 1000
+	analyticsPrecisionThresh   = 10000
+	analyticsMinTermsShardSize = 200
 )
 
 var analyticsChinaTZ = time.FixedZone("CST", 8*3600)
@@ -144,10 +146,10 @@ func analyticsTermsAgg(field string, size int, include, exclude string, rankBy a
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
+		termsSpec["shard_size"] = max(size*4, analyticsMinTermsShardSize)
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"project_count": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
+		termsSpec["shard_size"] = max(size*4, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
 	}
@@ -237,13 +239,13 @@ func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[str
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"total_price>amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
+		termsSpec["shard_size"] = max(size*4, analyticsMinTermsShardSize)
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
+		termsSpec["shard_size"] = max(size*4, analyticsMinTermsShardSize)
 	default:
 		termsSpec["order"] = map[string]string{"notices>notice_count": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
+		termsSpec["shard_size"] = max(size*4, analyticsMinTermsShardSize)
 	}
 	return map[string]any{
 		"nested": map[string]any{"path": "bid_entries"},
@@ -258,7 +260,7 @@ func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[str
 								"reverse_nested": map[string]any{},
 								"aggs": map[string]any{
 									"notice_count":  map[string]any{"value_count": map[string]any{"field": "key"}},
-									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
+									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": analyticsPrecisionThresh}},
 								},
 							},
 							"total_price": map[string]any{
@@ -316,114 +318,159 @@ func convertCandidateAnalyticsBuckets(raw *rawCandidateAgg) []api.PublicAnalytic
 	return nil
 }
 
-type rawBrandAgg struct {
-	Buckets []rawAnalyticsBucket `json:"buckets"`
-	Brands  *struct {
-		Buckets []struct {
-			Key     string `json:"key"`
-			Notices *struct {
-				DocCount     int64 `json:"doc_count"`
-				ProjectCount *struct {
-					Value int64 `json:"value"`
-				} `json:"project_count"`
-			} `json:"notices"`
-			AmountSum *struct {
-				Value *float64 `json:"value"`
-			} `json:"amount_sum"`
-		} `json:"buckets"`
-	} `json:"brands"`
+type rawNestedTermsAgg struct {
+	Active *struct {
+		Items *struct {
+			Buckets []struct {
+				Key     string `json:"key"`
+				Notices *struct {
+					DocCount     int64 `json:"doc_count"`
+					ProjectCount *struct {
+						Value int64 `json:"value"`
+					} `json:"project_count"`
+				} `json:"notices"`
+				AmountSum *struct {
+					Value *float64 `json:"value"`
+				} `json:"amount_sum"`
+			} `json:"buckets"`
+		} `json:"items"`
+	} `json:"active"`
 }
 
-func nestedBrandAgg(size int, amountOSField string, rankBy api.PublicAnalyticsRankBy) map[string]any {
+func nestedActiveFilter(filters []any) map[string]any {
+	if len(filters) == 0 {
+		return map[string]any{"match_all": map[string]any{}}
+	}
+	if len(filters) == 1 {
+		if m, ok := filters[0].(map[string]any); ok {
+			return m
+		}
+	}
+	return map[string]any{"bool": map[string]any{"filter": filters}}
+}
+
+func buildNestedEntityAgg(path, termField, sumField string, filters []any, size int, rankBy api.PublicAnalyticsRankBy) map[string]any {
 	termsSpec := map[string]any{
-		"field": "brand_entries.brand",
-		"size":  size,
+		"field":      termField,
+		"size":       size,
+		"shard_size": max(size*4, analyticsMinTermsShardSize),
 	}
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
 	default:
 		termsSpec["order"] = map[string]string{"notices>notice_count": "desc"}
-		termsSpec["shard_size"] = max(size*4, 100)
 	}
 	return map[string]any{
-		"nested": map[string]any{"path": "brand_entries"},
+		"nested": map[string]any{"path": path},
 		"aggs": map[string]any{
-			"brands": map[string]any{
-				"terms": termsSpec,
+			"active": map[string]any{
+				"filter": nestedActiveFilter(filters),
 				"aggs": map[string]any{
-					"notices": map[string]any{
-						"reverse_nested": map[string]any{},
+					"items": map[string]any{
+						"terms": termsSpec,
 						"aggs": map[string]any{
-							"notice_count":  map[string]any{"value_count": map[string]any{"field": "key"}},
-							"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
+							"notices": map[string]any{
+								"reverse_nested": map[string]any{},
+								"aggs": map[string]any{
+									"notice_count":  map[string]any{"value_count": map[string]any{"field": "key"}},
+									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": analyticsPrecisionThresh}},
+								},
+							},
+							"amount_sum": map[string]any{"sum": map[string]any{"field": sumField}},
 						},
 					},
-					"amount_sum": map[string]any{"sum": map[string]any{"field": "brand_entries." + amountOSField}},
 				},
 			},
 		},
 	}
 }
 
-func convertBrandAnalyticsBuckets(raw *rawBrandAgg) []api.PublicAnalyticsBucket {
-	if raw == nil {
+func convertNestedAnalyticsBuckets(raw *rawNestedTermsAgg) []api.PublicAnalyticsBucket {
+	if raw == nil || raw.Active == nil || raw.Active.Items == nil || len(raw.Active.Items.Buckets) == 0 {
 		return nil
 	}
-	if raw.Brands != nil && len(raw.Brands.Buckets) > 0 {
-		out := make([]api.PublicAnalyticsBucket, 0, len(raw.Brands.Buckets))
-		for _, b := range raw.Brands.Buckets {
-			if strings.TrimSpace(b.Key) == "" || b.Notices == nil || b.Notices.DocCount < 0 {
-				continue
-			}
-			var projectCount int64
-			if b.Notices.ProjectCount != nil && b.Notices.ProjectCount.Value > 0 {
-				projectCount = b.Notices.ProjectCount.Value
-			}
-			if projectCount > b.Notices.DocCount {
-				projectCount = b.Notices.DocCount
-			}
-			var amountSum float64
-			if b.AmountSum != nil && b.AmountSum.Value != nil {
-				if rounded, ok := roundCNY(*b.AmountSum.Value); ok {
-					amountSum = rounded
-				}
-			}
-			out = append(out, api.PublicAnalyticsBucket{
-				Value:        b.Key,
-				NoticeCount:  b.Notices.DocCount,
-				ProjectCount: projectCount,
-				AmountSumCNY: amountSum,
-			})
+	out := make([]api.PublicAnalyticsBucket, 0, len(raw.Active.Items.Buckets))
+	for _, b := range raw.Active.Items.Buckets {
+		if strings.TrimSpace(b.Key) == "" || b.Notices == nil || b.Notices.DocCount < 0 {
+			continue
 		}
-		if len(out) == 0 {
-			return nil
+		var projectCount int64
+		if b.Notices.ProjectCount != nil && b.Notices.ProjectCount.Value > 0 {
+			projectCount = b.Notices.ProjectCount.Value
 		}
-		return out
+		if projectCount > b.Notices.DocCount {
+			projectCount = b.Notices.DocCount
+		}
+		var amountSum float64
+		if b.AmountSum != nil && b.AmountSum.Value != nil {
+			if rounded, ok := roundCNY(*b.AmountSum.Value); ok {
+				amountSum = rounded
+			}
+		}
+		out = append(out, api.PublicAnalyticsBucket{
+			Value:        b.Key,
+			NoticeCount:  b.Notices.DocCount,
+			ProjectCount: projectCount,
+			AmountSumCNY: amountSum,
+		})
 	}
-	if len(raw.Buckets) > 0 {
-		return convertAnalyticsBuckets(&rawAnalyticsTerms{Buckets: raw.Buckets})
+	if len(out) == 0 {
+		return nil
 	}
-	return nil
+	return out
 }
 
-func equalSplitSubAggs(amountOSField, arrayField string) map[string]any {
-	return map[string]any{
-		"amount_sum": map[string]any{
-			"sum": map[string]any{
-				"script": map[string]any{
-					"lang":   "painless",
-					"source": "doc[params.amt].size() == 0 ? 0.0 : doc[params.amt].value / Math.max(1, doc[params.arr].size())",
-					"params": map[string]any{"amt": amountOSField, "arr": arrayField},
-				},
-			},
-		},
-		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
+func nestedWinnerAgg(size int, amountField api.PublicAmountField, mode api.PublicDedupMode, query api.PublicQuery, rankBy api.PublicAnalyticsRankBy) map[string]any {
+	sumField := "winner_entries.effective_amount_cny"
+	switch amountField {
+	case api.PublicAmountAward, api.PublicAmountCandidateBid:
+		sumField = "winner_entries.pro_rata_amount_cny"
+	case api.PublicAmountBudget:
+		sumField = "winner_entries.budget_cny"
+	case api.PublicAmountMaxPrice:
+		sumField = "winner_entries.max_price_cny"
 	}
+	var filters []any
+	switch mode {
+	case api.PublicDedupModeRaw:
+	case api.PublicDedupModeStage:
+		filters = append(filters, term("winner_entries.is_stage_active", true))
+	case api.PublicDedupModeProject:
+		filters = append(filters, term("winner_entries.is_project_active", true))
+	default:
+		if query.NoticeType != "" || len(query.NoticeTypes) > 0 {
+			filters = append(filters, term("winner_entries.is_stage_active", true))
+		} else {
+			filters = append(filters, term("winner_entries.is_project_active", true))
+		}
+	}
+	if query.ConsortiumRole != "" {
+		filters = append(filters, term("winner_entries.consortium_role", query.ConsortiumRole))
+	}
+	return buildNestedEntityAgg("winner_entries", "winner_entries.winner_name.raw", sumField, filters, size, rankBy)
+}
+
+func nestedBuyerOrBrandAgg(size int, path, termField, amountOSField string, amountField api.PublicAmountField, mode api.PublicDedupMode, query api.PublicQuery, rankBy api.PublicAnalyticsRankBy) map[string]any {
+	var filters []any
+	switch mode {
+	case api.PublicDedupModeRaw:
+	case api.PublicDedupModeStage:
+		filters = append(filters, term(path+".is_stage_active", true))
+	case api.PublicDedupModeProject:
+		filters = append(filters, term(path+".is_project_active", true))
+	default:
+		if query.NoticeType != "" || len(query.NoticeTypes) > 0 || amountField == api.PublicAmountCandidateBid {
+			filters = append(filters, term(path+".is_stage_active", true))
+		} else if amountField == api.PublicAmountBudget || amountField == api.PublicAmountMaxPrice {
+			filters = append(filters, term(path+".is_budget_active", true))
+		} else {
+			filters = append(filters, term(path+".is_project_active", true))
+		}
+	}
+	return buildNestedEntityAgg(path, termField, path+"."+amountOSField, filters, size, rankBy)
 }
 
 func analyticsPrimaryDedupRole(mode api.PublicDedupMode, amountField api.PublicAmountField, query api.PublicQuery) string {
@@ -433,19 +480,13 @@ func analyticsPrimaryDedupRole(mode api.PublicDedupMode, amountField api.PublicA
 	case api.PublicDedupModeStage:
 		return "stage_rep"
 	default:
-		if query.NoticeType != "" || len(query.NoticeTypes) > 0 {
+		if query.NoticeType != "" || len(query.NoticeTypes) > 0 || amountField == api.PublicAmountCandidateBid {
 			return "stage_rep"
 		}
-		switch amountField {
-		case api.PublicAmountBudget, api.PublicAmountMaxPrice:
-			return "budget_rep"
-		case api.PublicAmountAward:
-			return "award_rep"
-		case api.PublicAmountCandidateBid:
-			return "stage_rep"
-		default:
-			return "cluster_rep"
+		if amountField == api.PublicAmountBudget || amountField == api.PublicAmountMaxPrice {
+			return "budget_active"
 		}
+		return "cluster_rep"
 	}
 }
 
@@ -482,11 +523,11 @@ type rawAnalyticsScope struct {
 	} `json:"total_projects"`
 	AmountStats         *rawAnalyticsAmountStats `json:"amount_stats"`
 	AmountPercentiles   *rawAnalyticsPercentiles `json:"amount_percentiles"`
-	TopBuyers           *rawAnalyticsTerms       `json:"top_buyers"`
-	TopWinners          *rawAnalyticsTerms       `json:"top_winners"`
+	TopBuyers           *rawNestedTermsAgg       `json:"top_buyers"`
+	TopWinners          *rawNestedTermsAgg       `json:"top_winners"`
 	TopCandidates       *rawCandidateAgg         `json:"top_candidates"`
 	TopAgencies         *rawAnalyticsTerms       `json:"top_agencies"`
-	TopBrands           *rawBrandAgg             `json:"top_brands"`
+	TopBrands           *rawNestedTermsAgg       `json:"top_brands"`
 	TopProvinces        *rawAnalyticsTerms       `json:"top_provinces"`
 	TopCities           *rawAnalyticsTerms       `json:"top_cities"`
 	TopCategories       *rawAnalyticsTerms       `json:"top_categories"`
@@ -497,16 +538,15 @@ type rawAnalyticsScope struct {
 }
 
 func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string, allowedSources ...[]string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
+	dedupMode, _ := normalizeAnalyticsDedupMode(req.DedupMode)
 	subAggs := map[string]any{
 		"amount_sum":    map[string]any{"sum": map[string]any{"field": amountOSField}},
-		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
+		"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": analyticsPrecisionThresh}},
 	}
 	dedupAggs := map[string]any{
 		"amount_stats":       map[string]any{"stats": map[string]any{"field": amountOSField}},
 		"amount_percentiles": map[string]any{"percentiles": map[string]any{"field": amountOSField, "percents": []int{25, 50, 75, 90}}},
-		"top_buyers":         analyticsTermsAgg("buyer.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "buyer.raw")),
 		"top_agencies":       analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, subAggs),
-		"top_brands":         nestedBrandAgg(req.TopN, amountOSField, req.RankBy),
 		"top_provinces":      analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, subAggs),
 		"top_cities":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", "[0-9]{2}0000", req.RankBy, subAggs),
 		"top_categories":     analyticsTermsAgg("categories", req.TopN, "", "", req.RankBy, subAggs),
@@ -523,19 +563,22 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			"aggs": subAggs,
 		},
 	}
-	topWinnersAgg := analyticsTermsAgg("winners.raw", req.TopN, "", "", req.RankBy, equalSplitSubAggs(amountOSField, "winners.raw"))
+	topWinnersAgg := nestedWinnerAgg(req.TopN, req.AmountField, dedupMode, req.Query, req.RankBy)
+	topBuyersAgg := nestedBuyerOrBrandAgg(req.TopN, "buyer_entities", "buyer_entities.buyer_name.raw", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
+	topBrandsAgg := nestedBuyerOrBrandAgg(req.TopN, "brand_entries", "brand_entries.brand", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topCandidatesAgg := nestedCandidateRank1Agg(req.TopN, req.RankBy)
 	noticeTypeBreakdownAgg := analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, subAggs)
 
 	aggs := map[string]any{
 		"total_projects": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
+		"top_winners":    topWinnersAgg,
+		"top_buyers":     topBuyersAgg,
+		"top_brands":     topBrandsAgg,
 	}
-	dedupMode, _ := normalizeAnalyticsDedupMode(req.DedupMode)
 	if dedupMode == api.PublicDedupModeRaw {
 		for k, v := range dedupAggs {
 			aggs[k] = v
 		}
-		aggs["top_winners"] = topWinnersAgg
 		aggs["top_candidates"] = topCandidatesAgg
 		aggs["notice_type_breakdown"] = noticeTypeBreakdownAgg
 	} else {
@@ -547,14 +590,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			dedupAggs["top_candidates"] = topCandidatesAgg
 		} else {
 			stageAggs["top_candidates"] = topCandidatesAgg
-		}
-		if dedupMode == api.PublicDedupModeAuto && req.Query.NoticeType == "" && len(req.Query.NoticeTypes) == 0 {
-			aggs["award_scope"] = map[string]any{
-				"filter": map[string]any{"term": map[string]any{"dedup_roles": "award_rep"}},
-				"aggs":   map[string]any{"top_winners": topWinnersAgg},
-			}
-		} else {
-			dedupAggs["top_winners"] = topWinnersAgg
 		}
 		primaryRole := analyticsPrimaryDedupRole(dedupMode, req.AmountField, req.Query)
 		aggs["dedup_scope"] = map[string]any{
@@ -602,7 +637,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			} `json:"total_projects"`
 			DedupScope *rawAnalyticsScope `json:"dedup_scope"`
 			StageScope *rawAnalyticsScope `json:"stage_scope"`
-			AwardScope *rawAnalyticsScope `json:"award_scope"`
 			rawAnalyticsScope
 		} `json:"aggregations"`
 	}
@@ -648,14 +682,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 	stageScope := ag.StageScope
 	if stageScope == nil {
 		stageScope = &ag.rawAnalyticsScope
-	}
-	awardScope := ag.AwardScope
-	if awardScope == nil {
-		if dedupScope.TopWinners != nil {
-			awardScope = dedupScope
-		} else {
-			awardScope = &ag.rawAnalyticsScope
-		}
 	}
 
 	totalNotices := totalObj.Value
@@ -768,12 +794,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		}
 		return ag.TopCandidates
 	}
-	pickBrands := func() *rawBrandAgg {
-		if dedupScope.TopBrands != nil {
-			return dedupScope.TopBrands
-		}
-		return ag.TopBrands
-	}
 
 	return api.PublicAnalyticsResponse{
 		TotalNotices:        totalNotices,
@@ -783,11 +803,11 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		RankBy:              req.RankBy,
 		DedupMode:           dedupMode,
 		AmountStats:         stats,
-		TopBuyers:           convertAnalyticsBuckets(pickTerms(dedupScope.TopBuyers, ag.TopBuyers)),
-		TopWinners:          convertAnalyticsBuckets(pickTerms(awardScope.TopWinners, ag.TopWinners)),
+		TopBuyers:           convertNestedAnalyticsBuckets(ag.TopBuyers),
+		TopWinners:          convertNestedAnalyticsBuckets(ag.TopWinners),
 		TopCandidates:       convertCandidateAnalyticsBuckets(pickCandidates()),
 		TopAgencies:         convertAnalyticsBuckets(pickTerms(dedupScope.TopAgencies, ag.TopAgencies)),
-		TopBrands:           convertBrandAnalyticsBuckets(pickBrands()),
+		TopBrands:           convertNestedAnalyticsBuckets(ag.TopBrands),
 		TopProvinces:        convertAnalyticsBuckets(pickTerms(dedupScope.TopProvinces, ag.TopProvinces)),
 		TopCities:           convertAnalyticsBuckets(pickTerms(dedupScope.TopCities, ag.TopCities)),
 		TopCategories:       convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories)),

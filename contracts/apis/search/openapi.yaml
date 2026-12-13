@@ -74,7 +74,7 @@ paths:
               schema: {$ref: '#/components/schemas/Problem'}
     post:
       operationId: createSavedSearchWatch
-      x-timeout-ms: 5000
+      x-timeout-ms: 10000
       x-idempotent: false
       description: 为当前租户创建一条结构化检索订阅（SavedSearchWatch），后续新公告入库命中后自动写入订阅命中流。
       security: [{bearer: []}]
@@ -120,7 +120,7 @@ paths:
               schema: {$ref: '#/components/schemas/Problem'}
     patch:
       operationId: updateSavedSearchWatch
-      x-timeout-ms: 5000
+      x-timeout-ms: 10000
       x-idempotent: true
       description: 更新当前租户的检索订阅名称、说明、启停状态（active/paused）或过滤条件；传入 query 时按字段级 Merge Patch 合并更新。
       security: [{bearer: []}]
@@ -231,6 +231,7 @@ components:
             agency: *queryString
             project_owner: *queryString
             winner: *queryString
+            consortium_role: {type: string, enum: [lead, member]}
             candidate: *queryString
             single_source_supplier: *queryString
             funding_source: *queryString
@@ -407,7 +408,7 @@ components:
         interval: &analyticsInterval {type: string, enum: [day, week, month]}
         rank_by: &analyticsRankBy {type: string, enum: [count, projects, amount]}
         dedup_mode: &analyticsDedupMode {type: string, enum: [auto, project, stage, raw]}
-        top_n: {type: integer, minimum: 1, maximum: 30}
+        top_n: {type: integer, minimum: 1, maximum: 100}
     PublicAmountStats:
       type: object
       additionalProperties: false
@@ -456,7 +457,7 @@ components:
         amount_stats: {$ref: '#/components/schemas/PublicAmountStats'}
         top_buyers: &analyticsBuckets
           type: array
-          maxItems: 30
+          maxItems: 100
           items: {$ref: '#/components/schemas/PublicAnalyticsBucket'}
         top_winners: *analyticsBuckets
         top_candidates: *analyticsBuckets

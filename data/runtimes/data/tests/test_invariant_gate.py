@@ -1153,6 +1153,9 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
             "object_type": "tendering.notice",
             "classification": "public",
             "notice_type": "award",
+            "observed_at": now.isoformat(),
+            "recorded_at": now.isoformat(),
+            "award_amount": {"value": "2300000000", "currency": "CNY"},
             "title": {"value": "广州市某水环境工程（南侧厂区EPC）中标公告"},
             "lots": [{"lot_key": "1", "name": {"value": "广州市某水环境工程——南侧厂区EPC"}}],
         }
@@ -1163,6 +1166,9 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
             "object_type": "tendering.notice",
             "classification": "public",
             "notice_type": "award",
+            "observed_at": now.isoformat(),
+            "recorded_at": now.isoformat(),
+            "award_amount": {"value": "3100000000", "currency": "CNY"},
             "title": {"value": "广州市某水环境工程（北侧厂区EPC）中标公告"},
             "lots": [{"lot_key": "1", "name": {"value": "广州市某水环境工程——北侧厂区EPC"}}],
         }
@@ -1199,6 +1205,11 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
                     (mega_pcl, fid),
                 )
             c.commit()
+
+        from miaoqia.domain_intelligence.application.award_lines import backfill_award_lines
+        with reqctx.use(reqctx.service("test")):
+            bf_res = backfill_award_lines(dom_db, excluded_sources=frozenset())
+            assert bf_res["error_count"] == 0, bf_res
 
         class ParityAndBadAnalyticsMock(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):  # noqa: ARG002

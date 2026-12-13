@@ -81,6 +81,7 @@ type PublicQuery struct {
 	Agency                string     `json:"agency,omitempty"`
 	ProjectOwner          string     `json:"project_owner,omitempty"`
 	Winner                string     `json:"winner,omitempty"`
+	ConsortiumRole        string     `json:"consortium_role,omitempty"`
 	Candidate             string     `json:"candidate,omitempty"`
 	SingleSourceSupplier  string     `json:"single_source_supplier,omitempty"`
 	FundingSource         string     `json:"funding_source,omitempty"`
@@ -238,6 +239,42 @@ type PublicBidEntry struct {
 type PublicBrandEntry struct {
 	Brand                   string   `json:"brand"`
 	AttributionBasis        string   `json:"attribution_basis,omitempty"`
+	IsProjectActive         bool     `json:"is_project_active"`
+	IsStageActive           bool     `json:"is_stage_active"`
+	IsBudgetActive          bool     `json:"is_budget_active"`
+	BudgetCNY               *float64 `json:"budget_cny,omitempty"`
+	MaxPriceCNY             *float64 `json:"max_price_cny,omitempty"`
+	AwardAmountCNY          *float64 `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY      *float64 `json:"effective_amount_cny,omitempty"`
+	CandidateRank1AmountCNY *float64 `json:"candidate_rank1_amount_cny,omitempty"`
+}
+
+// PublicWinnerEntry represents a normalized winner/consortium-member lot line indexed in OpenSearch.
+type PublicWinnerEntry struct {
+	WinnerName         string   `json:"winner_name"`
+	WinnerOrgID        string   `json:"winner_org_id,omitempty"`
+	WinnerRole         string   `json:"winner_role,omitempty"`
+	ConsortiumRole     string   `json:"consortium_role,omitempty"`
+	IsLead             bool     `json:"is_lead"`
+	ConsortiumSize     int      `json:"consortium_size"`
+	LotKeyNorm         string   `json:"lot_key_norm,omitempty"`
+	Stage              string   `json:"stage,omitempty"`
+	IsProjectActive    bool     `json:"is_project_active"`
+	IsStageActive      bool     `json:"is_stage_active"`
+	FullLotAwardCNY    *float64 `json:"full_lot_award_cny,omitempty"`
+	ProRataAmountCNY   *float64 `json:"pro_rata_amount_cny,omitempty"`
+	EffectiveAmountCNY *float64 `json:"effective_amount_cny,omitempty"`
+	BudgetCNY          *float64 `json:"budget_cny,omitempty"`
+	MaxPriceCNY        *float64 `json:"max_price_cny,omitempty"`
+}
+
+// PublicBuyerEntity represents a normalized split joint buyer row indexed in OpenSearch.
+type PublicBuyerEntity struct {
+	BuyerName               string   `json:"buyer_name"`
+	BuyerOrgID              string   `json:"buyer_org_id,omitempty"`
+	IsProjectActive         bool     `json:"is_project_active"`
+	IsStageActive           bool     `json:"is_stage_active"`
+	IsBudgetActive          bool     `json:"is_budget_active"`
 	BudgetCNY               *float64 `json:"budget_cny,omitempty"`
 	MaxPriceCNY             *float64 `json:"max_price_cny,omitempty"`
 	AwardAmountCNY          *float64 `json:"award_amount_cny,omitempty"`

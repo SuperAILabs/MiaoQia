@@ -641,6 +641,39 @@ func (s *OptPublicAnalyticsRequestInterval) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes PublicAnalyticsRequestQueryConsortiumRole as json.
+func (o OptPublicAnalyticsRequestQueryConsortiumRole) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicAnalyticsRequestQueryConsortiumRole from json.
+func (o *OptPublicAnalyticsRequestQueryConsortiumRole) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicAnalyticsRequestQueryConsortiumRole to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicAnalyticsRequestQueryConsortiumRole) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicAnalyticsRequestQueryConsortiumRole) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes PublicAnalyticsRequestQueryKind as json.
 func (o OptPublicAnalyticsRequestQueryKind) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -934,6 +967,39 @@ func (s OptPublicSearchRequestGroupBy) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptPublicSearchRequestGroupBy) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicSearchRequestQueryConsortiumRole as json.
+func (o OptPublicSearchRequestQueryConsortiumRole) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes PublicSearchRequestQueryConsortiumRole from json.
+func (o *OptPublicSearchRequestQueryConsortiumRole) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicSearchRequestQueryConsortiumRole to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicSearchRequestQueryConsortiumRole) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicSearchRequestQueryConsortiumRole) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -2300,6 +2366,12 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ConsortiumRole.Set {
+			e.FieldStart("consortium_role")
+			s.ConsortiumRole.Encode(e)
+		}
+	}
+	{
 		if s.Candidate.Set {
 			e.FieldStart("candidate")
 			s.Candidate.Encode(e)
@@ -2509,7 +2581,7 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsRequestQuery = [58]string{
+var jsonFieldsNameOfPublicAnalyticsRequestQuery = [59]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -2536,38 +2608,39 @@ var jsonFieldsNameOfPublicAnalyticsRequestQuery = [58]string{
 	23: "agency",
 	24: "project_owner",
 	25: "winner",
-	26: "candidate",
-	27: "single_source_supplier",
-	28: "funding_source",
-	29: "brand",
-	30: "requirement",
-	31: "sme_policy",
-	32: "tag",
-	33: "tags",
-	34: "evaluation_method",
-	35: "evaluation_methods",
-	36: "consortium_allowed",
-	37: "authorization_required",
-	38: "sme_reserved",
-	39: "exclude_sme_reserved",
-	40: "min_budget_cny",
-	41: "max_budget_cny",
-	42: "min_max_price_cny",
-	43: "max_max_price_cny",
-	44: "min_award_cny",
-	45: "max_award_cny",
-	46: "min_amount_cny",
-	47: "max_amount_cny",
-	48: "from",
-	49: "before",
-	50: "deadline_from",
-	51: "deadline_before",
-	52: "doc_obtain_from",
-	53: "doc_obtain_before",
-	54: "project_id",
-	55: "project_stage",
-	56: "project_stages",
-	57: "exclude_project_stages",
+	26: "consortium_role",
+	27: "candidate",
+	28: "single_source_supplier",
+	29: "funding_source",
+	30: "brand",
+	31: "requirement",
+	32: "sme_policy",
+	33: "tag",
+	34: "tags",
+	35: "evaluation_method",
+	36: "evaluation_methods",
+	37: "consortium_allowed",
+	38: "authorization_required",
+	39: "sme_reserved",
+	40: "exclude_sme_reserved",
+	41: "min_budget_cny",
+	42: "max_budget_cny",
+	43: "min_max_price_cny",
+	44: "max_max_price_cny",
+	45: "min_award_cny",
+	46: "max_award_cny",
+	47: "min_amount_cny",
+	48: "max_amount_cny",
+	49: "from",
+	50: "before",
+	51: "deadline_from",
+	52: "deadline_before",
+	53: "doc_obtain_from",
+	54: "doc_obtain_before",
+	55: "project_id",
+	56: "project_stage",
+	57: "project_stages",
+	58: "exclude_project_stages",
 }
 
 // Decode decodes PublicAnalyticsRequestQuery from json.
@@ -2946,6 +3019,16 @@ func (s *PublicAnalyticsRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winner\"")
 			}
+		case "consortium_role":
+			if err := func() error {
+				s.ConsortiumRole.Reset()
+				if err := s.ConsortiumRole.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_role\"")
+			}
 		case "candidate":
 			if err := func() error {
 				s.Candidate.Reset()
@@ -3322,6 +3405,46 @@ func (s *PublicAnalyticsRequestQuery) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicAnalyticsRequestQuery) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicAnalyticsRequestQueryConsortiumRole as json.
+func (s PublicAnalyticsRequestQueryConsortiumRole) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicAnalyticsRequestQueryConsortiumRole from json.
+func (s *PublicAnalyticsRequestQueryConsortiumRole) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicAnalyticsRequestQueryConsortiumRole to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicAnalyticsRequestQueryConsortiumRole(v) {
+	case PublicAnalyticsRequestQueryConsortiumRoleLead:
+		*s = PublicAnalyticsRequestQueryConsortiumRoleLead
+	case PublicAnalyticsRequestQueryConsortiumRoleMember:
+		*s = PublicAnalyticsRequestQueryConsortiumRoleMember
+	default:
+		*s = PublicAnalyticsRequestQueryConsortiumRole(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicAnalyticsRequestQueryConsortiumRole) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicAnalyticsRequestQueryConsortiumRole) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -6687,6 +6810,12 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ConsortiumRole.Set {
+			e.FieldStart("consortium_role")
+			s.ConsortiumRole.Encode(e)
+		}
+	}
+	{
 		if s.Candidate.Set {
 			e.FieldStart("candidate")
 			s.Candidate.Encode(e)
@@ -6896,7 +7025,7 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [58]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [59]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -6923,38 +7052,39 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [58]string{
 	23: "agency",
 	24: "project_owner",
 	25: "winner",
-	26: "candidate",
-	27: "single_source_supplier",
-	28: "funding_source",
-	29: "brand",
-	30: "requirement",
-	31: "sme_policy",
-	32: "tag",
-	33: "tags",
-	34: "evaluation_method",
-	35: "evaluation_methods",
-	36: "consortium_allowed",
-	37: "authorization_required",
-	38: "sme_reserved",
-	39: "exclude_sme_reserved",
-	40: "min_budget_cny",
-	41: "max_budget_cny",
-	42: "min_max_price_cny",
-	43: "max_max_price_cny",
-	44: "min_award_cny",
-	45: "max_award_cny",
-	46: "min_amount_cny",
-	47: "max_amount_cny",
-	48: "from",
-	49: "before",
-	50: "deadline_from",
-	51: "deadline_before",
-	52: "doc_obtain_from",
-	53: "doc_obtain_before",
-	54: "project_id",
-	55: "project_stage",
-	56: "project_stages",
-	57: "exclude_project_stages",
+	26: "consortium_role",
+	27: "candidate",
+	28: "single_source_supplier",
+	29: "funding_source",
+	30: "brand",
+	31: "requirement",
+	32: "sme_policy",
+	33: "tag",
+	34: "tags",
+	35: "evaluation_method",
+	36: "evaluation_methods",
+	37: "consortium_allowed",
+	38: "authorization_required",
+	39: "sme_reserved",
+	40: "exclude_sme_reserved",
+	41: "min_budget_cny",
+	42: "max_budget_cny",
+	43: "min_max_price_cny",
+	44: "max_max_price_cny",
+	45: "min_award_cny",
+	46: "max_award_cny",
+	47: "min_amount_cny",
+	48: "max_amount_cny",
+	49: "from",
+	50: "before",
+	51: "deadline_from",
+	52: "deadline_before",
+	53: "doc_obtain_from",
+	54: "doc_obtain_before",
+	55: "project_id",
+	56: "project_stage",
+	57: "project_stages",
+	58: "exclude_project_stages",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -7333,6 +7463,16 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"winner\"")
 			}
+		case "consortium_role":
+			if err := func() error {
+				s.ConsortiumRole.Reset()
+				if err := s.ConsortiumRole.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"consortium_role\"")
+			}
 		case "candidate":
 			if err := func() error {
 				s.Candidate.Reset()
@@ -7709,6 +7849,46 @@ func (s *PublicSearchRequestQuery) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicSearchRequestQuery) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicSearchRequestQueryConsortiumRole as json.
+func (s PublicSearchRequestQueryConsortiumRole) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes PublicSearchRequestQueryConsortiumRole from json.
+func (s *PublicSearchRequestQueryConsortiumRole) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicSearchRequestQueryConsortiumRole to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch PublicSearchRequestQueryConsortiumRole(v) {
+	case PublicSearchRequestQueryConsortiumRoleLead:
+		*s = PublicSearchRequestQueryConsortiumRoleLead
+	case PublicSearchRequestQueryConsortiumRoleMember:
+		*s = PublicSearchRequestQueryConsortiumRoleMember
+	default:
+		*s = PublicSearchRequestQueryConsortiumRole(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicSearchRequestQueryConsortiumRole) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicSearchRequestQueryConsortiumRole) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

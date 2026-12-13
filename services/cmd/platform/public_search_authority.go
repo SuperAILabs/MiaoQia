@@ -398,7 +398,7 @@ func hasProcurementMetaFilter(q searchapi.PublicQuery) bool {
 		q.ProjectID != "" || q.ProjectStage != "" || len(q.ProjectStages) != 0 ||
 		len(q.ExcludeProjectStages) != 0 ||
 		q.Buyer != "" || q.Agency != "" || q.ProjectOwner != "" ||
-		q.Winner != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
+		q.Winner != "" || q.ConsortiumRole != "" || q.SingleSourceSupplier != "" || q.FundingSource != "" ||
 		q.Brand != "" || q.Requirement != "" || q.SMEPolicy != "" ||
 		q.Tag != "" || len(q.Tags) != 0 ||
 		q.EvaluationMethod != "" || q.ConsortiumAllowed != nil || q.AuthorizationRequired != nil || q.SMEReserved != nil || q.ExcludeSMEReserved != nil ||
@@ -1225,6 +1225,97 @@ func bidResultOrgNames(br publicBidResultFields) (names []string, usccs []string
 	}
 	names = append(names, memberNames...)
 	return names, usccs
+}
+
+func (f publicFactFields) winnerConsortiumMatches(winnerQuery, consortiumRole string) bool {
+	if f.NoticeType != "award" && f.NoticeType != "contract" {
+		return false
+	}
+	var roleNames []string
+	collectCons := func(members []string) {
+		if len(members) < 2 {
+			return
+		}
+		if consortiumRole == "lead" {
+			roleNames = append(roleNames, members[0])
+		} else if consortiumRole == "member" {
+			roleNames = append(roleNames, members[1:]...)
+		}
+	}
+	dedupAppend := func(dst []string, seen map[string]bool, parts []string) []string {
+		for _, p := range parts {
+			if p != "" && !seen[p] {
+				seen[p] = true
+				dst = append(dst, p)
+			}
+		}
+		return dst
+	}
+	collectBr := func(br publicBidResultFields) {
+		var cMembers []string
+		seenMembers := make(map[string]bool)
+		for _, m := range br.ConsortiumMembers {
+			cMembers = dedupAppend(cMembers, seenMembers, appendSplitOrgNames(nil, m.NameRaw))
+		}
+		skipBidderWrapper := false
+		if br.Bidder != nil && len(cMembers) > 0 {
+			rawB := strings.TrimSpace(br.Bidder.NameRaw)
+			if strings.Contains(rawB, "联合体") || len(canon.SplitConsortiumOrgs(rawB)) > 1 {
+				skipBidderWrapper = true
+			} else {
+				for _, mn := range cMembers {
+					if rawB != mn && strings.Contains(rawB, mn) {
+						skipBidderWrapper = true
+						break
+					}
+				}
+			}
+		}
+		var rawMembers []string
+		seenRaw := make(map[string]bool)
+		if br.Bidder != nil && !skipBidderWrapper {
+			rawMembers = dedupAppend(rawMembers, seenRaw, appendSplitOrgNames(nil, br.Bidder.NameRaw))
+		}
+		rawMembers = dedupAppend(rawMembers, seenRaw, cMembers)
+		collectCons(rawMembers)
+	}
+
+	if f.NoticeType == "award" {
+		for _, lot := range f.Lots {
+			for _, br := range lot.BidResults {
+				if br.ResultKind == "framework_shortlist" || br.Stage == "candidate" {
+					continue
+				}
+				isWin := (br.Stage == "award" && (br.IsWinner == nil || *br.IsWinner)) || (br.IsWinner != nil && *br.IsWinner)
+				if isWin {
+					collectBr(br)
+				}
+			}
+			for _, br := range lot.Winners {
+				if br.ResultKind == "framework_shortlist" || br.Stage == "candidate" {
+					continue
+				}
+				if br.IsWinner == nil || *br.IsWinner {
+					collectBr(br)
+				}
+			}
+		}
+	} else if f.Contract != nil && f.Contract.Supplier != nil {
+		rawMembers := dedupAppend(nil, make(map[string]bool), appendSplitOrgNames(nil, f.Contract.Supplier.NameRaw))
+		collectCons(rawMembers)
+	}
+	if len(roleNames) == 0 {
+		return false
+	}
+	if winnerQuery == "" {
+		return true
+	}
+	for _, alias := range search.ExpandOrgFilterAliases(winnerQuery) {
+		if tokensMatchAny(roleNames, alias) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f publicFactFields) winners() (names []string, usccs []string) {
@@ -3250,7 +3341,11 @@ func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searc
 		!orgNameMatches(f.SingleSourceSupplier, q.SingleSourceSupplier) {
 		return false
 	}
-	if q.Winner != "" {
+	if q.ConsortiumRole != "" {
+		if !f.winnerConsortiumMatches(q.Winner, q.ConsortiumRole) {
+			return false
+		}
+	} else if q.Winner != "" {
 		winnerMatched := false
 		for _, alias := range search.ExpandOrgFilterAliases(q.Winner) {
 			if tokensMatchAny(winnerNames, alias) {

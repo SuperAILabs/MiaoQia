@@ -903,3 +903,37 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 		}
 	}
 }
+
+func TestMilestoneB2WatchBackfillParallelAndTimeout(t *testing.T) {
+	if defaultWatchBackfillTimeout != 5*time.Second {
+		t.Fatalf("expected defaultWatchBackfillTimeout=5s, got %s", defaultWatchBackfillTimeout)
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		time.Sleep(40 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"hits":[{"ref":{"kind":"notice","domain":"INF-PROC","id":"ntc_01W18ABACKF12200000000000%d","version":"1"},"title":"parallel-%d","summary":{"published_at":"2026-06-0%dT08:00:00Z"}}]}`, n, n, n)
+	}))
+	defer srv.Close()
+
+	backfiller := newHTTPWatchBackfiller(srv.URL+"/v1/search", srv.Client(), nil)
+	backfiller.timeout = 130 * time.Millisecond
+	ctx := withWatchBackfillAuth(reqctx.With(context.Background(), reqctx.Context{
+		Cell:      "cell-01",
+		Tenant:    "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX4",
+		Principal: reqctx.Principal{Kind: "user", ID: "usr_parallel"},
+	}), "Bearer test-token")
+
+	start := time.Now()
+	hits, err := backfiller.Backfill(ctx, savedWatchQuery{
+		Buyers: []string{"医院A", "医院B", "医院C", "医院D"},
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected bounded parallel 4-buyer backfill (4x40ms < 130ms timeout) to succeed, got err=%v elapsed=%s", err, elapsed)
+	}
+	if len(hits) != 4 || calls.Load() != 4 {
+		t.Fatalf("expected 4 hits from 4 parallel searches, got len=%d calls=%d", len(hits), calls.Load())
+	}
+}

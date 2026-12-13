@@ -108,7 +108,7 @@ func openSearchSort(sort api.PublicSort) []any {
 
 func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
-	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
+	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || q.ConsortiumRole != "" || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
 	if len(allowedSources) > 0 && allowedSources[0] != nil {
 		if len(allowedSources[0]) == 0 {
 			filters = append(filters, map[string]any{"match_none": map[string]any{}})
@@ -202,7 +202,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if effective := amountRange(q.MinAmountCNY, q.MaxAmountCNY); len(effective) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"effective_amount_cny": effective}})
 	}
-	query := map[string]any{"filter": filters}
+	query := make(map[string]any, 3)
 	var must []any
 	if len(q.KeywordsAny) > 0 {
 		should := make([]any, 0, len(q.KeywordsAny))
@@ -294,7 +294,27 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			must = append(must, map[string]any{"match_phrase": map[string]any{"requirements": tok}})
 		}
 	}
-	if q.Winner != "" {
+	if q.ConsortiumRole != "" {
+		nestedFilter := []any{term("winner_entries.consortium_role", q.ConsortiumRole)}
+		nestedBool := map[string]any{"filter": nestedFilter}
+		if q.Winner != "" {
+			winnerAliases := ExpandOrgFilterAliases(q.Winner)
+			should := make([]any, 0, len(winnerAliases))
+			for _, wa := range winnerAliases {
+				should = append(should, map[string]any{"match": map[string]any{
+					"winner_entries.winner_name": map[string]any{"query": wa, "operator": "and"},
+				}})
+			}
+			nestedBool["must"] = map[string]any{"bool": map[string]any{
+				"should":               should,
+				"minimum_should_match": 1,
+			}}
+		}
+		filters = append(filters, map[string]any{"nested": map[string]any{
+			"path":  "winner_entries",
+			"query": map[string]any{"bool": nestedBool},
+		}})
+	} else if q.Winner != "" {
 		winnerAliases := ExpandOrgFilterAliases(q.Winner)
 		should := make([]any, 0, len(winnerAliases))
 		for _, wa := range winnerAliases {
@@ -319,6 +339,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			"should":               should,
 			"minimum_should_match": 1,
 		}})
+	}
+	if len(filters) > 0 {
+		query["filter"] = filters
 	}
 	if len(must) == 1 {
 		query["must"] = must[0]
@@ -388,7 +411,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			return map[string]any{
 				"terms": termsSpec,
 				"aggs": map[string]any{
-					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 100}},
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 10000}},
 				},
 			}
 		}
@@ -857,6 +880,7 @@ func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
 	q.Agency = strings.TrimSpace(q.Agency)
 	q.ProjectOwner = strings.TrimSpace(q.ProjectOwner)
 	q.Winner = strings.TrimSpace(q.Winner)
+	q.ConsortiumRole = strings.ToLower(strings.TrimSpace(q.ConsortiumRole))
 	q.Candidate = strings.TrimSpace(q.Candidate)
 	q.SingleSourceSupplier = strings.TrimSpace(q.SingleSourceSupplier)
 	q.FundingSource = strings.TrimSpace(q.FundingSource)
@@ -1020,11 +1044,14 @@ func validPublicQueryFilters(q api.PublicQuery) bool {
 		(q.MinAmountCNY != nil && q.MaxAmountCNY != nil && *q.MinAmountCNY > *q.MaxAmountCNY) {
 		return false
 	}
+	if q.ConsortiumRole != "" && q.ConsortiumRole != "lead" && q.ConsortiumRole != "member" {
+		return false
+	}
 	for _, value := range []string{
 		q.Text, q.Identifier, q.Domain, q.Region, q.NoticeType,
 		q.ProcurementCategory, q.Category, q.Method, q.TradingSystem,
 		q.ProjectID, q.ProjectStage,
-		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.Candidate, q.SingleSourceSupplier,
+		q.Buyer, q.Agency, q.ProjectOwner, q.Winner, q.ConsortiumRole, q.Candidate, q.SingleSourceSupplier,
 		q.FundingSource, q.Brand, q.Requirement, q.SMEPolicy, q.Tag, q.EvaluationMethod,
 	} {
 		if len(value) > 512 || !utf8.ValidString(value) {

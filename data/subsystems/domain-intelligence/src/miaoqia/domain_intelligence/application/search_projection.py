@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from functools import lru_cache
 import re
 import time
@@ -15,6 +16,12 @@ from miaoqia.sdk.derivation import fingerprint
 
 from ..api import FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
+from ..domain.award_lines import (
+    _split_dec,
+    extract_award_brand_lines,
+    extract_award_lines,
+    resolve_cluster_line_activity,
+)
 from ..domain.clustering import elect_cluster_representatives, project_stage_rank
 from ..domain.notice_projection import (
     TERMINAL_DEADLINE_NOTICE_TYPES,
@@ -183,6 +190,228 @@ def _metadata(fact, *, current_notice: dict | None = None):
             fields[ts_key] = ts_val.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     fields.update(extracted)
     return fields
+
+
+_MAX_PROJECTION_AMOUNT_CNY = Decimal("50000000000")
+
+
+def _safe_float_cny(val: object) -> float | None:
+    if val is None:
+        return None
+    try:
+        dec = val if isinstance(val, Decimal) else Decimal(str(val))
+    except Exception:
+        return None
+    if dec < 0 or dec > _MAX_PROJECTION_AMOUNT_CNY:
+        return None
+    return float(dec.quantize(Decimal("0.01")))
+
+
+def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: list[dict]) -> dict:
+    """Build dedup_roles, winner_entries, buyer_entities, buyers, and brand_entries from Two-Grain lines."""
+    roles: list[str] = []
+    if any(bool(r.get("is_project_active")) for r in fact_lines):
+        roles.append("cluster_rep")
+    if any(bool(r.get("is_stage_active")) for r in fact_lines):
+        roles.append("stage_rep")
+    if any(bool(r.get("is_budget_active")) for r in fact_lines):
+        roles.append("budget_active")
+    out: dict = {"dedup_roles": sorted(roles)}
+
+    # Precompute lot-level budget / max_price split evenly across winning lines in each lot
+    # so multi-winner awards never double-count lot budgets on winner_entries.
+    raw_winner_rows = [
+        r for r in fact_lines
+        if r.get("stage") in ("award", "contract")
+        and r.get("winner_role") in ("winner", "consortium_member", "supplier")
+        and isinstance(r.get("winner_name"), str)
+        and r["winner_name"].strip()
+    ]
+    lot_win_counts: dict[str, int] = {}
+    for r in raw_winner_rows:
+        lk = str(r.get("lot_key_norm") or "1")
+        lot_win_counts[lk] = lot_win_counts.get(lk, 0) + 1
+    lot_budget_totals: dict[str, Decimal] = {}
+    lot_max_price_totals: dict[str, Decimal] = {}
+    for r in fact_lines:
+        lk = str(r.get("lot_key_norm") or "1")
+        if r.get("budget_cny") is not None:
+            lot_budget_totals[lk] = lot_budget_totals.get(lk, Decimal(0)) + Decimal(str(r["budget_cny"]))
+        if r.get("max_price_cny") is not None:
+            lot_max_price_totals[lk] = lot_max_price_totals.get(lk, Decimal(0)) + Decimal(str(r["max_price_cny"]))
+
+    raw_winner_rows.sort(
+        key=lambda r: (
+            str(r.get("lot_key_norm") or "1"),
+            0 if r.get("is_lead", True) else 1,
+            -float(r.get("pro_rata_amount_cny") or 0),
+            str(r.get("winner_name") or ""),
+            str(r.get("line_id") or ""),
+        )
+    )
+    lot_budget_shares: dict[str, list[Decimal]] = {
+        lk: _split_dec(tot, cnt)
+        for lk, tot in lot_budget_totals.items()
+        if (cnt := lot_win_counts.get(lk, 0)) > 0 and tot > 0
+    }
+    lot_max_shares: dict[str, list[Decimal]] = {
+        lk: _split_dec(tot, cnt)
+        for lk, tot in lot_max_price_totals.items()
+        if (cnt := lot_win_counts.get(lk, 0)) > 0 and tot > 0
+    }
+    lot_win_pos: dict[str, int] = {}
+    winner_entries: list[dict] = []
+    for r in raw_winner_rows[:64]:
+        lk = str(r.get("lot_key_norm") or "1")
+        idx_in_lot = lot_win_pos.get(lk, 0)
+        lot_win_pos[lk] = idx_in_lot + 1
+        c_size = max(1, int(r.get("consortium_size") or 1))
+        is_lead = bool(r.get("is_lead", True))
+        c_role = "solo" if c_size <= 1 else ("lead" if is_lead else "member")
+        entry: dict = {
+            "winner_name": str(r["winner_name"]).strip()[:512],
+            "winner_role": str(r.get("winner_role") or "winner"),
+            "consortium_role": c_role,
+            "is_lead": is_lead,
+            "consortium_size": c_size,
+            "lot_key_norm": lk,
+            "stage": str(r.get("stage")),
+            "is_project_active": bool(r.get("is_project_active")),
+            "is_stage_active": bool(r.get("is_stage_active")),
+        }
+        woid = r.get("winner_org_id")
+        if isinstance(woid, str) and woid:
+            entry["winner_org_id"] = woid
+        for k in ("full_lot_award_cny", "pro_rata_amount_cny", "effective_amount_cny"):
+            if (fv := _safe_float_cny(r.get(k))) is not None:
+                entry[k] = fv
+        if lk in lot_budget_shares and idx_in_lot < len(lot_budget_shares[lk]):
+            if (fv := _safe_float_cny(lot_budget_shares[lk][idx_in_lot])) is not None:
+                entry["budget_cny"] = fv
+        if lk in lot_max_shares and idx_in_lot < len(lot_max_shares[lk]):
+            if (fv := _safe_float_cny(lot_max_shares[lk][idx_in_lot])) is not None:
+                entry["max_price_cny"] = fv
+        winner_entries.append(entry)
+    if winner_entries:
+        out["winner_entries"] = winner_entries
+
+    # Buyer entities: collect ordered distinct buyers (capped at 16) and split non-duplicating lot sums 1/K per activity group.
+    buyer_pairs: list[tuple[str, str | None]] = []
+    seen_buyers: set[str] = set()
+    for r in fact_lines:
+        b_names = r.get("buyer_names") or ()
+        b_oids = r.get("buyer_org_ids") or ()
+        if b_names:
+            for idx, bn in enumerate(b_names):
+                if not isinstance(bn, str) or not bn.strip():
+                    continue
+                bn_clean = bn.strip()[:512]
+                boid = b_oids[idx] if idx < len(b_oids) and isinstance(b_oids[idx], str) and b_oids[idx] else None
+                bkey = boid or bn_clean.lower()
+                if bkey not in seen_buyers:
+                    seen_buyers.add(bkey)
+                    buyer_pairs.append((bn_clean, boid))
+                    if len(buyer_pairs) >= 16:
+                        break
+        elif isinstance(r.get("buyer_name"), str) and r["buyer_name"].strip():
+            bn_clean = r["buyer_name"].strip()[:512]
+            boid = r.get("buyer_org_id") if isinstance(r.get("buyer_org_id"), str) and r["buyer_org_id"] else None
+            bkey = boid or bn_clean.lower()
+            if bkey not in seen_buyers:
+                seen_buyers.add(bkey)
+                buyer_pairs.append((bn_clean, boid))
+        if len(buyer_pairs) >= 16:
+            break
+
+    if buyer_pairs:
+        out["buyers"] = [bn for bn, _ in buyer_pairs]
+        k_buyers = len(buyer_pairs)
+        grouped_lines: dict[tuple[bool, bool, bool], list[dict]] = {}
+        for r in fact_lines:
+            gkey = (
+                bool(r.get("is_project_active")),
+                bool(r.get("is_stage_active")),
+                bool(r.get("is_budget_active")),
+            )
+            grouped_lines.setdefault(gkey, []).append(r)
+        ordered_groups = sorted(
+            grouped_lines.items(),
+            key=lambda kv: (not kv[0][0], not kv[0][1], not kv[0][2]),
+        )
+        buyer_entities: list[dict] = []
+        for (pa, sa, ba), grp_rows in ordered_groups:
+            if len(buyer_entities) >= 64:
+                break
+            has_b = any(r.get("budget_cny") is not None for r in grp_rows)
+            has_mp = any(r.get("max_price_cny") is not None for r in grp_rows)
+            has_aw = any(r.get("stage") in ("award", "contract") and r.get("pro_rata_amount_cny") is not None for r in grp_rows)
+            has_eff = any(r.get("effective_amount_cny") is not None for r in grp_rows)
+            has_cr1 = any(r.get("candidate_rank1_amount_cny") is not None for r in grp_rows)
+
+            b_shares = _split_dec(sum((Decimal(str(r["budget_cny"])) for r in grp_rows if r.get("budget_cny") is not None), Decimal(0)), k_buyers) if has_b else None
+            mp_shares = _split_dec(sum((Decimal(str(r["max_price_cny"])) for r in grp_rows if r.get("max_price_cny") is not None), Decimal(0)), k_buyers) if has_mp else None
+            aw_shares = _split_dec(sum((Decimal(str(r["pro_rata_amount_cny"])) for r in grp_rows if r.get("stage") in ("award", "contract") and r.get("pro_rata_amount_cny") is not None), Decimal(0)), k_buyers) if has_aw else None
+            eff_shares = _split_dec(sum((Decimal(str(r["effective_amount_cny"])) for r in grp_rows if r.get("effective_amount_cny") is not None), Decimal(0)), k_buyers) if has_eff else None
+            cr1_shares = _split_dec(sum((Decimal(str(r["candidate_rank1_amount_cny"])) for r in grp_rows if r.get("candidate_rank1_amount_cny") is not None), Decimal(0)), k_buyers) if has_cr1 else None
+
+            for b_idx, (b_name, b_oid) in enumerate(buyer_pairs):
+                if len(buyer_entities) >= 64:
+                    break
+                be: dict = {
+                    "buyer_name": b_name,
+                    "is_project_active": pa,
+                    "is_stage_active": sa,
+                    "is_budget_active": ba,
+                }
+                if b_oid:
+                    be["buyer_org_id"] = b_oid
+                for fld, shares in (
+                    ("budget_cny", b_shares),
+                    ("max_price_cny", mp_shares),
+                    ("award_amount_cny", aw_shares),
+                    ("effective_amount_cny", eff_shares),
+                    ("candidate_rank1_amount_cny", cr1_shares),
+                ):
+                    if shares is not None and (fv := _safe_float_cny(shares[b_idx])) is not None:
+                        be[fld] = fv
+                buyer_entities.append(be)
+        if buyer_entities:
+            out["buyer_entities"] = buyer_entities
+
+    # Brand entries: aggregate dom_award_brand_lines by (brand, attribution_basis, is_project_active, is_stage_active, is_budget_active)
+    brand_groups: dict[tuple[str, str, bool, bool, bool], dict[str, Decimal]] = {}
+    for br in fact_brand_lines:
+        b_name = str(br.get("brand") or "").strip()[:256]
+        if not b_name:
+            continue
+        basis = str(br.get("attribution_basis") or "equal_split")
+        bkey = (
+            b_name,
+            basis,
+            bool(br.get("is_project_active")),
+            bool(br.get("is_stage_active")),
+            bool(br.get("is_budget_active")),
+        )
+        acc = brand_groups.setdefault(bkey, {})
+        for fld in ("budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny", "candidate_rank1_amount_cny"):
+            if br.get(fld) is not None:
+                acc[fld] = acc.get(fld, Decimal(0)) + Decimal(str(br[fld]))
+    brand_entries: list[dict] = []
+    for (b_name, basis, pa, sa, ba), acc in sorted(brand_groups.items(), key=lambda kv: (not kv[0][2], not kv[0][3], not kv[0][4], kv[0][0]))[:16]:
+        ent: dict = {
+            "brand": b_name,
+            "attribution_basis": basis,
+            "is_project_active": pa,
+            "is_stage_active": sa,
+            "is_budget_active": ba,
+        }
+        for fld, tot in acc.items():
+            if (fv := _safe_float_cny(tot)) is not None:
+                ent[fld] = fv
+        brand_entries.append(ent)
+    if brand_entries:
+        out["brand_entries"] = brand_entries
+    return out
 
 
 def _budget(conn, deadline):
@@ -558,7 +787,63 @@ class Projection:
                 if isinstance(rec.get("source_id"), str) and rec["source_id"]:
                     cluster_sources.add(rec["source_id"])
 
-        source_ids = frozenset().union(*(groups for _, _, groups in candidates)) | frozenset(cluster_sources)
+        al_by_fact: dict[str, list[dict]] = {}
+        al_by_cluster: dict[str, list[dict]] = {}
+        abl_by_fact: dict[str, list[dict]] = {}
+        al_sources: set[str] = set()
+        if notice_ids:
+            has_al = conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
+            if has_al:
+                seed_cids = sorted(set(cluster_id_by_fact.values()))
+                al_rows = conn.execute(
+                    text("""
+                        WITH seed_clusters AS (
+                            SELECT DISTINCT cluster_id
+                            FROM dom_award_lines
+                            WHERE fact_id = ANY(:fids)
+                               OR (cardinality(CAST(:cids AS text[])) > 0 AND cluster_id = ANY(:cids))
+                        )
+                        SELECT al.line_id, al.fact_id, al.fact_version, al.source_id, al.notice_type,
+                               al.project_id, al.cluster_id, al.is_content_dup, al.lot_key_norm, al.lot_name,
+                               al.stage, al.stage_rank, al.is_stage_active, al.is_project_active, al.is_budget_active,
+                               al.superseded_by_line_id, al.superseded_reason,
+                               al.buyer_name, al.buyer_org_id, al.buyer_names, al.buyer_org_ids,
+                               al.winner_name, al.winner_org_id, al.winner_role, al.candidate_rank,
+                               al.consortium_size, al.is_lead,
+                               al.budget_cny, al.max_price_cny, al.lot_amount_cny, al.full_lot_award_cny,
+                               al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
+                               al.published_at
+                        FROM dom_award_lines al
+                        JOIN seed_clusters sc ON sc.cluster_id = al.cluster_id
+                    """),
+                    {"fids": notice_ids, "cids": seed_cids},
+                ).mappings().all()
+                for ar in al_rows:
+                    d = dict(ar)
+                    al_by_fact.setdefault(str(d["fact_id"]), []).append(d)
+                    if d.get("cluster_id"):
+                        al_by_cluster.setdefault(str(d["cluster_id"]), []).append(d)
+                    if isinstance(d.get("source_id"), str) and d["source_id"]:
+                        al_sources.add(d["source_id"])
+            has_abl = conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None
+            if has_abl:
+                abl_rows = conn.execute(
+                    text("""
+                        SELECT line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
+                               is_content_dup, lot_key_norm, stage, stage_rank,
+                               is_stage_active, is_project_active, is_budget_active,
+                               brand, attribution_basis,
+                               budget_cny, max_price_cny, award_amount_cny, effective_amount_cny, candidate_rank1_amount_cny
+                        FROM dom_award_brand_lines
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"fids": notice_ids},
+                ).mappings().all()
+                for abr in abl_rows:
+                    d = dict(abr)
+                    abl_by_fact.setdefault(str(d["fact_id"]), []).append(d)
+
+        source_ids = frozenset().union(*(groups for _, _, groups in candidates)) | frozenset(cluster_sources) | frozenset(al_sources)
         if trigger is not None:
             source_id, previous = trigger
             source_ids |= {source_id}
@@ -567,15 +852,74 @@ class Projection:
             decision.epoch != previous.epoch or decision.approved & {source_id} != previous.approved
         ):
             raise ProjectionUnavailable("source rights changed during source refresh")
+
         mutations, revisions = [], {}
         approved = decision.approved if decision is not None else frozenset()
+        recomputed_clusters_cache: dict[str, list[dict]] = {}
         for fact, kind, sources in candidates:
             live = bool(sources and sources <= decision.approved)
             cid = cluster_id_by_fact.get(fact["id"]) if live and kind == "notice" else None
             c_info = (cid, members_by_cluster[cid]) if cid and cid in members_by_cluster else None
+            award_lines_pair = None
+            if live and kind == "notice":
+                fid = fact["id"]
+                persisted_fl = al_by_fact.get(fid)
+                if persisted_fl and all(int(r.get("fact_version") or 0) == int(fact["version"]) for r in persisted_fl):
+                    al_cid = str(persisted_fl[0].get("cluster_id") or cid or fid)
+                    cluster_lines = al_by_cluster.get(al_cid, persisted_fl)
+                    elected_by_fact = (
+                        elect_cluster_representatives(members_by_cluster[cid], approved).get("by_fact") or {}
+                        if cid and cid in members_by_cluster
+                        else {}
+                    )
+                    needs_recompute = any(
+                        ((str(r.get("source_id") or "") not in approved) != (r.get("superseded_reason") == "source_excluded"))
+                        or (
+                            str(r["fact_id"]) in elected_by_fact
+                            and bool(r.get("is_content_dup")) != bool(elected_by_fact[str(r["fact_id"])]["is_content_dup"])
+                        )
+                        for r in cluster_lines
+                    )
+                    if needs_recompute:
+                        resolved_cl = recomputed_clusters_cache.get(al_cid)
+                        if resolved_cl is None:
+                            work_lines = [dict(r) for r in cluster_lines]
+                            for r in work_lines:
+                                if str(r["fact_id"]) in elected_by_fact:
+                                    r["is_content_dup"] = bool(elected_by_fact[str(r["fact_id"])]["is_content_dup"])
+                            unapproved_in_cl = {
+                                str(r.get("source_id") or "")
+                                for r in work_lines
+                                if str(r.get("source_id") or "") not in approved
+                            }
+                            resolved_cl = resolve_cluster_line_activity(work_lines, excluded_sources=unapproved_in_cl)
+                            recomputed_clusters_cache[al_cid] = resolved_cl
+                        fact_lines = [r for r in resolved_cl if str(r["fact_id"]) == fid]
+                        flags_by_lot: dict[str, tuple[bool, bool, bool]] = {}
+                        for r in fact_lines:
+                            lk = str(r.get("lot_key_norm") or "1")
+                            prev_f = flags_by_lot.get(lk, (False, False, False))
+                            flags_by_lot[lk] = (
+                                prev_f[0] or bool(r.get("is_stage_active")),
+                                prev_f[1] or bool(r.get("is_project_active")),
+                                prev_f[2] or bool(r.get("is_budget_active")),
+                            )
+                        fact_brand_lines = []
+                        for br in abl_by_fact.get(fid, ()):
+                            nbr = dict(br)
+                            lk = str(nbr.get("lot_key_norm") or "1")
+                            sa, pa, ba = flags_by_lot.get(lk, (False, False, False))
+                            nbr["is_stage_active"] = sa
+                            nbr["is_project_active"] = pa
+                            nbr["is_budget_active"] = ba
+                            fact_brand_lines.append(nbr)
+                    else:
+                        fact_lines = persisted_fl
+                        fact_brand_lines = list(abl_by_fact.get(fid, ()))
+                    award_lines_pair = (fact_lines, fact_brand_lines)
             projected = self._record(
                 conn, fact, kind, sources, live, deadline,
-                approved_sources=approved, cluster_info=c_info,
+                approved_sources=approved, cluster_info=c_info, award_lines_info=award_lines_pair,
             )
             if projected:
                 mutations.extend(projected)
@@ -657,7 +1001,7 @@ class Projection:
                     out[f"_effective_{ts_key}"] = ts_val
         return out
 
-    def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset(), cluster_info=None):
+    def _record(self, conn, fact, kind, sources, live, deadline, *, approved_sources=frozenset(), cluster_info=None, award_lines_info=None):
         fact_id = fact["id"]
         old = conn.execute(text("SELECT * FROM dom_search_projection WHERE fact_id=:id"),
                            {"id": fact_id}).mappings().one_or_none()
@@ -704,6 +1048,7 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
+                self_election_roles: set[str] | None = None
                 if cluster_info is not None:
                     cluster_id, cluster_members = cluster_info
                     elected = elect_cluster_representatives(cluster_members, approved_sources)
@@ -714,27 +1059,92 @@ class Projection:
                         "is_content_dup": is_dup,
                         "dedup_roles": [],
                     }
+                    self_election_roles = set(self_election["dedup_roles"])
                     mutation["cluster_id"] = cluster_id
                     mutation["project_group_key"] = cluster_id
                     mutation["is_content_dup"] = bool(self_election["is_content_dup"])
                     mutation["is_cluster_rep"] = bool(self_election["is_cluster_rep"])
-                    mutation["dedup_roles"] = list(self_election["dedup_roles"])
                     cluster_stage = elected["cluster_stage"]
                     if isinstance(cluster_stage, str) and project_stage_rank(cluster_stage) > project_stage_rank(
                         mutation.get("project_stage")
                     ):
                         mutation["project_stage"] = cluster_stage
-                    # Wave 16C: keep project_notice_count equal to f.ProjectLink.NoticeCount (= len(notice_timeline)),
-                    # never overwriting with cluster approved_member_count.
                 else:
                     mutation["is_content_dup"] = False
                     mutation["is_cluster_rep"] = True
-                    fallback_roles = ["cluster_rep", "stage_rep"]
-                    if "budget_cny" in mutation or "max_price_cny" in mutation:
-                        fallback_roles.append("budget_rep")
-                    if "award_amount_cny" in mutation or mutation.get("winners"):
-                        fallback_roles.append("award_rep")
-                    mutation["dedup_roles"] = sorted(fallback_roles)
+
+                if award_lines_info is not None:
+                    fact_lines, fact_brand_lines = award_lines_info
+                else:
+                    src_id = sorted(sources)[0] if sources else ""
+                    eff_cl_id = mutation.get("cluster_id") or mutation.get("project_id") or fact_id
+                    if fact.get("notice_type") and fact.get("observed_at") and fact.get("recorded_at"):
+                        line_fact = fact
+                    else:
+                        fallback_ts = (
+                            current_notice["published_at"].isoformat()
+                            if isinstance(current_notice, dict) and isinstance(current_notice.get("published_at"), datetime)
+                            else datetime(1970, 1, 1, tzinfo=timezone.utc).isoformat()
+                        )
+                        line_fact = {
+                            **fact,
+                            "notice_type": fact.get("notice_type") or "tender",
+                            "observed_at": fact.get("observed_at") or fallback_ts,
+                            "recorded_at": fact.get("recorded_at") or fallback_ts,
+                        }
+                    raw_lines = extract_award_lines(
+                        line_fact,
+                        source_id=src_id,
+                        cluster_id=eff_cl_id,
+                        project_id=mutation.get("project_id"),
+                        project_stage=mutation.get("project_stage"),
+                        is_content_dup=bool(mutation.get("is_content_dup", False)),
+                        first_observed_at=(current_notice.get("first_observed_at") if isinstance(current_notice, dict) else None),
+                        published_at_override=(current_notice.get("published_at") if isinstance(current_notice, dict) else None),
+                    )
+                    fact_lines = resolve_cluster_line_activity(raw_lines)
+                    if self_election_roles is not None:
+                        rep_proj = "cluster_rep" in self_election_roles
+                        rep_stage = "stage_rep" in self_election_roles
+                        for r in fact_lines:
+                            r["is_project_active"] = bool(r.get("is_project_active")) and rep_proj
+                            r["is_stage_active"] = bool(r.get("is_stage_active")) and rep_stage
+                            if not rep_stage and not rep_proj:
+                                r["is_budget_active"] = False
+                    raw_brand_lines = extract_award_brand_lines(
+                        line_fact,
+                        source_id=src_id,
+                        cluster_id=eff_cl_id,
+                        project_id=mutation.get("project_id"),
+                        is_content_dup=bool(mutation.get("is_content_dup", False)),
+                        outcome_rows=fact_lines,
+                        first_observed_at=(current_notice.get("first_observed_at") if isinstance(current_notice, dict) else None),
+                        published_at_override=(current_notice.get("published_at") if isinstance(current_notice, dict) else None),
+                    )
+                    flags_by_lot: dict[str, tuple[bool, bool, bool]] = {}
+                    for r in fact_lines:
+                        lk = str(r.get("lot_key_norm") or "1")
+                        prev_f = flags_by_lot.get(lk, (False, False, False))
+                        flags_by_lot[lk] = (
+                            prev_f[0] or bool(r.get("is_stage_active")),
+                            prev_f[1] or bool(r.get("is_project_active")),
+                            prev_f[2] or bool(r.get("is_budget_active")),
+                        )
+                    fact_brand_lines = []
+                    for br in raw_brand_lines:
+                        nbr = dict(br)
+                        sa, pa, ba = flags_by_lot.get(str(nbr.get("lot_key_norm") or "1"), (False, False, False))
+                        nbr["is_stage_active"] = sa
+                        nbr["is_project_active"] = pa
+                        nbr["is_budget_active"] = ba
+                        fact_brand_lines.append(nbr)
+
+                tg = _build_two_grain_search_entries(fact_lines, fact_brand_lines)
+                mutation["dedup_roles"] = tg["dedup_roles"]
+                mutation.pop("brand_entries", None)
+                for tg_key in ("winner_entries", "buyer_entities", "buyers", "brand_entries"):
+                    if tg_key in tg:
+                        mutation[tg_key] = tg[tg_key]
         texts = ()
         if live and kind == "notice" and self.notice_chunks is not None:
             document = self.notice_chunks.read(

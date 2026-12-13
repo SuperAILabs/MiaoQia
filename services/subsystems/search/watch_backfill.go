@@ -17,13 +17,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/superailabs/miaoqia/services/kernel/transportsecurity"
 )
 
 const (
-	defaultWatchBackfillTimeout  = 1500 * time.Millisecond
+	defaultWatchBackfillTimeout  = 5 * time.Second
 	defaultWatchBackfillWindow   = 30 * 24 * time.Hour
 	defaultWatchBackfillPageSize = 50
 	maxWatchBackfillFanout       = 5
@@ -417,23 +418,59 @@ func (b *httpWatchBackfiller) Backfill(ctx context.Context, q savedWatchQuery) (
 		now = b.now
 	}
 	ts := now()
+	timeout := b.timeout
+	if timeout <= 0 {
+		timeout = defaultWatchBackfillTimeout
+	}
+	fanCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	if len(variants) == 1 {
+		return b.backfillSingle(fanCtx, authz, variants[0], ts)
+	}
+
+	batches := make([][]WatchBackfillHit, len(variants))
+	errs := make([]error, len(variants))
+	sem := make(chan struct{}, maxWatchBackfillFanout)
+	var wg sync.WaitGroup
+	for idx, vq := range variants {
+		wg.Add(1)
+		go func(slot int, qVar savedWatchQuery) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-fanCtx.Done():
+				errs[slot] = fanCtx.Err()
+				return
+			}
+			batches[slot], errs[slot] = b.backfillSingle(fanCtx, authz, qVar, ts)
+		}(idx, vq)
+	}
+	wg.Wait()
+
 	var merged []WatchBackfillHit
 	seen := make(map[string]struct{}, defaultWatchBackfillPageSize)
-	for _, vq := range variants {
-		batch, err := b.backfillSingle(ctx, authz, vq, ts)
-		if err != nil {
-			if len(variants) == 1 || len(merged) == 0 {
-				return nil, err
+	var firstErr error
+	succeeded := 0
+	for idx := range variants {
+		if errs[idx] != nil {
+			if firstErr == nil {
+				firstErr = errs[idx]
 			}
 			continue
 		}
-		for _, h := range batch {
+		succeeded++
+		for _, h := range batches[idx] {
 			if _, dup := seen[h.FactID]; dup {
 				continue
 			}
 			seen[h.FactID] = struct{}{}
 			merged = append(merged, h)
 		}
+	}
+	if succeeded == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	if len(variants) > 1 && len(merged) > 1 {
 		sort.SliceStable(merged, func(i, j int) bool {

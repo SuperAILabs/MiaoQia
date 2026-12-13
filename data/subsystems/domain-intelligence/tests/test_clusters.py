@@ -637,11 +637,10 @@ def test_elect_cluster_representatives_failover_and_roles():
     assert full["rep_fact_id"] == "ntc_01A00000000000000000000003"
     assert full["cluster_stage"] == "awarded"
     assert set(full["by_fact"]["ntc_01A00000000000000000000003"]["dedup_roles"]) == {
-        "award_rep",
         "cluster_rep",
         "stage_rep",
     }
-    assert set(full["by_fact"]["ntc_01A00000000000000000000001"]["dedup_roles"]) == {"budget_rep", "stage_rep"}
+    assert full["by_fact"]["ntc_01A00000000000000000000001"]["dedup_roles"] == ["stage_rep"]
     assert full["by_fact"]["ntc_01A00000000000000000000002"]["dedup_roles"] == ["stage_rep"]
 
     # Revoke nanjing-ggzy: rep and roles must cleanly fail over to national-public-resources without leaking revoked facts
@@ -650,7 +649,7 @@ def test_elect_cluster_representatives_failover_and_roles():
     assert "ntc_01A00000000000000000000003" not in failover["by_fact"]
     assert failover["rep_fact_id"] == "ntc_01A00000000000000000000002"
     assert failover["cluster_stage"] == "candidate_published"
-    assert failover["by_fact"]["ntc_01A00000000000000000000004"]["dedup_roles"] == ["budget_rep", "stage_rep"]
+    assert failover["by_fact"]["ntc_01A00000000000000000000004"]["dedup_roles"] == ["stage_rep"]
 
     # Content-dup failover promotion:
     # 1) Single-stage cluster where canonical (src_a) is revoked & two content dups (src_b tier=3 score=60, src_c tier=4 score=80) remain -> best surviving dup promoted to is_content_dup=False, weaker stays True.
@@ -703,7 +702,6 @@ def test_elect_cluster_representatives_failover_and_roles():
     assert promoted_single["by_fact"]["ntc_01B00000000000000000000003"]["is_content_dup"] is False
     assert promoted_single["by_fact"]["ntc_01B00000000000000000000003"]["is_cluster_rep"] is True
     assert set(promoted_single["by_fact"]["ntc_01B00000000000000000000003"]["dedup_roles"]) == {
-        "budget_rep",
         "cluster_rep",
         "stage_rep",
     }
@@ -746,7 +744,6 @@ def test_elect_cluster_representatives_failover_and_roles():
     assert multi_promoted["by_fact"]["ntc_01B00000000000000000000005"]["is_content_dup"] is False
     assert multi_promoted["by_fact"]["ntc_01B00000000000000000000005"]["is_cluster_rep"] is True
     assert set(multi_promoted["by_fact"]["ntc_01B00000000000000000000005"]["dedup_roles"]) == {
-        "award_rep",
         "cluster_rep",
         "stage_rep",
     }
@@ -886,20 +883,16 @@ def test_wave18a2_multi_lot_partitioned_election_and_guards():
         },
     ]
     res_mega = elect_cluster_representatives(mega_members, approved)
-    # Exactly 1 is_cluster_rep boolean leader, while all 5 unique lot awards carry award_rep + stage_rep + cluster_rep!
+    # Two-Grain Slice B2.2: notice-level election produces strictly 1 cluster_rep and 1 stage_rep per stage
+    # (multi-lot resolution moved to dom_award_lines), with zero legacy award_rep/budget_rep roles.
     assert sum(1 for v in res_mega["by_fact"].values() if v["is_cluster_rep"]) == 1
-    assert res_mega["by_fact"]["ntc_01MEGA00000000000000000001"]["dedup_roles"] == []  # weaker dup of 南侧厂区EPC collapsed
-    for fid in (
-        "ntc_01MEGA00000000000000000002",
-        "ntc_01MEGA00000000000000000003",
-        "ntc_01MEGA00000000000000000004",
-        "ntc_01MEGA00000000000000000005",
-        "ntc_01MEGA00000000000000000006",
-    ):
-        assert set(res_mega["by_fact"][fid]["dedup_roles"]) == {"award_rep", "cluster_rep", "stage_rep"}
-    assert set(res_mega["by_fact"]["ntc_01MEGA00000000000000000007"]["dedup_roles"]) == {"budget_rep", "stage_rep"}
+    assert sum(1 for v in res_mega["by_fact"].values() if "cluster_rep" in v["dedup_roles"]) == 1
+    assert sum(1 for k, v in res_mega["by_fact"].items() if k != "ntc_01MEGA00000000000000000007" and "stage_rep" in v["dedup_roles"]) == 1
+    assert res_mega["by_fact"]["ntc_01MEGA00000000000000000001"]["dedup_roles"] == []
+    assert res_mega["by_fact"]["ntc_01MEGA00000000000000000007"]["dedup_roles"] == ["stage_rep"]
+    assert all("award_rep" not in v["dedup_roles"] and "budget_rep" not in v["dedup_roles"] for v in res_mega["by_fact"].values())
 
-    # 2. Tier A explicit segments with XM001 shared code (pcl_01M9D5G71VZDK7CXX6WE8PJ4GF shape)
+    # 2. Tier A explicit segments with XM001 shared code -> single notice-level rep + zero legacy roles
     xm_pkgs = [
         {
             "fact_id": f"ntc_01XMPKG000000000000000000{i}",
@@ -918,10 +911,11 @@ def test_wave18a2_multi_lot_partitioned_election_and_guards():
         for i in (1, 2, 3, 4)
     ]
     res_xm = elect_cluster_representatives(xm_pkgs, approved)
-    for i in (1, 2, 3, 4):
-        assert set(res_xm["by_fact"][f"ntc_01XMPKG000000000000000000{i}"]["dedup_roles"]) == {"award_rep", "cluster_rep", "stage_rep"}
+    assert sum(1 for v in res_xm["by_fact"].values() if "cluster_rep" in v["dedup_roles"]) == 1
+    assert sum(1 for v in res_xm["by_fact"].values() if "stage_rep" in v["dedup_roles"]) == 1
+    assert all("award_rep" not in v["dedup_roles"] and "budget_rep" not in v["dedup_roles"] for v in res_xm["by_fact"].values())
 
-    # 3. Framework shortlist per-vendor notices must collapse to strictly 1 representative
+    # 3. Framework shortlist per-vendor notices still collapse to strictly 1 representative
     shortlist = [
         {
             "fact_id": f"ntc_01SHORT000000000000000000{i}",
@@ -943,8 +937,8 @@ def test_wave18a2_multi_lot_partitioned_election_and_guards():
         for i in (1, 2, 3)
     ]
     res_short = elect_cluster_representatives(shortlist, approved)
-    elected_award_reps = [fid for fid, v in res_short["by_fact"].items() if "award_rep" in v["dedup_roles"]]
-    assert len(elected_award_reps) == 1
+    elected_cluster_reps = [fid for fid, v in res_short["by_fact"].items() if "cluster_rep" in v["dedup_roles"]]
+    assert len(elected_cluster_reps) == 1
 
 
 def test_backfill_clusters_dry_run_and_live(plane):

@@ -129,9 +129,9 @@ def test_exact_dto_for_notice_and_project(plane, export):
         "procurement_category", "categories", "method", "trading_system",
         "cluster_id", "is_content_dup", "is_cluster_rep", "dedup_roles",
         "project_id", "project_group_key", "project_stage", "project_notice_count",
-        "buyer", "agency", "project_owner", "winners", "candidates", "rank1_candidates", "bid_entries",
+        "buyer", "buyers", "buyer_entities", "agency", "project_owner", "winners", "winner_entries", "candidates", "rank1_candidates", "bid_entries",
         "single_source_supplier", "funding_source",
-        "lot_names", "item_names", "item_specs", "brands", "requirements", "scopes", "sme_policies", "sme_reserved",
+        "lot_names", "item_names", "item_specs", "brands", "brand_entries", "requirements", "scopes", "sme_policies", "sme_reserved",
         "evaluation_methods", "consortium_allowed", "authorization_required",
         "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny", "candidate_rank1_amount_cny",
         "published_at", "published_at_source", "published_at_estimated", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",
@@ -2617,6 +2617,7 @@ def test_wave15g_export_singleton_check_works_under_column_level_grants(plane, e
         "dom_proc_notices_current", "dom_project_clusters", "dom_project_cluster_members",
         "dom_version_requirements", "dom_buyer_aliases", "dom_project_key_aliases",
         "dom_notice_canonical_keys", "dom_project_cluster_events",
+        "dom_award_lines", "dom_award_brand_lines",
     )
     ident = sql.Identifier(restricted_role)
     with psycopg.connect(dom_dsns["owner"], autocommit=True) as conn:
@@ -3138,6 +3139,146 @@ def test_wave18b_single_source_oem_unmask_and_disqualification_filter():
         }],
     }
     assert "requirements" not in extract_search_metadata_fields(cand_req)
+
+
+def test_milestone_b2_two_grain_projection_entries_and_failover(plane):
+    """Milestone B2 Slice B2.2: Two-Grain projection entries (winner/buyer/brand), tight dedup_roles, and in-memory failover recompute."""
+    from miaoqia.domain_intelligence.api.search_projection import DiscoveryDecision
+    from miaoqia.domain_intelligence.application.award_lines import backfill_award_lines
+    from miaoqia.domain_intelligence.application.search_projection import (
+        Projection,
+        _build_two_grain_search_entries,
+    )
+
+    # 1. Pure builder checks consortium pro-rata, lot budget split, 1/K joint buyer split, brand booleans, and tight dedup_roles.
+    tg = _build_two_grain_search_entries(
+        [
+            {
+                "line_id": "awl_01AAAAAAAAAAAAAAAAAAAAAAA1",
+                "lot_key_norm": "1",
+                "stage": "award",
+                "is_project_active": True,
+                "is_stage_active": True,
+                "is_budget_active": False,
+                "buyer_names": ["甲方医院", "乙方卫健局"],
+                "buyer_org_ids": ["org_01AAAAAAAAAAAAAAAAAAAAAAA1", "org_01AAAAAAAAAAAAAAAAAAAAAAA2"],
+                "winner_name": "牵头建工集团",
+                "winner_org_id": "org_01AAAAAAAAAAAAAAAAAAAAAAA3",
+                "winner_role": "winner",
+                "consortium_size": 2,
+                "is_lead": True,
+                "budget_cny": 1000000,
+                "full_lot_award_cny": 900000,
+                "pro_rata_amount_cny": 600000,
+                "effective_amount_cny": 600000,
+            },
+            {
+                "line_id": "awl_01AAAAAAAAAAAAAAAAAAAAAAA2",
+                "lot_key_norm": "1",
+                "stage": "award",
+                "is_project_active": True,
+                "is_stage_active": True,
+                "is_budget_active": True,
+                "buyer_names": ["甲方医院", "乙方卫健局"],
+                "buyer_org_ids": ["org_01AAAAAAAAAAAAAAAAAAAAAAA1", "org_01AAAAAAAAAAAAAAAAAAAAAAA2"],
+                "winner_name": "协同设备公司",
+                "winner_org_id": "org_01AAAAAAAAAAAAAAAAAAAAAAA4",
+                "winner_role": "consortium_member",
+                "consortium_size": 2,
+                "is_lead": False,
+                "full_lot_award_cny": 900000,
+                "pro_rata_amount_cny": 300000,
+                "effective_amount_cny": 300000,
+            },
+        ],
+        [
+            {
+                "brand": "华为",
+                "attribution_basis": "item",
+                "is_project_active": True,
+                "is_stage_active": True,
+                "is_budget_active": True,
+                "award_amount_cny": 900000,
+                "effective_amount_cny": 900000,
+            }
+        ],
+    )
+    assert tg["dedup_roles"] == ["budget_active", "cluster_rep", "stage_rep"]
+    assert "award_rep" not in tg["dedup_roles"] and "budget_rep" not in tg["dedup_roles"]
+    assert tg["buyers"] == ["甲方医院", "乙方卫健局"]
+    assert len(tg["winner_entries"]) == 2
+    assert tg["winner_entries"][0]["consortium_role"] == "lead"
+    assert tg["winner_entries"][0]["budget_cny"] == 500000.0
+    assert tg["winner_entries"][1]["consortium_role"] == "member"
+    assert tg["winner_entries"][1]["budget_cny"] == 500000.0
+    assert abs(sum(e["pro_rata_amount_cny"] for e in tg["winner_entries"]) - 900000.0) <= 0.01
+    # 2 activity groups x 2 buyers = 4 buyer_entities rows; across active award rows, each buyer receives 1/2 = 450000.0 total
+    assert len(tg["buyer_entities"]) == 4
+    active_be = [b for b in tg["buyer_entities"] if b["is_project_active"]]
+    assert len(active_be) == 4
+    assert sum(b["award_amount_cny"] for b in active_be if b["buyer_name"] == "甲方医院") == 450000.0
+    assert sum(b["award_amount_cny"] for b in active_be if b["buyer_name"] == "乙方卫健局") == 450000.0
+    assert len(tg["brand_entries"]) == 1 and tg["brand_entries"][0]["is_budget_active"] is True
+
+    # 2. Real-PG Projection + dom_award_lines batch load + in-memory failover recompute on source revoke.
+    class _StaticPolicy:
+        def __init__(self, approved: frozenset[str]):
+            self.approved = approved
+
+        def resolve(self, source_ids: frozenset[str], *, deadline: float) -> DiscoveryDecision:
+            return DiscoveryDecision(epoch=1, approved=self.approved & source_ids)
+
+    art_hf = replace(
+        corpus_artifact(CORPUS / "official-building-tender-20261026"),
+        source_id="hefei-ggzy-engineer",
+        source_key="b2-hf-1",
+        rights_tags=["public:hefei-ggzy-engineer"],
+    )
+    art_ah = replace(
+        corpus_artifact(CORPUS / "official-building-award-20261026"),
+        source_id="anhui-ggzy-construction",
+        source_key="b2-ah-1",
+        rights_tags=["public:anhui-ggzy-construction"],
+    )
+    with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+        rh = plane[2].ingest(conn, art_hf).revisions[0]
+        ra = plane[2].ingest(conn, art_ah).revisions[0]
+    _materialize(plane, plane[3].extractions.revision(rh))
+    _materialize(plane, plane[3].extractions.revision(ra))
+    with reqctx.use(reqctx.service("test")):
+        backfill_award_lines(plane[1], excluded_sources=frozenset())
+
+    events = _facts_events(plane)
+    hf_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and e["data"]["rights_tags"] == ["public:hefei-ggzy-engineer"])
+    ah_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and e["data"]["rights_tags"] == ["public:anhui-ggzy-construction"])
+
+    hf_fid = hf_ev["data"]["fact_id"]
+    ah_fid = ah_ev["data"]["fact_id"]
+    both_proj = Projection(plane[1], _StaticPolicy(frozenset({"hefei-ggzy-engineer", "anhui-ggzy-construction"})))
+    with reqctx.use(WORKER):
+        both_muts = {
+            m["ref"]["id"]: m
+            for m in both_proj.prepare(ah_ev, deadline=time.monotonic() + 5).mutations
+            if m["ref"]["kind"] == "notice"
+        }
+    ah_mut = both_muts[ah_fid]
+    hf_mut_before = both_muts[hf_fid]
+    assert set(ah_mut["dedup_roles"]) <= {"cluster_rep", "stage_rep", "budget_active"}
+    assert "cluster_rep" in ah_mut["dedup_roles"]
+    assert "cluster_rep" not in hf_mut_before["dedup_roles"]
+
+    # Revoke anhui-ggzy-construction -> hefei tender flips to cluster_rep + is_project_active=True in memory!
+    hf_only_proj = Projection(plane[1], _StaticPolicy(frozenset({"hefei-ggzy-engineer"})))
+    with reqctx.use(WORKER):
+        hf_after_muts = {
+            m["ref"]["id"]: m
+            for m in hf_only_proj.prepare(hf_ev, deadline=time.monotonic() + 5).mutations
+            if m["ref"]["kind"] == "notice"
+        }
+    hf_mut_after = hf_after_muts[hf_fid]
+    assert "cluster_rep" in hf_mut_after["dedup_roles"]
+    assert any(b.get("is_project_active") for b in hf_mut_after.get("buyer_entities", ()))
+
 
 
 

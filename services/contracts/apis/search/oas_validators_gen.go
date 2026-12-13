@@ -703,7 +703,7 @@ func (s *PublicAnalyticsRequest) Validate() error {
 					MinSet:        true,
 					Min:           1,
 					MaxSet:        true,
-					Max:           30,
+					Max:           100,
 					MinExclusive:  false,
 					MaxExclusive:  false,
 					MultipleOfSet: false,
@@ -1776,6 +1776,24 @@ func (s *PublicAnalyticsRequestQuery) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.ConsortiumRole.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "consortium_role",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if value, ok := s.Candidate.Get(); ok {
 			if err := func() error {
 				if err := (validate.String{
@@ -2497,6 +2515,17 @@ func (s *PublicAnalyticsRequestQuery) Validate() error {
 	return nil
 }
 
+func (s PublicAnalyticsRequestQueryConsortiumRole) Validate() error {
+	switch s {
+	case "lead":
+		return nil
+	case "member":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
 func (s PublicAnalyticsRequestQueryKind) Validate() error {
 	switch s {
 	case "notice":
@@ -2642,7 +2671,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopBuyers)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2678,7 +2707,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopWinners)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2714,7 +2743,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopCandidates)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2750,7 +2779,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopAgencies)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2786,7 +2815,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopBrands)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2822,7 +2851,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopProvinces)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2858,7 +2887,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopCities)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2894,7 +2923,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopCategories)); err != nil {
 			return errors.Wrap(err, "array")
@@ -2930,7 +2959,7 @@ func (s *PublicAnalyticsResponse) Validate() error {
 		if err := (validate.Array{
 			MinLength:    0,
 			MinLengthSet: false,
-			MaxLength:    30,
+			MaxLength:    100,
 			MaxLengthSet: true,
 		}).ValidateLength(len(s.TopSemanticTags)); err != nil {
 			return errors.Wrap(err, "array")
@@ -6164,6 +6193,24 @@ func (s *PublicSearchRequestQuery) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.ConsortiumRole.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "consortium_role",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if value, ok := s.Candidate.Get(); ok {
 			if err := func() error {
 				if err := (validate.String{
@@ -6883,6 +6930,17 @@ func (s *PublicSearchRequestQuery) Validate() error {
 		return &validate.Error{Fields: failures}
 	}
 	return nil
+}
+
+func (s PublicSearchRequestQueryConsortiumRole) Validate() error {
+	switch s {
+	case "lead":
+		return nil
+	case "member":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
 }
 
 func (s PublicSearchRequestQueryKind) Validate() error {

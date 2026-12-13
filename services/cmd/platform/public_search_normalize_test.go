@@ -477,14 +477,26 @@ func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
 	}
 
 	// Macro region expansion + explicit analytics knobs.
-	rec = doReq(`{"query":{"region":"长三角"},"amount_field":"AWARD","interval":"WEEK","rank_by":"AMOUNT","top_n":5}`)
+	rec = doReq(`{"query":{"region":"长三角","consortium_role":"牵头人"},"amount_field":"AWARD","interval":"WEEK","rank_by":"AMOUNT","top_n":100}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 OK with top_n=100, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if !slices.Equal(captured.Query.Regions, []string{"310000", "320000", "330000", "340000"}) ||
+		captured.Query.ConsortiumRole != "lead" ||
 		captured.AmountField != searchapi.PublicAmountAward || captured.Interval != searchapi.PublicIntervalWeek ||
-		captured.RankBy != searchapi.PublicRankByAmount || captured.TopN != 5 {
+		captured.RankBy != searchapi.PublicRankByAmount || captured.TopN != 100 {
 		t.Fatalf("unexpected explicit analytics options: %+v", captured)
+	}
+	for rawRole, wantRole := range map[string]string{
+		"牵头方":   "lead",
+		"LEAD":  "lead",
+		"成员":    "member",
+		"联合体成员": "member",
+	} {
+		roleRec := doReq(`{"query":{"region":"340000","consortium_role":"` + rawRole + `"}}`)
+		if roleRec.Code != http.StatusOK || captured.Query.ConsortiumRole != wantRole {
+			t.Fatalf("consortium_role %q normalize failed: code=%d got=%q", rawRole, roleRec.Code, captured.Query.ConsortiumRole)
+		}
 	}
 
 	// Error & validation matrix.
@@ -496,7 +508,8 @@ func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
 		{"missing_query", `{}`, "缺少必填字段 query"},
 		{"unknown_field", `{"query":{"region":"340000"},"tenant":"forged"}`, "请求 JSON 无效"},
 		{"top_n_zero", `{"query":{"region":"340000"},"top_n":0}`, "top_n=0 超出范围"},
-		{"top_n_overflow", `{"query":{"region":"340000"},"top_n":31}`, "top_n=31 超出范围"},
+		{"top_n_overflow", `{"query":{"region":"340000"},"top_n":101}`, "top_n=101 超出范围"},
+		{"bad_consortium_role", `{"query":{"region":"340000","consortium_role":"solo"}}`, "query.consortium_role="},
 		{"bad_amount_field", `{"query":{"region":"340000"},"amount_field":"bad"}`, "amount_field="},
 		{"bad_interval", `{"query":{"region":"340000"},"interval":"year"}`, "interval="},
 		{"bad_rank_by", `{"query":{"region":"340000"},"rank_by":"bad"}`, "rank_by="},

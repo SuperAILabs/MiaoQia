@@ -1184,7 +1184,7 @@ def check_inv07_parity_replay_and_smoke(
                 filt_params = {**filt_params, **al_params}
                 al_cte = f""",
                     active_al AS (
-                        SELECT fact_id, cluster_id, is_content_dup, is_project_active
+                        SELECT fact_id, cluster_id, is_content_dup, is_stage_active, is_project_active
                         FROM dom_award_lines al
                         WHERE {al_filt}
                     ),
@@ -1198,18 +1198,21 @@ def check_inv07_parity_replay_and_smoke(
                         SELECT
                             (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
                             (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
-                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl
+                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
+                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc
                     )"""
                 al_cols_summary = """
                         (SELECT al_total FROM al_summary)::bigint AS al_total,
                         (SELECT al_active_ntc FROM al_summary)::bigint AS al_active_ntc,
-                        (SELECT al_orphan_cl FROM al_summary)::bigint AS al_orphan_cl,"""
+                        (SELECT al_orphan_cl FROM al_summary)::bigint AS al_orphan_cl,
+                        (SELECT al_stage_active_ntc FROM al_summary)::bigint AS al_stage_active_ntc,"""
             else:
                 al_cte = ""
                 al_cols_summary = """
                         0::bigint AS al_total,
                         NULL::bigint AS al_active_ntc,
-                        NULL::bigint AS al_orphan_cl,"""
+                        NULL::bigint AS al_orphan_cl,
+                        NULL::bigint AS al_stage_active_ntc,"""
             snap_rows = conn.execute(
                 text(f"""
                     WITH active AS (
@@ -1289,6 +1292,7 @@ def check_inv07_parity_replay_and_smoke(
                         NULL::bigint AS al_total,
                         NULL::bigint AS al_active_ntc,
                         NULL::bigint AS al_orphan_cl,
+                        NULL::bigint AS al_stage_active_ntc,
                         a.cluster_id,
                         a.fact_id,
                         a.source_id,
@@ -1320,6 +1324,7 @@ def check_inv07_parity_replay_and_smoke(
             pg_effective_content_dups = 0
             singleton_stage_cnt = 0
             total_al = 0
+            al_stage_active_ntc: int | None = None
             multi_by_cluster: dict[str, list[dict]] = {}
             for sr in snap_rows:
                 if sr["row_kind"] == "summary":
@@ -1330,16 +1335,20 @@ def check_inv07_parity_replay_and_smoke(
                     if has_al and total_al > 0:
                         award_lines_active_notices = int(sr["al_active_ntc"] or 0)
                         award_lines_orphan_clusters = int(sr["al_orphan_cl"] or 0)
+                        al_stage_active_ntc = int(sr["al_stage_active_ntc"] or 0)
                 else:
                     multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
-            multi_stage_rep_cnt = 0
-            for c_members in multi_by_cluster.values():
-                approved_src = frozenset(str(m["source_id"]) for m in c_members if m.get("source_id"))
-                elected = elect_cluster_representatives(c_members, approved_src)
-                multi_stage_rep_cnt += sum(
-                    1 for info in (elected.get("by_fact") or {}).values() if "stage_rep" in (info.get("dedup_roles") or ())
-                )
-            pg_stage_deduped_count = singleton_stage_cnt + multi_stage_rep_cnt
+            if al_stage_active_ntc is not None:
+                pg_stage_deduped_count = al_stage_active_ntc
+            else:
+                multi_stage_rep_cnt = 0
+                for c_members in multi_by_cluster.values():
+                    approved_src = frozenset(str(m["source_id"]) for m in c_members if m.get("source_id"))
+                    elected = elect_cluster_representatives(c_members, approved_src)
+                    multi_stage_rep_cnt += sum(
+                        1 for info in (elected.get("by_fact") or {}).values() if "stage_rep" in (info.get("dedup_roles") or ())
+                    )
+                pg_stage_deduped_count = singleton_stage_cnt + multi_stage_rep_cnt
         else:
             if has_al:
                 al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
@@ -1347,7 +1356,7 @@ def check_inv07_parity_replay_and_smoke(
                 no_cl_row = conn.execute(
                     text(f"""
                         WITH active_al AS (
-                            SELECT fact_id, cluster_id, is_content_dup, is_project_active
+                            SELECT fact_id, cluster_id, is_content_dup, is_stage_active, is_project_active
                             FROM dom_award_lines al
                             WHERE {al_filt}
                         ),
@@ -1361,7 +1370,8 @@ def check_inv07_parity_replay_and_smoke(
                             (SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql})::bigint AS pg_active,
                             (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
                             (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
-                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl
+                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
+                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc
                     """),
                     merged_params,
                 ).one()
@@ -1369,6 +1379,9 @@ def check_inv07_parity_replay_and_smoke(
                 if int(no_cl_row[1] or 0) > 0:
                     award_lines_active_notices = int(no_cl_row[2] or 0)
                     award_lines_orphan_clusters = int(no_cl_row[3] or 0)
+                    pg_stage_deduped_count = int(no_cl_row[4] or 0)
+                else:
+                    pg_stage_deduped_count = pg_active_count
             else:
                 pg_active_count = int(
                     conn.execute(
@@ -1377,7 +1390,8 @@ def check_inv07_parity_replay_and_smoke(
                     ).scalar_one()
                 )
             pg_effective_content_dups = 0
-            pg_stage_deduped_count = pg_active_count
+            if not has_al or int(no_cl_row[1] or 0) == 0:
+                pg_stage_deduped_count = pg_active_count
 
         if award_lines_active_notices is not None and award_lines_active_notices != pg_active_count:
             failures.append(

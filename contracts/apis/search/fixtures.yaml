@@ -268,9 +268,17 @@ fixtures:
   - name: 头部返回数量不能为 0
     valid: false
     patch: [{op: add, path: /top_n, value: 0}]
-  - name: 头部返回数量不能超过 30
+  - name: 头部返回数量不能超过 100
     valid: false
-    patch: [{op: add, path: /top_n, value: 31}]
+    patch: [{op: add, path: /top_n, value: 101}]
+  - name: 支持 top_n 上限 100 与联合体角色过滤
+    valid: true
+    patch:
+    - {op: add, path: /top_n, value: 100}
+    - {op: add, path: /query/consortium_role, value: lead}
+  - name: 非法联合体角色拒绝
+    valid: false
+    patch: [{op: add, path: /query/consortium_role, value: partner}]
   - name: 金额字段支持cny后缀别名
     valid: true
     patch: [{op: add, path: /amount_field, value: effective_amount_cny}]

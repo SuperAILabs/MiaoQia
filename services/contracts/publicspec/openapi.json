@@ -876,6 +876,13 @@
               "consortium_allowed": {
                 "type": "boolean"
               },
+              "consortium_role": {
+                "enum": [
+                  "lead",
+                  "member"
+                ],
+                "type": "string"
+              },
               "deadline_before": {
                 "format": "date-time",
                 "type": "string"
@@ -1170,7 +1177,7 @@
             "type": "string"
           },
           "top_n": {
-            "maximum": 30,
+            "maximum": 100,
             "minimum": 1,
             "type": "integer"
           }
@@ -1243,63 +1250,63 @@
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_brands": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_buyers": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_candidates": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_categories": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_cities": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_provinces": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_semantic_tags": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "top_winners": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
             },
-            "maxItems": 30,
+            "maxItems": 100,
             "type": "array"
           },
           "total_notices": {
@@ -1839,6 +1846,13 @@
               },
               "consortium_allowed": {
                 "type": "boolean"
+              },
+              "consortium_role": {
+                "enum": [
+                  "lead",
+                  "member"
+                ],
+                "type": "string"
               },
               "deadline_before": {
                 "format": "date-time",
@@ -3902,7 +3916,7 @@
           }
         ],
         "x-idempotent": false,
-        "x-timeout-ms": 5000
+        "x-timeout-ms": 10000
       }
     },
     "/v1/search/watches/{watchID}": {
@@ -4039,7 +4053,7 @@
           }
         ],
         "x-idempotent": true,
-        "x-timeout-ms": 5000
+        "x-timeout-ms": 10000
       }
     },
     "/v1/search/watches/{watchID}/hits": {

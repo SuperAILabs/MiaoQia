@@ -358,6 +358,13 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		`"is_content_dup":{"type":"boolean"}`,
 		`"is_cluster_rep":{"type":"boolean"}`,
 		`"dedup_roles":{"type":"keyword"}`,
+		`"winner_entries":{"type":"nested"`,
+		`"consortium_role":{"type":"keyword"}`,
+		`"pro_rata_amount_cny":{"type":"scaled_float","scaling_factor":100}`,
+		`"buyer_entities":{"type":"nested"`,
+		`"is_project_active":{"type":"boolean"}`,
+		`"is_stage_active":{"type":"boolean"}`,
+		`"is_budget_active":{"type":"boolean"}`,
 		`"project_group_key":{"type":"keyword"}`,
 		`"project_stage":{"type":"keyword"}`,
 		`"project_notice_count":{"type":"integer"}`,
@@ -395,11 +402,25 @@ func TestPublicOpenSearchCreateMappingIncludesSearchKeywordsAndBrandsRaw(t *test
 		t.Fatalf("unexpected unlinkedDoc: %+v err=%v", unlinkedDoc, err)
 	}
 
-	// Commit 3B: dedup field synthesis & preservation
+	// Commit 3B & Milestone B2: dedup field synthesis & preservation
 	if unlinkedDoc.IsContentDup == nil || *unlinkedDoc.IsContentDup ||
 		unlinkedDoc.IsClusterRep == nil || !*unlinkedDoc.IsClusterRep ||
 		len(unlinkedDoc.DedupRoles) != 2 || unlinkedDoc.DedupRoles[0] != "cluster_rep" {
 		t.Fatalf("expected legacy notice to auto-synthesize default dedup fields, got %+v", unlinkedDoc)
+	}
+	bgt := 500000.0
+	standaloneBudgetDoc, err := (PublicMutation{
+		Ref:       api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000109", Version: "1"},
+		Revision:  1,
+		SourceIDs: []string{"anhui-ggzy"},
+		BudgetCNY: &bgt,
+		Title:     "Standalone Budget Notice",
+	}).document()
+	if err != nil || len(standaloneBudgetDoc.DedupRoles) != 3 ||
+		standaloneBudgetDoc.DedupRoles[0] != "cluster_rep" ||
+		standaloneBudgetDoc.DedupRoles[1] != "stage_rep" ||
+		standaloneBudgetDoc.DedupRoles[2] != "budget_active" {
+		t.Fatalf("expected standalone budget notice to synthesize budget_active without legacy roles, got %+v err=%v", standaloneBudgetDoc, err)
 	}
 	boolTrue, boolFalse := true, false
 	losingMirror, err := (PublicMutation{

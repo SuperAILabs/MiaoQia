@@ -4021,3 +4021,134 @@ func TestWave18CTaxonomyAndRegionDisplayName(t *testing.T) {
 		t.Fatalf("expected hierarchical facet region label, got %+v", out.Facets)
 	}
 }
+
+func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
+	// 1. decodePublicMutationPage accepts Two-Grain entries, >512-byte <=512-rune Chinese names, and tight dedup_roles.
+	longZhName := strings.Repeat("建", 200) // 600 UTF-8 bytes, 200 runes <= 512
+	okPayload := fmt.Sprintf(`{
+		"mutations": [{
+			"ref": {"kind": "notice", "domain": "INF-PROC", "id": %q, "version": "1"},
+			"revision": 1,
+			"withdrawn": false,
+			"source_ids": ["anhui-open"],
+			"region": "340000",
+			"notice_type": "award",
+			"title": "联合体中标结果",
+			"dedup_roles": ["budget_active", "cluster_rep", "stage_rep"],
+			"buyers": ["甲单位", "乙单位"],
+			"buyer_entities": [{
+				"buyer_name": %q,
+				"buyer_org_id": "org_01JAAAAAAAAAAAAAAAAAAAAA01",
+				"is_project_active": true,
+				"is_stage_active": true,
+				"is_budget_active": false,
+				"award_amount_cny": 500000.0
+			}],
+			"winner_entries": [{
+				"winner_name": %q,
+				"winner_role": "winner",
+				"consortium_role": "lead",
+				"is_lead": true,
+				"consortium_size": 2,
+				"lot_key_norm": "1",
+				"stage": "award",
+				"is_project_active": true,
+				"is_stage_active": true,
+				"pro_rata_amount_cny": 600000.0
+			}],
+			"brand_entries": [{
+				"brand": "华为",
+				"attribution_basis": "item",
+				"is_project_active": true,
+				"is_stage_active": true,
+				"is_budget_active": false,
+				"award_amount_cny": 400000.0
+			}]
+		}]
+	}`, testPublicNotice, longZhName, longZhName)
+	page, err := decodePublicMutationPage(strings.NewReader(okPayload), "")
+	if err != nil || len(page.Mutations) != 1 ||
+		len(page.Mutations[0].WinnerEntries) != 1 ||
+		len(page.Mutations[0].BuyerEntities) != 1 {
+		t.Fatalf("expected valid Two-Grain mutation decode, got page=%+v err=%v", page, err)
+	}
+
+	// Legacy dedup_roles (budget_rep/award_rep) & bad consortium fields rejected cleanly.
+	for _, badMut := range []string{
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","dedup_roles":["budget_rep"]}]}`, testPublicNotice),
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","dedup_roles":["award_rep"]}]}`, testPublicNotice),
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":0,"consortium_role":"lead"}]}]}`, testPublicNotice),
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":2,"consortium_role":"boss"}]}]}`, testPublicNotice),
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":true,"winner_entries":[{"winner_name":"A","consortium_size":1,"consortium_role":"solo"}]}]}`, testPublicNotice),
+	} {
+		if _, err := decodePublicMutationPage(strings.NewReader(badMut), ""); err == nil {
+			t.Fatalf("expected invalid Two-Grain mutation to be rejected: %s", badMut)
+		}
+	}
+
+	// 2. Authority matchesQueryFilters consortium_role parity with award_lines._collect_br_members.
+	tierDisc := &searchapi.PublicQuery{}
+	_ = tierDisc
+	refAw := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	var awCons, awWrapper, awSolo, awShortlist, candCons, contractCons publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"award","title":{"value":"智慧园区总承包中标结果"},
+		"lots":[{"lot_key":"1","bid_results":[
+			{"stage":"award","is_winner":true,"bidder":{"name_raw":"中建三局集团有限公司"},"consortium_members":[{"name_raw":"华为技术有限公司"},{"name_raw":"某设计院有限公司"}]}
+		]}]
+	}`), &awCons)
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"award","title":{"value":"智慧园区二期联合体中标结果"},
+		"lots":[{"lot_key":"1","bid_results":[
+			{"stage":"award","is_winner":true,"bidder":{"name_raw":"中建三局集团有限公司、神州数码系统集成服务有限公司联合体"},"consortium_members":[{"name_raw":"中建三局集团有限公司"},{"name_raw":"神州数码系统集成服务有限公司"}]}
+		]}]
+	}`), &awWrapper)
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"award","title":{"value":"单独中标公告"},
+		"lots":[{"lot_key":"1","bid_results":[{"stage":"award","is_winner":true,"bidder":{"name_raw":"中建三局集团有限公司"}}]}]
+	}`), &awSolo)
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"award","title":{"value":"入围名单"},
+		"lots":[{"lot_key":"1","bid_results":[{"stage":"award","is_winner":true,"result_kind":"framework_shortlist","bidder":{"name_raw":"中建三局集团有限公司"},"consortium_members":[{"name_raw":"华为技术有限公司"}]}]}]
+	}`), &awShortlist)
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"candidate","title":{"value":"候选人公示"},
+		"lots":[{"lot_key":"1","bid_results":[{"stage":"candidate","rank":1,"bidder":{"name_raw":"中建三局集团有限公司"},"consortium_members":[{"name_raw":"华为技术有限公司"}]}]}]
+	}`), &candCons)
+	_ = json.Unmarshal([]byte(`{
+		"id":"`+testPublicNotice+`","version":1,"info_domain":"INF-PROC","classification":"public","rights_tags":["public:anhui-open"],
+		"notice_type":"contract","title":{"value":"联合体合同公告"},
+		"contract":{"supplier":{"name_raw":"中国电建集团成都勘测设计研究院有限公司与四川电力建设有限公司"}}
+	}`), &contractCons)
+
+	if !awCons.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "lead", Winner: "中建三局"}, refAw) {
+		t.Fatal("expected lead bidder with consortium_members to match consortium_role=lead & Winner=中建三局")
+	}
+	if awCons.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "member", Winner: "中建三局"}, refAw) {
+		t.Fatal("expected lead bidder NOT to match consortium_role=member")
+	}
+	if !awCons.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "member", Winner: "华为技术"}, refAw) {
+		t.Fatal("expected consortium member 华为技术 to match consortium_role=member")
+	}
+	if !awWrapper.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "lead", Winner: "中建三局"}, refAw) ||
+		!awWrapper.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "member", Winner: "神州数码"}, refAw) {
+		t.Fatal("expected wrapper bidder + consortium_members to map first member to lead and second to member")
+	}
+	if awSolo.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "lead"}, refAw) ||
+		awSolo.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "member"}, refAw) {
+		t.Fatal("expected solo winner not to match consortium_role")
+	}
+	if awShortlist.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "lead"}, refAw) ||
+		candCons.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "lead"}, refAw) {
+		t.Fatal("expected framework_shortlist and candidate notices not to match consortium_role")
+	}
+	if !contractCons.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "lead", Winner: "中国电建"}, refAw) ||
+		!contractCons.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, ConsortiumRole: "member", Winner: "四川电力建设"}, refAw) {
+		t.Fatal("expected contract consortium supplier to match lead and member roles")
+	}
+}
