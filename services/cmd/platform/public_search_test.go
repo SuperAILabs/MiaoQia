@@ -3917,20 +3917,35 @@ func TestWave18CTaxonomyAndRegionDisplayName(t *testing.T) {
 			t.Fatalf("expected works -> services for %q, got %q", svcTitle, got)
 		}
 	}
-	// Wave 18C.1: symmetric material-in-engineering inference when rawCat is "" or "works"
+	// Wave 18C.1 & 18C.2: symmetric material-in-engineering inference & universal idempotence
 	for _, tc := range []struct {
 		title string
+		raws  []string
 		want  string
 	}{
-		{"G4212合安高速公路凉亭枢纽至安庆互通段改扩建工程钢筋采购招标候选人公示", "goods"},
-		{"中国铁建24局南昌铁路工程有限公司赣龙线既有隧道病害整治工程项目（水泥）采购招标公告", "goods"},
-		{"2026年11月包钢股份三回收脱硫系统提升改造项目电仪设备招标采购候选人公示", "goods"},
-		{"四川省宜宾市屏山县2026年和美乡村建设项目——锦屏镇片区农村有机废弃物综合利用及产业配套设施（含专业技术设备）项目招标公告", "works"},
-		{"某高速公路改扩建工程施工总承包及材料采购招标公告", "works"},
+		{"G4212合安高速公路凉亭枢纽至安庆互通段改扩建工程钢筋采购招标候选人公示", []string{"", "goods", "works"}, "goods"},
+		{"中国铁建24局南昌铁路工程有限公司赣龙线既有隧道病害整治工程项目（水泥）采购招标公告", []string{"", "goods", "works"}, "goods"},
+		{"2026年11月包钢股份三回收脱硫系统提升改造项目电仪设备招标采购候选人公示", []string{"", "goods", "works"}, "goods"},
+		{"四川省宜宾市屏山县2026年和美乡村建设项目——锦屏镇片区农村有机废弃物综合利用及产业配套设施（含专业技术设备）项目招标公告", []string{"", "goods", "works"}, "works"},
+		{"某高速公路改扩建工程施工总承包及材料采购招标公告", []string{"", "works"}, "works"},
 	} {
-		for _, raw := range []string{"", "works"} {
+		for _, raw := range tc.raws {
 			if got := normalizeProcurementCategory(raw, tc.title, nil); got != tc.want {
 				t.Fatalf("normalizeProcurementCategory(%q, %q) = %q, want %q", raw, tc.title, got, tc.want)
+			}
+		}
+		for _, raw := range []string{"", "goods", "works", "services"} {
+			first := normalizeProcurementCategory(raw, tc.title, nil)
+			if second := normalizeProcurementCategory(first, tc.title, nil); second != first {
+				t.Fatalf("idempotence failed for (%q, %q): %q -> %q", raw, tc.title, first, second)
+			}
+		}
+	}
+	for _, subj := range [][]string{nil, {"consulting_design"}} {
+		for _, raw := range []string{"", "goods", "works", "services"} {
+			first := normalizeProcurementCategory(raw, "阳山东路北延改造工程", subj)
+			if second := normalizeProcurementCategory(first, "阳山东路北延改造工程", subj); second != first {
+				t.Fatalf("idempotence failed for (%q, %v): %q -> %q", raw, subj, first, second)
 			}
 		}
 	}

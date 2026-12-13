@@ -538,7 +538,7 @@ def normalize_procurement_category(
         and not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t_work)
         and not _WORKS_MATERIAL_EXEMPT_RE.search(t_work)
     )
-    if cat == "works" and (is_pure_eng_svc or is_consulting_only_svc):
+    if cat == "works" and (is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw)):
         return "services"
     if cat == "works" and is_pure_material_goods:
         return "goods"
@@ -550,7 +550,9 @@ def normalize_procurement_category(
     if (
         cat == "goods"
         and not is_pure_eng_svc
+        and not is_consulting_only_svc
         and not is_packaged_sw
+        and not is_pure_material_goods
         and _WORKS_INFER_TITLE_RE.search(t_work)
         and not _EXPLICIT_GOODS_PURCHASE_RE.search(t_work)
         and not _GOODS_INFER_TITLE_RE.search(t_goods)

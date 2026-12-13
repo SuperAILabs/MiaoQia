@@ -1809,7 +1809,7 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	isPureMaterialGoods := pureMaterialGoodsProcRe.MatchString(strippedWork) &&
 		!worksConstructionExempt.MatchString(strippedWork) &&
 		!worksMaterialExemptRe.MatchString(strippedWork)
-	if cat == "works" && (pureEngSvc || consultingOnlySvc) {
+	if cat == "works" && (pureEngSvc || (consultingOnlySvc && !isPackagedSW)) {
 		return "services"
 	}
 	if cat == "works" && isPureMaterialGoods {
@@ -1822,7 +1822,7 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 		return "services"
 	}
 	titleGoods := strings.ReplaceAll(title, "无服务器", "")
-	if cat == "goods" && !pureEngSvc && !isPackagedSW && worksInfer &&
+	if cat == "goods" && !pureEngSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && worksInfer &&
 		!explicitGoodsPurchaseRe.MatchString(strippedWork) && !goodsInferTitleRe.MatchString(titleGoods) {
 		return "works"
 	}
