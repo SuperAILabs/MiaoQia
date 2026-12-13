@@ -43,6 +43,10 @@ def _render_detail_body(body: object) -> str:
     if pub_time and "发布时间" not in body_text:
         parts.append(f"<p>发布时间：{escape(pub_time)}</p>")
     parts.append(serialize(doc, with_tail=False))
+    from ..documents import extract_json_envelope_rows, render_origin_envelope_table
+
+    if env_tbl := render_origin_envelope_table(extract_json_envelope_rows(data)):
+        parts.append(env_tbl)
     return f"<html><body>{''.join(parts)}</body></html>"
 
 

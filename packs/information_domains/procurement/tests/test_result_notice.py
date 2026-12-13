@@ -744,7 +744,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.20"
+    assert ex.version == "0.2.21"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -783,7 +783,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.20"
+    assert ex.version == "0.2.21"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2014,3 +2014,98 @@ def test_wave18b_candidate_footer_boundary_and_multi_package_awarded_items():
             for ai in br.get("awarded_items") or ():
                 if "unit_price" in ai:
                     assert "unit_price_unit" in ai
+
+
+def test_e1_tender_colspan_summary_no_crash_and_item_budget_reconciliation():
+    """Milestone E1: colspan '合计'/'总计'/'小计' rows must never crash float() or create fake lots, and item budgets sum cleanly."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    html = """
+    <h1>某医院医疗设备公开招标公告</h1>
+    <p>项目编号：HOSP-2026-88</p>
+    <p>采购人：某市中心医院</p>
+    <table>
+      <tr><th>包号</th><th>设备名称</th><th>数量</th><th>预算金额（万元）</th></tr>
+      <tr><td>1</td><td>彩色多普勒超声系统</td><td>2台</td><td>150</td></tr>
+      <tr><td>1</td><td>便携式超声诊断仪</td><td>1台</td><td>50</td></tr>
+      <tr><td colspan="3">小计</td><td>200</td></tr>
+      <tr><td colspan="3">合 计</td><td>200</td></tr>
+      <tr><td colspan="3">总计</td><td>200</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "s" * 26))
+    ex = TenderNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    assert [lt["lot_key"] for lt in fact["lots"]] == ["1"]
+    assert len(fact["lots"][0]["items"]) == 2
+    assert fact["lots"][0]["budget"]["value"] == "2000000"
+    assert fact["budget"]["value"] == "2000000"
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+
+def test_e1_candidate_uscc_brackets_split_blocks_and_bank_account_guard():
+    """Milestone E1.1: extract USCC from 【org】（信用代码：...）, numbered blocks, 候选人代码 cols, split blocks, and reject 99... bank accounts."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links, validate_extraction
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    # 1) Bracketed candidate + numbered block candidate (China Tower / National GGZY live patterns)
+    cand_html = """
+    <h1>某通信工程成交候选人公示</h1>
+    <p>采购人：中国铁塔股份有限公司江苏省分公司</p>
+    <p>统一社会信用代码</p>
+    <p>91320000313855013J</p>
+    <p>1、第一成交候选供应商：</p>
+    <p>（1）南京模幻天空航空科技有限公司（信用代码：91320192558870822J）</p>
+    <p>投标报价：580000元</p>
+    <p>第二成交候选供应商：【南京欣网通信科技股份有限公司】（信 用 代 码：91320191790421052D）</p>
+    """
+    c_doc = Document(prod_html(cand_html, "snp_" + "u" * 26))
+    ex = ResultNoticeExtractor()
+    c_ctx = ExtractionContext(c_doc, f"{ex.id}@{ex.version}")
+    c_res = ex.extract(c_doc, c_ctx)
+    assert not validate_extraction(c_doc, c_res.facts, c_ctx.evidence)
+    c_fact = c_res.facts[0]
+    assert c_fact["buyer"]["uscc"] == "91320000313855013J"
+    bidders = c_fact["lots"][0]["bid_results"]
+    assert len(bidders) == 2
+    assert bidders[0]["bidder"]["name_raw"] == "南京模幻天空航空科技有限公司"
+    assert bidders[0]["bidder"]["uscc"] == "91320192558870822J"
+    assert bidders[1]["bidder"]["name_raw"] == "南京欣网通信科技股份有限公司"
+    assert bidders[1]["bidder"]["uscc"] == "91320191790421052D"
+    assert set(c_ctx.evidence) == {ref for _, ref in evidence_links(c_res.facts)}
+
+    # 2) Candidate table with '候选人代码' header (Guangzhou GGZY pattern)
+    tbl_html = """
+    <h1>某工程中标候选人公示</h1>
+    <table>
+      <tr><th>序号</th><th>中标候选人名称</th><th>候选人代码</th><th>排名</th><th>投标报价（万元）</th></tr>
+      <tr><td>1</td><td>湖南璟泰信息系统有限公司</td><td>91430000675589247D</td><td>1</td><td>320</td></tr>
+    </table>
+    """
+    t_doc = Document(prod_html(tbl_html, "snp_" + "v" * 26))
+    t_ctx = ExtractionContext(t_doc, f"{ex.id}@{ex.version}")
+    t_res = ex.extract(t_doc, t_ctx)
+    assert not validate_extraction(t_doc, t_res.facts, t_ctx.evidence)
+    assert t_res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["uscc"] == "91430000675589247D"
+
+    # 3) Negative guard: 18-digit Telecom bank account starting with '99' (990204012101002010) must NEVER be attached as USCC
+    bank_html = """
+    <h1>某分公司通信服务招标公告</h1>
+    <table>
+      <tr><td>招 标 人:</td><td>中国电信股份有限公司绍兴分公司</td><td>招标代理机构:</td><td>北京诚公管理咨询有限公司</td></tr>
+      <tr><td>银行账号：</td><td>990204012101002010</td><td>信 用 代 码：</td><td>911101087481059966</td></tr>
+    </table>
+    """
+    b_doc = Document(prod_html(bank_html, "snp_" + "w" * 26))
+    tex = TenderNoticeExtractor()
+    b_ctx = ExtractionContext(b_doc, f"{tex.id}@{tex.version}")
+    b_res = tex.extract(b_doc, b_ctx)
+    assert not validate_extraction(b_doc, b_res.facts, b_ctx.evidence)
+    assert "uscc" not in b_res.facts[0]["buyer"]
+    assert b_res.facts[0]["agency"]["uscc"] == "911101087481059966"

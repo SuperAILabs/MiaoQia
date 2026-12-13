@@ -162,7 +162,7 @@ class Document:
             grid = self.table_grid(b["index"])
             for r, row in enumerate(grid):
                 for c, cell in enumerate(row):
-                    if cell is None or cell.col != c or not exact.match(cell.text):
+                    if cell is None or cell.col != c or not exact.match(re.sub(r"[\s\u3000]+", "", cell.text)):
                         continue
                     c2 = c + 1
                     while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
@@ -178,7 +178,7 @@ class Document:
             nxt_b = self.blocks[idx + 1]
             if cur["kind"] == "table" or nxt_b["kind"] == "table":
                 continue
-            if not exact_colon.match(cur.get("text", "")):
+            if not exact_colon.match(re.sub(r"[\s\u3000]+", "", cur.get("text", ""))):
                 continue
             cand = self.block_span(nxt_b["index"])
             if not cand.text or "\n" in cand.text:

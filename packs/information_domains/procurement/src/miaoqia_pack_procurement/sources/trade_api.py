@@ -116,6 +116,14 @@ class _JsonNotice:
         body = root.find("body")
         if body is None or not visible_text(body):
             raise ValueError("announcement body has no visible content")
+        from ..documents import extract_json_envelope_rows, render_origin_envelope_table
+
+        if env_html := render_origin_envelope_table(extract_json_envelope_rows(payload)):
+            env_root = checked_html(env_html)
+            env_body = env_root.find("body")
+            if env_body is not None:
+                for child in list(env_body):
+                    body.append(child)
         return notice_markup(root, title)
 
     def to_html(self, raw: bytes) -> str:

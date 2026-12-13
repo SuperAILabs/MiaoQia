@@ -148,3 +148,31 @@ def test_wave17b_alphanum_engineering_lot_codes_and_guards():
     c_rem, b_rem, _, he_rem = normalize_project_code("WH100GL26SG0792 （ 任务书编号：FS34022120260439号）")
     assert c_rem == "WH100GL26SG0792" and b_rem == "WH100GL26SG0792" and he_rem is True
     assert normalize_project_code("11000026210200166233-XM007")[0] == "11000026210200166233-XM007"
+
+
+def test_e1_3digit_ggzy_lot_suffix_and_compound_parent_title_normalization():
+    from miaoqia.sdk.canon import is_plausible_uscc, is_valid_gb32100_checksum
+    from miaoqia.sdk.fingerprint import normalize_core_title
+
+    # 3-digit GGZY section suffixes strip cleanly when stem already carries a project serial
+    assert normalize_project_code("JG2026-14741-001")[:2] == ("JG2026-14741-001", "JG2026-14741")
+    assert normalize_project_code("JG2026-14741-002")[:2] == ("JG2026-14741-002", "JG2026-14741")
+    assert normalize_project_code("E3408000010012345-001")[:2] == ("E3408000010012345-001", "E3408000010012345")
+    # Bare YYYY-NNN / YYYYMM-NNN / NDRC investment codes must NOT strip their serial tail
+    assert normalize_project_code("XCXCG-2025-008")[:2] == ("XCXCG-2025-008", "XCXCG-2025-008")
+    assert normalize_project_code("GZ-2026-03-001")[:2] == ("GZ-2026-03-001", "GZ-2026-03-001")
+    assert normalize_project_code("2608-440100-04-01-592772")[:2] == (
+        "2608-440100-04-01-592772",
+        "2608-440100-04-01-592772",
+    )
+
+    # Compound aggregator `<subproject><stage>-<repeated_parent_prefix>` collapses identically to bare subproject title
+    assert normalize_core_title(
+        "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC中标结果公告-广州市中心城区东部水环境治理优化布局一期工程"
+    ) == normalize_core_title("广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC")
+
+    # GB 32100 authority prefix + MOD-31 check digit validation
+    assert is_plausible_uscc("914403007084678371", require_checksum=True) is True
+    assert is_valid_gb32100_checksum("914403007084678371") is True
+    assert is_plausible_uscc("990204012101002010") is False
+

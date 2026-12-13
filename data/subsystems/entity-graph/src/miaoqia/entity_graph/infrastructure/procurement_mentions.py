@@ -42,7 +42,7 @@ latest_versions AS (
     GROUP BY m.fact_id
 ),
 scoped AS (
-    SELECT m.name_raw, m.name_norm, m.role, m.observed_at, m.recorded_at, m.fact_id, m.fact_version
+    SELECT m.name_raw, m.name_norm, m.role, m.source_id, m.observed_at, m.recorded_at, m.fact_id, m.fact_version
     FROM ent_public_org_mentions m
     JOIN latest_versions lv
       ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
@@ -54,7 +54,8 @@ agg AS (
         count(DISTINCT fact_id) FILTER (WHERE role IN ('winner', 'consortium_member', 'supplier'))::bigint AS award_count,
         count(DISTINCT fact_id) FILTER (WHERE role IN ('buyer', 'project_owner'))::bigint AS buyer_count,
         min(observed_at) AS first_seen_at,
-        max(observed_at) AS last_seen_at
+        max(observed_at) AS last_seen_at,
+        COALESCE(array_agg(DISTINCT source_id ORDER BY source_id), '{}'::text[]) AS source_ids
     FROM scoped
 ),
 latest AS (
@@ -76,12 +77,12 @@ linked AS (
 INSERT INTO ent_public_org_profiles (
     profile_key, identity_basis, display_name, name_norm, uscc,
     source_coverage, mention_count, award_count, buyer_count,
-    first_seen_at, last_seen_at, linked_org_id, public_org_id
+    first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
 )
 SELECT
     :profile_key, 'uscc', latest.name_raw, latest.name_norm, :uscc,
     :source_coverage, agg.mention_count, agg.award_count, agg.buyer_count,
-    agg.first_seen_at, agg.last_seen_at, (SELECT org_id FROM linked), :public_org_id
+    agg.first_seen_at, agg.last_seen_at, (SELECT org_id FROM linked), :public_org_id, agg.source_ids
 FROM agg CROSS JOIN latest
 ON CONFLICT (profile_key) DO UPDATE SET
     display_name = EXCLUDED.display_name,
@@ -92,7 +93,8 @@ ON CONFLICT (profile_key) DO UPDATE SET
     first_seen_at = EXCLUDED.first_seen_at,
     last_seen_at = EXCLUDED.last_seen_at,
     linked_org_id = EXCLUDED.linked_org_id,
-    public_org_id = COALESCE(ent_public_org_profiles.public_org_id, EXCLUDED.public_org_id)
+    public_org_id = COALESCE(ent_public_org_profiles.public_org_id, EXCLUDED.public_org_id),
+    source_ids = EXCLUDED.source_ids
 RETURNING 1
 """)
 
@@ -109,7 +111,7 @@ latest_versions AS (
     GROUP BY m.fact_id
 ),
 scoped AS (
-    SELECT m.name_raw, m.name_norm, m.role, m.observed_at, m.recorded_at, m.fact_id, m.fact_version
+    SELECT m.name_raw, m.name_norm, m.role, m.source_id, m.observed_at, m.recorded_at, m.fact_id, m.fact_version
     FROM ent_public_org_mentions m
     JOIN latest_versions lv
       ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
@@ -121,7 +123,8 @@ agg AS (
         count(DISTINCT fact_id) FILTER (WHERE role IN ('winner', 'consortium_member', 'supplier'))::bigint AS award_count,
         count(DISTINCT fact_id) FILTER (WHERE role IN ('buyer', 'project_owner'))::bigint AS buyer_count,
         min(observed_at) AS first_seen_at,
-        max(observed_at) AS last_seen_at
+        max(observed_at) AS last_seen_at,
+        COALESCE(array_agg(DISTINCT source_id ORDER BY source_id), '{}'::text[]) AS source_ids
     FROM scoped
 ),
 latest AS (
@@ -133,12 +136,12 @@ latest AS (
 INSERT INTO ent_public_org_profiles (
     profile_key, identity_basis, display_name, name_norm, uscc,
     source_coverage, mention_count, award_count, buyer_count,
-    first_seen_at, last_seen_at, linked_org_id, public_org_id
+    first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
 )
 SELECT
     :profile_key, 'name_only', latest.name_raw, latest.name_norm, NULL,
     :source_coverage, agg.mention_count, agg.award_count, agg.buyer_count,
-    agg.first_seen_at, agg.last_seen_at, NULL, :public_org_id
+    agg.first_seen_at, agg.last_seen_at, NULL, :public_org_id, agg.source_ids
 FROM agg CROSS JOIN latest
 ON CONFLICT (profile_key) DO UPDATE SET
     display_name = EXCLUDED.display_name,
@@ -149,7 +152,8 @@ ON CONFLICT (profile_key) DO UPDATE SET
     first_seen_at = EXCLUDED.first_seen_at,
     last_seen_at = EXCLUDED.last_seen_at,
     linked_org_id = NULL,
-    public_org_id = COALESCE(ent_public_org_profiles.public_org_id, EXCLUDED.public_org_id)
+    public_org_id = COALESCE(ent_public_org_profiles.public_org_id, EXCLUDED.public_org_id),
+    source_ids = EXCLUDED.source_ids
 RETURNING 1
 """)
 
@@ -261,6 +265,7 @@ def upsert_procurement_mentions(
 
 
 def _row_to_profile(row) -> PublicOrgProfile:
+    raw_sids = getattr(row, "source_ids", None) or ()
     return PublicOrgProfile(
         profile_key=row.profile_key,
         identity_basis=row.identity_basis,
@@ -275,6 +280,7 @@ def _row_to_profile(row) -> PublicOrgProfile:
         last_seen_at=row.last_seen_at,
         linked_org_id=row.linked_org_id,
         public_org_id=row.public_org_id,
+        source_ids=tuple(s for s in raw_sids if isinstance(s, str) and s),
     )
 
 
@@ -311,7 +317,7 @@ def get_profile(
         text("""
             SELECT profile_key, identity_basis, display_name, name_norm, uscc,
                    source_coverage, mention_count, award_count, buyer_count,
-                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
             FROM ent_public_org_profiles
             WHERE profile_key = :profile_key
         """),
@@ -327,7 +333,7 @@ def get_profile_by_org_id(conn: Connection, org_id: str) -> PublicOrgProfile | N
         text("""
             SELECT profile_key, identity_basis, display_name, name_norm, uscc,
                    source_coverage, mention_count, award_count, buyer_count,
-                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
             FROM ent_public_org_profiles
             WHERE linked_org_id = :org_id OR public_org_id = :org_id
             ORDER BY COALESCE(linked_org_id = :org_id, false) DESC, mention_count DESC, profile_key ASC
@@ -422,7 +428,7 @@ def lookup_profiles(
         text(f"""
             SELECT profile_key, identity_basis, display_name, name_norm, uscc,
                    source_coverage, mention_count, award_count, buyer_count,
-                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
             FROM ent_public_org_profiles
             WHERE ({where_sql})
             ORDER BY {rank_expr}, (award_count + buyer_count) DESC, mention_count DESC, (identity_basis = 'uscc') DESC, last_seen_at DESC, profile_key ASC
@@ -442,7 +448,7 @@ def get_profiles_by_name_norms(conn: Connection, name_norms: tuple[str, ...]) ->
         text("""
             SELECT profile_key, identity_basis, display_name, name_norm, uscc,
                    source_coverage, mention_count, award_count, buyer_count,
-                   first_seen_at, last_seen_at, linked_org_id, public_org_id
+                   first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
             FROM ent_public_org_profiles
             WHERE name_norm = ANY(:name_norms)
             ORDER BY (uscc IS NOT NULL) DESC, (award_count + buyer_count) DESC, mention_count DESC, profile_key ASC
@@ -497,9 +503,18 @@ def list_profile_sources(
 def list_profile_sources_batch(conn: Connection, profiles: list[PublicOrgProfile]) -> dict[str, set[str]]:
     if not profiles:
         return {}
-    usccs = sorted({p.uscc for p in profiles if p.uscc is not None})
-    name_norms = sorted({p.name_norm for p in profiles if p.uscc is None})
-    out: dict[str, set[str]] = {p.profile_key: set() for p in profiles}
+    out: dict[str, set[str]] = {}
+    fallback_profiles: list[PublicOrgProfile] = []
+    for p in profiles:
+        if p.source_ids:
+            out[p.profile_key] = set(p.source_ids)
+        else:
+            out[p.profile_key] = set()
+            fallback_profiles.append(p)
+    if not fallback_profiles:
+        return out
+    usccs = sorted({p.uscc for p in fallback_profiles if p.uscc is not None})
+    name_norms = sorted({p.name_norm for p in fallback_profiles if p.uscc is None})
     if not usccs and not name_norms:
         return out
     rows = conn.execute(

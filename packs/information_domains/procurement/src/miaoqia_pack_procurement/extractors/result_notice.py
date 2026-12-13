@@ -24,7 +24,15 @@ from miaoqia.sdk import (
     find_source_area_region_span,
     find_title_region_span,
 )
-from miaoqia.sdk.canon import clean_org_name, has_explicit_consortium_cue, is_junk_brand, is_junk_org, load_bundle
+from miaoqia.sdk.canon import (
+    clean_org_name,
+    has_explicit_consortium_cue,
+    has_real_org_suffix,
+    is_junk_brand,
+    is_junk_org,
+    is_plausible_uscc,
+    load_bundle,
+)
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.validation import evidence_links
@@ -98,7 +106,7 @@ CANDIDATE_LINE = re.compile(
     r"^\s*第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?[：:]\s*(.+?)\s*$"
 )
 CANDIDATE_USCC = re.compile(
-    r"[（(]\s*(?:统一社会)?信用代码\s*[：:]\s*([0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10})\s*[）)]"
+    r"[（(]\s*(?:统\s*一\s*社\s*会\s*信\s*用\s*代\s*码|社\s*会\s*信\s*用\s*代\s*码|信\s*用\s*代\s*码|组\s*织\s*机\s*构\s*代\s*码|(?:中标|成交)?候选人代码|投标人代码|供应商代码)\s*[：:]\s*([0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10})\s*[）)]"
 )
 CANDIDATE_PRICE = re.compile(r"^\s*(?:[（(]\d+[)）]\s*|\d+[.．、]\s*)?(?:投标报价|响应报价|投标价格|报价)[：:]\s*(?:人民币)?\s*(.+?)\s*$")
 _CANDIDATE_BLOCK_HEAD_RE = re.compile(
@@ -106,6 +114,9 @@ _CANDIDATE_BLOCK_HEAD_RE = re.compile(
 )
 _CANDIDATE_BLOCK_ORG_RE = re.compile(
     r"^\s*(?:[（(]\d+[)）]\s*|\d+[.．、]\s*)?(?:单位名称|企业名称|供应商名称|候选人名称|中标候选人名称|名称)\s*[：:]\s*(.+?)\s*$"
+)
+_CANDIDATE_BLOCK_NUMBERED_ORG_RE = re.compile(
+    r"^\s*(?:[（(]\d+[)）]|\d+[.．、])\s*(?!(?:投标报价|响应报价|投标价格|报价|得分|评分|工期|交货期|服务期|质量|项目经理|项目负责人|技术负责人|资格|资质|业绩|地址|联系)|[^（(【\[\n]{1,14}[：:])(.{3,160}?)\s*$"
 )
 _CANDIDATE_INLINE_RE = re.compile(
     r"(?:^|[\s\u3000，,；;。：:])第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?\s*[：:]\s*([^\n，,；;。]{3,80}?)(?=[，,；;。\n]|$)"
@@ -217,7 +228,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.20"
+    version = "0.2.21"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -480,7 +491,7 @@ class ResultNoticeExtractor:
     def _result(self, ctx: ExtractionContext, lot_key: str, stage: str, bidder: Span, seq: int, *, attach_uscc: bool = True) -> dict:
         bidder_obj = ctx.org(bidder)
         if attach_uscc:
-            attach_org_uscc(ctx.doc, ctx, bidder_obj, span=bidder, allow_next_blocks=(bidder.row is None))
+            attach_org_uscc(ctx.doc, ctx, bidder_obj, span=bidder, allow_next_blocks=True)
         return {"id": ctx.new_id("bdr", lot_key, stage, str(seq), bidder.text), "stage": stage, "bidder": bidder_obj}
 
     _PERCENT_OR_RATE_RE = re.compile(
@@ -1706,7 +1717,19 @@ class ResultNoticeExtractor:
                 continue
             rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
             price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
-            uscc_col = next((i for i, h in enumerate(compact_header) if "信用代码" in h), None)
+            uscc_col = next(
+                (
+                    i
+                    for i, h in enumerate(compact_header)
+                    if "银行" not in h
+                    and "账号" not in h
+                    and (
+                        "信用代码" in h
+                        or h in ("候选人代码", "中标候选人代码", "成交候选人代码", "投标人代码", "供应商代码", "中标人代码", "成交供应商代码", "组织机构代码")
+                    )
+                ),
+                None,
+            )
             unit = None
             if price_col is not None:
                 ph = header[price_col]
@@ -1747,9 +1770,19 @@ class ResultNoticeExtractor:
                     rank=rank, force_consortium=True,
                 )
                 first_res = created[0]
-                if len(org_spans) == 1 and "uscc" not in first_res["bidder"] and uscc_col is not None and (u := row[uscc_col]) and USCC_EXACT.fullmatch(u.text):
-                    first_res["bidder"]["uscc"] = u.text
-                    first_res["bidder"]["uscc_prov"] = ctx.prov(u, 0.95)
+                if (
+                    len(org_spans) == 1
+                    and "uscc" not in first_res["bidder"]
+                    and uscc_col is not None
+                    and (u := row[uscc_col])
+                    and USCC_EXACT.fullmatch(u.text.strip())
+                    and is_plausible_uscc(u.text.strip(), require_checksum=("信用代码" not in compact_header[uscc_col]))
+                ):
+                    u_clean = u.text.strip()
+                    u_off = u.text.find(u_clean)
+                    u_sp = Span(u_clean, u.block, u.char_start + u_off, u.char_start + u_off + len(u_clean), row=u.row, col=u.col)
+                    first_res["bidder"]["uscc"] = u_clean
+                    first_res["bidder"]["uscc_prov"] = ctx.prov(u_sp, 0.95)
                 if price_col is not None and (p := row[price_col]) is not None:
                     self._attach_candidate_price(ctx, first_res, p, default_unit=unit, header=header[price_col])
             if results:
@@ -1802,6 +1835,18 @@ class ResultNoticeExtractor:
                             continue
                         unit = pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
                         self._attach_candidate_price(ctx, pending_result, val, default_unit=unit, header=label)
+                    elif (
+                        pending_result is not None
+                        and "uscc" not in pending_result["bidder"]
+                        and label in ("统一社会信用代码", "社会信用代码", "信用代码", "候选人代码", "中标候选人代码", "投标人代码", "供应商代码", "组织机构代码")
+                    ):
+                        val = _next_row_value(row, c, cell)
+                        if val is not None and (um := USCC_EXACT.search(val.text)):
+                            code = um.group(0)
+                            if is_plausible_uscc(code, require_checksum=("信用代码" not in label)):
+                                u_sp = Span(code, val.block, val.char_start + um.start(), val.char_start + um.end(), row=val.row, col=val.col)
+                                pending_result["bidder"]["uscc"] = code
+                                pending_result["bidder"]["uscc_prov"] = ctx.prov(u_sp, 0.95)
         return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
 
     def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
@@ -1810,7 +1855,14 @@ class ResultNoticeExtractor:
         pending_result: dict | None = None
         pending_rank: int | None = None
 
-        def _add_candidate(unit: TextUnit, rank: int, val_start: int, val_end: int) -> dict | None:
+        def _add_candidate(
+            unit: TextUnit,
+            rank: int,
+            val_start: int,
+            val_end: int,
+            *,
+            require_org_or_uscc: bool = False,
+        ) -> dict | None:
             uscc_span: Span | None = None
             if (uscc_m := CANDIDATE_USCC.search(unit.text, val_start, val_end)):
                 uscc_span = unit.span(uscc_m.start(1), uscc_m.end(1))
@@ -1832,9 +1884,12 @@ class ResultNoticeExtractor:
                 or not _within_org_bytes(name_span)
             ):
                 return None
+            valid_inline_uscc = uscc_span is not None and is_plausible_uscc(uscc_span.text)
+            if require_org_or_uscc and not (has_real_org_suffix(name_span.text) or valid_inline_uscc):
+                return None
             result = self._result(ctx, "1", "candidate", name_span, len(results), attach_uscc=(uscc_span is None))
             result["rank"] = rank
-            if "uscc" not in result["bidder"] and uscc_span is not None:
+            if "uscc" not in result["bidder"] and valid_inline_uscc and uscc_span is not None:
                 result["bidder"]["uscc"] = uscc_span.text
                 result["bidder"]["uscc_prov"] = ctx.prov(uscc_span, 0.95)
             results.append(result)
@@ -1861,6 +1916,18 @@ class ResultNoticeExtractor:
                 elif pending_rank is not None and (om := _CANDIDATE_BLOCK_ORG_RE.match(line)):
                     pending_result = _add_candidate(unit, pending_rank, offset + om.start(1), offset + om.end(1))
                     pending_rank = None
+                elif pending_rank is not None and (nm := _CANDIDATE_BLOCK_NUMBERED_ORG_RE.match(line)):
+                    # e.g. "（1）南京模幻天空航空科技有限公司（信用代码：91320192558870822J）"
+                    built = _add_candidate(
+                        unit,
+                        pending_rank,
+                        offset + nm.start(1),
+                        offset + nm.end(1),
+                        require_org_or_uscc=True,
+                    )
+                    if built is not None:
+                        pending_result = built
+                        pending_rank = None
                 elif pending_result is not None and "price" not in pending_result and (pm := CANDIDATE_PRICE.match(line)):
                     p_start, p_end = offset + pm.start(1), offset + pm.end(1)
                     while p_end > p_start and text[p_end - 1] in " \t\u3000。；;，,":

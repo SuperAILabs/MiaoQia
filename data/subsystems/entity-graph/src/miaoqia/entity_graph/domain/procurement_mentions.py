@@ -92,6 +92,7 @@ class PublicOrgProfile:
     last_seen_at: datetime
     linked_org_id: str | None
     public_org_id: str = ""
+    source_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.public_org_id and self.profile_key:

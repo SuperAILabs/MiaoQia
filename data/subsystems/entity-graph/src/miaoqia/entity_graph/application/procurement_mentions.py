@@ -172,6 +172,8 @@ class OrganizationProfileReader:
         include_name_only: bool = False,
         deadline=None,
     ) -> set[str]:
+        if not include_name_only and profile.source_ids:
+            return set(profile.source_ids)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
             return store.list_profile_sources(

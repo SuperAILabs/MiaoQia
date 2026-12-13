@@ -1410,3 +1410,36 @@ def test_wave18c4_brand_manufacturer_harvest_and_hospital_geo_guard(ent_db):
         hits_any_xh = [p.display_name for p, _ in reader.lookup_profiles(query="协和医院", limit=10)]
         assert "福建医科大学附属协和医院" in hits_any_xh
 
+
+def test_e1_profile_materialized_source_ids_track_multi_source_and_supersession(ent_db):
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        f1 = _notice_base(notice_type="award", observed_at="2026-12-12T05:00:00Z")
+        f1["buyer"] = _org("广州市净水有限公司", uscc="91440101791009998A")
+        harvest_procurement_notice(conn, f1, source_id="guangzhou-ggzy")
+
+        f2 = _notice_base(notice_type="award", observed_at="2026-12-12T06:00:00Z")
+        f2["buyer"] = _org("广州市净水有限公司", uscc="91440101791009998A")
+        harvest_procurement_notice(conn, f2, source_id="national-public-resources")
+
+        prof = get_public_org_profile(conn, uscc="91440101791009998A")
+        assert prof is not None
+        assert prof.source_ids == ("guangzhou-ggzy", "national-public-resources")
+
+        # Supersede f2 with v2 pointing to a different buyer -> national-public-resources removed from source_ids
+        f2_v2 = dict(f2, version=2)
+        f2_v2["buyer"] = _org("另一水务建设集团股份有限公司")
+        harvest_procurement_notice(conn, f2_v2, source_id="national-public-resources", replace_version=True)
+
+        prof_after = get_public_org_profile(conn, uscc="91440101791009998A")
+        assert prof_after is not None
+        assert prof_after.source_ids == ("guangzhou-ggzy",)
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        found, sibs = reader.lookup_profiles_with_siblings(query="广州市净水有限公司", limit=5)
+        assert len(found) == 1
+        assert found[0][1] == {"guangzhou-ggzy"}
+        assert sibs == {}
+
+

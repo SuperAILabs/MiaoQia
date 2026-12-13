@@ -217,3 +217,43 @@ def test_zhejiang_zcy_portal_adapter_and_award_extract():
     res = ex.extract(doc, ctx)
     assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
     assert res.facts[0]["lots"][0]["bid_results"][0]["bidder"]["name_raw"] == "杭州精密医疗科技有限公司"
+
+
+def test_zcy_json_envelope_preserves_project_code_and_district_for_contract_notices():
+    """Milestone E1.3: ZCY contract JSON envelopes lacking body 项目编号/地区 recover verbatim project_code & location from appended envelope table."""
+    from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+
+    contract_raw = json.dumps({
+        "success": True,
+        "result": {
+            "data": {
+                "articleId": "pTdGFkpK/YUwmfVv/eXBZA==",
+                "title": "某医院彩超设备采购项目合同公告",
+                "projectCode": "331000260850010000063-ZJGYZX-2026-TZ05",
+                "projectName": "某医院彩超设备采购项目",
+                "districtCode": "341623",
+                "author": "某招标代理有限公司",
+                "publishDate": PUB_MS,
+                "content": (
+                    "<p>一、合同编号：HT-2026-0099</p>"
+                    "<p>二、合同名称：某医院彩超设备采购合同</p>"
+                    "<p>采购人（甲方）：利辛县人民医院</p>"
+                    "<p>供应商（乙方）：安徽康达医疗器械有限公司</p>"
+                    "<p>合同金额：1850000元</p>"
+                ),
+            }
+        },
+    }).encode("utf-8")
+    html = anhui_ccgp_html(contract_raw)
+    assert 'data-mq-origin-envelope="1"' in html
+    # Agency author must NEVER be injected as buyer!
+    assert "某招标代理有限公司" not in html
+    doc = Document(html_to_document(html, "snp_01JXYZ000000000000000000Z9"))
+    ex = ContractNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    fact = res.facts[0]
+    assert fact["project_code"]["value"] == "331000260850010000063-ZJGYZX-2026-TZ05"
+    assert fact["buyer"]["name_raw"] == "利辛县人民医院"
+    assert fact["location"]["code"] == "341623"

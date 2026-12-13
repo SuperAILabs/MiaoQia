@@ -45,6 +45,9 @@ ALPHANUM_LOT_CODE_RE = re.compile(
 _LOT_SUFFIX_RE = re.compile(
     r"(?:-(?:0?[1-9]|[1-9]\d|(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)0?\d{1,3}[A-Z]?|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
 )
+_LOT_3DIGIT_SUFFIX_RE = re.compile(r"^(.+?)-(00[1-9]|0[1-9]\d)$")
+_YEAR_OR_DATE_SEG_RE = re.compile(r"^(?:19|20)(?:\d{2}|\d{4}|\d{6})$")
+_COMPOUND_TAIL_SPLIT_RE = re.compile(r"[-—–_]+")
 _WRAP_CHARS_RE = re.compile(r"^[《〈「『\[【(\"'\s]+|[》〉」』\]】)\"'\s]+$")
 _DASH_UNIFY_RE = re.compile(r"[—–－―‐]+")
 _YEAR_DATE_8_RE = re.compile(r"^(?:19|20)\d{6}$")
@@ -320,6 +323,15 @@ def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str
         code_base_norm = code_norm  # Preserve XM007 vs XM008 strictly!
     else:
         stripped = _LOT_SUFFIX_RE.sub("", code_norm)
+        if stripped == code_norm and (m3 := _LOT_3DIGIT_SUFFIX_RE.match(code_norm)):
+            stem = m3.group(1)
+            last_seg = stem.rsplit("-", 1)[-1]
+            if (
+                any(ch.isalpha() for ch in stem)
+                and len(last_seg) >= 4
+                and not _YEAR_OR_DATE_SEG_RE.fullmatch(last_seg)
+            ):
+                stripped = stem
         stripped_alnum = _PROJECT_CODE_CORE_RE.sub("", stripped)
         if stripped and stripped != code_norm and len(stripped_alnum) >= 8:
             code_base_norm = stripped
@@ -480,6 +492,19 @@ def normalize_core_title(title: str | None) -> str:
     s = _canon.to_halfwidth_ascii((title or "").strip())
     s = _CORE_TITLE_BRACKET_RE.sub("", s).strip()
     s = _CORE_TITLE_LEAD_RE.sub("", s).strip()
+    for sep_m in reversed(list(_COMPOUND_TAIL_SPLIT_RE.finditer(s))):
+        head = s[: sep_m.start()].strip()
+        tail = s[sep_m.end() :].strip()
+        tail_compact = _PUNCT_SPACE_RE.sub("", tail).lower()
+        if len(tail_compact) < 8 or not head:
+            continue
+        head_no_stage = _CORE_TITLE_STAGE_SUFFIX_RE.sub("", head).strip()
+        if head_no_stage == head:
+            continue
+        head_compact = _PUNCT_SPACE_RE.sub("", head_no_stage).lower()
+        if len(head_compact) >= len(tail_compact) and head_compact.startswith(tail_compact):
+            s = head_no_stage
+            break
     for _ in range(3):
         nxt = _CORE_TITLE_STAGE_SUFFIX_RE.sub("", s).strip()
         if not nxt or nxt == s:

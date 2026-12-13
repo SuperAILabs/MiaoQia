@@ -59,7 +59,7 @@ CASES: tuple[dict, ...] = (
         "group": "guangzhou_jingshui_epc",
         "expected_notices": 8,
         "expected_active_award_sum": Decimal("8920363259.25"),
-        "expected_active_rows": 17,
+        "expected_active_rows": 15,
         "expected_active_budget_sum": Decimal("0"),
         "uscc": "91440101791009998A",
     },
@@ -93,14 +93,20 @@ def _build_revision_from_fixture(base_rev, row: dict, *, buyer_uscc_override: st
     )
 
 
-def _ingest_group(plane, rows: list[dict], *, first_buyer_uscc: str | None = None) -> list[str]:
+def _ingest_group(
+    plane,
+    rows: list[dict],
+    *,
+    uscc_index: int | None = None,
+    buyer_uscc: str | None = None,
+) -> list[str]:
     base_rev, _ = _revisions(plane)
     fact_ids: list[str] = []
     for idx, row in enumerate(rows):
         rev = _build_revision_from_fixture(
             base_rev,
             row,
-            buyer_uscc_override=first_buyer_uscc if idx == 0 else None,
+            buyer_uscc_override=buyer_uscc if (uscc_index is not None and idx == uscc_index) else None,
         )
         published = _materialize(plane, rev)
         assert len(published) == 1
@@ -146,18 +152,7 @@ def _assert_group_invariants(plane, fact_ids: list[str], spec: dict) -> str:
 
 @pytest.mark.parametrize(
     "spec",
-    [
-        c
-        if c["group"] != "guangzhou_jingshui_epc"
-        else pytest.param(
-            c,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Milestone E1.2: guangzhou_jingshui_epc currently fragments into 3 clusters",
-            ),
-        )
-        for c in CASES
-    ],
+    list(CASES),
     ids=[c["group"] for c in CASES],
 )
 def test_p1_5_fragmentation_single_cluster_and_amount_invariants(plane, spec):
@@ -180,22 +175,23 @@ def test_p1_5_qianshan_epc_and_supervision_keep_two_clean_clusters(plane):
 
 @pytest.mark.parametrize(
     "spec",
-    [
-        c
-        if c["group"] != "guangzhou_jingshui_epc"
-        else pytest.param(
-            c,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Milestone E1.2: _buyers_compatible(uscc, name) fragments guangzhou_jingshui_epc into 4 clusters",
-            ),
-        )
-        for c in CASES
-    ],
+    list(CASES),
     ids=[c["group"] for c in CASES],
 )
 def test_p1_5_uscc_vs_name_buyer_asymmetry_must_not_fragment(plane, spec):
     groups = _load_fixture_groups()
     rows = groups[spec["group"]]
-    fact_ids = _ingest_group(plane, rows, first_buyer_uscc=spec["uscc"])
+    fact_ids = _ingest_group(plane, rows, uscc_index=0, buyer_uscc=spec["uscc"])
+    _assert_group_invariants(plane, fact_ids, spec)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    list(CASES),
+    ids=[c["group"] for c in CASES],
+)
+def test_p1_5_late_arriving_uscc_after_name_only_must_not_fragment(plane, spec):
+    groups = _load_fixture_groups()
+    rows = groups[spec["group"]]
+    fact_ids = _ingest_group(plane, rows, uscc_index=len(rows) - 1, buyer_uscc=spec["uscc"])
     _assert_group_invariants(plane, fact_ids, spec)

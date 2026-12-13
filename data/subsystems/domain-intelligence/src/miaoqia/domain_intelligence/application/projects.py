@@ -3070,7 +3070,7 @@ def _resolve_fallback_project_id(
                           AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
                           AND k.fact_id <> :fid
                           AND k.scope = :scope
-                          AND k.buyer_equiv_key = ANY(:bqs)
+                          AND (k.buyer_equiv_key = ANY(:bqs) OR (:nb <> '' AND k.buyer_name_norm = :nb))
                           AND k.effective_pub_at BETWEEN :low AND :high
                         ORDER BY k.effective_pub_at DESC
                         LIMIT 250
@@ -3080,6 +3080,7 @@ def _resolve_fallback_project_id(
                             "fid": fid,
                             "scope": notice_scope,
                             "bqs": buyer_bqs,
+                            "nb": norm_buyer or "",
                             "low": win_low,
                             "high": win_high,
                         },
@@ -3191,7 +3192,7 @@ def _resolve_fallback_project_id(
                         WHERE k.source_id = :sid
                           AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
                           AND k.fact_id <> :fid
-                          AND k.buyer_equiv_key = ANY(:bqs)
+                          AND (k.buyer_equiv_key = ANY(:bqs) OR (:nb <> '' AND k.buyer_name_norm = :nb))
                           AND k.scope = :scope
                           AND k.effective_pub_at BETWEEN :low AND :high
                         ORDER BY k.effective_pub_at DESC
@@ -3201,6 +3202,7 @@ def _resolve_fallback_project_id(
                             "sid": source_id,
                             "fid": fid,
                             "bqs": buyer_bqs,
+                            "nb": norm_buyer or "",
                             "scope": notice_scope,
                             "low": win_low,
                             "high": win_high,

@@ -207,10 +207,10 @@ def build_canonical_key_record(
 
     buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
     buyer_uscc = (buyer.get("uscc") or buyer_uscc_override or "").strip()
+    norm_b = normalize_buyer_equiv_name(buyer.get("name_raw"))
     if buyer_uscc:
         buyer_equiv_key: str | None = "uscc:" + buyer_uscc
     else:
-        norm_b = normalize_buyer_equiv_name(buyer.get("name_raw"))
         buyer_equiv_key = ("name:" + norm_b) if norm_b else None
 
     region_code = effective_region_code(fact, source_id=source_id)
@@ -248,6 +248,7 @@ def build_canonical_key_record(
         "subproject_token": subproject_token,
         "code_high_entropy": bool(is_he),
         "buyer_equiv_key": buyer_equiv_key,
+        "buyer_name_norm": norm_b,
         "core_title_norm": core_title or None,
         "title_stem_len": title_stem_len,
         "body_sha256": body_sha256,
@@ -277,14 +278,34 @@ def _pub_days_diff(dt_a: object, dt_b: object) -> float | None:
     return abs((da - db).total_seconds()) / 86400.0
 
 
-def _buyers_compatible(b1: str | None, b2: str | None) -> bool:
-    if not b1 or not b2:
+def _buyers_compatible(
+    b1: str | None,
+    b2: str | None,
+    n1: str | None = None,
+    n2: str | None = None,
+) -> bool:
+    u1 = b1[5:] if isinstance(b1, str) and b1.startswith("uscc:") else None
+    u2 = b2[5:] if isinstance(b2, str) and b2.startswith("uscc:") else None
+    if u1 and u2:
+        return u1 == u2
+    name1 = n1 or (b1[5:] if isinstance(b1, str) and b1.startswith("name:") else None)
+    name2 = n2 or (b2[5:] if isinstance(b2, str) and b2.startswith("name:") else None)
+    if not name1 or not name2:
+        if (u1 and name2 and not name1) or (u2 and name1 and not name2):
+            return False
         return True
-    if b1 == b2:
+    if name1 == name2:
         return True
-    if b1.startswith("name:") and b2.startswith("name:"):
-        return dice_3gram(b1[5:], b2[5:]) >= 0.85
-    return False
+    return dice_3gram(name1, name2) >= 0.85
+
+
+def _records_buyers_compatible(target: dict, candidate: dict) -> bool:
+    return _buyers_compatible(
+        target.get("buyer_equiv_key"),
+        candidate.get("buyer_equiv_key"),
+        target.get("buyer_name_norm"),
+        candidate.get("buyer_name_norm"),
+    )
 
 
 def _same_exact_he_code(target: dict, candidate: dict) -> bool:
@@ -347,7 +368,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
         )
         if (pub_days is None or pub_days <= 60.0) and (
             region_ok
-            or (is_national_agg and _buyers_compatible(target.get("buyer_equiv_key"), candidate.get("buyer_equiv_key")))
+            or (is_national_agg and _records_buyers_compatible(target, candidate))
         ):
             if target.get("subproject_token") and candidate.get("subproject_token") and target["subproject_token"] != candidate["subproject_token"]:
                 return None
@@ -369,7 +390,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
         hamming = simhash_hamming(int(target["body_simhash"]), int(candidate["body_simhash"]))
         if hamming <= 3 and (pub_days is None or pub_days <= 30.0):
             if region_compatible(target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True):
-                if _buyers_compatible(t_buyer, c_buyer) and (
+                if _records_buyers_compatible(target, candidate) and (
                     title_dice >= 0.70
                     or (target.get("code_norm") and candidate.get("code_norm") and target["code_norm"] == candidate["code_norm"])
                 ):
@@ -388,11 +409,11 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             target.get("province_prefix")
             and target.get("province_prefix") == candidate.get("province_prefix")
         )
-        same_real_buyer = bool(t_buyer and c_buyer and _buyers_compatible(t_buyer, c_buyer))
+        same_real_buyer = bool(t_buyer and c_buyer and _records_buyers_compatible(target, candidate))
         if t_code == c_code and (pub_days is None or pub_days <= 365.0) and (
-            (same_reg and (_buyers_compatible(t_buyer, c_buyer) or title_dice >= 0.35))
+            (same_reg and (_records_buyers_compatible(target, candidate) or title_dice >= 0.35))
             or (same_real_buyer and title_dice >= 0.50)
-            or (same_prov and _buyers_compatible(t_buyer, c_buyer) and title_dice >= 0.65)
+            or (same_prov and _records_buyers_compatible(target, candidate) and title_dice >= 0.65)
         ):
             return (1, "high_entropy_code", 0.98)
         if (
@@ -404,7 +425,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and not (t_sub and c_sub and t_sub != c_sub)
             and same_reg
             and (pub_days is None or pub_days <= 365.0)
-            and (_buyers_compatible(t_buyer, c_buyer) or title_dice >= 0.55)
+            and (_records_buyers_compatible(target, candidate) or title_dice >= 0.55)
         ):
             return (1, "high_entropy_code_base", 0.96)
 
@@ -412,7 +433,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     if (
         t_buyer
         and c_buyer
-        and _buyers_compatible(t_buyer, c_buyer)
+        and _records_buyers_compatible(target, candidate)
         and region_compatible(target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True)
         and (pub_days is None or pub_days <= 365.0)
     ):
@@ -440,7 +461,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
         compatible_buyer_region = bool(
             t_buyer
             and c_buyer
-            and _buyers_compatible(t_buyer, c_buyer)
+            and _records_buyers_compatible(target, candidate)
             and region_compatible(target.get("region_code"), candidate.get("region_code"))
         )
         exact_mirror_core = bool(t_core and t_core == c_core and len(t_core) >= 14)
@@ -506,7 +527,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
                 ref_title
                 and other_title
                 and (pub_days is None or pub_days <= 180.0)
-                and _buyers_compatible(t_buyer, c_buyer)
+                and _records_buyers_compatible(target, candidate)
             ):
                 if ref_title == other_title or dice_3gram(ref_title, other_title) >= 0.85:
                     return (4, "amendment_original_title", 0.90)
@@ -515,7 +536,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     if (
         t_buyer
         and c_buyer
-        and _buyers_compatible(t_buyer, c_buyer)
+        and _records_buyers_compatible(target, candidate)
         and region_compatible(target.get("region_code"), candidate.get("region_code"))
         and (pub_days is None or pub_days <= 180.0)
         and min(int(target.get("title_stem_len") or 0), int(candidate.get("title_stem_len") or 0)) >= 10

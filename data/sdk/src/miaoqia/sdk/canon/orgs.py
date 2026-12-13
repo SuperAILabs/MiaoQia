@@ -10,6 +10,70 @@ from .bundle import load_bundle
 MAX_ORG_NAME_BYTES = 1024
 _USCC_KEY_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_GB32100_ALPHABET = "0123456789ABCDEFGHJKLMNPQRTUWXY"
+_GB32100_WEIGHTS = (1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28)
+# GB 32100-2015 Table 1 valid registration authority + entity type 2-char prefixes (rejects '99'/'62'/'00' bank accounts).
+_GB32100_AUTHORITY_PREFIXES = frozenset({
+    "11", "12", "13", "19",
+    "21", "29",
+    "31", "32", "33", "34", "35", "39",
+    "41", "49",
+    "51", "52", "53", "54", "55", "59",
+    "61", "62", "69",
+    "71", "72", "79",
+    "81", "89",
+    "91", "92", "93",
+    "A1", "A9",
+    "G1",
+    "J1",
+    "N1", "N2", "N3", "N9",
+    "Y1",
+})
+_GB2260_PROVINCES = frozenset({
+    "00", "10",
+    "11", "12", "13", "14", "15",
+    "21", "22", "23",
+    "31", "32", "33", "34", "35", "36", "37",
+    "41", "42", "43", "44", "45", "46",
+    "50", "51", "52", "53", "54",
+    "61", "62", "63", "64", "65",
+    "71", "81", "82",
+})
+
+
+def is_valid_gb32100_checksum(code: str | None) -> bool:
+    """Verify the 18th character check digit per GB 32100-2015 MOD-31 weighted sum."""
+    if not isinstance(code, str):
+        return False
+    u = code.strip().upper()
+    if len(u) != 18 or not _USCC_KEY_RE.fullmatch(u):
+        return False
+    total = sum(_GB32100_ALPHABET.index(u[i]) * _GB32100_WEIGHTS[i] for i in range(17))
+    expected = _GB32100_ALPHABET[(31 - (total % 31)) % 31]
+    return u[17] == expected
+
+
+def is_plausible_uscc(code: str | None, *, require_checksum: bool = False) -> bool:
+    """Validate 18-char USCC structure, GB 32100 registration authority prefix, and GB/T 2260 province digits.
+
+    Rejects 18-digit bank account numbers (e.g. '990204012101002010' or '622202...' with invalid province '22'/'02').
+    When `require_checksum=True` (unlabeled table cells), also enforces strict GB 32100-2015 MOD-31 check digit
+    and rejects all-digit bank card numbers starting with '62'.
+    """
+    if not isinstance(code, str):
+        return False
+    u = code.strip().upper()
+    if len(u) != 18 or not _USCC_KEY_RE.fullmatch(u):
+        return False
+    if u[:2] not in _GB32100_AUTHORITY_PREFIXES:
+        return False
+    if u[2:4] not in _GB2260_PROVINCES:
+        return False
+    if u[:2] == "62" and u.isdigit():
+        return False
+    if require_checksum and not is_valid_gb32100_checksum(u):
+        return False
+    return True
 
 
 def _is_cjk(ch: str) -> bool:

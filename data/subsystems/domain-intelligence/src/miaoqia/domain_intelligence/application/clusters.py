@@ -180,7 +180,7 @@ def _load_candidates(conn: Connection, rec: dict) -> list[dict]:
         SELECT k.fact_id, k.fact_version, k.source_id, k.source_tier, k.notice_type,
                k.stage_bucket, k.scope, k.region_code, k.province_prefix,
                k.code_norm, k.code_base_norm, k.subproject_token, k.code_high_entropy,
-               k.buyer_equiv_key, k.core_title_norm, k.title_stem_len,
+               k.buyer_equiv_key, k.buyer_name_norm, k.core_title_norm, k.title_stem_len,
                k.body_sha256, k.body_simhash, k.is_content_dup, k.content_dup_of,
                k.completeness_score, k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
                k.orig_ref_code, k.orig_ref_title, k.project_id,
@@ -223,6 +223,17 @@ def _load_candidates(conn: Connection, rec: dict) -> list[dict]:
             " WHERE k.buyer_equiv_key = :bq AND k.scope = :scope AND k.effective_pub_at BETWEEN :low AND :high LIMIT 64",
             {
                 "bq": rec["buyer_equiv_key"],
+                "scope": rec["scope"],
+                "low": pub_at - timedelta(days=185),
+                "high": pub_at + timedelta(days=185),
+            },
+        )
+    if rec.get("buyer_name_norm"):
+        pub_at = rec["effective_pub_at"]
+        _collect(
+            " WHERE k.buyer_name_norm = :bnn AND k.scope = :scope AND k.effective_pub_at BETWEEN :low AND :high LIMIT 64",
+            {
+                "bnn": rec["buyer_name_norm"],
                 "scope": rec["scope"],
                 "low": pub_at - timedelta(days=185),
                 "high": pub_at + timedelta(days=185),
@@ -474,7 +485,12 @@ def cluster_notice(
             and {rec.get("stage_bucket"), cand.get("stage_bucket")} == {"award", "contract"}
             and rec.get("scope") == cand.get("scope")
             and not has_hard_cluster_conflict(rec, cand)
-            and _buyers_compatible(rec.get("buyer_equiv_key"), cand.get("buyer_equiv_key"))
+            and _buyers_compatible(
+                rec.get("buyer_equiv_key"),
+                cand.get("buyer_equiv_key"),
+                rec.get("buyer_name_norm"),
+                cand.get("buyer_name_norm"),
+            )
             and region_compatible(rec.get("region_code"), cand.get("region_code"))
         ):
             r_dt = _instant_dt(rec.get("effective_pub_at"))
@@ -512,7 +528,12 @@ def cluster_notice(
             and cand.get("subproject_token")
             and rec["subproject_token"] != cand["subproject_token"]
             and simhash_hamming(int(rec["body_simhash"]), int(cand["body_simhash"])) <= 8
-            and _buyers_compatible(rec.get("buyer_equiv_key"), cand.get("buyer_equiv_key"))
+            and _buyers_compatible(
+                rec.get("buyer_equiv_key"),
+                cand.get("buyer_equiv_key"),
+                rec.get("buyer_name_norm"),
+                cand.get("buyer_name_norm"),
+            )
         ):
             if not self_multi_sig_loaded:
                 self_multi_sig = _extract_multi_winner_table_sig(fact)
@@ -569,14 +590,14 @@ def cluster_notice(
             INSERT INTO dom_notice_canonical_keys (
                 fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope,
                 region_code, province_prefix, code_norm, code_base_norm, subproject_token, code_high_entropy,
-                buyer_equiv_key, core_title_norm, title_stem_len,
+                buyer_equiv_key, buyer_name_norm, core_title_norm, title_stem_len,
                 body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3,
                 is_content_dup, content_dup_of, completeness_score, effective_pub_at,
                 has_amount, has_budget, has_award, orig_ref_code, orig_ref_title, project_id, updated_at
             ) VALUES (
                 :fact_id, :fact_version, :source_id, :source_tier, :notice_type, :stage_bucket, :scope,
                 :region_code, :province_prefix, :code_norm, :code_base_norm, :subproject_token, :code_high_entropy,
-                :buyer_equiv_key, :core_title_norm, :title_stem_len,
+                :buyer_equiv_key, :buyer_name_norm, :core_title_norm, :title_stem_len,
                 :body_sha256, :body_simhash, :simhash_b0, :simhash_b1, :simhash_b2, :simhash_b3,
                 :is_content_dup, :content_dup_of, :completeness_score, :effective_pub_at,
                 :has_amount, :has_budget, :has_award, :orig_ref_code, :orig_ref_title, :project_id, now()
@@ -594,6 +615,7 @@ def cluster_notice(
                 subproject_token = EXCLUDED.subproject_token,
                 code_high_entropy = EXCLUDED.code_high_entropy,
                 buyer_equiv_key = EXCLUDED.buyer_equiv_key,
+                buyer_name_norm = EXCLUDED.buyer_name_norm,
                 core_title_norm = EXCLUDED.core_title_norm,
                 title_stem_len = EXCLUDED.title_stem_len,
                 body_sha256 = EXCLUDED.body_sha256,

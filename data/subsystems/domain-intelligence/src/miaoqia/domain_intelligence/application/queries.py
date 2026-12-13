@@ -1183,31 +1183,13 @@ class Queries:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is None:
                 return {}
-            cols = {
-                row[0]
-                for row in conn.execute(
-                    text("""
-                        SELECT column_name
-                        FROM information_schema.columns
-                        WHERE table_schema = current_schema()
-                          AND table_name = 'dom_proc_notices_current'
-                    """)
-                ).all()
-            }
-            if "published_at_source" not in cols or "published_at_estimated" not in cols:
-                return {}
-            first_obs_expr = (
-                "c.first_observed_at"
-                if "first_observed_at" in cols
-                else "CAST(NULL AS timestamptz) AS first_observed_at"
-            )
             rows = conn.execute(
-                text(f"""
+                text("""
                     WITH targets AS (
                         SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
                             AS t(notice_id, notice_version)
                     )
-                    SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, {first_obs_expr}
+                    SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, c.first_observed_at
                     FROM targets t
                     JOIN dom_proc_notices_current c
                       ON c.fact_id = t.notice_id AND c.current_version = t.notice_version
@@ -1416,56 +1398,60 @@ class Queries:
             return out
 
         srcs = sorted(allowed_sources)
+        uniq_oids = sorted(set(oids))
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            win_rows = conn.execute(
-                text("""
-                    WITH mapping AS MATERIALIZED (
-                        SELECT cid, oid
-                        FROM UNNEST(CAST(:cids AS text[]), CAST(:oids AS text[])) AS m(cid, oid)
-                    )
-                    SELECT m.cid,
-                           count(DISTINCT COALESCE(al.cluster_id, al.fact_id))::bigint AS win_cnt
-                    FROM mapping m
-                    JOIN dom_award_lines al ON al.winner_org_id = m.oid
-                    WHERE al.is_project_active = true
-                      AND al.stage IN ('award', 'contract')
-                      AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
-                      AND al.source_id = ANY(:sources)
-                    GROUP BY m.cid
-                """),
-                {"cids": cids, "oids": oids, "sources": srcs},
-            ).all()
-            buy_rows = conn.execute(
+            rows = conn.execute(
                 text("""
                     WITH mapping AS MATERIALIZED (
                         SELECT cid, oid
                         FROM UNNEST(CAST(:cids AS text[]), CAST(:oids AS text[])) AS m(cid, oid)
                     ),
-                    buyer_hits AS (
-                        SELECT m.cid, COALESCE(al.cluster_id, al.fact_id) AS ckey
+                    win_agg AS (
+                        SELECT m.cid,
+                               count(DISTINCT COALESCE(al.cluster_id, al.fact_id))::bigint AS win_cnt
                         FROM mapping m
-                        JOIN dom_award_lines al ON al.buyer_org_id = m.oid
+                        JOIN dom_award_lines al ON al.winner_org_id = m.oid
+                        WHERE al.is_project_active = true
+                          AND al.stage IN ('award', 'contract')
+                          AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                          AND al.source_id = ANY(:sources)
+                        GROUP BY m.cid
+                    ),
+                    buyer_lines AS MATERIALIZED (
+                        SELECT COALESCE(al.cluster_id, al.fact_id) AS ckey,
+                               al.buyer_org_id,
+                               al.buyer_org_ids
+                        FROM dom_award_lines al
                         WHERE al.is_stage_active = true
                           AND al.source_id = ANY(:sources)
-                        UNION
-                        SELECT m.cid, COALESCE(al.cluster_id, al.fact_id) AS ckey
-                        FROM mapping m
-                        JOIN dom_award_lines al ON al.buyer_org_ids @> ARRAY[m.oid]
-                        WHERE al.is_stage_active = true
-                          AND al.source_id = ANY(:sources)
+                          AND (
+                              al.buyer_org_id = ANY(CAST(:uniq_oids AS text[]))
+                              OR al.buyer_org_ids && CAST(:uniq_oids AS text[])
+                          )
+                    ),
+                    buy_agg AS (
+                        SELECT m.cid,
+                               count(DISTINCT bl.ckey)::bigint AS buy_cnt
+                        FROM buyer_lines bl
+                        JOIN mapping m
+                          ON bl.buyer_org_id = m.oid
+                          OR (bl.buyer_org_ids IS NOT NULL AND m.oid = ANY(bl.buyer_org_ids))
+                        GROUP BY m.cid
                     )
-                    SELECT cid, count(DISTINCT ckey)::bigint AS buy_cnt
-                    FROM buyer_hits
-                    GROUP BY cid
+                    SELECT COALESCE(w.cid, b.cid) AS cid,
+                           COALESCE(w.win_cnt, 0)::bigint AS win_cnt,
+                           COALESCE(b.buy_cnt, 0)::bigint AS buy_cnt
+                    FROM win_agg w
+                    FULL OUTER JOIN buy_agg b ON b.cid = w.cid
                 """),
-                {"cids": cids, "oids": oids, "sources": srcs},
+                {"cids": cids, "oids": oids, "uniq_oids": uniq_oids, "sources": srcs},
             ).all()
 
-        win_map = {str(cid): int(cnt or 0) for cid, cnt in win_rows}
-        buy_map = {str(cid): int(cnt or 0) for cid, cnt in buy_rows}
-        for cid in org_id_groups:
-            out[cid] = (win_map.get(cid, 0), buy_map.get(cid, 0))
+        for cid, win_cnt, buy_cnt in rows:
+            scid = str(cid)
+            if scid in out:
+                out[scid] = (int(win_cnt or 0), int(buy_cnt or 0))
         return out
 
     def org_won_history_lines(
@@ -2845,16 +2831,6 @@ class Queries:
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_brands_col = conn.execute(
-                text("""
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public'
-                      AND table_name = 'dom_proc_notices_current'
-                      AND column_name = 'brands'
-                """)
-            ).scalar_one_or_none()
-            if has_brands_col is None:
-                return []
             rows = conn.execute(
                 text("""
                     SELECT
@@ -2863,7 +2839,7 @@ class Queries:
                         count(DISTINCT c.fact_id)::bigint AS notice_count,
                         max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
                         (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
-                        jsonb_agg(c.categories) AS cat_lists
+                        jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists
                     FROM dom_proc_notices_current c
                     CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
                     WHERE c.brands && CAST(:brands AS text[])
@@ -2938,16 +2914,6 @@ class Queries:
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_brands_col = conn.execute(
-                text("""
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public'
-                      AND table_name = 'dom_proc_notices_current'
-                      AND column_name = 'brands'
-                """)
-            ).scalar_one_or_none()
-            if has_brands_col is None:
-                return []
             rows = conn.execute(
                 text(f"""
                     SELECT
@@ -2956,7 +2922,7 @@ class Queries:
                         count(DISTINCT c.fact_id)::bigint AS notice_count,
                         max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
                         (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
-                        jsonb_agg(c.categories) AS cat_lists
+                        jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists
                     FROM dom_proc_notices_current c
                     JOIN dom_facts df ON df.id = c.fact_id
                     JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version

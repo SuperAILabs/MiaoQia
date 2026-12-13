@@ -19,6 +19,7 @@ from miaoqia.sdk.canon import (
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_junk_org,
+    is_plausible_uscc,
     is_pure_ancillary_title,
     is_pure_guard_notice as is_blocked_security_or_it_title,
     load_bundle,
@@ -227,7 +228,7 @@ def iter_labeled(
                 else 0
             )
             for c, cell in enumerate(row):
-                if cell is None or cell.col != c or not exact.match(cell.text):
+                if cell is None or cell.col != c or not exact.match(re.sub(r"[\s\u3000]+", "", cell.text)):
                     continue
                 c2 = c + 1
                 while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
@@ -244,7 +245,7 @@ def iter_labeled(
         nxt_b = doc.blocks[idx + 1]
         if cur["kind"] == "table" or nxt_b["kind"] == "table":
             continue
-        if not exact_colon.match(cur.get("text", "")):
+        if not exact_colon.match(re.sub(r"[\s\u3000]+", "", cur.get("text", ""))):
             continue
         cand = doc.block_span(nxt_b["index"])
         if not cand.text or "\n" in cand.text:
@@ -345,8 +346,11 @@ def clean_org_span(span: Span | None) -> Span | None:
             lead_ws += extra_ws
             work = work.lstrip()
             changed = True
-        if (work.startswith("<") and work.rstrip().endswith(">")) or (
-            work.startswith("＜") and work.rstrip().endswith("＞")
+        if (
+            (work.startswith("<") and work.rstrip().endswith(">"))
+            or (work.startswith("＜") and work.rstrip().endswith("＞"))
+            or (work.startswith("【") and work.rstrip().endswith("】") and "】" not in work[1:].rstrip()[:-1])
+            or (work.startswith("[") and work.rstrip().endswith("]") and "]" not in work[1:].rstrip()[:-1])
         ):
             lead_ws += 1
             work = work[1:].rstrip()[:-1]
@@ -1051,14 +1055,21 @@ def extract_published_at(
 
 
 _USCC_EXACT_PAT = r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}"
+_USCC_LABEL_PART = (
+    r"(?:统\s*一\s*社\s*会\s*信\s*用\s*代\s*码|社\s*会\s*信\s*用\s*代\s*码|信\s*用\s*代\s*码"
+    r"|组\s*织\s*机\s*构\s*代\s*码|纳\s*税\s*人\s*识\s*别\s*号)"
+)
 _LABELED_USCC_RE = re.compile(
-    rf"(?:统一社会信用代码|社会信用代码|信用代码|组织机构代码|纳税人识别号)\s*[：:为是]?\s*({_USCC_EXACT_PAT})"
+    rf"{_USCC_LABEL_PART}\s*[：:为是]?\s*({_USCC_EXACT_PAT})"
+)
+_BARE_USCC_LABEL_BLOCK_RE = re.compile(
+    rf"^\s*(?:[（(]\d+[)）]\s*|\d+[.．、]\s*)?{_USCC_LABEL_PART}\s*[：:]?\s*$"
 )
 _PAREN_USCC_RE = re.compile(
-    rf"[（(]\s*(?:(?:统一)?(?:社会)?信用代码\s*[：:]\s*)?({_USCC_EXACT_PAT})\s*[）)]"
+    rf"[（(]\s*(?:{_USCC_LABEL_PART}\s*[：:]\s*)?({_USCC_EXACT_PAT})\s*[）)]"
 )
 _USCC_STOP_HEADING_RE = re.compile(
-    r"(?:采购人信息|招标人信息|代理机构信息|采购代理机构|招标代理机构|供应商信息|中标人|成交人|候选人|项目联系方式|联系方法|地址[：:])"
+    r"(?:采购人信息|招标人信息|代理机构信息|采购代理机构|招标代理机构|供应商信息|中标人|成交人|候选人|项目联系方式|联系方法|地址[：:]|开户行|银行账号|账号[：:])"
 )
 
 
@@ -1077,14 +1088,19 @@ def attach_org_uscc(
 
     def _try_attach(b_idx: int, text_val: str, start_off: int, end_off: int, row: int | None = None, col: int | None = None, *, require_label: bool = True) -> bool:
         sub = text_val[start_off:end_off]
-        m = _LABELED_USCC_RE.search(sub) or _PAREN_USCC_RE.search(sub)
+        m_lbl = _LABELED_USCC_RE.search(sub)
+        m = m_lbl or _PAREN_USCC_RE.search(sub)
+        has_explicit_label = m_lbl is not None or (m is not None and re.search(_USCC_LABEL_PART, m.group(0)) is not None)
         if m is None and not require_label:
             m = re.search(rf"(?<![0-9A-Za-z])({_USCC_EXACT_PAT})(?![0-9A-Za-z])", sub)
+            has_explicit_label = True  # Caller verified adjacent label cell/block
         if m is None:
             return False
         abs_s = start_off + m.start(1)
         abs_e = start_off + m.end(1)
         code = text_val[abs_s:abs_e]
+        if not is_plausible_uscc(code, require_checksum=(not has_explicit_label)):
+            return False
         u_span = Span(code, b_idx, abs_s, abs_e, row=row, col=col)
         try:
             if doc.quote(u_span.locator()) != code:
@@ -1109,20 +1125,27 @@ def attach_org_uscc(
         if not allow_next_blocks:
             return False
         grid = doc.table_grid(span.block)
-        # Check same row or immediately following KV rows in a 2-col KV table
+        # Check same row (only to the right of span.col before hitting another org role label)
         row_cells = grid[span.row]
-        for c_idx in range(len(row_cells) - 1):
+        for c_idx in range(span.col + 1, len(row_cells) - 1):
             lbl_cell = row_cells[c_idx]
+            if lbl_cell is not None and re.search(r"采购人|招标人|代理机构|供应商|中标人", re.sub(r"\s+", "", lbl_cell.text)):
+                break
             val_cell = row_cells[c_idx + 1]
-            if lbl_cell is not None and val_cell is not None and re.search(r"信用代码|纳税人识别号|组织机构代码", lbl_cell.text):
+            if lbl_cell is not None and val_cell is not None and re.search(_USCC_LABEL_PART, lbl_cell.text):
                 if _try_attach(val_cell.block, rows[val_cell.row][val_cell.col]["text"], 0, len(rows[val_cell.row][val_cell.col]["text"]), val_cell.row, val_cell.col, require_label=False):
                     return True
-        if len(row_cells) == 2:
-            for nr in range(span.row + 1, min(len(grid), span.row + 4)):
-                lbl_c, val_c = grid[nr][0], grid[nr][1]
-                if lbl_c is not None and re.search(r"^(?:名称|单位名称|采购人|招标人|代理机构|供应商|中标人)", lbl_c.text.strip()):
+        # Check following KV rows in 2-col or 4-col side-by-side contact tables (scoped to this org's label/value column pair)
+        lbl_col_cand = span.col - 1 if span.col >= 1 else 0
+        if len(row_cells) in (2, 4) and lbl_col_cand + 1 == span.col:
+            for nr in range(span.row + 1, min(len(grid), span.row + 5)):
+                if span.col >= len(grid[nr]):
                     break
-                if lbl_c is not None and val_c is not None and re.search(r"信用代码|纳税人识别号|组织机构代码", lbl_c.text):
+                lbl_c, val_c = grid[nr][lbl_col_cand], grid[nr][span.col]
+                lbl_compact = re.sub(r"\s+", "", lbl_c.text) if lbl_c is not None else ""
+                if lbl_compact and re.search(r"^(?:名称|单位名称|采购人|招标人|代理机构|采购代理|招标代理|供应商|中标人|成交人|候选人|第[一二三四五六七八九十\d]+)", lbl_compact):
+                    break
+                if lbl_c is not None and val_c is not None and re.search(_USCC_LABEL_PART, lbl_c.text):
                     raw_vt = rows[val_c.row][val_c.col]["text"]
                     if _try_attach(val_c.block, raw_vt, 0, len(raw_vt), val_c.row, val_c.col, require_label=False):
                         return True
@@ -1137,12 +1160,20 @@ def attach_org_uscc(
         return True
     if not allow_next_blocks:
         return False
-    for nxt_idx in range(span.block + 1, min(len(doc.blocks), span.block + 4)):
+    pending_bare_label = False
+    for nxt_idx in range(span.block + 1, min(len(doc.blocks), span.block + 5)):
         nb = doc.blocks[nxt_idx]
         if nb.get("kind") == "table":
             break
         ntext = nb.get("text", "")
         if not ntext.strip():
+            continue
+        if pending_bare_label:
+            if _try_attach(nxt_idx, ntext, 0, min(len(ntext), 120), require_label=False):
+                return True
+            pending_bare_label = False
+        if _BARE_USCC_LABEL_BLOCK_RE.match(ntext):
+            pending_bare_label = True
             continue
         if _USCC_STOP_HEADING_RE.search(ntext) and not _LABELED_USCC_RE.search(ntext):
             break

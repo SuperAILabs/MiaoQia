@@ -19,7 +19,7 @@ from miaoqia.sdk import (
 from miaoqia.sdk.canon import clean_org_name, is_junk_org
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
-from miaoqia.sdk.zh import parse_multi_lot_money
+from miaoqia.sdk.zh import parse_money, parse_multi_lot_money
 
 from ._common import (
     CN_NUM,
@@ -114,7 +114,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.11"
+    version = "0.5.12"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -572,12 +572,47 @@ class TenderNoticeExtractor:
                 idx += 1
         return out
 
+    _SUMMARY_ROW_LABEL_RE = re.compile(
+        r"^(?:合计|总计|小计|汇总|总金额|预算合计|限价合计|金额合计)(?:[：:（(].*)?$"
+    )
+    _SUBTOTAL_ROW_LABEL_RE = re.compile(r"^小计(?:[：:（(].*)?$")
+    _SUMMARY_NUMERIC_QTY_RE = re.compile(
+        r"^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:[台套件批项个包只张本份套/／]+)?\s*$"
+    )
+
+    @classmethod
+    def _is_summary_label(cls, raw: str | None) -> bool:
+        if not raw:
+            return False
+        compact = re.sub(r"\s+", "", raw)
+        return bool(cls._SUMMARY_ROW_LABEL_RE.match(compact))
+
+    @classmethod
+    def _is_subtotal_label(cls, raw: str | None) -> bool:
+        if not raw:
+            return False
+        compact = re.sub(r"\s+", "", raw)
+        return bool(cls._SUBTOTAL_ROW_LABEL_RE.match(compact))
+
+    @classmethod
+    def _parse_numeric_qty(cls, raw: object) -> float | None:
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return float(raw)
+        if not isinstance(raw, str):
+            return None
+        m = cls._SUMMARY_NUMERIC_QTY_RE.match(raw.strip())
+        if not m:
+            return None
+        try:
+            return float(m.group(1).replace(",", ""))
+        except ValueError:
+            return None
+
     @staticmethod
-    def _sum_cny_lot_money(lots: list[dict], field_name: str) -> dict | None:
+    def _format_cny_money_sum(vals: list[dict], *, prov_override: dict | None = None) -> dict | None:
         from decimal import Decimal
 
-        vals = [lt[field_name] for lt in lots if isinstance(lt.get(field_name), dict) and lt[field_name].get("currency") == "CNY"]
-        if not vals or len(vals) != len(lots):
+        if not vals or any(not isinstance(v, dict) or v.get("currency") != "CNY" for v in vals):
             return None
         total = sum(Decimal(str(v["value"])) for v in vals)
         if total <= 0:
@@ -585,7 +620,14 @@ class TenderNoticeExtractor:
         val_str = format(total.normalize(), "f")
         if "." in val_str:
             val_str = val_str.rstrip("0").rstrip(".") or "0"
-        return {"value": val_str, "currency": "CNY", "prov": vals[0]["prov"]}
+        return {"value": val_str, "currency": "CNY", "prov": prov_override or vals[0]["prov"]}
+
+    @classmethod
+    def _sum_cny_lot_money(cls, lots: list[dict], field_name: str) -> dict | None:
+        vals = [lt[field_name] for lt in lots if isinstance(lt.get(field_name), dict) and lt[field_name].get("currency") == "CNY"]
+        if not vals or len(vals) != len(lots):
+            return None
+        return cls._format_cny_money_sum(vals)
 
     @staticmethod
     def _consortium_allowed(doc: Document) -> bool | None:
@@ -655,21 +697,72 @@ class TenderNoticeExtractor:
                 "亿元" if lot_mp_col is not None and "亿元" in norm_header[lot_mp_col]
                 else ("万元" if lot_mp_col is not None and "万元" in norm_header[lot_mp_col] else ("元" if lot_mp_col is not None and "元" in norm_header[lot_mp_col] else None))
             )
-            total = None
+            from decimal import Decimal
+
+            total_raw: str | None = None
+            total_qty_val: float | None = None
+            footer_budget_cell: tuple[Span, str, str, str | None] | None = None
+            footer_mp_cell: tuple[Span, str, str, str | None] | None = None
+            lot_budget_cells: dict[str, list[tuple[tuple[int, int], Span, str, str, str | None]]] = {}
+            lot_mp_cells: dict[str, list[tuple[tuple[int, int], Span, str, str, str | None]]] = {}
+            table_lot_keys: list[str] = []
+
             for row in grid[header_idx + 1 :]:
-                first = row[0].text if row[0] else ""
-                if first.startswith("合计"):
-                    qcol = col.get("包件数量", col.get("数量"))
-                    total = row[qcol].text if qcol is not None and row[qcol] else None
+                first_cell = row[0] if row else None
+                first = first_cell.text if first_cell else ""
+                raw_key_cell = row[key_col] if (key_col < len(row) and row[key_col]) else None
+                raw_key = raw_key_cell.text if raw_key_cell else ""
+                name_cell = row[item_name_col] if (item_name_col < len(row) and row[item_name_col]) else None
+                name_txt = name_cell.text if name_cell else ""
+
+                summary_lbl = next(
+                    (txt for txt in (first, raw_key, name_txt) if self._is_summary_label(txt)),
+                    None,
+                )
+                if summary_lbl is not None:
+                    if not self._is_subtotal_label(summary_lbl):
+                        lbl_coords = {
+                            (c.row, c.col)
+                            for c in (first_cell, raw_key_cell, name_cell)
+                            if c is not None and self._is_summary_label(c.text)
+                        }
+                        qcol = col.get("包件数量", col.get("数量"))
+                        if qcol is not None and qcol < len(row) and (qc := row[qcol]) is not None and (qc.row, qc.col) not in lbl_coords:
+                            parsed_q = self._parse_numeric_qty(qc.text)
+                            if parsed_q is not None:
+                                total_raw = qc.text.strip()
+                                total_qty_val = parsed_q
+                        if (
+                            lot_budget_col is not None
+                            and lot_budget_col < len(row)
+                            and (bc := row[lot_budget_col]) is not None
+                            and (bc.row, bc.col) not in lbl_coords
+                            and not is_unit_rate_price(bc.text, header=norm_header[lot_budget_col])
+                        ):
+                            b_unit = None if any(u in bc.text for u in ("亿元", "万元", "元")) else lot_budget_unit
+                            if (bm := parse_money(bc.text, b_unit)) is not None:
+                                footer_budget_cell = (bc, bm[0], bm[1], b_unit)
+                        if (
+                            lot_mp_col is not None
+                            and lot_mp_col < len(row)
+                            and (mc := row[lot_mp_col]) is not None
+                            and (mc.row, mc.col) not in lbl_coords
+                            and not is_unit_rate_price(mc.text, header=norm_header[lot_mp_col])
+                        ):
+                            m_unit = None if any(u in mc.text for u in ("亿元", "万元", "元")) else lot_mp_unit
+                            if (mm := parse_money(mc.text, m_unit)) is not None:
+                                footer_mp_cell = (mc, mm[0], mm[1], m_unit)
                     continue
-                raw_key = row[key_col].text if (key_col < len(row) and row[key_col]) else ""
+
                 key = _normalize_tender_lot_key(raw_key) if raw_key.strip() else "1"
                 lot = lots.setdefault(key, {"lot_key": key, "items": []})
+                if key not in table_lot_keys:
+                    table_lot_keys.append(key)
                 if lot_name_col is not None and lot_name_col < len(row) and (ln := row[lot_name_col]) is not None:
                     lt = ln.text.strip()
-                    if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_TEXT.fullmatch(lt):
+                    if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_TEXT.fullmatch(lt) and not self._is_summary_label(lt):
                         lot.setdefault("name", ctx.text(ln))
-                name = row[item_name_col]
+                name = name_cell
                 if name is None:
                     continue
                 item = {"id": ctx.new_id("itm", key, str(len(lot["items"]))), "name": ctx.text(name)}
@@ -687,18 +780,97 @@ class TenderNoticeExtractor:
                 if bond_col is not None and row[bond_col] and "bid_bond" not in lot:
                     if (m := ctx.money(row[bond_col], default_unit=bond_unit)):
                         lot["bid_bond"] = m
-                if lot_budget_col is not None and row[lot_budget_col] and "budget" not in lot:
-                    if not is_unit_rate_price(row[lot_budget_col].text, header=norm_header[lot_budget_col]):
-                        if (m := ctx.money(row[lot_budget_col], default_unit=None if any(u in row[lot_budget_col].text for u in ("亿元", "万元", "元")) else lot_budget_unit)):
-                            lot["budget"] = m
-                if lot_mp_col is not None and row[lot_mp_col] and "max_price" not in lot:
-                    if not is_unit_rate_price(row[lot_mp_col].text, header=norm_header[lot_mp_col]):
-                        if (m := ctx.money(row[lot_mp_col], default_unit=None if any(u in row[lot_mp_col].text for u in ("亿元", "万元", "元")) else lot_mp_unit)):
-                            lot["max_price"] = m
-            if total is not None:
-                got = sum(float(i["quantity"]["value"]) for lt in lots.values() for i in lt["items"] if "quantity" in i)
-                if abs(got - float(total)) > 1e-6:
-                    res.warnings.append({"code": "QUANTITY_TOTAL_MISMATCH", "message": f"数量合计 {got} 与表中合计 {total} 不一致"})
+                if lot_budget_col is not None and lot_budget_col < len(row) and (bcell := row[lot_budget_col]) is not None:
+                    if not is_unit_rate_price(bcell.text, header=norm_header[lot_budget_col]):
+                        coord = (bcell.row, bcell.col)
+                        seen_coords = {c for c, *_ in lot_budget_cells.get(key, ())}
+                        if coord not in seen_coords:
+                            b_unit = None if any(u in bcell.text for u in ("亿元", "万元", "元")) else lot_budget_unit
+                            if (bm := parse_money(bcell.text, b_unit)) is not None:
+                                lot_budget_cells.setdefault(key, []).append((coord, bcell, bm[0], bm[1], b_unit))
+                if lot_mp_col is not None and lot_mp_col < len(row) and (mcell := row[lot_mp_col]) is not None:
+                    if not is_unit_rate_price(mcell.text, header=norm_header[lot_mp_col]):
+                        coord = (mcell.row, mcell.col)
+                        seen_coords = {c for c, *_ in lot_mp_cells.get(key, ())}
+                        if coord not in seen_coords:
+                            m_unit = None if any(u in mcell.text for u in ("亿元", "万元", "元")) else lot_mp_unit
+                            if (mm := parse_money(mcell.text, m_unit)) is not None:
+                                lot_mp_cells.setdefault(key, []).append((coord, mcell, mm[0], mm[1], m_unit))
+
+            def _reconcile_table_lot_money(
+                field_name: str,
+                cells_by_lot: dict[str, list[tuple[tuple[int, int], Span, str, str, str | None]]],
+                footer_cell: tuple[Span, str, str, str | None] | None,
+            ) -> None:
+                if not cells_by_lot:
+                    return
+                has_multi = any(len(entries) >= 2 for entries in cells_by_lot.values())
+                sum_mode = False
+                if has_multi and all(
+                    all(curr == "CNY" for _, _, _, curr, _ in entries)
+                    for entries in cells_by_lot.values()
+                ):
+                    once_total = sum(Decimal(entries[0][2]) for entries in cells_by_lot.values())
+                    all_total = sum(
+                        Decimal(val)
+                        for entries in cells_by_lot.values()
+                        for _, _, val, _, _ in entries
+                    )
+                    if footer_cell is not None and footer_cell[2] == "CNY":
+                        f_dec = Decimal(footer_cell[1])
+                        if f_dec > 0:
+                            all_err = abs(all_total - f_dec) / f_dec
+                            once_err = abs(once_total - f_dec) / f_dec
+                            if all_err <= Decimal("0.01") and all_err < once_err:
+                                sum_mode = True
+                    else:
+                        if any(
+                            len({Decimal(val) for _, _, val, _, _ in entries}) >= 2
+                            for entries in cells_by_lot.values()
+                            if len(entries) >= 2
+                        ):
+                            sum_mode = True
+
+                single_lot_footer = (
+                    len(table_lot_keys) == 1
+                    and len(cells_by_lot) == 1
+                    and footer_cell is not None
+                    and footer_cell[2] == "CNY"
+                )
+                for lkey, entries in cells_by_lot.items():
+                    target_lot = lots.get(lkey)
+                    if target_lot is None or field_name in target_lot or not entries:
+                        continue
+                    if len(entries) == 1 or not sum_mode:
+                        if (built := ctx.money(entries[0][1], default_unit=entries[0][4])) is not None:
+                            target_lot[field_name] = built
+                    else:
+                        if single_lot_footer and footer_cell is not None:
+                            if (built := ctx.money(footer_cell[0], default_unit=footer_cell[3])) is not None:
+                                target_lot[field_name] = built
+                        else:
+                            first_money = ctx.money(entries[0][1], default_unit=entries[0][4])
+                            if first_money is not None:
+                                summed = self._format_cny_money_sum(
+                                    [{"value": val, "currency": curr, "prov": first_money["prov"]} for _, _, val, curr, _ in entries]
+                                )
+                                if summed is not None:
+                                    target_lot[field_name] = summed
+
+            _reconcile_table_lot_money("budget", lot_budget_cells, footer_budget_cell)
+            _reconcile_table_lot_money("max_price", lot_mp_cells, footer_mp_cell)
+
+            if total_qty_val is not None:
+                got_vals = [
+                    self._parse_numeric_qty(i["quantity"].get("value"))
+                    for lt in lots.values()
+                    for i in lt["items"]
+                    if isinstance(i.get("quantity"), dict)
+                ]
+                if got_vals and all(v is not None for v in got_vals):
+                    got = sum(v for v in got_vals if v is not None)
+                    if abs(got - total_qty_val) > 1e-6:
+                        res.warnings.append({"code": "QUANTITY_TOTAL_MISMATCH", "message": f"数量合计 {got} 与表中合计 {total_raw} 不一致"})
         if not lots:
             para_lots = self._paragraph_multi_lots(doc, ctx)
             if para_lots:
