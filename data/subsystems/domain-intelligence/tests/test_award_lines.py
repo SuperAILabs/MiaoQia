@@ -1,0 +1,677 @@
+"""Unit, cross-package parity, and real-PostgreSQL tests for normalized dom_award_lines."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import hashlib
+import json
+
+import psycopg
+import pytest
+from sqlalchemy import text
+
+from miaoqia import domain_intelligence
+from miaoqia.domain_intelligence.application.award_lines import (
+    backfill_award_lines,
+    recompute_cluster_award_lines,
+    sync_award_lines_for_notice,
+)
+from miaoqia.domain_intelligence.domain.award_lines import (
+    award_line_id_for,
+    canonical_lot_key,
+    extract_award_brand_lines,
+    extract_award_lines,
+    resolve_cluster_line_activity,
+    stage_for_notice_type,
+)
+from miaoqia.entity_graph.domain.procurement_mentions import (
+    profile_key_for,
+    public_org_id_for as ent_public_org_id_for,
+)
+from miaoqia.kernel import db, ids, reqctx
+from miaoqia.sdk.canon import org_profile_key, public_org_id_for as sdk_public_org_id_for
+
+NOW_ISO = "2026-12-10T03:00:00Z"
+
+
+def _base_fact(
+    *,
+    notice_type: str = "award",
+    title: str = "某项目采购公告",
+    buyer_name: str = "深圳市某采购中心",
+    budget: str | None = None,
+    award_amount: str | None = None,
+    lots: list[dict] | None = None,
+    contract: dict | None = None,
+    fact_id: str | None = None,
+) -> dict:
+    ev_t = ids.new("ev")
+    ev_b = ids.new("ev")
+    fact: dict = {
+        "id": fact_id or ids.new("ntc"),
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "classification": "public",
+        "notice_type": notice_type,
+        "procurement_category": "goods",
+        "title": {"value": title, "prov": {"evidence_ref": ev_t}},
+        "buyer": {"name_raw": buyer_name, "prov": {"evidence_ref": ev_b}},
+        "location": {"region_code": "440305", "raw": "深圳市南山区", "prov": {"evidence_ref": ev_t}},
+        "published_at": {"value": "2026-12-10T01:00:00Z", "prov": {"evidence_ref": ev_t}},
+        "observed_at": NOW_ISO,
+        "recorded_at": "2026-12-10T03:01:00Z",
+    }
+    if budget is not None:
+        fact["budget"] = {"value": budget, "currency": "CNY", "raw": f"{budget}元", "prov": {"evidence_ref": ev_t}}
+    if award_amount is not None:
+        fact["award_amount"] = {"value": award_amount, "currency": "CNY", "raw": f"{award_amount}元", "prov": {"evidence_ref": ev_t}}
+    if lots is not None:
+        fact["lots"] = lots
+    if contract is not None:
+        fact["contract"] = contract
+    return fact
+
+
+def test_canonical_lot_key_and_stage_mapping():
+    assert canonical_lot_key(None) == "1"
+    assert canonical_lot_key("01") == "1"
+    assert canonical_lot_key("第2标段") == "2"
+    assert canonical_lot_key("标包三") == "3"
+    assert canonical_lot_key("lot:B") == "B"
+    assert canonical_lot_key("phase:02") == "phase:2"
+
+    assert stage_for_notice_type("contract") == ("contract", 3)
+    assert stage_for_notice_type("award") == ("award", 2)
+    assert stage_for_notice_type("candidate") == ("candidate", 1)
+    assert stage_for_notice_type("tender") == ("tender", 0)
+    assert stage_for_notice_type("framework") == ("tender", 0)
+    assert stage_for_notice_type("amendment") == ("other", -1)
+    assert stage_for_notice_type("failure") == ("other", -1)
+
+
+def test_extract_award_lines_solo_and_consortium_pro_rata():
+    ev_w = ids.new("ev")
+    fact_solo = _base_fact(
+        notice_type="award",
+        lots=[{
+            "lot_key": "第1标段",
+            "name": {"value": "核心交换机采购"},
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "新华三技术有限公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "1200000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    solo_rows = extract_award_lines(fact_solo, source_id="shenzhen-ggzy", cluster_id="pcl_solo")
+    assert len(solo_rows) == 1
+    assert solo_rows[0]["line_id"].startswith("awl_")
+    assert solo_rows[0]["allocation_method"] == "lot_total"
+    assert solo_rows[0]["lot_amount_cny"] == Decimal("1200000")
+    assert solo_rows[0]["pro_rata_amount_cny"] == Decimal("1200000")
+    assert solo_rows[0]["winner_org_id"] == sdk_public_org_id_for("name:新华三技术有限公司")
+
+    # 3-member consortium splitting 100000.00 -> 33333.34 (lead absorbing fen remainder) + 33333.33 + 33333.33
+    fact_cons = _base_fact(
+        notice_type="award",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "牵头联合体", "prov": {"evidence_ref": ev_w}},
+                "consortium_members": [
+                    {"name_raw": "中建三局集团有限公司", "prov": {"evidence_ref": ev_w}},
+                    {"name_raw": "华东建筑设计研究院有限公司", "prov": {"evidence_ref": ev_w}},
+                    {"name_raw": "上海勘察设计研究院股份有限公司", "prov": {"evidence_ref": ev_w}},
+                ],
+                "price": {"value": "100000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    cons_rows = extract_award_lines(fact_cons, source_id="shenzhen-ggzy", cluster_id="pcl_cons")
+    assert len(cons_rows) == 3
+    assert all(r["allocation_method"] == "consortium_pro_rata" for r in cons_rows)
+    assert cons_rows[0]["is_lead"] is True
+    assert cons_rows[0]["winner_role"] == "winner"
+    assert cons_rows[1]["winner_role"] == "consortium_member"
+    assert [r["pro_rata_amount_cny"] for r in cons_rows] == [Decimal("33333.34"), Decimal("33333.33"), Decimal("33333.33")]
+    assert sum(r["pro_rata_amount_cny"] for r in cons_rows) == Decimal("100000.00")
+
+
+def test_extract_award_lines_explicit_items_and_equal_split_and_legacy_winners():
+    ev_w = ids.new("ev")
+    fact_items = _base_fact(
+        notice_type="award",
+        title="某医院医疗设备采购中标公告",
+        lots=[{
+            "lot_key": "1",
+            "items": [{"categories": [{"category": {"code": "medical_equipment"}}]}],
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "国药控股医疗器械有限公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "3000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                "awarded_items": [
+                    {
+                        "name": {"value": "CT机", "prov": {"evidence_ref": ev_w}},
+                        "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_w}},
+                        "unit_price": {"value": "2000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                        "quantity": 1,
+                        "total_price": {"value": "2000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    },
+                    {
+                        "name": {"value": "彩超", "prov": {"evidence_ref": ev_w}},
+                        "brand": {"value": "飞利浦", "prov": {"evidence_ref": ev_w}},
+                        "unit_price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                        "quantity": 1,
+                        "total_price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    },
+                ],
+            }],
+        }],
+    )
+    item_rows = extract_award_lines(fact_items, source_id="zhejiang-ggzy", cluster_id="pcl_items")
+    # Zero K x I Cartesian fan-out: 1 outcome row in dom_award_lines + 2 decoupled brand rows in dom_award_brand_lines
+    assert len(item_rows) == 1
+    assert item_rows[0]["allocation_method"] == "explicit_line_price"
+    assert item_rows[0]["full_lot_award_cny"] == Decimal("3000000")
+    assert item_rows[0]["pro_rata_amount_cny"] == Decimal("3000000")
+    brand_rows = extract_award_brand_lines(fact_items, source_id="zhejiang-ggzy", cluster_id="pcl_items", outcome_rows=item_rows)
+    assert len(brand_rows) == 2
+    assert {r["brand"]: r["award_amount_cny"] for r in brand_rows} == {
+        "迈瑞": Decimal("2000000.00"),
+        "飞利浦": Decimal("1000000.00"),
+    }
+
+    # Equal split between 1 solo entry + 1 2-member consortium entry against 1000000 notice award
+    fact_eq = _base_fact(
+        notice_type="award",
+        award_amount="1000000",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司", "prov": {"evidence_ref": ev_w}}},
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "consortium_members": [
+                        {"name_raw": "乙科技有限公司", "prov": {"evidence_ref": ev_w}},
+                        {"name_raw": "丙科技有限公司", "prov": {"evidence_ref": ev_w}},
+                    ],
+                },
+            ],
+        }],
+    )
+    eq_rows = extract_award_lines(fact_eq, source_id="zhejiang-ggzy", cluster_id="pcl_eq")
+    assert [r["winner_name"] for r in eq_rows] == ["甲科技有限公司", "乙科技有限公司", "丙科技有限公司"]
+    assert all(r["allocation_method"] == "equal_split" for r in eq_rows)
+    assert [r["pro_rata_amount_cny"] for r in eq_rows] == [Decimal("500000.00"), Decimal("250000.00"), Decimal("250000.00")]
+
+    # Legacy lot.winners + lot.award_amount fallback and bid_results coexistence with unique line_ids
+    fact_leg = _base_fact(
+        notice_type="award",
+        lots=[
+            {
+                "lot_key": "1",
+                "award_amount": {"value": "800000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                "winners": [{"bidder": {"name_raw": "丁建工集团有限公司", "prov": {"evidence_ref": ev_w}}}],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "戊建工集团有限公司", "prov": {"evidence_ref": ev_w}}}],
+                "winners": [{"bidder": {"name_raw": "己建工集团有限公司", "prov": {"evidence_ref": ev_w}}}],
+            },
+        ],
+    )
+    leg_rows = extract_award_lines(fact_leg, source_id="zhejiang-ggzy", cluster_id="pcl_leg")
+    assert len(leg_rows) == 3
+    assert len({r["line_id"] for r in leg_rows}) == 3
+    assert leg_rows[0]["lot_amount_cny"] == Decimal("800000")
+    assert leg_rows[0]["allocation_method"] == "lot_total"
+
+
+def test_extract_candidate_tender_contract_other_and_hygiene_and_ev():
+    ev_w = ids.new("ev")
+    # Candidate: Rank-1 gets amount, Rank-2/3 stay unallocated; expert noise is filtered out
+    fact_cand = _base_fact(
+        notice_type="candidate",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "candidate", "rank": 1, "price_kind": "total", "bidder": {"name_raw": "中移建设有限公司", "prov": {"evidence_ref": ev_w}}, "price": {"value": "5000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}},
+                {"stage": "candidate", "rank": 2, "price_kind": "total", "bidder": {"name_raw": "中通服建设有限公司", "prov": {"evidence_ref": ev_w}}, "price": {"value": "5100000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}},
+                {"stage": "candidate", "rank": 3, "bidder": {"name_raw": "评审专家1", "prov": {"evidence_ref": ev_w}}},
+            ],
+        }],
+    )
+    cand_rows = extract_award_lines(fact_cand, source_id="fujian-ggzy", cluster_id="pcl_c")
+    assert [r["winner_name"] for r in cand_rows] == ["中移建设有限公司", "中通服建设有限公司"]
+    assert cand_rows[0]["candidate_rank"] == 1 and cand_rows[0]["effective_amount_cny"] == Decimal("5000000")
+    assert cand_rows[0]["candidate_rank1_amount_cny"] == Decimal("5000000")
+    assert cand_rows[0]["budget_cny"] is None
+    assert cand_rows[1]["candidate_rank"] == 2 and cand_rows[1]["pro_rata_amount_cny"] is None
+    assert cand_rows[1]["lot_amount_cny"] is None and cand_rows[1]["candidate_rank1_amount_cny"] is None
+    assert cand_rows[1]["effective_amount_cny"] is None and cand_rows[1]["allocation_method"] == "unallocated"
+
+    # Tender multi-lot budget
+    fact_tender = _base_fact(
+        notice_type="tender",
+        budget="3000000",
+        lots=[
+            {"lot_key": "01", "name": {"value": "一标段"}, "budget": {"value": "2000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}},
+            {"lot_key": "02", "name": {"value": "二标段"}, "budget": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}},
+        ],
+    )
+    t_rows = extract_award_lines(fact_tender, source_id="shandong-ggzy", cluster_id="pcl_t")
+    assert [(r["lot_key_norm"], r["effective_amount_cny"], r["allocation_method"]) for r in t_rows] == [
+        ("1", Decimal("2000000"), "budget_estimate"),
+        ("2", Decimal("1000000"), "budget_estimate"),
+    ]
+
+    # Contract & empty contract stub & non-ev_ rejection
+    fact_contract = _base_fact(
+        notice_type="contract",
+        contract={
+            "id": ids.new("ctr"),
+            "supplier": {"name_raw": "华为技术有限公司", "prov": {"evidence_ref": "bad-ref"}},
+            "amount": {"value": "900000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+        },
+    )
+    c_rows = extract_award_lines(fact_contract, source_id="shandong-ggzy", cluster_id="pcl_k")
+    assert len(c_rows) == 1
+    assert c_rows[0]["winner_role"] == "supplier"
+    assert c_rows[0]["winner_evidence_ref"] is None
+    assert c_rows[0]["amount_evidence_ref"] == ev_w
+
+    empty_contract = _base_fact(notice_type="contract", contract={"id": ids.new("ctr")})
+    ec_rows = extract_award_lines(empty_contract, source_id="shandong-ggzy", cluster_id="pcl_ek")
+    assert len(ec_rows) == 1 and ec_rows[0]["allocation_method"] == "unallocated" and ec_rows[0]["winner_name"] is None
+
+    other_fact = _base_fact(notice_type="failure", budget="200000")
+    o_rows = extract_award_lines(other_fact, source_id="shandong-ggzy", cluster_id="pcl_o")
+    assert o_rows[0]["stage"] == "other" and o_rows[0]["stage_rank"] == -1
+
+
+def test_resolve_cluster_line_activity_supersession_and_mega_project():
+    # 5 distinct EPC sections all having lot_key_norm='1' + 1 mirror duplicate of 南侧厂区EPC
+    sections = [
+        ("ntc_a1", "南侧厂区EPC", "中铁四局集团有限公司", "2372000000", "2026-12-01T01:00:00Z"),
+        ("ntc_a1_dup", "广州市某工程（南侧厂区EPC）", "中铁四局集团有限公司", "2372000000", "2026-12-01T00:00:00Z"),
+        ("ntc_a2", "北侧厂区EPC", "中建八局有限公司", "1800000000", "2026-12-01T00:00:00Z"),
+        ("ntc_a3", "东侧厂区EPC", "中国建筑第五工程局有限公司", "1600000000", "2026-12-01T00:00:00Z"),
+        ("ntc_a4", "西侧厂区EPC", "中国葛洲坝集团股份有限公司", "1700000000", "2026-12-01T00:00:00Z"),
+        ("ntc_a5", "配套管网EPC", "广州市政集团有限公司", "1448000000", "2026-12-01T00:00:00Z"),
+    ]
+    lines: list[dict] = []
+    for idx, (fid, lname, wname, amt, pub) in enumerate(sections):
+        lines.append({
+            "line_id": award_line_id_for(fid, "1", 0, 0, idx),
+            "fact_id": fid,
+            "source_id": "guangdong-ggzy",
+            "notice_type": "award",
+            "cluster_id": "pcl_mega",
+            "is_content_dup": False,
+            "lot_key_norm": "1",
+            "lot_name": lname,
+            "stage": "award",
+            "stage_rank": 2,
+            "winner_name": wname,
+            "lot_amount_cny": Decimal(amt),
+            "pro_rata_amount_cny": Decimal(amt),
+            "effective_amount_cny": Decimal(amt),
+            "published_at": pub,
+        })
+    # Add contract specifically for 北侧厂区EPC -> supersedes only 北侧 award, leaves the other 4 active!
+    lines.append({
+        "line_id": award_line_id_for("ntc_k2", "1", 0, 0, 0),
+        "fact_id": "ntc_k2",
+        "source_id": "guangdong-ggzy",
+        "notice_type": "contract",
+        "cluster_id": "pcl_mega",
+        "is_content_dup": False,
+        "lot_key_norm": "1",
+        "lot_name": "北侧厂区EPC",
+        "stage": "contract",
+        "stage_rank": 3,
+        "winner_name": "中建八局有限公司",
+        "lot_amount_cny": Decimal("1800000000"),
+        "pro_rata_amount_cny": Decimal("1800000000"),
+        "effective_amount_cny": Decimal("1800000000"),
+        "published_at": "2026-12-05T00:00:00Z",
+    })
+    # Empty contract stub for 西侧厂区EPC -> must NOT supersede substantive award!
+    lines.append({
+        "line_id": award_line_id_for("ntc_k4_empty", "1", 0, 0, 0),
+        "fact_id": "ntc_k4_empty",
+        "source_id": "guangdong-ggzy",
+        "notice_type": "contract",
+        "cluster_id": "pcl_mega",
+        "is_content_dup": False,
+        "lot_key_norm": "1",
+        "lot_name": "西侧厂区EPC",
+        "stage": "contract",
+        "stage_rank": 3,
+        "winner_name": None,
+        "lot_amount_cny": None,
+        "pro_rata_amount_cny": None,
+        "effective_amount_cny": None,
+        "published_at": "2026-12-05T00:00:00Z",
+    })
+    # Tender whole-project & content_dup
+    lines.append({
+        "line_id": award_line_id_for("ntc_dup", "1", 0, 0, 0),
+        "fact_id": "ntc_dup",
+        "source_id": "national-public-resources",
+        "notice_type": "award",
+        "cluster_id": "pcl_mega",
+        "is_content_dup": True,
+        "lot_key_norm": "1",
+        "lot_name": "东侧厂区EPC",
+        "stage": "award",
+        "stage_rank": 2,
+        "winner_name": "中国建筑第五工程局有限公司",
+        "lot_amount_cny": Decimal("1600000000"),
+        "pro_rata_amount_cny": Decimal("1600000000"),
+        "effective_amount_cny": Decimal("1600000000"),
+        "published_at": "2026-12-02T00:00:00Z",
+    })
+
+    resolved = {r["fact_id"]: r for r in resolve_cluster_line_activity(lines)}
+    assert resolved["ntc_dup"]["superseded_reason"] == "content_dup"
+    assert resolved["ntc_dup"]["is_stage_active"] is False and resolved["ntc_dup"]["is_project_active"] is False
+    assert resolved["ntc_a1_dup"]["is_stage_active"] is False
+    assert resolved["ntc_a1_dup"]["superseded_reason"] == "same_stage_duplicate"
+    assert resolved["ntc_a2"]["is_stage_active"] is True and resolved["ntc_a2"]["is_project_active"] is False
+    assert resolved["ntc_a2"]["superseded_reason"] == "higher_stage"
+    assert resolved["ntc_k2"]["is_project_active"] is True
+    assert resolved["ntc_a4"]["is_project_active"] is True
+    assert resolved["ntc_k4_empty"]["is_project_active"] is False
+    assert sum(int(r["is_project_active"]) for r in resolved.values()) == 5
+    active_sum = sum(r["effective_amount_cny"] for r in resolved.values() if r["is_project_active"])
+    assert active_sum == Decimal("8920000000")
+
+    # Multi-lot guard: whole-project '1' tender & award suppressed by explicit lots '1'..'3' or '2'..'3'
+    multi_lines = [
+        {
+            "line_id": award_line_id_for("ntc_all", "1", 0, 0, 0),
+            "fact_id": "ntc_all", "source_id": "s", "notice_type": "tender", "cluster_id": "pcl_m",
+            "is_content_dup": False, "lot_key_norm": "1", "lot_name": None, "stage": "tender", "stage_rank": 0,
+            "winner_name": None, "lot_amount_cny": None, "pro_rata_amount_cny": Decimal("300"),
+            "effective_amount_cny": Decimal("300"), "published_at": "2026-12-01T00:00:00Z",
+        },
+        {
+            "line_id": award_line_id_for("ntc_l2", "2", 0, 0, 0),
+            "fact_id": "ntc_l2", "source_id": "s", "notice_type": "award", "cluster_id": "pcl_m",
+            "is_content_dup": False, "lot_key_norm": "2", "lot_name": "二标段", "stage": "award", "stage_rank": 2,
+            "winner_name": "乙公司", "lot_amount_cny": Decimal("150"), "pro_rata_amount_cny": Decimal("150"),
+            "effective_amount_cny": Decimal("150"), "published_at": "2026-12-02T00:00:00Z",
+        },
+        {
+            "line_id": award_line_id_for("ntc_l3", "3", 0, 0, 0),
+            "fact_id": "ntc_l3", "source_id": "s", "notice_type": "award", "cluster_id": "pcl_m",
+            "is_content_dup": False, "lot_key_norm": "3", "lot_name": "三标段", "stage": "award", "stage_rank": 2,
+            "winner_name": "丙公司", "lot_amount_cny": Decimal("150"), "pro_rata_amount_cny": Decimal("150"),
+            "effective_amount_cny": Decimal("150"), "published_at": "2026-12-02T00:00:00Z",
+        },
+    ]
+    res_m = {r["fact_id"]: r for r in resolve_cluster_line_activity(multi_lines)}
+    assert res_m["ntc_all"]["is_project_active"] is False and res_m["ntc_all"]["superseded_reason"] == "higher_stage"
+    assert res_m["ntc_l2"]["is_project_active"] is True and res_m["ntc_l3"]["is_project_active"] is True
+
+
+def test_split_3plus_lots_preserve_lot1_and_budget_and_brand_decoupling():
+    # Evaluator [P1] regression A: 3 separate single-lot awards with explicit 第1标段..第3标段 MUST all stay active
+    split_explicit = [
+        {
+            "line_id": award_line_id_for("ntc_1", "1", 0, 0, 0), "fact_id": "ntc_1", "source_id": "s",
+            "notice_type": "award", "cluster_id": "pcl_s1", "is_content_dup": False, "lot_key_norm": "1",
+            "lot_name": "第1标段", "stage": "award", "stage_rank": 2, "winner_name": "甲公司",
+            "lot_amount_cny": Decimal("1000000"), "pro_rata_amount_cny": Decimal("1000000"),
+            "effective_amount_cny": Decimal("1000000"), "published_at": "2026-12-01T00:00:00Z",
+        },
+        {
+            "line_id": award_line_id_for("ntc_2", "2", 0, 0, 0), "fact_id": "ntc_2", "source_id": "s",
+            "notice_type": "award", "cluster_id": "pcl_s1", "is_content_dup": False, "lot_key_norm": "2",
+            "lot_name": "第2标段", "stage": "award", "stage_rank": 2, "winner_name": "乙公司",
+            "lot_amount_cny": Decimal("1000000"), "pro_rata_amount_cny": Decimal("1000000"),
+            "effective_amount_cny": Decimal("1000000"), "published_at": "2026-12-01T00:00:00Z",
+        },
+        {
+            "line_id": award_line_id_for("ntc_3", "3", 0, 0, 0), "fact_id": "ntc_3", "source_id": "s",
+            "notice_type": "award", "cluster_id": "pcl_s1", "is_content_dup": False, "lot_key_norm": "3",
+            "lot_name": "第3标段", "stage": "award", "stage_rank": 2, "winner_name": "丙公司",
+            "lot_amount_cny": Decimal("1000000"), "pro_rata_amount_cny": Decimal("1000000"),
+            "effective_amount_cny": Decimal("1000000"), "published_at": "2026-12-01T00:00:00Z",
+        },
+    ]
+    res_s1 = {r["fact_id"]: r for r in resolve_cluster_line_activity(split_explicit)}
+    assert all(res_s1[k]["is_stage_active"] and res_s1[k]["is_project_active"] for k in ("ntc_1", "ntc_2", "ntc_3"))
+
+    # Evaluator [P1] regression B: 3 separate awards even with lot_name=None & distinct winners MUST all stay active
+    split_unnamed = [{**r, "lot_name": None} for r in split_explicit]
+    res_s2 = {r["fact_id"]: r for r in resolve_cluster_line_activity(split_unnamed)}
+    assert all(res_s2[k]["is_stage_active"] and res_s2[k]["is_project_active"] for k in ("ntc_1", "ntc_2", "ntc_3"))
+
+    # Evaluator [P1] regression C: Staggered award — Lot 1 tender with 第1标段 stays active alongside Lots 2 & 3 awards
+    staggered = [
+        {
+            "line_id": award_line_id_for("ntc_t1", "1", 0, 0, 0), "fact_id": "ntc_t1", "source_id": "s",
+            "notice_type": "tender", "cluster_id": "pcl_st", "is_content_dup": False, "lot_key_norm": "1",
+            "lot_name": "第1标段", "stage": "tender", "stage_rank": 0, "winner_name": None, "is_lead": True,
+            "budget_cny": Decimal("1000000"), "lot_amount_cny": Decimal("1000000"),
+            "pro_rata_amount_cny": Decimal("1000000"), "effective_amount_cny": Decimal("1000000"),
+            "published_at": "2026-12-01T00:00:00Z",
+        },
+        *split_explicit[1:],
+    ]
+    res_st = {r["fact_id"]: r for r in resolve_cluster_line_activity(staggered)}
+    assert res_st["ntc_t1"]["is_project_active"] is True
+    assert res_st["ntc_t1"]["is_budget_active"] is True
+
+    # Two-grain anti-multiplication + is_budget_active preservation:
+    # 10M tender + 8M award by 2-member consortium & 2 brands
+    ev_w = ids.new("ev")
+    f_tend = _base_fact(notice_type="tender", title="某医院影像系统招标", budget="10000000")
+    f_aw = _base_fact(
+        notice_type="award",
+        title="某医院影像系统中标公告",
+        budget="10000000",
+        lots=[{
+            "lot_key": "1",
+            "items": [{"categories": [{"category": {"code": "medical_equipment"}}]}],
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "牵头公司A联合体", "prov": {"evidence_ref": ev_w}},
+                "consortium_members": [
+                    {"name_raw": "东软医疗系统股份有限公司", "prov": {"evidence_ref": ev_w}},
+                    {"name_raw": "神州数码系统集成服务有限公司", "prov": {"evidence_ref": ev_w}},
+                ],
+                "price": {"value": "8000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                "awarded_items": [
+                    {"name": {"value": "DR", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_w}}, "unit_price": {"value": "4000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}, "quantity": 1},
+                    {"name": {"value": "CT", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "联影", "prov": {"evidence_ref": ev_w}}, "unit_price": {"value": "4000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}, "quantity": 1},
+                ],
+            }],
+        }],
+    )
+    t_out = extract_award_lines(f_tend, source_id="zhejiang-ggzy", cluster_id="pcl_bg")
+    a_out = extract_award_lines(f_aw, source_id="zhejiang-ggzy", cluster_id="pcl_bg")
+    assert len(a_out) == 2
+    assert a_out[0]["budget_cny"] == Decimal("10000000") and a_out[1]["budget_cny"] is None
+    assert a_out[0]["full_lot_award_cny"] == Decimal("8000000") and a_out[1]["full_lot_award_cny"] == Decimal("8000000")
+    assert [r["pro_rata_amount_cny"] for r in a_out] == [Decimal("4000000.00"), Decimal("4000000.00")]
+
+    b_out = extract_award_brand_lines(f_aw, source_id="zhejiang-ggzy", cluster_id="pcl_bg", outcome_rows=a_out)
+    assert len(b_out) == 2  # Decoupled M + B rows (2 + 2), NOT K * B
+    assert {r["brand"]: r["award_amount_cny"] for r in b_out} == {"迈瑞": Decimal("4000000.00"), "联影": Decimal("4000000.00")}
+
+    resolved_bg = resolve_cluster_line_activity([*t_out, *a_out])
+    assert sum((r["budget_cny"] or Decimal(0)) for r in resolved_bg if r["is_budget_active"]) == Decimal("10000000")
+    t_res = [r for r in resolved_bg if r["stage"] == "tender"][0]
+    assert t_res["is_project_active"] is False and t_res["is_budget_active"] is True
+
+
+def test_cross_package_org_profile_id_parity():
+    samples = [
+        ("华为技术有限公司", None),
+        ("四川公路桥梁建设集团有限公司", None),
+        ("深圳迈瑞生物医疗电子股份有限公司", "914403007084678371"),
+        ("新华三技术有限公司", "91330108MA27Y5M51P"),
+    ]
+    for name, uscc in samples:
+        eg_key, _ = profile_key_for(name, uscc)
+        sdk_key = org_profile_key(name, uscc)
+        assert sdk_key == eg_key
+        assert sdk_public_org_id_for(sdk_key) == ent_public_org_id_for(eg_key)
+
+
+def test_real_pg_sync_cluster_merge_and_backfill(pg_factory):
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    now = datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc)
+
+    f_t = _base_fact(notice_type="tender", title="某校网络改造招标公告", budget="1000000")
+    ev_w = ids.new("ev")
+    f_a = _base_fact(
+        notice_type="award",
+        title="某校网络改造中标公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "新华三技术有限公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "950000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    pp1, pp2 = ids.new("pp"), ids.new("pp")
+    pcl1, pcl2 = ids.new("pcl"), ids.new("pcl")
+
+    with psycopg.connect(pg["owner"]) as c:
+        for fid, skey, fobj, pp, pcl, b_amt, a_amt in (
+            (f_t["id"], "kt", f_t, pp1, pcl1, 1000000, None),
+            (f_a["id"], "ka", f_a, pp2, pcl2, None, 950000),
+        ):
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-ggzy', %s, 0, 1)",
+                (fid, skey),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-ggzy\"]'::jsonb, %s, %s)",
+                (fid, json.dumps(fobj), f"sha256:{hashlib.sha256(skey.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, budget_cny, award_amount_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, 'zhejiang-ggzy', %s, 'goods', %s, %s, '某大学', '330100', %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, fobj["notice_type"], fobj["title"]["value"], pp, b_amt, a_amt, now, now, now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES (%s, %s, 'goods', '33', false, 1, %s)",
+                (pcl, f"k-{skey}", fid),
+            )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (%s, %s, 'zhejiang-ggzy', 2, 'title', 0.9)",
+                (pcl, fid),
+            )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            # Dry run leaves 0 rows
+            dry = backfill_award_lines(app_db, dry_run=True)
+            assert dry["notices_scanned"] == 2 and dry["stage_active_lines"] == 0
+
+            # Sync just tender first, then backfill --only-missing for award
+            with app_db.tx() as conn:
+                sync_award_lines_for_notice(conn, f_t, source_id="zhejiang-ggzy")
+            miss = backfill_award_lines(app_db, only_missing=True)
+            assert miss["notices_scanned"] == 1 and miss["error_count"] == 0
+
+            # Merge f_a into pcl1 -> recompute_cluster_award_lines marks f_t is_project_active=False
+            # while keeping f_t.is_budget_active=True and syncing dom_award_brand_lines cleanly
+            with app_db.tx() as conn:
+                conn.execute(text("UPDATE dom_award_lines SET cluster_id = :c WHERE fact_id = :f"), {"c": pcl1, "f": f_a["id"]})
+                recomputed = recompute_cluster_award_lines(conn, pcl1)
+                assert recomputed >= 1
+                rows = conn.execute(
+                    text("SELECT fact_id, is_stage_active, is_project_active, is_budget_active, superseded_reason, full_lot_award_cny FROM dom_award_lines ORDER BY stage_rank")
+                ).mappings().all()
+            by_f = {r["fact_id"]: dict(r) for r in rows}
+            assert by_f[f_t["id"]]["is_stage_active"] is True
+            assert by_f[f_t["id"]]["is_project_active"] is False
+            assert by_f[f_t["id"]]["is_budget_active"] is True
+            assert by_f[f_t["id"]]["superseded_reason"] == "higher_stage"
+            assert by_f[f_a["id"]]["is_project_active"] is True
+            assert by_f[f_a["id"]]["is_budget_active"] is False
+            assert by_f[f_a["id"]]["full_lot_award_cny"] == Decimal("950000.00")
+    finally:
+        app_db.close()
+
+
+def test_backfill_award_lines_savepoint_resilience(pg_factory, monkeypatch):
+    """Evaluator [P2] regression: one SQL error in a batch rolls back its savepoint only, not later notices."""
+    import miaoqia.domain_intelligence.application.award_lines as al_app
+
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    now = datetime(2026, 12, 10, 5, 0, tzinfo=timezone.utc)
+
+    fid1, fid2 = sorted([ids.new("ntc"), ids.new("ntc")])
+    f1 = _base_fact(notice_type="tender", title="批内异常公告", budget="500000", fact_id=fid1)
+    f2 = _base_fact(notice_type="tender", title="批内正常公告", budget="600000", fact_id=fid2)
+    with psycopg.connect(pg["owner"]) as c:
+        for fid, skey, fobj in ((f1["id"], "bad1", f1), (f2["id"], "ok2", f2)):
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-ggzy', %s, 0, 1)",
+                (fid, skey),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-ggzy\"]'::jsonb, %s, %s)",
+                (fid, json.dumps(fobj), f"sha256:{hashlib.sha256(skey.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, buyer_name, region_code, budget_cny, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, 'zhejiang-ggzy', 'tender', 'goods', %s, '某大学', '330100', 500000, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, fobj["title"]["value"], now, now, now, now),
+            )
+        c.commit()
+
+    real_extract = al_app.extract_award_lines
+
+    def _sabotaged_extract(fact, **kwargs):
+        rows = real_extract(fact, **kwargs)
+        if fact["id"] == f1["id"]:
+            rows[0]["allocation_method"] = "bad_method_violates_check"
+        return rows
+
+    monkeypatch.setattr(al_app, "extract_award_lines", _sabotaged_extract)
+    try:
+        with reqctx.use(reqctx.service("test")):
+            res = backfill_award_lines(app_db, batch_size=500)
+            assert res["notices_scanned"] == 2
+            assert res["error_count"] == 1
+            assert res["errors"][0]["fact_id"] == f1["id"]
+            assert res["stage_active_lines"] == 1
+            with app_db.tx() as conn:
+                saved_fids = conn.execute(text("SELECT fact_id FROM dom_award_lines")).scalars().all()
+            assert saved_fids == [f2["id"]]
+    finally:
+        app_db.close()

@@ -4,7 +4,6 @@ Zero framework, database, Kafka, or kernel imports (import-linter R5).
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -20,6 +19,7 @@ from miaoqia.sdk.canon import (
     is_bare_generic_org_suffix,
     is_junk_org,
     owner_brands_for_org,
+    public_org_id_for,
     split_consortium_orgs,
     strip_cjk_inner_spaces,
     to_halfwidth_ascii,
@@ -59,15 +59,6 @@ _BRAND_ORIGIN_SUFFIX_RE = re.compile(
     r"\s*[/／]\s*(?:中国(?:大陆|台湾|香港)?|国产|进口|境内|境外|德国|美国|日本|瑞士|荷兰|韩国|英国|法国|意大利|瑞典|芬兰|丹麦|以色列|奥地利|比利时|爱尔兰|新加坡|澳大利亚|加拿大)\s*$"
 )
 _LEGAL_CORP_SUFFIX_RE = re.compile(r"(?:有限责任公司|股份有限公司|有限公司)$")
-_CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-
-def public_org_id_for(profile_key: str) -> str:
-    """Deterministically derive an org_ ULID-shaped ID from a profile_key (bit-for-bit parity with ent 0004)."""
-    if not isinstance(profile_key, str) or not profile_key:
-        raise ValueError("profile_key must be non-empty")
-    digest = hashlib.sha256(f"miaoqia:org_profile:v1:{profile_key}".encode("utf-8")).digest()
-    return "org_" + "".join(_CROCKFORD32[b & 31] for b in digest[:26])
 
 
 @dataclass(frozen=True)

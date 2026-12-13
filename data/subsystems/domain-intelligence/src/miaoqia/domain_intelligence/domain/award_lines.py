@@ -1,0 +1,1367 @@
+"""Pure domain extraction and cluster supersession for normalized dom_award_lines rows.
+
+Zero SQLAlchemy, psycopg, or kernel imports (import-linter R5 safe).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN
+import hashlib
+import re
+
+from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.fingerprint import extract_explicit_lot_key
+
+from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
+from .notice_projection import (
+    MAX_CNY_AMOUNT,
+    _bid_entry_total_cny,
+    _cny_decimal,
+    _derive_max_price_cny,
+    _extract_items_brands,
+    _instant_dt,
+    _is_budget_mismatch_tiny_amount,
+    _is_implausible_small_facility_amount,
+    _is_implausible_tiny_unit_rate,
+    _positive_decimal,
+    _text_value,
+    _works_bid_floor,
+    derive_fallback_project_stage,
+    extract_brand_entries,
+    extract_notice_current,
+)
+
+_CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
+_USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+_HEADER_OR_EXPERT_NOISE_RE = re.compile(
+    r"^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+|综合评估得分|综合评标得分|职务|岗位|姓名|投标人名称|中标人名称|中标候选人名称)$"
+)
+_EXPLICIT_LOT1_NAME_RE = re.compile(
+    r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:标段|标包|分包|包件|标项|包)|(?:标段|标包|分包|包件|标项|包)\s*0*[1一ⅠA](?![0-9A-Za-z]))"
+)
+
+_UNPARTITIONED_LOT_KEYS = frozenset({"1", "01", "0", "all", "default", "unpartitioned"})
+_LOT_TOKEN_MAP = {
+    "一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
+    "四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
+    "七": "7", "Ⅶ": "7", "八": "8", "Ⅷ": "8", "九": "9", "Ⅸ": "9",
+    "十": "10", "Ⅹ": "10",
+}
+_CANON_LOT_KEY_RE = re.compile(
+    r"^(?:第\s*)?([0-9一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|分包|包件|标项|包)?$"
+    r"|^(?:标段|标包|分包|包件|标项|包)\s*([0-9A-Za-z一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)$"
+    r"|^([A-Za-z0-9_-]+)(?:标段|标包|分包|包件|标项|包)$"
+)
+
+_TENDER_STAGE_NOTICE_TYPES = frozenset({
+    "tender",
+    "prequalification",
+    "intent",
+    "plan",
+    "inquiry",
+    "consultation",
+    "negotiation",
+    "single_source",
+    "price_limit",
+    "framework",
+})
+
+
+def _normalize_lot_num(raw: str) -> str:
+    s = raw.strip().upper()
+    if s in _LOT_TOKEN_MAP:
+        return _LOT_TOKEN_MAP[s]
+    if s.isdigit():
+        return str(int(s))
+    if len(s) >= 2 and s[0] == "十":
+        return "1" + (_LOT_TOKEN_MAP.get(s[1:], s[1:]) if len(s) == 2 else s[1:])
+    if len(s) == 2 and s[1] == "十" and s[0] in _LOT_TOKEN_MAP:
+        return _LOT_TOKEN_MAP[s[0]] + "0"
+    return s
+
+
+def canonical_lot_key(raw_key: object) -> str:
+    """Normalize lot identifiers across stages and sources (e.g. '第1标段'/'01' -> '1')."""
+    s = _canon.to_halfwidth_ascii(str(raw_key or "").strip()).strip()
+    if not s or s.lower() in _UNPARTITIONED_LOT_KEYS:
+        return "1"
+    if s.startswith("phase:"):
+        return f"phase:{_normalize_lot_num(s.split(':', 1)[1])}"
+    if s.startswith("sub:"):
+        return s
+    if s.startswith(("seg:", "lot:", "code:")):
+        s = s.split(":", 1)[1].strip()
+    m = _CANON_LOT_KEY_RE.fullmatch(s)
+    if m:
+        tok = m.group(1) or m.group(2) or m.group(3)
+        return _normalize_lot_num(tok)
+    return s.upper() if re.fullmatch(r"[A-Za-z0-9_-]+", s) else s
+
+
+def award_line_id_for(
+    fact_id: str,
+    lot_key_norm: str,
+    br_idx: int,
+    member_idx: int,
+    item_idx: int,
+    *,
+    lot_idx: int = 0,
+) -> str:
+    """Derive deterministic 'awl_' ULID-shaped primary key for a notice line."""
+    key = (
+        f"miaoqia:award_line:v1:{fact_id}:{lot_key_norm}:{lot_idx}:{br_idx}:{member_idx}:{item_idx}"
+        if lot_idx
+        else f"miaoqia:award_line:v1:{fact_id}:{lot_key_norm}:{br_idx}:{member_idx}:{item_idx}"
+    )
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    return "awl_" + "".join(_CROCKFORD32[b & 31] for b in digest[:26])
+
+
+def award_brand_line_id_for(fact_id: str, lot_key_norm: str, brand: str) -> str:
+    """Derive deterministic 'abl_' ULID-shaped primary key for a lot-brand attribution row."""
+    key = f"miaoqia:award_brand_line:v1:{fact_id}:{lot_key_norm}:{brand}"
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    return "abl_" + "".join(_CROCKFORD32[b & 31] for b in digest[:26])
+
+
+def _is_explicit_lot1_name(lot_name: object) -> bool:
+    if not isinstance(lot_name, str) or not lot_name.strip():
+        return False
+    return bool(_EXPLICIT_LOT1_NAME_RE.search(_canon.to_halfwidth_ascii(lot_name.strip())))
+
+
+def stage_for_notice_type(notice_type: str | None) -> tuple[str, int]:
+    """Map notice_type into canonical dom_award_lines (stage, stage_rank)."""
+    nt = (notice_type or "").strip().lower()
+    if nt == "contract":
+        return ("contract", 3)
+    if nt == "award":
+        return ("award", 2)
+    if nt == "candidate":
+        return ("candidate", 1)
+    if nt in _TENDER_STAGE_NOTICE_TYPES:
+        return ("tender", 0)
+    return ("other", -1)
+
+
+def _valid_ev_ref(raw: object) -> str | None:
+    if isinstance(raw, dict):
+        prov = raw.get("prov")
+        if isinstance(prov, dict):
+            raw = prov.get("evidence_ref")
+        else:
+            raw = raw.get("evidence_ref")
+    if isinstance(raw, str) and EV_ID_RE.fullmatch(raw.strip()):
+        return raw.strip()
+    return None
+
+
+def _clean_uscc(raw: object) -> str | None:
+    if isinstance(raw, str):
+        u = raw.strip().upper()
+        if _USCC_RE.fullmatch(u):
+            return u
+    return None
+
+
+def _safe_org_id(name_clean: str | None, uscc: str | None) -> str | None:
+    pkey = _canon.org_profile_key(name_clean, uscc)
+    if pkey is None:
+        return None
+    return _canon.public_org_id_for(pkey)
+
+
+def _region_hierarchy(region_code: str | None) -> tuple[str | None, str | None, str | None]:
+    if not isinstance(region_code, str) or len(region_code) != 6 or not region_code.isdigit():
+        return None, None, None
+    prov = region_code[:2] + "0000"
+    city = (region_code[:4] + "00") if region_code[2:4] != "00" else None
+    return region_code, prov, city
+
+
+def _split_dec(total: Decimal, count: int) -> list[Decimal]:
+    """Split Decimal into count pieces summing exact to total (lead element absorbs remainder)."""
+    if count <= 1:
+        return [total.quantize(Decimal("0.01"))]
+    base = (total / Decimal(count)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    rem = total.quantize(Decimal("0.01")) - base * Decimal(count)
+    return [base + rem, *(base for _ in range(count - 1))]
+
+
+def _extract_member_list(org_obj: object, *, include_invalid: bool = False) -> list[tuple[str, str | None, str | None]]:
+    """Return [(clean_name, uscc, ev_ref)] for an org dict."""
+    if not isinstance(org_obj, dict):
+        return []
+    raw_name = org_obj.get("name_raw")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return []
+    ev_ref = _valid_ev_ref(org_obj)
+    parts = _canon.split_consortium_orgs(raw_name)
+    raw_uscc = _clean_uscc(org_obj.get("uscc"))
+    single_uscc = raw_uscc if len(parts) == 1 else None
+    out: list[tuple[str, str | None, str | None]] = []
+    seen: set[str] = set()
+    for part in parts:
+        cleaned = _canon.clean_org_name(part)
+        if (
+            not cleaned
+            or _canon.is_junk_org(cleaned)
+            or _canon.is_bare_generic_org_suffix(cleaned)
+            or _HEADER_OR_EXPERT_NOISE_RE.match(cleaned)
+        ):
+            if not include_invalid:
+                continue
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append((cleaned, single_uscc, ev_ref))
+    return out
+
+
+def _collect_br_members(br: dict) -> list[tuple[str, str | None, str | None, bool]]:
+    """Return [(clean_name, uscc, ev_ref, is_lead)] for a bid_result entry."""
+    bidder = br.get("bidder") if isinstance(br.get("bidder"), dict) else None
+    raw_members = [m for m in (br.get("consortium_members") or ()) if isinstance(m, dict)]
+
+    member_tuples: list[tuple[str, str | None, str | None]] = []
+    seen_names: set[str] = set()
+    for m_obj in raw_members:
+        for nm, us, ev in _extract_member_list(m_obj):
+            if nm not in seen_names:
+                seen_names.add(nm)
+                member_tuples.append((nm, us, ev))
+
+    skip_bidder_wrapper = False
+    if bidder is not None and member_tuples:
+        raw_b = bidder.get("name_raw")
+        if isinstance(raw_b, str):
+            rb = raw_b.strip()
+            if (
+                "联合体" in rb
+                or len(_canon.split_consortium_orgs(rb)) > 1
+                or any(rb != mn and mn in rb for mn, _, _ in member_tuples)
+            ):
+                skip_bidder_wrapper = True
+
+    out: list[tuple[str, str | None, str | None, bool]] = []
+    used: set[str] = set()
+    if bidder is not None and not skip_bidder_wrapper:
+        for idx, (nm, us, ev) in enumerate(_extract_member_list(bidder)):
+            if nm not in used:
+                used.add(nm)
+                out.append((nm, us, ev, idx == 0 and len(out) == 0))
+    for nm, us, ev in member_tuples:
+        if nm not in used:
+            used.add(nm)
+            out.append((nm, us, ev, len(out) == 0))
+    return out
+
+
+def _explicit_item_price_cny(item: dict) -> tuple[Decimal | None, str | None]:
+    tp = _cny_decimal(item.get("total_price"), allow_multi_lot=True)
+    if tp is not None and tp > Decimal(0):
+        return tp, _valid_ev_ref(item.get("total_price"))
+    up = _cny_decimal(item.get("unit_price"), allow_multi_lot=True)
+    qty = _positive_decimal(item.get("quantity"))
+    if up is not None and qty is not None:
+        tot = (up * qty).quantize(Decimal("0.01"))
+        if tot > Decimal(0) and tot <= MAX_CNY_AMOUNT:
+            ev = _valid_ev_ref(item.get("unit_price")) or _valid_ev_ref(item.get("quantity"))
+            return tot, ev
+    return None, None
+
+
+def _item_brand_ev(item: dict, *, is_awarded: bool) -> str | None:
+    bkey = "brand" if is_awarded else "brand_required"
+    mkey = "model" if is_awarded else "model_required"
+    for candidate in (item.get(bkey), item.get("manufacturer"), item.get("name"), item.get(mkey)):
+        ev = _valid_ev_ref(candidate)
+        if ev:
+            return ev
+    return None
+
+
+def _effective_lot_key_for_notice(raw_lot_key: object, *, total_lots: int, title: str, project_code: str | None, lot_name: str | None) -> str:
+    ckey = canonical_lot_key(raw_lot_key)
+    if ckey != "1":
+        return ckey
+    if total_lots == 1:
+        exp = extract_explicit_lot_key(title, project_code, lot_name)
+        if exp and not exp.startswith("phase:"):
+            norm_exp = canonical_lot_key(exp)
+            if norm_exp:
+                return norm_exp
+    return "1"
+
+
+def extract_award_lines(
+    fact: dict,
+    *,
+    source_id: str,
+    cluster_id: str,
+    project_id: str | None = None,
+    project_stage: str | None = None,
+    is_content_dup: bool = False,
+    portal_published_on: object = None,
+    first_observed_at: datetime | None = None,
+    published_at_override: datetime | None = None,
+) -> list[dict]:
+    """Extract normalized dom_award_lines rows from one validated INF-PROC tendering.notice fact."""
+    proj = extract_notice_current(
+        fact,
+        source_id=source_id,
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+    )
+    fact_id = str(fact["id"])
+    fact_version = int(fact["version"])
+    notice_type = str(fact.get("notice_type") or "tender")
+    stage, stage_rank = stage_for_notice_type(notice_type)
+    title = str(proj.get("title") or "")
+    project_code = proj.get("project_code")
+    region_code, province_code, city_code = _region_hierarchy(proj.get("region_code"))
+    pub_at = published_at_override if isinstance(published_at_override, datetime) else proj["published_at"]
+    obs_at = proj["observed_at"]
+    budget_cny = proj.get("budget_cny")
+    max_price_cny = _derive_max_price_cny(fact)
+    notice_award_cny = proj.get("award_amount_cny")
+    buyer_name = proj.get("buyer_name")
+    buyer_uscc = _clean_uscc(proj.get("buyer_uscc"))
+    buyer_org_id = _safe_org_id(buyer_name, buyer_uscc)
+    agency_name = None
+    if isinstance(fact.get("agency"), dict):
+        ag_clean = _canon.clean_org_name(fact["agency"].get("name_raw"))
+        agency_name = ag_clean or None
+    proc_cat = proj.get("procurement_category")
+    categories = list(proj.get("categories") or ())
+    is_medical = "medical_equipment" in categories
+    notice_brands = list(proj.get("brands") or ())
+    rights_tags = list(fact.get("rights_tags") or (f"public:{source_id}",))
+    eff_project_stage = project_stage or proj.get("project_stage") or derive_fallback_project_stage(fact) or None
+    works_floor = _works_bid_floor(fact, title)
+    award_ev_fallback = _valid_ev_ref(fact.get("award_amount"))
+    budget_ev_fallback = _valid_ev_ref(fact.get("budget")) or _valid_ev_ref(fact.get("max_price"))
+    title_ev_fallback = _valid_ev_ref(fact.get("title"))
+
+    lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
+    total_lots = len(lots)
+
+    def _make_row(
+        *,
+        lot_key_norm: str,
+        lot_name: str | None,
+        lot_idx: int,
+        br_idx: int,
+        member_idx: int,
+        item_idx: int,
+        winner_name: str | None = None,
+        winner_uscc: str | None = None,
+        winner_org_id: str | None = None,
+        winner_role: str | None = None,
+        candidate_rank: int | None = None,
+        consortium_size: int = 1,
+        is_lead: bool = True,
+        brands: list[str] | None = None,
+        item_name: str | None = None,
+        model_spec: str | None = None,
+        row_budget_cny: Decimal | None = None,
+        row_max_price_cny: Decimal | None = None,
+        lot_amount_cny: Decimal | None = None,
+        full_lot_award_cny: Decimal | None = None,
+        pro_rata_amount_cny: Decimal | None = None,
+        effective_amount_cny: Decimal | None = None,
+        candidate_rank1_amount_cny: Decimal | None = None,
+        allocation_method: str = "unallocated",
+        is_budget_active: bool = False,
+        winner_evidence_ref: str | None = None,
+        amount_evidence_ref: str | None = None,
+        brand_evidence_ref: str | None = None,
+    ) -> dict:
+        row_brands = list(brands) if brands is not None else list(notice_brands)
+        primary_brand = row_brands[0] if row_brands else None
+        eff_brand_ev = brand_evidence_ref
+        if not row_brands:
+            eff_brand_ev = None
+        elif eff_brand_ev is None and notice_brands:
+            eff_brand_ev = title_ev_fallback
+        return {
+            "line_id": award_line_id_for(fact_id, lot_key_norm, br_idx, member_idx, item_idx, lot_idx=lot_idx),
+            "fact_id": fact_id,
+            "fact_version": fact_version,
+            "source_id": source_id,
+            "notice_type": notice_type,
+            "project_id": project_id,
+            "cluster_id": cluster_id,
+            "is_content_dup": bool(is_content_dup),
+            "lot_key_norm": lot_key_norm,
+            "lot_name": lot_name[:512] if isinstance(lot_name, str) and lot_name.strip() else None,
+            "stage": stage,
+            "stage_rank": stage_rank,
+            "is_stage_active": not bool(is_content_dup),
+            "is_project_active": not bool(is_content_dup),
+            "is_budget_active": bool(is_budget_active) and not bool(is_content_dup),
+            "superseded_by_line_id": None,
+            "superseded_reason": "content_dup" if is_content_dup else None,
+            "buyer_name": buyer_name,
+            "buyer_uscc": buyer_uscc,
+            "buyer_org_id": buyer_org_id,
+            "agency_name": agency_name,
+            "winner_name": winner_name,
+            "winner_uscc": winner_uscc,
+            "winner_org_id": winner_org_id,
+            "winner_role": winner_role,
+            "candidate_rank": candidate_rank,
+            "consortium_size": max(1, int(consortium_size)),
+            "is_lead": bool(is_lead),
+            "brands": row_brands,
+            "primary_brand": primary_brand,
+            "item_name": item_name[:512] if isinstance(item_name, str) and item_name.strip() else None,
+            "model_spec": model_spec[:512] if isinstance(model_spec, str) and model_spec.strip() else None,
+            "procurement_category": proc_cat,
+            "categories": categories,
+            "region_code": region_code,
+            "province_code": province_code,
+            "city_code": city_code,
+            "method": proj.get("method"),
+            "trading_system": proj.get("trading_system"),
+            "project_stage": eff_project_stage,
+            "budget_cny": row_budget_cny,
+            "max_price_cny": row_max_price_cny,
+            "lot_amount_cny": lot_amount_cny,
+            "full_lot_award_cny": full_lot_award_cny,
+            "pro_rata_amount_cny": pro_rata_amount_cny,
+            "effective_amount_cny": effective_amount_cny,
+            "candidate_rank1_amount_cny": candidate_rank1_amount_cny,
+            "allocation_method": allocation_method,
+            "winner_evidence_ref": winner_evidence_ref,
+            "amount_evidence_ref": amount_evidence_ref,
+            "brand_evidence_ref": eff_brand_ev,
+            "published_at": pub_at,
+            "observed_at": obs_at,
+            "rights_tags": rights_tags,
+        }
+
+    rows: list[dict] = []
+
+    if stage == "award":
+        winning_entries: list[tuple[int, str, str | None, int, dict, list[tuple[str, str | None, str | None, bool]], Decimal | None, str | None]] = []
+        for lot_idx, lot in enumerate(lots):
+            lot_name = _text_value(lot.get("name"))
+            lkey = _effective_lot_key_for_notice(
+                lot.get("lot_key"),
+                total_lots=total_lots,
+                title=title,
+                project_code=project_code,
+                lot_name=lot_name,
+            )
+            lot_entries: list[tuple[int, dict, list[tuple[str, str | None, str | None, bool]], Decimal | None, str | None]] = []
+            br_list = list(lot.get("bid_results") or ())
+            for br_idx, br in enumerate(br_list):
+                if not isinstance(br, dict):
+                    continue
+                if not (
+                    (br.get("stage") == "award" and br.get("is_winner") is not False and br.get("result_kind") != "framework_shortlist")
+                    or br.get("is_winner") is True
+                ):
+                    continue
+                members = _collect_br_members(br)
+                if not members:
+                    continue
+                br_price = _bid_entry_total_cny(br, title, allow_emall=True, min_amount=works_floor)
+                br_price_ev = _valid_ev_ref(br.get("price")) if br_price is not None else None
+                lot_entries.append((br_idx, br, members, br_price, br_price_ev))
+            w_offset = len(br_list)
+            for w_idx, w_entry in enumerate(lot.get("winners") or ()):
+                if not isinstance(w_entry, dict) or w_entry.get("result_kind") == "framework_shortlist":
+                    continue
+                members = _collect_br_members(w_entry)
+                if not members:
+                    continue
+                br_price = _bid_entry_total_cny(w_entry, title, allow_emall=True, min_amount=works_floor)
+                br_price_ev = _valid_ev_ref(w_entry.get("price")) if br_price is not None else None
+                lot_entries.append((w_offset + w_idx, w_entry, members, br_price, br_price_ev))
+
+            if len(lot_entries) == 1 and lot_entries[0][3] is None:
+                lot_aw = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)
+                if lot_aw is not None and not (
+                    _is_implausible_small_facility_amount(lot_aw, title)
+                    or _is_implausible_tiny_unit_rate(lot_aw, title, allow_emall=True)
+                ):
+                    b_idx0, br0, mem0, _, _ = lot_entries[0]
+                    lot_entries[0] = (b_idx0, br0, mem0, lot_aw, _valid_ev_ref(lot.get("award_amount")))
+
+            for b_idx, br, members, br_price, br_price_ev in lot_entries:
+                winning_entries.append((lot_idx, lkey, lot_name, b_idx, br, members, br_price, br_price_ev))
+
+        if not winning_entries:
+            first_lot = lots[0] if lots else {}
+            first_name = _text_value(first_lot.get("name"))
+            lkey = _effective_lot_key_for_notice(
+                first_lot.get("lot_key"),
+                total_lots=max(total_lots, 1),
+                title=title,
+                project_code=project_code,
+                lot_name=first_name,
+            )
+            amt = notice_award_cny
+            rows.append(_make_row(
+                lot_key_norm=lkey,
+                lot_name=first_name,
+                lot_idx=0,
+                br_idx=0,
+                member_idx=0,
+                item_idx=0,
+                row_budget_cny=budget_cny,
+                row_max_price_cny=max_price_cny,
+                lot_amount_cny=amt,
+                full_lot_award_cny=amt,
+                pro_rata_amount_cny=amt,
+                effective_amount_cny=amt or budget_cny or max_price_cny,
+                allocation_method="lot_total" if amt is not None else ("budget_estimate" if (budget_cny or max_price_cny) is not None else "unallocated"),
+                amount_evidence_ref=award_ev_fallback if amt is not None else budget_ev_fallback,
+            ))
+            return rows
+
+        unpriced_entries = [e for e in winning_entries if e[6] is None]
+        priced_sum = sum((e[6] for e in winning_entries if e[6] is not None), Decimal(0))
+        equal_entry_shares: list[Decimal] | None = None
+        equal_entry_idx = 0
+        if unpriced_entries and len(unpriced_entries) == len(winning_entries) and notice_award_cny is not None:
+            equal_entry_shares = _split_dec(notice_award_cny, len(unpriced_entries))
+        elif unpriced_entries and notice_award_cny is not None and notice_award_cny > priced_sum:
+            equal_entry_shares = _split_dec(notice_award_cny - priced_sum, len(unpriced_entries))
+
+        for lot_idx, lkey, lot_name, br_idx, br, members, br_price, br_price_ev in winning_entries:
+            k_size = len(members)
+            aw_items = [it for it in (br.get("awarded_items") or ()) if isinstance(it, dict)]
+            priced_items: list[tuple[int, dict, Decimal, str | None]] = []
+            for it_idx, it in enumerate(aw_items):
+                ip, iev = _explicit_item_price_cny(it)
+                if ip is not None:
+                    priced_items.append((it_idx, it, ip, iev))
+
+            use_explicit_items = False
+            items_sum = Decimal(0)
+            if len(priced_items) >= 2:
+                items_sum = sum((p[2] for p in priced_items), Decimal(0))
+                if br_price is not None:
+                    use_explicit_items = br_price * Decimal("0.85") <= items_sum <= br_price * Decimal("1.05")
+                else:
+                    use_explicit_items = items_sum <= MAX_CNY_AMOUNT
+
+            br_brands = _extract_items_brands(aw_items, is_medical=is_medical, is_awarded=True) or notice_brands
+            first_aw_name = _text_value(aw_items[0].get("name")) if aw_items else None
+            first_aw_model = (_text_value(aw_items[0].get("model")) or _text_value(aw_items[0].get("spec"))) if aw_items else None
+            br_brand_ev = _item_brand_ev(aw_items[0], is_awarded=True) if aw_items else None
+
+            if use_explicit_items:
+                shares = _split_dec(items_sum, k_size)
+                alloc = "consortium_pro_rata" if k_size > 1 else "explicit_line_price"
+                lot_amt_val: Decimal | None = items_sum
+                amt_ev = priced_items[0][3] or br_price_ev or award_ev_fallback
+            elif br_price is not None:
+                shares = _split_dec(br_price, k_size)
+                alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
+                lot_amt_val = br_price
+                amt_ev = br_price_ev or award_ev_fallback
+            elif equal_entry_shares is not None:
+                entry_share = equal_entry_shares[equal_entry_idx]
+                equal_entry_idx += 1
+                shares = _split_dec(entry_share, k_size)
+                is_solo_single_notice = len(winning_entries) == 1
+                alloc = ("consortium_pro_rata" if k_size > 1 else "lot_total") if is_solo_single_notice else "equal_split"
+                lot_amt_val = notice_award_cny if is_solo_single_notice else entry_share
+                amt_ev = award_ev_fallback
+            else:
+                shares = []
+                alloc = "unallocated"
+                lot_amt_val = None
+                amt_ev = None
+
+            for m_idx, (w_name, w_uscc, w_ev, is_lead) in enumerate(members):
+                pr_amt = shares[m_idx] if m_idx < len(shares) else None
+                is_first = not rows
+                rows.append(_make_row(
+                    lot_key_norm=lkey,
+                    lot_name=lot_name,
+                    lot_idx=lot_idx,
+                    br_idx=br_idx,
+                    member_idx=m_idx,
+                    item_idx=0,
+                    winner_name=w_name,
+                    winner_uscc=w_uscc,
+                    winner_org_id=_safe_org_id(w_name, w_uscc),
+                    winner_role="winner" if is_lead else "consortium_member",
+                    consortium_size=k_size,
+                    is_lead=is_lead,
+                    brands=br_brands,
+                    item_name=first_aw_name,
+                    model_spec=first_aw_model,
+                    row_budget_cny=budget_cny if is_first else None,
+                    row_max_price_cny=max_price_cny if is_first else None,
+                    lot_amount_cny=lot_amt_val,
+                    full_lot_award_cny=lot_amt_val,
+                    pro_rata_amount_cny=pr_amt,
+                    effective_amount_cny=pr_amt,
+                    allocation_method=alloc,
+                    winner_evidence_ref=w_ev,
+                    amount_evidence_ref=amt_ev,
+                    brand_evidence_ref=br_brand_ev,
+                ))
+        return rows
+
+    if stage == "contract":
+        contract = fact.get("contract") if isinstance(fact.get("contract"), dict) else {}
+        first_lot = lots[0] if lots else {}
+        first_name = _text_value(first_lot.get("name"))
+        lkey = _effective_lot_key_for_notice(
+            first_lot.get("lot_key"),
+            total_lots=max(total_lots, 1),
+            title=title,
+            project_code=project_code,
+            lot_name=first_name,
+        )
+        members_raw = _extract_member_list(contract.get("supplier"))
+        members: list[tuple[str, str | None, str | None, bool]] = [
+            (nm, us, ev, idx == 0) for idx, (nm, us, ev) in enumerate(members_raw)
+        ]
+        c_amt = _cny_decimal(contract.get("amount")) or notice_award_cny
+        c_amt_ev = _valid_ev_ref(contract.get("amount")) or award_ev_fallback
+        if c_amt is not None and (_is_implausible_small_facility_amount(c_amt, title) or _is_implausible_tiny_unit_rate(c_amt, title, allow_emall=True)):
+            c_amt = None
+            c_amt_ev = None
+
+        c_items = [it for it in (contract.get("items") or ()) if isinstance(it, dict)]
+        priced_items: list[tuple[int, dict, Decimal, str | None]] = []
+        for it_idx, it in enumerate(c_items):
+            ip, iev = _explicit_item_price_cny(it)
+            if ip is not None:
+                priced_items.append((it_idx, it, ip, iev))
+
+        use_explicit_items = False
+        items_sum = Decimal(0)
+        if len(priced_items) >= 2:
+            items_sum = sum((p[2] for p in priced_items), Decimal(0))
+            if c_amt is not None:
+                use_explicit_items = c_amt * Decimal("0.85") <= items_sum <= c_amt * Decimal("1.05")
+            else:
+                use_explicit_items = items_sum <= MAX_CNY_AMOUNT
+
+        c_brands = _extract_items_brands(c_items, is_medical=is_medical, is_awarded=True) or notice_brands
+
+        if not members:
+            rows.append(_make_row(
+                lot_key_norm=lkey,
+                lot_name=first_name,
+                lot_idx=0,
+                br_idx=0,
+                member_idx=0,
+                item_idx=0,
+                brands=c_brands,
+                row_budget_cny=budget_cny,
+                row_max_price_cny=max_price_cny,
+                lot_amount_cny=c_amt,
+                full_lot_award_cny=c_amt,
+                pro_rata_amount_cny=c_amt,
+                effective_amount_cny=c_amt,
+                allocation_method="lot_total" if c_amt is not None else "unallocated",
+                amount_evidence_ref=c_amt_ev,
+            ))
+            return rows
+
+        k_size = len(members)
+        first_it_name = _text_value(c_items[0].get("name")) if c_items else None
+        first_it_model = (_text_value(c_items[0].get("model")) or _text_value(c_items[0].get("spec"))) if c_items else None
+        c_brand_ev = _item_brand_ev(c_items[0], is_awarded=True) if c_items else None
+        if use_explicit_items:
+            shares = _split_dec(items_sum, k_size)
+            alloc = "consortium_pro_rata" if k_size > 1 else "explicit_line_price"
+            c_lot_val: Decimal | None = items_sum
+            c_ev_final = priced_items[0][3] or c_amt_ev
+        elif c_amt is not None:
+            shares = _split_dec(c_amt, k_size)
+            alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
+            c_lot_val = c_amt
+            c_ev_final = c_amt_ev
+        else:
+            shares = []
+            alloc = "unallocated"
+            c_lot_val = None
+            c_ev_final = None
+        for m_idx, (w_name, w_uscc, w_ev, is_lead) in enumerate(members):
+            pr_amt = shares[m_idx] if m_idx < len(shares) else None
+            is_first = not rows
+            rows.append(_make_row(
+                lot_key_norm=lkey,
+                lot_name=first_name,
+                lot_idx=0,
+                br_idx=0,
+                member_idx=m_idx,
+                item_idx=0,
+                winner_name=w_name,
+                winner_uscc=w_uscc,
+                winner_org_id=_safe_org_id(w_name, w_uscc),
+                winner_role="supplier" if is_lead else "consortium_member",
+                consortium_size=k_size,
+                is_lead=is_lead,
+                brands=c_brands,
+                item_name=first_it_name,
+                model_spec=first_it_model,
+                row_budget_cny=budget_cny if is_first else None,
+                row_max_price_cny=max_price_cny if is_first else None,
+                lot_amount_cny=c_lot_val,
+                full_lot_award_cny=c_lot_val,
+                pro_rata_amount_cny=pr_amt,
+                effective_amount_cny=pr_amt,
+                allocation_method=alloc,
+                winner_evidence_ref=w_ev,
+                amount_evidence_ref=c_ev_final,
+                brand_evidence_ref=c_brand_ev,
+            ))
+        return rows
+
+    if stage == "candidate":
+        for lot_idx, lot in enumerate(lots):
+            lot_name = _text_value(lot.get("name"))
+            lkey = _effective_lot_key_for_notice(
+                lot.get("lot_key"),
+                total_lots=total_lots,
+                title=title,
+                project_code=project_code,
+                lot_name=lot_name,
+            )
+            lot_cand_idx = 0
+            rank1_priced_once = False
+            for br_idx, br in enumerate(lot.get("bid_results") or ()):
+                if not isinstance(br, dict) or br.get("stage") != "candidate":
+                    continue
+                rank_raw = br.get("rank")
+                if isinstance(rank_raw, int) and rank_raw > 0:
+                    eff_rank = rank_raw
+                    lot_cand_idx = max(lot_cand_idx, rank_raw)
+                else:
+                    lot_cand_idx += 1
+                    eff_rank = lot_cand_idx
+                members = _collect_br_members(br)
+                if not members:
+                    continue
+                k_size = len(members)
+                cand_price = _bid_entry_total_cny(br, title, allow_emall=False, min_amount=works_floor)
+                if cand_price is not None and _is_budget_mismatch_tiny_amount(cand_price, fact):
+                    cand_price = None
+                cand_ev = _valid_ev_ref(br.get("price")) if cand_price is not None else None
+
+                # Mathematical invariant: ONLY first Rank-1 winner per lot contributes to candidate_rank1 / pro_rata sums.
+                if eff_rank == 1 and not rank1_priced_once and cand_price is not None:
+                    rank1_priced_once = True
+                    shares = _split_dec(cand_price, k_size)
+                    alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
+                    row_lot_amt: Decimal | None = cand_price
+                    row_amt_ev = cand_ev
+                else:
+                    shares = []
+                    alloc = "unallocated"
+                    row_lot_amt = None
+                    row_amt_ev = None
+
+                for m_idx, (c_name, c_uscc, c_ev, is_lead) in enumerate(members):
+                    pr_amt = shares[m_idx] if m_idx < len(shares) else None
+                    is_first = not rows
+                    rows.append(_make_row(
+                        lot_key_norm=lkey,
+                        lot_name=lot_name,
+                        lot_idx=lot_idx,
+                        br_idx=br_idx,
+                        member_idx=m_idx,
+                        item_idx=0,
+                        winner_name=c_name,
+                        winner_uscc=c_uscc,
+                        winner_org_id=_safe_org_id(c_name, c_uscc),
+                        winner_role="candidate",
+                        candidate_rank=eff_rank,
+                        consortium_size=k_size,
+                        is_lead=is_lead,
+                        row_budget_cny=budget_cny if is_first else None,
+                        row_max_price_cny=max_price_cny if is_first else None,
+                        lot_amount_cny=row_lot_amt,
+                        pro_rata_amount_cny=pr_amt,
+                        effective_amount_cny=pr_amt,
+                        candidate_rank1_amount_cny=pr_amt,
+                        allocation_method=alloc,
+                        winner_evidence_ref=c_ev,
+                        amount_evidence_ref=row_amt_ev,
+                    ))
+
+        if not rows:
+            first_lot = lots[0] if lots else {}
+            first_name = _text_value(first_lot.get("name"))
+            lkey = _effective_lot_key_for_notice(
+                first_lot.get("lot_key"),
+                total_lots=max(total_lots, 1),
+                title=title,
+                project_code=project_code,
+                lot_name=first_name,
+            )
+            c_r1 = proj.get("candidate_rank1_amount_cny")
+            rows.append(_make_row(
+                lot_key_norm=lkey,
+                lot_name=first_name,
+                lot_idx=0,
+                br_idx=0,
+                member_idx=0,
+                item_idx=0,
+                row_budget_cny=budget_cny,
+                row_max_price_cny=max_price_cny,
+                lot_amount_cny=c_r1,
+                pro_rata_amount_cny=c_r1,
+                effective_amount_cny=c_r1 or budget_cny or max_price_cny,
+                candidate_rank1_amount_cny=c_r1,
+                allocation_method="lot_total" if c_r1 is not None else ("budget_estimate" if (budget_cny or max_price_cny) is not None else "unallocated"),
+                amount_evidence_ref=budget_ev_fallback,
+            ))
+        return rows
+
+    if stage == "tender":
+        lot_budgets: list[tuple[int, str, str | None, Decimal | None, str | None, Decimal | None, list[str]]] = []
+        for lot_idx, lot in enumerate(lots):
+            lot_name = _text_value(lot.get("name"))
+            lkey = _effective_lot_key_for_notice(
+                lot.get("lot_key"),
+                total_lots=total_lots,
+                title=title,
+                project_code=project_code,
+                lot_name=lot_name,
+            )
+            lb = _cny_decimal(lot.get("budget"))
+            lb_ev = _valid_ev_ref(lot.get("budget"))
+            lmp = _cny_decimal(lot.get("max_price"))
+            if lb is not None and (_is_implausible_small_facility_amount(lb, title) or _is_implausible_tiny_unit_rate(lb, title)):
+                lb = None
+            l_brands = _extract_items_brands(lot.get("items"), is_medical=is_medical, is_awarded=False) or notice_brands
+            lot_budgets.append((lot_idx, lkey, lot_name, lb, lb_ev, lmp, l_brands))
+
+        priced_lots = [x for x in lot_budgets if x[3] is not None]
+        use_lot_budgets = False
+        if len(lots) >= 2 and len(priced_lots) == len(lot_budgets) and len({x[1] for x in priced_lots}) >= 2:
+            sum_lb = sum((x[3] for x in priced_lots if x[3] is not None), Decimal(0))
+            if budget_cny is None or sum_lb <= budget_cny * Decimal("1.05"):
+                use_lot_budgets = True
+
+        if use_lot_budgets:
+            for lot_idx, lkey, lot_name, lb, lb_ev, lmp, l_brands in lot_budgets:
+                eff = lb or lmp
+                rows.append(_make_row(
+                    lot_key_norm=lkey,
+                    lot_name=lot_name,
+                    lot_idx=lot_idx,
+                    br_idx=0,
+                    member_idx=0,
+                    item_idx=0,
+                    brands=l_brands,
+                    row_budget_cny=lb,
+                    row_max_price_cny=lmp,
+                    lot_amount_cny=eff,
+                    pro_rata_amount_cny=eff,
+                    effective_amount_cny=eff,
+                    allocation_method="budget_estimate" if eff is not None else "unallocated",
+                    is_budget_active=(lb is not None or lmp is not None),
+                    amount_evidence_ref=lb_ev or budget_ev_fallback,
+                ))
+            return rows
+
+    # Notice-level fallback for single/summary tender and 'other' notices
+    first_lot = lots[0] if lots else {}
+    first_name = _text_value(first_lot.get("name"))
+    lkey = _effective_lot_key_for_notice(
+        first_lot.get("lot_key"),
+        total_lots=max(total_lots, 1),
+        title=title,
+        project_code=project_code,
+        lot_name=first_name,
+    )
+    eff = budget_cny if budget_cny is not None else (max_price_cny if max_price_cny is not None else notice_award_cny)
+    alloc = "budget_estimate" if eff is not None else "unallocated"
+    rows.append(_make_row(
+        lot_key_norm=lkey,
+        lot_name=first_name,
+        lot_idx=0,
+        br_idx=0,
+        member_idx=0,
+        item_idx=0,
+        row_budget_cny=budget_cny,
+        row_max_price_cny=max_price_cny,
+        lot_amount_cny=notice_award_cny,
+        full_lot_award_cny=notice_award_cny if stage in ("award", "contract") else None,
+        pro_rata_amount_cny=eff,
+        effective_amount_cny=eff,
+        allocation_method=alloc,
+        is_budget_active=(stage == "tender" and (budget_cny is not None or max_price_cny is not None)),
+        amount_evidence_ref=budget_ev_fallback or award_ev_fallback,
+    ))
+    return rows
+
+
+def _brand_evidence_lookup(fact: dict, *, is_medical: bool, title_ev: str | None) -> dict[str, str]:
+    ev_by_brand: dict[str, str] = {}
+
+    def _scan_items(items: object, *, is_awarded: bool) -> None:
+        if not isinstance(items, list):
+            return
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            ev = _item_brand_ev(it, is_awarded=is_awarded)
+            if not ev:
+                continue
+            for b in _extract_items_brands([it], is_medical=is_medical, is_awarded=is_awarded):
+                ev_by_brand.setdefault(b, ev)
+
+    contract = fact.get("contract")
+    if isinstance(contract, dict):
+        _scan_items(contract.get("items"), is_awarded=True)
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for k in ("bid_results", "winners"):
+            for br in lot.get(k) or ():
+                if isinstance(br, dict):
+                    _scan_items(br.get("awarded_items"), is_awarded=True)
+        _scan_items(lot.get("items"), is_awarded=False)
+    if title_ev:
+        ev_by_brand["__default__"] = title_ev
+    return ev_by_brand
+
+
+def _dec_or_none(val: object) -> Decimal | None:
+    if val is None:
+        return None
+    try:
+        return Decimal(str(val)).quantize(Decimal("0.01"))
+    except Exception:
+        return None
+
+
+def extract_award_brand_lines(
+    fact: dict,
+    *,
+    source_id: str,
+    cluster_id: str,
+    project_id: str | None = None,
+    is_content_dup: bool = False,
+    outcome_rows: list[dict] | None = None,
+    portal_published_on: object = None,
+    first_observed_at: datetime | None = None,
+    published_at_override: datetime | None = None,
+) -> list[dict]:
+    """Extract normalized Lot-Brand grain rows (decoupled from consortium size K) for dom_award_brand_lines."""
+    proj = extract_notice_current(
+        fact,
+        source_id=source_id,
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+    )
+    brands = list(proj.get("brands") or ())
+    if not brands:
+        return []
+
+    fact_id = str(fact["id"])
+    fact_version = int(fact["version"])
+    notice_type = str(fact.get("notice_type") or "tender")
+    stage, stage_rank = stage_for_notice_type(notice_type)
+    title = str(proj.get("title") or "")
+    project_code = proj.get("project_code")
+    lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
+    first_lot = lots[0] if lots else {}
+    first_name = _text_value(first_lot.get("name"))
+    lkey = _effective_lot_key_for_notice(
+        first_lot.get("lot_key"),
+        total_lots=max(len(lots), 1),
+        title=title,
+        project_code=project_code,
+        lot_name=first_name,
+    )
+    categories = list(proj.get("categories") or ())
+    is_medical = "medical_equipment" in categories
+    budget_cny = proj.get("budget_cny")
+    max_price_cny = _derive_max_price_cny(fact)
+    award_cny = proj.get("award_amount_cny")
+    cand_r1_cny = proj.get("candidate_rank1_amount_cny")
+    eff_cny = award_cny if stage in ("award", "contract") and award_cny is not None else (
+        cand_r1_cny if cand_r1_cny is not None else (budget_cny if budget_cny is not None else max_price_cny)
+    )
+
+    entries = extract_brand_entries(
+        fact,
+        brands=brands,
+        is_medical=is_medical,
+        budget_val=float(budget_cny) if budget_cny is not None else None,
+        max_price_val=float(max_price_cny) if max_price_cny is not None else None,
+        award_val=float(award_cny) if award_cny is not None else None,
+        effective_val=float(eff_cny) if eff_cny is not None else None,
+        cand_rank1_val=float(cand_r1_cny) if cand_r1_cny is not None else None,
+    )
+    if not entries:
+        return []
+
+    outcomes = outcome_rows if outcome_rows is not None else extract_award_lines(
+        fact,
+        source_id=source_id,
+        cluster_id=cluster_id,
+        project_id=project_id,
+        is_content_dup=is_content_dup,
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+        published_at_override=published_at_override,
+    )
+    buyer_org_id = _safe_org_id(proj.get("buyer_name"), _clean_uscc(proj.get("buyer_uscc")))
+    winner_org_ids = sorted({
+        str(r["winner_org_id"])
+        for r in outcomes
+        if isinstance(r.get("winner_org_id"), str) and r["winner_org_id"]
+    })
+    pub_at = published_at_override if isinstance(published_at_override, datetime) else proj["published_at"]
+    obs_at = proj["observed_at"]
+    rights_tags = list(fact.get("rights_tags") or (f"public:{source_id}",))
+    ev_map = _brand_evidence_lookup(fact, is_medical=is_medical, title_ev=_valid_ev_ref(fact.get("title")))
+    default_ev = ev_map.get("__default__")
+    has_budget = stage == "tender" and not is_content_dup and (budget_cny is not None or max_price_cny is not None)
+
+    brand_rows: list[dict] = []
+    for ent in entries:
+        b = str(ent["brand"])
+        brand_rows.append({
+            "line_id": award_brand_line_id_for(fact_id, lkey, b),
+            "fact_id": fact_id,
+            "fact_version": fact_version,
+            "source_id": source_id,
+            "notice_type": notice_type,
+            "project_id": project_id,
+            "cluster_id": cluster_id,
+            "is_content_dup": bool(is_content_dup),
+            "lot_key_norm": lkey,
+            "stage": stage,
+            "stage_rank": stage_rank,
+            "is_stage_active": not bool(is_content_dup),
+            "is_project_active": not bool(is_content_dup),
+            "is_budget_active": has_budget,
+            "brand": b,
+            "attribution_basis": str(ent.get("attribution_basis") or "equal_split"),
+            "buyer_org_id": buyer_org_id,
+            "winner_org_ids": winner_org_ids,
+            "budget_cny": _dec_or_none(ent.get("budget_cny")),
+            "max_price_cny": _dec_or_none(ent.get("max_price_cny")),
+            "award_amount_cny": _dec_or_none(ent.get("award_amount_cny")),
+            "effective_amount_cny": _dec_or_none(ent.get("effective_amount_cny")),
+            "candidate_rank1_amount_cny": _dec_or_none(ent.get("candidate_rank1_amount_cny")),
+            "brand_evidence_ref": ev_map.get(b) or default_ev,
+            "published_at": pub_at,
+            "observed_at": obs_at,
+            "rights_tags": rights_tags,
+        })
+    return brand_rows
+
+
+def _to_dec(val: object) -> Decimal:
+    if isinstance(val, Decimal):
+        return val
+    if val is None:
+        return Decimal(0)
+    try:
+        return Decimal(str(val))
+    except Exception:
+        return Decimal(0)
+
+
+def _pub_epoch(val: object) -> float:
+    if isinstance(val, datetime):
+        return (val if val.tzinfo is not None else val.replace(tzinfo=timezone.utc)).timestamp()
+    if isinstance(val, str) and val.strip():
+        dt = _instant_dt(val)
+        if dt is not None:
+            return dt.timestamp()
+    return 0.0
+
+
+def _fact_group_score(grp: list[dict]) -> tuple:
+    has_winner = 1 if any(r.get("winner_name") for r in grp) else 0
+    has_price = 1 if any(_to_dec(r.get("effective_amount_cny")) > 0 or _to_dec(r.get("lot_amount_cny")) > 0 for r in grp) else 0
+    line_cnt = len(grp)
+    pub_ts = max(_pub_epoch(r.get("published_at")) for r in grp)
+    fid = str(grp[0]["fact_id"])
+    return (has_winner, has_price, line_cnt, pub_ts, fid)
+
+
+def _best_fact_id(fact_groups: dict[str, list[dict]]) -> str:
+    return max(
+        fact_groups.keys(),
+        key=lambda fid: (
+            *_fact_group_score(fact_groups[fid])[:-1],
+            tuple(-ord(ch) for ch in fid),
+        ),
+    )
+
+
+def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
+    """Group non-dup lines within one stage into effective deduplication buckets, separating distinct lot_name=1 sections."""
+    buckets: dict[str, list[dict]] = {}
+    default_slot_lines: list[dict] = []
+    for row in stage_lines:
+        lk = str(row.get("lot_key_norm") or "1")
+        if lk == "1":
+            default_slot_lines.append(row)
+        else:
+            buckets.setdefault(lk, []).append(row)
+
+    if not default_slot_lines:
+        return buckets
+
+    by_fact: dict[str, list[dict]] = {}
+    for row in default_slot_lines:
+        by_fact.setdefault(str(row["fact_id"]), []).append(row)
+
+    # Disambiguate genuinely distinct single-lot sub-projects/sections within the same stage (e.g. 5-section EPC cluster)
+    # when >=2 distinct fact_ids share lot_key_norm=='1', have distinct normalized lot_names (len>=6), positive amounts, and are not shortlists.
+    if len(by_fact) >= 2 and not any(_FRAMEWORK_SHORTLIST_RE.search(str(r.get("lot_name") or "")) for r in default_slot_lines):
+        per_fact_meta: list[tuple[str, str, int, tuple[str, ...]]] = []
+        all_valid_sublots = True
+        for fid, frows in by_fact.items():
+            lnorm = _norm_lot_name(frows[0].get("lot_name"))
+            fsum = sum(_to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny") or r.get("lot_amount_cny")) for r in frows)
+            amt_key = int(round(float(fsum)))
+            winners = tuple(sorted({str(r["winner_name"]) for r in frows if r.get("winner_name")}))
+            if len(lnorm) < 6 or amt_key <= 0:
+                all_valid_sublots = False
+                break
+            per_fact_meta.append((fid, lnorm, amt_key, winners))
+        if all_valid_sublots and len({m[1] for m in per_fact_meta}) >= 2:
+            # First group by normalized lot_name; then merge cross-portal mirrors sharing identical price+winners (or identical price when winners empty).
+            sub_key_by_fact: dict[str, str] = {}
+            by_lnorm: dict[str, list[tuple[str, int, tuple[str, ...]]]] = {}
+            for fid, lnorm, amt_key, winners in per_fact_meta:
+                by_lnorm.setdefault(lnorm, []).append((fid, amt_key, winners))
+            by_sig: dict[tuple[int, tuple[str, ...]], str] = {}
+            for lnorm, items in by_lnorm.items():
+                canonical_bucket = f"1::{lnorm}"
+                for fid, amt_key, winners in items:
+                    sig = (amt_key, winners)
+                    if sig in by_sig:
+                        sub_key_by_fact[fid] = by_sig[sig]
+                    else:
+                        by_sig[sig] = canonical_bucket
+                        sub_key_by_fact[fid] = canonical_bucket
+            if len(set(sub_key_by_fact.values())) >= 2:
+                for row in default_slot_lines:
+                    bkey = sub_key_by_fact[str(row["fact_id"])]
+                    buckets.setdefault(bkey, []).append(row)
+                return buckets
+
+    buckets.setdefault("1", []).extend(default_slot_lines)
+    return buckets
+
+
+def resolve_cluster_line_activity(lines: list[dict]) -> list[dict]:
+    """Deterministically set is_stage_active, is_project_active, superseded_by_line_id, and superseded_reason for a cluster."""
+    if not lines:
+        return []
+
+    out = [dict(r) for r in lines]
+    for r in out:
+        r["is_stage_active"] = False
+        r["is_project_active"] = False
+        r["is_budget_active"] = False
+        r["superseded_by_line_id"] = None
+        r["superseded_reason"] = None
+
+    non_dup: list[dict] = []
+    for r in out:
+        if r.get("is_content_dup"):
+            r["superseded_reason"] = "content_dup"
+        else:
+            non_dup.append(r)
+
+    if not non_dup:
+        return out
+
+    # Step 1: Intra-stage deduplication across same (stage, effective_lot_bucket) and multi-lot vs whole-project '1' summary.
+    by_stage: dict[str, list[dict]] = {}
+    for r in non_dup:
+        by_stage.setdefault(str(r["stage"]), []).append(r)
+
+    stage_rep_bucket_by_row: dict[str, str] = {}
+    stage_buckets_count_by_stage: dict[str, int] = {}
+
+    for stg, stg_lines in by_stage.items():
+        eff_buckets = _intra_stage_lot_buckets(stg_lines)
+        stage_winners_by_bucket: dict[str, tuple[str, list[dict]]] = {}
+        for bkey, blines in eff_buckets.items():
+            by_f: dict[str, list[dict]] = {}
+            for r in blines:
+                by_f.setdefault(str(r["fact_id"]), []).append(r)
+            win_fid = _best_fact_id(by_f)
+            win_rep_lid = str(sorted(by_f[win_fid], key=lambda x: str(x["line_id"]))[0]["line_id"])
+            stage_winners_by_bucket[bkey] = (win_fid, by_f[win_fid])
+            for fid, frows in by_f.items():
+                for r in frows:
+                    if fid == win_fid:
+                        r["is_stage_active"] = True
+                        stage_rep_bucket_by_row[str(r["line_id"])] = bkey
+                    else:
+                        r["is_stage_active"] = False
+                        r["superseded_reason"] = "same_stage_duplicate"
+                        r["superseded_by_line_id"] = win_rep_lid
+
+        # Guard: within the same stage, suppress an unpartitioned whole-project '1' summary ONLY when
+        # >=2 explicit non-'1' buckets exist AND '1' is not an explicit Lot 1 (e.g. 第1标段).
+        non_default_keys = [bk for bk in stage_winners_by_bucket if bk != "1" and not bk.startswith("1::")]
+        if "1" in stage_winners_by_bucket and len(non_default_keys) >= 2:
+            w1_fid, w1_rows = stage_winners_by_bucket["1"]
+            if (
+                all(str(r["fact_id"]) == w1_fid for r in w1_rows)
+                and not any(_is_explicit_lot1_name(r.get("lot_name")) for r in w1_rows)
+                and not any(r["fact_id"] == w1_fid for bk in non_default_keys for r in stage_winners_by_bucket[bk][1])
+            ):
+                w1_amt = sum(_to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny")) for r in w1_rows)
+                multi_rows = [r for bk in non_default_keys for r in stage_winners_by_bucket[bk][1]]
+                multi_amt = sum(_to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny")) for r in multi_rows)
+                w1_has_winner = any(r.get("winner_name") for r in w1_rows)
+                multi_has_winner = any(r.get("winner_name") for r in multi_rows)
+                w1_winners = {str(r["winner_name"]) for r in w1_rows if r.get("winner_name")}
+                multi_winners = {str(r["winner_name"]) for r in multi_rows if r.get("winner_name")}
+                is_whole_summary = (
+                    (not w1_has_winner and multi_has_winner)
+                    or (not w1_has_winner and w1_amt <= 0 and multi_amt > 0)
+                    or (
+                        w1_amt > 0
+                        and multi_amt > 0
+                        and w1_amt >= multi_amt * Decimal("0.95")
+                        and (not w1_has_winner or w1_winners <= multi_winners)
+                    )
+                )
+                if is_whole_summary:
+                    first_multi_lid = str(sorted(multi_rows, key=lambda x: str(x["line_id"]))[0]["line_id"])
+                    for r in w1_rows:
+                        r["is_stage_active"] = False
+                        r["superseded_reason"] = "same_stage_duplicate"
+                        r["superseded_by_line_id"] = first_multi_lid
+                        stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
+                    del stage_winners_by_bucket["1"]
+
+        stage_buckets_count_by_stage[stg] = len(stage_winners_by_bucket)
+
+    # Step 2: Cross-stage supersession across is_stage_active lines.
+    # Rule: an empty contract stub (zero winner_name AND zero amount) never suppresses a substantive award.
+    active_stage_lines = [r for r in non_dup if r["is_stage_active"]]
+
+    # Group per effective lot bucket so distinct lot_name='1::...' sections (e.g. multi-subproject EPC awards)
+    # supersede cleanly per sublot across award -> contract without collapsing unrelated active sub-lots.
+    has_sublot_buckets_in_1 = len({
+        stage_rep_bucket_by_row.get(str(r["line_id"]), "1")
+        for r in active_stage_lines
+        if str(r.get("lot_key_norm") or "1") == "1" and str(stage_rep_bucket_by_row.get(str(r["line_id"]), "")).startswith("1::")
+    }) >= 2
+
+    def _cross_stage_lot_bucket(r: dict) -> str:
+        lk = str(r.get("lot_key_norm") or "1")
+        if lk != "1":
+            return lk
+        if has_sublot_buckets_in_1:
+            sb = stage_rep_bucket_by_row.get(str(r["line_id"]), "")
+            if sb.startswith("1::"):
+                return sb
+            lnorm = _norm_lot_name(r.get("lot_name"))
+            if len(lnorm) >= 6:
+                return f"1::{lnorm}"
+        return "1"
+
+    def _lot_qualifies_as_higher_stage(r: dict, lot_peers: list[dict]) -> bool:
+        if r["stage"] == "contract":
+            return any(
+                bool(p.get("winner_name")) or _to_dec(p.get("lot_amount_cny")) > 0 or _to_dec(p.get("effective_amount_cny")) > 0
+                for p in lot_peers
+                if p["stage"] == "contract"
+            )
+        return True
+
+    by_lot: dict[str, list[dict]] = {}
+    for r in active_stage_lines:
+        by_lot.setdefault(_cross_stage_lot_bucket(r), []).append(r)
+
+    qualifying_higher_multi_lots = {
+        lk
+        for lk, lrows in by_lot.items()
+        if lk != "1" and any(int(r["stage_rank"]) >= 2 and _lot_qualifies_as_higher_stage(r, lrows) for r in lrows)
+    }
+
+    for lk, lrows in by_lot.items():
+        has_award_in_lot = any(r["stage"] == "award" for r in lrows)
+        has_substantive_contract_in_lot = any(
+            r["stage"] == "contract"
+            and (bool(r.get("winner_name")) or _to_dec(r.get("lot_amount_cny")) > 0 or _to_dec(r.get("effective_amount_cny")) > 0)
+            for r in lrows
+        )
+
+        def _eff_rank(r: dict) -> int:
+            rk = int(r["stage_rank"])
+            if r["stage"] == "contract" and has_award_in_lot and not has_substantive_contract_in_lot:
+                return 1
+            return rk
+
+        max_rk = max(_eff_rank(r) for r in lrows)
+        # Disjoint multi-lot guard: if award/contract covers >=2 explicit non-'1' lots across the cluster,
+        # supersede an unnamed whole-project lower-stage '1' summary (never suppress explicit Lot 1 like 第1标段).
+        if (
+            lk == "1"
+            and len(qualifying_higher_multi_lots) >= 2
+            and max_rk < 2
+            and not any(_is_explicit_lot1_name(r.get("lot_name")) for r in lrows)
+        ):
+            first_high_row = sorted(
+                (r for r in active_stage_lines if _cross_stage_lot_bucket(r) in qualifying_higher_multi_lots and int(r["stage_rank"]) >= 2),
+                key=lambda x: (-int(x["stage_rank"]), str(x["line_id"])),
+            )[0]
+            for r in lrows:
+                r["is_project_active"] = False
+                r["superseded_reason"] = "higher_stage"
+                r["superseded_by_line_id"] = str(first_high_row["line_id"])
+            continue
+
+        winners = [r for r in lrows if _eff_rank(r) == max_rk]
+        rep_win_lid = str(sorted(winners, key=lambda x: str(x["line_id"]))[0]["line_id"])
+        for r in lrows:
+            if _eff_rank(r) == max_rk:
+                r["is_project_active"] = True
+            else:
+                r["is_project_active"] = False
+                r["superseded_reason"] = "higher_stage"
+                r["superseded_by_line_id"] = rep_win_lid
+
+    if non_dup and not any(r["is_project_active"] for r in non_dup):
+        # Defensive safety net: never leave a non-dup cluster with 0 project-active lines.
+        for r in active_stage_lines or non_dup:
+            r["is_project_active"] = True
+            if r["superseded_reason"] == "higher_stage":
+                r["superseded_reason"] = None
+                r["superseded_by_line_id"] = None
+
+    # Step 3: Preserve independent tender budgets across cross-stage outcome supersession (1 row/lot only).
+    tender_budget_rows = [
+        r for r in non_dup
+        if r["is_stage_active"]
+        and r["stage"] == "tender"
+        and r.get("is_lead", True)
+        and (_to_dec(r.get("budget_cny")) > 0 or _to_dec(r.get("max_price_cny")) > 0)
+    ]
+    if tender_budget_rows:
+        for r in tender_budget_rows:
+            r["is_budget_active"] = True
+    else:
+        seen_budget_fids: set[str] = set()
+        for r in sorted((x for x in non_dup if x["is_project_active"]), key=lambda x: str(x["line_id"])):
+            fid = str(r["fact_id"])
+            if fid in seen_budget_fids:
+                continue
+            if r.get("is_lead", True) and (_to_dec(r.get("budget_cny")) > 0 or _to_dec(r.get("max_price_cny")) > 0):
+                r["is_budget_active"] = True
+                seen_budget_fids.add(fid)
+
+    return out

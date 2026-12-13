@@ -1280,3 +1280,61 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
             srv.server_close()
     finally:
         dom_db.close()
+
+
+def test_inv01_and_inv07_award_lines_checks(gate_dbs):
+    seeded = _seed_clean_corpus(gate_dbs)
+    now = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    lid = "awl_" + "0123456789ABCDEFGHJKMNPQRS"
+    with psycopg.connect(gate_dbs["dom"]) as dc:
+        dc.execute(
+            "INSERT INTO dom_award_lines("
+            "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, lot_key_norm, stage, stage_rank, "
+            "is_stage_active, is_project_active, is_budget_active, winner_name, winner_org_id, lot_amount_cny, full_lot_award_cny, pro_rata_amount_cny, "
+            "effective_amount_cny, allocation_method, winner_evidence_ref, published_at, observed_at"
+            ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, '1', 'award', 2, true, true, false, '迈瑞医疗股份有限公司', %s, 2400000, 2400000, 2400000, 2400000, 'lot_total', %s, %s, %s)",
+            (lid, seeded["f_id"], seeded["pcl_id"], seeded["state"]["org_id"], seeded["ev_win"], now, now),
+        )
+        dc.execute(
+            "INSERT INTO dom_award_brand_lines("
+            "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, lot_key_norm, stage, stage_rank, "
+            "is_stage_active, is_project_active, is_budget_active, brand, attribution_basis, winner_org_ids, "
+            "award_amount_cny, effective_amount_cny, brand_evidence_ref, published_at, observed_at"
+            ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, '1', 'award', 2, true, true, false, '迈瑞', 'item', %s, 2400000, 2400000, %s, %s, %s)",
+            ("abl_" + "0123456789ABCDEFGHJKMNPQRS", seeded["f_id"], seeded["pcl_id"], [seeded["state"]["org_id"]], seeded["ev_win"], now, now),
+        )
+        dc.commit()
+
+    dom_db = db.Database(gate_dbs["dom"], pool_timeout=2)
+    evd_db = db.Database(gate_dbs["evd"], pool_timeout=2)
+    try:
+        with reqctx.use(reqctx.service("test")):
+            inv01_ok = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert inv01_ok["status"] == "PASS"
+            assert inv01_ok["metrics"]["orphan_award_line_ev_count"] == 0
+            assert inv01_ok["metrics"]["award_lines_scanned"] == 1
+
+            inv07_ok = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert inv07_ok["status"] == "PASS"
+            assert inv07_ok["metrics"]["award_lines_active_notices"] == 1
+            assert inv07_ok["metrics"]["award_lines_orphan_clusters"] == 0
+
+            # Now inject an orphan ev_ref AND zero project_active lines -> both must FAIL!
+            orphan_ev = "ev_" + "9" * 26
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "UPDATE dom_award_lines SET amount_evidence_ref = %s, is_project_active = false WHERE line_id = %s",
+                    (orphan_ev, lid),
+                )
+                dc.commit()
+
+            inv01_bad = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert inv01_bad["status"] == "FAIL"
+            assert inv01_bad["metrics"]["orphan_award_line_ev_count"] == 1
+
+            inv07_bad = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert inv07_bad["status"] == "FAIL"
+            assert inv07_bad["metrics"]["award_lines_orphan_clusters"] == 1
+    finally:
+        dom_db.close()
+        evd_db.close()

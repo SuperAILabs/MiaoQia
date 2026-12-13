@@ -335,6 +335,12 @@ def cluster_notice(
             conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = :fid"), {"fid": fact_id})
             conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = :fid"), {"fid": fact_id})
             _recompute_or_delete_cluster(conn, prev_cid)
+            if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+                from .award_lines import recompute_cluster_award_lines
+                conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
+                if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+                    conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
+                recompute_cluster_award_lines(conn, prev_cid)
         return {"cluster_id": None, "is_content_dup": False}
 
     if project_id is None or effective_pub_at is None:
@@ -972,6 +978,16 @@ def cluster_notice(
             text("UPDATE dom_project_cluster_members SET cluster_id = :target WHERE cluster_id = :other"),
             {"target": target_cid, "other": other_cid},
         )
+        if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+            conn.execute(
+                text("UPDATE dom_award_lines SET cluster_id = :target WHERE cluster_id = :other"),
+                {"target": target_cid, "other": other_cid},
+            )
+            if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+                conn.execute(
+                    text("UPDATE dom_award_brand_lines SET cluster_id = :target WHERE cluster_id = :other"),
+                    {"target": target_cid, "other": other_cid},
+                )
         conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})
         merged_away.add(other_cid)
         running_count = combined_count
@@ -1053,6 +1069,9 @@ def cluster_notice(
 
     old_rep = target_row["rep_fact_id"]
     recomputed_target = _recompute_or_delete_cluster(conn, target_cid)
+    if merged_away and conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+        from .award_lines import recompute_cluster_award_lines
+        recompute_cluster_award_lines(conn, target_cid)
     new_rep = recomputed_target["rep_fact_id"] if recomputed_target else None
     member_cnt = recomputed_target["member_count"] if recomputed_target else 0
     if existing_self is None:

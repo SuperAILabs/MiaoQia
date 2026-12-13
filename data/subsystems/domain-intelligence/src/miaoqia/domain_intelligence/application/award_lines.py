@@ -1,0 +1,477 @@
+"""Application service & streaming backfill for normalized dom_award_lines rows."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Sequence
+
+from sqlalchemy import Connection, text
+
+from ..domain.award_lines import (
+    extract_award_brand_lines,
+    extract_award_lines,
+    resolve_cluster_line_activity,
+)
+
+_INSERT_AWARD_LINE_SQL = text("""
+    INSERT INTO dom_award_lines (
+        line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id,
+        is_content_dup, lot_key_norm, lot_name, stage, stage_rank,
+        is_stage_active, is_project_active, is_budget_active, superseded_by_line_id, superseded_reason,
+        buyer_name, buyer_uscc, buyer_org_id, agency_name,
+        winner_name, winner_uscc, winner_org_id, winner_role, candidate_rank,
+        consortium_size, is_lead, brands, primary_brand, item_name, model_spec,
+        procurement_category, categories, region_code, province_code, city_code,
+        method, trading_system, project_stage,
+        budget_cny, max_price_cny, lot_amount_cny, full_lot_award_cny,
+        pro_rata_amount_cny, effective_amount_cny, candidate_rank1_amount_cny,
+        allocation_method, winner_evidence_ref, amount_evidence_ref, brand_evidence_ref,
+        published_at, observed_at, rights_tags
+    ) VALUES (
+        :line_id, :fact_id, :fact_version, :source_id, :notice_type, :project_id, :cluster_id,
+        :is_content_dup, :lot_key_norm, :lot_name, :stage, :stage_rank,
+        :is_stage_active, :is_project_active, :is_budget_active, :superseded_by_line_id, :superseded_reason,
+        :buyer_name, :buyer_uscc, :buyer_org_id, :agency_name,
+        :winner_name, :winner_uscc, :winner_org_id, :winner_role, :candidate_rank,
+        :consortium_size, :is_lead, :brands, :primary_brand, :item_name, :model_spec,
+        :procurement_category, :categories, :region_code, :province_code, :city_code,
+        :method, :trading_system, :project_stage,
+        :budget_cny, :max_price_cny, :lot_amount_cny, :full_lot_award_cny,
+        :pro_rata_amount_cny, :effective_amount_cny, :candidate_rank1_amount_cny,
+        :allocation_method, :winner_evidence_ref, :amount_evidence_ref, :brand_evidence_ref,
+        :published_at, :observed_at, :rights_tags
+    )
+""")
+
+_INSERT_BRAND_LINE_SQL = text("""
+    INSERT INTO dom_award_brand_lines (
+        line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id,
+        is_content_dup, lot_key_norm, stage, stage_rank,
+        is_stage_active, is_project_active, is_budget_active,
+        brand, attribution_basis, buyer_org_id, winner_org_ids,
+        budget_cny, max_price_cny, award_amount_cny, effective_amount_cny, candidate_rank1_amount_cny,
+        brand_evidence_ref, published_at, observed_at, rights_tags
+    ) VALUES (
+        :line_id, :fact_id, :fact_version, :source_id, :notice_type, :project_id, :cluster_id,
+        :is_content_dup, :lot_key_norm, :stage, :stage_rank,
+        :is_stage_active, :is_project_active, :is_budget_active,
+        :brand, :attribution_basis, :buyer_org_id, :winner_org_ids,
+        :budget_cny, :max_price_cny, :award_amount_cny, :effective_amount_cny, :candidate_rank1_amount_cny,
+        :brand_evidence_ref, :published_at, :observed_at, :rights_tags
+    )
+""")
+
+
+def _award_lines_table_ready(conn: Connection) -> bool:
+    return conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
+
+
+def _award_brand_lines_table_ready(conn: Connection) -> bool:
+    return conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None
+
+
+def _has_cluster_tables(conn: Connection) -> bool:
+    return conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+
+
+def _advisory_lock_clusters(conn: Connection, cluster_ids: Sequence[str]) -> None:
+    for cid in sorted({c for c in cluster_ids if c}):
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"awl:{cid}"})
+
+
+def recompute_cluster_award_lines(conn: Connection, cluster_id: str) -> int:
+    """Re-evaluate intra-stage dedup, cross-stage supersession, and brand flags across one cluster in batched SQL."""
+    if not cluster_id or not _award_lines_table_ready(conn):
+        return 0
+    _advisory_lock_clusters(conn, [cluster_id])
+    rows = conn.execute(
+        text("""
+            SELECT line_id, fact_id, source_id, notice_type, cluster_id, is_content_dup,
+                   lot_key_norm, lot_name, stage, stage_rank,
+                   is_stage_active, is_project_active, is_budget_active,
+                   superseded_by_line_id, superseded_reason,
+                   winner_name, is_lead, budget_cny, max_price_cny,
+                   lot_amount_cny, pro_rata_amount_cny, effective_amount_cny, published_at
+            FROM dom_award_lines
+            WHERE cluster_id = :cid
+        """),
+        {"cid": cluster_id},
+    ).mappings().all()
+    if not rows:
+        return 0
+    raw_lines = [dict(r) for r in rows]
+    resolved = resolve_cluster_line_activity(raw_lines)
+    by_lid = {r["line_id"]: r for r in raw_lines}
+
+    lids: list[str] = []
+    sas: list[bool] = []
+    pas: list[bool] = []
+    bas: list[bool] = []
+    sup_bys: list[str | None] = []
+    sup_reasons: list[str | None] = []
+    for upd in resolved:
+        orig = by_lid[upd["line_id"]]
+        if (
+            bool(orig["is_stage_active"]) != bool(upd["is_stage_active"])
+            or bool(orig["is_project_active"]) != bool(upd["is_project_active"])
+            or bool(orig["is_budget_active"]) != bool(upd["is_budget_active"])
+            or orig["superseded_by_line_id"] != upd["superseded_by_line_id"]
+            or orig["superseded_reason"] != upd["superseded_reason"]
+        ):
+            lids.append(str(upd["line_id"]))
+            sas.append(bool(upd["is_stage_active"]))
+            pas.append(bool(upd["is_project_active"]))
+            bas.append(bool(upd["is_budget_active"]))
+            sup_bys.append(upd["superseded_by_line_id"])
+            sup_reasons.append(upd["superseded_reason"])
+
+    if lids:
+        conn.execute(
+            text("""
+                UPDATE dom_award_lines AS t
+                SET is_stage_active = u.sa,
+                    is_project_active = u.pa,
+                    is_budget_active = u.ba,
+                    superseded_by_line_id = u.sup_by,
+                    superseded_reason = u.sup_reason,
+                    updated_at = now()
+                FROM unnest(
+                    CAST(:lids AS text[]),
+                    CAST(:sas AS boolean[]),
+                    CAST(:pas AS boolean[]),
+                    CAST(:bas AS boolean[]),
+                    CAST(:sup_bys AS text[]),
+                    CAST(:sup_reasons AS text[])
+                ) AS u(lid, sa, pa, ba, sup_by, sup_reason)
+                WHERE t.line_id = u.lid
+            """),
+            {"lids": lids, "sas": sas, "pas": pas, "bas": bas, "sup_bys": sup_bys, "sup_reasons": sup_reasons},
+        )
+
+    if _award_brand_lines_table_ready(conn):
+        conn.execute(
+            text("""
+                UPDATE dom_award_brand_lines AS b
+                SET is_stage_active = agg.sa,
+                    is_project_active = agg.pa,
+                    is_budget_active = agg.ba,
+                    updated_at = now()
+                FROM (
+                    SELECT fact_id,
+                           bool_or(is_stage_active) AS sa,
+                           bool_or(is_project_active) AS pa,
+                           bool_or(is_budget_active) AS ba
+                    FROM dom_award_lines
+                    WHERE cluster_id = :cid
+                    GROUP BY fact_id
+                ) AS agg
+                WHERE b.cluster_id = :cid
+                  AND b.fact_id = agg.fact_id
+                  AND (
+                      b.is_stage_active IS DISTINCT FROM agg.sa
+                      OR b.is_project_active IS DISTINCT FROM agg.pa
+                      OR b.is_budget_active IS DISTINCT FROM agg.ba
+                  )
+            """),
+            {"cid": cluster_id},
+        )
+    return len(lids)
+
+
+def sync_award_lines_for_notice(
+    conn: Connection,
+    fact: dict,
+    *,
+    source_id: str,
+    cluster_id: str | None = None,
+    project_id: str | None = None,
+    project_stage: str | None = None,
+    is_content_dup: bool | None = None,
+    published_at_override: datetime | None = None,
+    portal_published_on: object = None,
+    first_observed_at: datetime | None = None,
+    recompute_cluster: bool = True,
+) -> dict:
+    """Materialize dom_award_lines for a single notice fact_id and recompute affected clusters."""
+    if not _award_lines_table_ready(conn):
+        return {"lines_written": 0, "cluster_id": cluster_id, "recomputed_changes": 0}
+
+    fact_id = str(fact["id"])
+    prev_clusters = {
+        str(r[0])
+        for r in conn.execute(
+            text("SELECT DISTINCT cluster_id FROM dom_award_lines WHERE fact_id = :fid"),
+            {"fid": fact_id},
+        ).all()
+        if r[0]
+    }
+
+    eff_cluster_id = cluster_id
+    eff_is_dup = is_content_dup
+    if (eff_cluster_id is None or eff_is_dup is None) and _has_cluster_tables(conn):
+        m_row = conn.execute(
+            text("SELECT cluster_id, is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
+            {"fid": fact_id},
+        ).mappings().one_or_none()
+        if m_row is not None:
+            if eff_cluster_id is None:
+                eff_cluster_id = str(m_row["cluster_id"])
+            if eff_is_dup is None:
+                eff_is_dup = bool(m_row["is_content_dup"])
+
+    eff_project_id = project_id
+    eff_project_stage: str | None = project_stage
+    eff_pub_override = published_at_override
+    if eff_project_id is None or eff_project_stage is None or eff_pub_override is None:
+        cur_row = conn.execute(
+            text("""
+                SELECT project_id, project_stage, published_at, first_observed_at
+                FROM dom_proc_notices_current
+                WHERE fact_id = :fid
+            """),
+            {"fid": fact_id},
+        ).mappings().one_or_none()
+        if cur_row is not None:
+            if eff_project_id is None:
+                eff_project_id = cur_row["project_id"]
+            if eff_project_stage is None:
+                eff_project_stage = cur_row["project_stage"]
+            if eff_pub_override is None and cur_row["published_at"] is not None:
+                eff_pub_override = cur_row["published_at"]
+            if first_observed_at is None and cur_row["first_observed_at"] is not None:
+                first_observed_at = cur_row["first_observed_at"]
+
+    if not eff_cluster_id:
+        eff_cluster_id = eff_project_id or fact_id
+    if eff_is_dup is None:
+        eff_is_dup = False
+
+    lock_cids = sorted(prev_clusters | {eff_cluster_id})
+    _advisory_lock_clusters(conn, lock_cids)
+
+    lines = extract_award_lines(
+        fact,
+        source_id=source_id,
+        cluster_id=eff_cluster_id,
+        project_id=eff_project_id,
+        project_stage=eff_project_stage,
+        is_content_dup=bool(eff_is_dup),
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+        published_at_override=eff_pub_override,
+    )
+
+    conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
+    for row in lines:
+        conn.execute(_INSERT_AWARD_LINE_SQL, row)
+
+    brand_lines_written = 0
+    if _award_brand_lines_table_ready(conn):
+        brand_rows = extract_award_brand_lines(
+            fact,
+            source_id=source_id,
+            cluster_id=eff_cluster_id,
+            project_id=eff_project_id,
+            is_content_dup=bool(eff_is_dup),
+            outcome_rows=lines,
+            portal_published_on=portal_published_on,
+            first_observed_at=first_observed_at,
+            published_at_override=eff_pub_override,
+        )
+        conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
+        for brow in brand_rows:
+            conn.execute(_INSERT_BRAND_LINE_SQL, brow)
+        brand_lines_written = len(brand_rows)
+
+    recomputed = 0
+    if recompute_cluster:
+        for cid in lock_cids:
+            recomputed += recompute_cluster_award_lines(conn, cid)
+
+    return {
+        "lines_written": len(lines),
+        "brand_lines_written": brand_lines_written,
+        "cluster_id": eff_cluster_id,
+        "recomputed_changes": recomputed,
+    }
+
+
+def backfill_award_lines(
+    database,
+    *,
+    batch_size: int = 500,
+    limit: int = 0,
+    fact_ids: Sequence[str] = (),
+    cluster_ids: Sequence[str] = (),
+    only_missing: bool = False,
+    dry_run: bool = False,
+) -> dict:
+    """Stream notices from dom_proc_notices_current + dom_fact_versions in bounded keyset batches."""
+    batch_size = max(1, min(int(batch_size), 500))
+    scanned = 0
+    lines_written = 0
+    brand_lines_written = 0
+    clusters_touched: set[str] = set()
+    clusters_recomputed = 0
+    errors: list[dict] = []
+
+    explicit_fids = [f.strip() for f in fact_ids if f and f.strip()]
+    explicit_cids = [c.strip() for c in cluster_ids if c and c.strip()]
+    if explicit_cids and not explicit_fids:
+        with database.tx() as conn:
+            rows = conn.execute(
+                text("""
+                    SELECT DISTINCT fact_id
+                    FROM dom_project_cluster_members
+                    WHERE cluster_id = ANY(:cids)
+                    ORDER BY fact_id ASC
+                """),
+                {"cids": explicit_cids},
+            ).all()
+            explicit_fids = [str(r[0]) for r in rows]
+
+    cursor = ""
+    offset_explicit = 0
+    while True:
+        if limit and scanned >= limit:
+            break
+        take = min(batch_size, limit - scanned) if limit else batch_size
+
+        with database.tx() as conn:
+            if not _award_lines_table_ready(conn):
+                raise RuntimeError("dom_award_lines table missing (run migration 0010 first)")
+            has_clusters = _has_cluster_tables(conn)
+            join_cluster = (
+                "LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id"
+                if has_clusters
+                else ""
+            )
+            cluster_cols = (
+                "m.cluster_id AS cluster_id, COALESCE(m.is_content_dup, false) AS is_content_dup"
+                if has_clusters
+                else "NULL::text AS cluster_id, false AS is_content_dup"
+            )
+            missing_clause = (
+                "AND NOT EXISTS (SELECT 1 FROM dom_award_lines al WHERE al.fact_id = c.fact_id)"
+                if only_missing
+                else ""
+            )
+
+            if explicit_fids:
+                chunk_fids = explicit_fids[offset_explicit : offset_explicit + take]
+                offset_explicit += len(chunk_fids)
+                if not chunk_fids:
+                    break
+                rows = conn.execute(
+                    text(f"""
+                        SELECT c.fact_id, c.source_id, c.project_id, c.project_stage,
+                               c.published_at, c.first_observed_at,
+                               {cluster_cols},
+                               dv.content
+                        FROM dom_proc_notices_current c
+                        JOIN dom_facts df ON df.id = c.fact_id
+                        JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                        {join_cluster}
+                        WHERE c.fact_id = ANY(:fids)
+                          {missing_clause}
+                        ORDER BY c.fact_id ASC
+                    """),
+                    {"fids": chunk_fids},
+                ).mappings().all()
+            else:
+                rows = conn.execute(
+                    text(f"""
+                        SELECT c.fact_id, c.source_id, c.project_id, c.project_stage,
+                               c.published_at, c.first_observed_at,
+                               {cluster_cols},
+                               dv.content
+                        FROM dom_proc_notices_current c
+                        JOIN dom_facts df ON df.id = c.fact_id
+                        JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                        {join_cluster}
+                        WHERE c.fact_id > :after
+                          {missing_clause}
+                        ORDER BY c.fact_id ASC
+                        LIMIT :limit
+                    """),
+                    {"after": cursor, "limit": take},
+                ).mappings().all()
+
+            if not rows:
+                break
+
+            batch_clusters: set[str] = set()
+            for r in rows:
+                cursor = str(r["fact_id"])
+                scanned += 1
+                try:
+                    with conn.begin_nested():
+                        res = sync_award_lines_for_notice(
+                            conn,
+                            r["content"],
+                            source_id=str(r["source_id"]),
+                            cluster_id=str(r["cluster_id"]) if r["cluster_id"] else None,
+                            project_id=r["project_id"],
+                            project_stage=r["project_stage"],
+                            is_content_dup=bool(r["is_content_dup"]),
+                            published_at_override=r["published_at"],
+                            first_observed_at=r["first_observed_at"],
+                            recompute_cluster=False,
+                        )
+                    lines_written += int(res["lines_written"])
+                    brand_lines_written += int(res.get("brand_lines_written", 0))
+                    if res["cluster_id"]:
+                        batch_clusters.add(str(res["cluster_id"]))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append({"fact_id": str(r["fact_id"]), "error": str(exc)[:200]})
+
+            for cid in sorted(batch_clusters):
+                clusters_touched.add(cid)
+                recompute_cluster_award_lines(conn, cid)
+                clusters_recomputed += 1
+
+            if dry_run:
+                conn.rollback()
+
+    # Summarize final counts (outside rolled-back dry_run, read-only).
+    stage_active = 0
+    project_active = 0
+    budget_active = 0
+    brand_rows_total = 0
+    alloc_breakdown: dict[str, int] = {}
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        if _award_lines_table_ready(conn):
+            summary_row = conn.execute(
+                text("""
+                    SELECT
+                        count(*) FILTER (WHERE is_stage_active) AS sa,
+                        count(*) FILTER (WHERE is_project_active) AS pa,
+                        count(*) FILTER (WHERE is_budget_active) AS ba
+                    FROM dom_award_lines
+                """)
+            ).one()
+            stage_active = int(summary_row[0] or 0)
+            project_active = int(summary_row[1] or 0)
+            budget_active = int(summary_row[2] or 0)
+            for am, cnt in conn.execute(
+                text("SELECT allocation_method, count(*) FROM dom_award_lines GROUP BY allocation_method ORDER BY count(*) DESC")
+            ).all():
+                alloc_breakdown[str(am)] = int(cnt)
+        if _award_brand_lines_table_ready(conn):
+            brand_rows_total = int(conn.execute(text("SELECT count(*) FROM dom_award_brand_lines")).scalar_one() or 0)
+
+    return {
+        "notices_scanned": scanned,
+        "clusters_recomputed": clusters_recomputed,
+        "unique_clusters_touched": len(clusters_touched),
+        "lines_written": lines_written,
+        "brand_lines_written": brand_lines_written,
+        "stage_active_lines": stage_active,
+        "project_active_lines": project_active,
+        "budget_active_lines": budget_active,
+        "brand_lines_total": brand_rows_total,
+        "allocation_breakdown": alloc_breakdown,
+        "errors": errors[:20],
+        "error_count": len(errors),
+        "dry_run": dry_run,
+    }

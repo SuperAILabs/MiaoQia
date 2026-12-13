@@ -740,20 +740,46 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 		if q["kind"] != "notice" || q["domain"] != "INF-PROC" {
 			t.Fatalf("unexpected backfill search query: %+v", q)
 		}
+		buyerQ, _ := q["buyer"].(string)
 		w.Header().Set("Content-Type", "application/json")
+		if buyerQ == "中山大学附属第一医院" {
+			_, _ = w.Write([]byte(`{
+				"hits": [
+					{
+						"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01W18ABACKF122000000000002", "version": "1"},
+						"title": "中山大学附属第一医院核磁采购中标公告",
+						"summary": {
+							"notice_type": "award",
+							"region": "440100",
+							"buyer": "中山大学附属第一医院",
+							"project_id": "pp_01W18ABACKF122000000000002",
+							"winners": ["西门子医疗系统有限公司"],
+							"award_amount_cny": 5200000,
+							"effective_amount_cny": 5200000,
+							"decision_brief": "中标金额520万元",
+							"published_at": "2026-06-02T08:00:00Z"
+						}
+					}
+				]
+			}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{
 			"hits": [
 				{
-					"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01W18ABACKFILL0000000001", "version": "3"},
+					"ref": {"kind": "notice", "domain": "INF-PROC", "id": "ntc_01W18ABACKF122000000000001", "version": "3"},
 					"title": "某人民医院彩超采购招标公告",
-					"region": "440100",
-					"buyer": "广州市第一人民医院",
-					"notice_type": "tender",
-					"project_id": "pp_01W18ABACKFILL00000000001",
-					"winners": [],
-					"budget_cny": 1800000,
-					"decision_brief": "预算180万元",
-					"published_at": "2026-06-01T08:00:00Z"
+					"summary": {
+						"notice_type": "tender",
+						"region": "440100",
+						"buyer": "广州市第一人民医院",
+						"project_id": "pp_01W18ABACKF122000000000001",
+						"winners": [],
+						"budget_cny": 1800000,
+						"effective_amount_cny": 1800000,
+						"decision_brief": "预算180万元",
+						"published_at": "2026-06-01T08:00:00Z"
+					}
 				}
 			]
 		}`))
@@ -800,8 +826,17 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 	if err := json.Unmarshal(hitsRec.Body.Bytes(), &hitPage); err != nil {
 		t.Fatal(err)
 	}
-	if len(hitPage.Hits) != 1 || hitPage.Hits[0].FactID != "ntc_01W18ABACKFILL0000000001" || hitPage.Hits[0].FactVersion != 3 {
+	if len(hitPage.Hits) != 1 || hitPage.Hits[0].FactID != "ntc_01W18ABACKF122000000000001" || hitPage.Hits[0].FactVersion != 3 {
 		t.Fatalf("expected 1 backfilled hit immediately after Create, got %+v", hitPage.Hits)
+	}
+	h0 := hitPage.Hits[0]
+	if !h0.Region.Set || h0.Region.Value != "440100" ||
+		!h0.BuyerName.Set || h0.BuyerName.Value != "广州市第一人民医院" ||
+		!h0.NoticeType.Set || h0.NoticeType.Value != "tender" ||
+		!h0.AmountCny.Set || h0.AmountCny.Value != 1800000 ||
+		!h0.DecisionBrief.Set || h0.DecisionBrief.Value != "预算180万元" ||
+		!h0.ProcurementProjectID.Set || h0.ProcurementProjectID.Value != "pp_01W18ABACKF122000000000001" {
+		t.Fatalf("expected nested PublicHitSummary fields to be hydrated on backfilled hit, got %+v", h0)
 	}
 
 	// 2. Paused watch must NOT call backfiller
@@ -817,16 +852,43 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 		t.Fatalf("expected paused watch not to trigger backfill, calls=%d", calls.Load())
 	}
 
-	// 3. Multi-value singular-only public search filter (buyers len > 1) skips synchronous backfill cleanly
+	// 3a. Bounded multi-value singular-only public search filter (buyers len == 2 <= 5) fans out & deduplicates cleanly
 	rec = doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", map[string]any{
-		"name":  "多采购人跳过回填",
+		"name":  "双采购人扇出回填",
 		"query": map[string]any{"buyers": []string{"广州市第一人民医院", "中山大学附属第一医院"}},
 	})
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create multi-buyer watch failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("create 2-buyer watch failed: %d %s", rec.Code, rec.Body.String())
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("expected multi-value buyers watch to skip backfill instead of weakening to keywords_any, calls=%d", calls.Load())
+	if calls.Load() != 3 {
+		t.Fatalf("expected 2-buyer watch to fan out 2 backfill searches (total calls=3), got calls=%d", calls.Load())
+	}
+	var fanWatch searchcontract.SavedSearchWatch
+	if err := json.Unmarshal(rec.Body.Bytes(), &fanWatch); err != nil {
+		t.Fatal(err)
+	}
+	fanHitsRec := doWatchHTTP(mux, ctx, true, http.MethodGet, "/v1/search/watches/"+fanWatch.ID+"/hits", nil)
+	if fanHitsRec.Code != http.StatusOK {
+		t.Fatalf("list fanout hits failed: %d %s", fanHitsRec.Code, fanHitsRec.Body.String())
+	}
+	var fanHitsPage searchcontract.SavedSearchWatchHitPage
+	if err := json.Unmarshal(fanHitsRec.Body.Bytes(), &fanHitsPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(fanHitsPage.Hits) != 2 || fanHitsPage.Hits[0].FactID != "ntc_01W18ABACKF122000000000002" {
+		t.Fatalf("expected 2 deduped fanout hits sorted published_desc, got %+v", fanHitsPage.Hits)
+	}
+
+	// 3b. Over-cap multi-value singular-only public search filter (buyers len == 6 > 5) skips synchronous backfill cleanly
+	rec = doWatchHTTP(mux, ctx, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "超限采购人跳过回填",
+		"query": map[string]any{"buyers": []string{"A", "B", "C", "D", "E", "F"}},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create 6-buyer watch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 6-buyer watch (>5) to skip backfill, calls=%d", calls.Load())
 	}
 
 	// 4. Slow/failing backfill must fail-open and still return 201 Created

@@ -90,6 +90,7 @@ class Materializer:
                                  source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal)
             if full is not None:
                 if revision.pack_id == "INF-PROC":
+                    from .award_lines import sync_award_lines_for_notice
                     from .clusters import cluster_notice
                     from .projects import aggregate_notice
 
@@ -102,6 +103,12 @@ class Materializer:
                         ).scalar_one_or_none()
                         if pid:
                             cluster_notice(conn, full, source_id=revision.source_id, project_id=pid)
+                    sync_award_lines_for_notice(
+                        conn,
+                        full,
+                        source_id=revision.source_id,
+                        portal_published_on=getattr(revision, "published_on", None),
+                    )
                 published.append(full)
         return published
 

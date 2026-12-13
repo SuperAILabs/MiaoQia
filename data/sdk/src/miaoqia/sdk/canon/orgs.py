@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import re
 
 from .bundle import load_bundle
 
 MAX_ORG_NAME_BYTES = 1024
+_USCC_KEY_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+_CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def _is_cjk(ch: str) -> bool:
@@ -396,6 +399,29 @@ def org_match_key(raw: str | None) -> str:
     """Return canonical lowercase match key for organization equality across services."""
     cleaned = clean_org_name(raw)
     return cleaned.lower() if cleaned else ""
+
+
+def org_profile_key(name_raw: str | None, uscc: str | None = None) -> str | None:
+    """Derive deterministic entity-graph profile_key ('uscc:...' or 'name:...'), or None if invalid/junk."""
+    if isinstance(uscc, str):
+        clean_u = uscc.strip().upper()
+        if clean_u and _USCC_KEY_RE.fullmatch(clean_u):
+            return f"uscc:{clean_u}"
+    cleaned = clean_org_name(name_raw)
+    if not cleaned or is_junk_org(cleaned) or is_bare_generic_org_suffix(cleaned):
+        return None
+    norm = strip_cjk_inner_spaces(to_halfwidth_ascii(cleaned))
+    if not norm or len(norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+        return None
+    return f"name:{norm}"
+
+
+def public_org_id_for(profile_key: str) -> str:
+    """Deterministically derive an org_ ULID-shaped ID from a profile_key (bit-for-bit parity with ent 0004)."""
+    if not isinstance(profile_key, str) or not profile_key:
+        raise ValueError("profile_key must be non-empty")
+    digest = hashlib.sha256(f"miaoqia:org_profile:v1:{profile_key}".encode("utf-8")).digest()
+    return "org_" + "".join(_CROCKFORD32[b & 31] for b in digest[:26])
 
 
 def _split_clean_part(raw: str) -> str:

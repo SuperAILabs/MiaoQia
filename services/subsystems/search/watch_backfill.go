@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ const (
 	defaultWatchBackfillTimeout  = 1500 * time.Millisecond
 	defaultWatchBackfillWindow   = 30 * 24 * time.Hour
 	defaultWatchBackfillPageSize = 50
+	maxWatchBackfillFanout       = 5
 	maxWatchBackfillRespBytes    = 4 << 20
 )
 
@@ -150,14 +152,54 @@ func newHTTPWatchBackfiller(searchEndpoint string, client *http.Client, log *slo
 	}
 }
 
-func hasMultiSingularOnlyPublicFilter(q savedWatchQuery) bool {
-	return len(q.Buyers) > 1 ||
-		len(q.Winners) > 1 ||
-		len(q.Brands) > 1 ||
-		len(q.Candidates) > 1 ||
-		len(q.Agencies) > 1 ||
-		len(q.ProjectOwners) > 1 ||
-		len(q.SingleSourceSuppliers) > 1
+func expandWatchBackfillQueries(q savedWatchQuery) ([]savedWatchQuery, bool) {
+	fanout := 1
+	dims := [][]string{
+		q.Buyers,
+		q.Winners,
+		q.Brands,
+		q.Candidates,
+		q.Agencies,
+		q.ProjectOwners,
+		q.SingleSourceSuppliers,
+	}
+	for _, d := range dims {
+		if len(d) > 1 {
+			if fanout > maxWatchBackfillFanout/len(d) {
+				return nil, false
+			}
+			fanout *= len(d)
+		}
+	}
+	if fanout > maxWatchBackfillFanout {
+		return nil, false
+	}
+	if fanout == 1 {
+		return []savedWatchQuery{q}, true
+	}
+	variants := []savedWatchQuery{q}
+	expand := func(vals []string, assign func(*savedWatchQuery, string)) {
+		if len(vals) <= 1 {
+			return
+		}
+		next := make([]savedWatchQuery, 0, len(variants)*len(vals))
+		for _, base := range variants {
+			for _, v := range vals {
+				c := base
+				assign(&c, v)
+				next = append(next, c)
+			}
+		}
+		variants = next
+	}
+	expand(q.Buyers, func(c *savedWatchQuery, v string) { c.Buyers = []string{v} })
+	expand(q.Winners, func(c *savedWatchQuery, v string) { c.Winners = []string{v} })
+	expand(q.Brands, func(c *savedWatchQuery, v string) { c.Brands = []string{v} })
+	expand(q.Candidates, func(c *savedWatchQuery, v string) { c.Candidates = []string{v} })
+	expand(q.Agencies, func(c *savedWatchQuery, v string) { c.Agencies = []string{v} })
+	expand(q.ProjectOwners, func(c *savedWatchQuery, v string) { c.ProjectOwners = []string{v} })
+	expand(q.SingleSourceSuppliers, func(c *savedWatchQuery, v string) { c.SingleSourceSuppliers = []string{v} })
+	return variants, true
 }
 
 func buildPublicSearchPayloadForWatch(q savedWatchQuery, now time.Time) map[string]any {
@@ -320,6 +362,20 @@ func buildPublicSearchPayloadForWatch(q savedWatchQuery, now time.Time) map[stri
 	}
 }
 
+type publicSearchWireSummary struct {
+	NoticeType         string   `json:"notice_type"`
+	Region             string   `json:"region"`
+	ProjectID          string   `json:"project_id"`
+	PublishedAt        string   `json:"published_at"`
+	BudgetCNY          *float64 `json:"budget_cny"`
+	MaxPriceCNY        *float64 `json:"max_price_cny"`
+	AwardAmount        *float64 `json:"award_amount_cny"`
+	EffectiveAmountCNY *float64 `json:"effective_amount_cny"`
+	Buyer              string   `json:"buyer"`
+	Winners            []string `json:"winners"`
+	DecisionBrief      string   `json:"decision_brief"`
+}
+
 type publicSearchWireResponse struct {
 	Hits []struct {
 		Ref struct {
@@ -328,18 +384,8 @@ type publicSearchWireResponse struct {
 			ID      string `json:"id"`
 			Version string `json:"version"`
 		} `json:"ref"`
-		Title         string   `json:"title"`
-		Region        string   `json:"region"`
-		Buyer         string   `json:"buyer"`
-		NoticeType    string   `json:"notice_type"`
-		ProjectID     string   `json:"project_id"`
-		Winners       []string `json:"winners"`
-		AmountCNY     *float64 `json:"amount_cny"`
-		BudgetCNY     *float64 `json:"budget_cny"`
-		AwardAmount   *float64 `json:"award_amount_cny"`
-		MaxPriceCNY   *float64 `json:"max_price_cny"`
-		DecisionBrief string   `json:"decision_brief"`
-		PublishedAt   string   `json:"published_at"`
+		Title   string                   `json:"title"`
+		Summary *publicSearchWireSummary `json:"summary"`
 	} `json:"hits"`
 }
 
@@ -358,22 +404,61 @@ func (b *httpWatchBackfiller) Backfill(ctx context.Context, q savedWatchQuery) (
 	if b == nil || b.searchURL == "" {
 		return nil, nil
 	}
-	if hasMultiSingularOnlyPublicFilter(q) {
+	variants, ok := expandWatchBackfillQueries(q)
+	if !ok {
 		return nil, nil
 	}
 	authz := watchBackfillAuthFromContext(ctx)
 	if authz == "" {
 		return nil, errors.New("search: watch backfill skipped without caller bearer token")
 	}
-	timeout := b.timeout
-	if timeout <= 0 {
-		timeout = defaultWatchBackfillTimeout
-	}
 	now := time.Now
 	if b.now != nil {
 		now = b.now
 	}
-	payload := buildPublicSearchPayloadForWatch(q, now())
+	ts := now()
+	var merged []WatchBackfillHit
+	seen := make(map[string]struct{}, defaultWatchBackfillPageSize)
+	for _, vq := range variants {
+		batch, err := b.backfillSingle(ctx, authz, vq, ts)
+		if err != nil {
+			if len(variants) == 1 || len(merged) == 0 {
+				return nil, err
+			}
+			continue
+		}
+		for _, h := range batch {
+			if _, dup := seen[h.FactID]; dup {
+				continue
+			}
+			seen[h.FactID] = struct{}{}
+			merged = append(merged, h)
+		}
+	}
+	if len(variants) > 1 && len(merged) > 1 {
+		sort.SliceStable(merged, func(i, j int) bool {
+			ti, tj := merged[i].PublishedAt, merged[j].PublishedAt
+			if ti != nil && tj != nil && !ti.Equal(*tj) {
+				return ti.After(*tj)
+			}
+			if (ti != nil) != (tj != nil) {
+				return ti != nil
+			}
+			return merged[i].FactID < merged[j].FactID
+		})
+	}
+	if len(merged) > defaultWatchBackfillPageSize {
+		merged = merged[:defaultWatchBackfillPageSize]
+	}
+	return merged, nil
+}
+
+func (b *httpWatchBackfiller) backfillSingle(ctx context.Context, authz string, q savedWatchQuery, now time.Time) ([]WatchBackfillHit, error) {
+	timeout := b.timeout
+	if timeout <= 0 {
+		timeout = defaultWatchBackfillTimeout
+	}
+	payload := buildPublicSearchPayloadForWatch(q, now)
 	rawReq, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -421,8 +506,13 @@ func (b *httpWatchBackfiller) Backfill(ctx context.Context, q savedWatchQuery) (
 		}
 		seen[factID] = struct{}{}
 
+		var summary publicSearchWireSummary
+		if item.Summary != nil {
+			summary = *item.Summary
+		}
+
 		factType := ""
-		switch strings.TrimSpace(item.NoticeType) {
+		switch strings.TrimSpace(summary.NoticeType) {
 		case "award", "candidate", "termination":
 			factType = "tendering.bid_result"
 		case "contract", "acceptance":
@@ -431,24 +521,20 @@ func (b *httpWatchBackfiller) Backfill(ctx context.Context, q savedWatchQuery) (
 			factType = "tendering.notice"
 		}
 		winner := ""
-		if len(item.Winners) > 0 {
-			winner = truncateRunes(strings.TrimSpace(item.Winners[0]), 512)
+		if len(summary.Winners) > 0 {
+			winner = truncateRunes(strings.TrimSpace(summary.Winners[0]), 512)
 		}
-		amt := floatPtrToWatchAmountCNY(item.AmountCNY)
-		if amt == nil {
-			amt = floatPtrToWatchAmountCNY(item.AwardAmount)
-		}
-		if amt == nil {
-			amt = floatPtrToWatchAmountCNY(item.BudgetCNY)
-		}
-		if amt == nil {
-			amt = floatPtrToWatchAmountCNY(item.MaxPriceCNY)
+		var amt *int64
+		for _, candidate := range []*float64{summary.EffectiveAmountCNY, summary.AwardAmount, summary.BudgetCNY, summary.MaxPriceCNY} {
+			if amt = floatPtrToWatchAmountCNY(candidate); amt != nil {
+				break
+			}
 		}
 		var pubAt *time.Time
-		if t, ok := parseWatchTime(item.PublishedAt); ok {
+		if t, ok := parseWatchTime(summary.PublishedAt); ok {
 			pubAt = &t
 		}
-		ppID := strings.TrimSpace(item.ProjectID)
+		ppID := strings.TrimSpace(summary.ProjectID)
 		if !ppIDPattern.MatchString(ppID) {
 			ppID = ""
 		}
@@ -456,13 +542,13 @@ func (b *httpWatchBackfiller) Backfill(ctx context.Context, q savedWatchQuery) (
 			FactID:               factID,
 			FactVersion:          ver,
 			FactType:             factType,
-			NoticeType:           truncateRunes(strings.TrimSpace(item.NoticeType), 64),
+			NoticeType:           truncateRunes(strings.TrimSpace(summary.NoticeType), 64),
 			Title:                truncateRunes(strings.TrimSpace(item.Title), 512),
-			Region:               truncateRunes(strings.TrimSpace(item.Region), 64),
-			BuyerName:            truncateRunes(strings.TrimSpace(item.Buyer), 512),
+			Region:               truncateRunes(strings.TrimSpace(summary.Region), 64),
+			BuyerName:            truncateRunes(strings.TrimSpace(summary.Buyer), 512),
 			WinnerName:           winner,
 			AmountCNY:            amt,
-			DecisionBrief:        truncateRunes(strings.TrimSpace(item.DecisionBrief), 1536),
+			DecisionBrief:        truncateRunes(strings.TrimSpace(summary.DecisionBrief), 1536),
 			ProcurementProjectID: ppID,
 			PublishedAt:          pubAt,
 		})

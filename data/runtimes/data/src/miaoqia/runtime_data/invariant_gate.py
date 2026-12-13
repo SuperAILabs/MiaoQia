@@ -170,6 +170,89 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
                     if len(orphan_rev_evs) < 20:
                         orphan_rev_evs.append(missing)
 
+    orphan_award_line_evs: list[str] = []
+    award_lines_scanned = 0
+    award_brand_lines_scanned = 0
+    with dom_db.tx() as dom_conn:
+        dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+        has_al = _safe_table_exists(dom_conn, "public.dom_award_lines")
+        has_abl = _safe_table_exists(dom_conn, "public.dom_award_brand_lines")
+    if has_al:
+        al_cursor = ""
+        while True:
+            with dom_db.tx() as dom_conn:
+                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                al_rows = dom_conn.execute(
+                    text("""
+                        SELECT line_id, winner_evidence_ref, amount_evidence_ref, brand_evidence_ref
+                        FROM dom_award_lines
+                        WHERE line_id > :after
+                        ORDER BY line_id ASC
+                        LIMIT :limit
+                    """),
+                    {"after": al_cursor, "limit": batch_size},
+                ).all()
+            if not al_rows:
+                break
+            al_evs: set[str] = set()
+            for lid, w_ev, a_ev, b_ev in al_rows:
+                al_cursor = str(lid)
+                award_lines_scanned += 1
+                for ev in (w_ev, a_ev, b_ev):
+                    if isinstance(ev, str) and ev:
+                        al_evs.add(ev)
+            if al_evs:
+                ev_refs_checked += len(al_evs)
+                with evd_db.tx() as evd_conn:
+                    evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+                    found_al = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                            {"ids": sorted(al_evs)},
+                        ).all()
+                    }
+                    for missing in sorted(al_evs - found_al):
+                        if len(orphan_award_line_evs) < 20:
+                            orphan_award_line_evs.append(missing)
+    if has_abl:
+        abl_cursor = ""
+        while True:
+            with dom_db.tx() as dom_conn:
+                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+                abl_rows = dom_conn.execute(
+                    text("""
+                        SELECT line_id, brand_evidence_ref
+                        FROM dom_award_brand_lines
+                        WHERE line_id > :after
+                        ORDER BY line_id ASC
+                        LIMIT :limit
+                    """),
+                    {"after": abl_cursor, "limit": batch_size},
+                ).all()
+            if not abl_rows:
+                break
+            abl_evs: set[str] = set()
+            for lid, b_ev in abl_rows:
+                abl_cursor = str(lid)
+                award_brand_lines_scanned += 1
+                if isinstance(b_ev, str) and b_ev:
+                    abl_evs.add(b_ev)
+            if abl_evs:
+                ev_refs_checked += len(abl_evs)
+                with evd_db.tx() as evd_conn:
+                    evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+                    found_abl = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                            {"ids": sorted(abl_evs)},
+                        ).all()
+                    }
+                    for missing in sorted(abl_evs - found_abl):
+                        if len(orphan_award_line_evs) < 20:
+                            orphan_award_line_evs.append(missing)
+
     with evd_db.tx() as evd_conn:
         evd_conn.execute(text("SET TRANSACTION READ ONLY"))
         total_live, with_url = evd_conn.execute(
@@ -182,6 +265,7 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         and not orphan_snapshots
         and not orphan_revisions
         and not orphan_rev_evs
+        and not orphan_award_line_evs
     )
     return {
         "id": "INV-01",
@@ -189,9 +273,12 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         "status": "PASS" if passed else "FAIL",
         "metrics": {
             "dom_notices_scanned": notices_scanned,
+            "award_lines_scanned": award_lines_scanned,
+            "award_brand_lines_scanned": award_brand_lines_scanned,
             "evd_revisions_scanned": rev_scanned,
             "ev_refs_checked": ev_refs_checked,
             "orphan_dom_ev_count": len(orphan_ev_refs),
+            "orphan_award_line_ev_count": len(orphan_award_line_evs),
             "orphan_snapshot_count": len(orphan_snapshots),
             "orphan_revision_count": len(orphan_revisions),
             "orphan_evd_revision_ev_count": len(orphan_rev_evs),
@@ -200,6 +287,7 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         },
         "samples": {
             "orphan_ev_refs": orphan_ev_refs,
+            "orphan_award_line_evs": orphan_award_line_evs,
             "orphan_snapshots": orphan_snapshots,
             "orphan_revisions": orphan_revisions,
             "orphan_evd_rev_evs": orphan_rev_evs,
@@ -1516,6 +1604,42 @@ def check_inv07_parity_replay_and_smoke(
                     ssl_context=gateway_ssl,
                 )
 
+    award_lines_active_notices: int | None = None
+    award_lines_orphan_clusters: int | None = None
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        if _safe_table_exists(conn, "public.dom_award_lines"):
+            total_al = int(conn.execute(text("SELECT count(*) FROM dom_award_lines")).scalar_one() or 0)
+            if total_al > 0:
+                al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
+                al_row = conn.execute(
+                    text(f"""
+                        WITH active_al AS (
+                            SELECT fact_id, cluster_id, is_content_dup, is_project_active
+                            FROM dom_award_lines al
+                            WHERE {al_filt}
+                        ),
+                        orphan_cl AS (
+                            SELECT cluster_id
+                            FROM active_al
+                            GROUP BY cluster_id
+                            HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
+                        )
+                        SELECT
+                            (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS active_ntc,
+                            (SELECT count(*) FROM orphan_cl)::bigint AS orphan_cl
+                    """),
+                    al_params,
+                ).one()
+                award_lines_active_notices = int(al_row[0] or 0)
+                award_lines_orphan_clusters = int(al_row[1] or 0)
+                if award_lines_active_notices != pg_active_count:
+                    failures.append(
+                        f"dom_award_lines active notices ({award_lines_active_notices}) != pg_active ({pg_active_count})"
+                    )
+                if award_lines_orphan_clusters > 0:
+                    failures.append(f"dom_award_lines orphan_clusters={award_lines_orphan_clusters}")
+
     return {
         "id": "INV-07",
         "severity": "P0" if failures else "P1",
@@ -1525,6 +1649,8 @@ def check_inv07_parity_replay_and_smoke(
             "pg_effective_content_dups": pg_effective_content_dups,
             "pg_deduped_notices": pg_deduped_count,
             "pg_stage_deduped_notices": pg_stage_deduped_count,
+            "award_lines_active_notices": award_lines_active_notices,
+            "award_lines_orphan_clusters": award_lines_orphan_clusters,
             "opensearch_active_notices": os_active_count,
             "opensearch_stage_rep_notices": os_stage_rep_count,
             "gateway_active_notices": gw_active_count,

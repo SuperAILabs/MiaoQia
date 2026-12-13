@@ -19,8 +19,10 @@ from pathlib import Path
 import random
 import re
 import secrets
+import ssl
 import sys
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy import text
 import yaml
@@ -30,18 +32,21 @@ from miaoqia.evidence.application.pipeline import Artifact, Attachment, Pipeline
 from miaoqia.evidence.extensions import packs as evd_packs
 from miaoqia.kernel import ids, reqctx
 from miaoqia.sdk import Document
-from miaoqia.sdk.canon import normalize_procurement_category
+from miaoqia.sdk.canon import is_junk_org, normalize_procurement_category
 from miaoqia.sdk.corpus import _load_document
 
 from .quality_common import (
     NAV_TITLE_RE,
+    build_ssl_context,
     check_brand_list_hygiene,
     check_org_list_hygiene,
     collect_ev_refs,
+    http_json,
     is_junk_procurement_org,
     load_source_catalog_sets,
     open_pg_database,
     peak_rss_mb,
+    resolve_bearer,
 )
 
 FIXED_SEED = 20261209
@@ -535,6 +540,289 @@ def run_db_benchmark(
             evd_db.close()
 
 
+def run_cross_object_invariants(
+    dom_dsn: str,
+    *,
+    packs_dir: str | Path = "packs",
+    acq_dsn: str | None = None,
+    gateway_url: str | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
+    bearer: str | None = None,
+    strict_org_parity: bool = False,
+) -> dict[str, Any]:
+    """Run cross-notice, cross-project, and cross-endpoint invariants over PG and optional Gateway."""
+    acq_db = open_pg_database(acq_dsn) if acq_dsn else None
+    dom_db = open_pg_database(dom_dsn)
+    try:
+        excluded: set[str] = set()
+        if packs_dir is not None and Path(packs_dir).exists():
+            _active, staged = load_source_catalog_sets(packs_dir)
+            excluded.update(staged)
+        if acq_db is not None:
+            with reqctx.use(reqctx.service("mq-golden-bench")), acq_db.tx() as aconn:
+                aconn.execute(text("SET TRANSACTION READ ONLY"))
+                has_state = bool(
+                    aconn.execute(text("SELECT to_regclass('acq_rights.public_source_state') IS NOT NULL")).scalar_one()
+                )
+                if has_state:
+                    excluded.update(
+                        r[0]
+                        for r in aconn.execute(
+                            text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                        ).all()
+                    )
+        filt = "c.source_id <> ALL(:excluded)" if excluded else "true"
+        al_filt = "al.source_id <> ALL(:excluded)" if excluded else "true"
+        params = {"excluded": sorted(excluded)} if excluded else {}
+
+        checks: dict[str, dict[str, Any]] = {}
+        with reqctx.use(reqctx.service("mq-golden-bench")), dom_db.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            has_al = conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
+            has_cl = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+            al_count = int(conn.execute(text("SELECT count(*) FROM dom_award_lines")).scalar_one() or 0) if has_al else 0
+
+            # 1. award_lines_coverage
+            if not has_al or al_count == 0:
+                checks["award_lines_coverage"] = {"status": "SKIP", "reason": "dom_award_lines empty"}
+            else:
+                cov = conn.execute(
+                    text(f"""
+                        WITH active_ntc AS (
+                            SELECT c.fact_id FROM dom_proc_notices_current c WHERE {filt}
+                        ),
+                        missing_ntc AS (
+                            SELECT a.fact_id
+                            FROM active_ntc a
+                            LEFT JOIN dom_award_lines al ON al.fact_id = a.fact_id
+                            WHERE al.fact_id IS NULL
+                        ),
+                        dead_clusters AS (
+                            SELECT cluster_id
+                            FROM dom_award_lines al
+                            WHERE {al_filt}
+                            GROUP BY cluster_id
+                            HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
+                        )
+                        SELECT
+                            (SELECT count(*) FROM active_ntc) AS total_ntc,
+                            (SELECT count(*) FROM missing_ntc) AS missing_cnt,
+                            (SELECT count(*) FROM dead_clusters) AS dead_cl_cnt
+                    """),
+                    params,
+                ).mappings().one()
+                ok_cov = int(cov["missing_cnt"]) == 0 and int(cov["dead_cl_cnt"]) == 0
+                checks["award_lines_coverage"] = {
+                    "status": "PASS" if ok_cov else "FAIL",
+                    "total_active_notices": int(cov["total_ntc"]),
+                    "missing_notices": int(cov["missing_cnt"]),
+                    "clusters_without_project_active_line": int(cov["dead_cl_cnt"]),
+                }
+
+            # 2. multi_lot_mega_project_parity
+            if not has_al or al_count == 0:
+                checks["multi_lot_mega_project_parity"] = {"status": "SKIP", "reason": "dom_award_lines empty"}
+            else:
+                multi = conn.execute(
+                    text(f"""
+                        WITH multi_cl AS (
+                            SELECT cluster_id
+                            FROM dom_award_lines al
+                            WHERE {al_filt}
+                              AND is_project_active
+                              AND stage IN ('award', 'contract')
+                              AND pro_rata_amount_cny IS NOT NULL
+                            GROUP BY cluster_id
+                            HAVING count(DISTINCT lot_key_norm) >= 2
+                        ),
+                        solo_bad AS (
+                            SELECT count(*) AS cnt
+                            FROM dom_award_lines al
+                            WHERE {al_filt}
+                              AND is_project_active
+                              AND stage IN ('award', 'contract')
+                              AND allocation_method = 'lot_total'
+                              AND lot_amount_cny IS NOT NULL
+                              AND abs(COALESCE(pro_rata_amount_cny, 0) - lot_amount_cny) > 0.01
+                        ),
+                        cons_bad AS (
+                            SELECT count(*) AS cnt FROM (
+                                SELECT al.cluster_id, al.lot_key_norm
+                                FROM dom_award_lines al
+                                WHERE {al_filt}
+                                  AND al.is_project_active
+                                  AND al.stage IN ('award', 'contract')
+                                  AND al.allocation_method = 'consortium_pro_rata'
+                                  AND COALESCE(al.full_lot_award_cny, al.lot_amount_cny) IS NOT NULL
+                                GROUP BY al.cluster_id, al.lot_key_norm, al.fact_id, al.consortium_size
+                                HAVING count(*) = al.consortium_size
+                                   AND count(DISTINCT COALESCE(al.full_lot_award_cny, al.lot_amount_cny)) = 1
+                                   AND abs(sum(al.pro_rata_amount_cny) - max(COALESCE(al.full_lot_award_cny, al.lot_amount_cny))) > 0.05
+                            ) s
+                        ),
+                        budget_dup_bad AS (
+                            SELECT count(*) AS cnt FROM (
+                                SELECT al.fact_id
+                                FROM dom_award_lines al
+                                WHERE {al_filt}
+                                  AND al.budget_cny IS NOT NULL
+                                  AND NOT al.is_lead
+                                GROUP BY al.fact_id
+                            ) b
+                        )
+                        SELECT
+                            (SELECT count(*) FROM multi_cl) AS multi_lot_clusters,
+                            ((SELECT cnt FROM solo_bad) + (SELECT cnt FROM cons_bad)) AS mismatch_lots,
+                            (SELECT cnt FROM budget_dup_bad) AS budget_dup_facts
+                    """),
+                    params,
+                ).mappings().one()
+                ok_multi = int(multi["mismatch_lots"]) == 0 and int(multi["budget_dup_facts"]) == 0
+                checks["multi_lot_mega_project_parity"] = {
+                    "status": "PASS" if ok_multi else "FAIL",
+                    "multi_lot_award_clusters": int(multi["multi_lot_clusters"]),
+                    "pro_rata_mismatch_count": int(multi["mismatch_lots"]),
+                    "budget_cartesian_dup_facts": int(multi["budget_dup_facts"]),
+                }
+
+            # 3. notice_boundary_hygiene
+            if not has_al or al_count == 0:
+                checks["notice_boundary_hygiene"] = {"status": "SKIP", "reason": "dom_award_lines empty"}
+            else:
+                names = conn.execute(
+                    text(f"""
+                        SELECT DISTINCT winner_name
+                        FROM dom_award_lines al
+                        WHERE {al_filt}
+                          AND winner_name IS NOT NULL
+                        LIMIT 20000
+                    """),
+                    params,
+                ).scalars().all()
+                bad_winners = [n for n in names if not isinstance(n, str) or is_junk_org(n) or is_junk_procurement_org(n)]
+                checks["notice_boundary_hygiene"] = {
+                    "status": "PASS" if not bad_winners else "FAIL",
+                    "distinct_winners_checked": len(names),
+                    "bad_winner_count": len(bad_winners),
+                    "bad_samples": bad_winners[:10],
+                }
+
+            # 4. cross_source_he_code_unification
+            if not has_cl:
+                checks["cross_source_he_code_unification"] = {"status": "SKIP", "reason": "cluster tables absent"}
+            else:
+                he_splits = conn.execute(
+                    text(f"""
+                        SELECT count(*) FROM (
+                            SELECT k.code_norm, k.buyer_equiv_key, k.scope
+                            FROM dom_notice_canonical_keys k
+                            JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
+                            JOIN dom_proc_notices_current c ON c.fact_id = k.fact_id
+                            WHERE {filt}
+                              AND k.code_high_entropy = true
+                              AND k.code_norm IS NOT NULL
+                              AND k.buyer_equiv_key IS NOT NULL
+                              AND k.is_content_dup = false
+                            GROUP BY k.code_norm, k.buyer_equiv_key, k.scope, COALESCE(k.subproject_token, '')
+                            HAVING count(DISTINCT m.cluster_id) > 1
+                        ) s
+                    """),
+                    params,
+                ).scalar_one()
+                checks["cross_source_he_code_unification"] = {
+                    "status": "PASS" if int(he_splits) == 0 else "FAIL",
+                    "split_count": int(he_splits),
+                }
+
+        # 5. gateway_org_and_analytics_parity
+        if not (gateway_url and bearer):
+            checks["gateway_org_and_analytics_parity"] = {"status": "SKIP", "reason": "no gateway credentials"}
+        else:
+            headers = {"Authorization": f"Bearer {bearer}"}
+            gw_failures: list[str] = []
+            mode_summary: dict[str, list[int]] = {}
+            for dm in ("auto", "stage", "project", "raw"):
+                st, body = http_json(
+                    "POST",
+                    f"{gateway_url.rstrip('/')}/v1/search/analytics",
+                    payload={"query": {"kind": "notice"}, "dedup_mode": dm, "top_n": 5},
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
+                if st != 200 or not isinstance(body, dict):
+                    gw_failures.append(f"analytics({dm}) HTTP {st}")
+                else:
+                    ntc = int(body.get("total_notices") or 0)
+                    proj = int(body.get("total_projects") or 0)
+                    mode_summary[dm] = [ntc, proj]
+                    if proj > ntc:
+                        gw_failures.append(f"analytics({dm}) projects {proj} > notices {ntc}")
+            org_checked: list[dict[str, Any]] = []
+            for q in ("华为", "新华三", "中移建设", "中建三局", "四川路桥", "深圳迈瑞"):
+                st_lk, lk_body = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/organizations/lookup?q={quote(q)}&limit=5",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
+                if st_lk != 200 or not isinstance(lk_body, dict) or not (lk_body.get("items") or []):
+                    gw_failures.append(f"lookup({q}) HTTP {st_lk} empty")
+                    continue
+                top = lk_body["items"][0]
+                oid = str(top["org_id"])
+                lk_aw = int(top.get("award_count") or 0)
+                st_st, sta = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/objects/{oid}/sections/statistics",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
+                st_wh, wh = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/objects/{oid}/sections/won_history?limit=20",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
+                if st_st != 200 or st_wh != 200 or not isinstance(sta, dict) or not isinstance(wh, dict):
+                    gw_failures.append(f"sections({q}) HTTP {st_st}/{st_wh}")
+                    continue
+                stats_items = sta.get("items")
+                stats_obj = (
+                    sta.get("statistics")
+                    or (stats_items[0] if isinstance(stats_items, list) and stats_items and isinstance(stats_items[0], dict) else {})
+                )
+                st_aw = int(stats_obj.get("award_count") or 0)
+                wh_len = len(wh.get("items") or [])
+                wh_more = bool(wh.get("has_more") or wh.get("next_cursor"))
+                drift = lk_aw - st_aw
+                if not wh_more and st_aw != wh_len:
+                    gw_failures.append(f"org_stats_won_mismatch({q}): st={st_aw} wh={wh_len} more={wh_more}")
+                if strict_org_parity and (lk_aw != st_aw or (not wh_more and lk_aw != wh_len)):
+                    gw_failures.append(f"org_reconcile({q}): lk={lk_aw} st={st_aw} wh={wh_len} more={wh_more}")
+                org_checked.append({
+                    "query": q,
+                    "org_id": oid,
+                    "lookup": lk_aw,
+                    "statistics": st_aw,
+                    "won_len": wh_len,
+                    "has_more": wh_more,
+                    "lookup_stats_drift": drift,
+                })
+            checks["gateway_org_and_analytics_parity"] = {
+                "status": "PASS" if not gw_failures else "FAIL",
+                "analytics_modes": mode_summary,
+                "orgs": org_checked,
+                "failures": gw_failures,
+            }
+
+        verdict = "FAIL" if any(c["status"] == "FAIL" for c in checks.values()) else "PASS"
+        return {"verdict": verdict, "checks": checks}
+    finally:
+        dom_db.close()
+        if acq_db is not None:
+            acq_db.close()
+
+
 def run_corpus_benchmark(
     *,
     corpus_dir: Path,
@@ -667,6 +955,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-regression", type=float, default=0.5)
     ap.add_argument("--min-score", type=float, help="Minimum composite score (0..100)")
     ap.add_argument("--require-clusters", action="store_true")
+    ap.add_argument("--gateway-url", default=os.environ.get("MIAOQIA_GATEWAY_URL"))
+    ap.add_argument("--gateway-ca", default=os.environ.get("MIAOQIA_GATEWAY_CA"))
+    ap.add_argument("--bearer-token", default=os.environ.get("MIAOQIA_GATEWAY_BEARER"))
+    ap.add_argument("--bearer-file")
+    ap.add_argument("--strict-org-parity", action="store_true")
     ap.add_argument("--out", type=Path, help="Write JSON scorecard to PATH")
     args = ap.parse_args(argv)
 
@@ -710,6 +1003,17 @@ def main(argv: list[str] | None = None) -> int:
                 exclude_ids=exclude_ids,
                 require_clusters=args.require_clusters,
             )
+            bearer = resolve_bearer(args.bearer_token, args.bearer_file)
+            gw_ssl = build_ssl_context(cafile=args.gateway_ca) if (args.gateway_url and args.gateway_ca) else None
+            card["cross_object_invariants"] = run_cross_object_invariants(
+                args.dom_dsn,
+                packs_dir=args.packs,
+                acq_dsn=args.acq_dsn,
+                gateway_url=args.gateway_url,
+                gateway_ssl=gw_ssl,
+                bearer=bearer,
+                strict_org_parity=args.strict_org_parity,
+            )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-golden-bench failed: {exc}", file=sys.stderr)
         return 2
@@ -736,6 +1040,7 @@ def main(argv: list[str] | None = None) -> int:
         card["sample_size"] == 0
         or card["axis_scores"].get("temporal_valid", 0.0) < 1.0
         or card["axis_scores"].get("evidence_valid", 0.0) < 1.0
+        or (card.get("cross_object_invariants") or {}).get("verdict") == "FAIL"
     )
     score_failed = args.min_score is not None and card["composite_score"] < args.min_score
     card["verdict"] = "FAIL" if (p0_failed or regression_failed or score_failed) else "PASS"

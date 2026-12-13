@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import random
+import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -14,7 +16,7 @@ import pytest
 
 from miaoqia import domain_intelligence, evidence
 from miaoqia.kernel import db, ids
-from miaoqia.runtime_data.golden_bench import main as cli_main
+from miaoqia.runtime_data.golden_bench import main as cli_main, run_cross_object_invariants
 
 REPO = Path(__file__).resolve().parents[4]
 PACKS_DIR = REPO / "packs"
@@ -245,3 +247,86 @@ def test_golden_bench_excludes_staged_sources(bench_dbs, tmp_path):
     assert card["sample_size"] == 24
     assert set(card["sample_ids"]).isdisjoint(set(staged_ids))
     assert card["composite_score"] == 100.0
+
+
+def test_cross_object_invariants_gateway_items_stats_and_strict_parity(bench_dbs, tmp_path):
+    dom_dsn, evd_dsn = bench_dbs
+    _seed_stratified_db(dom_dsn, evd_dsn, count=8)
+    now = datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)
+    with psycopg.connect(dom_dsn) as dc:
+        fids = [r[0] for r in dc.execute("SELECT fact_id FROM dom_proc_notices_current ORDER BY fact_id").fetchall()]
+        for idx, fid in enumerate(fids):
+            lid = "awl_" + f"{idx:026d}".replace("0", "A")
+            dc.execute(
+                "INSERT INTO dom_award_lines(line_id, fact_id, fact_version, source_id, notice_type, cluster_id, lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, winner_name, lot_amount_cny, pro_rata_amount_cny, effective_amount_cny, allocation_method, published_at, observed_at) "
+                "VALUES (%s, %s, 1, 'zhejiang-ggzy', 'award', %s, '1', 'award', 2, true, true, '华为技术有限公司', 100000, 100000, 100000, 'lot_total', %s, %s)",
+                (lid, fid, f"pcl_{idx}", now, now),
+            )
+        dc.commit()
+
+    stats_award_count = 3
+    lookup_award_count = 5  # Intentional drift before Milestone B2
+
+    class _GwMock(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: ARG002
+            return
+
+        def _json(self, code: int, obj: dict):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):  # noqa: N802
+            self._json(200, {"total_notices": 8, "total_projects": 8})
+
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/v1/organizations/lookup"):
+                self._json(200, {"items": [{"org_id": "org_0123456789ABCDEFGHJKMNPQRS", "award_count": lookup_award_count}]})
+            elif self.path.endswith("/sections/statistics"):
+                # Gateway wraps statistics inside items[0]!
+                self._json(200, {"status": "ok", "items": [{"award_count": stats_award_count}]})
+            elif "/sections/won_history" in self.path:
+                self._json(200, {"status": "ok", "items": [{"idx": 1}, {"idx": 2}, {"idx": 3}], "has_more": False})
+            else:
+                self._json(404, {"code": "not_found"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _GwMock)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        gw_url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        # Non-strict mode passes when sections/statistics items[0].award_count == won_history length, recording drift
+        res_ok = run_cross_object_invariants(
+            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok", strict_org_parity=False,
+        )
+        assert res_ok["verdict"] == "PASS", res_ok
+        assert res_ok["checks"]["award_lines_coverage"]["status"] == "PASS"
+        assert res_ok["checks"]["gateway_org_and_analytics_parity"]["orgs"][0]["lookup_stats_drift"] == 2
+
+        # Strict mode fails on lookup_stats_drift != 0
+        res_strict = run_cross_object_invariants(
+            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok", strict_org_parity=True,
+        )
+        assert res_strict["verdict"] == "FAIL"
+        assert res_strict["checks"]["gateway_org_and_analytics_parity"]["status"] == "FAIL"
+
+        # CLI exercises --gateway-ca parameter wiring (even if invalid file isn't read unless URL is HTTPS, here test bearer-file)
+        bf = tmp_path / "tok.txt"
+        bf.write_text("tok\n", encoding="utf-8")
+        out_cli = tmp_path / "cli_cross.json"
+        rc = cli_main([
+            "--dom-dsn", dom_dsn,
+            "--evd-dsn", evd_dsn,
+            "--packs", str(PACKS_DIR),
+            "--gateway-url", gw_url,
+            "--bearer-file", str(bf),
+            "--seed", "fixed",
+            "--out", str(out_cli),
+        ])
+        assert rc == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
