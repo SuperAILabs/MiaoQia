@@ -2004,21 +2004,29 @@ def test_serial_conflict_guards_bridge_rule_and_component_split_real_pg(plane):
             {"fids": [fid_1, fid_2]},
         )
         conn.execute(
+            text("UPDATE dom_notice_canonical_keys SET is_content_dup = true WHERE fact_id = :f2"),
+            {"f2": fid_2},
+        )
+        conn.execute(
             text(
                 "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
                 "VALUES (:cid, :ck, 'main', '52', true, 2, :rep)"
             ),
-            {"cid": bad_pcl, "ck": f"main|pcl:{bad_pcl}", "rep": fid_2},
+            {"cid": bad_pcl, "ck": f"main|pcl:{bad_pcl}", "rep": fid_1},
         )
         conn.execute(
             text(
-                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
-                "VALUES (:cid, :f1, 'national-public-resources', 2, 'buyer_code_base', 0.94), "
-                "(:cid, :f2, 'national-public-resources', 2, 'buyer_code_base', 0.94)"
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
+                "VALUES (:cid, :f1, 'national-public-resources', 2, 'buyer_code_base', 0.94, false), "
+                "(:cid, :f2, 'national-public-resources', 2, 'buyer_code_base', 0.94, true)"
             ),
             {"cid": bad_pcl, "f1": fid_1, "f2": fid_2},
         )
         conn.execute(text("UPDATE dom_award_lines SET cluster_id = :cid WHERE fact_id = ANY(:fids)"), {"cid": bad_pcl, "fids": [fid_1, fid_2]})
+        conn.execute(text("UPDATE dom_award_lines SET is_content_dup = true, is_stage_active = false WHERE fact_id = :f2"), {"f2": fid_2})
+        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+            conn.execute(text("UPDATE dom_award_brand_lines SET cluster_id = :cid WHERE fact_id = ANY(:fids)"), {"cid": bad_pcl, "fids": [fid_1, fid_2]})
+            conn.execute(text("UPDATE dom_award_brand_lines SET is_content_dup = true WHERE fact_id = :f2"), {"f2": fid_2})
         outbox_before = int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one())
 
     with reqctx.use(reqctx.service("domain-intelligence")):
@@ -2045,6 +2053,14 @@ def test_serial_conflict_guards_bridge_rule_and_component_split_real_pg(plane):
             ).all()
         )
         assert al_map[fid_1] == c1 and al_map[fid_2] == c2
+        assert bool(conn.execute(text("SELECT is_content_dup FROM dom_project_cluster_members WHERE fact_id = :f"), {"f": fid_2}).scalar_one()) is False
+        assert bool(conn.execute(text("SELECT is_content_dup FROM dom_notice_canonical_keys WHERE fact_id = :f"), {"f": fid_2}).scalar_one()) is False
+        assert bool(conn.execute(text("SELECT bool_or(is_content_dup) FROM dom_award_lines WHERE fact_id = :f"), {"f": fid_2}).scalar_one()) is False
+        assert bool(conn.execute(text("SELECT bool_or(is_stage_active) FROM dom_award_lines WHERE fact_id = :f"), {"f": fid_2}).scalar_one()) is True
+        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+            brand_dups = conn.execute(text("SELECT bool_or(is_content_dup) FROM dom_award_brand_lines WHERE fact_id = :f"), {"f": fid_2}).scalar_one()
+            if brand_dups is not None:
+                assert bool(brand_dups) is False
         valid_after = set(
             conn.execute(
                 text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),

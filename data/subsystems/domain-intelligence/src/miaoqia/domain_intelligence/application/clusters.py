@@ -1574,6 +1574,16 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                 conn.execute(text("DELETE FROM dom_project_cluster_members WHERE cluster_id = :cid"), {"cid": cid})
                 conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cid})
                 conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = ANY(:fids)"), {"fids": member_fids})
+                if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+                    conn.execute(
+                        text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                        {"fids": member_fids},
+                    )
+                    if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+                        conn.execute(
+                            text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                            {"fids": member_fids},
+                        )
                 new_cids: set[str] = set()
                 direct_fids: set[str] = set()
                 for r in member_rows:
