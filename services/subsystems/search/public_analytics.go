@@ -443,10 +443,13 @@ func convertNestedAnalyticsBuckets(raw *rawNestedTermsAgg, rankBy api.PublicAnal
 }
 
 func nestedWinnerAgg(size int, amountField api.PublicAmountField, mode api.PublicDedupMode, query api.PublicQuery, rankBy api.PublicAnalyticsRankBy) map[string]any {
-	sumField := "winner_entries.effective_amount_cny"
+	// Winners are ranked by the award value attributed to them: dom_award_lines.pro_rata_amount_cny,
+	// i.e. the full lot for solo wins and the member share for consortium wins (organization
+	// statistics expose the same split as solo + consortium_award_pro_rata_cny). Removing the
+	// redundant winner_entries.effective_amount_cny field reduces nested index overhead and ensures
+	// winner rankings can never mix in budget fallbacks.
+	sumField := "winner_entries.pro_rata_amount_cny"
 	switch amountField {
-	case api.PublicAmountAward, api.PublicAmountCandidateBid:
-		sumField = "winner_entries.pro_rata_amount_cny"
 	case api.PublicAmountBudget:
 		sumField = "winner_entries.budget_cny"
 	case api.PublicAmountMaxPrice:

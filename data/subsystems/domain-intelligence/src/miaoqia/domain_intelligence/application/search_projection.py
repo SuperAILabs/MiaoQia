@@ -382,7 +382,7 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
         woid = r.get("winner_org_id")
         if isinstance(woid, str) and woid:
             entry["winner_org_id"] = woid[:128]
-        for k in ("full_lot_award_cny", "pro_rata_amount_cny", "effective_amount_cny"):
+        for k in ("full_lot_award_cny", "pro_rata_amount_cny"):
             if (fv := _safe_float_cny(r.get(k))) is not None:
                 entry[k] = fv
         if lk in lot_budget_shares and idx_in_lot < len(lot_budget_shares[lk]):

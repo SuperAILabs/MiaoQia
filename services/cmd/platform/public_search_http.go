@@ -373,7 +373,6 @@ func validMutationWinnerEntries(entries []searchapi.PublicWinnerEntry) bool {
 		}
 		if !validMutationAmount(e.FullLotAwardCNY) ||
 			!validMutationAmount(e.ProRataAmountCNY) ||
-			!validMutationAmount(e.EffectiveAmountCNY) ||
 			!validMutationAmount(e.BudgetCNY) ||
 			!validMutationAmount(e.MaxPriceCNY) {
 			return false

@@ -51,6 +51,11 @@ from .quality_common import (
 
 FIXED_SEED = 20261209
 BATCH_SIZE = 500
+# Mirrors the `precision_threshold` of the top-level `total_projects` cardinality in
+# services/subsystems/search/public_analytics.go. Below it OpenSearch counts distinct
+# project keys exactly; above it HyperLogLog applies, so parity allows 1% relative error.
+ANALYTICS_PROJECT_EXACT_LIMIT = 40000
+ANALYTICS_PROJECT_HLL_TOLERANCE = 0.01
 _MIN_VALID_PUB = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _REGION_CODE_RE = re.compile(r"^\d{6}$")
 
@@ -575,11 +580,26 @@ def run_cross_object_invariants(
         params = {"excluded": sorted(excluded)} if excluded else {}
 
         checks: dict[str, dict[str, Any]] = {}
+        pg_stage_projects: int | None = None
         with reqctx.use(reqctx.service("mq-golden-bench")), dom_db.tx() as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             has_al = conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
             has_cl = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
             al_count = int(conn.execute(text("SELECT count(*) FROM dom_award_lines")).scalar_one() or 0) if has_al else 0
+            if has_al and al_count > 0:
+                # Exact PG truth for the analytics stage scope: stage_rep documents are notices with
+                # an is_stage_active line, and search_projection sets project_group_key to cluster_id
+                # when clustered ('pcl_%'), otherwise project_id or fact_id.
+                pg_stage_projects = int(
+                    conn.execute(
+                        text(
+                            f"SELECT count(DISTINCT CASE WHEN starts_with(al.cluster_id, 'pcl_') THEN al.cluster_id ELSE COALESCE(al.project_id, al.fact_id) END) "
+                            f"FROM dom_award_lines al WHERE {al_filt} AND is_stage_active"
+                        ),
+                        params,
+                    ).scalar_one()
+                    or 0
+                )
 
             # 1. award_lines_coverage
             if not has_al or al_count == 0:
@@ -774,6 +794,17 @@ def run_cross_object_invariants(
                     mode_summary[dm] = [ntc, proj]
                     if proj > ntc:
                         gw_failures.append(f"analytics({dm}) projects {proj} > notices {ntc}")
+                    # raw mode counts keys over every document (no stage scope), so it has no PG twin here.
+                    if dm != "raw" and pg_stage_projects is not None:
+                        tol = (
+                            0
+                            if pg_stage_projects <= ANALYTICS_PROJECT_EXACT_LIMIT
+                            else int(pg_stage_projects * ANALYTICS_PROJECT_HLL_TOLERANCE)
+                        )
+                        if abs(proj - pg_stage_projects) > tol:
+                            gw_failures.append(
+                                f"analytics({dm}) total_projects {proj} != PG stage projects {pg_stage_projects} (tol {tol})"
+                            )
             org_checked: list[dict[str, Any]] = []
             for q in ("华为", "新华三", "中移建设", "中建三局", "四川路桥", "深圳迈瑞"):
                 st_lk, lk_body = http_json(
@@ -828,6 +859,7 @@ def run_cross_object_invariants(
             checks["gateway_org_and_analytics_parity"] = {
                 "status": "PASS" if not gw_failures else "FAIL",
                 "analytics_modes": mode_summary,
+                "pg_stage_projects": pg_stage_projects,
                 "orgs": org_checked,
                 "failures": gw_failures,
             }

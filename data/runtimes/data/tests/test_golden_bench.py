@@ -266,6 +266,7 @@ def test_cross_object_invariants_gateway_items_stats_and_strict_parity(bench_dbs
 
     stats_award_count = 3
     lookup_award_count = 5  # Intentional drift before Milestone B2
+    gw_total_projects = 8  # PG truth: 8 distinct stage-active clusters
 
     class _GwMock(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # noqa: ARG002
@@ -280,7 +281,7 @@ def test_cross_object_invariants_gateway_items_stats_and_strict_parity(bench_dbs
             self.wfile.write(raw)
 
         def do_POST(self):  # noqa: N802
-            self._json(200, {"total_notices": 8, "total_projects": 8})
+            self._json(200, {"total_notices": 8, "total_projects": gw_total_projects})
 
         def do_GET(self):  # noqa: N802
             if self.path.startswith("/v1/organizations/lookup"):
@@ -314,6 +315,24 @@ def test_cross_object_invariants_gateway_items_stats_and_strict_parity(bench_dbs
         )
         assert res_pass["verdict"] == "PASS", res_pass
         assert res_pass["checks"]["gateway_org_and_analytics_parity"]["orgs"][0]["lookup_stats_drift"] == 0
+        assert res_pass["checks"]["gateway_org_and_analytics_parity"]["pg_stage_projects"] == 8
+
+        # Gateway total_projects must equal the exact PG stage-project count (below the HLL limit) and never exceed total_notices.
+        gw_total_projects = 7
+        res_proj = run_cross_object_invariants(
+            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok",
+        )
+        assert res_proj["verdict"] == "FAIL", res_proj
+        proj_failures = res_proj["checks"]["gateway_org_and_analytics_parity"]["failures"]
+        assert any("total_projects 7 != PG stage projects 8" in f for f in proj_failures), proj_failures
+        gw_total_projects = 9
+        res_raw_gt = run_cross_object_invariants(
+            dom_dsn, packs_dir=PACKS_DIR, gateway_url=gw_url, bearer="tok",
+        )
+        assert res_raw_gt["verdict"] == "FAIL", res_raw_gt
+        raw_gt_failures = res_raw_gt["checks"]["gateway_org_and_analytics_parity"]["failures"]
+        assert any("analytics(raw) projects 9 > notices 8" in f for f in raw_gt_failures), raw_gt_failures
+        gw_total_projects = 8
 
         # CLI exercises --gateway-ca parameter wiring (even if invalid file isn't read unless URL is HTTPS, here test bearer-file)
         bf = tmp_path / "tok.txt"

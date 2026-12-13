@@ -815,3 +815,25 @@ func TestWave18A1TotalProjectsNeverExceedsTotalNotices(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedWinnerAggSumsAttributedAwardNotBudgetFallback(t *testing.T) {
+	cases := map[api.PublicAmountField]string{
+		api.PublicAmountEffective:    `"field":"winner_entries.pro_rata_amount_cny"`,
+		api.PublicAmountAward:        `"field":"winner_entries.pro_rata_amount_cny"`,
+		api.PublicAmountCandidateBid: `"field":"winner_entries.pro_rata_amount_cny"`,
+		api.PublicAmountBudget:       `"field":"winner_entries.budget_cny"`,
+		api.PublicAmountMaxPrice:     `"field":"winner_entries.max_price_cny"`,
+	}
+	for field, want := range cases {
+		raw, err := json.Marshal(nestedWinnerAgg(10, field, api.PublicDedupModeAuto, api.PublicQuery{}, api.PublicAnalyticsRankBy("")))
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", field, err)
+		}
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("%s: winner agg must sum %s, got %s", field, want, raw)
+		}
+		if strings.Contains(string(raw), "winner_entries.effective_amount_cny") {
+			t.Fatalf("%s: winner agg must not sum the budget-fallback effective amount: %s", field, raw)
+		}
+	}
+}

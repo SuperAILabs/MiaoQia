@@ -251,21 +251,20 @@ type PublicBrandEntry struct {
 
 // PublicWinnerEntry represents a normalized winner/consortium-member lot line indexed in OpenSearch.
 type PublicWinnerEntry struct {
-	WinnerName         string   `json:"winner_name"`
-	WinnerOrgID        string   `json:"winner_org_id,omitempty"`
-	WinnerRole         string   `json:"winner_role,omitempty"`
-	ConsortiumRole     string   `json:"consortium_role,omitempty"`
-	IsLead             bool     `json:"is_lead"`
-	ConsortiumSize     int      `json:"consortium_size"`
-	LotKeyNorm         string   `json:"lot_key_norm,omitempty"`
-	Stage              string   `json:"stage,omitempty"`
-	IsProjectActive    bool     `json:"is_project_active"`
-	IsStageActive      bool     `json:"is_stage_active"`
-	FullLotAwardCNY    *float64 `json:"full_lot_award_cny,omitempty"`
-	ProRataAmountCNY   *float64 `json:"pro_rata_amount_cny,omitempty"`
-	EffectiveAmountCNY *float64 `json:"effective_amount_cny,omitempty"`
-	BudgetCNY          *float64 `json:"budget_cny,omitempty"`
-	MaxPriceCNY        *float64 `json:"max_price_cny,omitempty"`
+	WinnerName       string   `json:"winner_name"`
+	WinnerOrgID      string   `json:"winner_org_id,omitempty"`
+	WinnerRole       string   `json:"winner_role,omitempty"`
+	ConsortiumRole   string   `json:"consortium_role,omitempty"`
+	IsLead           bool     `json:"is_lead"`
+	ConsortiumSize   int      `json:"consortium_size"`
+	LotKeyNorm       string   `json:"lot_key_norm,omitempty"`
+	Stage            string   `json:"stage,omitempty"`
+	IsProjectActive  bool     `json:"is_project_active"`
+	IsStageActive    bool     `json:"is_stage_active"`
+	FullLotAwardCNY  *float64 `json:"full_lot_award_cny,omitempty"`
+	ProRataAmountCNY *float64 `json:"pro_rata_amount_cny,omitempty"`
+	BudgetCNY        *float64 `json:"budget_cny,omitempty"`
+	MaxPriceCNY      *float64 `json:"max_price_cny,omitempty"`
 }
 
 // PublicBuyerEntity represents a normalized split joint buyer row indexed in OpenSearch.
