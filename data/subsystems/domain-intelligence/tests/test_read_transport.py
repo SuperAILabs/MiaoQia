@@ -3415,4 +3415,143 @@ def test_channel_only_oem_org_summary_and_sections_fail_closed(plane):
         assert get_deny({"org_id": mr_oid, "basis": basis_cur, "section": "supplied_brands"}, dl).payload is None
 
 
+def test_prepare_subset_warm_denied_hints_restoration_and_heterogeneous_counts():
+    """Verify warm suspect-source partitioning, 0ms restoration, mid-flight revocation fallback, and batch counts."""
+    import time
+    from miaoqia.entity_graph.api.procurement_mentions import PublicOrgProfile
+    from miaoqia.kernel import ids
+
+    class _Identity:
+        def __init__(self):
+            self.calls = 0
+
+        def resolve(self, *, deadline):
+            self.calls += 1
+            return {"ok": True}
+
+    class _Rights:
+        def __init__(self, revoked: set[str]):
+            self.revoked = revoked
+            self.status_calls = 0
+            self.resolve_calls: list[list[str]] = []
+            self.confirm_calls: list[list[str]] = []
+
+        def status(self, *, deadline):
+            self.status_calls += 1
+            return {"domain_service": "not_live"}
+
+        def resolve(self, request, *, deadline):
+            sids = [i["source_id"] for i in request["inputs"]]
+            self.resolve_calls.append(sids)
+            if any(s in self.revoked for s in sids):
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {
+                "allowed": True,
+                "display": "full_text",
+                "redistribution": False,
+                "epoch": 1,
+                "receipt": {"sids": sids},
+            }
+
+        def confirm(self, request, *, deadline):
+            sids = [i["source_id"] for i in request["inputs"]]
+            self.confirm_calls.append(sids)
+            if any(s in self.revoked for s in sids):
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    sources = [f"src-{i:02d}" for i in range(9)] + ["scbid-zbxx"]
+    revoked = {"scbid-zbxx"}
+    identity = _Identity()
+    rights = _Rights(revoked)
+    authz = ReadAuthorization(rights, identity)
+    dl = time.monotonic() + 10.0
+
+    user_ctx = reqctx.Context(reqctx.Principal("u_1", "user"), "tenant", "cell", "interactive")
+    with reqctx.use(user_ctx):
+        # 1. Cold call discovers 'scbid-zbxx' via binary split (8 RPCs) and seeds denied hint.
+        admit1, _ = authz.prepare_subset("data.lookup_organizations", sources, dl, check_current=False)
+        assert admit1["scbid-zbxx"] is False
+        assert len(rights.resolve_calls) == 8
+
+        # 2. Warm call with known denied source issues only 2 resolve RPCs (likely_ok + [denied]), NOT 8.
+        rights.resolve_calls.clear()
+        admit2, confirms2 = authz.prepare_subset("data.lookup_organizations", sources, dl, check_current=False)
+        assert admit2 == {s: (s != "scbid-zbxx") for s in sources}
+        assert len(rights.resolve_calls) == 2
+        assert any(c == ["scbid-zbxx"] for c in rights.resolve_calls)
+        assert len(confirms2) == 1
+        confirms2[0](dl)
+        assert rights.confirm_calls[-1] == sorted(s for s in sources if s != "scbid-zbxx")
+
+        # 3. Live restoration immediately admits 'scbid-zbxx' (0ms staleness) and clears denied hint.
+        revoked.remove("scbid-zbxx")
+        rights.resolve_calls.clear()
+        admit3, confirms3 = authz.prepare_subset("data.lookup_organizations", sources, dl, check_current=False)
+        assert admit3 == {s: True for s in sources}
+        assert len(confirms3) == 1
+        confirms3[0](dl)
+        assert rights.confirm_calls[-1] == sorted(sources)
+        rights.resolve_calls.clear()
+        admit3b, _ = authz.prepare_subset("data.lookup_organizations", sources, dl, check_current=False)
+        assert admit3b == {s: True for s in sources}
+        assert len(rights.resolve_calls) == 1  # hint cleared -> single full-slice resolve!
+
+        # 4. Mid-flight revocation inside likely_ok triggers fallback split while keeping existing suspect isolated.
+        revoked.add("scbid-zbxx")
+        authz.prepare_subset("data.lookup_organizations", sources, dl, check_current=False)  # re-seed scbid-zbxx
+        revoked.add("src-03")
+        rights.resolve_calls.clear()
+        admit4, confirms4 = authz.prepare_subset("data.lookup_organizations", sources, dl, check_current=False)
+        assert admit4["scbid-zbxx"] is False
+        assert admit4["src-03"] is False
+        assert all(admit4[s] is True for s in sources if s not in ("scbid-zbxx", "src-03"))
+        assert len(confirms4) == 1
+
+    # 5. lookup_organizations with heterogeneous eff_sources calls org_award_and_buyer_counts_by_sources once.
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    oid_a, oid_b = ids.new("org"), ids.new("org")
+    p_a = PublicOrgProfile("nm:org-a", "name_only", "华为技术A", "华为技术A", None, "public", 5, 2, 0, now, now, None, oid_a)
+    p_b = PublicOrgProfile("nm:org-b", "name_only", "华为技术B", "华为技术B", None, "public", 4, 1, 1, now, now, None, oid_b)
+
+    class _HetProfiles:
+        def lookup_profiles_with_siblings(self, **kwargs):
+            return [(p_a, {"zhejiang-zfcg"}), (p_b, {"beijing-ccgp"})], {}
+
+    class _HetFacts(Facts):
+        def __init__(self):
+            self.by_sources_calls = []
+            self.batch_calls = []
+
+        def brand_matches_summary(self, terms, *, limit=5, deadline=None):
+            return []
+
+        def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
+            self.batch_calls.append((org_id_groups, allowed_sources))
+            return {cid: (0, 0) for cid in org_id_groups}
+
+        def org_award_and_buyer_counts_by_sources(self, org_id_groups, *, allowed_sources_by_cid, deadline=None):
+            self.by_sources_calls.append((org_id_groups, allowed_sources_by_cid))
+            return {oid_a: (2, 0), oid_b: (1, 1)}
+
+    het_facts = _HetFacts()
+    rights_all = _Rights(set())
+    authz_all = ReadAuthorization(rights_all, _Identity())
+    handlers = routes(
+        het_facts,
+        Evidence(),
+        admit=authz_all.prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=_HetProfiles(),
+    )
+    with reqctx.use(user_ctx):
+        res = handlers["/internal/v1/data/lookup-organizations"][1]({"query": "华为", "limit": 5}, dl)
+        res.before_send(dl)
+    assert len(het_facts.by_sources_calls) == 1
+    assert len(het_facts.batch_calls) == 0
+    by_oid = {it["org_id"]: it for it in res.payload["items"]}
+    assert by_oid[oid_a]["award_count"] == 2 and by_oid[oid_b]["buyer_count"] == 1
+
+
+
 

@@ -1443,3 +1443,35 @@ def test_e1_profile_materialized_source_ids_track_multi_source_and_supersession(
         assert sibs == {}
 
 
+def test_lookup_profiles_split_indexed_like_and_short_cjk_union(ent_db):
+    """Verify >=3-char CJK LIKE (trgm-indexable) and 2-char CJK strpos UNION dedup & escape cleanly."""
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([
+            "华为技术有限公司",
+            "华为数字能源技术有限公司",
+            "Huawei Cloud Computing Co",
+            "100%_医学设备有限公司",
+            "普通贸易有限公司",
+        ]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx}T02:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zfcg")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        # 2-char CJK ('华为') expands into >=3-char indexed LIKE ('华为技术有限公司', 'Huawei...') + 2-char strpos ('华为').
+        hits_hw = [p.display_name for p, _ in reader.lookup_profiles(query="华为", limit=10)]
+        assert "华为技术有限公司" in hits_hw
+        assert "华为数字能源技术有限公司" in hits_hw
+        assert "Huawei Cloud Computing Co" in hits_hw
+        # UNION must deduplicate profiles matched by both branches.
+        assert len(hits_hw) == len(set(hits_hw))
+
+        # >=3-char CJK LIKE path alone matches and escapes wildcard characters literally.
+        hits_esc = [p.display_name for p, _ in reader.lookup_profiles(query="100%_医学", limit=10)]
+        assert hits_esc == ["100%_医学设备有限公司"]
+        assert reader.lookup_profiles(query="100__医学", limit=10) == []
+
+
+

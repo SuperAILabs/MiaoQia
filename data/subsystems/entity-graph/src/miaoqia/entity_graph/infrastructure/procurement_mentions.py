@@ -387,24 +387,34 @@ def lookup_profiles(
     if uscc is None and not clean_exact and not clean_contains:
         return []
 
-    clauses: list[str] = []
+    indexed_clauses: list[str] = []
+    short_clauses: list[str] = []
     params: dict[str, object] = {"limit": limit, "exact_names": list(clean_exact), "exact_names_lower": list(clean_exact_lower)}
     if uscc is not None:
-        clauses.append("uscc = :uscc")
+        indexed_clauses.append("uscc = :uscc")
         params["uscc"] = uscc
     if clean_exact:
-        clauses.append("name_norm = ANY(:exact_names)")
+        indexed_clauses.append("name_norm = ANY(:exact_names)")
     if clean_contains:
-        like_parts: list[str] = []
+        indexed_like_parts: list[str] = []
+        short_like_parts: list[str] = []
         for idx, term in enumerate(clean_contains):
             pkey = f"like_pat_{idx}"
-            if _has_ascii_alpha(term):
-                like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
+            if len(term) >= 3:
+                # >=3-char LIKE/ILIKE uses ent_public_org_profiles_name_norm_trgm GIN index.
+                op = "ILIKE" if _has_ascii_alpha(term) else "LIKE"
+                indexed_like_parts.append(f"name_norm {op} :{pkey} ESCAPE '\\'")
+                params[pkey] = f"%{_escape_like(term)}%"
+            elif _has_ascii_alpha(term):
+                short_like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
                 params[pkey] = f"%{_escape_like(term)}%"
             else:
-                like_parts.append(f"strpos(name_norm, :{pkey}) > 0")
+                short_like_parts.append(f"strpos(name_norm, :{pkey}) > 0")
                 params[pkey] = term
-        clauses.append("(" + " OR ".join(like_parts) + ")")
+        if indexed_like_parts:
+            indexed_clauses.append("(" + " OR ".join(indexed_like_parts) + ")")
+        if short_like_parts:
+            short_clauses.append("(" + " OR ".join(short_like_parts) + ")")
 
     pref_parts: list[str] = []
     for idx, pref in enumerate(clean_prefixes):
@@ -416,7 +426,6 @@ def lookup_profiles(
             pref_parts.append(f"starts_with(name_norm, :{pkey})")
             params[pkey] = pref
 
-    where_sql = " OR ".join(clauses)
     rank_expr = "CASE "
     if uscc is not None:
         rank_expr += "WHEN uscc = :uscc THEN 0 "
@@ -424,18 +433,41 @@ def lookup_profiles(
     if pref_parts:
         rank_expr += f"WHEN ({' OR '.join(pref_parts)}) THEN 2 "
     rank_expr += "ELSE 3 END"
-    rows = conn.execute(
-        text(f"""
-            SELECT profile_key, identity_basis, display_name, name_norm, uscc,
-                   source_coverage, mention_count, award_count, buyer_count,
-                   first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids
+    cols_sql = (
+        "profile_key, identity_basis, display_name, name_norm, uscc, "
+        "source_coverage, mention_count, award_count, buyer_count, "
+        "first_seen_at, last_seen_at, linked_org_id, public_org_id, source_ids"
+    )
+    order_sql = f"{rank_expr}, (award_count + buyer_count) DESC, mention_count DESC, (identity_basis = 'uscc') DESC, last_seen_at DESC, profile_key ASC"
+    if indexed_clauses and short_clauses:
+        # Isolate GIN-indexable predicates from 2-char CJK Seq Scan so ILIKE never runs per-row in Seq Scan.
+        indexed_where = " OR ".join(indexed_clauses)
+        short_where = " OR ".join(short_clauses)
+        query_sql = f"""
+            WITH matched AS (
+                SELECT {cols_sql}
+                FROM ent_public_org_profiles
+                WHERE ({indexed_where})
+                UNION
+                SELECT {cols_sql}
+                FROM ent_public_org_profiles
+                WHERE ({short_where})
+            )
+            SELECT {cols_sql}
+            FROM matched
+            ORDER BY {order_sql}
+            LIMIT :limit
+        """
+    else:
+        where_sql = " OR ".join(indexed_clauses or short_clauses)
+        query_sql = f"""
+            SELECT {cols_sql}
             FROM ent_public_org_profiles
             WHERE ({where_sql})
-            ORDER BY {rank_expr}, (award_count + buyer_count) DESC, mention_count DESC, (identity_basis = 'uscc') DESC, last_seen_at DESC, profile_key ASC
+            ORDER BY {order_sql}
             LIMIT :limit
-        """),
-        params,
-    ).all()
+        """
+    rows = conn.execute(text(query_sql), params).all()
     return [_row_to_profile(r) for r in rows]
 
 

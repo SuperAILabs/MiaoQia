@@ -1,9 +1,12 @@
 """Internal data-api endpoints and their request-local read admission."""
 from __future__ import annotations
 
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
 import re
+import threading
+import time
 
 from miaoqia.acquisition.api import DISPLAYS, ID as SOURCE_ID, inputs as source_inputs
 from miaoqia.evidence.api import Unbound
@@ -41,6 +44,27 @@ RIGHTS_OPERATIONS = {
 }
 
 _admitted = ContextVar("miaoqia_admitted_evidence", default=(frozenset(), "none"))
+_READ_IO_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mq-read-io")
+_DENIED_HINT_TTL_SECONDS = 300.0
+_DENIED_HINT_MAX_ENTRIES = 256
+
+
+def _submit_with_ctx(fn, *args, **kwargs):
+    """Run a leaf I/O callable on _READ_IO_POOL with a copy of the caller ContextVar state."""
+    return _READ_IO_POOL.submit(copy_context().run, fn, *args, **kwargs)
+
+
+def _await_futures(futs):
+    """Collect futures in order, cancelling remaining work on the first failure."""
+    out = []
+    for idx, fut in enumerate(futs):
+        try:
+            out.append(fut.result())
+        except Exception:
+            for rem in futs[idx + 1:]:
+                rem.cancel()
+            raise
+    return out
 
 
 def admitted_display(groups, purpose):
@@ -56,6 +80,43 @@ class ReadAuthorization:
 
     def __init__(self, rights, identity):
         self.rights, self.identity = rights, identity
+        # Non-authoritative ordering hint only: speeds up suspect-source partitioning without caching permits or skipping live checks.
+        self._recently_denied: dict[str, float] = {}
+        self._denied_lock = threading.Lock()
+
+    def _snapshot_denied_hints(self, now: float) -> set[str]:
+        with self._denied_lock:
+            expired = [sid for sid, ts in self._recently_denied.items() if now - ts > _DENIED_HINT_TTL_SECONDS]
+            for sid in expired:
+                self._recently_denied.pop(sid, None)
+            return set(self._recently_denied.keys())
+
+    def _record_denied_hints(self, sids, now: float) -> None:
+        if not sids:
+            return
+        with self._denied_lock:
+            expired = [sid for sid, ts in self._recently_denied.items() if now - ts > _DENIED_HINT_TTL_SECONDS]
+            for sid in expired:
+                self._recently_denied.pop(sid, None)
+            for sid in sids:
+                self._recently_denied[sid] = now
+            if len(self._recently_denied) > _DENIED_HINT_MAX_ENTRIES:
+                by_age = sorted(self._recently_denied.items(), key=lambda kv: kv[1])
+                for sid, _ in by_age[: len(self._recently_denied) - _DENIED_HINT_MAX_ENTRIES]:
+                    self._recently_denied.pop(sid, None)
+
+    def _clear_denied_hints(self, sids) -> None:
+        if not sids:
+            return
+        with self._denied_lock:
+            for sid in sids:
+                self._recently_denied.pop(sid, None)
+
+    def _confirm_with_current(self, current, confirm_req: dict, display: str, remaining_deadline) -> None:
+        current(remaining_deadline)
+        result = self.rights.confirm(confirm_req, deadline=remaining_deadline)
+        if result.get("allowed") is not True or result.get("display") != display:
+            raise PermissionError("authorization expired or revoked")
 
     def _validate_and_current(self, operation: str, deadline, *, check_current: bool = True):
         ctx = reqctx.current()
@@ -73,8 +134,15 @@ class ReadAuthorization:
 
         def current(remaining_deadline):
             if ctx.purpose == INTERACTIVE:
-                self.identity.resolve(deadline=remaining_deadline)
-            self.rights.status(deadline=remaining_deadline)
+                status_fut = _submit_with_ctx(self.rights.status, deadline=remaining_deadline)
+                try:
+                    self.identity.resolve(deadline=remaining_deadline)
+                except Exception:
+                    status_fut.cancel()
+                    raise
+                status_fut.result()
+            else:
+                self.rights.status(deadline=remaining_deadline)
 
         if operation not in RIGHTS_OPERATIONS:
             raise ValueError("unsupported data-read operation")
@@ -105,11 +173,10 @@ class ReadAuthorization:
         elif RIGHTS_OPERATIONS[operation] == "evidence_resolve":
             _admitted.set((frozenset(groups), display))
 
+        confirm_req = {**request, "receipt": decision["receipt"]}
+
         def confirm(remaining_deadline):
-            current(remaining_deadline)
-            result = self.rights.confirm({**request, "receipt": decision["receipt"]}, deadline=remaining_deadline)
-            if result.get("allowed") is not True or result.get("display") != display:
-                raise PermissionError("authorization expired or revoked")
+            self._confirm_with_current(current, confirm_req, display, remaining_deadline)
 
         return confirm
 
@@ -144,18 +211,53 @@ class ReadAuthorization:
             raise Problem(503)
 
         def _make_confirm(groups, decision):
-            request = {"operation": right_op, "inputs": [source.dto() for source in groups]}
+            confirm_req = {
+                "operation": right_op,
+                "inputs": [source.dto() for source in groups],
+                "receipt": decision["receipt"],
+            }
             display = decision["display"]
-            receipt = decision["receipt"]
 
             def confirm(remaining_deadline):
-                current(remaining_deadline)
-                result = self.rights.confirm({**request, "receipt": receipt}, deadline=remaining_deadline)
-                if result.get("allowed") is not True or result.get("display") != display:
-                    raise PermissionError("authorization expired or revoked")
+                self._confirm_with_current(current, confirm_req, display, remaining_deadline)
 
             return confirm
 
+        def _resolve_wave(sub_list):
+            if not sub_list:
+                return []
+            if len(sub_list) == 1:
+                return [_resolve_chunk(sub_list[0])]
+            return _await_futures([_submit_with_ctx(_resolve_chunk, sub) for sub in sub_list])
+
+        def _parallel_binary_split(initial_groups, passing_chunks: list[tuple[tuple, dict]], newly_denied: list[str], admit_map: dict[str, bool]) -> None:
+            if len(initial_groups) == 1:
+                sid = initial_groups[0].source_id
+                admit_map[sid] = False
+                newly_denied.append(sid)
+                return
+            mid0 = len(initial_groups) // 2
+            wave = [initial_groups[:mid0], initial_groups[mid0:]]
+            while wave:
+                decs = _resolve_wave(wave)
+                next_wave = []
+                for sub, dec in zip(wave, decs):
+                    if dec is not None:
+                        for g in sub:
+                            admit_map[g.source_id] = True
+                        passing_chunks.append((sub, dec))
+                    elif len(sub) == 1:
+                        sid = sub[0].source_id
+                        admit_map[sid] = False
+                        newly_denied.append(sid)
+                    else:
+                        m = len(sub) // 2
+                        next_wave.append(sub[:m])
+                        next_wave.append(sub[m:])
+                wave = next_wave
+
+        now = time.monotonic()
+        denied_hints = self._snapshot_denied_hints(now)
         admit_map: dict[str, bool] = {}
         confirms: list = []
         for start in range(0, len(ordered), _MAX_RIGHTS_INPUTS):
@@ -165,35 +267,54 @@ class ReadAuthorization:
             except ValueError:
                 raise Problem(503) from None
 
-            slice_decision = _resolve_chunk(slice_groups)
-            if slice_decision is not None:
-                for sid in chunk_sids:
-                    admit_map[sid] = True
-                confirms.append(_make_confirm(slice_groups, slice_decision))
-                continue
+            likely_ok = tuple(g for g in slice_groups if g.source_id not in denied_hints)
+            suspect = tuple(g for g in slice_groups if g.source_id in denied_hints)
 
             passing_chunks: list[tuple[tuple, dict]] = []
+            newly_denied: list[str] = []
+            restored_hints: list[str] = []
+            refreshed_hints: list[str] = []
 
-            def _isolate(sub_groups) -> None:
-                dec = _resolve_chunk(sub_groups)
-                if dec is not None:
-                    for g in sub_groups:
+            if suspect:
+                probe_targets: list[tuple] = []
+                if likely_ok:
+                    probe_targets.append(likely_ok)
+                for g in suspect:
+                    probe_targets.append((g,))
+                probe_decisions = _resolve_wave(probe_targets)
+                idx = 0
+                likely_ok_dec = None
+                if likely_ok:
+                    likely_ok_dec = probe_decisions[0]
+                    idx = 1
+                for g, s_dec in zip(suspect, probe_decisions[idx:]):
+                    if s_dec is not None:
                         admit_map[g.source_id] = True
-                    passing_chunks.append((sub_groups, dec))
-                    return
-                if len(sub_groups) == 1:
-                    admit_map[sub_groups[0].source_id] = False
-                    return
-                mid = len(sub_groups) // 2
-                _isolate(sub_groups[:mid])
-                _isolate(sub_groups[mid:])
-
-            if len(slice_groups) == 1:
-                admit_map[slice_groups[0].source_id] = False
+                        restored_hints.append(g.source_id)
+                        passing_chunks.append(((g,), s_dec))
+                    else:
+                        admit_map[g.source_id] = False
+                        refreshed_hints.append(g.source_id)
+                if likely_ok:
+                    if likely_ok_dec is not None:
+                        for g in likely_ok:
+                            admit_map[g.source_id] = True
+                        passing_chunks.append((likely_ok, likely_ok_dec))
+                    else:
+                        _parallel_binary_split(likely_ok, passing_chunks, newly_denied, admit_map)
             else:
-                mid = len(slice_groups) // 2
-                _isolate(slice_groups[:mid])
-                _isolate(slice_groups[mid:])
+                slice_decision = _resolve_chunk(slice_groups)
+                if slice_decision is not None:
+                    for sid in chunk_sids:
+                        admit_map[sid] = True
+                    confirms.append(_make_confirm(slice_groups, slice_decision))
+                    continue
+                _parallel_binary_split(slice_groups, passing_chunks, newly_denied, admit_map)
+
+            if restored_hints:
+                self._clear_denied_hints(restored_hints)
+            if newly_denied or refreshed_hints:
+                self._record_denied_hints([*newly_denied, *refreshed_hints], now)
 
             if not passing_chunks:
                 continue
@@ -201,7 +322,9 @@ class ReadAuthorization:
                 sub_groups, sub_decision = passing_chunks[0]
                 confirms.append(_make_confirm(sub_groups, sub_decision))
             else:
-                admitted_groups = tuple(g for grp, _ in passing_chunks for g in grp)
+                admitted_groups = tuple(
+                    sorted((g for grp, _ in passing_chunks for g in grp), key=lambda x: x.source_id)
+                )
                 unified_decision = _resolve_chunk(admitted_groups)
                 if unified_decision is None:
                     raise Problem(503)
@@ -1433,21 +1556,27 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         requested_approved = _parse_approved_sources(body)
 
         req_confirm = admit(_LOOKUP_ORGANIZATIONS, [], deadline)
-        siblings_by_pkey = {}
-        if hasattr(org_profiles, "lookup_profiles_with_siblings"):
-            candidates, siblings_by_pkey = org_profiles.lookup_profiles_with_siblings(
-                query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
-            )
-        else:
-            candidates = org_profiles.lookup_profiles(
-                query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
-            )
         search_terms = [t.strip() for t in (query_val, name_val) if isinstance(t, str) and t.strip()]
-        raw_brand_rows = (
-            facts.brand_matches_summary(search_terms, limit=5, deadline=deadline)
+        brand_fut = (
+            _submit_with_ctx(facts.brand_matches_summary, search_terms, limit=5, deadline=deadline)
             if search_terms and hasattr(facts, "brand_matches_summary")
-            else []
+            else None
         )
+        siblings_by_pkey = {}
+        try:
+            if hasattr(org_profiles, "lookup_profiles_with_siblings"):
+                candidates, siblings_by_pkey = org_profiles.lookup_profiles_with_siblings(
+                    query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
+                )
+            else:
+                candidates = org_profiles.lookup_profiles(
+                    query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
+                )
+        except Exception:
+            if brand_fut is not None:
+                brand_fut.cancel()
+            raise
+        raw_brand_rows = brand_fut.result() if brand_fut is not None else []
         all_sources: set[str] = set()
         for _, srcs in candidates:
             all_sources |= srcs
@@ -1541,6 +1670,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         reconciled_counts: dict[str, tuple[int, int]] = {}
         if prepared_candidates:
             by_sources: dict[frozenset[str], dict[str, list[str]]] = {}
+            all_id_groups: dict[str, list[str]] = {}
+            sources_by_cid: dict[str, frozenset[str]] = {}
             for profile, sib_profile, include_sib, _raw_union, eff_sources, cid in prepared_candidates:
                 oids = [cid]
                 for cand_oid in (
@@ -1551,15 +1682,27 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 ):
                     if isinstance(cand_oid, str) and cand_oid and cand_oid not in oids:
                         oids.append(cand_oid)
-                by_sources.setdefault(frozenset(eff_sources), {})[cid] = oids
-            for src_group, id_groups in by_sources.items():
+                f_srcs = frozenset(eff_sources)
+                by_sources.setdefault(f_srcs, {})[cid] = oids
+                all_id_groups[cid] = oids
+                sources_by_cid[cid] = f_srcs
+            if len(by_sources) > 1 and hasattr(facts, "org_award_and_buyer_counts_by_sources"):
                 reconciled_counts.update(
-                    facts.org_award_and_buyer_counts_batch(
-                        id_groups,
-                        allowed_sources=src_group,
+                    facts.org_award_and_buyer_counts_by_sources(
+                        all_id_groups,
+                        allowed_sources_by_cid=sources_by_cid,
                         deadline=deadline,
                     )
                 )
+            else:
+                for src_group, id_groups in by_sources.items():
+                    reconciled_counts.update(
+                        facts.org_award_and_buyer_counts_batch(
+                            id_groups,
+                            allowed_sources=src_group,
+                            deadline=deadline,
+                        )
+                    )
 
         scored_items: list[tuple[tuple[int, int, int, int, float, str], dict]] = []
         for profile, sib_profile, include_sib, raw_union, eff_sources, cid in prepared_candidates:

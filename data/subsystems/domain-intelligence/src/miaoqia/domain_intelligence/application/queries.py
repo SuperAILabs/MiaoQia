@@ -1454,6 +1454,121 @@ class Queries:
                 out[scid] = (int(win_cnt or 0), int(buy_cnt or 0))
         return out
 
+    def org_award_and_buyer_counts_by_sources(
+        self,
+        org_id_groups: dict[str, list[str]],
+        *,
+        allowed_sources_by_cid: dict[str, frozenset[str]],
+        deadline=None,
+    ) -> dict[str, tuple[int, int]]:
+        """Compute exact win and buyer counts across multiple org_ids with per-org allowed_sources in one query."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        out: dict[str, tuple[int, int]] = {cid: (0, 0) for cid in org_id_groups}
+        if not org_id_groups:
+            return out
+
+        cids: list[str] = []
+        oids: list[str] = []
+        src_cids: list[str] = []
+        src_sids: list[str] = []
+        all_sources_set: set[str] = set()
+        for canonical_id, group_oids in org_id_groups.items():
+            srcs_for_cid = allowed_sources_by_cid.get(canonical_id)
+            if not srcs_for_cid:
+                continue
+            seen_g: set[str] = set()
+            has_oid = False
+            for oid in group_oids:
+                if isinstance(oid, str) and oid and oid not in seen_g:
+                    seen_g.add(oid)
+                    cids.append(canonical_id)
+                    oids.append(oid)
+                    has_oid = True
+            if not has_oid:
+                continue
+            for sid in sorted(srcs_for_cid):
+                if isinstance(sid, str) and sid:
+                    src_cids.append(canonical_id)
+                    src_sids.append(sid)
+                    all_sources_set.add(sid)
+
+        if not cids or not src_cids:
+            return out
+
+        all_sources = sorted(all_sources_set)
+        uniq_oids = sorted(set(oids))
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text("""
+                    WITH mapping AS MATERIALIZED (
+                        SELECT cid, oid
+                        FROM UNNEST(CAST(:cids AS text[]), CAST(:oids AS text[])) AS m(cid, oid)
+                    ),
+                    cid_sources AS MATERIALIZED (
+                        SELECT cid, sid
+                        FROM UNNEST(CAST(:src_cids AS text[]), CAST(:src_sids AS text[])) AS s(cid, sid)
+                    ),
+                    win_agg AS (
+                        SELECT m.cid,
+                               count(DISTINCT COALESCE(al.cluster_id, al.fact_id))::bigint AS win_cnt
+                        FROM mapping m
+                        JOIN dom_award_lines al ON al.winner_org_id = m.oid
+                        JOIN cid_sources cs ON cs.cid = m.cid AND cs.sid = al.source_id
+                        WHERE al.is_project_active = true
+                          AND al.stage IN ('award', 'contract')
+                          AND al.winner_role IN ('winner', 'consortium_member', 'supplier')
+                          AND al.source_id = ANY(CAST(:all_sources AS text[]))
+                        GROUP BY m.cid
+                    ),
+                    buyer_lines AS MATERIALIZED (
+                        SELECT COALESCE(al.cluster_id, al.fact_id) AS ckey,
+                               al.source_id,
+                               al.buyer_org_id,
+                               al.buyer_org_ids
+                        FROM dom_award_lines al
+                        WHERE al.is_stage_active = true
+                          AND al.source_id = ANY(CAST(:all_sources AS text[]))
+                          AND (
+                              al.buyer_org_id = ANY(CAST(:uniq_oids AS text[]))
+                              OR al.buyer_org_ids && CAST(:uniq_oids AS text[])
+                          )
+                    ),
+                    buy_agg AS (
+                        SELECT m.cid,
+                               count(DISTINCT bl.ckey)::bigint AS buy_cnt
+                        FROM buyer_lines bl
+                        JOIN mapping m
+                          ON bl.buyer_org_id = m.oid
+                          OR (bl.buyer_org_ids IS NOT NULL AND m.oid = ANY(bl.buyer_org_ids))
+                        JOIN cid_sources cs ON cs.cid = m.cid AND cs.sid = bl.source_id
+                        GROUP BY m.cid
+                    )
+                    SELECT COALESCE(w.cid, b.cid) AS cid,
+                           COALESCE(w.win_cnt, 0)::bigint AS win_cnt,
+                           COALESCE(b.buy_cnt, 0)::bigint AS buy_cnt
+                    FROM win_agg w
+                    FULL OUTER JOIN buy_agg b ON b.cid = w.cid
+                """),
+                {
+                    "cids": cids,
+                    "oids": oids,
+                    "src_cids": src_cids,
+                    "src_sids": src_sids,
+                    "all_sources": all_sources,
+                    "uniq_oids": uniq_oids,
+                },
+            ).all()
+
+        for cid, win_cnt, buy_cnt in rows:
+            scid = str(cid)
+            if scid in out:
+                out[scid] = (int(win_cnt or 0), int(buy_cnt or 0))
+        return out
+
     def org_won_history_lines(
         self,
         org_ids: Sequence[str],

@@ -1151,6 +1151,17 @@ def test_b2_two_grain_org_queries_award_history_stats_and_brands(plane):
         assert cnts["hw"] == (3, 0)
         assert cnts["buyer_b"] == (0, 3)
 
+        cnts_by_src = q.org_award_and_buyer_counts_by_sources(
+            {"hw": hw_ids, "buyer_b": [buyer_b_oid], "unlisted": [buyer_b_oid]},
+            allowed_sources_by_cid={
+                "hw": frozenset({"zhejiang-zfcg"}),
+                "buyer_b": frozenset({"zhejiang-zfcg", "revoked-src"}),
+            },
+        )
+        assert cnts_by_src["hw"] == (3, 0)
+        assert cnts_by_src["buyer_b"] == (0, 4)
+        assert cnts_by_src["unlisted"] == (0, 0)
+
         # 2. won_history inline enrichment & multi-lot/consortium aggregation
         won = q.org_won_history_lines(hw_ids, allowed_sources=srcs, limit=20)
         assert len(won) == 3
