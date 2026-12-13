@@ -1,7 +1,8 @@
 """Operator collection, catalog reporting, and public source engineering validation.
 
   mq-acquisition-fetch --source SOURCE_ID [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--max-pages N]
-                       [--refetch] [--unblock] [--packs packs]
+                       [--channel CH1,CH2] [--title-category CAT1,CAT2] [--max-new-notices N]
+                       [--window-days N] [--budget-seconds N] [--refetch] [--unblock] [--packs packs]
   mq-acquisition-fetch --list-sources [--require-runtime] [--since YYYY-MM-DD --until YYYY-MM-DD] [--packs packs]
   mq-acquisition-fetch --validate-source SOURCE_ID --channel CHANNEL
                        [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--max-pages N] [--max-details N]
@@ -26,6 +27,7 @@ from miaoqia.acquisition.infrastructure.archive_spool import ArchiveSpool
 from miaoqia.acquisition.infrastructure.transport import UrllibTransport
 from miaoqia.kernel import db
 from miaoqia.kernel.objectstore import open_object_store
+from miaoqia.sdk.canon import load_bundle
 
 _VALIDATION_EXIT = {"validated": 0, "failed": 1, "blocked": 2, "limited": 3}
 
@@ -43,11 +45,15 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list-sources", action="store_true", help="report source admission and current acquisition coverage")
     mode.add_argument("--validate-source", metavar="SOURCE_ID", help="validate one declared public HTTP source")
     ap.add_argument("--require-runtime", action="store_true", help="require the dedicated coverage reader for --list-sources")
-    ap.add_argument("--channel", help="declared channel for --validate-source")
+    ap.add_argument("--channel", help="declared channel for --validate-source or comma-separated channels for --source")
     ap.add_argument("--since", type=date.fromisoformat)
     ap.add_argument("--until", type=date.fromisoformat)
     ap.add_argument("--max-pages", type=int, help="page limit (collection default 1, validation default 2)")
     ap.add_argument("--max-details", type=int, help="body or group response sample limit for --validate-source (default 1)")
+    ap.add_argument("--title-category", help="comma-separated subject categories to pre-filter list titles (for --source)")
+    ap.add_argument("--max-new-notices", type=int, help="stop cleanly after archiving N new notices (for --source)")
+    ap.add_argument("--window-days", type=int, default=1, help="days per chunk for windowed --source (1..31, default 1)")
+    ap.add_argument("--budget-seconds", type=int, default=900, help="run wall-clock budget in seconds (60..7200, default 900)")
     ap.add_argument("--refetch", action="store_true", help="fetch details already archived again")
     ap.add_argument("--unblock", action="store_true", help="resume a source an operator has reviewed")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
@@ -55,9 +61,34 @@ def main(argv: list[str] | None = None) -> int:
     if a.require_runtime and not a.list_sources:
         ap.error("--require-runtime requires --list-sources")
     if a.validate_source is not None:
+        if a.title_category is not None or a.max_new_notices is not None or a.window_days != 1 or a.budget_seconds != 900:
+            ap.error("--title-category, --max-new-notices, --window-days and --budget-seconds require --source")
         return _validate(ap, a)
-    if a.channel is not None or a.max_details is not None:
-        ap.error("--channel and --max-details require --validate-source")
+    if a.max_details is not None:
+        ap.error("--max-details requires --validate-source")
+    if a.list_sources and (a.channel is not None or a.title_category is not None or a.max_new_notices is not None or a.window_days != 1 or a.budget_seconds != 900):
+        ap.error("--channel, --title-category, --max-new-notices, --window-days and --budget-seconds require --source")
+    if not 1 <= a.window_days <= 31:
+        ap.error("--window-days must be between 1 and 31")
+    if not 60 <= a.budget_seconds <= 7200:
+        ap.error("--budget-seconds must be between 60 and 7200")
+    if a.max_new_notices is not None and a.max_new_notices < 1:
+        ap.error("--max-new-notices must be positive")
+    channels = None
+    if a.channel is not None:
+        channels = tuple(ch.strip() for ch in a.channel.split(",") if ch.strip())
+        if not channels:
+            ap.error("--channel requires at least one non-empty channel")
+    title_categories = None
+    if a.title_category is not None:
+        cats = tuple(cat.strip() for cat in a.title_category.split(",") if cat.strip())
+        if not cats:
+            ap.error("--title-category requires at least one non-empty category")
+        valid_cats = {item["code"] for item in load_bundle()["taxonomy"]["subject_categories"]["specs"]}
+        unknown_cats = [cat for cat in cats if cat not in valid_cats]
+        if unknown_cats:
+            ap.error(f"unknown --title-category {unknown_cats[0]!r}; expected one of {sorted(valid_cats)}")
+        title_categories = frozenset(cats)
     dsn, objects = os.environ.get("MIAOQIA_ACQUISITION_DB_DSN"), os.environ.get("MIAOQIA_ACQUISITION_OBJECT_STORE_DIR")
     if a.list_sources:
         if a.refetch or a.unblock or a.max_pages not in (None, 1):
@@ -98,7 +129,10 @@ def main(argv: list[str] | None = None) -> int:
         fetcher = Fetcher(database, open_object_store(objects), UrllibTransport(), spool=spool)
         try:
             report = fetcher.run(declared[a.source], window, max_pages=1 if a.max_pages is None else a.max_pages,
-                                 refetch=a.refetch, unblock=a.unblock)
+                                 refetch=a.refetch, unblock=a.unblock,
+                                 deadline=fetcher.clock.monotonic() + a.budget_seconds,
+                                 channels=channels, title_categories=title_categories,
+                                 max_new_notices=a.max_new_notices, window_days=a.window_days)
         except SourceStopped:
             print(f"source {a.source} is blocked; review it and rerun with --unblock", file=sys.stderr)
             return 2

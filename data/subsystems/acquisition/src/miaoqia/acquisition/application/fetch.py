@@ -27,6 +27,7 @@ from sqlalchemy import Connection, text
 
 from miaoqia.kernel import db, outbox, reqctx
 from miaoqia.kernel.objectstore import ObjectConflict, ObjectStore
+from miaoqia.sdk.canon.taxonomy import classify_title_subject_categories
 
 from ..api import NAME
 from ..api.handlers import (DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, NoticeGroup, SourceBlocked, Window,
@@ -98,6 +99,10 @@ class _DeadlineReached(RuntimeError):
     pass
 
 
+class _LimitReached(RuntimeError):
+    pass
+
+
 class _RightsRevoked(RuntimeError):
     pass
 
@@ -137,6 +142,10 @@ class _Run:
     attempted: set[str] = field(default_factory=set)
     attachment: tuple[str, int, str] | None = None
     historical_scans: dict[str, HistoricalScan] = field(default_factory=dict)
+    selective: bool = False
+    title_categories: frozenset[str] | None = None
+    max_new_notices: int | None = None
+    limit_reached: bool = False
 
     @property
     def id(self) -> int:
@@ -208,10 +217,25 @@ class Fetcher:
     # ---- run ------------------------------------------------------------------------------------------------
     def run(self, src: DeclaredSource, window: Window, *, max_pages: int, refetch: bool = False,
             unblock: bool = False, deadline: float | None = None, mode: str = "manual",
-            recover: bool = False, resume_id: int | None = None) -> RunReport:
+            recover: bool = False, resume_id: int | None = None,
+            channels: tuple[str, ...] | None = None,
+            title_categories: frozenset[str] | None = None,
+            max_new_notices: int | None = None,
+            window_days: int = 1) -> RunReport:
         """Collect one window or resume a specified open run with its original plan and a new generation."""
         if max_pages < 1:
             raise ValueError("max_pages must be positive")
+        if window_days < 1 or window_days > 31:
+            raise ValueError("window_days must be between 1 and 31")
+        if max_new_notices is not None and max_new_notices < 1:
+            raise ValueError("max_new_notices must be positive")
+        if channels is not None:
+            if not channels:
+                raise ValueError("channels must be non-empty when specified")
+            declared_channels = set(src.handler.channels)
+            for ch in channels:
+                if ch not in declared_channels:
+                    raise ValueError(f"unknown channel {ch!r} for {src.source_id}")
         if deadline is None:
             deadline = self.clock.monotonic() + MANUAL_BUDGET_SECONDS
         with reqctx.use(reqctx.service(NAME)):
@@ -228,15 +252,44 @@ class Fetcher:
                 if state == "blocked":
                     conn.execute(text("UPDATE acq_sources SET state = 'active', state_reason = NULL, updated_at = now() "
                                       "WHERE source_id = :s"), {"s": src.source_id})
-        return self.execute_claimed(src, lease, deadline=deadline)
+        return self.execute_claimed(src, lease, deadline=deadline, channels=channels,
+                                    title_categories=title_categories, max_new_notices=max_new_notices,
+                                    window_days=window_days)
 
-    def execute_claimed(self, src: DeclaredSource, lease: CollectionLease, *, deadline: float) -> RunReport:
+    def execute_claimed(self, src: DeclaredSource, lease: CollectionLease, *, deadline: float,
+                        channels: tuple[str, ...] | None = None,
+                        title_categories: frozenset[str] | None = None,
+                        max_new_notices: int | None = None,
+                        window_days: int = 1) -> RunReport:
         """Execute a window whose source lease has already been committed."""
         if src.source_id != lease.source_id:
             raise ValueError("source does not match the collection lease")
+        if window_days < 1 or window_days > 31:
+            raise ValueError("window_days must be between 1 and 31")
+        if max_new_notices is not None and max_new_notices < 1:
+            raise ValueError("max_new_notices must be positive")
+        if channels is not None:
+            if not channels:
+                raise ValueError("channels must be non-empty when specified")
+            declared_channels = set(src.handler.channels)
+            for ch in channels:
+                if ch not in declared_channels:
+                    raise ValueError(f"unknown channel {ch!r} for {src.source_id}")
+        active_channels = channels if channels is not None else src.handler.channels
+        selective = bool(
+            (channels is not None and tuple(channels) != tuple(src.handler.channels))
+            or title_categories
+            or max_new_notices is not None
+            or window_days != 1
+        )
         with reqctx.use(reqctx.service(NAME)):
             report = RunReport(src.source_id, run_id=lease.run_id)
-            run = _Run(lease, deadline, report)
+            run = _Run(
+                lease, deadline, report,
+                selective=selective,
+                title_categories=title_categories,
+                max_new_notices=max_new_notices,
+            )
             rendered = src.transport == "browser"
             try:
                 try:
@@ -248,8 +301,8 @@ class Fetcher:
                         browser_jobs.recover(self, src, run)
                     if callable(getattr(src.handler, "group_request", None)):
                         self._drain_groups(src, run)
-                    for channel in src.handler.channels:
-                        for w in self._windows(src, lease.window):
+                    for channel in active_channels:
+                        for w in self._windows(src, lease.window, window_days=window_days):
                             self._channel(src, channel, w, lease.max_pages, lease.refetch, run)
                     if lease.mode == "incremental" and not rendered:
                         self._recover_attachments(src, run)
@@ -257,6 +310,9 @@ class Fetcher:
                     self._block(src, blocked.code, run)
             except _DeadlineReached:
                 self._interrupt(run, "deadline")
+            except _LimitReached:
+                run.limit_reached = True
+                report.truncated = True
             except LeaseLost:
                 self._interrupt(run, "lease_lost")
                 return report
@@ -424,20 +480,22 @@ class Fetcher:
             except (OSError, ValueError):
                 log.warning("failed to remove committed archive capture attempt=%s", receipt.attempt_id)
 
-    def _windows(self, src: DeclaredSource, window: Window) -> Iterator[Window]:
+    def _windows(self, src: DeclaredSource, window: Window, *, window_days: int = 1) -> Iterator[Window]:
         if not src.handler.windowed:
             yield window
             return
-        for offset in range((window.until - window.since).days + 1):
-            day = window.until - timedelta(days=offset)
-            yield Window(day, day)
+        cur = window.until
+        while cur >= window.since:
+            chunk_start = max(window.since, cur - timedelta(days=window_days - 1))
+            yield Window(chunk_start, cur)
+            cur = chunk_start - timedelta(days=1)
 
     def _channel(self, src, channel, window, max_pages, refetch, run) -> None:
         handler = src.handler
         report = run.report
         traversal = discovery.ListingTraversal()
         scan = None
-        if run.lease.mode in ("backfill", "manual") and run.lease.window.since == run.lease.window.until:
+        if not run.selective and run.lease.mode in ("backfill", "manual") and run.lease.window.since == run.lease.window.until:
             scan = run.historical_scans[channel] = HistoricalScan()
         list_unverified = False
         rendered_list = src.transport == "browser" and callable(getattr(handler, "browser_list", None))
@@ -495,6 +553,13 @@ class Fetcher:
                     continue
                 if ref.published is not None and ref.published < window.since:
                     continue
+                if run.max_new_notices is not None and report.archived >= run.max_new_notices:
+                    self._forget_capture(resp)
+                    raise _LimitReached
+                if run.title_categories:
+                    if not ref.title or not run.title_categories.intersection(classify_title_subject_categories(ref.title)):
+                        report.skipped += 1
+                        continue
                 report.listed += 1
                 self._require_time(run)
                 failed = report.failed
@@ -510,6 +575,9 @@ class Fetcher:
                     self._gap(run, channel, window, page, report.failures[-1]["error_code"])
                 if report.pending_identity > pending:
                     self._gap(run, channel, window, page, "identity_pending")
+                if run.max_new_notices is not None and report.archived >= run.max_new_notices:
+                    self._forget_capture(resp)
+                    raise _LimitReached
             self._forget_capture(resp)
             if coverage_gap:
                 self._gap(run, channel, window, page, listing.coverage_gap)
@@ -1351,7 +1419,7 @@ class Fetcher:
             state, reason = "unavailable", report.blocked
         elif report.deferred:
             state, reason = ("degraded" if succeeded else "unavailable"), report.deferred
-        elif report.truncated or (report.gaps and report.failed == 0):
+        elif (report.truncated and not run.limit_reached) or (report.gaps and report.failed == 0):
             state, reason = ("degraded" if succeeded else "unavailable"), "incomplete_window"
         elif report.failed == 0:
             state, reason = "healthy", "ok"
@@ -1361,7 +1429,7 @@ class Fetcher:
             state, reason = "unavailable", "all_failed"
         now = self.clock.now()
         recoverable = self.spool is not None or callable(getattr(src.handler, "group_request", None))
-        awaiting_recovery = report.deferred or (recoverable and report.truncated)
+        awaiting_recovery = report.deferred or (recoverable and report.truncated and not run.limit_reached)
         summary = {"pages": report.pages, "listed": report.listed, "archived": report.archived,
                    "pending_identity": report.pending_identity,
                    "unchanged": report.unchanged, "skipped": report.skipped, "failed": report.failed,
@@ -1392,7 +1460,7 @@ class Fetcher:
                    "pending": run_summary if awaiting_recovery else None, "id": run.id})
             window = run.lease.window
             incomplete = any((report.deferred, report.failed, report.gaps, report.truncated))
-            manual_complete = run.lease.mode == "manual" and report.pages > 0 and not incomplete
+            manual_complete = run.lease.mode == "manual" and not run.selective and report.pages > 0 and not incomplete
             if (run.lease.mode == "backfill" or manual_complete) and window.since == window.until and not report.blocked:
                 unverified = initial_backfill.settle(conn, src.source_id, window.since, run.id,
                                                      src.handler.channels, incomplete=incomplete)

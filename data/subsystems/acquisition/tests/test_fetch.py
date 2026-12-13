@@ -1532,3 +1532,146 @@ def test_archive_spool_lost_with_host_retries_without_claiming_old_bytes(env, tm
         JOIN acq_fetch_attempts a ON a.download_id = d.id
         GROUP BY t.kind, t.state ORDER BY t.kind
     """) == [("body", "settled", 2), ("list", "settled", 2)]
+
+
+def test_selective_vertical_backfill_filters_channels_title_category_and_caps_real_pg(env, tmp_path):
+    """Selective vertical backfill filters channels & list titles without HTTP detail fetches or polluting backfill state."""
+    database, store, clock = env
+
+    class SelectiveHandler:
+        source_id = "selective-src"
+        channels = ("ch-tender", "ch-award")
+        windowed = True
+
+        def list_request(self, channel, window, page):
+            return FetchRequest(
+                "GET",
+                f"{LIST_URL}?channel={channel}&since={window.since.isoformat()}&until={window.until.isoformat()}&page={page}",
+            )
+
+        def parse_list(self, channel, response):
+            body = json.loads(response.body)
+            refs = [
+                DetailRef(
+                    item["k"],
+                    f"https://src.example/d/{item['k']}",
+                    date.fromisoformat(item["day"]),
+                    item["title"],
+                )
+                for item in body["items"]
+            ]
+            return ListPage(tuple(refs), body.get("next", False), ordered_by_publication=True)
+
+        def detail_fetches(self, channel, ref):
+            return (DetailFetch(ref.source_key, FetchRequest("GET", ref.source_url)),)
+
+        def check_detail(self, response):
+            if not response.body:
+                raise ValueError("empty")
+
+    src = sources.DeclaredSource(
+        "selective-src",
+        "tests:SelectiveHandler",
+        SelectiveHandler(),
+        AccessContract(min_interval_seconds=1, throttle_backoff_seconds=30, max_attempts=2),
+    )
+
+    def _list_resp(items):
+        return ok(json.dumps({"items": items, "next": False}).encode(), "application/json")
+
+    transport = Script({
+        f"{LIST_URL}?channel=ch-award&since=2026-11-09&until=2026-11-15&page=1": [
+            _list_resp([
+                {"k": "road1", "day": "2026-11-12", "title": "某市政道路改造工程中标公告"},
+                {"k": "med1", "day": "2026-11-12", "title": "某人民医院MRI核磁共振设备采购中标公告"},
+                {"k": "med2", "day": "2026-11-11", "title": "某中医院CT影像设备采购合同公告"},
+            ])
+        ],
+        f"{LIST_URL}?channel=ch-award&since=2026-11-02&until=2026-11-08&page=1": [_list_resp([])],
+        f"{LIST_URL}?channel=ch-award&since=2026-11-01&until=2026-11-01&page=1": [_list_resp([])],
+        "https://src.example/d/med1": [ok(b"medical-detail-1")],
+    })
+    fetcher = Fetcher(database, store, transport, clock=clock, spool=ArchiveSpool(tmp_path / "spool"))
+
+    with pytest.raises(ValueError, match="unknown channel"):
+        fetcher.run(src, Window(date(2026, 11, 11), date(2026, 11, 11)), max_pages=1, channels=("ch-missing",))
+
+    # Window 2026-11-01..2026-11-15 with window_days=7 -> chunks [11-09..11-15], [11-02..11-08], [11-01..11-01].
+    # Pre-filter skips road1 without requesting its detail URL; max_new_notices=1 stops after med1 (never requesting med2).
+    report = fetcher.run(
+        src,
+        Window(date(2026, 11, 1), date(2026, 11, 15)),
+        max_pages=2,
+        channels=("ch-award",),
+        title_categories=frozenset({"medical_equipment"}),
+        max_new_notices=1,
+        window_days=7,
+    )
+    assert report.archived == 1
+    assert report.skipped == 1
+    assert report.truncated is True
+    assert report.blocked is None
+    assert [r.url for r in transport.sent] == [
+        f"{LIST_URL}?channel=ch-award&since=2026-11-09&until=2026-11-15&page=1",
+        "https://src.example/d/med1",
+    ]
+    assert rows(database, "SELECT notice_key FROM acq_source_observations ORDER BY observed_at") == [("med1",)]
+    assert rows(database, "SELECT state FROM acq_source_health WHERE source_id = 'selective-src'") == [("healthy",)]
+    assert rows(database, "SELECT finished_at IS NOT NULL, report IS NOT NULL FROM acq_collection_runs WHERE id = 1") == [(True, True)]
+
+    # Verify window_days=7 chunks all 3 slices cleanly when max_new_notices is uncapped (med1 unchanged, med2 newly archived),
+    # and a single-day selective run does not settle acq_initial_backfill or degrade acq_source_health.
+    transport_all = Script({
+        f"{LIST_URL}?channel=ch-award&since=2026-11-09&until=2026-11-15&page=1": [
+            _list_resp([
+                {"k": "road1", "day": "2026-11-12", "title": "某市政道路改造工程中标公告"},
+                {"k": "med1", "day": "2026-11-12", "title": "某人民医院MRI核磁共振设备采购中标公告"},
+                {"k": "med2", "day": "2026-11-11", "title": "某中医院CT影像设备采购合同公告"},
+            ])
+        ],
+        f"{LIST_URL}?channel=ch-award&since=2026-11-02&until=2026-11-08&page=1": [_list_resp([])],
+        f"{LIST_URL}?channel=ch-award&since=2026-11-01&until=2026-11-01&page=1": [_list_resp([])],
+        "https://src.example/d/med1": [ok(b"medical-detail-1")],
+        "https://src.example/d/med2": [ok(b"medical-detail-2")],
+    })
+    fetcher_all = Fetcher(database, store, transport_all, clock=clock)
+    report_all = fetcher_all.run(
+        src,
+        Window(date(2026, 11, 1), date(2026, 11, 15)),
+        max_pages=2,
+        channels=("ch-award",),
+        title_categories=frozenset({"medical_equipment"}),
+        window_days=7,
+    )
+    assert report_all.pages == 3
+    assert report_all.archived == 1
+    assert report_all.skipped == 2  # road1 filtered by title_category + med1 skipped by missing-only dedup
+    assert report_all.truncated is False
+    assert "https://src.example/d/med1" not in [r.url for r in transport_all.sent]
+    assert rows(database, "SELECT notice_key FROM acq_source_observations ORDER BY observed_at") == [("med1",), ("med2",)]
+
+    # Single-day selective manual run must not pollute acq_initial_backfill or degrade acq_source_health
+    transport_day = Script({
+        f"{LIST_URL}?channel=ch-award&since=2026-11-12&until=2026-11-12&page=1": [_list_resp([])],
+    })
+    report_day = Fetcher(database, store, transport_day, clock=clock).run(
+        src,
+        Window(date(2026, 11, 12), date(2026, 11, 12)),
+        max_pages=1,
+        channels=("ch-award",),
+        title_categories=frozenset({"medical_equipment"}),
+    )
+    assert report_day.pages == 1 and report_day.failed == 0
+    assert rows(database, "SELECT count(*) FROM acq_initial_backfill WHERE source_id = 'selective-src'") == [(0,)]
+    assert rows(database, "SELECT state FROM acq_source_health WHERE source_id = 'selective-src'") == [("healthy",)]
+
+    # CLI argument parsing sanity
+    from miaoqia.runtime_acquisition import fetch as fetch_cli
+
+    with pytest.raises(SystemExit):
+        fetch_cli.main(["--list-sources", "--title-category", "medical_equipment"])
+    with pytest.raises(SystemExit):
+        fetch_cli.main(["--validate-source", "zhejiang-government-procurement", "--channel", "110-188043", "--max-new-notices", "5"])
+    with pytest.raises(SystemExit):
+        fetch_cli.main(["--source", "zhejiang-government-procurement", "--title-category", "medical_equipmnt"])
+
