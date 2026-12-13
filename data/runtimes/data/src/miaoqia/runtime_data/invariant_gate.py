@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 from sqlalchemy import text
 
-from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives
+from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives, stage_bucket_for
 from miaoqia.kernel import reqctx
 from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category, split_consortium_orgs, strip_cjk_inner_spaces
 
@@ -1221,26 +1221,12 @@ def check_inv07_parity_replay_and_smoke(
                             c.source_id,
                             m.cluster_id,
                             COALESCE(m.is_content_dup, false) AS is_content_dup,
-                            COALESCE(NULLIF(c.notice_type, ''), 'tender') AS norm_notice_type,
                             c.notice_type,
                             c.award_amount_cny,
                             c.budget_cny
                         FROM dom_proc_notices_current c
                         LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
                         WHERE {filt_sql}
-                    ),
-                    dups AS (
-                        SELECT COALESCE(SUM(
-                            CASE WHEN has_non_dup THEN dup_cnt ELSE GREATEST(dup_cnt - 1, 0) END
-                        ), 0) AS effective_content_dups
-                        FROM (
-                            SELECT cluster_id, norm_notice_type,
-                                   bool_or(NOT is_content_dup) AS has_non_dup,
-                                   count(*) FILTER (WHERE is_content_dup) AS dup_cnt
-                            FROM active
-                            WHERE cluster_id IS NOT NULL
-                            GROUP BY cluster_id, norm_notice_type
-                        ) g
                     ),
                     cluster_counts AS (
                         SELECT cluster_id, count(*) AS cnt
@@ -1262,7 +1248,6 @@ def check_inv07_parity_replay_and_smoke(
                     SELECT
                         'summary' AS row_kind,
                         (SELECT count(*) FROM active)::bigint AS pg_active,
-                        (SELECT effective_content_dups FROM dups)::bigint AS effective_content_dups,
                         (SELECT cnt FROM singleton_stage)::bigint AS singleton_stage_cnt,
                         {al_cols_summary}
                         NULL::text AS cluster_id,
@@ -1287,7 +1272,6 @@ def check_inv07_parity_replay_and_smoke(
                     SELECT
                         'member' AS row_kind,
                         NULL::bigint AS pg_active,
-                        NULL::bigint AS effective_content_dups,
                         NULL::bigint AS singleton_stage_cnt,
                         NULL::bigint AS al_total,
                         NULL::bigint AS al_active_ntc,
@@ -1329,7 +1313,6 @@ def check_inv07_parity_replay_and_smoke(
             for sr in snap_rows:
                 if sr["row_kind"] == "summary":
                     pg_active_count = int(sr["pg_active"] or 0)
-                    pg_effective_content_dups = int(sr["effective_content_dups"] or 0)
                     singleton_stage_cnt = int(sr["singleton_stage_cnt"] or 0)
                     total_al = int(sr["al_total"] or 0)
                     if has_al and total_al > 0:
@@ -1338,6 +1321,15 @@ def check_inv07_parity_replay_and_smoke(
                         al_stage_active_ntc = int(sr["al_stage_active_ntc"] or 0)
                 else:
                     multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
+            for c_members in multi_by_cluster.values():
+                by_sb: dict[str, list[bool]] = {}
+                for m in c_members:
+                    by_sb.setdefault(stage_bucket_for(m.get("notice_type")), []).append(bool(m.get("is_content_dup")))
+                for dup_flags in by_sb.values():
+                    dup_cnt = sum(1 for d in dup_flags if d)
+                    if dup_cnt:
+                        has_non_dup = any(not d for d in dup_flags)
+                        pg_effective_content_dups += dup_cnt if has_non_dup else max(dup_cnt - 1, 0)
             if al_stage_active_ntc is not None:
                 pg_stage_deduped_count = al_stage_active_ntc
             else:

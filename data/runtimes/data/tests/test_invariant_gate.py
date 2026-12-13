@@ -1104,6 +1104,63 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
         dom_db.close()
 
 
+def test_inv07_effective_content_dups_groups_by_stage_bucket_not_notice_type(gate_dbs):
+    """Cross-notice_type simhash duplicates sharing canonical stage_bucket ('tender' + 'inquiry') count in effective_content_dups."""
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv07-sb-dup")):
+            now = datetime.now(timezone.utc)
+            cl_id = ids.new("pcl")
+            t_id = ids.new("ntc")
+            inq_id = ids.new("ntc")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kt1', 0, 1), "
+                    "       (%s, 'INF-PROC', 'tendering.notice', 'nanjing-ggzy', 'kinq1', 0, 1)",
+                    (t_id, inq_id),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s), "
+                    "       (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:nanjing-ggzy\"]'::jsonb, %s, %s)",
+                    (t_id, "sha256:" + "1" * 64, seeded["snp_id"], ids.new("exr"), now, now,
+                     inq_id, "sha256:" + "2" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '医疗康复设备采购项目', '某单位', '440305', %s, %s, %s, %s, 'notice_body', false), "
+                    "         (%s, 1, 'nanjing-ggzy', 'inquiry', 'goods', '医疗康复设备采购项目', '某单位', '440305', %s, %s, %s, %s, 'notice_body', false)",
+                    (t_id, now, now, now, now, inq_id, now, now, now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, '44|goods|sbdup', 'goods', '44', false, 2, %s)",
+                    (cl_id, t_id),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
+                    "VALUES (%s, %s, 'shenzhen-ggzy', 1, 'simhash_near_dup', 0.99, false), "
+                    "       (%s, %s, 'nanjing-ggzy', 1, 'simhash_near_dup', 0.99, true)",
+                    (cl_id, t_id, cl_id, inq_id),
+                )
+                c.commit()
+
+            r = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert r["status"] == "PASS", r
+            assert r["metrics"]["pg_active_notices"] == 3
+            assert r["metrics"]["pg_effective_content_dups"] == 1
+            assert r["metrics"]["pg_deduped_notices"] == 2
+            assert r["metrics"]["pg_stage_deduped_notices"] == 2
+    finally:
+        dom_db.close()
+
+
 def test_wave15c_inv04_rejects_non_idempotent_and_unsplit_org_profiles(gate_dbs):
     from miaoqia.kernel import reqctx
     from miaoqia.runtime_data.invariant_gate import check_inv04_canon_and_org_dossiers
