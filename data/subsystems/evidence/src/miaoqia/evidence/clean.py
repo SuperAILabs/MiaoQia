@@ -95,6 +95,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 0C: deterministically restore model-only enrichments overwritten by rule upgrades (0 tokens)")
     ap.add_argument("--include-unmatched", action="store_true",
                     help="With --reextract-rules, also scan snapshots without prior deterministic rule revisions")
+    ap.add_argument("--force-all", action="store_true",
+                    help="With --reextract-rules, persist new revisions even when semantic field values did not change")
+    ap.add_argument("--notice-types",
+                    help="Optional comma-separated notice_type filter for --reextract-rules (e.g. award,contract)")
     ap.add_argument("--clean-llm", action="store_true",
                     help="Stage 1: run decoupled Extract-then-Verify full-field LLM cleaning via OpenAI Responses API")
     ap.add_argument("--stats", action="store_true",
@@ -174,6 +178,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.snapshot_ids is not None
             else None
         )
+        target_ntypes = (
+            [t.strip() for t in args.notice_types.split(",") if t.strip()]
+            if args.notice_types
+            else None
+        )
         database = db.Database(dsn)
         try:
             store = open_object_store(objects, read_only=True)
@@ -185,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
                 limit=limit,
                 source_id=args.source_id,
                 include_unmatched=args.include_unmatched,
+                only_if_changed=not args.force_all,
+                notice_types=target_ntypes,
                 snapshot_ids=target_sids,
                 packs_dir=args.packs,
             )

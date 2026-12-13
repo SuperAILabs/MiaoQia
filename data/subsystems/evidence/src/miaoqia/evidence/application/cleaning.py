@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -75,6 +75,7 @@ class ReextractSummary:
     scanned: int = 0
     reextracted: int = 0
     new_revisions: int = 0
+    unchanged: int = 0
     skipped: int = 0
     errors: int = 0
 
@@ -83,9 +84,43 @@ class ReextractSummary:
             "scanned": self.scanned,
             "reextracted": self.reextracted,
             "new_revisions": self.new_revisions,
+            "unchanged": self.unchanged,
             "skipped": self.skipped,
             "errors": self.errors,
         }
+
+
+_VOLATILE_FACT_KEYS = frozenset({
+    "prov",
+    "evidence_ref",
+    "extractor",
+    "revision_ref",
+    "snapshot_ref",
+    "recorded_at",
+    "observed_at",
+    "id",
+    "version",
+    "schema_version",
+    "rights_tags",
+})
+
+
+def _strip_volatile_fact_meta(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {
+            k: _strip_volatile_fact_meta(v)
+            for k, v in node.items()
+            if k not in _VOLATILE_FACT_KEYS
+        }
+    if isinstance(node, list):
+        return [_strip_volatile_fact_meta(item) for item in node]
+    return node
+
+
+def _normalize_facts_for_diff(facts: list[dict] | None) -> list[dict]:
+    if not isinstance(facts, list):
+        return []
+    return [_strip_volatile_fact_meta(item) for item in facts if isinstance(item, dict)]
 
 
 @dataclass
@@ -310,6 +345,8 @@ def reextract_rule_upgrades(
     source_id: str | None = None,
     max_scan: int | None = None,
     include_unmatched: bool = True,
+    only_if_changed: bool = True,
+    notice_types: Sequence[str] | None = None,
     snapshot_ids: list[str] | tuple[str, ...] | None = None,
     packs_dir: str | Path | None = None,
 ) -> ReextractSummary:
@@ -319,6 +356,8 @@ def reextract_rule_upgrades(
     跳过 0 修订或仅含 ``proc.llm-cleaner@*`` 修订的历史无匹配快照；直接读取既有规范化文档并追加新修订，
     无需重抓原件、无需新建快照、消耗零 Token。若提供 ``packs_dir`` 且快照此前存在有效
     ``proc.llm-cleaner@*`` 修订，自动以零 Token 保留并重建其 ``method='model'`` 增强覆层。
+    当 ``only_if_changed=True``（默认）时，若同族历史规则修订的规范语义值与当前规则完全一致，仅在
+    ``evd_cleaning_runs`` 记录轻量级 ``unchanged`` 检查点，不写入重复修订或下游衍生版本。
     """
     summary = ReextractSummary()
     if limit <= 0 or not pipeline.extractors:
@@ -326,6 +365,7 @@ def reextract_rule_upgrades(
     target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
     if snapshot_ids is not None and not target_sids:
         return summary
+    clean_notice_types = sorted({str(t).strip() for t in (notice_types or ()) if str(t).strip()})
 
     cleaner = packs.load_llm_cleaner(packs_dir) if packs_dir is not None else None
     if cleaner is not None and not callable(cleaner.overlay):
@@ -366,11 +406,37 @@ def reextract_rule_upgrades(
                                 WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
                             )
                               AND (
+                                  NOT :only_if_changed
+                                  OR NOT EXISTS (
+                                      SELECT 1 FROM evd_cleaning_runs cr
+                                      WHERE cr.snapshot_id = l.id
+                                        AND cr.cleaner_version = ANY(:refs)
+                                        AND cr.status IN ('unchanged', 'skipped')
+                                  )
+                              )
+                              AND (
                                   :include_unmatched
                                   OR EXISTS (
                                       SELECT 1 FROM evd_extraction_revisions r0
                                       WHERE r0.snapshot_id = l.id
                                         AND r0.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                  )
+                              )
+                              AND (
+                                  CAST(:ntypes AS text[]) IS NULL
+                                  OR EXISTS (
+                                      SELECT 1 FROM evd_extraction_revisions r_nt
+                                      WHERE r_nt.snapshot_id = l.id
+                                        AND r_nt.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                        AND (r_nt.facts->0->>'notice_type') = ANY(CAST(:ntypes AS text[]))
+                                  )
+                                  OR (
+                                      :include_unmatched
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM evd_extraction_revisions r_any
+                                          WHERE r_any.snapshot_id = l.id
+                                            AND r_any.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                      )
                                   )
                               )
                         )
@@ -390,6 +456,8 @@ def reextract_rule_upgrades(
                         "sids": target_sids if snapshot_ids is not None else None,
                         "refs": current_refs,
                         "include_unmatched": include_unmatched,
+                        "only_if_changed": only_if_changed,
+                        "ntypes": clean_notice_types if clean_notice_types else None,
                         "c_prio": cursor_prio,
                         "c_obs": cursor_obs,
                         "c_id": cursor_id,
@@ -441,6 +509,7 @@ def reextract_rule_upgrades(
                             attachments=attachments,
                         )
                         created_here = 0
+                        unchanged_here = 0
                         last_rule_rev_id: str | None = None
                         prior_llm_fact: dict | None = None
                         if cleaner is not None:
@@ -469,6 +538,45 @@ def reextract_rule_upgrades(
                             ).first()
                             if exists is not None:
                                 continue
+                            if only_if_changed or clean_notice_types:
+                                fam_prefix = pe.ref.split("@", 1)[0] + "@%"
+                                prior_same_fam = conn.execute(
+                                    text("""
+                                        SELECT id, facts, quality_status
+                                        FROM evd_extraction_revisions
+                                        WHERE snapshot_id = :s AND extractor LIKE :fam
+                                        ORDER BY created_at DESC, id DESC
+                                        LIMIT 1
+                                    """),
+                                    {"s": snap_id, "fam": fam_prefix},
+                                ).first()
+                                eval_res, _, _, eval_status = pipeline._evaluate(doc, art, pe)
+                                if clean_notice_types:
+                                    eval_ntypes = {
+                                        str(f.get("notice_type") or "").strip()
+                                        for f in (eval_res.facts or ())
+                                        if isinstance(f, dict)
+                                    }
+                                    if not (eval_ntypes & set(clean_notice_types)):
+                                        continue
+                                if (
+                                    only_if_changed
+                                    and prior_same_fam is not None
+                                    and eval_status == prior_same_fam[2]
+                                    and _normalize_facts_for_diff(eval_res.facts) == _normalize_facts_for_diff(prior_same_fam[1])
+                                ):
+                                    conn.execute(
+                                        text("""
+                                            INSERT INTO evd_cleaning_runs (
+                                                snapshot_id, cleaner_version, status, run_mode, revision_id
+                                            )
+                                            VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
+                                            ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
+                                        """),
+                                        {"sid": snap_id, "ver": pe.ref, "rev_id": prior_same_fam[0]},
+                                    )
+                                    unchanged_here += 1
+                                    continue
                             rev_id, _ = pipeline._extract(conn, doc, art, pe, persist_empty=True)
                             if rev_id is not None:
                                 created_here += 1
@@ -508,6 +616,8 @@ def reextract_rule_upgrades(
                     if created_here > 0:
                         summary.reextracted += 1
                         summary.new_revisions += created_here
+                    elif unchanged_here > 0:
+                        summary.unchanged += 1
                     else:
                         summary.skipped += 1
                 except Exception as exc:  # noqa: BLE001

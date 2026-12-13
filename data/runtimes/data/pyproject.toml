@@ -17,6 +17,7 @@ mq-invariant-gate = "miaoqia.runtime_data.invariant_gate:main"
 mq-source-admit = "miaoqia.runtime_data.source_admit:main"
 mq-golden-bench = "miaoqia.runtime_data.golden_bench:main"
 mq-search-build = "miaoqia.runtime_data.search_build:main"
+mq-version-compact = "miaoqia.runtime_data.version_compact:main"
 
 [tool.uv.sources]
 miaoqia-kernel = { workspace = true }

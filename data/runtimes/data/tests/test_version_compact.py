@@ -1,0 +1,349 @@
+"""Real-PostgreSQL and offline-zstd tests for ADR-0011 version compaction (`mq-version-compact`)."""
+from __future__ import annotations
+
+from compression import zstd
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import random
+import time
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+import pytest
+
+from miaoqia import domain_intelligence, evidence
+from miaoqia.kernel import db, ids, reqctx
+from miaoqia.runtime_data.invariant_gate import check_inv01_evidence_integrity
+from miaoqia.runtime_data.version_compact import (
+    ALL_TABLE_SPECS,
+    LocalArchiveSink,
+    main as cli_main,
+    run_version_compaction,
+)
+
+REPO = Path(__file__).resolve().parents[4]
+PACKS_DIR = REPO / "packs"
+
+
+def _admin_dsn(admin: str, user: str, dbname: str) -> str:
+    u = urlsplit(admin)
+    return urlunsplit((u.scheme, f"{user}:pw@{u.hostname}:{u.port or 5432}", f"/{dbname}", u.query, ""))
+
+
+@pytest.fixture
+def c1_dbs():
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    created: list[str] = []
+
+    def make():
+        name = f"c1t{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+            c.execute(f"CREATE ROLE {name}_app LOGIN PASSWORD 'pw' NOBYPASSRLS")
+            c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+        with psycopg.connect(_admin_dsn(admin, f"{name}_owner", name), autocommit=True) as c:
+            c.execute(f"GRANT USAGE ON SCHEMA public TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {name}_app")
+        created.append(name)
+        return {"name": name, "owner": _admin_dsn(admin, f"{name}_owner", name), "app": _admin_dsn(admin, f"{name}_app", name)}
+
+    try:
+        dom, evd = make(), make()
+        db.migrate(dom["owner"], domain_intelligence.MIGRATIONS)
+        db.migrate(evd["owner"], evidence.MIGRATIONS)
+        yield {"dom_owner": dom["owner"], "dom_app": dom["app"], "evd_owner": evd["owner"], "evd_app": evd["app"]}
+    finally:
+        for dbname in created:
+            try:
+                with psycopg.connect(admin, autocommit=True) as c:
+                    c.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                        (dbname,),
+                    )
+                    c.execute(f"DROP DATABASE IF EXISTS {dbname}")
+                    c.execute(f"DROP ROLE IF EXISTS {dbname}_app")
+                    c.execute(f"DROP ROLE IF EXISTS {dbname}_owner")
+            except Exception:
+                pass
+
+
+def _seed_c1_fixture(dbs: dict[str, str]) -> dict[str, str]:
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    snp = ids.new("snp")
+    ev1 = ids.new("ev")
+    ev2 = ids.new("ev")
+    exr_rule_old = ids.new("exr")
+    exr_rule_pinned_v2 = ids.new("exr")
+    exr_rule_cur = ids.new("exr")
+    exr_llm_old = ids.new("exr")
+    exr_llm_latest = ids.new("exr")
+
+    ntc1 = ids.new("ntc")
+    ntc2 = ids.new("ntc")
+    proj = ids.new("pp")
+
+    with psycopg.connect(dbs["evd_owner"]) as c:
+        c.execute(
+            "INSERT INTO evd_snapshots(id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at) "
+            "VALUES (%s, 'anhui-ggzy-construction', 'k1', 1, 'sha256:" + ("1" * 64) + "', 'sha256:" + ("2" * 64) + "', 'raw/doc1', 'normalized/doc1', 'text/html', 'doc.html@1.0.0', '[\"public:anhui-ggzy-construction\"]'::jsonb, %s)",
+            (snp, now),
+        )
+        c.execute(
+            "INSERT INTO evd_evidence_refs(id, snapshot_id, pipeline_version, locator, quote_hash) VALUES "
+            "(%s, %s, 'proc.tender-notice@0.5.0', '{\"block\":0}'::jsonb, 'sha256:" + ("a" * 64) + "'), "
+            "(%s, %s, 'proc.tender-notice@0.5.8', '{\"block\":0}'::jsonb, 'sha256:" + ("b" * 64) + "')",
+            (ev1, snp, ev2, snp),
+        )
+        revs = [
+            (exr_rule_old, "proc.tender-notice@0.5.0", ev1, now),
+            (exr_rule_pinned_v2, "proc.tender-notice@0.5.6", ev1, now.replace(minute=1)),
+            (exr_rule_cur, "proc.tender-notice@0.5.8", ev2, now.replace(minute=2)),
+            (exr_llm_old, "proc.llm-cleaner@0.8.0", ev1, now.replace(minute=3)),
+            (exr_llm_latest, "proc.llm-cleaner@0.8.1", ev2, now.replace(minute=4)),
+        ]
+        for eid, ext, evr, ts in revs:
+            fact_payload = [{"notice_type": "tender", "title": {"value": "测试项目", "prov": {"evidence_ref": evr}}}]
+            c.execute(
+                "INSERT INTO evd_extraction_revisions(id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings, created_at) "
+                "VALUES (%s, %s, %s, 'INF-PROC', '1.10.10', %s::jsonb, 'ok', '[]'::jsonb, %s)",
+                (eid, snp, ext, json.dumps(fact_payload, ensure_ascii=False), ts),
+            )
+        c.execute(
+            "INSERT INTO evd_cleaning_runs(snapshot_id, cleaner_version, status, run_mode, revision_id, prompt_tokens, completion_tokens) "
+            "VALUES (%s, 'proc.llm-cleaner@0.8.0', 'cleaned', 'prod', %s, 100, 20)",
+            (snp, exr_llm_old),
+        )
+        c.commit()
+
+    def _ntc_json(fid: str, ver: int, rev: str, evr: str) -> str:
+        return json.dumps({
+            "id": fid,
+            "version": ver,
+            "info_domain": "INF-PROC",
+            "object_type": "tendering.notice",
+            "snapshot_ref": snp,
+            "revision_ref": rev,
+            "rights_tags": ["public:anhui-ggzy-construction"],
+            "classification": "public",
+            "observed_at": "2026-12-10T08:00:00Z",
+            "recorded_at": "2026-12-10T08:01:00Z",
+            "notice_type": "tender",
+            "title": {"value": f"测试项目-{ver}", "prov": {"evidence_ref": evr}},
+        }, ensure_ascii=False)
+
+    with psycopg.connect(dbs["dom_owner"]) as c:
+        c.execute(
+            "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) VALUES "
+            "(%s, 'INF-PROC', 'tendering.notice', 'anhui-ggzy-construction', 'k1', 0, 3), "
+            "(%s, 'INF-PROC', 'tendering.notice', 'anhui-ggzy-construction', 'k2', 0, 2), "
+            "(%s, 'INF-PROC', 'tendering.procurement_project', 'anhui-ggzy-construction', 'p1', 0, 2)",
+            (ntc1, ntc2, proj),
+        )
+        dfv_rows = [
+            # ntc1: v1 prunable, v2 kept via confirmed link, v3 kept as current
+            (ntc1, 1, _ntc_json(ntc1, 1, exr_rule_old, ev1), exr_rule_old),
+            (ntc1, 2, _ntc_json(ntc1, 2, exr_rule_pinned_v2, ev1), exr_rule_pinned_v2),
+            (ntc1, 3, _ntc_json(ntc1, 3, exr_rule_cur, ev2), exr_rule_cur),
+            # ntc2: v1 prunable, v2 kept as current
+            (ntc2, 1, _ntc_json(ntc2, 1, exr_rule_old, ev1), exr_rule_old),
+            (ntc2, 2, _ntc_json(ntc2, 2, exr_rule_cur, ev2), exr_rule_cur),
+            # proj: v1 prunable, v2 kept as current
+            (proj, 1, json.dumps({"id": proj, "version": 1, "revision_ref": exr_rule_old}), exr_rule_old),
+            (proj, 2, json.dumps({"id": proj, "version": 2, "revision_ref": exr_rule_cur}), exr_rule_cur),
+        ]
+        for idx, (fid, ver, content_js, rev_ref) in enumerate(dfv_rows):
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, %s, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:anhui-ggzy-construction\"]'::jsonb, %s, %s)",
+                (fid, ver, content_js, f"sha256:{idx:064x}", snp, rev_ref, now, now),
+            )
+            c.execute(
+                "INSERT INTO dom_version_requirements(fact_id, version, subject_hash, closure, proof_hash, actor, reason) "
+                "VALUES (%s, %s, %s, '{}'::jsonb, %s, 'writer', 'init')",
+                (fid, ver, f"sub-{idx}", f"prf-{idx}"),
+            )
+        # dom_notice_links: v1 pending (prunable), v2 confirmed (MUST KEEP), v3 pending (latest, MUST KEEP)
+        c.execute(
+            "INSERT INTO dom_notice_links(notice_id, notice_version, status, project_id, reason) VALUES "
+            "(%s, 1, 'pending', NULL, '{\"basis\":\"no_key\"}'::jsonb), "
+            "(%s, 2, 'confirmed', %s, '{\"basis\":\"code_match\"}'::jsonb), "
+            "(%s, 3, 'pending', NULL, '{\"basis\":\"no_key\"}'::jsonb), "
+            "(%s, 1, 'pending', NULL, '{\"basis\":\"no_key\"}'::jsonb), "
+            "(%s, 2, 'confirmed', %s, '{\"basis\":\"code_match\"}'::jsonb)",
+            (ntc1, ntc1, proj, ntc1, ntc2, ntc2, proj),
+        )
+        c.execute(
+            "INSERT INTO dom_notice_link_resolutions(notice_id, notice_version, rule_version, status, project_id, reason, recorded_at) VALUES "
+            "(%s, 1, 'r1', 'pending', NULL, '{\"basis\":\"no_key\"}'::jsonb, %s), "
+            "(%s, 3, 'r3', 'pending', NULL, '{\"basis\":\"no_key\"}'::jsonb, %s)",
+            (ntc1, now, ntc1, now.replace(minute=5)),
+        )
+        # dom_project_dependencies: proj v1 -> ntc1 v1 (PRUNABLE); proj v2 -> ntc1 v3 & ntc2 v2 (KEPT)
+        c.execute(
+            "INSERT INTO dom_project_dependencies(project_id, project_version, notice_id, notice_version) VALUES "
+            "(%s, 1, %s, 1), (%s, 2, %s, 3), (%s, 2, %s, 2)",
+            (proj, ntc1, proj, ntc1, proj, ntc2),
+        )
+        c.commit()
+
+    return {
+        "ntc1": ntc1,
+        "ntc2": ntc2,
+        "proj": proj,
+        "exr_rule_old": exr_rule_old,
+        "exr_rule_pinned_v2": exr_rule_pinned_v2,
+        "exr_rule_cur": exr_rule_cur,
+        "exr_llm_old": exr_llm_old,
+        "exr_llm_latest": exr_llm_latest,
+    }
+
+
+def test_c1_dry_run_archive_execute_and_inv01_pass(c1_dbs, tmp_path: Path):
+    seeded = _seed_c1_fixture(c1_dbs)
+    arch_dir = tmp_path / "c1-archive"
+
+    # 1. Dry-run makes zero mutations and writes zero files
+    dry = run_version_compaction(
+        dom_owner_dsn=c1_dbs["dom_owner"],
+        evd_owner_dsn=c1_dbs["evd_owner"],
+        packs_dir=PACKS_DIR,
+        execute=False,
+        disk_path=tmp_path,
+        min_free_headroom_bytes=1024,
+    )
+    assert dry["mode"] == "dry_run"
+    by_tbl = {r["table"]: r for r in dry["tables"]}
+    assert by_tbl["dom_version_requirements"]["prunable_rows"] == 3  # ntc1 v1, ntc2 v1, proj v1
+    assert by_tbl["dom_notice_links"]["prunable_rows"] == 2          # ntc1 v1, ntc2 v1 (ntc1 v2 confirmed is KEPT!)
+    assert by_tbl["dom_notice_link_resolutions"]["prunable_rows"] == 1
+    assert by_tbl["dom_project_dependencies"]["prunable_rows"] == 1
+    assert by_tbl["dom_fact_versions"]["prunable_rows"] == 3         # ntc1 v1, ntc2 v1, proj v1 (ntc1 v2 KEPT!)
+    assert by_tbl["evd_extraction_revisions"]["prunable_rows"] == 2  # exr_rule_old + exr_llm_old
+    assert not arch_dir.exists()
+
+    # 2. Execute compaction with LocalArchiveSink (zstd compressed archive -> delete -> VACUUM FULL)
+    sink = LocalArchiveSink(arch_dir, "c1-test")
+    res = run_version_compaction(
+        dom_owner_dsn=c1_dbs["dom_owner"],
+        evd_owner_dsn=c1_dbs["evd_owner"],
+        packs_dir=PACKS_DIR,
+        sink=sink,
+        execute=True,
+        disk_path=tmp_path,
+        min_free_headroom_bytes=1024,
+        chunk_rows=2,
+        run_id="run-001",
+    )
+    assert res["mode"] == "execute"
+    assert res["summary"]["all_headroom_ok"] is True
+
+    # Verify every pruned table produced verified zstd archive parts + readable JSON lines
+    exec_by_tbl = {r["table"]: r for r in res["tables"]}
+    for tbl in ("dom_version_requirements", "dom_notice_links", "dom_notice_link_resolutions", "dom_project_dependencies", "dom_fact_versions", "evd_extraction_revisions"):
+        rep = exec_by_tbl[tbl]
+        assert rep["action"] == "compacted"
+        assert rep["trigger_state_after"] == "O"
+        manifest_path = arch_dir / "c1-test" / rep["archive_manifest_key"]
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert manifest["total_rows"] == rep["deleted_rows"]
+        recovered_rows = []
+        for part in manifest["parts"]:
+            raw_jsonl = zstd.decompress((arch_dir / "c1-test" / part["key"]).read_bytes()).decode("utf-8")
+            recovered_rows.extend(json.loads(line) for line in raw_jsonl.splitlines() if line.strip())
+        assert len(recovered_rows) == rep["deleted_rows"]
+
+    # Verify evd_cleaning_runs preserved row with revision_id cleared for pruned exr_llm_old,
+    # and all kept dom_fact_versions / confirmed dom_notice_links / kept evd revisions still intact
+    with psycopg.connect(c1_dbs["dom_owner"]) as dc:
+        links = dc.execute(
+            "SELECT notice_version, status FROM dom_notice_links WHERE notice_id = %s ORDER BY notice_version",
+            (seeded["ntc1"],),
+        ).fetchall()
+        assert links == [(2, "confirmed"), (3, "pending")]
+        vers = dc.execute(
+            "SELECT version FROM dom_fact_versions WHERE fact_id = %s ORDER BY version",
+            (seeded["ntc1"],),
+        ).fetchall()
+        assert vers == [(2,), (3,)]
+        for _dbn, tbl, trg in ALL_TABLE_SPECS:
+            if _dbn == "dom":
+                assert dc.execute(
+                    "SELECT tgenabled FROM pg_trigger WHERE tgrelid = %s::regclass AND tgname = %s",
+                    (f"public.{tbl}", trg),
+                ).fetchone()[0] == "O"
+
+    with psycopg.connect(c1_dbs["evd_owner"]) as ec:
+        cr = ec.execute("SELECT status, prompt_tokens, revision_id FROM evd_cleaning_runs").fetchall()
+        assert cr == [("cleaned", 100, None)]
+        kept_revs = {r[0] for r in ec.execute("SELECT id FROM evd_extraction_revisions").fetchall()}
+        assert kept_revs == {seeded["exr_rule_pinned_v2"], seeded["exr_rule_cur"], seeded["exr_llm_latest"]}
+        assert ec.execute(
+            "SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.evd_extraction_revisions'::regclass AND tgname = 'evd_extraction_revisions_immutable'"
+        ).fetchone()[0] == "O"
+
+    # 3. Verify INV-01 passes after compaction (0 orphan ev refs, 0 orphan revisions)
+    dom_db = db.Database(c1_dbs["dom_app"], pool_size=1)
+    evd_db = db.Database(c1_dbs["evd_app"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-c1-inv01")):
+            inv1 = check_inv01_evidence_integrity(dom_db, evd_db)
+        assert inv1["status"] == "PASS", inv1
+    finally:
+        dom_db.close()
+        evd_db.close()
+
+
+def test_c1_aborts_before_delete_on_insufficient_headroom_or_res_guard(c1_dbs, tmp_path: Path):
+    _seed_c1_fixture(c1_dbs)
+    sink = LocalArchiveSink(tmp_path / "arch", "prefix")
+    # 1) Disk headroom too small -> must abort before deleting anything or disabling triggers
+    with pytest.raises(RuntimeError, match="Headroom check failed"):
+        run_version_compaction(
+            dom_owner_dsn=c1_dbs["dom_owner"],
+            evd_owner_dsn=c1_dbs["evd_owner"],
+            packs_dir=PACKS_DIR,
+            sink=sink,
+            execute=True,
+            disk_path=tmp_path,
+            min_free_headroom_bytes=100 * (1024**4),  # 100 TiB impossible headroom
+        )
+    with psycopg.connect(c1_dbs["dom_owner"]) as dc:
+        assert dc.execute("SELECT count(*) FROM dom_fact_versions").fetchone()[0] == 7
+        assert dc.execute(
+            "SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.dom_fact_versions'::regclass AND tgname = 'dom_fact_versions_immutable'"
+        ).fetchone()[0] == "O"
+
+    # 2) Failed archive verification -> must abort BEFORE DELETE
+    class _BrokenSink(LocalArchiveSink):
+        def stat_size(self, relative_key: str) -> int | None:
+            return 1  # corrupt byte-count mismatch
+
+    rc = cli_main([
+        "--execute",
+        "--table", "dom_version_requirements",
+        "--dom-owner-dsn", c1_dbs["dom_owner"],
+        "--evd-owner-dsn", c1_dbs["evd_owner"],
+        "--packs", str(PACKS_DIR),
+        "--archive-dir", str(tmp_path / "broken"),
+        "--disk-check-path", str(tmp_path),
+        "--min-free-headroom-gb", "0.00001",
+    ])
+    assert rc == 0  # sanity: single table succeeds with good sink
+    with pytest.raises(RuntimeError, match="Archive .*verification failed"):
+        run_version_compaction(
+            dom_owner_dsn=c1_dbs["dom_owner"],
+            evd_owner_dsn=c1_dbs["evd_owner"],
+            packs_dir=PACKS_DIR,
+            sink=_BrokenSink(tmp_path / "broken2", "p"),
+            tables=["dom_fact_versions"],
+            execute=True,
+            disk_path=tmp_path,
+            min_free_headroom_bytes=1024,
+        )
+    with psycopg.connect(c1_dbs["dom_owner"]) as dc:
+        assert dc.execute("SELECT count(*) FROM dom_fact_versions").fetchone()[0] == 7

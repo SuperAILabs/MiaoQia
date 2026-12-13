@@ -2499,3 +2499,89 @@ def test_wave18c_reextract_legacy_snapshots_with_snapshot_ids_and_national_adapt
     assert res2.errors == 0
     assert res2.new_revisions == 0
 
+
+def test_c1_reextract_rule_upgrades_skips_unchanged_and_supports_notice_types(cleaning_env, monkeypatch):
+    """P1 #3(e): Incremental re-derivation skips unchanged rule outputs, records checkpoint, and honors --force-all/--notice-types."""
+    from miaoqia.evidence import clean as clean_cli
+    from miaoqia.evidence.application.cleaning import reextract_rule_upgrades
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+
+    database, store, pipeline, dsns = cleaning_env
+    obs_ts = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+    art = Artifact(
+        source_id="bfjsjt-tender",
+        source_key="notice:c1-incremental-1",
+        media_type="text/html",
+        raw="""<html><body>
+          <h1>三利房屋-胡杨河市派出所建设项目物资集采辅材任务 去报名</h1>
+          <p>招标编号：CGRW-2026-006969</p>
+          <p>需求单位：新疆三利建筑有限责任公司->房屋施工部</p>
+        </body></html>""".encode("utf-8"),
+        rights_tags=("public-official-review",),
+        observed_at=obs_ts,
+        source_url="https://zb.bfjsjt.com/detail/c1-inc",
+    )
+    snap = _ingest(database, pipeline, art)
+    sid = snap.snapshot_ref
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        rev_row = conn.execute(
+            text("SELECT id, extractor FROM evd_extraction_revisions WHERE snapshot_id = :s"),
+            {"s": sid},
+        ).one()
+        orig_rev_id, cur_ext = rev_row
+        old_ext = cur_ext.split("@", 1)[0] + "@0.0.1-prev"
+        outbox_before = int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one())
+
+    with psycopg.connect(dsns["owner"]) as oc:
+        oc.execute("ALTER TABLE evd_extraction_revisions DISABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.execute("UPDATE evd_extraction_revisions SET extractor = %s WHERE id = %s", (old_ext, orig_rev_id))
+        oc.execute("ALTER TABLE evd_extraction_revisions ENABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.commit()
+
+    # notice_types filter ('award') skips tender snapshot cleanly
+    filtered = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], notice_types=("award",), limit=10)
+    assert filtered.scanned == 0 and filtered.reextracted == 0
+
+    # 1) Incremental mode: semantic output matches prior same-family revision -> skip revision insert & record checkpoint
+    inc = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], limit=10)
+    assert inc.scanned == 1
+    assert inc.reextracted == 0
+    assert inc.new_revisions == 0
+    assert inc.unchanged == 1
+    assert inc.errors == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        revs = conn.execute(
+            text("SELECT extractor FROM evd_extraction_revisions WHERE snapshot_id = :s"),
+            {"s": sid},
+        ).scalars().all()
+        assert revs == [old_ext]
+        outbox_after = int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one())
+        assert outbox_after == outbox_before
+        cr_status = conn.execute(
+            text("SELECT status FROM evd_cleaning_runs WHERE snapshot_id = :s AND cleaner_version = :v"),
+            {"s": sid, "v": cur_ext},
+        ).scalar_one()
+        assert cr_status == "unchanged"
+
+    # 2) Second incremental run skips immediately in SQL (0 scanned!)
+    inc2 = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], limit=10)
+    assert inc2.scanned == 0 and inc2.unchanged == 0 and inc2.reextracted == 0
+
+    # 3) only_if_changed=False (--force-all) bypasses checkpoint & unchanged guard and persists new revision
+    forced = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], only_if_changed=False, limit=10)
+    assert forced.scanned == 1 and forced.reextracted == 1 and forced.new_revisions == 1
+
+    # 4) CLI --force-all & --notice-types wiring
+    captured: list[tuple[bool, list[str] | None]] = []
+    monkeypatch.setenv("MIAOQIA_EVIDENCE_DB_DSN", dsns["app"])
+    monkeypatch.setenv("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR", str(store.root))
+    monkeypatch.setattr(
+        clean_cli,
+        "reextract_rule_upgrades",
+        lambda *_a, **kw: (captured.append((bool(kw.get("only_if_changed")), list(kw.get("notice_types") or []))), inc)[1],
+    )
+    assert clean_cli.main(["--reextract-rules", "--force-all", "--notice-types", "award,contract"]) == 0
+    assert captured == [(False, ["award", "contract"])]
+

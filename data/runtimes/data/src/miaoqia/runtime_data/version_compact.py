@@ -1,0 +1,874 @@
+"""ADR-0011 version-table archival & serial single-table compaction CLI (`mq-version-compact`)."""
+from __future__ import annotations
+
+import argparse
+from compression import zstd
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from typing import Any, Protocol
+import uuid
+
+import boto3
+import psycopg
+
+from miaoqia.evidence.extensions import packs as ext_packs
+
+DOM_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("dom", "dom_version_requirements", "dom_requirements_immutable"),
+    ("dom", "dom_notice_links", "dom_notice_links_immutable"),
+    ("dom", "dom_notice_link_resolutions", "dom_notice_link_resolutions_immutable"),
+    ("dom", "dom_project_dependencies", "dom_project_dependencies_immutable"),
+    ("dom", "dom_fact_versions", "dom_fact_versions_immutable"),
+)
+EVD_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("evd", "evd_extraction_revisions", "evd_extraction_revisions_immutable"),
+)
+ALL_TABLE_SPECS: tuple[tuple[str, str, str], ...] = DOM_TABLE_SPECS + EVD_TABLE_SPECS
+TABLE_SPEC_BY_NAME: dict[str, tuple[str, str, str]] = {t: spec for spec in ALL_TABLE_SPECS for t in (spec[1],)}
+
+_DEFAULT_ZSTD_LEVEL = 6
+_DRY_RUN_SAMPLE_ROWS = 200
+_VACUUM_SAFETY_MULTIPLIER = 1.5
+
+
+@dataclass(frozen=True)
+class ArchivePart:
+    key: str
+    rows: int
+    raw_bytes: int
+    compressed_bytes: int
+    sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "rows": self.rows,
+            "raw_bytes": self.raw_bytes,
+            "compressed_bytes": self.compressed_bytes,
+            "sha256": self.sha256,
+        }
+
+
+class ArchiveSink(Protocol):
+    def check_access(self) -> None: ...
+    def put_bytes(self, relative_key: str, data: bytes) -> None: ...
+    def stat_size(self, relative_key: str) -> int | None: ...
+    def describe(self) -> str: ...
+
+
+class LocalArchiveSink:
+    def __init__(self, root: str | Path, prefix: str) -> None:
+        self.root = Path(root)
+        self.prefix = prefix.strip("/")
+
+    def _path(self, relative_key: str) -> Path:
+        full = f"{self.prefix}/{relative_key}" if self.prefix else relative_key
+        return self.root / full
+
+    def check_access(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def put_bytes(self, relative_key: str, data: bytes) -> None:
+        target = self._path(relative_key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def stat_size(self, relative_key: str) -> int | None:
+        target = self._path(relative_key)
+        return target.stat().st_size if target.is_file() else None
+
+    def describe(self) -> str:
+        return f"file://{self.root / self.prefix}"
+
+
+class S3ArchiveSink:
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        bucket: str,
+        prefix: str,
+        access_key: str,
+        secret_key: str,
+        region: str = "us-east-1",
+    ) -> None:
+        self.endpoint = endpoint
+        self.bucket = bucket
+        self.prefix = prefix.strip("/")
+        self._client = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            region_name=region,
+        )
+
+    def _key(self, relative_key: str) -> str:
+        rel = relative_key.lstrip("/")
+        return f"{self.prefix}/{rel}" if self.prefix else rel
+
+    def check_access(self) -> None:
+        self._client.head_bucket(Bucket=self.bucket)
+
+    def put_bytes(self, relative_key: str, data: bytes) -> None:
+        self._client.put_object(Bucket=self.bucket, Key=self._key(relative_key), Body=data)
+
+    def stat_size(self, relative_key: str) -> int | None:
+        try:
+            resp = self._client.head_object(Bucket=self.bucket, Key=self._key(relative_key))
+            return int(resp["ContentLength"])
+        except Exception:
+            return None
+
+    def describe(self) -> str:
+        return f"s3://{self.bucket}/{self.prefix}"
+
+
+def _table_exists(cur: psycopg.Cursor, table_name: str) -> bool:
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table_name}",))
+    return bool(cur.fetchone()[0])
+
+
+def _table_size_bytes(cur: psycopg.Cursor, table_name: str) -> int:
+    cur.execute("SELECT pg_total_relation_size(%s::regclass)::bigint", (f"public.{table_name}",))
+    return int(cur.fetchone()[0])
+
+
+def _trigger_enabled(cur: psycopg.Cursor, table_name: str, trigger_name: str) -> str | None:
+    cur.execute(
+        "SELECT tgenabled::text FROM pg_trigger WHERE tgrelid = %s::regclass AND tgname = %s",
+        (f"public.{table_name}", trigger_name),
+    )
+    row = cur.fetchone()
+    return str(row[0]) if row else None
+
+
+def _disk_free_bytes(disk_path: str | Path) -> int:
+    return int(shutil.disk_usage(disk_path).free)
+
+
+def _check_res_guard(res_dsn: str | None) -> dict[str, int] | None:
+    if not res_dsn:
+        return None
+    with psycopg.connect(res_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        counts: dict[str, int] = {}
+        for tbl in ("res_cases", "res_reports"):
+            if _table_exists(cur, tbl):
+                cur.execute(f"SELECT count(*)::bigint FROM public.{tbl}")
+                counts[tbl] = int(cur.fetchone()[0])
+            else:
+                counts[tbl] = 0
+    if any(v > 0 for v in counts.values()):
+        raise RuntimeError(f"Refusing historical version compaction while research records exist: {counts}")
+    return counts
+
+
+def _populate_dom_keep_temp_table(conn: psycopg.Connection) -> None:
+    with conn.cursor() as cur:
+        unions = [
+            "SELECT id AS fact_id, current_version AS version FROM dom_facts",
+            """
+            SELECT DISTINCT d.notice_id AS fact_id, d.notice_version AS version
+            FROM dom_project_dependencies d
+            JOIN dom_facts p ON p.id = d.project_id AND p.current_version = d.project_version
+            """,
+            """
+            SELECT DISTINCT ON (nl.notice_id) nl.notice_id AS fact_id, nl.notice_version AS version
+            FROM dom_notice_links nl
+            WHERE nl.status = 'confirmed'
+            ORDER BY nl.notice_id, nl.notice_version DESC
+            """,
+            """
+            SELECT DISTINCT ON (nl.notice_id) nl.notice_id AS fact_id, nl.notice_version AS version
+            FROM dom_notice_links nl
+            ORDER BY nl.notice_id, nl.notice_version DESC
+            """,
+        ]
+        optional_queries = (
+            ("dom_search_projection", "SELECT fact_id, public_version AS version FROM dom_search_projection"),
+            ("dom_proc_notices_current", "SELECT fact_id, current_version AS version FROM dom_proc_notices_current"),
+            ("dom_award_lines", "SELECT DISTINCT fact_id, fact_version AS version FROM dom_award_lines"),
+            ("dom_award_brand_lines", "SELECT DISTINCT fact_id, fact_version AS version FROM dom_award_brand_lines"),
+            (
+                "dom_notice_link_resolutions",
+                """
+                SELECT DISTINCT ON (nlr.notice_id) nlr.notice_id AS fact_id, nlr.notice_version AS version
+                FROM dom_notice_link_resolutions nlr
+                ORDER BY nlr.notice_id, nlr.notice_version DESC, nlr.recorded_at DESC
+                """,
+            ),
+            (
+                "dom_enrichment_receipts",
+                "SELECT notice_id AS fact_id, output_version AS version FROM dom_enrichment_receipts",
+            ),
+            (
+                "dom_enrichment_receipts",
+                "SELECT notice_id AS fact_id, parent_version AS version FROM dom_enrichment_receipts",
+            ),
+            (
+                "dom_enrichment_receipts",
+                "SELECT notice_id AS fact_id, source_base_version AS version FROM dom_enrichment_receipts",
+            ),
+        )
+        seen_tables: dict[str, bool] = {}
+        for tbl, sql in optional_queries:
+            if tbl not in seen_tables:
+                seen_tables[tbl] = _table_exists(cur, tbl)
+            if seen_tables[tbl]:
+                unions.append(sql)
+
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_dom_keep")
+        union_sql = "\nUNION\n".join(f"({q.strip()})" for q in unions)
+        cur.execute(f"CREATE TEMP TABLE _c1_dom_keep ON COMMIT DROP AS\n{union_sql}")
+        cur.execute("CREATE UNIQUE INDEX ON pg_temp._c1_dom_keep (fact_id, version)")
+
+
+def _dom_prunable_predicate(table_name: str, alias: str = "t") -> str:
+    if table_name == "dom_version_requirements":
+        return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_dom_keep k WHERE k.fact_id = {alias}.fact_id AND k.version = {alias}.version)"
+    if table_name in ("dom_notice_links", "dom_notice_link_resolutions"):
+        return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_dom_keep k WHERE k.fact_id = {alias}.notice_id AND k.version = {alias}.notice_version)"
+    if table_name == "dom_project_dependencies":
+        return (
+            f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_dom_keep kp WHERE kp.fact_id = {alias}.project_id AND kp.version = {alias}.project_version) "
+            f"OR NOT EXISTS (SELECT 1 FROM pg_temp._c1_dom_keep kn WHERE kn.fact_id = {alias}.notice_id AND kn.version = {alias}.notice_version)"
+        )
+    if table_name == "dom_fact_versions":
+        return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_dom_keep k WHERE k.fact_id = {alias}.fact_id AND k.version = {alias}.version)"
+    raise ValueError(f"Unsupported dom table: {table_name}")
+
+
+def _collect_kept_dom_revision_refs(dom_conn: psycopg.Connection) -> list[str]:
+    """Return every revision_ref pinned by kept dom_fact_versions rows."""
+    _populate_dom_keep_temp_table(dom_conn)
+    with dom_conn.cursor() as cur:
+        cur.execute("""
+            SELECT DISTINCT rev_ref
+            FROM (
+                SELECT fv.revision_ref AS rev_ref
+                FROM public.dom_fact_versions fv
+                JOIN pg_temp._c1_dom_keep k
+                  ON k.fact_id = fv.fact_id AND k.version = fv.version
+                UNION ALL
+                SELECT fv.content->>'revision_ref' AS rev_ref
+                FROM public.dom_fact_versions fv
+                JOIN pg_temp._c1_dom_keep k
+                  ON k.fact_id = fv.fact_id AND k.version = fv.version
+            ) refs
+            WHERE rev_ref IS NOT NULL AND rev_ref <> ''
+        """)
+        return [str(r[0]) for r in cur.fetchall()]
+
+
+def _load_active_extractor_refs(packs_dir: str | Path | None) -> list[str]:
+    if not packs_dir:
+        return []
+    pdir = Path(packs_dir)
+    if not pdir.is_dir():
+        return []
+    return sorted({pe.ref for pe in ext_packs.load(pdir)})
+
+
+def _populate_evd_keep_temp_table(
+    evd_conn: psycopg.Connection,
+    dom_kept_rev_refs: list[str],
+    active_extractor_refs: list[str],
+) -> None:
+    with evd_conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_dom_refs")
+        cur.execute("CREATE TEMP TABLE _c1_dom_refs (revision_id text PRIMARY KEY) ON COMMIT DROP")
+        if dom_kept_rev_refs:
+            with cur.copy("COPY pg_temp._c1_dom_refs (revision_id) FROM STDIN") as cp:
+                for ref in dom_kept_rev_refs:
+                    cp.write_row((ref,))
+
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_evd_keep")
+        unions = [
+            "SELECT revision_id FROM pg_temp._c1_dom_refs",
+            """
+            SELECT DISTINCT ON (snapshot_id) id AS revision_id
+            FROM public.evd_extraction_revisions
+            WHERE extractor NOT LIKE 'proc.llm-cleaner@%'
+            ORDER BY snapshot_id, created_at DESC, id DESC
+            """,
+            """
+            SELECT DISTINCT ON (snapshot_id) id AS revision_id
+            FROM public.evd_extraction_revisions
+            WHERE extractor LIKE 'proc.llm-cleaner@%'
+            ORDER BY snapshot_id, created_at DESC, id DESC
+            """,
+        ]
+        if _table_exists(cur, "evd_enrichments"):
+            unions.append("SELECT revision_ref AS revision_id FROM public.evd_enrichments WHERE revision_ref IS NOT NULL")
+
+        if active_extractor_refs:
+            cur.execute("DROP TABLE IF EXISTS pg_temp._c1_active_ext")
+            cur.execute("CREATE TEMP TABLE _c1_active_ext (extractor text PRIMARY KEY) ON COMMIT DROP")
+            with cur.copy("COPY pg_temp._c1_active_ext (extractor) FROM STDIN") as cp:
+                for eref in active_extractor_refs:
+                    cp.write_row((eref,))
+            unions.append("""
+                SELECT r.id AS revision_id
+                FROM public.evd_extraction_revisions r
+                JOIN pg_temp._c1_active_ext ae ON ae.extractor = r.extractor
+            """)
+
+        union_sql = "\nUNION\n".join(f"({q.strip()})" for q in unions)
+        cur.execute(f"CREATE TEMP TABLE _c1_evd_keep ON COMMIT DROP AS\n{union_sql}")
+        cur.execute("CREATE UNIQUE INDEX ON pg_temp._c1_evd_keep (revision_id)")
+
+
+def _evd_prunable_predicate(alias: str = "t") -> str:
+    return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_evd_keep k WHERE k.revision_id = {alias}.id)"
+
+
+def _estimate_zstd_archive_bytes(
+    cur: psycopg.Cursor,
+    table_name: str,
+    predicate_sql: str,
+    prunable_rows: int,
+) -> int:
+    if prunable_rows <= 0:
+        return 0
+    cur.execute(
+        f"SELECT row_to_json(t)::text FROM public.{table_name} t WHERE {predicate_sql} LIMIT %s",
+        (_DRY_RUN_SAMPLE_ROWS,),
+    )
+    sample_lines = [r[0].encode("utf-8") for r in cur.fetchall() if r[0]]
+    if not sample_lines:
+        return 0
+    raw = b"\n".join(sample_lines) + b"\n"
+    comp_len = len(zstd.compress(raw, level=_DEFAULT_ZSTD_LEVEL))
+    return int(round(comp_len * (prunable_rows / len(sample_lines))))
+
+
+def _plan_table_compaction(
+    conn: psycopg.Connection,
+    *,
+    db_name: str,
+    table_name: str,
+    predicate_sql: str,
+    disk_path: str | Path,
+    min_headroom_bytes: int,
+) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        if not _table_exists(cur, table_name):
+            return {
+                "database": db_name,
+                "table": table_name,
+                "exists": False,
+                "total_rows": 0,
+                "keep_rows": 0,
+                "prunable_rows": 0,
+                "current_bytes": 0,
+                "estimated_live_bytes": 0,
+                "estimated_reclaim_bytes": 0,
+                "estimated_archive_bytes": 0,
+                "free_disk_bytes": _disk_free_bytes(disk_path),
+                "headroom_ok": True,
+            }
+        cur.execute(
+            f"SELECT count(*)::bigint, count(*) FILTER (WHERE {predicate_sql})::bigint FROM public.{table_name} t"
+        )
+        total_rows, prunable_rows = (int(x) for x in cur.fetchone())
+        keep_rows = total_rows - prunable_rows
+        current_bytes = _table_size_bytes(cur, table_name)
+        est_live = int(round(current_bytes * (keep_rows / total_rows))) if total_rows > 0 else 0
+        est_reclaim = max(0, current_bytes - est_live)
+        est_archive = _estimate_zstd_archive_bytes(cur, table_name, predicate_sql, prunable_rows)
+    free_bytes = _disk_free_bytes(disk_path)
+    required_for_vacuum = int(round(est_live * _VACUUM_SAFETY_MULTIPLIER)) + min_headroom_bytes + est_archive
+    return {
+        "database": db_name,
+        "table": table_name,
+        "exists": True,
+        "total_rows": total_rows,
+        "keep_rows": keep_rows,
+        "prunable_rows": prunable_rows,
+        "current_bytes": current_bytes,
+        "estimated_live_bytes": est_live,
+        "estimated_reclaim_bytes": est_reclaim,
+        "estimated_archive_bytes": est_archive,
+        "free_disk_bytes": free_bytes,
+        "required_bytes_for_vacuum": required_for_vacuum,
+        "headroom_ok": free_bytes >= required_for_vacuum,
+    }
+
+
+def _archive_table_prunable_rows(
+    conn: psycopg.Connection,
+    *,
+    run_id: str,
+    db_name: str,
+    table_name: str,
+    predicate_sql: str,
+    expected_rows: int,
+    sink: ArchiveSink,
+    chunk_rows: int,
+) -> dict[str, Any]:
+    parts: list[ArchivePart] = []
+    total_rows = 0
+    total_raw = 0
+    total_comp = 0
+    part_idx = 0
+
+    with conn.cursor(name=f"c1_{table_name}_{uuid.uuid4().hex[:8]}") as cur:
+        cur.itersize = chunk_rows
+        cur.execute(f"SELECT row_to_json(t)::text FROM public.{table_name} t WHERE {predicate_sql}")
+        while True:
+            batch = cur.fetchmany(chunk_rows)
+            if not batch:
+                break
+            lines = [row[0].encode("utf-8") for row in batch]
+            raw_bytes = b"\n".join(lines) + b"\n"
+            comp_bytes = zstd.compress(raw_bytes, level=_DEFAULT_ZSTD_LEVEL)
+            sha256_hex = hashlib.sha256(comp_bytes).hexdigest()
+            rel_key = f"{run_id}/{table_name}/part-{part_idx:05d}.jsonl.zst"
+            sink.put_bytes(rel_key, comp_bytes)
+            part = ArchivePart(
+                key=rel_key,
+                rows=len(lines),
+                raw_bytes=len(raw_bytes),
+                compressed_bytes=len(comp_bytes),
+                sha256=sha256_hex,
+            )
+            parts.append(part)
+            total_rows += part.rows
+            total_raw += part.raw_bytes
+            total_comp += part.compressed_bytes
+            part_idx += 1
+
+    if total_rows != expected_rows:
+        raise RuntimeError(
+            f"Archive row mismatch on {table_name}: archived={total_rows} expected={expected_rows}"
+        )
+
+    manifest = {
+        "schema": "miaoqia.c1.version_archive/v1",
+        "run_id": run_id,
+        "database": db_name,
+        "table": table_name,
+        "total_rows": total_rows,
+        "total_raw_bytes": total_raw,
+        "total_compressed_bytes": total_comp,
+        "zstd_level": _DEFAULT_ZSTD_LEVEL,
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "parts": [p.to_dict() for p in parts],
+    }
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    manifest_key = f"{run_id}/{table_name}/manifest.json"
+    sink.put_bytes(manifest_key, manifest_bytes)
+
+    # Mandatory post-upload verification BEFORE any delete
+    m_size = sink.stat_size(manifest_key)
+    if m_size != len(manifest_bytes):
+        raise RuntimeError(f"Archive manifest verification failed for {manifest_key}: got size={m_size}, expected={len(manifest_bytes)}")
+    for p in parts:
+        p_size = sink.stat_size(p.key)
+        if p_size != p.compressed_bytes:
+            raise RuntimeError(f"Archive part verification failed for {p.key}: got size={p_size}, expected={p.compressed_bytes}")
+
+    manifest["manifest_key"] = manifest_key
+    return manifest
+
+
+def _require_headroom_before_step(
+    *,
+    stage_label: str,
+    table_name: str,
+    est_live_bytes: int,
+    disk_path: str | Path,
+    min_headroom_bytes: int,
+) -> int:
+    free_bytes = _disk_free_bytes(disk_path)
+    required = int(round(est_live_bytes * _VACUUM_SAFETY_MULTIPLIER)) + min_headroom_bytes
+    if free_bytes < required:
+        raise RuntimeError(
+            f"Insufficient free disk before {stage_label} on {table_name}: free={free_bytes} required={required}"
+        )
+    return free_bytes
+
+
+def _delete_and_vacuum_single_table(
+    owner_dsn: str,
+    *,
+    db_name: str,
+    table_name: str,
+    trigger_name: str,
+    predicate_sql: str,
+    setup_keep_fn,
+    expected_delete_rows: int,
+    est_live_bytes: int,
+    disk_path: str | Path,
+    min_headroom_bytes: int,
+) -> dict[str, Any]:
+    _require_headroom_before_step(
+        stage_label="DELETE",
+        table_name=table_name,
+        est_live_bytes=est_live_bytes,
+        disk_path=disk_path,
+        min_headroom_bytes=min_headroom_bytes,
+    )
+
+    with psycopg.connect(owner_dsn, autocommit=False) as conn:
+        with conn.transaction():
+            setup_keep_fn(conn)
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT count(*)::bigint FROM public.{table_name} t WHERE {predicate_sql}")
+                current_prunable = int(cur.fetchone()[0])
+                if current_prunable != expected_delete_rows:
+                    raise RuntimeError(
+                        f"Prunable row count drifted between archive and delete on {table_name}: "
+                        f"archived={expected_delete_rows} current={current_prunable}"
+                    )
+                cur.execute(f"ALTER TABLE public.{table_name} DISABLE TRIGGER {trigger_name}")
+                cleared_cleaning_runs = 0
+                if db_name == "evd" and table_name == "evd_extraction_revisions" and _table_exists(cur, "evd_cleaning_runs"):
+                    cur.execute("""
+                        UPDATE public.evd_cleaning_runs cr
+                        SET revision_id = NULL
+                        WHERE cr.revision_id IS NOT NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM pg_temp._c1_evd_keep k WHERE k.revision_id = cr.revision_id
+                          )
+                    """)
+                    cleared_cleaning_runs = int(cur.rowcount or 0)
+                cur.execute(f"DELETE FROM public.{table_name} t WHERE {predicate_sql}")
+                deleted_rows = int(cur.rowcount or 0)
+                if deleted_rows != expected_delete_rows:
+                    raise RuntimeError(
+                        f"Deleted row count mismatch on {table_name}: deleted={deleted_rows} archived={expected_delete_rows}"
+                    )
+                cur.execute(f"ALTER TABLE public.{table_name} ENABLE TRIGGER {trigger_name}")
+
+        with conn.cursor() as cur:
+            trig_state = _trigger_enabled(cur, table_name, trigger_name)
+            if trig_state != "O":
+                raise RuntimeError(f"Trigger {trigger_name} on {table_name} is not enabled ('O'): got {trig_state!r}")
+            post_delete_bytes = _table_size_bytes(cur, table_name)
+
+    _require_headroom_before_step(
+        stage_label="VACUUM FULL",
+        table_name=table_name,
+        est_live_bytes=est_live_bytes,
+        disk_path=disk_path,
+        min_headroom_bytes=min_headroom_bytes,
+    )
+    with psycopg.connect(owner_dsn, autocommit=True) as vconn:
+        with vconn.cursor() as cur:
+            cur.execute(f"VACUUM (FULL, ANALYZE) public.{table_name}")
+            post_vacuum_bytes = _table_size_bytes(cur, table_name)
+
+    return {
+        "deleted_rows": deleted_rows,
+        "cleared_cleaning_run_refs": cleared_cleaning_runs,
+        "trigger_state_after": "O",
+        "post_delete_bytes": post_delete_bytes,
+        "post_vacuum_bytes": post_vacuum_bytes,
+        "free_disk_bytes_after": _disk_free_bytes(disk_path),
+    }
+
+
+def run_version_compaction(
+    *,
+    dom_owner_dsn: str,
+    evd_owner_dsn: str,
+    packs_dir: str | Path | None = None,
+    res_dsn: str | None = None,
+    sink: ArchiveSink | None = None,
+    tables: list[str] | tuple[str, ...] | None = None,
+    execute: bool = False,
+    disk_path: str | Path = "/",
+    min_free_headroom_bytes: int = int(1.5 * 1024**3),
+    chunk_rows: int = 5000,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    """Run ADR-0011 dry-run or serial single-table archival + compaction on dom/evd version tables."""
+    if chunk_rows < 1 or chunk_rows > 50000:
+        raise ValueError("chunk_rows must be in 1..50000")
+    selected_specs: list[tuple[str, str, str]] = []
+    if tables:
+        for t in tables:
+            if t not in TABLE_SPEC_BY_NAME:
+                raise ValueError(f"Unsupported table {t!r}; expected one of {list(TABLE_SPEC_BY_NAME)}")
+            selected_specs.append(TABLE_SPEC_BY_NAME[t])
+    else:
+        selected_specs = list(ALL_TABLE_SPECS)
+
+    if execute and sink is None:
+        raise ValueError("Archive sink (--s3-bucket or --archive-dir) is required in --execute mode")
+    if sink is not None:
+        sink.check_access()
+
+    res_counts = _check_res_guard(res_dsn)
+    active_extractor_refs = _load_active_extractor_refs(packs_dir)
+    effective_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+
+    table_reports: list[dict[str, Any]] = []
+    dom_specs = [s for s in selected_specs if s[0] == "dom"]
+    evd_specs = [s for s in selected_specs if s[0] == "evd"]
+
+    if not execute:
+        with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
+            with dom_conn.transaction():
+                dom_kept_refs = _collect_kept_dom_revision_refs(dom_conn)
+                for _db_n, tbl, _trg in dom_specs:
+                    rep = _plan_table_compaction(
+                        dom_conn,
+                        db_name="dom",
+                        table_name=tbl,
+                        predicate_sql=_dom_prunable_predicate(tbl),
+                        disk_path=disk_path,
+                        min_headroom_bytes=min_free_headroom_bytes,
+                    )
+                    table_reports.append(rep)
+
+        if evd_specs:
+            with psycopg.connect(evd_owner_dsn, autocommit=False) as evd_conn:
+                with evd_conn.transaction():
+                    _populate_evd_keep_temp_table(evd_conn, dom_kept_refs, active_extractor_refs)
+                    for _db_n, tbl, _trg in evd_specs:
+                        rep = _plan_table_compaction(
+                            evd_conn,
+                            db_name="evd",
+                            table_name=tbl,
+                            predicate_sql=_evd_prunable_predicate(),
+                            disk_path=disk_path,
+                            min_headroom_bytes=min_free_headroom_bytes,
+                        )
+                        table_reports.append(rep)
+    else:
+        assert sink is not None
+        for _db_n, tbl, trg in dom_specs:
+            pred = _dom_prunable_predicate(tbl)
+            with psycopg.connect(dom_owner_dsn, autocommit=False) as rconn:
+                rconn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                try:
+                    _populate_dom_keep_temp_table(rconn)
+                    plan = _plan_table_compaction(
+                        rconn,
+                        db_name="dom",
+                        table_name=tbl,
+                        predicate_sql=pred,
+                        disk_path=disk_path,
+                        min_headroom_bytes=min_free_headroom_bytes,
+                    )
+                    if not plan["exists"] or plan["prunable_rows"] == 0:
+                        table_reports.append({**plan, "action": "skipped_empty"})
+                        continue
+                    if not plan["headroom_ok"]:
+                        raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
+                    manifest = _archive_table_prunable_rows(
+                        rconn,
+                        run_id=effective_run_id,
+                        db_name="dom",
+                        table_name=tbl,
+                        predicate_sql=pred,
+                        expected_rows=plan["prunable_rows"],
+                        sink=sink,
+                        chunk_rows=chunk_rows,
+                    )
+                finally:
+                    rconn.rollback()
+
+            exec_res = _delete_and_vacuum_single_table(
+                dom_owner_dsn,
+                db_name="dom",
+                table_name=tbl,
+                trigger_name=trg,
+                predicate_sql=pred,
+                setup_keep_fn=_populate_dom_keep_temp_table,
+                expected_delete_rows=int(manifest["total_rows"]),
+                est_live_bytes=int(plan["estimated_live_bytes"]),
+                disk_path=disk_path,
+                min_headroom_bytes=min_free_headroom_bytes,
+            )
+            table_reports.append({
+                **plan,
+                **exec_res,
+                "action": "compacted",
+                "archive_manifest_key": manifest["manifest_key"],
+                "archived_compressed_bytes": manifest["total_compressed_bytes"],
+                "actual_reclaim_bytes": max(0, plan["current_bytes"] - exec_res["post_vacuum_bytes"]),
+            })
+
+        if evd_specs:
+            with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
+                dom_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                try:
+                    dom_kept_refs = _collect_kept_dom_revision_refs(dom_conn)
+                finally:
+                    dom_conn.rollback()
+
+            def _setup_evd_keep(econn: psycopg.Connection) -> None:
+                _populate_evd_keep_temp_table(econn, dom_kept_refs, active_extractor_refs)
+
+            for _db_n, tbl, trg in evd_specs:
+                pred = _evd_prunable_predicate()
+                with psycopg.connect(evd_owner_dsn, autocommit=False) as rconn:
+                    rconn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    try:
+                        _setup_evd_keep(rconn)
+                        plan = _plan_table_compaction(
+                            rconn,
+                            db_name="evd",
+                            table_name=tbl,
+                            predicate_sql=pred,
+                            disk_path=disk_path,
+                            min_headroom_bytes=min_free_headroom_bytes,
+                        )
+                        if not plan["exists"] or plan["prunable_rows"] == 0:
+                            table_reports.append({**plan, "action": "skipped_empty"})
+                            continue
+                        if not plan["headroom_ok"]:
+                            raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
+                        manifest = _archive_table_prunable_rows(
+                            rconn,
+                            run_id=effective_run_id,
+                            db_name="evd",
+                            table_name=tbl,
+                            predicate_sql=pred,
+                            expected_rows=plan["prunable_rows"],
+                            sink=sink,
+                            chunk_rows=chunk_rows,
+                        )
+                    finally:
+                        rconn.rollback()
+
+                exec_res = _delete_and_vacuum_single_table(
+                    evd_owner_dsn,
+                    db_name="evd",
+                    table_name=tbl,
+                    trigger_name=trg,
+                    predicate_sql=pred,
+                    setup_keep_fn=_setup_evd_keep,
+                    expected_delete_rows=int(manifest["total_rows"]),
+                    est_live_bytes=int(plan["estimated_live_bytes"]),
+                    disk_path=disk_path,
+                    min_headroom_bytes=min_free_headroom_bytes,
+                )
+                table_reports.append({
+                    **plan,
+                    **exec_res,
+                    "action": "compacted",
+                    "archive_manifest_key": manifest["manifest_key"],
+                    "archived_compressed_bytes": manifest["total_compressed_bytes"],
+                    "actual_reclaim_bytes": max(0, plan["current_bytes"] - exec_res["post_vacuum_bytes"]),
+                })
+
+    total_est_reclaim = sum(int(r.get("estimated_reclaim_bytes") or 0) for r in table_reports)
+    total_est_archive = sum(int(r.get("estimated_archive_bytes") or 0) for r in table_reports)
+    total_actual_reclaim = sum(int(r.get("actual_reclaim_bytes") or 0) for r in table_reports)
+    total_archived_bytes = sum(int(r.get("archived_compressed_bytes") or 0) for r in table_reports)
+    final_free_bytes = _disk_free_bytes(disk_path)
+    return {
+        "mode": "execute" if execute else "dry_run",
+        "run_id": effective_run_id,
+        "archive_destination": sink.describe() if sink is not None else None,
+        "res_guard": res_counts,
+        "active_extractor_refs_count": len(active_extractor_refs),
+        "tables": table_reports,
+        "summary": {
+            "total_prunable_rows": sum(int(r.get("prunable_rows") or 0) for r in table_reports),
+            "total_estimated_reclaim_bytes": total_est_reclaim,
+            "total_estimated_archive_bytes": total_est_archive,
+            "estimated_net_gain_bytes": total_est_reclaim - total_est_archive,
+            "total_actual_reclaim_bytes": total_actual_reclaim if execute else None,
+            "total_archived_compressed_bytes": total_archived_bytes if execute else None,
+            "free_disk_bytes": final_free_bytes,
+            "estimated_final_free_bytes": final_free_bytes + (total_est_reclaim - total_est_archive) if not execute else final_free_bytes,
+            "all_headroom_ok": all(bool(r.get("headroom_ok", True)) for r in table_reports),
+        },
+    }
+
+
+def _build_sink_from_args(args) -> ArchiveSink | None:
+    if args.archive_dir:
+        return LocalArchiveSink(args.archive_dir, args.s3_prefix)
+    if args.s3_bucket:
+        ak = args.s3_access_key or os.environ.get("S3_ADMIN_KEY") or os.environ.get("AWS_ACCESS_KEY_ID") or ""
+        sk = args.s3_secret_key or os.environ.get("S3_ADMIN_SECRET") or os.environ.get("AWS_SECRET_ACCESS_KEY") or ""
+        endpoint = args.s3_endpoint or os.environ.get("S3_ENDPOINT") or ""
+        if not endpoint or not ak or not sk:
+            raise ValueError("S3 archival requires --s3-endpoint and S3 credentials in args or S3_ADMIN_KEY/S3_ADMIN_SECRET")
+        return S3ArchiveSink(
+            endpoint=endpoint,
+            bucket=args.s3_bucket,
+            prefix=args.s3_prefix,
+            access_key=ak,
+            secret_key=sk,
+            region=args.s3_region or os.environ.get("S3_REGION", "us-east-1"),
+        )
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mq-version-compact", description=__doc__)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Inspect KEEP vs prunable counts and disk headroom without modifying DB or S3 (default)")
+    mode.add_argument("--execute", action="store_true", help="Archive pruned rows (zstd) to SeaweedFS/dir, delete with transactional trigger handling, and VACUUM FULL")
+    tgt = ap.add_mutually_exclusive_group()
+    tgt.add_argument("--table", choices=list(TABLE_SPEC_BY_NAME), help="Compact a single version table")
+    tgt.add_argument("--all-tables", action="store_true", help="Process all version tables serially in safe FK order")
+    ap.add_argument("--dom-owner-dsn", default=os.environ.get("MIAOQIA_DOM_OWNER_DB_DSN"))
+    ap.add_argument("--evd-owner-dsn", default=os.environ.get("MIAOQIA_EVD_OWNER_DB_DSN"))
+    ap.add_argument("--res-dsn", default=os.environ.get("MIAOQIA_RES_OWNER_DB_DSN"))
+    ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
+    ap.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT"))
+    ap.add_argument("--s3-bucket", default=os.environ.get("S3_BUCKET"))
+    ap.add_argument("--s3-prefix", default="archives/c1-version-compaction")
+    ap.add_argument("--s3-region", default=os.environ.get("S3_REGION", "us-east-1"))
+    ap.add_argument("--s3-access-key")
+    ap.add_argument("--s3-secret-key")
+    ap.add_argument("--archive-dir", type=Path, help="Local directory archival backend (testing)")
+    ap.add_argument("--disk-check-path", default="/", help="Filesystem path checked before DELETE and VACUUM FULL")
+    ap.add_argument("--min-free-headroom-gb", type=float, default=1.5)
+    ap.add_argument("--chunk-rows", type=int, default=5000)
+    ap.add_argument("--json-out", type=Path)
+    args = ap.parse_args(argv)
+
+    if not args.dom_owner_dsn or not args.evd_owner_dsn:
+        print("--dom-owner-dsn and --evd-owner-dsn (or env vars) are required", file=sys.stderr)
+        return 2
+    if not args.table and not args.all_tables:
+        args.all_tables = True
+
+    execute = bool(args.execute)
+    sink = _build_sink_from_args(args)
+    if execute and sink is None:
+        print("--execute requires SeaweedFS S3 (--s3-bucket) or --archive-dir", file=sys.stderr)
+        return 2
+
+    try:
+        report = run_version_compaction(
+            dom_owner_dsn=args.dom_owner_dsn,
+            evd_owner_dsn=args.evd_owner_dsn,
+            packs_dir=args.packs,
+            res_dsn=args.res_dsn,
+            sink=sink,
+            tables=[args.table] if args.table else None,
+            execute=execute,
+            disk_path=args.disk_check_path,
+            min_free_headroom_bytes=int(args.min_free_headroom_gb * (1024**3)),
+            chunk_rows=args.chunk_rows,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"mq-version-compact failed: {exc}", file=sys.stderr)
+        return 1
+
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0 if report["summary"]["all_headroom_ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
