@@ -4050,7 +4050,7 @@ func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
 				"consortium_role": "lead",
 				"is_lead": true,
 				"consortium_size": 2,
-				"lot_key_norm": "1",
+				"lot_key_norm": "包1:云南电网有限责任公司人才发展中心2027-2028年办公及培训学员饮用水配送服务类框架采购(公开询比)(第二次采购)",
 				"stage": "award",
 				"is_project_active": true,
 				"is_stage_active": true,
@@ -4079,6 +4079,7 @@ func TestMilestoneB2Slice2DecodeAndConsortiumAuthority(t *testing.T) {
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","dedup_roles":["award_rep"]}]}`, testPublicNotice),
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":0,"consortium_role":"lead"}]}]}`, testPublicNotice),
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":2,"consortium_role":"boss"}]}]}`, testPublicNotice),
+		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":false,"source_ids":["anhui-open"],"region":"340000","notice_type":"award","title":"x","winner_entries":[{"winner_name":"A","consortium_size":1,"consortium_role":"solo","lot_key_norm":%q}]}]}`, testPublicNotice, strings.Repeat("包", 257)),
 		fmt.Sprintf(`{"mutations":[{"ref":{"kind":"notice","domain":"INF-PROC","id":%q,"version":"1"},"revision":1,"withdrawn":true,"winner_entries":[{"winner_name":"A","consortium_size":1,"consortium_role":"solo"}]}]}`, testPublicNotice),
 	} {
 		if _, err := decodePublicMutationPage(strings.NewReader(badMut), ""); err == nil {

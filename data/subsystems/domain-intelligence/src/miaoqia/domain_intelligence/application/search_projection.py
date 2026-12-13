@@ -274,14 +274,14 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
             "consortium_role": c_role,
             "is_lead": is_lead,
             "consortium_size": c_size,
-            "lot_key_norm": lk,
+            "lot_key_norm": lk[:256],
             "stage": str(r.get("stage")),
             "is_project_active": bool(r.get("is_project_active")),
             "is_stage_active": bool(r.get("is_stage_active")),
         }
         woid = r.get("winner_org_id")
         if isinstance(woid, str) and woid:
-            entry["winner_org_id"] = woid
+            entry["winner_org_id"] = woid[:128]
         for k in ("full_lot_award_cny", "pro_rata_amount_cny", "effective_amount_cny"):
             if (fv := _safe_float_cny(r.get(k))) is not None:
                 entry[k] = fv
@@ -364,7 +364,7 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
                     "is_budget_active": ba,
                 }
                 if b_oid:
-                    be["buyer_org_id"] = b_oid
+                    be["buyer_org_id"] = b_oid[:128]
                 for fld, shares in (
                     ("budget_cny", b_shares),
                     ("max_price_cny", mp_shares),

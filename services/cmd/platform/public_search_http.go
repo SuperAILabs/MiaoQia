@@ -307,7 +307,7 @@ func validMutationBrandEntries(entries []searchapi.PublicBrandEntry) bool {
 	}
 	for _, entry := range entries {
 		b := strings.TrimSpace(entry.Brand)
-		if b == "" || len(b) > 256 {
+		if b == "" || !utf8.ValidString(b) || utf8.RuneCountInString(b) > 256 {
 			return false
 		}
 		switch entry.AttributionBasis {
@@ -352,7 +352,8 @@ func validMutationWinnerEntries(entries []searchapi.PublicWinnerEntry) bool {
 	for _, e := range entries {
 		w := strings.TrimSpace(e.WinnerName)
 		if w == "" || !utf8.ValidString(w) || utf8.RuneCountInString(w) > 512 ||
-			len(e.LotKeyNorm) > 128 || len(e.WinnerOrgID) > 128 || e.ConsortiumSize < 1 {
+			!utf8.ValidString(e.LotKeyNorm) || utf8.RuneCountInString(e.LotKeyNorm) > 256 ||
+			len(e.WinnerOrgID) > 128 || e.ConsortiumSize < 1 {
 			return false
 		}
 		switch e.WinnerRole {
