@@ -11,7 +11,15 @@ from sqlalchemy import Connection, text
 
 from miaoqia.kernel import ids
 from miaoqia.sdk import canon as _canon
-from miaoqia.sdk.fingerprint import dice_3gram, normalize_buyer_equiv_name, region_compatible, simhash_hamming
+from miaoqia.sdk.fingerprint import (
+    dice_3gram,
+    is_junk_core_title,
+    normalize_buyer_equiv_name,
+    normalize_core_title,
+    normalize_project_code,
+    region_compatible,
+    simhash_hamming,
+)
 
 from ..domain.clustering import (
     _buyers_compatible,
@@ -1113,16 +1121,17 @@ def cluster_notice(
         ev_other = by_cluster.get(other_cid)
         tier_other = ev_other[0] if ev_other else target_tier
         rule_other = ev_other[1] if ev_other else target_rule
+        bridge_tier, bridge_rule = (target_tier, target_rule) if other_cid == existing_self else (tier_other, rule_other)
         combined_count = running_count + int(other_row["member_count"])
         pair_he = target_has_he or bool(other_row["has_high_entropy_code"])
-        if tier_other >= 3 and not pair_he and combined_count > MAX_NO_CODE_CLUSTER_SIZE:
+        if max(target_tier, tier_other) >= 3 and not pair_he and combined_count > MAX_NO_CODE_CLUSTER_SIZE:
             _log_cluster_event(
                 conn,
                 event_type="circuit_breaker_blocked",
                 cluster_id=target_cid,
                 merged_from_cluster_id=other_cid,
                 fact_id=fact_id,
-                match_rule=rule_other,
+                match_rule=bridge_rule,
                 details={"combined_count": combined_count},
             )
             if other_cid == existing_self:
@@ -1148,8 +1157,8 @@ def cluster_notice(
             {
                 "target_cluster_id": target_cid,
                 "merged_from_cluster_id": other_cid,
-                "match_rule": rule_other,
-                "match_tier": int(tier_other),
+                "match_rule": bridge_rule,
+                "match_tier": int(bridge_tier),
                 "trigger_fact_id": fact_id,
                 "target_rep_fact_id": target_row["rep_fact_id"],
                 "merged_from_rep_fact_id": other_row["rep_fact_id"],
@@ -1169,8 +1178,8 @@ def cluster_notice(
             cluster_id=target_cid,
             merged_from_cluster_id=other_cid,
             fact_id=fact_id,
-            match_rule=rule_other,
-            details={"tier": tier_other},
+            match_rule=bridge_rule,
+            details={"tier": bridge_tier},
         )
 
     if blocked_existing_self and existing_self is not None and existing_self in cluster_rows:
@@ -1411,50 +1420,137 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
     return False
 
 
-def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
+def _find_conflicting_clusters(conn: Connection) -> list[dict]:
+    has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current') IS NOT NULL")).scalar_one()
+    curr_select = "cur.title AS raw_title" if has_curr else "NULL::text AS raw_title"
+    curr_join = "LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id" if has_curr else ""
     rows = conn.execute(
-        text("""
+        text(f"""
             SELECT m.cluster_id, m.match_rule, m.is_content_dup,
-                   k.fact_id, k.scope, k.subproject_token,
-                   k.core_title_norm, k.code_norm, k.code_high_entropy, k.buyer_equiv_key
+                   k.fact_id, k.source_id, k.source_tier, k.stage_bucket, k.scope,
+                   k.region_code, k.province_prefix, k.code_norm, k.code_base_norm,
+                   k.subproject_token, k.code_high_entropy, k.buyer_equiv_key, k.buyer_name_norm,
+                   k.core_title_norm, k.title_stem_len, k.body_sha256, k.body_simhash,
+                   k.effective_pub_at, k.orig_ref_code, k.orig_ref_title, k.project_id,
+                   {curr_select}
             FROM dom_project_cluster_members m
             JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id
             JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+            {curr_join}
             WHERE c.member_count > 1
             ORDER BY m.cluster_id COLLATE "C" ASC, k.fact_id COLLATE "C" ASC
         """)
     ).mappings().all()
     by_cid: dict[str, list[dict]] = {}
-    for r in rows:
-        by_cid.setdefault(r["cluster_id"], []).append(dict(r))
-    conflicting: list[str] = []
+    for raw_r in rows:
+        rec = dict(raw_r)
+        if rec.get("code_norm"):
+            c_norm, c_base, sub_tok, is_he = normalize_project_code(rec["code_norm"])
+            if c_norm:
+                rec["code_norm"] = c_norm
+                rec["code_base_norm"] = c_base
+                rec["code_high_entropy"] = bool(is_he)
+                if rec.get("subproject_token") is None and sub_tok is not None:
+                    rec["subproject_token"] = sub_tok
+        raw_title = rec.get("raw_title")
+        if isinstance(raw_title, str) and raw_title.strip():
+            new_core = normalize_core_title(raw_title)
+            rec["core_title_norm"] = new_core or None
+            rec["title_stem_len"] = len(new_core)
+        elif rec.get("core_title_norm") and is_junk_core_title(rec["core_title_norm"]):
+            rec["core_title_norm"] = None
+            rec["title_stem_len"] = 0
+        by_cid.setdefault(rec["cluster_id"], []).append(rec)
+
+    def _uscc_conflict(a: dict, b: dict) -> bool:
+        b1, b2 = a.get("buyer_equiv_key"), b.get("buyer_equiv_key")
+        return bool(
+            isinstance(b1, str)
+            and isinstance(b2, str)
+            and b1.startswith("uscc:")
+            and b2.startswith("uscc:")
+            and b1 != b2
+        )
+
+    def _members_connected(a: dict, b: dict) -> bool:
+        if evaluate_cluster_match(a, b) is not None:
+            return True
+        if a.get("project_id") and a.get("project_id") == b.get("project_id") and not has_hard_cluster_conflict(a, b):
+            return True
+        if (
+            a.get("source_id") == b.get("source_id")
+            and (a.get("match_rule") == "same_source_repeated_award_table" or b.get("match_rule") == "same_source_repeated_award_table")
+            and a.get("scope") == b.get("scope")
+            and not _uscc_conflict(a, b)
+        ):
+            return True
+        return False
+
+    conflicting: list[dict] = []
     for cid, members in by_cid.items():
-        if len(members) < 2:
+        n = len(members)
+        if n < 2:
             continue
         has_whole_project_parent = any(m.get("subproject_token") is None for m in members)
-        has_conflict = False
-        for i in range(len(members)):
-            for j in range(i + 1, len(members)):
+        hard_conflict = False
+        for i in range(n):
+            for j in range(i + 1, n):
                 if _pair_is_cluster_split_conflict(
                     members[i], members[j], has_whole_project_parent=has_whole_project_parent
                 ):
-                    has_conflict = True
+                    hard_conflict = True
                     break
-            if has_conflict:
+            if hard_conflict:
                 break
-        if has_conflict:
-            conflicting.append(cid)
+
+        parent = list(range(n))
+
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for i in range(n):
+            for j in range(i + 1, n):
+                ri, rj = _find(i), _find(j)
+                if ri == rj:
+                    continue
+                if _members_connected(members[i], members[j]):
+                    parent[rj] = ri
+
+        comp_count = len({_find(i) for i in range(n)})
+        if hard_conflict or comp_count > 1:
+            reason = "hard_conflict" if hard_conflict else "disconnected_components"
+            titles = [str(m.get("raw_title") or m.get("core_title_norm") or "") for m in members if (m.get("raw_title") or m.get("core_title_norm"))]
+            codes = [str(m["code_norm"]) for m in members if m.get("code_norm")]
+            conflicting.append(
+                {
+                    "cluster_id": cid,
+                    "member_count": n,
+                    "reason": reason,
+                    "component_count": comp_count,
+                    "sample_titles": titles[:5],
+                    "sample_codes": list(dict.fromkeys(codes))[:5],
+                }
+            )
     return conflicting
 
 
+def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
+    return [c["cluster_id"] for c in _find_conflicting_clusters(conn)]
+
+
 def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
-    """Detect and re-cluster existing multi-member clusters with hard sequence/subproject/scope/USCC conflicts."""
+    """Detect and re-cluster existing multi-member clusters with hard conflicts or disconnected components."""
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        conflicting_cids = _find_conflicting_cluster_ids(conn)
+        conflicting_items = _find_conflicting_clusters(conn)
+    conflicting_cids = [c["cluster_id"] for c in conflicting_items]
 
     clusters_split = 0
     notices_reclustered = 0
+    outbox_events_emitted = 0
     if not dry_run:
         for cid in conflicting_cids:
             with database.tx() as conn:
@@ -1474,10 +1570,14 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                 ).all()
                 if not member_rows:
                     continue
+                member_fids = [r.id for r in member_rows]
                 conn.execute(text("DELETE FROM dom_project_cluster_members WHERE cluster_id = :cid"), {"cid": cid})
                 conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cid})
+                conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = ANY(:fids)"), {"fids": member_fids})
+                new_cids: set[str] = set()
+                direct_fids: set[str] = set()
                 for r in member_rows:
-                    cluster_notice(
+                    out = cluster_notice(
                         conn,
                         r.content,
                         source_id=r.source_id,
@@ -1485,20 +1585,41 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                         effective_pub_at=r.published_at,
                         published_at_source=r.published_at_source or "observed_fallback",
                     )
+                    if out.get("cluster_id"):
+                        new_cids.add(out["cluster_id"])
+                    else:
+                        direct_fids.add(r.id)
                     notices_reclustered += 1
+                emit_fids = set(direct_fids)
+                if new_cids:
+                    rep_rows = conn.execute(
+                        text("""
+                            SELECT COALESCE(
+                                c.rep_fact_id,
+                                (SELECT min(m.fact_id) FROM dom_project_cluster_members m WHERE m.cluster_id = c.cluster_id)
+                            ) AS sync_fid
+                            FROM dom_project_clusters c
+                            WHERE c.cluster_id = ANY(:cids)
+                        """),
+                        {"cids": sorted(new_cids)},
+                    ).scalars().all()
+                    emit_fids.update(sf for sf in rep_rows if sf)
+                outbox_events_emitted += _emit_fact_upserted_outbox(conn, sorted(emit_fids))
                 clusters_split += 1
 
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        remaining = _find_conflicting_cluster_ids(conn)
+        remaining = _find_conflicting_clusters(conn)
         summary = _collect_cluster_summary(conn, top_n=20)
 
     return {
         "dry_run": dry_run,
         "conflicting_clusters_found": len(conflicting_cids),
         "conflicting_cluster_ids": conflicting_cids[:20],
+        "conflicting_cluster_samples": conflicting_items[:20],
         "clusters_split": clusters_split,
         "notices_reclustered": notices_reclustered,
+        "outbox_events_emitted": outbox_events_emitted,
         "remaining_conflicting_clusters": len(remaining),
         **summary,
     }

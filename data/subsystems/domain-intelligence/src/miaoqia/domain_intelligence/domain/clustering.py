@@ -345,6 +345,57 @@ def has_hard_cluster_conflict(target: dict, candidate: dict) -> bool:
     return False
 
 
+def _has_conflicting_he_codes(target: dict, candidate: dict) -> bool:
+    t_code = target.get("code_norm")
+    c_code = candidate.get("code_norm")
+    if not (t_code and c_code and target.get("code_high_entropy") and candidate.get("code_high_entropy")):
+        return False
+    if t_code == c_code:
+        return False
+    t_base = target.get("code_base_norm")
+    c_base = candidate.get("code_base_norm")
+    if t_base and c_base and t_base == c_base:
+        return False
+    return True
+
+
+def _strip_buyer_and_code_from_core(rec: dict) -> str:
+    s = _canon.to_halfwidth_ascii((rec.get("core_title_norm") or "").strip()).lower()
+    if not s:
+        return ""
+    buyer = rec.get("buyer_name_norm")
+    if not buyer:
+        beq = rec.get("buyer_equiv_key")
+        if isinstance(beq, str) and beq.startswith("name:"):
+            buyer = beq[5:]
+    if isinstance(buyer, str):
+        b_comp = _LOT_NAME_STRIP_RE.sub("", _canon.to_halfwidth_ascii(buyer)).lower()
+        if len(b_comp) >= 4:
+            s = s.replace(b_comp, "")
+    for raw_code in (rec.get("code_norm"), rec.get("code_base_norm")):
+        if isinstance(raw_code, str):
+            c_comp = _LOT_NAME_STRIP_RE.sub("", _canon.to_halfwidth_ascii(raw_code)).lower()
+            if len(c_comp) >= 4:
+                s = s.replace(c_comp, "")
+    return s
+
+
+def _subject_title_dice(target: dict, candidate: dict) -> float:
+    return dice_3gram(_strip_buyer_and_code_from_core(target), _strip_buyer_and_code_from_core(candidate))
+
+
+def _is_same_series_different_serial(t_code: str | None, c_code: str | None) -> bool:
+    if not (isinstance(t_code, str) and isinstance(c_code, str) and t_code and c_code and t_code != c_code):
+        return False
+    if len(t_code) != len(c_code):
+        return False
+    t_prefix = t_code.rstrip("0123456789")
+    c_prefix = c_code.rstrip("0123456789")
+    if not (t_prefix and t_prefix == c_prefix and len(t_prefix) >= 4 and len(t_prefix) < len(t_code)):
+        return False
+    return sum(ch.isalpha() for ch in t_prefix) >= 2
+
+
 def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, float] | None:
     """Evaluate 4-tier clustering compatibility between two canonical key records.
 
@@ -358,10 +409,11 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     t_body = target.get("body_sha256")
     c_body = candidate.get("body_sha256")
     pub_days = _pub_days_diff(target.get("effective_pub_at"), candidate.get("effective_pub_at"))
+    conflicting_he = _has_conflicting_he_codes(target, candidate)
 
     # Tier 0: Exact normalized body SHA-256 within identical scope;
     # national tier-4 aggregators bypass fallback-vs-buyer region asymmetry when buyer is compatible.
-    if t_body and c_body and t_body == c_body:
+    if not conflicting_he and t_body and c_body and t_body == c_body:
         is_national_agg = target.get("source_tier") == 4 or candidate.get("source_tier") == 4
         region_ok = region_compatible(
             target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True
@@ -386,7 +438,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     title_dice = dice_3gram(target.get("core_title_norm") or "", candidate.get("core_title_norm") or "")
 
     # Tier 0-near: Body SimHash Hamming <= 3 within same stage_bucket, compatible buyer and region
-    if target.get("stage_bucket") == candidate.get("stage_bucket"):
+    if not conflicting_he and target.get("stage_bucket") == candidate.get("stage_bucket"):
         hamming = simhash_hamming(int(target["body_simhash"]), int(candidate["body_simhash"]))
         if hamming <= 3 and (pub_days is None or pub_days <= 30.0):
             if region_compatible(target.get("region_code"), candidate.get("region_code"), allow_central_cross_province=True):
@@ -426,6 +478,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and same_reg
             and (pub_days is None or pub_days <= 365.0)
             and (_records_buyers_compatible(target, candidate) or title_dice >= 0.55)
+            and _subject_title_dice(target, candidate) >= 0.55
         ):
             return (1, "high_entropy_code_base", 0.96)
 
@@ -443,17 +496,15 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             return (2, "buyer_code_exact", 0.96)
         if t_base and c_base and t_base == c_base and len(t_base) >= 8:
             if not (t_sub and c_sub and t_sub != c_sub):
-                return (2, "buyer_code_base", 0.94)
+                if t_code == c_code or _subject_title_dice(target, candidate) >= 0.55:
+                    return (2, "buyer_code_base", 0.94)
 
     # Guard against merging two notices that carry conflicting high-entropy project codes in Tier 3,
     # except proven exact-title + compatible-buyer + compatible-region mirror pairs (cross-portal <=60d
     # or same-source same-stage dual-code copies <=14d).
-    if (
-        target.get("code_high_entropy")
-        and candidate.get("code_high_entropy")
-        and t_code != c_code
-        and target.get("code_base_norm") != candidate.get("code_base_norm")
-    ):
+    if conflicting_he:
+        if _is_same_series_different_serial(t_code, c_code):
+            return None
         t_core = target.get("core_title_norm") or ""
         c_core = candidate.get("core_title_norm") or ""
         t_sb = target.get("stage_bucket") or ""

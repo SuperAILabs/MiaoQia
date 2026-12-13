@@ -1879,3 +1879,249 @@ def test_backfill_clusters_dry_run_merge_samples_and_live_outbox_sync(plane):
     assert live2["affected_notices_count"] == 0
     assert live2["outbox_events_emitted"] == 0
 
+
+def test_serial_conflict_guards_bridge_rule_and_component_split_real_pg(plane):
+    """Tightened fingerprint/clustering guards block serial/boilerplate over-merges, fix bridge_rule, and split disconnected clusters."""
+    from miaoqia.domain_intelligence.application import clusters
+    from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
+    from miaoqia.kernel import ids, reqctx
+
+    # 1. Pure-domain guard checks for real CN VPS false-merge families
+    def _rec(fid, code, title, buyer, *, sim=123456, sha=None, base=None):
+        from miaoqia.sdk.fingerprint import normalize_core_title, normalize_project_code
+        cn, cb, sub, he = normalize_project_code(code)
+        core = normalize_core_title(title)
+        return {
+            "fact_id": fid,
+            "source_id": "national-public-resources",
+            "source_tier": 4,
+            "stage_bucket": "opportunity",
+            "scope": "main",
+            "region_code": "320000",
+            "province_prefix": "32",
+            "code_norm": cn,
+            "code_base_norm": base or cb,
+            "subproject_token": sub,
+            "code_high_entropy": he,
+            "buyer_equiv_key": f"name:{buyer}",
+            "buyer_name_norm": buyer,
+            "core_title_norm": core,
+            "title_stem_len": len(core),
+            "body_sha256": sha or ("f" * 63 + fid[-1]),
+            "body_simhash": sim,
+            "effective_pub_at": "2026-12-01T00:00:00Z",
+        }
+
+    # CSSC-01-261022-018 vs -016, TTGZ-QNCG-2026-27 vs -36, EJSCGXQ near-dup, 7272-PS generic amendment title
+    assert evaluate_cluster_match(
+        _rec("ntc_01A000000000000000000001", "CSSC-01-261022-018", "山西江淮重工有限责任公司安全防范系统（改造）中标候选人公示", "山西江淮重工有限责任公司"),
+        _rec("ntc_01A000000000000000000002", "CSSC-01-261022-016", "山西江淮重工有限责任公司出料和流转装置采购中标候选人公示", "山西江淮重工有限责任公司"),
+    ) is None
+    assert evaluate_cluster_match(
+        _rec("ntc_01A000000000000000000003", "TTGZ-QNCG-2026-27", "中国铁塔股份有限公司贵州省分公司2026年（黔南州分公司）综合后勤服务外包项目", "中国铁塔股份有限公司贵州省分公司"),
+        _rec("ntc_01A000000000000000000004", "TTGZ-QNCG-2026-36", "中国铁塔股份有限公司贵州省分公司2026年（黔南州分公司）基站防雷整治服务项目", "中国铁塔股份有限公司贵州省分公司"),
+    ) is None
+    assert evaluate_cluster_match(
+        _rec("ntc_01A000000000000000000005", "EJSCGXQ202610260054", "中国电信股份有限公司徐州分公司（EJSCGXQ202610260054）项目（ICT）询比公告", "中国电信股份有限公司徐州分公司", sim=9999999),
+        _rec("ntc_01A000000000000000000006", "EJSCGXQ202610260055", "中国电信股份有限公司徐州分公司（EJSCGXQ202610260055）项目（ICT）询比公告", "中国电信股份有限公司徐州分公司", sim=9999999),
+    ) is None
+    assert evaluate_cluster_match(
+        _rec("ntc_01A000000000000000000007", "7272-PS202610081317", "（询比采购）【河南骏化雾化喷头两套/7272-PS202610081317】采购变更公告（第5号）", "河南骏化发展股份有限公司", sim=8888888),
+        _rec("ntc_01A000000000000000000008", "7272-PS202610081544", "（询比采购）【河南骏化摆线减速机一批/7272-PS202610081544】采购变更公告（第6号）", "河南骏化发展股份有限公司", sim=8888888),
+    ) is None
+
+    # 2. Real-PG: split_conflicting_clusters splits historical stale-key / simhash over-merged cluster & keeps valid cluster
+    tender, award = _revisions(plane)
+    rev_t1 = _clone_rev(
+        tender,
+        source_id="national-public-resources",
+        source_key="tt-split-1",
+        title="某省通信分公司2026年综合后勤服务外包项目询比公告",
+        project_code="TTGZ-QNCG-2026-27",
+        buyer_name="某省通信分公司",
+        buyer_uscc=None,
+        region_code="520000",
+    )
+    rev_t2 = _clone_rev(
+        award,
+        source_id="national-public-resources",
+        source_key="tt-split-2",
+        title="某省通信分公司2026年基站防雷接入施工服务项目结果公告",
+        project_code="TTGZ-QNCG-2026-36",
+        buyer_name="某省通信分公司",
+        buyer_uscc=None,
+        region_code="520000",
+    )
+    rev_valid_1 = _clone_rev(
+        tender,
+        source_id="beijing-ggzy",
+        source_key="valid-stay-1",
+        title="某医院麻醉工作站采购项目招标公告",
+        project_code="VALID-KEEP-2026-001",
+        buyer_name="北京某医院",
+        buyer_uscc=None,
+        region_code="110000",
+    )
+    rev_valid_2 = _clone_rev(
+        award,
+        source_id="beijing-ccgp",
+        source_key="valid-stay-2",
+        title="某医院麻醉工作站采购项目中标结果公告",
+        project_code="VALID-KEEP-2026-001",
+        buyer_name="北京某医院",
+        buyer_uscc=None,
+        region_code="110000",
+    )
+    fid_1 = _materialize(plane, rev_t1)[0]["id"]
+    fid_2 = _materialize(plane, rev_t2)[0]["id"]
+    fid_v1 = _materialize(plane, rev_valid_1)[0]["id"]
+    fid_v2 = _materialize(plane, rev_valid_2)[0]["id"]
+
+    # Force historical over-merge + stale code_base_norm in PG
+    bad_pcl = ids.new("pcl")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        valid_cids = set(
+            conn.execute(
+                text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": [fid_v1, fid_v2]},
+            ).scalars().all()
+        )
+        assert len(valid_cids) == 1
+        valid_pcl = next(iter(valid_cids))
+
+        old_bad_cids = list(
+            set(
+                conn.execute(
+                    text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                    {"fids": [fid_1, fid_2]},
+                ).scalars().all()
+            )
+        )
+        conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"), {"fids": [fid_1, fid_2]})
+        conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = ANY(:cids)"), {"cids": old_bad_cids})
+        conn.execute(
+            text("UPDATE dom_notice_canonical_keys SET code_base_norm = 'TTGZ-QNCG-2026' WHERE fact_id = ANY(:fids)"),
+            {"fids": [fid_1, fid_2]},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES (:cid, :ck, 'main', '52', true, 2, :rep)"
+            ),
+            {"cid": bad_pcl, "ck": f"main|pcl:{bad_pcl}", "rep": fid_2},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+                "VALUES (:cid, :f1, 'national-public-resources', 2, 'buyer_code_base', 0.94), "
+                "(:cid, :f2, 'national-public-resources', 2, 'buyer_code_base', 0.94)"
+            ),
+            {"cid": bad_pcl, "f1": fid_1, "f2": fid_2},
+        )
+        conn.execute(text("UPDATE dom_award_lines SET cluster_id = :cid WHERE fact_id = ANY(:fids)"), {"cid": bad_pcl, "fids": [fid_1, fid_2]})
+        outbox_before = int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one())
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        dry_split = clusters.split_conflicting_clusters(plane[1], dry_run=True)
+        assert dry_split["conflicting_clusters_found"] == 1
+        assert dry_split["conflicting_cluster_ids"] == [bad_pcl]
+        assert dry_split["conflicting_cluster_samples"][0]["reason"] == "disconnected_components"
+        assert dry_split["clusters_split"] == 0
+
+        live_split = clusters.split_conflicting_clusters(plane[1], dry_run=False)
+        assert live_split["conflicting_clusters_found"] == 1
+        assert live_split["clusters_split"] == 1
+        assert live_split["remaining_conflicting_clusters"] == 0
+        assert live_split["outbox_events_emitted"] >= 2
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        c1 = conn.execute(text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :f"), {"f": fid_1}).scalar_one()
+        c2 = conn.execute(text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :f"), {"f": fid_2}).scalar_one()
+        assert c1 != c2
+        al_map = dict(
+            conn.execute(
+                text("SELECT fact_id, cluster_id FROM dom_award_lines WHERE fact_id = ANY(:fids)"),
+                {"fids": [fid_1, fid_2]},
+            ).all()
+        )
+        assert al_map[fid_1] == c1 and al_map[fid_2] == c2
+        valid_after = set(
+            conn.execute(
+                text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": [fid_v1, fid_v2]},
+            ).scalars().all()
+        )
+        assert valid_after == {valid_pcl}
+        assert int(conn.execute(text("SELECT count(*) FROM kernel_outbox")).scalar_one()) == outbox_before + live_split["outbox_events_emitted"]
+
+    # 3. Verify bridge_rule attribution when target_cid < existing_self (same_project_id in own cluster vs buyer_code_base cross-bridge)
+    rev_b1 = _clone_rev(
+        tender,
+        source_id="shanghai-ggzy",
+        source_key="br-attr-1",
+        title="某医院检验科实验室改造工程招标公告",
+        project_code="310105000260812128414-05374517",
+        buyer_name="上海某区卫生健康委员会",
+        buyer_uscc=None,
+        region_code="310105",
+    )
+    rev_b2 = _clone_rev(
+        award,
+        source_id="shanghai-ggzy",
+        source_key="br-attr-2",
+        title="某医院检验科实验室改造工程结果公告",
+        project_code="310105000260812128414-05374517",
+        buyer_name="上海某区卫生健康委员会",
+        buyer_uscc=None,
+        region_code="310105",
+    )
+    rev_b3 = _clone_rev(
+        award,
+        source_id="national-public-resources",
+        source_key="br-attr-3",
+        title="某医院检验科实验室改造工程结果公告",
+        project_code="310105000260812128414-05374517-01",
+        buyer_name="上海某区卫生健康委员会",
+        buyer_uscc=None,
+        region_code="310105",
+    )
+    fb1 = _materialize(plane, rev_b1)[0]["id"]
+    fb2 = _materialize(plane, rev_b2)[0]["id"]
+    fb3 = _materialize(plane, rev_b3)[0]["id"]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"), {"fids": [fb1, fb2, fb3]})
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES ('pcl_000000000000000000000001AA', 'main|pcl:br-t', 'main', '31', true, 1, :f1), "
+                "('pcl_7ZZZZZZZZZZZZZZZZZZZZZZZZZ', 'main|pcl:br-s', 'main', '31', true, 2, :f2)"
+            ),
+            {"f1": fb1, "f2": fb2},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) VALUES "
+                "('pcl_000000000000000000000001AA', :f1, 'shanghai-ggzy', 0, 'seed', 1.0), "
+                "('pcl_7ZZZZZZZZZZZZZZZZZZZZZZZZZ', :f2, 'shanghai-ggzy', 0, 'seed', 1.0), "
+                "('pcl_7ZZZZZZZZZZZZZZZZZZZZZZZZZ', :f3, 'national-public-resources', 1, 'high_entropy_code_base', 0.96)"
+            ),
+            {"f1": fb1, "f2": fb2, "f3": fb3},
+        )
+        cur_b3 = conn.execute(
+            text("SELECT f.source_id, v.content, cur.project_id, cur.published_at, cur.published_at_source FROM dom_facts f JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = f.id WHERE f.id = :fid"),
+            {"fid": fb3},
+        ).one()
+        res_b3 = clusters.cluster_notice(
+            conn,
+            cur_b3.content,
+            source_id=cur_b3.source_id,
+            project_id=cur_b3.project_id,
+            effective_pub_at=cur_b3.published_at,
+            published_at_source=cur_b3.published_at_source or "observed_fallback",
+        )
+        assert res_b3["cluster_id"] == "pcl_000000000000000000000001AA"
+        assert len(res_b3["merged_from_clusters"]) == 1
+        assert res_b3["merged_from_clusters"][0]["merged_from_cluster_id"] == "pcl_7ZZZZZZZZZZZZZZZZZZZZZZZZZ"
+        assert res_b3["merged_from_clusters"][0]["match_rule"] == "high_entropy_code_base"
+
+

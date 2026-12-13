@@ -640,8 +640,8 @@ def test_relink_pending_notices_reverse_link_earlier_ulid_and_multibatch_real_pg
     ext_reader = types.SimpleNamespace(revision=lambda ref: revs.get(ref) or plane[3].extractions.revision(ref))
 
     # Scenario A: same-batch relink where pending_buyer ULID < anchor ULID
-    rev_s = _mk_rev(award, "p1-sb-s", code="W17B2-P1A-2026-01", title="某水厂智慧改造工程结果公示", drop_buyer=True)
-    rev_t = _mk_rev(tender, "p1-sb-t", code="W17B2-P1A-2026", title="某水厂智慧改造工程招标公告", drop_buyer=False)
+    rev_s = _mk_rev(award, "p1-sb-s", code="W17B2-P1A-1001-01", title="某水厂智慧改造工程结果公示", drop_buyer=True)
+    rev_t = _mk_rev(tender, "p1-sb-t", code="W17B2-P1A-1001", title="某水厂智慧改造工程招标公告", drop_buyer=False)
     monkeypatch.delitem(projects.NAMESPACES, src, raising=False)
     n_s = _materialize(plane, rev_s)[0]
     time.sleep(0.005)
@@ -675,8 +675,8 @@ def test_relink_pending_notices_reverse_link_earlier_ulid_and_multibatch_real_pg
     assert {s_id, t_id}.issubset(linked_a)
 
     # Scenario B: prior pending_buyer already recorded under RULE before anchor runs under RULE -> must confirm via #reverse
-    rev_s2 = _mk_rev(award, "p1-mb-s", code="W17B2-P1B-2026-01", title="某园区地下管廊二期结果公示", drop_buyer=True)
-    rev_t2 = _mk_rev(tender, "p1-mb-t", code="W17B2-P1B-2026", title="某园区地下管廊二期招标公告", drop_buyer=False)
+    rev_s2 = _mk_rev(award, "p1-mb-s", code="W17B2-P1B-1002-01", title="某园区地下管廊二期结果公示", drop_buyer=True)
+    rev_t2 = _mk_rev(tender, "p1-mb-t", code="W17B2-P1B-1002", title="某园区地下管廊二期招标公告", drop_buyer=False)
     n_s2 = _materialize(plane, rev_s2)[0]
     s2_id = n_s2["id"]
     with reqctx.use(reqctx.service("domain-intelligence")):

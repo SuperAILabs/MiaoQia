@@ -45,8 +45,6 @@ ALPHANUM_LOT_CODE_RE = re.compile(
 _LOT_SUFFIX_RE = re.compile(
     r"(?:-(?:0?[1-9]|[1-9]\d|(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)0?\d{1,3}[A-Z]?|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
 )
-_LOT_3DIGIT_SUFFIX_RE = re.compile(r"^(.+?)-(00[1-9]|0[1-9]\d)$")
-_YEAR_OR_DATE_SEG_RE = re.compile(r"^(?:19|20)(?:\d{2}|\d{4}|\d{6})$")
 _COMPOUND_TAIL_SPLIT_RE = re.compile(r"[-—–_]+")
 _WRAP_CHARS_RE = re.compile(r"^[《〈「『\[【(\"'\s]+|[》〉」』\]】)\"'\s]+$")
 _DASH_UNIFY_RE = re.compile(r"[—–－―‐]+")
@@ -305,6 +303,27 @@ def classify_project_scope(title: str | None) -> str:
     return "main"
 
 
+def _ends_with_year_or_date_token(stem: str) -> bool:
+    """Return True when stem ends with YYYY, YYYYMM, YYMMDD, or YYYYMMDD (avoiding project serial stripping)."""
+    idx = len(stem)
+    while idx > 0 and stem[idx - 1].isascii() and stem[idx - 1].isdigit():
+        idx -= 1
+    tail = stem[idx:]
+    n = len(tail)
+    if n == 4:
+        return 1990 <= int(tail) <= 2099
+    if n == 6:
+        yyyy, mm = int(tail[:4]), int(tail[4:6])
+        if 1990 <= yyyy <= 2099 and 1 <= mm <= 12:
+            return True
+        yy, mm2, dd2 = int(tail[:2]), int(tail[2:4]), int(tail[4:6])
+        return 15 <= yy <= 39 and 1 <= mm2 <= 12 and 1 <= dd2 <= 31
+    if n == 8:
+        yyyy, mm, dd = int(tail[:4]), int(tail[4:6]), int(tail[6:8])
+        return 1990 <= yyyy <= 2099 and 1 <= mm <= 12 and 1 <= dd <= 31
+    return False
+
+
 def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str | None, bool]:
     """Return (code_norm, code_base_norm, subproject_token, is_high_entropy)."""
     if not isinstance(raw, str):
@@ -322,16 +341,12 @@ def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str
         subproject_token = sub_m.group(1)
         code_base_norm = code_norm  # Preserve XM007 vs XM008 strictly!
     else:
-        stripped = _LOT_SUFFIX_RE.sub("", code_norm)
-        if stripped == code_norm and (m3 := _LOT_3DIGIT_SUFFIX_RE.match(code_norm)):
-            stem = m3.group(1)
-            last_seg = stem.rsplit("-", 1)[-1]
-            if (
-                any(ch.isalpha() for ch in stem)
-                and len(last_seg) >= 4
-                and not _YEAR_OR_DATE_SEG_RE.fullmatch(last_seg)
-            ):
-                stripped = stem
+        stripped = code_norm
+        if lot_m := _LOT_SUFFIX_RE.search(code_norm):
+            suffix = lot_m.group(0)
+            candidate_stem = code_norm[: lot_m.start()]
+            if not (suffix[0] in ("-", "/") and suffix[1:].isdigit() and _ends_with_year_or_date_token(candidate_stem)):
+                stripped = candidate_stem
         stripped_alnum = _PROJECT_CODE_CORE_RE.sub("", stripped)
         if stripped and stripped != code_norm and len(stripped_alnum) >= 8:
             code_base_norm = stripped
@@ -468,6 +483,11 @@ _JUNK_CORE_NORM_PREFIX_RE = re.compile(
     r"^[一二三四五六七八九十0-9]{1,3}"
     r"(?:项目概况|项目基本情况|基本情况|采购需求|采购项目需求|询价范围|招标范围|采购范围|招标条件|项目简介|公告内容|资格要求|联系方式|其他补充事宜)"
 )
+_JUNK_CORE_TEMPLATE_TITLE_RE = re.compile(
+    r"^(?:公开招标|邀请招标|询比采购?|询价采购?|竞争性磋商|竞争性谈判|单一来源采购?|网上竞价|框架协议采购?)?"
+    r"(?:政府|非政府)?(?:采购|招标)?(?:变更|更正|澄清|补遗|答疑|延期|结果|中标|成交|候选人|废标|流标|终止)+"
+    r"(?:公告|公示|通知书?)(?:第?[一二三四五六七八九十0-9]+(?:号|次|批))?$"
+)
 
 
 def is_junk_core_title(title: str | None) -> bool:
@@ -480,7 +500,12 @@ def is_junk_core_title(title: str | None) -> bool:
     if _JUNK_CORE_SECTION_PREFIX_RE.match(raw):
         return True
     compact_raw = _PUNCT_SPACE_RE.sub("", raw).lower()
-    if not compact_raw or compact_raw in _JUNK_CORE_TITLE_SET or _JUNK_CORE_NORM_PREFIX_RE.match(compact_raw):
+    if (
+        not compact_raw
+        or compact_raw in _JUNK_CORE_TITLE_SET
+        or _JUNK_CORE_NORM_PREFIX_RE.match(compact_raw)
+        or _JUNK_CORE_TEMPLATE_TITLE_RE.match(compact_raw)
+    ):
         return True
     return False
 

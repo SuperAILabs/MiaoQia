@@ -154,17 +154,38 @@ def test_e1_3digit_ggzy_lot_suffix_and_compound_parent_title_normalization():
     from miaoqia.sdk.canon import is_plausible_uscc, is_valid_gb32100_checksum
     from miaoqia.sdk.fingerprint import normalize_core_title
 
-    # 3-digit GGZY section suffixes strip cleanly when stem already carries a project serial
-    assert normalize_project_code("JG2026-14741-001")[:2] == ("JG2026-14741-001", "JG2026-14741")
-    assert normalize_project_code("JG2026-14741-002")[:2] == ("JG2026-14741-002", "JG2026-14741")
-    assert normalize_project_code("E3408000010012345-001")[:2] == ("E3408000010012345-001", "E3408000010012345")
-    # Bare YYYY-NNN / YYYYMM-NNN / NDRC investment codes must NOT strip their serial tail
-    assert normalize_project_code("XCXCG-2025-008")[:2] == ("XCXCG-2025-008", "XCXCG-2025-008")
-    assert normalize_project_code("GZ-2026-03-001")[:2] == ("GZ-2026-03-001", "GZ-2026-03-001")
-    assert normalize_project_code("2608-440100-04-01-592772")[:2] == (
+    # Bare 3-digit serials and year/date-stemmed 1-2 digit serials MUST NOT strip into false shared bases
+    for serial_code in (
+        "JG2026-14741-001",
+        "E3408000010012345-001",
+        "CSSC-01-261022-018",
+        "CSSC-01-261022-18",
+        "CZFYGC202610-002",
+        "CZLACG202611-16",
+        "TTGZ-QNCG-2026-27",
+        "ZWK20261104-1",
+        "XCXCG-2025-008",
+        "GZ-2026-03-001",
         "2608-440100-04-01-592772",
-        "2608-440100-04-01-592772",
+    ):
+        assert normalize_project_code(serial_code)[:2] == (serial_code, serial_code), serial_code
+
+    # Explicit lot markers and non-date-stem 2-digit lot suffixes still normalize cleanly
+    assert normalize_project_code("JSGGZY-2026-1001-01")[:2] == ("JSGGZY-2026-1001-01", "JSGGZY-2026-1001")
+    assert normalize_project_code("310105000260812128414-05374517-01")[:2] == (
+        "310105000260812128414-05374517-01",
+        "310105000260812128414-05374517",
     )
+    assert normalize_project_code("AHJT-2026-SG01")[:2] == ("AHJT-2026-SG01", "AHJT-2026")
+
+    # Generic template amendment/result titles without project subject map to empty core title
+    for generic_tpl in (
+        "（询比采购）【河南骏化合成氨10月-雾化喷头两套/7272-PS202610150174】采购变更公告（第5号）",
+        "采购变更公告（第6号）",
+        "公开招标更正公告",
+    ):
+        assert normalize_core_title(generic_tpl) == "", generic_tpl
+    assert is_junk_core_title("询比采购采购变更公告第6号") is True
 
     # Compound aggregator `<subproject><stage>-<repeated_parent_prefix>` collapses identically to bare subproject title
     assert normalize_core_title(
