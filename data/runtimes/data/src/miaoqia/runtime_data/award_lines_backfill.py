@@ -79,15 +79,15 @@ def main(argv=None) -> int:
 
     fids = [x.strip() for x in args.fact_ids.split(",") if x.strip()] if args.fact_ids else []
     cids = [x.strip() for x in args.cluster_ids.split(",") if x.strip()] if args.cluster_ids else []
-    excluded_sources = _resolve_excluded_sources(
-        args.packs,
-        args.acq_dsn,
-        allow_default_packs=args.recompute_excluded_clusters,
-    )
 
     database = db.Database(dom_dsn)
     try:
         with reqctx.use(reqctx.service(NAME)):
+            excluded_sources = _resolve_excluded_sources(
+                args.packs,
+                args.acq_dsn,
+                allow_default_packs=args.recompute_excluded_clusters,
+            )
             if args.recompute_excluded_clusters:
                 summary = recompute_excluded_clusters(
                     database,

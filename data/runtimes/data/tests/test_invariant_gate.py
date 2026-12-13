@@ -1469,3 +1469,10 @@ def test_resolve_excluded_sources_merges_staged_and_revoked_from_any_cwd(gate_db
             assert merged is not None
             assert {"china-post-cg", "scbid-zbxx", "revoked-test-src"} <= merged
             assert "zhejiang-ggzy" not in merged
+
+    # CLI entrypoint must enter reqctx before querying --acq-dsn without caller context
+    from miaoqia.runtime_data.award_lines_backfill import main as bf_cli_main
+
+    monkeypatch.setenv("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN", gate_dbs["dom"])
+    rc = bf_cli_main(["--recompute-excluded-clusters", "--acq-dsn", gate_dbs["acq"], "--dry-run"])
+    assert rc == 0
