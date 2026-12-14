@@ -229,7 +229,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.23"
+    version = "0.2.24"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -1514,14 +1514,14 @@ class ResultNoticeExtractor:
 
                 if target_br is None:
                     continue
-                aitems = target_br.setdefault("awarded_items", [])
-                if any((ai.get("name") or {}).get("value") == item_cell.text.strip() for ai in aitems):
+                existing_items = target_br.get("awarded_items") or []
+                if any((ai.get("name") or {}).get("value") == item_cell.text.strip() for ai in existing_items):
                     continue
                 entry = self._extract_table_awarded_item(
                     ctx, row, header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
                 )
                 if entry is not None and any(k in entry for k in ("brand", "model", "manufacturer", "quantity", "unit_price")):
-                    aitems.append(entry)
+                    target_br.setdefault("awarded_items", []).append(entry)
 
     def _voided(self, doc, ctx, lots) -> None:
         """“第N包……废标”：仅该标包废标，不传播到其他标包。"""

@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.23"
+    assert ex.version == "0.2.24"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.23"
+    assert ex.version == "0.2.24"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2272,3 +2272,41 @@ def test_e2_1_candidate_table_boundary_hardening():
         "保利长大工程有限公司",
         "中交路桥建设有限公司",
     ]
+
+
+def test_result_notice_never_emits_empty_awarded_items_array():
+    """Secondary item tables without brand/model/qty/price must NOT leave awarded_items=[] (violates Notice min_length=1)."""
+    from miaoqia.contracts.models import Notice
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    html = """
+    <h1>资阳市人民医院常用医用耗材一批采购项目中标（成交）结果公告</h1>
+    <p>五、主要标的信息</p>
+    <table>
+      <tr><th>供应商名称</th><th>中标（成交）金额</th><th>地址</th></tr>
+      <tr><td>上药控股四川有限公司</td><td>2,750,176.18元</td><td>成都市金牛区金科南路38号</td></tr>
+    </table>
+    <p>六、标的明细</p>
+    <table>
+      <tr><th>包号</th><th>标的名称</th><th>供应商名称</th></tr>
+      <tr><td>1</td><td>常用医用耗材一批</td><td>上药控股四川有限公司</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "W" * 26))
+    fact, _ev = _run(doc)
+    br = fact["lots"][0]["bid_results"][0]
+    assert "awarded_items" not in br
+    Notice.model_validate({
+        **fact,
+        "id": "ntc_" + "0" * 26,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "observed_at": "2026-12-14T00:00:00Z",
+        "recorded_at": "2026-12-14T00:00:00Z",
+        "revision_ref": "exr_" + "0" * 26,
+        "snapshot_ref": doc.snapshot_ref,
+        "schema_version": "1.3.0",
+        "classification": "public",
+        "rights_tags": ["public-official-review"],
+    })
+
