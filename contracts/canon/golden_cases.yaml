@@ -367,6 +367,11 @@ org_clean:
   - {id: oc_173, op: expand_org_query, raw: "中国铁建", exp_contains: ["中国铁建股份有限公司", "中国铁建", "中铁建", "中铁十一局", "中铁二十五局", "中铁建设", "中铁城建", "中铁第一勘察设计院"], exp_not_contains: ["中铁", "中国中铁股份有限公司", "中国中铁", "中铁一局", "中铁四局", "中铁建工"], exp_excludes: ["中铁建工"]}
   - {id: oc_174, op: expand_org_query, raw: "中铁建", exp_contains: ["中国铁建股份有限公司", "中国铁建", "中铁建", "中铁十一局", "中铁二十五局", "中铁建设", "中铁城建"], exp_not_contains: ["中铁", "中国中铁股份有限公司", "中国中铁", "中铁一局", "中铁四局", "中铁建工"], exp_excludes: ["中铁建工"]}
   - {id: oc_175, raw: "辽宁能源煤电产业股份有限公司隔绝式化学氧自救器联系人:杨晓莹电话:13591672818招标代理机构:辽宁省能源产业控股集团集采中心有限公司", exp_clean: "辽宁能源煤电产业股份有限公司", exp_key: "辽宁能源煤电产业股份有限公司", exp_junk: false}
+  - {id: oc_176, op: split_consortium, raw: "西充县农业农村局（代建单位：西充县安汉产业投资集团有限公司）", expected: ["西充县农业农村局", "西充县安汉产业投资集团有限公司"]}
+  - {id: oc_177, op: split_consortium, raw: "某总包公司（施工单位：某工程有限公司）", expected: ["某总包公司", "某工程有限公司"]}
+  - {id: oc_178, raw: "西充县农业农村局(代建", exp_clean: "西充县农业农村局", exp_key: "西充县农业农村局", exp_junk: false}
+  - {id: oc_179, raw: "某某公司(", exp_clean: "某某公司", exp_key: "某某公司", exp_junk: false}
+  - {id: oc_180, raw: "中国移动通信集团(广东）有限公司", exp_clean: "中国移动通信集团(广东)有限公司", exp_key: "中国移动通信集团(广东)有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

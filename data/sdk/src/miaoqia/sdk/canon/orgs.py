@@ -339,11 +339,26 @@ def _trim_unbalanced_brackets(text: str) -> str:
             if len(inner) < 2:
                 break
             s = inner
-    for open_ch, close_ch in (("【", "】"), ("（", "）"), ("(", ")")):
+    for open_ch, close_ch in (("【", "】"),):
         while s.endswith(close_ch) and s.count(close_ch) > s.count(open_ch):
             s = s[: -len(close_ch)].strip()
         while s.startswith(open_ch) and s.count(open_ch) > s.count(close_ch):
             s = s[len(open_ch):].strip()
+    while s.endswith((")", "）")) and (s.count(")") + s.count("）")) > (s.count("(") + s.count("（")):
+        s = s[:-1].strip()
+    while s.startswith(("(", "（")) and (s.count("(") + s.count("（")) > (s.count(")") + s.count("）")):
+        s = s[1:].strip()
+    stack: list[int] = []
+    for idx, ch in enumerate(s):
+        if ch in ("(", "（"):
+            stack.append(idx)
+        elif ch in (")", "）") and stack:
+            stack.pop()
+    for idx in stack:
+        prefix = s[:idx].strip()
+        if len(prefix) >= 2:
+            s = prefix
+            break
     return s.strip()
 
 

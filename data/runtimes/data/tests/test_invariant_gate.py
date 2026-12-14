@@ -1692,6 +1692,10 @@ def test_r22_r5_inv04_emptied_real_orgs_and_bank_header_allowlist(gate_dbs):
 
     assert _is_false_emptied_real_org("开户银行：中国工商银行") is False
     assert _is_false_emptied_real_org("评标委员会：张三、李四") is False
+    assert _is_false_emptied_real_org("【测试数据】测试有限公司") is False
+    assert _is_false_emptied_real_org("广东省分公司") is False
+    assert _is_false_emptied_real_org("某某有限公司详见PDF附件") is False
+    assert _is_false_emptied_real_org("某某建设有限公司 某超过十二个汉字的自定义键值字段名:合格") is True
 
     seeded = _seed_clean_corpus(gate_dbs)
     dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
@@ -1729,7 +1733,11 @@ def test_r22_r5_inv04_emptied_real_orgs_and_bank_header_allowlist(gate_dbs):
             assert r_ok["status"] == "PASS"
 
             f_bad = ids.new("ntc")
-            content_bad = dict(base_content, id=f_bad, contract={"supplier": {"name_raw": "虚假清空科技有限公司"}})
+            content_bad = dict(
+                base_content,
+                id=f_bad,
+                contract={"supplier": {"name_raw": "某某建设有限公司 某超过十二个汉字的自定义键值字段名:合格"}},
+            )
             with psycopg.connect(gate_dbs["dom"]) as dc:
                 dc.execute(
                     "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
@@ -1750,15 +1758,10 @@ def test_r22_r5_inv04_emptied_real_orgs_and_bank_header_allowlist(gate_dbs):
                 )
                 dc.commit()
 
-            orig_clean = ig.clean_org_name
-            try:
-                ig.clean_org_name = lambda raw: "" if "虚假清空科技" in raw else orig_clean(raw)
-                r_bad = check_inv04_canon_and_org_dossiers(dom_db, None, excluded_sources=set())
-                assert r_bad["status"] == "FAIL"
-                assert r_bad["severity"] == "P0"
-                assert r_bad["metrics"]["emptied_real_orgs_total"] == 1
-            finally:
-                ig.clean_org_name = orig_clean
+            r_bad = check_inv04_canon_and_org_dossiers(dom_db, None, excluded_sources=set())
+            assert r_bad["status"] == "FAIL"
+            assert r_bad["severity"] == "P0"
+            assert r_bad["metrics"]["emptied_real_orgs_total"] == 1
     finally:
         dom_db.close()
 

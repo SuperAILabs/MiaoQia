@@ -329,13 +329,44 @@ func trimUnbalancedBrackets(text string) string {
 			s = inner
 		}
 	}
-	for _, pair := range [][2]string{{"【", "】"}, {"（", "）"}, {"(", ")"}} {
+	for _, pair := range [][2]string{{"【", "】"}} {
 		o, c := pair[0], pair[1]
 		for strings.HasSuffix(s, c) && strings.Count(s, c) > strings.Count(s, o) {
 			s = strings.TrimSpace(strings.TrimSuffix(s, c))
 		}
 		for strings.HasPrefix(s, o) && strings.Count(s, o) > strings.Count(s, c) {
 			s = strings.TrimSpace(strings.TrimPrefix(s, o))
+		}
+	}
+	for (strings.HasSuffix(s, ")") || strings.HasSuffix(s, "）")) &&
+		(strings.Count(s, ")")+strings.Count(s, "）")) > (strings.Count(s, "(")+strings.Count(s, "（")) {
+		if strings.HasSuffix(s, "）") {
+			s = strings.TrimSpace(strings.TrimSuffix(s, "）"))
+		} else {
+			s = strings.TrimSpace(strings.TrimSuffix(s, ")"))
+		}
+	}
+	for (strings.HasPrefix(s, "(") || strings.HasPrefix(s, "（")) &&
+		(strings.Count(s, "(")+strings.Count(s, "（")) > (strings.Count(s, ")")+strings.Count(s, "）")) {
+		if strings.HasPrefix(s, "（") {
+			s = strings.TrimSpace(strings.TrimPrefix(s, "（"))
+		} else {
+			s = strings.TrimSpace(strings.TrimPrefix(s, "("))
+		}
+	}
+	var openStack []int
+	for idx, r := range s {
+		if r == '(' || r == '（' {
+			openStack = append(openStack, idx)
+		} else if (r == ')' || r == '）') && len(openStack) > 0 {
+			openStack = openStack[:len(openStack)-1]
+		}
+	}
+	for _, idx := range openStack {
+		prefix := strings.TrimSpace(s[:idx])
+		if utf8.RuneCountInString(prefix) >= 2 {
+			s = prefix
+			break
 		}
 	}
 	return strings.TrimSpace(s)

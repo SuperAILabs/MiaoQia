@@ -60,6 +60,12 @@ _FALSE_EMPTY_EXPLICIT_HEADER_RE = re.compile(
     r"^(?:开户银行|开户行|银行账号|账号|户名|收款人|评标委员会|评审委员会|磋商小组|谈判小组|询价小组|地址|电话|联系方式|邮箱|联系人|邮编)\s*[:：=]"
 )
 _FALSE_EMPTY_COMMITTEE_RE = re.compile(r".*(?:评标|评审|专家)?委员会(?:成员)?$")
+_FALSE_EMPTY_EXEMPT_RE = re.compile(
+    r"^【测试数据】|^测试数据|测试(?:公司|单位|企业|供应商|采购人|招标人|机构)"
+    r"|详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件|->"
+    r"|[。；！？]|本项目|本次招标|本次采购|潜在投标人|满足招标文件|须满足|不接受联合体|具备.{0,6}(?:招标|采购)条件"
+    r"|^(?:[一-龥]{1,5}(?:省|市|自治区)?|省|市|区|县|直属|本部|本级|\d+团|第?[一二三四五六七八九十0-9]+)(?:分公司|支公司|营业部|办事处|分行|支行)$"
+)
 _FALSE_EMPTY_REAL_ORG_RE = re.compile(
     r"(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|医院|大学|学院|中学|小学|幼儿园|学校|"
     r"工程局|事务所|合作社|卫生院|疾控中心|血站|法院|检察院|公安局|财政局|教育局|卫健委|水务局|"
@@ -75,13 +81,16 @@ _PROJECT_PARITY_SLICES: tuple[tuple[str, dict[str, Any]], ...] = (
 
 
 def _is_false_emptied_real_org(raw: str) -> bool:
-    """Return True if a non-junk org string with a real org suffix was cleaned to empty string."""
+    """Return True if a non-exempt string with a real org suffix was cleaned to empty string."""
     s = raw.strip()
-    if not s or _FALSE_EMPTY_EXPLICIT_HEADER_RE.match(s) or _FALSE_EMPTY_COMMITTEE_RE.fullmatch(s):
+    if (
+        not s
+        or _FALSE_EMPTY_EXPLICIT_HEADER_RE.match(s)
+        or _FALSE_EMPTY_COMMITTEE_RE.fullmatch(s)
+        or _FALSE_EMPTY_EXEMPT_RE.search(s)
+    ):
         return False
-    if clean_org_name(s) != "":
-        return False
-    if is_junk_procurement_org(s):
+    if clean_org_name(s) != "" or split_consortium_orgs(s):
         return False
     return bool(_FALSE_EMPTY_REAL_ORG_RE.search(s))
 _MULTI_LOT_CLAUSE_RE = re.compile(
@@ -697,7 +706,11 @@ def check_inv04_canon_and_org_dossiers(
                                 bad_al_orgs.append({"fact_id": str(fid), "role": role, "raw": nm, "cleaned": cn})
         raw_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
             text(f"""
-                SELECT c.fact_id, v.content
+                SELECT c.fact_id,
+                       v.content->'buyer'->>'name_raw' AS buyer_raw,
+                       v.content->'contract'->'supplier'->>'name_raw' AS supplier_raw,
+                       jsonb_path_query_array(v.content, '$.lots[*].bid_results[*].bidder.name_raw') AS br_raws,
+                       jsonb_path_query_array(v.content, '$.lots[*].winners[*].bidder.name_raw') AS w_raws
                 FROM dom_proc_notices_current c
                 JOIN dom_facts f ON f.id = c.fact_id
                 JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
@@ -705,26 +718,13 @@ def check_inv04_canon_and_org_dossiers(
             """),
             filt_params,
         )
-        for fid, content in raw_stream:
-            if not isinstance(content, dict):
-                continue
-            org_slots: list[tuple[str, Any]] = [("buyer", content.get("buyer"))]
-            for lot in content.get("lots") or ():
-                if not isinstance(lot, dict):
-                    continue
-                for br in lot.get("bid_results") or ():
-                    if isinstance(br, dict):
-                        org_slots.append(("bidder", br.get("bidder")))
-                for win in lot.get("winners") or ():
-                    if isinstance(win, dict):
-                        org_slots.append(("bidder", win.get("bidder")))
-            contract = content.get("contract")
-            if isinstance(contract, dict):
-                org_slots.append(("supplier", contract.get("supplier")))
-            for role, org_obj in org_slots:
-                if not isinstance(org_obj, dict):
-                    continue
-                raw_name = org_obj.get("name_raw")
+        for fid, buyer_raw, supplier_raw, br_raws, w_raws in raw_stream:
+            org_slots: list[tuple[str, Any]] = [("buyer", buyer_raw), ("supplier", supplier_raw)]
+            for arr in (br_raws, w_raws):
+                if isinstance(arr, list):
+                    for item in arr:
+                        org_slots.append(("bidder", item))
+            for role, raw_name in org_slots:
                 if not isinstance(raw_name, str) or not raw_name.strip():
                     continue
                 emptied_real_orgs_checked += 1
