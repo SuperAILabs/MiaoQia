@@ -965,6 +965,9 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			if !ok {
 				return nil, fmt.Errorf("%w：标包", errInvalid)
 			}
+			if lk, _ := lot["lot_key"].(string); strings.TrimSpace(lk) != "" && isFootnoteLotKey(lk) {
+				continue
+			}
 			if len(req.Categories) > 0 && !slices.ContainsFunc(lotCategories(lot), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
 				continue
 			}
@@ -1142,7 +1145,21 @@ var (
 	}
 	dpBranchOrgSuffixRe = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
 	tlTitleStripRe      = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
+	footnoteLotPrefixRe = regexp.MustCompile(`^(?:(?:注|备注|附注|说明|特别说明|温馨提示|提示|友情提示|注\s*[一二三四五六七八九十\d])\s*[：:、.．,，]|[*※★●▲]\s*(?:注|说明|备注|上述|以上|本表))`)
+	footnoteLotBodyRe   = regexp.MustCompile(`上述.{0,24}预估量|仅供参考|以实际.{0,12}为准`)
+	footnoteLotPunctRe  = regexp.MustCompile(`[，,。；;]`)
 )
+
+func isFootnoteLotKey(raw string) bool {
+	s := strings.Join(strings.Fields(raw), " ")
+	if s == "" {
+		return true
+	}
+	if footnoteLotPrefixRe.MatchString(s) || footnoteLotBodyRe.MatchString(s) {
+		return true
+	}
+	return len([]rune(s)) > 40 && footnoteLotPunctRe.MatchString(s)
+}
 
 func isDisqualificationReasonText(raw string) bool {
 	return canon.IsDisqualificationReasonText(raw)
@@ -1385,6 +1402,9 @@ func stripLotKeyPrefix(k string) string {
 
 func canonicalLotKeyForProject(rawKey string, ppLots []any) string {
 	trimmed := strings.TrimSpace(rawKey)
+	if trimmed != "" && isFootnoteLotKey(trimmed) {
+		return ""
+	}
 	if len(ppLots) == 1 {
 		if onlyLot, ok := ppLots[0].(map[string]any); ok {
 			soleKey, _ := onlyLot["lot_key"].(string)
@@ -2394,16 +2414,28 @@ func foldSameRankCandidateConsortiums(cands []any) []any {
 		}
 		allNoPrice := true
 		hasConsortiumCue := false
+		prices := map[string]bool{}
 		for _, idx := range idxs {
 			m := cands[idx].(map[string]any)
 			if m["price"] != nil {
 				allNoPrice = false
+				if pr, ok := m["price"].(map[string]any); ok {
+					if val := strings.TrimSpace(fmt.Sprint(pr["value"])); val != "" && val != "<nil>" {
+						if r, okRat := new(big.Rat).SetString(val); okRat {
+							s := r.FloatString(6)
+							s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+							prices[s] = true
+						} else {
+							prices[val] = true
+						}
+					}
+				}
 			}
 			if cms, _ := m["consortium_members"].([]any); len(cms) > 0 {
 				hasConsortiumCue = true
 			}
 		}
-		if !allNoPrice && !hasConsortiumCue {
+		if (!allNoPrice && !hasConsortiumCue) || len(prices) > 1 {
 			continue
 		}
 		leadIdx := idxs[0]
@@ -2766,6 +2798,27 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 			}
 		}
 		nt, _ := n.raw["notice_type"].(string)
+		appendFoldedLotCands := func(rawLotCands []any) {
+			folded := foldSameRankCandidateConsortiums(rawLotCands)
+			for _, fc := range folded {
+				fm, ok := fc.(map[string]any)
+				if !ok {
+					candidates = append(candidates, fc)
+					continue
+				}
+				leadName, normFC, hasNamed := normalizeBidRow(fm)
+				if !hasNamed {
+					candidates = append(candidates, fc)
+					continue
+				}
+				k := leadName + "\x00" + candidateDedupSuffix(normFC)
+				if seenCandidates[k] {
+					continue
+				}
+				seenCandidates[k] = true
+				candidates = append(candidates, fc)
+			}
+		}
 		switch nt {
 		case "candidate":
 			rawLots, _ := n.raw["lots"].([]any)
@@ -2774,6 +2827,8 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 				if !ok {
 					continue
 				}
+				var lotCands []any
+				lotSeen := map[string]bool{}
 				brs, _ := lot["bid_results"].([]any)
 				for _, brRaw := range brs {
 					br, ok := brRaw.(map[string]any)
@@ -2781,9 +2836,10 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 						continue
 					}
 					if brStage, _ := br["stage"].(string); brStage == "candidate" {
-						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br}, true)
+						lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
 					}
 				}
+				appendFoldedLotCands(lotCands)
 			}
 		case "award":
 			noticePriceCountBefore := len(awardPrices)
@@ -2793,6 +2849,8 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 				if !ok {
 					continue
 				}
+				var lotCands []any
+				lotSeen := map[string]bool{}
 				brs, _ := lot["bid_results"].([]any)
 				for _, brRaw := range brs {
 					br, ok := brRaw.(map[string]any)
@@ -2801,7 +2859,7 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 					}
 					brStage, _ := br["stage"].(string)
 					if brStage == "candidate" {
-						candidates = appendExpandedBidders(candidates, seenCandidates, []any{br}, true)
+						lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
 						continue
 					}
 					rk, _ := br["result_kind"].(string)
@@ -2840,6 +2898,7 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 					}
 					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{winEntry})
 				}
+				appendFoldedLotCands(lotCands)
 			}
 			if len(awardPrices) == noticePriceCountBefore {
 				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
@@ -2915,7 +2974,7 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 	}
 	if _, hasW := item["winners"]; !hasW {
 		if _, hasC := item["candidates"]; !hasC && len(candidates) > 0 {
-			item["candidates"] = foldSameRankCandidateConsortiums(candidates)
+			item["candidates"] = candidates
 		}
 	}
 	if _, hasAW := item["award_amount"]; !hasAW {
@@ -3290,6 +3349,9 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		if dtype == "" {
 			return
 		}
+		if strings.TrimSpace(lotKey) != "" && isFootnoteLotKey(lotKey) {
+			return
+		}
 		canonLK := canonicalLotKeyForProject(lotKey, ppLots)
 		slotKey := dtype + "|" + canonLK
 		if isFromProject && len(slotKeys[slotKey]) > 0 {
@@ -3418,6 +3480,9 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 				continue
 			}
 			lk, _ := lot["lot_key"].(string)
+			if strings.TrimSpace(lk) != "" && isFootnoteLotKey(lk) {
+				continue
+			}
 			ln := ""
 			if nm, ok := lot["name"].(map[string]any); ok {
 				ln, _ = nm["value"].(string)
@@ -3995,6 +4060,9 @@ func (p PublicData) LookupOrganizationsDetailed(ctx context.Context, query, name
 			entry := api.BrandLookupMatch{
 				Brand:       bm.Brand,
 				NoticeCount: bm.NoticeCount,
+			}
+			if anc, ok := bm.AwardNoticeCount.Get(); ok {
+				entry.AwardNoticeCount = anc
 			}
 			if ma, ok := bm.MatchedAlias.Get(); ok && strings.TrimSpace(ma) != "" {
 				entry.MatchedAlias = strings.TrimSpace(ma)

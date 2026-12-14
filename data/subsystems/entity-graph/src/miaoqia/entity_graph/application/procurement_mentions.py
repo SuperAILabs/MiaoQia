@@ -473,17 +473,22 @@ class OrganizationProfileReader:
             return []
 
         use_surface = bool(surface and (clean_uscc is None or surface.upper() != clean_uscc))
-        fetch_limit = max(limit * 3, 30)
+        fetch_limit = max(limit * 2 + 4, 24)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
             exact_names, prefix_names, contains_queries, query_excludes = (
                 self._expand_lookup_terms(conn, surface) if use_surface else ((), (), (), ())
             )
+            direct_exact, direct_prefixes, umbrella_exact, umbrella_prefixes = self._split_direct_vs_umbrella(
+                surface, exact_names, prefix_names
+            )
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
-                exact_names=exact_names,
-                prefix_names=prefix_names,
+                exact_names=direct_exact,
+                prefix_names=direct_prefixes,
+                umbrella_exact_names=umbrella_exact,
+                umbrella_prefix_names=umbrella_prefixes,
                 contains_queries=contains_queries,
                 limit=fetch_limit,
             )
@@ -500,6 +505,26 @@ class OrganizationProfileReader:
                 return []
             sources_map = store.list_profile_sources_batch(conn, profiles)
         return [(p, sources_map.get(p.profile_key, set())) for p in profiles]
+
+    @staticmethod
+    def _split_direct_vs_umbrella(
+        surface: str,
+        exact_names: tuple[str, ...],
+        prefix_names: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Separate direct surface/alias terms (Tiers 1-2) from umbrella/brand-expanded terms (Tier 3)."""
+        direct_alias_norms = {
+            normalize_org_name(a).lower()
+            for a in (surface, *expand_org_aliases(surface))
+            if isinstance(a, str) and normalize_org_name(a)
+        }
+        direct_exact = tuple(n for n in exact_names if n.lower() in direct_alias_norms)
+        direct_prefixes = tuple(p for p in prefix_names if p.lower() in direct_alias_norms)
+        direct_exact_low = {n.lower() for n in direct_exact}
+        direct_pref_low = {p.lower() for p in direct_prefixes}
+        umbrella_exact = tuple(n for n in exact_names if n.lower() not in direct_exact_low)
+        umbrella_prefixes = tuple(p for p in prefix_names if p.lower() not in direct_pref_low)
+        return direct_exact, direct_prefixes, umbrella_exact, umbrella_prefixes
 
     def lookup_profiles_with_siblings(
         self,
@@ -519,17 +544,22 @@ class OrganizationProfileReader:
             return [], {}
 
         use_surface = bool(surface and (clean_uscc is None or surface.upper() != clean_uscc))
-        fetch_limit = max(limit * 3, 40)
+        fetch_limit = max(limit * 2 + 4, 24)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
             exact_names, prefix_names, contains_queries, query_excludes = (
                 self._expand_lookup_terms(conn, surface) if use_surface else ((), (), (), ())
             )
+            direct_exact, direct_prefixes, umbrella_exact, umbrella_prefixes = self._split_direct_vs_umbrella(
+                surface, exact_names, prefix_names
+            )
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
-                exact_names=exact_names,
-                prefix_names=prefix_names,
+                exact_names=direct_exact,
+                prefix_names=direct_prefixes,
+                umbrella_exact_names=umbrella_exact,
+                umbrella_prefix_names=umbrella_prefixes,
                 contains_queries=contains_queries,
                 limit=fetch_limit,
             )

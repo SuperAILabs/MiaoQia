@@ -63,6 +63,7 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
             text("""
                 SELECT k.*, m.is_content_dup AS member_is_dup, cur.project_stage,
                        dv.content->'title'->>'value' AS member_title,
+                       cur.bid_submission_at AS bid_deadline_at,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
@@ -1139,21 +1140,14 @@ def cluster_notice(
             if other_cid == existing_self:
                 blocked_existing_self = True
             continue
-        conn.execute(
-            text("UPDATE dom_project_cluster_members SET cluster_id = :target WHERE cluster_id = :other"),
-            {"target": target_cid, "other": other_cid},
+        _apply_cluster_merge(
+            conn,
+            target_cid=target_cid,
+            other_cid=other_cid,
+            trigger_fact_id=fact_id,
+            match_rule=bridge_rule,
+            match_tier=int(bridge_tier),
         )
-        if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-            conn.execute(
-                text("UPDATE dom_award_lines SET cluster_id = :target WHERE cluster_id = :other"),
-                {"target": target_cid, "other": other_cid},
-            )
-            if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-                conn.execute(
-                    text("UPDATE dom_award_brand_lines SET cluster_id = :target WHERE cluster_id = :other"),
-                    {"target": target_cid, "other": other_cid},
-                )
-        conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})
         merged_away.add(other_cid)
         merged_details.append(
             {
@@ -1174,15 +1168,6 @@ def cluster_notice(
         target_usccs |= other_usccs
         target_seqs |= other_seqs
         target_he_codes |= other_he_codes
-        _log_cluster_event(
-            conn,
-            event_type="clusters_merged",
-            cluster_id=target_cid,
-            merged_from_cluster_id=other_cid,
-            fact_id=fact_id,
-            match_rule=bridge_rule,
-            details={"tier": bridge_tier},
-        )
 
     if blocked_existing_self and existing_self is not None and existing_self in cluster_rows:
         old_self_rep = cluster_rows[existing_self]["rep_fact_id"]
@@ -1732,6 +1717,222 @@ def _enrich_merged_pair_samples(conn: Connection, raw_pairs: list[dict]) -> list
     return enriched
 
 
+def _apply_cluster_merge(
+    conn: Connection,
+    *,
+    target_cid: str,
+    other_cid: str,
+    trigger_fact_id: str | None,
+    match_rule: str,
+    match_tier: int,
+    details: dict | None = None,
+) -> None:
+    """Move all cluster members and denormalized line cluster_ids from other_cid into target_cid."""
+    conn.execute(
+        text("UPDATE dom_project_cluster_members SET cluster_id = :target WHERE cluster_id = :other"),
+        {"target": target_cid, "other": other_cid},
+    )
+    if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+        conn.execute(
+            text("UPDATE dom_award_lines SET cluster_id = :target WHERE cluster_id = :other"),
+            {"target": target_cid, "other": other_cid},
+        )
+        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+            conn.execute(
+                text("UPDATE dom_award_brand_lines SET cluster_id = :target WHERE cluster_id = :other"),
+                {"target": target_cid, "other": other_cid},
+            )
+    conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})
+    _log_cluster_event(
+        conn,
+        event_type="clusters_merged",
+        cluster_id=target_cid,
+        merged_from_cluster_id=other_cid,
+        fact_id=trigger_fact_id,
+        match_rule=match_rule,
+        details=details if details is not None else {"tier": match_tier},
+    )
+
+
+def unify_project_clusters(
+    conn: Connection,
+    *,
+    emit_outbox: bool = True,
+    acquire_locks: bool = True,
+) -> dict:
+    """Unify pure-public project clusters whose members already share a canonical pp_* project_id."""
+    if not _cluster_tables_ready(conn):
+        return {
+            "unified_projects": 0,
+            "clusters_merged": 0,
+            "merged_pairs": [],
+            "outbox_emitted": 0,
+        }
+
+    split_groups = conn.execute(
+        text("""
+            SELECT k.project_id,
+                   array_agg(DISTINCT m.cluster_id ORDER BY m.cluster_id) AS cids
+            FROM dom_notice_canonical_keys k
+            JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
+            WHERE k.project_id IS NOT NULL
+            GROUP BY k.project_id
+            HAVING count(DISTINCT m.cluster_id) >= 2
+            ORDER BY k.project_id COLLATE "C"
+        """)
+    ).mappings().all()
+
+    unified_projects = 0
+    clusters_merged = 0
+    merged_pairs: list[dict] = []
+    affected_fids: set[str] = set()
+
+    for grp in split_groups:
+        pid = grp["project_id"]
+        cids = sorted({c for c in (grp["cids"] or []) if isinstance(c, str) and c})
+        if len(cids) < 2:
+            continue
+        if acquire_locks:
+            _advisory_lock_keys(conn, "pcl:", cids)
+
+        cluster_rows = {
+            r["cluster_id"]: dict(r)
+            for r in conn.execute(
+                text("""
+                    SELECT cluster_id, scope, member_count, has_high_entropy_code, rep_fact_id
+                    FROM dom_project_clusters
+                    WHERE cluster_id = ANY(:cids)
+                """),
+                {"cids": cids},
+            ).mappings().all()
+        }
+        if len(cluster_rows) < 2:
+            continue
+
+        member_meta = conn.execute(
+            text("""
+                SELECT m.cluster_id, k.fact_id, k.source_id, k.scope, k.buyer_equiv_key,
+                       k.core_title_norm, k.code_norm, k.code_high_entropy,
+                       dv.content->>'classification' AS classification,
+                       dv.rights_tags AS rights_tags
+                FROM dom_project_cluster_members m
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                JOIN dom_facts df ON df.id = m.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE m.cluster_id = ANY(:cids)
+            """),
+            {"cids": sorted(cluster_rows)},
+        ).mappings().all()
+
+        members_by_cid: dict[str, list[dict]] = {cid: [] for cid in cluster_rows}
+        pure_public = True
+        scopes: set[str] = set()
+        usccs_by_cid: dict[str, set[str]] = {cid: set() for cid in cluster_rows}
+        seqs_by_cid: dict[str, set[str]] = {cid: set() for cid in cluster_rows}
+        he_codes_by_cid: dict[str, set[str]] = {cid: set() for cid in cluster_rows}
+
+        for r in member_meta:
+            cid = r["cluster_id"]
+            if cid not in members_by_cid:
+                continue
+            members_by_cid[cid].append(dict(r))
+            if r["classification"] != "public" or list(r["rights_tags"] or []) != [f"public:{r['source_id']}"]:
+                pure_public = False
+                break
+            if r["scope"]:
+                scopes.add(r["scope"])
+            bq = r["buyer_equiv_key"]
+            if isinstance(bq, str) and bq.startswith("uscc:"):
+                usccs_by_cid[cid].add(bq)
+            if seq := _extract_sequence_batch_token(r["core_title_norm"]):
+                seqs_by_cid[cid].add(seq)
+            if r["code_high_entropy"] and r["code_norm"]:
+                he_codes_by_cid[cid].add(r["code_norm"])
+
+        if not pure_public or len(scopes) > 1:
+            continue
+
+        # Ensure every cluster in the group actually holds its members (not emptied concurrently).
+        active_cids = [cid for cid, mlist in members_by_cid.items() if mlist]
+        if len(active_cids) < 2:
+            continue
+
+        target_cid = min(
+            active_cids,
+            key=lambda c: (
+                0 if cluster_rows[c]["has_high_entropy_code"] else 1,
+                -int(cluster_rows[c]["member_count"] or len(members_by_cid[c])),
+                c,
+            ),
+        )
+        running_count = int(cluster_rows[target_cid]["member_count"] or len(members_by_cid[target_cid]))
+        target_has_he = bool(cluster_rows[target_cid]["has_high_entropy_code"])
+        target_usccs = set(usccs_by_cid[target_cid])
+        target_seqs = set(seqs_by_cid[target_cid])
+        target_he_codes = set(he_codes_by_cid[target_cid])
+        merged_any = False
+
+        for other_cid in sorted(active_cids):
+            if other_cid == target_cid:
+                continue
+            other_usccs = usccs_by_cid[other_cid]
+            if target_usccs and other_usccs and target_usccs.isdisjoint(other_usccs):
+                continue
+            other_seqs = seqs_by_cid[other_cid]
+            if target_seqs and other_seqs and target_seqs.isdisjoint(other_seqs):
+                if not (target_he_codes & he_codes_by_cid[other_cid]):
+                    continue
+            other_cnt = int(cluster_rows[other_cid]["member_count"] or len(members_by_cid[other_cid]))
+            combined_count = running_count + other_cnt
+            pair_he = target_has_he or bool(cluster_rows[other_cid]["has_high_entropy_code"])
+            if not pair_he and combined_count > MAX_NO_CODE_CLUSTER_SIZE:
+                continue
+            trigger_fid = cluster_rows[other_cid]["rep_fact_id"] or members_by_cid[other_cid][0]["fact_id"]
+            _apply_cluster_merge(
+                conn,
+                target_cid=target_cid,
+                other_cid=other_cid,
+                trigger_fact_id=trigger_fid,
+                match_rule="same_project_id_unify",
+                match_tier=2,
+                details={"project_id": pid, "tier": 2},
+            )
+            merged_pairs.append(
+                {
+                    "target_cluster_id": target_cid,
+                    "merged_from_cluster_id": other_cid,
+                    "match_rule": "same_project_id_unify",
+                    "match_tier": 2,
+                    "trigger_fact_id": trigger_fid,
+                    "target_rep_fact_id": cluster_rows[target_cid]["rep_fact_id"],
+                    "merged_from_rep_fact_id": cluster_rows[other_cid]["rep_fact_id"],
+                    "target_member_count_before": running_count,
+                    "merged_from_member_count_before": other_cnt,
+                }
+            )
+            clusters_merged += 1
+            merged_any = True
+            running_count = combined_count
+            target_has_he = pair_he
+            target_usccs |= other_usccs
+            target_seqs |= other_seqs
+            target_he_codes |= he_codes_by_cid[other_cid]
+            affected_fids.update(m["fact_id"] for m in members_by_cid[other_cid])
+
+        if merged_any:
+            unified_projects += 1
+            affected_fids.update(m["fact_id"] for m in members_by_cid[target_cid])
+            _recompute_or_delete_cluster(conn, target_cid)
+
+    outbox_emitted = _emit_fact_upserted_outbox(conn, sorted(affected_fids)) if (emit_outbox and affected_fids) else 0
+    return {
+        "unified_projects": unified_projects,
+        "clusters_merged": clusters_merged,
+        "merged_pairs": merged_pairs,
+        "outbox_emitted": outbox_emitted,
+    }
+
+
 def backfill_clusters(
     database,
     *,
@@ -1863,6 +2064,10 @@ def backfill_clusters(
                     fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
                     if _run_batch(conn, fetch, emit_outbox=False, acquire_locks=False) == 0:
                         break
+                unify_res = unify_project_clusters(conn, emit_outbox=False, acquire_locks=False)
+                merges_recorded += unify_res["clusters_merged"]
+                if len(raw_merge_samples) < 20 and unify_res["merged_pairs"]:
+                    raw_merge_samples.extend(unify_res["merged_pairs"][: 20 - len(raw_merge_samples)])
                 clusters_after = int(conn.execute(text("SELECT count(*)::int FROM dom_project_clusters")).scalar_one())
                 affected_notices_count = _count_affected_notices(conn)
                 merged_pair_samples = _enrich_merged_pair_samples(conn, raw_merge_samples)
@@ -1898,6 +2103,13 @@ def backfill_clusters(
             break
 
     with database.tx() as conn:
+        unify_res = unify_project_clusters(conn, emit_outbox=True, acquire_locks=True)
+        merges_recorded += unify_res["clusters_merged"]
+        outbox_events_emitted += unify_res["outbox_emitted"]
+        if len(raw_merge_samples) < 20 and unify_res["merged_pairs"]:
+            raw_merge_samples.extend(unify_res["merged_pairs"][: 20 - len(raw_merge_samples)])
+
+    with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         clusters_after = int(conn.execute(text("SELECT count(*)::int FROM dom_project_clusters")).scalar_one())
         affected_notices_count = _count_affected_notices(conn)
@@ -1927,5 +2139,6 @@ __all__ = [
     "cluster_notice",
     "resolve_buyer_uscc",
     "split_conflicting_clusters",
+    "unify_project_clusters",
     "upsert_buyer_alias",
 ]

@@ -898,3 +898,100 @@ func TestAnalyticsTotalProjectsMatchesRootGroupByUniverse(t *testing.T) {
 		t.Fatalf("expected TotalNotices=26978 TotalProjects=23085 (root group_by parity), got notices=%d projects=%d", resp.TotalNotices, resp.TotalProjects)
 	}
 }
+
+func TestWave20CountOverfetchSliceAmountStatsPositiveFilterAndProjectCap(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	var lastReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, physical, alias, activation)
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+				t.Fatal(err)
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]int{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 50, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 4},
+					"stage_scope":    map[string]any{"doc_count": 10},
+					"dedup_scope": map[string]any{
+						"doc_count": 4,
+						"amount_stats_scope": map[string]any{
+							"amount_stats": map[string]any{
+								"count": 4, "min": 100000.0, "max": 500000.0, "avg": 250000.0, "sum": 1000000.0,
+							},
+						},
+						"trend": map[string]any{
+							"buckets": []map[string]any{
+								{"key_as_string": "2026-12-01T00:00:00Z", "doc_count": 8, "project_count": map[string]any{"value": 7}, "amount_sum": map[string]any{"value": 400000.0}},
+							},
+						},
+					},
+					"top_winners": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "C公司", "notices": map[string]any{"doc_count": 2, "project_count": map[string]any{"value": 2}}},
+									{"key": "A公司", "notices": map[string]any{"doc_count": 7, "project_count": map[string]any{"value": 6}}},
+									{"key": "B公司", "notices": map[string]any{"doc_count": 5, "project_count": map[string]any{"value": 3}}},
+								},
+							},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		return []api.PublicHit{{Ref: refs[0]}}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:       api.PublicQuery{Region: "330000"},
+		AmountField: api.PublicAmountAward,
+		RankBy:      api.PublicRankByCount,
+		TopN:        2,
+	})
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+	dsl, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dsl), `"amount_stats_scope"`) || !strings.Contains(string(dsl), `"gt":0`) {
+		t.Fatalf("expected amount_stats_scope with gt:0 range filter in DSL: %s", dsl)
+	}
+	if !strings.Contains(string(dsl), `"size":50`) {
+		t.Fatalf("expected count-mode overfetch size=50 in DSL: %s", dsl)
+	}
+	if len(resp.TopWinners) != 2 || resp.TopWinners[0].Value != "A公司" || resp.TopWinners[1].Value != "B公司" {
+		t.Fatalf("expected sorted+sliced top 2 winners [A公司, B公司], got %+v", resp.TopWinners)
+	}
+	if resp.TopWinners[0].ProjectCount != 4 {
+		t.Fatalf("expected TopWinners[0].ProjectCount clamped to TotalProjects=4, got %d", resp.TopWinners[0].ProjectCount)
+	}
+	if len(resp.Trend) != 1 || resp.Trend[0].ProjectCount != 4 {
+		t.Fatalf("expected Trend[0].ProjectCount clamped to TotalProjects=4, got %+v", resp.Trend)
+	}
+	if resp.AmountStats.PricedCount != 4 || resp.AmountStats.SumCNY != 1000000.0 {
+		t.Fatalf("expected amount_stats_scope parsed cleanly, got %+v", resp.AmountStats)
+	}
+}

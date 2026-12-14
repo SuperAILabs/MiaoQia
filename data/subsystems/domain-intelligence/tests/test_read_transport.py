@@ -3677,6 +3677,114 @@ def test_prepare_subset_confirm_parallel_revocation_and_error_precedence():
         assert exc3.value.code == "confirm_down"
 
 
+def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
+    """Wave 20 B2: direct_admitted_sources preserves mention_count after CH merge, 5-tier org rank, and brand award_notice_count."""
+    import time
+    from datetime import datetime, timezone
+    from miaoqia.entity_graph.api.procurement_mentions import PublicOrgProfile
+    from miaoqia.kernel import ids, reqctx
+
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    dl = time.monotonic() + 10.0
+    user_ctx = reqctx.Context(reqctx.Principal("u_w20", "user"), "tenant", "cell", "interactive")
+
+    # Profiles across Tier 0 (USCC), Tier 1 (direct exact), Tier 2 (direct prefix), Tier 3 (umbrella), Tier 4 (contains)
+    oid_u, oid_e, oid_p, oid_umb, oid_c = (ids.new("org") for _ in range(5))
+    p_direct = PublicOrgProfile("nm:中铁", "uscc", "中铁", "中铁", "91330000MA2712345X", "public", 42, 3, 2, now, now, None, oid_e)
+    p_prefix = PublicOrgProfile("nm:中铁工程装备集团有限公司", "name_only", "中铁工程装备集团有限公司", "中铁工程装备集团有限公司", None, "public", 10, 1, 0, now, now, None, oid_p)
+    p_umb = PublicOrgProfile("nm:中国中铁股份有限公司", "name_only", "中国中铁股份有限公司", "中国中铁股份有限公司", None, "public", 80, 10, 0, now, now, None, oid_umb)
+    p_cont = PublicOrgProfile("nm:安徽中铁物资有限公司", "name_only", "安徽中铁物资有限公司", "安徽中铁物资有限公司", None, "public", 99, 20, 0, now, now, None, oid_c)
+
+    class _W20Profiles:
+        def get_profile_by_id(self, oid, *, deadline=None):
+            return p_direct
+
+        def get_profile_with_sibling(self, oid, *, deadline=None):
+            return p_direct, None, {"zhejiang-zfcg"}, set()
+
+        def org_aliases(self, profile, *, deadline=None):
+            return []
+
+        def get_profile_sources(self, pk, *, deadline=None):
+            return {"zhejiang-zfcg"}
+
+        def get_unambiguous_name_sibling(self, p, *, deadline=None):
+            return None
+
+        def lookup_profiles_with_siblings(self, **kwargs):
+            return [
+                (p_cont, {"zhejiang-zfcg"}),
+                (p_umb, {"zhejiang-zfcg"}),
+                (p_prefix, {"zhejiang-zfcg"}),
+                (p_direct, {"zhejiang-zfcg"}),
+            ], {}
+
+    class _W20Facts(Facts):
+        def brand_matches_summary(self, terms, *, limit=5, deadline=None):
+            return [{
+                "brand": "中国电信",
+                "source_id": "zhejiang-zfcg",
+                "notice_count": 12,
+                "award_notice_count": 5,
+                "categories": ["it_software"],
+            }]
+
+        def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
+            return {cid: (3, 2) for cid in org_id_groups}
+
+        def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), recorded_cutoff=None, deadline=None):
+            return {
+                "has_rows": True,
+                "latest_recorded_at": now,
+                "uscc_evidence_ref": None,
+                # CH channel source added to admitted_sources after direct_admitted_sources snapshot!
+                "channel_source_latest": {"beijing-ccgp": now},
+            }
+
+        def org_statistics_from_award_lines(self, org_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+            return {
+                "distinct_notice_count": 1,
+                "buyer_count": 2,
+                "award_count": 3,
+                "roles_breakdown": {"winner": 3, "buyer": 2},
+            }
+
+    class _Identity:
+        def resolve(self, request=None, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    class _Rights:
+        def status(self, *, deadline):
+            return {"domain_service": "live"}
+
+        def resolve(self, request, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1, "receipt": {"k": 1}}
+
+        def confirm(self, request, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    authz = ReadAuthorization(_Rights(), _Identity())
+    handlers = routes(
+        _W20Facts(),
+        Evidence(),
+        admit=authz.prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=_W20Profiles(),
+    )
+    with reqctx.use(user_ctx):
+        res_lk = handlers["/internal/v1/data/lookup-organizations"][1]({"query": "中铁", "limit": 10}, dl)
+        res_lk.before_send(dl)
+        ranked_oids = [it["org_id"] for it in res_lk.payload["items"]]
+        assert ranked_oids == [oid_e, oid_p, oid_umb, oid_c], ranked_oids
+        assert res_lk.payload["brand_matches"][0]["award_notice_count"] == 5
+
+        res_sec = handlers["/internal/v1/data/get-organization-dossier"][1](
+            {"org_id": oid_e, "basis": {"view": "current", "recorded_cutoff": None}, "section": "statistics"}, dl
+        )
+        res_sec.before_send(dl)
+        assert res_sec.payload["statistics"]["mention_count"] == 42
+
+
 
 
 

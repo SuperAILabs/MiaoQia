@@ -260,6 +260,19 @@ _DEADLINE_TENDER_STAGE_TYPES = frozenset({
 })
 
 
+def _has_future_bid_deadline_for(m: dict, ref_dt: datetime) -> bool:
+    for lot in m.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for ddl in lot.get("deadlines") or ():
+            if not isinstance(ddl, dict) or ddl.get("type") not in ("bid_submission", "doc_obtain_end"):
+                continue
+            dt = _instant_dt((ddl.get("at") or {}).get("value") if isinstance(ddl.get("at"), dict) else None)
+            if dt is not None and dt > ref_dt:
+                return True
+    return False
+
+
 def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) -> list[dict]:
     """Isolate the active round chronologically so expired Round-1 deadlines never leak after re-tenders."""
     valid = [m for m in members if isinstance(m, dict)]
@@ -279,6 +292,7 @@ def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) 
     last_term_idx = -1
     last_term_dt: datetime | None = None
     last_term_obs: datetime | None = None
+    last_award_dt: datetime | None = None
     last_tender_dt: datetime | None = None
     last_tender_title = ""
     last_tender_is_rebid = False
@@ -290,7 +304,10 @@ def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) 
         is_rebid = bool(_DEADLINE_REBID_TITLE_RE.search(title))
         raw_code = ((m.get("project_code") or {}).get("value") or "").strip() if isinstance(m.get("project_code"), dict) else ""
         disc = extract_subproject_or_lot_token(raw_code or None, title)
-        if nt in ("termination", "failure") and mdt is not None:
+        if nt in ("award", "contract", "acceptance") and mdt is not None:
+            if last_award_dt is None or mdt > last_award_dt:
+                last_award_dt = mdt
+        elif nt in ("termination", "failure") and mdt is not None:
             last_term_idx = idx
             last_term_dt = mdt
             last_term_obs = _instant_dt(m.get("observed_at"))
@@ -306,6 +323,7 @@ def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) 
                 last_term_idx = -1
                 last_term_dt = None
                 last_term_obs = None
+                last_award_dt = None
                 last_tender_dt = None
                 last_tender_title = ""
                 last_tender_is_rebid = False
@@ -318,16 +336,23 @@ def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) 
                         seen_tender_discs.add(disc)
                 continue
         if nt in _DEADLINE_TENDER_STAGE_TYPES and mdt is not None:
-            if (
+            reopened_after_tender = (
                 last_tender_dt is not None
                 and is_rebid
                 and mdt > last_tender_dt
                 and (disc is None or disc in seen_tender_discs)
                 and (not last_tender_is_rebid or title != last_tender_title)
-            ):
+            )
+            reopened_after_award = (
+                last_award_dt is not None
+                and mdt > last_award_dt
+                and (is_rebid or _has_future_bid_deadline_for(m, last_award_dt))
+            )
+            if reopened_after_tender or reopened_after_award:
                 round_start = idx
                 last_term_idx = -1
                 last_term_dt = None
+                last_award_dt = None
                 seen_tender_discs = set()
             last_tender_dt = mdt
             last_tender_title = title

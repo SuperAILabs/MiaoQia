@@ -793,7 +793,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.5.1"
+    assert projects.RULE == "procurement-project@1.5.2"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -2625,6 +2625,97 @@ def test_r22_r5_approval_code_row_deleted_when_removed(plane):
             {"pid": pid},
         ).scalar_one_or_none()
     assert row_v2 is None
+
+
+def test_wave20_per_lot_cand_fold_footnote_retender_buyerless_t1b_and_compat_real_pg(plane):
+    """Wave 20 B1/B4: per-(notice, lot) candidate fold + price guard, footnote filter, retender reopen, T1b-cross buyerless, buyer compat."""
+    from datetime import datetime, timezone
+    from miaoqia.kernel import ids
+
+    # 1. Per-(notice_id, orig_lot_key) fold + distinct-price guard + strip internal keys
+    folded = projects._fold_same_rank_candidate_consortiums([
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_1", "_orig_lot_key": "1", "bidder": {"name_raw": "甲联合体牵头"}},
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_1", "_orig_lot_key": "1", "bidder": {"name_raw": "甲联合体成员"}},
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_1", "_orig_lot_key": "2", "bidder": {"name_raw": "二标段第一名"}},
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_2", "_orig_lot_key": "1", "bidder": {"name_raw": "同价不同包A"}, "price": {"value": "100", "currency": "CNY"}},
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_2", "_orig_lot_key": "1", "bidder": {"name_raw": "同价不同包B"}, "price": {"value": "200", "currency": "CNY"}},
+    ])
+    assert len(folded) == 4
+    assert folded[0]["consortium_members"][0]["name_raw"] == "甲联合体成员"
+    assert all("_source_notice_id" not in c and "_orig_lot_key" not in c for c in folded)
+
+    # 2. Footnote lot key filter
+    assert projects._is_confirmed_notice_lot({"lot_key": "注1：上述金额仅供参考"}, 2) is False
+    assert projects._is_confirmed_notice_lot({"lot_key": "标段二"}, 1) is True
+
+    # 3. Chronological re-tender reopening after earlier award
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    aw_m = copy.deepcopy(award.facts[0])
+    aw_m["published_at"] = {"value": "2026-10-05T08:00:00Z", "precision": "second", "prov": prov}
+    aw_m["lots"][0]["bid_results"] = [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "某公司", "prov": prov}}]
+    re_m = copy.deepcopy(tender.facts[0])
+    re_m["title"] = {"value": "某医院设备采购二次招标公告", "prov": prov}
+    re_m["published_at"] = {"value": "2026-11-01T08:00:00Z", "precision": "second", "prov": prov}
+    assert projects.compute_project_stage([aw_m, re_m]) == "announced"
+    assert projects._active_round_members([aw_m, re_m])[1][0]["title"]["value"].endswith("二次招标公告")
+
+    # 4. Cross-source buyer compatibility allows same-USCC & canon org alias while rejecting unrelated buyers
+    prev_p = {
+        "classification": "public", "rights_tags": ["public:zhejiang-zfcg"],
+        "title": {"value": "浙大一院医疗设备采购招标公告"}, "project_code": {"value": "W20-CMP-1"},
+        "buyer": {"name_raw": "浙大一院", "prov": prov}, "location": {"code": "330100", "prov": prov},
+        "published_at": {"value": "2026-10-01T08:00:00Z"},
+    }
+    same_alias_n = {
+        "classification": "public", "rights_tags": ["public:national-public-resources"],
+        "title": {"value": "浙江大学医学院附属第一医院医疗设备采购中标公告"}, "project_code": {"value": "W20-CMP-1"},
+        "buyer": {"name_raw": "浙江大学医学院附属第一医院", "prov": prov}, "location": {"code": "330100", "prov": prov},
+        "published_at": {"value": "2026-10-10T08:00:00Z"},
+    }
+    unrelated_n = {
+        "classification": "public", "rights_tags": ["public:national-public-resources"],
+        "title": {"value": "杭州完全无关商业贸易有限公司医疗设备采购中标公告"}, "project_code": {"value": "W20-CMP-1"},
+        "buyer": {"name_raw": "杭州完全无关商业贸易有限公司", "prov": prov}, "location": {"code": "330100", "prov": prov},
+        "published_at": {"value": "2026-10-10T08:00:00Z"},
+    }
+    assert projects._is_project_compatible_for_stitch(
+        prev_p, same_alias_n, notice_scope="main", notice_sub=None, max_days=365.0, allow_cross_source_public=True,
+    ) is True
+    assert projects._is_project_compatible_for_stitch(
+        prev_p, unrelated_n, notice_scope="main", notice_sub=None, max_days=365.0, allow_cross_source_public=True,
+    ) is False
+
+    # 5. Real PG: Buyerless Tier 1b-cross links high-entropy code >= 12 without minting buyerless pp_*
+    he_code = "E3301002026W20T1B01"
+    f1 = copy.deepcopy(tender.facts[0])
+    f1["classification"] = "public"
+    f1["rights_tags"] = ["public:anhui-ggzy-construction"]
+    f1["project_code"] = {"value": he_code, "prov": prov}
+    f1["buyer"] = {"name_raw": "安徽省立医院", "prov": prov}
+    f1["title"] = {"value": "安徽省立医院直线加速器采购招标公告", "prov": prov}
+    f1["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+    rev1 = dataclasses.replace(tender, id=ids.new("exr"), source_id="anhui-ggzy-construction", source_key="w20-t1b-1", rights_tags=("public:anhui-ggzy-construction",), facts=(f1,))
+    (n1,) = _materialize(plane, rev1)
+
+    f2 = copy.deepcopy(award.facts[0])
+    f2["classification"] = "public"
+    f2["rights_tags"] = ["public:national-public-resources"]
+    f2["project_code"] = {"value": he_code, "prov": prov}
+    f2.pop("buyer", None)
+    f2["title"] = {"value": "直线加速器采购中标结果公告", "prov": prov}
+    f2["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+    rev2 = dataclasses.replace(award, id=ids.new("exr"), source_id="national-public-resources", source_key="w20-t1b-2", rights_tags=("public:national-public-resources",), facts=(f2,))
+    (n2,) = _materialize(plane, rev2)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pids = conn.execute(
+            text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [n1["id"], n2["id"]]},
+        ).all()
+    pid_map = dict(pids)
+    assert pid_map[n1["id"]] is not None and pid_map[n1["id"]] == pid_map[n2["id"]]
+
 
 
 

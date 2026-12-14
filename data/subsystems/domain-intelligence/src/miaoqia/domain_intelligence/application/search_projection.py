@@ -919,6 +919,28 @@ class Projection:
                     if isinstance(pid_val, str) and pid_val:
                         pid_by_nid[nid_k] = pid_val
 
+                missing_fids = [nid for nid, _ in ntc_pairs if nid not in pid_by_nid]
+                if missing_fids and reg["has_clusters"] and reg["has_curr"]:
+                    for sib_fid, sib_pid in conn.execute(
+                        text("""
+                            SELECT m1.fact_id, MIN(c2.project_id) AS project_id
+                            FROM dom_project_cluster_members m1
+                            JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+                            JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id
+                            JOIN dom_facts df2 ON df2.id = m2.fact_id
+                            JOIN dom_fact_versions dv2 ON dv2.fact_id = df2.id AND dv2.version = df2.current_version
+                            WHERE m1.fact_id = ANY(:fids)
+                              AND c2.project_id IS NOT NULL
+                              AND dv2.content->>'classification' = 'public'
+                              AND dv2.rights_tags = jsonb_build_array('public:' || m2.source_id)
+                            GROUP BY m1.fact_id
+                            HAVING count(DISTINCT c2.project_id) = 1
+                        """),
+                        {"fids": missing_fids},
+                    ).all():
+                        if isinstance(sib_pid, str) and sib_pid:
+                            pid_by_nid[str(sib_fid)] = sib_pid
+
             distinct_pids = sorted(set(pid_by_nid.values()))
             pp_by_pid: dict[str, tuple[dict, frozenset[str]]] = {}
             if distinct_pids:
@@ -976,12 +998,22 @@ class Projection:
                     for pid, (doc, p_srcs) in pp_by_pid.items():
                         meta = {"project_id": pid, "project_group_key": pid, "_proj_sources": p_srcs}
                         stage_val = doc.get("stage")
+                        m_contents = member_contents_by_pid.get(pid) or ()
                         if isinstance(stage_val, str) and stage_val:
                             meta["project_stage"] = stage_val
+                            if stage_val in ("announced", "amended", "candidate_published"):
+                                has_prior_result = any(
+                                    isinstance(mc, dict) and mc.get("notice_type") in ("award", "contract", "termination", "failure")
+                                    for mc in m_contents
+                                ) or any(
+                                    isinstance(tl, dict) and tl.get("notice_type") in ("award", "contract", "termination", "failure")
+                                    for tl in (doc.get("notice_timeline") or ())
+                                )
+                                if has_prior_result:
+                                    meta["_stage_reopened"] = True
                         p_nids = doc.get("notice_ids")
                         meta["project_notice_count"] = max(1, len(p_nids) if isinstance(p_nids, list) else 1)
                         if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
-                            m_contents = member_contents_by_pid.get(pid) or ()
                             if m_contents:
                                 for ts_key, ts_val in derive_project_effective_deadlines(stage_val, m_contents).items():
                                     meta[f"_effective_{ts_key}"] = ts_val
@@ -1338,9 +1370,11 @@ class Projection:
             mutation.update(_metadata(fact, current_notice=current_notice, source_key=source_key))
             if kind == "notice":
                 mutation["project_group_key"] = fact_id
+                stage_reopened = False
                 if proj_meta:
                     eff_bid = proj_meta.pop("_effective_bid_submission_at", None)
                     eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
+                    stage_reopened = bool(proj_meta.pop("_stage_reopened", False))
                     mutation.update(proj_meta)
                     if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES:
                         prefer_amended = proj_meta.get("project_stage") == "amended"
@@ -1366,10 +1400,15 @@ class Projection:
                         mutation["project_group_key"] = c_id
                     mutation["is_content_dup"] = bool(is_dup)
                     mutation["is_cluster_rep"] = bool(is_rep)
+                    _cluster_upgrade_only = ("contracted", "accepted", "partially_accepted", "acceptance_failed")
                     if isinstance(c_stage, str) and project_stage_rank(c_stage) > project_stage_rank(
                         mutation.get("project_stage")
                     ):
-                        mutation["project_stage"] = c_stage
+                        if not (
+                            stage_reopened
+                            and c_stage not in _cluster_upgrade_only
+                        ):
+                            mutation["project_stage"] = c_stage
                 else:
                     mutation["is_content_dup"] = False
                     mutation["is_cluster_rep"] = True

@@ -1563,6 +1563,62 @@ def test_p2_8_zhongtie_umbrella_and_crec_crcc_isolation_real_pg(ent_db):
     assert not (set(crec_orgs) & hits_crcc_short), hits_crcc_short
 
 
+def test_wave20_5tier_direct_vs_umbrella_ranking_and_trgm_gin_explain_real_pg(ent_db):
+    """Wave 20 B2: 5-tier lookup ranking (direct > umbrella > contains) + OR-joined CJK LIKE uses gin_trgm_ops index."""
+    import os
+    from urllib.parse import urlsplit, urlunsplit
+    import psycopg
+
+    database, dsns = ent_db
+    # Ephemeral test DBs do not pre-install pg_trgm; create extension + GIN trigram index via superuser DSN.
+    base_parts = urlsplit(os.environ["MIAOQIA_TEST_PG"])
+    ent_db_name = urlsplit(dsns["owner"]).path
+    su_dsn = urlunsplit((base_parts.scheme, base_parts.netloc, ent_db_name, base_parts.query, base_parts.fragment))
+    with psycopg.connect(su_dsn, autocommit=True) as su_conn:
+        su_conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+        su_conn.execute(
+            "CREATE INDEX IF NOT EXISTS ent_public_org_profiles_name_norm_trgm "
+            "ON ent_public_org_profiles USING gin (name_norm gin_trgm_ops)"
+        )
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([
+            "中铁",
+            "中铁工程装备集团有限公司",
+            "中国中铁股份有限公司",
+            "安徽中铁物资有限公司",
+        ]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx}T04:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zfcg")
+
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
+        plan_lines = conn.execute(
+            text("""
+                EXPLAIN (FORMAT TEXT)
+                SELECT profile_key
+                FROM ent_public_org_profiles
+                WHERE (name_norm LIKE :p0 ESCAPE '\\' OR name_norm LIKE :p1 ESCAPE '\\')
+                LIMIT 24
+            """),
+            {"p0": "%中国中铁%", "p1": "%中铁工程%"},
+        ).scalars().all()
+        plan_text = "\n".join(plan_lines)
+        assert "ent_public_org_profiles_name_norm_trgm" in plan_text, plan_text
+        assert ("Bitmap Index Scan" in plan_text or "Index Scan" in plan_text), plan_text
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits_direct = [p.display_name for p, _ in reader.lookup_profiles(query="中铁", limit=10)]
+        sib_hits, _ = reader.lookup_profiles_with_siblings(query="中铁", limit=10)
+        hits_sib = [p.display_name for p, _ in sib_hits]
+
+    for lst in (hits_direct, hits_sib):
+        assert lst.index("中铁") < lst.index("中国中铁股份有限公司"), lst
+        assert lst.index("中铁工程装备集团有限公司") < lst.index("中国中铁股份有限公司"), lst
+        assert lst.index("中国中铁股份有限公司") < lst.index("安徽中铁物资有限公司"), lst
+
+
 
 
 

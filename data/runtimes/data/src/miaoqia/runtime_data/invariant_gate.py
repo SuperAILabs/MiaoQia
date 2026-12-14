@@ -23,9 +23,22 @@ from typing import Any
 import yaml
 from sqlalchemy import text
 
+from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
 from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives, stage_bucket_for
+from miaoqia.domain_intelligence.domain.notice_projection import (
+    effective_region_code,
+    has_junk_project_code,
+    is_disqualification_reason_text,
+)
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import clean_org_name, normalize_procurement_category, split_consortium_orgs, strip_cjk_inner_spaces
+from miaoqia.sdk.canon import (
+    clean_org_name,
+    normalize_procurement_category,
+    resolve_region,
+    split_consortium_orgs,
+    strip_cjk_inner_spaces,
+)
+from miaoqia.sdk.canon.taxonomy import strip_agency_about_prefix
 
 from .quality_common import (
     build_ssl_context,
@@ -516,6 +529,75 @@ def check_inv03_temporal_and_regions(
             int(row[4]),
         )
 
+        # Wave 20 INV-03 checks: bogus 140000, Beijing/Changchun Chaoyang vs Liaoning bleed, agency prefix overrides
+        national_bogus_140000_count = 0
+        for fid_r, skey_r, content_r in conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT c.fact_id, df.source_key, dv.content
+                FROM dom_proc_notices_current c
+                JOIN dom_facts df ON df.id = c.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = c.fact_id AND dv.version = c.current_version
+                WHERE {filt_sql}
+                  AND c.source_id = 'national-public-resources'
+                  AND c.region_code = '140000'
+            """),
+            filt_params,
+        ):
+            if isinstance(content_r, dict):
+                eff_r = effective_region_code(content_r, source_key=skey_r)
+                if eff_r != "140000":
+                    national_bogus_140000_count += 1
+
+        beijing_chaoyang_misattr_count = 0
+        beijing_chaoyang_liaoning_bleed_count = 0
+        for fid_r, reg_r, title_r, buyer_r, skey_r, content_r in conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT c.fact_id, c.region_code, c.title, c.buyer_name, df.source_key, dv.content
+                FROM dom_proc_notices_current c
+                JOIN dom_facts df ON df.id = c.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = c.fact_id AND dv.version = c.current_version
+                WHERE {filt_sql}
+                  AND (c.region_code IN ('110105', '220104') OR c.region_code LIKE '2113%')
+            """),
+            filt_params,
+        ):
+            eff_r = effective_region_code(content_r, source_key=skey_r) if isinstance(content_r, dict) else ""
+            if reg_r in ("110105", "220104"):
+                if eff_r and eff_r != reg_r:
+                    beijing_chaoyang_misattr_count += 1
+            elif isinstance(reg_r, str) and reg_r.startswith("2113"):
+                tb = f"{title_r or ''} {buyer_r or ''}"
+                if (eff_r and (eff_r.startswith("11") or eff_r.startswith("22"))) or "北京" in tb or "长春" in tb:
+                    beijing_chaoyang_liaoning_bleed_count += 1
+
+        agency_prefix_region_override_count = 0
+        for fid_r, reg_r, title_r, skey_r, content_r in conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT c.fact_id, c.region_code, c.title, df.source_key, dv.content
+                FROM dom_proc_notices_current c
+                JOIN dom_facts df ON df.id = c.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = c.fact_id AND dv.version = c.current_version
+                WHERE {filt_sql}
+                  AND c.region_code IS NOT NULL
+                  AND c.region_code <> ''
+                  AND (
+                      c.title LIKE '%代理%'
+                      OR c.title LIKE '%招投标%'
+                      OR dv.content->'agency'->>'name_raw' IS NOT NULL
+                  )
+            """),
+            filt_params,
+        ):
+            if not isinstance(content_r, dict):
+                continue
+            eff_r = effective_region_code(content_r, source_key=skey_r)
+            if not eff_r or eff_r == reg_r or eff_r[:2] == str(reg_r)[:2]:
+                continue
+            ag_name = ((content_r.get("agency") or {}).get("name_raw") or "") if isinstance(content_r.get("agency"), dict) else ""
+            ag_reg = resolve_region(ag_name) if ag_name else None
+            if (ag_reg and ag_reg == reg_r) or (isinstance(title_r, str) and strip_agency_about_prefix(title_r) != title_r):
+                agency_prefix_region_override_count += 1
+
     null_region_ratio = round(null_region / total, 4) if total else 0.0
     gw_metrics: dict[str, Any] = {}
     gw_failures: list[str] = []
@@ -586,6 +668,10 @@ def check_inv03_temporal_and_regions(
         and bad_pub == 0
         and non_agg_null_region == 0
         and null_region_ratio < max_null_region_ratio
+        and national_bogus_140000_count == 0
+        and beijing_chaoyang_misattr_count == 0
+        and beijing_chaoyang_liaoning_bleed_count == 0
+        and agency_prefix_region_override_count == 0
         and not gw_failures
     )
     return {
@@ -599,6 +685,10 @@ def check_inv03_temporal_and_regions(
             "null_region_code_count": null_region,
             "non_aggregator_null_region_count": non_agg_null_region,
             "null_region_code_ratio": null_region_ratio,
+            "national_bogus_140000_count": national_bogus_140000_count,
+            "beijing_chaoyang_misattr_count": beijing_chaoyang_misattr_count,
+            "beijing_chaoyang_liaoning_bleed_count": beijing_chaoyang_liaoning_bleed_count,
+            "agency_prefix_region_override_count": agency_prefix_region_override_count,
             **gw_metrics,
         },
         "failures": gw_failures,
@@ -951,6 +1041,81 @@ def check_inv04_canon_and_org_dossiers(
     else:
         brand_list = [b for b, _ in brand_counter.most_common(top_n)]
 
+    # Wave 20 INV-04 checks: CJK spaced brands & multi-winner brand bleed
+    cjk_spaced_brands_count = 0
+    multi_winner_brand_bleed_count = 0
+    with dom_db.tx() as b_conn:
+        b_conn.execute(text("SET TRANSACTION READ ONLY"))
+        distinct_cur_brands = b_conn.execute(
+            text(f"""
+                SELECT DISTINCT b
+                FROM dom_proc_notices_current c
+                CROSS JOIN LATERAL unnest(c.brands) AS b
+                WHERE {filt_sql} AND b IS NOT NULL AND b <> ''
+            """),
+            filt_params,
+        ).scalars().all()
+        seen_cjk_spaced = {b for b in distinct_cur_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b}
+        if _safe_table_exists(b_conn, "public.dom_award_brand_lines"):
+            abl_filt_sql, abl_filt_params = _active_source_filter(excluded_sources, alias="abl")
+            distinct_abl_brands = b_conn.execute(
+                text(f"""
+                    SELECT DISTINCT abl.brand
+                    FROM dom_award_brand_lines abl
+                    WHERE {abl_filt_sql} AND abl.brand IS NOT NULL AND abl.brand <> ''
+                """),
+                abl_filt_params,
+            ).scalars().all()
+            seen_cjk_spaced.update(b for b in distinct_abl_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b)
+        cjk_spaced_brands_count = len(seen_cjk_spaced)
+
+        if _safe_table_exists(b_conn, "public.dom_award_lines"):
+            al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
+            mw_rows = b_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+                text(f"""
+                    WITH multi_win AS (
+                        SELECT al.fact_id
+                        FROM dom_award_lines al
+                        WHERE {al_filt_sql}
+                          AND al.is_project_active IS TRUE
+                          AND al.stage = 'award'
+                          AND al.winner_name IS NOT NULL
+                        GROUP BY al.fact_id, al.lot_key_norm
+                        HAVING count(DISTINCT al.winner_name) >= 2
+                           AND bool_or(cardinality(al.brands) > 0)
+                    )
+                    SELECT al.line_id, al.fact_id, al.source_id, al.cluster_id, al.brands,
+                           dv.content
+                    FROM dom_award_lines al
+                    JOIN dom_facts df ON df.id = al.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE al.fact_id IN (SELECT fact_id FROM multi_win)
+                      AND al.is_project_active IS TRUE
+                      AND al.stage = 'award'
+                      AND cardinality(al.brands) > 0
+                    ORDER BY al.fact_id ASC, al.line_id ASC
+                """),
+                al_filt_params,
+            )
+            cached_expected_by_fid: dict[str, dict[str, list[str]]] = {}
+            bleeding_fids: set[str] = set()
+            for line_id, fid_w, sid_w, cid_w, persisted_brands, content_w in mw_rows:
+                if fid_w not in cached_expected_by_fid:
+                    cached_expected_by_fid.clear()
+                    exp_map: dict[str, list[str]] = {}
+                    if isinstance(content_w, dict):
+                        for exp_row in extract_award_lines(
+                            content_w,
+                            source_id=str(sid_w),
+                            cluster_id=str(cid_w or fid_w),
+                        ):
+                            exp_map[str(exp_row["line_id"])] = list(exp_row.get("brands") or ())
+                    cached_expected_by_fid[fid_w] = exp_map
+                expected_brands = cached_expected_by_fid[fid_w].get(str(line_id))
+                if expected_brands is not None and list(persisted_brands or ()) != expected_brands:
+                    bleeding_fids.add(str(fid_w))
+            multi_winner_brand_bleed_count = len(bleeding_fids)
+
     bad_buyers = check_org_list_hygiene(top_buyers)
     bad_winners = check_org_list_hygiene(top_winners)
     bad_candidates = check_org_list_hygiene(top_candidates)
@@ -1140,6 +1305,8 @@ def check_inv04_canon_and_org_dossiers(
         and not brand_hygiene["junk_brands"]
         and not brand_hygiene["alias_splits"]
         and not brand_hygiene["unnormalized_aliases"]
+        and cjk_spaced_brands_count == 0
+        and multi_winner_brand_bleed_count == 0
         and not all_errors
     )
     return {
@@ -1172,6 +1339,8 @@ def check_inv04_canon_and_org_dossiers(
             "junk_brands_count": len(brand_hygiene["junk_brands"]),
             "brand_alias_splits_count": len(brand_hygiene["alias_splits"]),
             "unnormalized_brand_aliases_count": len(brand_hygiene["unnormalized_aliases"]),
+            "cjk_spaced_brands_count": cjk_spaced_brands_count,
+            "multi_winner_brand_bleed_count": multi_winner_brand_bleed_count,
             "gateway_org_checks": gw_org_checks,
         },
         "samples": {
@@ -1258,10 +1427,48 @@ def check_inv05_yield_and_classification(
     pcat_yield = round(with_pcat / total, 4) if total else 1.0
     award_priced_yield = round(priced_awards / awards, 4) if awards else 1.0
 
+    # Wave 20 INV-05 checks: header/junk project codes & stale disqualification requirements
+    header_project_code_count = 0
+    stale_disqualification_req_count = 0
+    with dom_db.tx() as inv5_conn:
+        inv5_conn.execute(text("SET TRANSACTION READ ONLY"))
+        for (pcode_val,) in inv5_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT c.project_code
+                FROM dom_proc_notices_current c
+                WHERE {filt_sql}
+                  AND c.project_code IS NOT NULL
+                  AND c.project_code <> ''
+            """),
+            filt_params,
+        ):
+            if isinstance(pcode_val, str) and (
+                pcode_val.strip() in _HEADER_CODE_LABELS or has_junk_project_code({"value": pcode_val})
+            ):
+                header_project_code_count += 1
+
+        for (req_texts,) in inv5_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT jsonb_path_query_array(dv.content, '$.lots[*].requirements[*].text') AS req_texts
+                FROM dom_proc_notices_current c
+                JOIN dom_fact_versions dv ON dv.fact_id = c.fact_id AND dv.version = c.current_version
+                WHERE {filt_sql}
+                  AND c.notice_type IN ('tender', 'prequalification', 'inquiry', 'consultation', 'negotiation', 'single_source', 'framework', 'price_limit')
+                  AND jsonb_path_exists(dv.content, '$.lots[*].requirements[*]')
+            """),
+            filt_params,
+        ):
+            for el in req_texts or ():
+                rtext = el.get("value") if isinstance(el, dict) else el
+                if isinstance(rtext, str) and is_disqualification_reason_text(rtext):
+                    stale_disqualification_req_count += 1
+
     passed = (
         amount_outliers == 0
         and not works_leak_samples
         and not sw_services_leak_samples
+        and header_project_code_count == 0
+        and stale_disqualification_req_count == 0
         and buyer_yield >= min_buyer_yield
         and pcat_yield >= min_pcat_yield
         and award_priced_yield >= min_award_priced_yield
@@ -1279,6 +1486,8 @@ def check_inv05_yield_and_classification(
             "amount_outliers": amount_outliers,
             "works_leakage_count": len(works_leak_samples),
             "packaged_software_services_leak_count": len(sw_services_leak_samples),
+            "header_project_code_count": header_project_code_count,
+            "stale_disqualification_req_count": stale_disqualification_req_count,
         },
         "samples": {
             "works_leakage": works_leak_samples,
@@ -1891,6 +2100,28 @@ def check_inv07_parity_replay_and_smoke(
             gw_active_count = int(an_raw_body.get("total_notices") or 0)
             if abs(gw_active_count - pg_deduped_count) > max_parity_drift:
                 failures.append(f"PG deduped ({pg_deduped_count}) != Gateway analytics raw ({gw_active_count})")
+
+        # Wave 20 INV-07 check: rank_by=count top_winners buckets must be monotonic non-increasing by notice_count
+        st_tw, tw_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search/analytics",
+            payload={"query": {"kind": "notice"}, "rank_by": "count", "top_n": 30},
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
+        if st_tw != 200 or not isinstance(tw_body, dict):
+            failures.append(f"/v1/search/analytics rank_by=count HTTP {st_tw}")
+        else:
+            tw_buckets = [b for b in (tw_body.get("top_winners") or ()) if isinstance(b, dict)]
+            for idx in range(len(tw_buckets) - 1):
+                cur_cnt = int(tw_buckets[idx].get("notice_count") or 0)
+                nxt_cnt = int(tw_buckets[idx + 1].get("notice_count") or 0)
+                if cur_cnt < nxt_cnt:
+                    failures.append(
+                        f"top_winners rank_by=count non-monotonic at [{idx}]->[{idx + 1}]: "
+                        f"{cur_cnt} < {nxt_cnt} ({tw_buckets[idx].get('value')!r} vs {tw_buckets[idx + 1].get('value')!r})"
+                    )
+                    break
 
         # 1) Cross-surface consistency on up to cross_surface_samples hits (0 total_hits: null)
         cursor_tok: str | None = None

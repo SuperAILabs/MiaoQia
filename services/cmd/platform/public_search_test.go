@@ -4501,3 +4501,36 @@ func TestWave20PublicSearchRegionSourceKeyAndWorksMaterialParity(t *testing.T) {
 	}
 }
 
+func TestWave20EffectiveProjectStageChronologicalAndContractUpgrade(t *testing.T) {
+	// Authoritative ProjectLink reopened stage ("announced") must NOT be clobbered back to "awarded" / "terminated".
+	for _, stale := range []string{"awarded", "terminated", "failed"} {
+		f := publicFactFields{
+			NoticeType:    "tender",
+			ProjectLink:   &dataapi.FactProjectLink{Stage: "announced"},
+			NoticeCluster: &dataapi.FactNoticeCluster{ClusterStage: stale},
+		}
+		if got := f.effectiveProjectStage(); got != "announced" {
+			t.Fatalf("reopened ProjectLink.Stage=announced was clobbered by ClusterStage=%q -> %q", stale, got)
+		}
+	}
+	// Still upgrades reopened stage to terminal post-award stages ("contracted", "accepted").
+	for _, up := range []string{"contracted", "accepted"} {
+		f := publicFactFields{
+			NoticeType:    "tender",
+			ProjectLink:   &dataapi.FactProjectLink{Stage: "announced"},
+			NoticeCluster: &dataapi.FactNoticeCluster{ClusterStage: up},
+		}
+		if got := f.effectiveProjectStage(); got != up {
+			t.Fatalf("expected ClusterStage=%q to upgrade announced -> %q", up, got)
+		}
+	}
+	// Unlinked notice preserves standard cluster stage upgrade.
+	fUnlinked := publicFactFields{
+		NoticeType:    "tender",
+		NoticeCluster: &dataapi.FactNoticeCluster{ClusterStage: "awarded"},
+	}
+	if got := fUnlinked.effectiveProjectStage(); got != "awarded" {
+		t.Fatalf("expected unlinked tender with ClusterStage=awarded -> awarded, got %q", got)
+	}
+}
+

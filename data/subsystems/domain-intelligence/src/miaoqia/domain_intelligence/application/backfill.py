@@ -20,7 +20,7 @@ from miaoqia.sdk.fingerprint import (
 from .source import validate_source
 from ..domain.notice_projection import extract_search_metadata_fields, has_junk_project_code
 from ..domain.versions import META
-from .clusters import _cluster_tables_ready
+from .clusters import _cluster_tables_ready, _emit_fact_upserted_outbox
 from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
 from .projects import (
@@ -717,6 +717,28 @@ def _consolidate_group(
             """),
             {"tpid": target_pid, "fids": moved_fact_ids},
         )
+        all_target_fids = sorted(target_member_ids | set(moved_fact_ids))
+        if all_target_fids and conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+            conn.execute(
+                text("""
+                    UPDATE dom_award_lines
+                    SET project_id = :tpid
+                    WHERE fact_id = ANY(:fids)
+                      AND project_id IS DISTINCT FROM :tpid
+                """),
+                {"tpid": target_pid, "fids": all_target_fids},
+            )
+            if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+                conn.execute(
+                    text("""
+                        UPDATE dom_award_brand_lines
+                        SET project_id = :tpid
+                        WHERE fact_id = ANY(:fids)
+                          AND project_id IS DISTINCT FROM :tpid
+                    """),
+                    {"tpid": target_pid, "fids": all_target_fids},
+                )
+        _emit_fact_upserted_outbox(conn, moved_fact_ids)
         return True, len(moved_from_pids), len(moved_fact_ids)
 
 
@@ -808,6 +830,82 @@ def consolidate_split_projects(
                 has_res=has_res,
                 dry_run=dry_run,
                 cross_source=False,
+            )
+            if elig:
+                eligible_groups += 1
+            consolidated_projects += c_cnt
+            moved_notices += m_cnt
+
+    # Pass 1b: cross-source pure-public split consolidation within the same cluster/scope
+    # (catches cross-portal splits even when one member lacks province_prefix or code_base_norm).
+    p1b_cursor = after
+    while limit == 0 or scanned_clusters < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
+        with database.tx() as conn:
+            if not _cluster_tables_ready(conn):
+                break
+            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
+            p1b_clusters = conn.execute(
+                text("""
+                    WITH p1b_cids AS (
+                        SELECT k.scope, m.cluster_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_facts df ON df.id = k.fact_id
+                        JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                        WHERE m.cluster_id COLLATE "C" > :after
+                          AND k.project_id IS NOT NULL
+                          AND mv.content->>'classification' = 'public'
+                          AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                        GROUP BY k.scope, m.cluster_id
+                        HAVING count(DISTINCT k.project_id) >= 2
+                           AND count(DISTINCT k.source_id) >= 2
+                    )
+                    SELECT cluster_id
+                    FROM p1b_cids
+                    GROUP BY cluster_id
+                    ORDER BY cluster_id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": p1b_cursor, "lim": fetch},
+            ).scalars().all()
+            if not p1b_clusters:
+                break
+            scanned_clusters += len(p1b_clusters)
+            p1b_cursor = p1b_clusters[-1]
+
+            p1b_rows = conn.execute(
+                text("""
+                    SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, k.project_id,
+                           k.effective_pub_at, k.subproject_token, k.core_title_norm,
+                           m.match_rule, df.current_version AS notice_version,
+                           mv.content AS notice_content
+                    FROM dom_project_cluster_members m
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = k.fact_id
+                    JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    WHERE m.cluster_id = ANY(:cids)
+                      AND k.project_id IS NOT NULL
+                      AND mv.content->>'classification' = 'public'
+                      AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                """),
+                {"cids": list(p1b_clusters)},
+            ).mappings().all()
+
+        p1b_groups: dict[tuple[str, str], list] = {}
+        for mr in p1b_rows:
+            p1b_groups.setdefault((mr["cluster_id"], mr["scope"]), []).append(mr)
+
+        for (cid, scope), rows in sorted(p1b_groups.items()):
+            elig, c_cnt, m_cnt = _consolidate_group(
+                database,
+                extractions,
+                cid=cid,
+                scope=scope,
+                rows=rows,
+                has_res=has_res,
+                dry_run=dry_run,
+                cross_source=True,
             )
             if elig:
                 eligible_groups += 1
@@ -1010,5 +1108,5 @@ def consolidate_split_projects(
         "eligible_groups": eligible_groups,
         "consolidated_projects": consolidated_projects,
         "moved_notices": moved_notices,
-        "last_cluster_id": max(cursor, cross_cursor, cross2b_cursor) if (cursor or cross_cursor or cross2b_cursor) else "",
+        "last_cluster_id": max((c for c in (cursor, p1b_cursor, cross_cursor, cross2b_cursor) if c), default=""),
     }

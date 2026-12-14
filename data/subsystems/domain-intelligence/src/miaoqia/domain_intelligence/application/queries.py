@@ -1008,7 +1008,7 @@ class Queries:
             "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL LIMIT 1)"
             if has_curr else "CAST(NULL AS text)"
         )
-        sibling_pp_expr = (
+        same_src_sibling_pp_expr = (
             "(SELECT c2.project_id "
             "FROM dom_project_cluster_members m1 "
             "JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id "
@@ -1019,6 +1019,24 @@ class Queries:
             "  AND c2.source_id = c1.source_id "
             "ORDER BY c2.project_id ASC "
             "LIMIT 1)"
+            if (has_clusters and has_curr) else "CAST(NULL AS text)"
+        )
+        cross_src_sibling_pp_expr = (
+            "(SELECT MIN(c2.project_id) "
+            "FROM dom_project_cluster_members m1 "
+            "JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id "
+            "JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id "
+            "JOIN dom_facts df2 ON df2.id = m2.fact_id "
+            "JOIN dom_fact_versions dv2 ON dv2.fact_id = df2.id AND dv2.version = df2.current_version "
+            "WHERE m1.fact_id = t.notice_id "
+            "  AND c2.project_id IS NOT NULL "
+            "  AND dv2.content->>'classification' = 'public' "
+            "  AND dv2.rights_tags = jsonb_build_array('public:' || m2.source_id) "
+            "HAVING count(DISTINCT c2.project_id) = 1)"
+            if (has_clusters and has_curr) else "CAST(NULL AS text)"
+        )
+        sibling_pp_expr = (
+            f"COALESCE({same_src_sibling_pp_expr}, {cross_src_sibling_pp_expr})"
             if (has_clusters and has_curr) else "CAST(NULL AS text)"
         )
         return conn.execute(
@@ -1396,6 +1414,9 @@ class Queries:
                        k.subproject_token, k.code_norm,
                        dv.content->'title'->>'value' AS member_title,
                        dv.content->'acceptance'->>'result' AS acceptance_result,
+                       cur.bid_submission_at AS bid_deadline_at,
+                       cur.project_id AS member_project_id,
+                       cur.project_stage AS member_project_stage,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
@@ -3142,6 +3163,7 @@ class Queries:
                         b.brand AS brand,
                         c.source_id AS source_id,
                         count(DISTINCT c.fact_id)::bigint AS notice_count,
+                        count(DISTINCT c.fact_id) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS award_notice_count,
                         max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
                         (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
                         jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists
@@ -3176,6 +3198,7 @@ class Queries:
                 "brand": brand.strip()[:128],
                 "source_id": row["source_id"],
                 "notice_count": int(row["notice_count"] or 0),
+                "award_notice_count": int(row["award_notice_count"] or 0),
                 "latest_at": row["latest_at"],
                 "sample_notice_id": row["sample_notice_id"],
                 "categories": cats,
@@ -3225,6 +3248,7 @@ class Queries:
                         b.brand AS brand,
                         c.source_id AS source_id,
                         count(DISTINCT c.fact_id)::bigint AS notice_count,
+                        count(DISTINCT c.fact_id) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS award_notice_count,
                         max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
                         (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
                         jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists

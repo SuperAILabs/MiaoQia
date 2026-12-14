@@ -22,6 +22,7 @@ from miaoqia.sdk.fingerprint import (
     classify_project_scope,
     dice_3gram,
     extract_subproject_or_lot_token,
+    is_footnote_or_junk_lot_key,
     normalize_buyer_equiv_name,
     normalize_core_title,
     normalize_project_code,
@@ -56,7 +57,7 @@ from ..domain.notice_projection import (
 from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.5.1"
+RULE = "procurement-project@1.5.2"
 
 
 def _is_public_only_project(proj: dict | None) -> bool:
@@ -287,17 +288,25 @@ def _scrub_bid_result_entry(br: dict, *, is_medical: bool = False) -> dict:
     }
 
 
+def _strip_cand_internal_keys(c: dict) -> dict:
+    if "_source_notice_id" not in c and "_orig_lot_key" not in c:
+        return c
+    return {k: v for k, v in c.items() if k not in ("_source_notice_id", "_orig_lot_key")}
+
+
 def _fold_same_rank_candidate_consortiums(cands: list[dict]) -> list[dict]:
     if len(cands) < 2:
-        return cands
-    by_rank: dict[int, list[int]] = {}
+        return [_strip_cand_internal_keys(c) for c in cands]
+    by_rank: dict[tuple[int, str, str], list[int]] = {}
     for idx, c in enumerate(cands):
         r = c.get("rank")
         if isinstance(r, int) and not isinstance(r, bool) and r >= 1 and c.get("stage") == "candidate":
-            by_rank.setdefault(r, []).append(idx)
+            src_nid = str(c.get("_source_notice_id") or "")
+            orig_lk = str(c.get("_orig_lot_key") or "")
+            by_rank.setdefault((r, src_nid, orig_lk), []).append(idx)
     fold_groups: dict[int, dict] = {}
     skip_indices: set[int] = set()
-    for r, idxs in by_rank.items():
+    for _, idxs in by_rank.items():
         if len(idxs) < 2:
             continue
         group = [cands[i] for i in idxs]
@@ -305,8 +314,15 @@ def _fold_same_rank_candidate_consortiums(cands: list[dict]) -> list[dict]:
         has_consortium_cue = any(bool(g.get("consortium_members")) for g in group)
         if not (all_no_price or has_consortium_cue):
             continue
+        prices = {
+            (g.get("price") or {}).get("value")
+            for g in group
+            if isinstance(g.get("price"), dict) and (g.get("price") or {}).get("value") is not None
+        }
+        if len(prices) > 1:
+            continue
         lead_idx = idxs[0]
-        lead = dict(cands[lead_idx])
+        lead = _strip_cand_internal_keys(cands[lead_idx])
         lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
         seen_names: set[str] = {_canon.clean_org_name(lead_name) or lead_name} if lead_name else set()
         members = list(lead.get("consortium_members") or ())
@@ -340,13 +356,11 @@ def _fold_same_rank_candidate_consortiums(cands: list[dict]) -> list[dict]:
         if members:
             lead["consortium_members"] = members
         fold_groups[lead_idx] = lead
-    if not skip_indices:
-        return cands
     out: list[dict] = []
     for idx, c in enumerate(cands):
         if idx in skip_indices:
             continue
-        out.append(fold_groups.get(idx, c))
+        out.append(_strip_cand_internal_keys(fold_groups.get(idx, c)))
     return out
 
 
@@ -692,9 +706,11 @@ _UNPARTITIONED_LOT_KEYS = frozenset({"1", "default", "unpartitioned"})
 
 
 def _is_confirmed_notice_lot(lot: dict, total_lots: int) -> bool:
+    lot_key = str(lot.get("lot_key") or "1").strip() or "1"
+    if is_footnote_or_junk_lot_key(lot_key):
+        return False
     if total_lots > 1:
         return True
-    lot_key = str(lot.get("lot_key") or "1").strip() or "1"
     if lot_key not in _UNPARTITIONED_LOT_KEYS:
         return True
     lot_id = lot.get("lot_id")
@@ -714,6 +730,68 @@ _LOT_RANGE_KEY_RE = re.compile(
 )
 
 
+def _member_has_future_bid_deadline(m: dict, ref_dt: datetime) -> bool:
+    for lot in m.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for ddl in lot.get("deadlines") or ():
+            if not isinstance(ddl, dict) or ddl.get("type") not in ("bid_submission", "doc_obtain_end"):
+                continue
+            dt = _instant_dt((ddl.get("at") or {}).get("value") if isinstance(ddl.get("at"), dict) else None)
+            if dt is not None and dt > ref_dt:
+                return True
+    return False
+
+
+def _active_retender_after_award_stage(members: list[dict]) -> str | None:
+    """Return reopened stage ('announced'/'amended'/'candidate_published') when a strictly newer active re-tender follows an award."""
+    res_dts = [
+        dt
+        for m in members
+        if _effective_member_type(m) in ("award", "contract", "acceptance")
+        and (dt := _member_order_dt(m)) is not None
+    ]
+    if not res_dts:
+        return None
+    t_res = max(res_dts)
+    reopen_dts: list[datetime] = []
+    for m in members:
+        nt = _effective_member_type(m)
+        if nt not in (_TENDER_STAGE_TYPES | {"amendment", "clarification"}):
+            continue
+        mdt = _member_order_dt(m)
+        if mdt is None or mdt <= t_res:
+            continue
+        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        if _REBID_TITLE_RE.search(title) or _member_has_future_bid_deadline(m, t_res):
+            reopen_dts.append(mdt)
+    if not reopen_dts:
+        return None
+    t_reopen = min(reopen_dts)
+    if any(
+        _effective_member_type(m) in ("award", "contract", "acceptance", "termination", "failure")
+        and (dt := _member_order_dt(m)) is not None
+        and dt >= t_reopen
+        for m in members
+    ):
+        return None
+    if any(
+        _effective_member_type(m) == "candidate"
+        and (dt := _member_order_dt(m)) is not None
+        and dt >= t_reopen
+        for m in members
+    ):
+        return "candidate_published"
+    if any(
+        _effective_member_type(m) in ("amendment", "clarification")
+        and (dt := _member_order_dt(m)) is not None
+        and dt >= t_reopen
+        for m in members
+    ):
+        return "amended"
+    return "announced"
+
+
 def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
     """Split chronologically sorted members at reopened termination/failure boundaries or implicit re-tender rounds."""
     round_start = 0
@@ -721,6 +799,7 @@ def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
     last_term_idx = -1
     last_term_dt: datetime | None = None
     last_term_obs: datetime | None = None
+    last_award_dt: datetime | None = None
     last_tender_dt: datetime | None = None
     last_tender_title = ""
     last_tender_is_rebid = False
@@ -730,7 +809,10 @@ def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
         mdt = _member_order_dt(m)
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
         is_rebid = bool(_REBID_TITLE_RE.search(title))
-        if nt in ("termination", "failure") and mdt is not None:
+        if nt in ("award", "contract", "acceptance") and mdt is not None:
+            if last_award_dt is None or mdt > last_award_dt:
+                last_award_dt = mdt
+        elif nt in ("termination", "failure") and mdt is not None:
             last_term_idx = idx
             last_term_dt = mdt
             last_term_obs = _instant_dt(m.get("observed_at"))
@@ -747,6 +829,7 @@ def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
                 last_term_idx = -1
                 last_term_dt = None
                 last_term_obs = None
+                last_award_dt = None
                 last_tender_dt = None
                 last_tender_title = ""
                 last_tender_is_rebid = False
@@ -760,17 +843,24 @@ def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
                 continue
         if nt in _TENDER_STAGE_TYPES and mdt is not None:
             disc = _extract_explicit_lot_discriminator(m)
-            if (
+            reopened_after_tender = (
                 last_tender_dt is not None
                 and is_rebid
                 and mdt > last_tender_dt
                 and (disc is None or disc in seen_tender_discs)
                 and (not last_tender_is_rebid or title != last_tender_title)
-            ):
+            )
+            reopened_after_award = (
+                last_award_dt is not None
+                and mdt > last_award_dt
+                and (is_rebid or _member_has_future_bid_deadline(m, last_award_dt))
+            )
+            if reopened_after_tender or reopened_after_award:
                 round_start = idx
                 round_idx += 1
                 last_term_idx = -1
                 last_term_dt = None
+                last_award_dt = None
                 seen_tender_discs = set()
             last_tender_dt = mdt
             last_tender_title = title
@@ -823,6 +913,8 @@ def _derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) ->
         if et in ("failed_bid", "abandoned", "failed"):
             return "failed"
     if "award" in types:
+        if (reopened := _active_retender_after_award_stage(touching_notices)) is not None:
+            return "candidate_published" if reopened == "candidate_published" else "open"
         award_brs = [
             br
             for n in touching_notices
@@ -964,7 +1056,8 @@ def _merge_lot_member_fields(
         if br.get("stage") == "candidate":
             if br_key not in entry["_cand_seen"]:
                 entry["_cand_seen"].add(br_key)
-                entry["_candidates"].append(br)
+                orig_lk = str(l.get("lot_key") or "1").strip() or "1"
+                entry["_candidates"].append({**br, "_source_notice_id": m["id"], "_orig_lot_key": orig_lk})
         elif br.get("stage") == "award" and br.get("result_kind") == "framework_shortlist":
             if br_key not in entry["_short_seen"]:
                 entry["_short_seen"].add(br_key)
@@ -1297,6 +1390,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 continue
             raw_id = l.get("lot_id")
             norm_key = str(l.get("lot_key") or "1").strip() or "1"
+            if is_footnote_or_junk_lot_key(norm_key):
+                continue
             has_explicit_id = isinstance(raw_id, str) and bool(_LOT_ID_RE.fullmatch(raw_id))
             ckey = _canonical_lot_key(norm_key)
             if ckey not in seen_ckeys_in_notice and ckey in canon_to_gkey:
@@ -1882,6 +1977,8 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
     if "contract" in types:
         return "contracted"
     if "award" in types:
+        if (reopened := _active_retender_after_award_stage(eff_members)) is not None:
+            return reopened
         award_brs = [
             br
             for m in eff_members
@@ -2750,6 +2847,23 @@ def _is_project_compatible_for_stitch(
     new_uscc = (new_buyer.get("uscc") or "").strip()
     if prev_uscc and new_uscc and prev_uscc != new_uscc:
         return False
+    if allow_cross_source_public:
+        same_uscc = bool(prev_uscc and new_uscc and prev_uscc == new_uscc)
+        if not same_uscc:
+            p_raw = prev_buyer.get("name_raw")
+            n_raw = new_buyer.get("name_raw")
+            p_pk = _canon.org_profile_key(p_raw)
+            n_pk = _canon.org_profile_key(n_raw)
+            same_canon_org = bool(p_pk and n_pk and p_pk == n_pk)
+            if not same_canon_org:
+                p_aliases = {normalize_buyer_equiv_name(a) for a in _canon.expand_org_aliases(p_raw)} - {""}
+                n_aliases = {normalize_buyer_equiv_name(a) for a in _canon.expand_org_aliases(n_raw)} - {""}
+                same_canon_org = bool(p_aliases and n_aliases and (p_aliases & n_aliases))
+            if not same_canon_org:
+                p_bn = normalize_buyer_equiv_name(p_raw)
+                n_bn = normalize_buyer_equiv_name(n_raw)
+                if p_bn and n_bn and p_bn != n_bn and p_bn not in n_bn and n_bn not in p_bn and dice_3gram(p_bn, n_bn) < 0.55:
+                    return False
     if not region_compatible(effective_region_code(prev), effective_region_code(notice)):
         return False
     d_prev = _member_or_project_dt(prev)
@@ -3161,12 +3275,28 @@ def _resolve_fallback_project_id(
         if (pid := _pick_unique(cluster_pids, max_days=365.0)) is not None:
             return pid, "attribute_match", 0.95, "tier2_same_source_cluster_sibling"
 
-    # Tier 2a-cross: Pure-public buyerless notice sharing a cluster with a unique public-only pp_
-    if (
-        use_ck
-        and not ((buyer.get("name_raw") or "").strip() and buyer.get("prov"))
-        and (len(core_title) >= 12 or is_he)
-    ):
+    # Tier 1b-cross: Buyerless high-entropy statutory project_code -> existing public-only pp_ across sources
+    if status == "pending_buyer" and use_ck and is_he and code_norm and len(code_norm) >= 12:
+        code_pids = [
+            p
+            for p in conn.execute(
+                text("""
+                    SELECT DISTINCT project_id
+                    FROM dom_notice_canonical_keys
+                    WHERE scope = :sc
+                      AND code_norm = :cn
+                      AND project_id IS NOT NULL
+                    LIMIT 16
+                """),
+                {"sc": notice_scope, "cn": code_norm},
+            ).scalars().all()
+            if p and _is_public_only_project(fact_version(conn, p))
+        ]
+        if (pid := _pick_unique(code_pids, max_days=365.0, allow_cross_source_public=True)) is not None:
+            return pid, "identifier_match", 0.94, "tier1b_cross_source_high_entropy_code"
+
+    # Tier 2a-cross: Pure-public notice sharing a cluster with a unique public-only pp_
+    if use_ck and (len(core_title) >= 12 or is_he):
         cross_cl_pids = [
             p
             for p in resolve_same_source_cluster_siblings(conn, source_id, notice, same_source=False)
@@ -3622,6 +3752,12 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     or b_dice >= 0.55
                 )
                 t_dice_stage = dice_3gram(prev_core, core_title_n) if (prev_core and core_title_n) else 0.0
+                t_cont_stage = bool(
+                    prev_core
+                    and core_title_n
+                    and min(len(prev_core), len(core_title_n)) >= 10
+                    and (prev_core in core_title_n or core_title_n in prev_core)
+                )
                 same_source_stage_dual_code = bool(
                     cand_rule in ("tier2_same_source_cluster_sibling", "tier3_same_source_buyer_title")
                     and is_cross_stage
@@ -3631,7 +3767,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     and core_title_n
                     and prev_core
                     and len(core_title_n) >= 12
-                    and (prev_core == core_title_n or (buyer_equiv_ok and len(prev_core) >= 12 and t_dice_stage >= 0.88))
+                    and (prev_core == core_title_n or (buyer_equiv_ok and len(prev_core) >= 12 and (t_dice_stage >= 0.88 or t_cont_stage)))
                     and amounts_compatible
                     and days_diff is not None
                     and days_diff <= 180.0

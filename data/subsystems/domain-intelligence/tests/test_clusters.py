@@ -2141,3 +2141,68 @@ def test_serial_conflict_guards_bridge_rule_and_component_split_real_pg(plane):
         assert res_b3["merged_from_clusters"][0]["match_rule"] == "high_entropy_code_base"
 
 
+def test_wave20_cluster_retender_reopen_and_unify_project_clusters_real_pg(plane):
+    """Wave 20 B1: elect_cluster_representatives chronological reopen + backfill_clusters unify_project_clusters."""
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives
+
+    elected = elect_cluster_representatives(
+        [
+            {"fact_id": "ntc_1", "source_id": "zhejiang-zfcg", "notice_type": "award", "effective_pub_at": "2026-10-01T08:00:00Z", "member_title": "某设备采购中标公告"},
+            {"fact_id": "ntc_2", "source_id": "zhejiang-zfcg", "notice_type": "tender", "effective_pub_at": "2026-10-20T08:00:00Z", "member_title": "某设备采购二次招标公告"},
+        ],
+        frozenset({"zhejiang-zfcg"}),
+        now=datetime(2026, 10, 21, tzinfo=timezone.utc),
+    )
+    assert elected["cluster_stage"] == "announced"
+
+    elected_term = elect_cluster_representatives(
+        [
+            {"fact_id": "ntc_3", "source_id": "zhejiang-zfcg", "notice_type": "termination", "effective_pub_at": "2026-10-01T08:00:00Z", "member_title": "某项目废标公告"},
+            {"fact_id": "ntc_4", "source_id": "zhejiang-zfcg", "notice_type": "tender", "effective_pub_at": "2026-10-15T08:00:00Z", "member_title": "某项目重新招标公告"},
+        ],
+        frozenset({"zhejiang-zfcg"}),
+        now=datetime(2026, 10, 21, tzinfo=timezone.utc),
+    )
+    assert elected_term["cluster_stage"] == "announced"
+
+    tender, award = _revisions(plane)
+    rev1 = _clone_rev(tender, source_id="zhejiang-zfcg", source_key="w20-upc-1", title="统一项目ClusterA", project_code="W20-UPC-1", buyer_name="杭州医院", buyer_uscc=None, region_code="330100")
+    rev2 = _clone_rev(award, source_id="national-public-resources", source_key="w20-upc-2", title="统一项目ClusterB", project_code="W20-UPC-2", buyer_name="杭州医院", buyer_uscc=None, region_code="330100")
+    f1 = _materialize(plane, rev1)[0]["id"]
+    f2 = _materialize(plane, rev2)[0]["id"]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        shared_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": f1}).scalar_one()
+        conn.execute(text("UPDATE dom_proc_notices_current SET project_id = :p WHERE fact_id = :f"), {"p": shared_pid, "f": f2})
+        conn.execute(text("UPDATE dom_notice_canonical_keys SET project_id = :p WHERE fact_id = ANY(:fids)"), {"p": shared_pid, "fids": [f1, f2]})
+        conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"), {"fids": [f1, f2]})
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES ('pcl_000000000000000000000002AA', 'main|w20u1', 'main', '33', false, 1, :f1), "
+                "('pcl_000000000000000000000002BB', 'main|w20u2', 'main', '33', false, 1, :f2)"
+            ),
+            {"f1": f1, "f2": f2},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) VALUES "
+                "('pcl_000000000000000000000002AA', :f1, 'zhejiang-zfcg', 0, 'seed', 1.0), "
+                "('pcl_000000000000000000000002BB', :f2, 'national-public-resources', 0, 'seed', 1.0)"
+            ),
+            {"f1": f1, "f2": f2},
+        )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        dry_res = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=True)
+        assert dry_res["merges_recorded"] >= 1
+        live_res = clusters.backfill_clusters(plane[1], batch_size=50, dry_run=False)
+        assert live_res["merges_recorded"] >= 1
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cids = conn.execute(
+            text("SELECT DISTINCT cluster_id FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+            {"fids": [f1, f2]},
+        ).scalars().all()
+    assert len(cids) == 1
+
+

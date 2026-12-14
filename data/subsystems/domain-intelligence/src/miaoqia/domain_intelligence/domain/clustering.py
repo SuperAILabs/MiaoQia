@@ -600,6 +600,9 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     return None
 
 
+_REBID_CLUSTER_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
+
+
 def _stage_rank_for_member(member: dict) -> str:
     ps = (member.get("project_stage") or "").strip()
     if ps in _PROJECT_STAGE_RANK:
@@ -625,6 +628,8 @@ def _stage_rank_for_member(member: dict) -> str:
 def elect_cluster_representatives(
     members: list[dict],
     approved_sources: frozenset[str],
+    *,
+    now: datetime | None = None,
 ) -> dict[str, object]:
     """Deterministically elect rights-safe cluster representatives among approved sources.
 
@@ -700,6 +705,84 @@ def elect_cluster_representatives(
         key=lambda s: _PROJECT_STAGE_RANK.get(s, 0),
         default="announced",
     )
+
+    now_ts = (now or datetime.now(timezone.utc)).timestamp()
+
+    def _has_future_bid_deadline(m: dict) -> bool:
+        if m.get("has_future_bid_deadline"):
+            return True
+        raw_bd = m.get("bid_deadline_at")
+        bd_dt = _instant_dt(raw_bd) if raw_bd else None
+        return bd_dt is not None and bd_dt.timestamp() > now_ts
+
+    def _member_title(m: dict) -> str:
+        return (m.get("member_title") or m.get("title") or "").strip()
+
+    _OPP_TYPES = frozenset({
+        "tender", "prequalification", "inquiry", "consultation",
+        "negotiation", "single_source", "framework", "price_limit",
+    })
+    _AMEND_TYPES = frozenset({"amendment", "clarification"})
+
+    # Chronological re-tender reopening: do not stay stuck at terminated/failed/awarded
+    # when a newer active round exists without subsequent contract/acceptance.
+    if best_stage in ("terminated", "failed"):
+        end_ts = max(
+            (_pub_ts(m) for m in approved if _stage_rank_for_member(m) in ("terminated", "failed")),
+            default=float("-inf"),
+        )
+        reopened = [
+            m
+            for m in approved
+            if (m.get("notice_type") or "") in (_OPP_TYPES | _AMEND_TYPES)
+            and (
+                _pub_ts(m) > end_ts
+                or (_pub_ts(m) == end_ts and bool(_REBID_CLUSTER_TITLE_RE.search(_member_title(m))))
+            )
+        ]
+        if reopened:
+            latest_reopen_ts = max(_pub_ts(m) for m in reopened)
+            cands_after = [
+                m
+                for m in approved
+                if (m.get("notice_type") or "") == "candidate" and _pub_ts(m) >= latest_reopen_ts and _pub_ts(m) > end_ts
+            ]
+            if cands_after:
+                best_stage = "candidate_published"
+            else:
+                latest_reopened = max(reopened, key=lambda m: (_pub_ts(m), 1 if (m.get("notice_type") or "") in _AMEND_TYPES else 0))
+                best_stage = "amended" if (latest_reopened.get("notice_type") or "") in _AMEND_TYPES else "announced"
+    elif best_stage == "awarded":
+        award_ts = max(
+            (_pub_ts(m) for m in approved if _stage_rank_for_member(m) == "awarded"),
+            default=float("-inf"),
+        )
+        retenders = [
+            m
+            for m in approved
+            if (m.get("notice_type") or "") in _OPP_TYPES
+            and (
+                _pub_ts(m) > award_ts
+                or (_pub_ts(m) == award_ts and bool(_REBID_CLUSTER_TITLE_RE.search(_member_title(m))))
+            )
+            and (bool(_REBID_CLUSTER_TITLE_RE.search(_member_title(m))) or _has_future_bid_deadline(m))
+        ]
+        if retenders:
+            latest_retender_ts = max(_pub_ts(m) for m in retenders)
+            cands_after = [
+                m
+                for m in approved
+                if (m.get("notice_type") or "") == "candidate" and _pub_ts(m) >= latest_retender_ts and _pub_ts(m) > award_ts
+            ]
+            if cands_after:
+                best_stage = "candidate_published"
+            elif any(
+                (m.get("notice_type") or "") in _AMEND_TYPES and _pub_ts(m) > latest_retender_ts
+                for m in approved
+            ):
+                best_stage = "amended"
+            else:
+                best_stage = "announced"
 
     roles_by_fact: dict[str, set[str]] = {m["fact_id"]: set() for m in approved}
     if rep_fact_id is not None:

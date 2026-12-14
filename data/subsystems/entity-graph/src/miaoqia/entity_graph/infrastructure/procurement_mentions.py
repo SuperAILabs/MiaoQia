@@ -361,6 +361,8 @@ def lookup_profiles(
     uscc: str | None = None,
     exact_names: tuple[str, ...] = (),
     prefix_names: tuple[str, ...] = (),
+    umbrella_exact_names: tuple[str, ...] = (),
+    umbrella_prefix_names: tuple[str, ...] = (),
     contains_query: str | None = None,
     contains_queries: tuple[str, ...] = (),
     limit: int = 20,
@@ -370,9 +372,16 @@ def lookup_profiles(
         return []
     clean_exact = tuple(dict.fromkeys(n for n in exact_names if n))
     clean_exact_lower = tuple(dict.fromkeys(n.lower() for n in clean_exact))
+    clean_umbrella_exact = tuple(dict.fromkeys(n for n in umbrella_exact_names if n))
+    clean_umbrella_exact_lower = tuple(dict.fromkeys(n.lower() for n in clean_umbrella_exact))
+    all_exact_names = tuple(dict.fromkeys([*clean_exact, *clean_umbrella_exact]))
     clean_prefixes = [
         p for p in dict.fromkeys(prefix_names)
         if p and len(p) >= 2 and (not p.isascii() or len(p) > 2)
+    ][:32]
+    clean_umbrella_prefixes = [
+        p for p in dict.fromkeys(umbrella_prefix_names)
+        if p and len(p) >= 2 and (not p.isascii() or len(p) > 2) and p not in clean_prefixes
     ][:32]
     raw_contains: list[str] = []
     if contains_query:
@@ -384,39 +393,38 @@ def lookup_profiles(
         cq for cq in raw_contains
         if cq and len(cq) >= 2 and (not cq.isascii() or len(cq) > 2)
     ][:32]
-    if uscc is None and not clean_exact and not clean_contains:
+    if uscc is None and not all_exact_names and not clean_contains:
         return []
 
     indexed_clauses: list[str] = []
     short_clauses: list[str] = []
-    params: dict[str, object] = {"limit": limit, "exact_names": list(clean_exact), "exact_names_lower": list(clean_exact_lower)}
+    params: dict[str, object] = {
+        "limit": limit,
+        "exact_names": list(all_exact_names),
+        "exact_names_lower": list(clean_exact_lower),
+        "umbrella_exact_lower": list(clean_umbrella_exact_lower),
+    }
     if uscc is not None:
         indexed_clauses.append("uscc = :uscc")
         params["uscc"] = uscc
-    if clean_exact:
+    if all_exact_names:
         indexed_clauses.append("name_norm = ANY(:exact_names)")
     if clean_contains:
-        cjk_like_pats: list[str] = []
         indexed_like_parts: list[str] = []
         short_cjk_terms: list[str] = []
         short_like_parts: list[str] = []
         for idx, term in enumerate(clean_contains):
             pkey = f"like_pat_{idx}"
             if len(term) >= 3:
-                # >=3-char LIKE/ILIKE uses ent_public_org_profiles_name_norm_trgm GIN index.
-                if _has_ascii_alpha(term):
-                    indexed_like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
-                    params[pkey] = f"%{_escape_like(term)}%"
-                else:
-                    cjk_like_pats.append(f"%{_escape_like(term)}%")
+                # >=3-char individual OR LIKE/ILIKE triggers gin_trgm_ops BitmapOr scan (LIKE ANY(array) cannot).
+                op = "ILIKE" if _has_ascii_alpha(term) else "LIKE"
+                indexed_like_parts.append(f"name_norm {op} :{pkey} ESCAPE '\\'")
+                params[pkey] = f"%{_escape_like(term)}%"
             elif _has_ascii_alpha(term):
                 short_like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
                 params[pkey] = f"%{_escape_like(term)}%"
             else:
                 short_cjk_terms.append(term)
-        if cjk_like_pats:
-            indexed_like_parts.append("name_norm LIKE ANY(CAST(:cjk_like_pats AS text[]))")
-            params["cjk_like_pats"] = cjk_like_pats
         if indexed_like_parts:
             indexed_clauses.append("(" + " OR ".join(indexed_like_parts) + ")")
         if short_cjk_terms:
@@ -436,13 +444,31 @@ def lookup_profiles(
             pref_parts.append(f"starts_with(name_norm, :{pkey})")
             params[pkey] = pref
 
+    umbrella_pref_parts: list[str] = []
+    for idx, pref in enumerate(clean_umbrella_prefixes):
+        pkey = f"umb_pref_pat_{idx}"
+        if _has_ascii_alpha(pref):
+            umbrella_pref_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
+            params[pkey] = f"{_escape_like(pref)}%"
+        else:
+            umbrella_pref_parts.append(f"starts_with(name_norm, :{pkey})")
+            params[pkey] = pref
+
+    umbrella_conds: list[str] = []
+    if clean_umbrella_exact_lower:
+        umbrella_conds.append("lower(name_norm) = ANY(:umbrella_exact_lower)")
+    if umbrella_pref_parts:
+        umbrella_conds.extend(umbrella_pref_parts)
+
     rank_expr = "CASE "
     if uscc is not None:
         rank_expr += "WHEN uscc = :uscc THEN 0 "
     rank_expr += "WHEN cardinality(CAST(:exact_names_lower AS text[])) > 0 AND lower(name_norm) = ANY(:exact_names_lower) THEN 1 "
     if pref_parts:
         rank_expr += f"WHEN ({' OR '.join(pref_parts)}) THEN 2 "
-    rank_expr += "ELSE 3 END"
+    if umbrella_conds:
+        rank_expr += f"WHEN ({' OR '.join(umbrella_conds)}) THEN 3 "
+    rank_expr += "ELSE 4 END"
     cols_sql = (
         "profile_key, identity_basis, display_name, name_norm, uscc, "
         "source_coverage, mention_count, award_count, buyer_count, "

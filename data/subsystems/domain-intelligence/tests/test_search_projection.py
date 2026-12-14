@@ -3509,3 +3509,85 @@ def test_e2_3_it_subcategory_tags_and_e2_2_eligibility_precision():
     assert cons_meta["brands"] == ["迈瑞"]
 
 
+def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane, pg_factory):
+    """Wave 20 B1: search_projection inherits unique pure-public sibling project_id & preserves reopened project stage."""
+    import copy
+    import dataclasses
+    from miaoqia.domain_intelligence.application import clusters
+    from miaoqia.kernel import ids
+
+    dsns, operator_dsn = pg_factory(), pg_factory()
+    db.migrate(dsns["owner"], ACQ_MIGRATIONS)
+    reader_name = urlsplit(dsns["app"]).username
+    operator_name = urlsplit(operator_dsn["app"]).username
+    provision(dsns["owner"], reader_name, operator_name)
+    with psycopg.connect(dsns["owner"]) as conn:
+        for sid in ("hefei-ggzy-engineer", "anhui-ggzy-construction"):
+            conn.execute("INSERT INTO acq_sources(source_id,handler,access) VALUES (%s,'test:Handler','{}') ON CONFLICT DO NOTHING", (sid,))
+    reader = Registry(dsns["app"])
+    try:
+        with reqctx.use(CTX):
+            reader.ensure_reader()
+
+        # Part A: buyerless pending notice inherits unique pure-public cluster sibling project_id
+        art_t = replace(
+            corpus_artifact(CORPUS / "official-building-tender-20261026"),
+            source_id="hefei-ggzy-engineer", source_key="w20-sp-1",
+            rights_tags=["public:hefei-ggzy-engineer"],
+        )
+        art_a = replace(
+            corpus_artifact(CORPUS / "official-building-award-20261026"),
+            source_id="anhui-ggzy-construction", source_key="w20-sp-2",
+            rights_tags=["public:anhui-ggzy-construction"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rt = plane[2].ingest(conn, art_t).revisions[0]
+            ra = plane[2].ingest(conn, art_a).revisions[0]
+        rev_t = plane[3].extractions.revision(rt)
+        f_t_pending = copy.deepcopy(list(rev_t.facts))
+        f_t_pending[0].pop("buyer", None)
+        f_t_pending[0].pop("project_code", None)
+        rev_t_pending = dataclasses.replace(rev_t, facts=tuple(f_t_pending))
+        _materialize(plane, rev_t_pending)
+        _materialize(plane, plane[3].extractions.revision(ra))
+
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            clusters.backfill_clusters(plane[1], batch_size=50)
+
+        events = _facts_events(plane)
+        hf_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:hefei-ggzy-engineer" in e["data"]["rights_tags"])
+        ah_ev = next(e for e in events if e["data"]["fact_id"].startswith("ntc_") and "public:anhui-ggzy-construction" in e["data"]["rights_tags"])
+        hf_id, ah_id = hf_ev["data"]["fact_id"], ah_ev["data"]["fact_id"]
+        with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+            ah_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": ah_id}).scalar_one()
+        handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer", "anhui-ggzy-construction"])))
+        mut_h = next(m for m in _mutations(handle, hf_ev) if m["ref"]["id"] == hf_id)
+        assert mut_h.get("project_id") == ah_pid
+
+        # Part B: legitimately reopened project (award Oct 05 + re-tender 二次招标 Nov 01) keeps project_stage='announced'
+        rev_a = plane[3].extractions.revision(ra)
+        prov = copy.deepcopy(rev_a.facts[0]["title"]["prov"])
+        f_aw2 = copy.deepcopy(rev_a.facts[0])
+        f_aw2["project_code"] = {"value": "W20-REOPEN-001", "prov": prov}
+        f_aw2["buyer"] = {"name_raw": "合肥市某三甲医院", "prov": prov}
+        f_aw2["title"] = {"value": "合肥市某三甲医院CT采购中标公告", "prov": prov}
+        f_aw2["published_at"] = {"value": "2026-10-05T08:00:00Z", "precision": "second", "prov": prov}
+        rev_aw2 = dataclasses.replace(rev_a, id=ids.new("exr"), source_key="w20-reopen-aw", facts=(f_aw2,))
+        _materialize(plane, rev_aw2)
+
+        f_re = copy.deepcopy(rev_t.facts[0])
+        f_re["project_code"] = {"value": "W20-REOPEN-001", "prov": prov}
+        f_re["buyer"] = {"name_raw": "合肥市某三甲医院", "prov": prov}
+        f_re["title"] = {"value": "合肥市某三甲医院CT采购二次招标公告", "prov": prov}
+        f_re["published_at"] = {"value": "2026-11-01T08:00:00Z", "precision": "second", "prov": prov}
+        rev_re = dataclasses.replace(rev_t, id=ids.new("exr"), source_id="anhui-ggzy-construction", rights_tags=("public:anhui-ggzy-construction",), source_key="w20-reopen-tender", facts=(f_re,))
+        (re_ntc,) = _materialize(plane, rev_re)
+
+        events2 = _facts_events(plane)
+        re_ev = next(e for e in events2 if e["data"]["fact_id"] == re_ntc["id"])
+        mut_re = next(m for m in _mutations(handle, re_ev) if m["ref"]["id"] == re_ntc["id"])
+        assert mut_re["project_stage"] == "announced"
+    finally:
+        reader.close()
+
+

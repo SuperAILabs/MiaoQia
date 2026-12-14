@@ -2598,3 +2598,74 @@ func TestW19NormalizeLotBiddersParities(t *testing.T) {
 	}
 }
 
+func TestWave20PerLotCandidateFoldDistinctPriceFootnoteLotsAndAwardNoticeCount(t *testing.T) {
+	// 1. Distinct-price rank=1 candidates never fold into a single consortium.
+	distinctCands := []any{
+		map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "甲公司"}, "price": map[string]any{"value": "1000000", "currency": "CNY"}},
+		map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "乙公司"}, "price": map[string]any{"value": "1200000", "currency": "CNY"}},
+	}
+	if got := foldSameRankCandidateConsortiums(distinctCands); len(got) != 2 {
+		t.Fatalf("distinct-price rank=1 candidates must not fold, got %d: %+v", len(got), got)
+	}
+
+	// 2. Same-notice multi-lot rank=1 candidates fold per lot ONLY, never across lots.
+	item := map[string]any{}
+	candNotice := &fact{
+		meta: factMeta{ID: ntc1, Version: 1},
+		raw: map[string]any{
+			"id": ntc1, "notice_type": "candidate", "published_at": map[string]any{"value": "2026-12-01T08:00:00Z"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"bid_results": []any{
+						map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "联合体甲一"}},
+						map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "联合体甲二"}},
+					},
+				},
+				map[string]any{
+					"lot_key": "2",
+					"bid_results": []any{
+						map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "标段二第一名"}},
+					},
+				},
+			},
+		},
+	}
+	enrichSummaryFromNoticeRefsWithMembers(item, []*fact{candNotice})
+	candsOut, _ := item["candidates"].([]any)
+	if len(candsOut) != 2 {
+		t.Fatalf("expected 2 per-lot candidate entries (Lot1 folded + Lot2 separate), got %d: %+v", len(candsOut), candsOut)
+	}
+
+	// 3. Footnote lot filtering in canonicalLotKeyForProject & Section("lots").
+	if !isFootnoteLotKey("注1：上述金额为预估量仅供参考") {
+		t.Fatalf("expected footnote lot key filtered")
+	}
+	if got := canonicalLotKeyForProject("注1：上述金额为预估量仅供参考", nil); got != "" {
+		t.Fatalf("expected canonicalLotKeyForProject to clear footnote key, got %q", got)
+	}
+	if got := canonicalLotKeyForProject("标段二", nil); got != "标段二" {
+		t.Fatalf("expected real lot key preserved, got %q", got)
+	}
+
+	// 4. AwardNoticeCount mapped cleanly in LookupOrganizationsDetailed.
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	f.orgEnabled = true
+	f.orgLookup = func(body map[string]any) (int, any) {
+		return 200, map[string]any{
+			"items": []any{},
+			"brand_matches": []any{map[string]any{
+				"brand":              "迈瑞",
+				"notice_count":       int64(7),
+				"award_notice_count": int64(3),
+				"rights_tags":        []string{"public:sichuan-ggzy"},
+			}},
+		}
+	}
+	_, brandsOut, err := p.LookupOrganizationsDetailed(ctx, "迈瑞", "", "", 10)
+	if err != nil || len(brandsOut) != 1 || brandsOut[0].AwardNoticeCount != 3 || brandsOut[0].NoticeCount != 7 {
+		t.Fatalf("expected AwardNoticeCount=3 on BrandLookupMatch, got %+v err=%v", brandsOut, err)
+	}
+}
+

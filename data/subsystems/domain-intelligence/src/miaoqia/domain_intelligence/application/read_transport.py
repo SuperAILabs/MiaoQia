@@ -1110,6 +1110,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 include_name_only_sibling = True
 
         admitted_sources = (admitted_profile_sources | admitted_sibling_sources) if include_name_only_sibling else admitted_profile_sources
+        direct_admitted_sources = admitted_sources
         raw_sources = (profile_sources_raw | sibling_sources_raw) if include_name_only_sibling else profile_sources_raw
 
         confirmations = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
@@ -1482,7 +1483,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             if agency_cnt > 0:
                 roles_bd["agency"] = agency_cnt
             all_sources_admitted = bool(
-                profile is not None and raw_sources and admitted_sources == raw_sources and cutoff is None
+                profile is not None and raw_sources and direct_admitted_sources == raw_sources and cutoff is None
             )
             min_obs = None
             max_obs = None
@@ -1591,18 +1592,33 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         clean_uscc_target = uscc_val.strip().upper() if isinstance(uscc_val, str) and uscc_val.strip() else None
         if clean_uscc_target is None and isinstance(query_val, str) and _USCC_ID.fullmatch(query_val.strip().upper()):
             clean_uscc_target = query_val.strip().upper()
-        lookup_exact_lower: set[str] = set()
-        lookup_prefixes_list: list[str] = []
-        lookup_prefixes_seen: set[str] = set()
+        direct_exact_lower: set[str] = set()
+        direct_prefixes_list: list[str] = []
+        direct_prefixes_seen: set[str] = set()
+        umbrella_exact_lower: set[str] = set()
+        umbrella_prefixes_list: list[str] = []
+        umbrella_prefixes_seen: set[str] = set()
         for raw_term in search_terms:
+            for de in [raw_term, *expand_org_aliases(raw_term)]:
+                low = strip_cjk_inner_spaces(de).lower()
+                if low:
+                    direct_exact_lower.add(low)
+                    if len(low) >= 2 and (not low.isascii() or len(low) > 2) and low not in direct_prefixes_seen:
+                        direct_prefixes_seen.add(low)
+                        direct_prefixes_list.append(low)
             q_terms, _q_excludes = expand_org_query(raw_term)
             for exp in [raw_term, *q_terms]:
                 low = strip_cjk_inner_spaces(exp).lower()
-                if low:
-                    lookup_exact_lower.add(low)
-                    if len(low) >= 2 and (not low.isascii() or len(low) > 2) and low not in lookup_prefixes_seen:
-                        lookup_prefixes_seen.add(low)
-                        lookup_prefixes_list.append(low)
+                if low and low not in direct_exact_lower:
+                    umbrella_exact_lower.add(low)
+                    if (
+                        len(low) >= 2
+                        and (not low.isascii() or len(low) > 2)
+                        and low not in direct_prefixes_seen
+                        and low not in umbrella_prefixes_seen
+                    ):
+                        umbrella_prefixes_seen.add(low)
+                        umbrella_prefixes_list.append(low)
             b_cands: list[str] = []
             for is_med in (True, False):
                 bc = classify_brand(raw_term, is_medical=is_med)
@@ -1615,12 +1631,18 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 for src_org in (*brand_owner_orgs(cb), cb):
                     for exp in [src_org, *expand_org_aliases(src_org)]:
                         low = strip_cjk_inner_spaces(exp).lower()
-                        if low:
-                            lookup_exact_lower.add(low)
-                            if len(low) >= 2 and (not low.isascii() or len(low) > 2) and low not in lookup_prefixes_seen:
-                                lookup_prefixes_seen.add(low)
-                                lookup_prefixes_list.append(low)
-        lookup_prefixes_lower = tuple(lookup_prefixes_list[:32])
+                        if low and low not in direct_exact_lower:
+                            umbrella_exact_lower.add(low)
+                            if (
+                                len(low) >= 2
+                                and (not low.isascii() or len(low) > 2)
+                                and low not in direct_prefixes_seen
+                                and low not in umbrella_prefixes_seen
+                            ):
+                                umbrella_prefixes_seen.add(low)
+                                umbrella_prefixes_list.append(low)
+        direct_prefixes_lower = tuple(direct_prefixes_list[:32])
+        umbrella_prefixes_lower = tuple(umbrella_prefixes_list[:32])
 
         prepared_candidates: list[tuple] = []
         seen_org_ids: set[str] = set()
@@ -1746,12 +1768,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             norm_low = (profile.name_norm or strip_cjk_inner_spaces(profile.display_name)).lower()
             if clean_uscc_target and profile.uscc == clean_uscc_target:
                 rank_tier = 0
-            elif norm_low in lookup_exact_lower:
+            elif norm_low in direct_exact_lower:
                 rank_tier = 1
-            elif any(norm_low.startswith(pref) for pref in lookup_prefixes_lower):
+            elif any(norm_low.startswith(pref) for pref in direct_prefixes_lower):
                 rank_tier = 2
-            else:
+            elif norm_low in umbrella_exact_lower or any(norm_low.startswith(pref) for pref in umbrella_prefixes_lower):
                 rank_tier = 3
+            else:
+                rank_tier = 4
             last_ts = last_dt.timestamp() if last_dt is not None else 0.0
             sort_key = (
                 rank_tier,
@@ -1782,6 +1806,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         "brand": brand_key,
                         "matched_alias": r.get("matched_alias"),
                         "notice_count": 0,
+                        "award_notice_count": 0,
                         "latest_at": None,
                         "sample_notice_id": None,
                         "categories": [],
@@ -1790,6 +1815,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     },
                 )
                 grp["notice_count"] += int(r.get("notice_count") or 0)
+                grp["award_notice_count"] += int(r.get("award_notice_count") or 0)
                 grp["_sources"].add(sid)
                 if not grp["matched_alias"] and r.get("matched_alias"):
                     grp["matched_alias"] = r["matched_alias"]
@@ -1811,6 +1837,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 b_item: dict = {
                     "brand": grp["brand"],
                     "notice_count": grp["notice_count"],
+                    "award_notice_count": grp["award_notice_count"],
                     "rights_tags": sorted(f"public:{s}" for s in sorted(grp["_sources"])),
                 }
                 if isinstance(grp.get("matched_alias"), str) and grp["matched_alias"].strip():

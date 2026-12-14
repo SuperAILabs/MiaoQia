@@ -4043,6 +4043,14 @@ func (f publicFactFields) baseProjectStage() string {
 func (f publicFactFields) effectiveProjectStage() string {
 	stage := f.baseProjectStage()
 	if f.NoticeCluster != nil && projectStageRank(f.NoticeCluster.ClusterStage) > projectStageRank(stage) {
+		if f.ProjectLink != nil && strings.TrimSpace(f.ProjectLink.Stage) != "" &&
+			(stage == "announced" || stage == "amended" || stage == "candidate_published") {
+			cs := strings.TrimSpace(f.NoticeCluster.ClusterStage)
+			if cs == "contracted" || cs == "accepted" || cs == "partially_accepted" || cs == "acceptance_failed" {
+				return cs
+			}
+			return stage
+		}
 		return f.NoticeCluster.ClusterStage
 	}
 	return stage

@@ -191,7 +191,7 @@ class _MockServer:
                         "total_notices": s["active_count"],
                         "total_projects": tp_val,
                         "top_buyers": [{"value": s["buyer"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 0}],
-                        "top_winners": [{"value": s["winner"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 100000}],
+                        "top_winners": s.get("top_winners") or [{"value": s["winner"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 100000}],
                         "top_candidates": [],
                         "top_brands": [{"value": b, "notice_count": 1, "project_count": 1, "amount_sum_cny": 0} for b in s["brands"]],
                     })
@@ -2023,3 +2023,81 @@ def test_inv09_unavailable_section_is_gw_error_and_linux_rss_fallback(monkeypatc
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_wave20_inv03_04_05_07_new_gates(gate_dbs):
+    """Wave 20 B3: verify bogus 140000, CJK-spaced brands, header code / disq req, and non-monotonic top_winners checks."""
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    evd_db = db.Database(gate_dbs["evd"], pool_size=1)
+    ent_db = db.Database(gate_dbs["ent"], pool_size=1)
+    try:
+        with psycopg.connect(gate_dbs["dom"]) as c:
+            # Inject national-public-resources bogus 140000 + spaced CJK brand + header project_code + disq req
+            fid_w20 = ids.new("ntc")
+            rev_w20 = ids.new("exr")
+            bad_content = {
+                "id": fid_w20,
+                "version": 1,
+                "info_domain": "INF-PROC",
+                "object_type": "tendering.notice",
+                "classification": "public",
+                "notice_type": "tender",
+                "procurement_category": "goods",
+                "title": {"value": "杭州市人民医院医疗设备采购公告", "prov": {"evidence_ref": seeded["ev_win"]}},
+                "buyer": {"name_raw": "杭州市人民医院", "prov": {"evidence_ref": seeded["ev_win"]}},
+                "project_code": {"value": "项目名称"},
+                "region": {"code": "140000", "name_raw": "山西省"},
+                "lots": [{
+                    "lot_key": "1",
+                    "requirements": [{"kind": "qualification", "text": {"value": "资格审查不通过，未提供不分包声明"}}],
+                }],
+            }
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'national-public-resources', 'notice:00330100000000000001', 0, 1)",
+                (fid_w20,),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:national-public-resources\"]'::jsonb, now(), now())",
+                (fid_w20, json.dumps(bad_content, ensure_ascii=False), "sha256:" + "a" * 64, seeded["snp_id"], rev_w20),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current("
+                "fact_id, current_version, source_id, notice_type, procurement_category, title, project_code, "
+                "buyer_name, brands, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                ") VALUES (%s, 1, 'national-public-resources', 'tender', 'goods', '杭州市人民医院医疗设备采购公告', '项目名称', '杭州市人民医院', ARRAY['迈 瑞'], '140000', now(), now(), now(), now(), 'notice_body', false)",
+                (fid_w20,),
+            )
+            c.commit()
+
+        with reqctx.use(reqctx.service("test-w20-gate")):
+            r3 = check_inv03_temporal_and_regions(dom_db, excluded_sources=set())
+            assert r3["status"] == "FAIL"
+            assert r3["metrics"]["national_bogus_140000_count"] == 1
+
+            r4 = check_inv04_canon_and_org_dossiers(dom_db, ent_db, excluded_sources=set())
+            assert r4["status"] == "FAIL"
+            assert r4["metrics"]["cjk_spaced_brands_count"] >= 1
+
+            r5 = check_inv05_yield_and_classification(dom_db, excluded_sources=set())
+            assert r5["status"] == "FAIL"
+            assert r5["metrics"]["header_project_code_count"] == 1
+            assert r5["metrics"]["stale_disqualification_req_count"] == 1
+
+            # INV-07 catches non-monotonic top_winners under rank_by=count
+            seeded["state"]["top_winners"] = [
+                {"value": "公司甲", "notice_count": 5, "project_count": 5, "amount_sum_cny": 100},
+                {"value": "公司乙", "notice_count": 10, "project_count": 5, "amount_sum_cny": 100},
+            ]
+            with _MockServer(seeded["state"]) as srv:
+                r7 = check_inv07_parity_replay_and_smoke(
+                    dom_db, excluded_sources=set(), opensearch_url=srv.url, gateway_url=srv.url, bearer="tok",
+                )
+                assert r7["status"] == "FAIL"
+                assert any("non-monotonic" in f for f in r7["failures"])
+    finally:
+        dom_db.close()
+        evd_db.close()
+        ent_db.close()

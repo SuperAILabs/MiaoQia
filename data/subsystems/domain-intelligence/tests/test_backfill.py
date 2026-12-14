@@ -265,7 +265,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.5.1"
+    assert projects.RULE == "procurement-project@1.5.2"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -293,7 +293,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.5.1"
+    assert first["rule"] == "procurement-project@1.5.2"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -399,12 +399,12 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane, mon
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = relink_pending_notices(plane[1], reader, batch_size=10)
 
-    assert summary["rule"] == "procurement-project@1.5.1"
+    assert summary["rule"] == "procurement-project@1.5.2"
     assert summary["confirmed"] >= 1
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         st, pid, reason = conn.execute(text("""
             SELECT status, project_id, reason FROM dom_notice_link_resolutions
-            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.1'
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.2'
         """), {"n": aid}).one()
         assert st == "confirmed" and pid == proj_before["id"]
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"
@@ -834,6 +834,57 @@ def test_wave18b_cross_source_pass2b_buyer_title_consolidation_real_pg(plane):
             {"fids": [n1["id"], n2["id"]]},
         ).scalars().all()
     assert len(pids) == 1 and pids[0] is not None
+
+
+def test_wave20_pass1b_consolidation_updates_award_lines_and_emits_outbox_real_pg(plane, monkeypatch):
+    """Wave 20 B1: Pass 1b consolidates cross-source splits missing province_prefix, updates award lines & emits FACT_UPSERTED."""
+    from miaoqia.domain_intelligence.application import award_lines, backfill, clusters
+    from miaoqia.kernel import reqctx
+    from test_projects import _events, _materialize, _projects, _revisions
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    def _mk(tpl, src_id, key, *, ntype, code, title, pub_at):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{src_id}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": "城南中心医院", "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0].pop("location", None)
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(tpl, source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    n1 = _mk(tender, "anhui-ggzy-construction", "w20-p1b-1", ntype="tender", code="CN-SRC1-2026-001", title="城南中心医院高端医疗影像设备购置项目招标公告", pub_at="2026-10-05T08:00:00Z")
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: (None, None, None, None))
+        n2 = _mk(award, "national-public-resources", "w20-p1b-2", ntype="award", code="CN-DIFF-2026-991", title="城南中心医院高端医疗影像设备购置项目中标结果公告", pub_at="2026-10-20T08:00:00Z")
+    assert len({p["id"] for p in _projects(plane)}) == 2
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        award_lines.backfill_award_lines(plane[1], batch_size=50)
+        ev_before = len(_events(plane[1], "domain.fact.upserted.v1"))
+        res = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+
+    assert res["consolidated_projects"] >= 1
+    ev_after = _events(plane[1], "domain.fact.upserted.v1")
+    new_subjects = {e["subject"] for e in ev_after[ev_before:]}
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [n1["id"], n2["id"]]},
+        ).scalars().all()
+        al_pids = conn.execute(
+            text("SELECT DISTINCT project_id FROM dom_award_lines WHERE fact_id = ANY(:fids)"),
+            {"fids": [n1["id"], n2["id"]]},
+        ).scalars().all()
+    assert len(pids) == 1 and pids[0] is not None
+    assert al_pids == pids
+    assert n1["id"] in new_subjects or n2["id"] in new_subjects
 
 
 
