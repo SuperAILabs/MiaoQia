@@ -32,6 +32,16 @@ def test_load_explicit_env_file_and_effort_validation(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         cpe.resolve_llm_config(llm_env_file=tmp_path / "missing.env")
 
+    prod_env = tmp_path / "llm-cleaning.env"
+    prod_env.write_text(
+        "MIAOQIA_LLM_CLEAN_API_KEY=sk-prod-test\n"
+        "MIAOQIA_LLM_CLEAN_BASE_URL=https://orbit.paiart.com/v1/\n"
+        "MIAOQIA_LLM_CLEAN_MODEL=gpt-6.1-terra\n",
+        encoding="utf-8",
+    )
+    k2, u2, m2, e2 = cpe.resolve_llm_config(llm_env_file=prod_env)
+    assert (k2, u2, m2, e2) == ("sk-prod-test", "https://orbit.paiart.com/v1", "gpt-6.1-terra", "medium")
+
 
 def test_evaluate_single_notice_retries_transient_sse_overloaded(monkeypatch):
     monkeypatch.setattr(cpe.time, "sleep", lambda _s: None)
@@ -144,6 +154,7 @@ def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypat
             sql = str(stmt)
             if "SET TRANSACTION READ ONLY" in sql:
                 return SimpleNamespace(all=lambda: [])
+            assert "c.categories" in sql and "c.subject_categories" not in sql
             cat = (params or {})["cat"]
             lim = (params or {})["lim"]
             return SimpleNamespace(all=lambda: fake_rows_by_cat.get(cat, [])[:lim])
@@ -241,3 +252,42 @@ def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypat
     assert [x["fact_id"] for x in rep["categories"]["medical_equipment"]["audit_subset"]] == [
         x["fact_id"] for x in rep2["categories"]["medical_equipment"]["audit_subset"]
     ]
+
+
+def test_sample_notices_real_pg_schema():
+    """Real PG: verify sample_notices_for_categories matches migrated dom_proc_notices_current schema."""
+    import os
+    import random
+    import time
+    from urllib.parse import urlsplit, urlunsplit
+    import psycopg
+    from miaoqia import domain_intelligence
+    from miaoqia.kernel import db
+
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    name = f"cpe{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+    u = urlsplit(admin)
+    dom_dsn = urlunsplit((u.scheme, f"{name}_owner:pw@{u.hostname}:{u.port or 5432}", f"/{name}", u.query, ""))
+    try:
+        db.migrate(dom_dsn, domain_intelligence.MIGRATIONS)
+        dom_db = db.Database(dom_dsn)
+        try:
+            sampled = cpe.sample_notices_for_categories(
+                dom_db,
+                categories=("medical_equipment", "it_software"),
+                per_category=5,
+                seed=20261214,
+            )
+            assert sampled == {"medical_equipment": [], "it_software": []}
+        finally:
+            dom_db.close()
+    finally:
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+

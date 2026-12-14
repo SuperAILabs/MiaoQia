@@ -139,20 +139,33 @@ def resolve_llm_config(
 
     def _pick(*keys: str) -> str:
         for k in keys:
-            val = os.environ.get(k) or file_env.get(k) or ""
+            val = file_env.get(k) or os.environ.get(k) or ""
             if val.strip():
                 return val.strip()
         return ""
 
-    eff_key = (api_key or "").strip() or _pick("LLM_CLEANER_API_KEY", "OPENAI_API_KEY")
+    eff_key = (api_key or "").strip() or _pick(
+        "MIAOQIA_LLM_CLEAN_API_KEY",
+        "LLM_CLEANER_API_KEY",
+        "OPENAI_API_KEY",
+    )
     eff_url = (
         (base_url or "").strip()
-        or _pick("LLM_CLEANER_BASE_URL", "LLM_CLEANER_ENDPOINT", "OPENAI_BASE_URL")
+        or _pick(
+            "MIAOQIA_LLM_CLEAN_BASE_URL",
+            "LLM_CLEANER_BASE_URL",
+            "LLM_CLEANER_ENDPOINT",
+            "OPENAI_BASE_URL",
+        )
         or "https://api.openai.com/v1"
     ).rstrip("/")
     if eff_url.endswith("/responses"):
         eff_url = eff_url[: -len("/responses")]
-    eff_model = (model or "").strip() or _pick("LLM_CLEANER_MODEL") or "gpt-6.1-terra"
+    eff_model = (
+        (model or "").strip()
+        or _pick("MIAOQIA_LLM_CLEAN_MODEL", "LLM_CLEANER_MODEL")
+        or "gpt-6.1-terra"
+    )
     eff_effort = reasoning_effort.strip().lower()
     if eff_effort not in VALID_REASONING_EFFORTS:
         raise ValueError(
@@ -190,11 +203,11 @@ def sample_notices_for_categories(
                         c.procurement_category,
                         c.buyer_name,
                         c.source_id,
-                        c.subject_categories,
+                        c.categories,
                         c.budget_cny::text,
                         c.award_amount_cny::text
                     FROM dom_proc_notices_current c
-                    WHERE :cat = ANY(c.subject_categories)
+                    WHERE :cat = ANY(c.categories)
                       {excl_clause}
                     ORDER BY md5(c.fact_id || ':' || :seed || ':' || :cat) ASC, c.fact_id ASC
                     LIMIT :lim
