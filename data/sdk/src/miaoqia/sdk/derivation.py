@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 
 import rfc8785
@@ -11,7 +12,29 @@ from .document import Document
 from .validation import validate_extraction
 
 
+_MAX_SAFE_INT = (1 << 53) - 1
+
+
+def _is_fast_rfc8785(value) -> bool:
+    """Return True when json.dumps(..., ensure_ascii=False, sort_keys=True) matches RFC 8785 byte-for-byte."""
+    t = type(value)
+    if t is str or t is bool or value is None:
+        return True
+    if t is int:
+        return abs(value) <= _MAX_SAFE_INT
+    if t is list:
+        return all(_is_fast_rfc8785(x) for x in value)
+    if t is dict:
+        return all(type(k) is str and k.isascii() and _is_fast_rfc8785(v) for k, v in value.items())
+    return False
+
+
 def canonical(value):
+    if _is_fast_rfc8785(value):
+        try:
+            return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        except (UnicodeEncodeError, ValueError, TypeError):
+            pass
     return rfc8785.dumps(value)
 
 

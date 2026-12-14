@@ -952,6 +952,15 @@ class Queries:
         self, items: list[tuple[str, int]], *, deadline=None
     ) -> tuple[list[tuple[dict, list[dict]]], set[str], set[str], dict[str, dict]]:
         """Load facts, closures, extra candidate sources, and notice temporals in one DB transaction."""
+        prepared, cluster_sibs, pl_sources, temporals, _ = self.prepare_facts_batch_with_preloaded(
+            items, deadline=deadline
+        )
+        return prepared, cluster_sibs, pl_sources, temporals
+
+    def prepare_facts_batch_with_preloaded(
+        self, items: list[tuple[str, int]], *, deadline=None
+    ) -> tuple[list[tuple[dict, list[dict]]], set[str], set[str], dict[str, dict], tuple[list, list]]:
+        """Load facts, closures, and raw project-link/cluster rows in one DB transaction so extras need no re-query."""
         from miaoqia.evidence.api.provenance import ProvenanceIntegrityError
 
         context = reqctx.current()
@@ -959,17 +968,29 @@ class Queries:
         if not context.purpose or self.provenance is None:
             raise ProvenanceIntegrityError("unbound source requirements reader")
         if not items:
-            return [], set(), set(), {}
+            return [], set(), set(), {}, ([], [])
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             matched, req_by_key = self._load_batch_closures_conn(conn, items)
             if not matched:
-                return [], set(), set(), {}
-            cluster_sibs = self._cluster_sibling_sources_conn(conn, matched)
-            pl_sources = self._project_link_sources_conn(conn, matched)
+                return [], set(), set(), {}, ([], [])
+            notices = [
+                f for f in matched
+                if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+                and isinstance(f.get("version"), int)
+            ]
+            pl_rows = list(self._resolve_project_link_rows(conn, notices)) if notices else []
+            pl_sources = self._project_link_sources_from_rows(pl_rows)
+            public_notice_ids = [f["id"] for f in notices if f.get("classification") == "public"]
+            cluster_rows = list(self._notice_clusters_rows_conn(conn, public_notice_ids)) if public_notice_ids else []
+            cluster_sibs = {
+                r["source_id"]
+                for r in cluster_rows
+                if isinstance(r.get("source_id"), str) and r["source_id"]
+            }
             temp_rows = self._notice_temporals_rows_conn(conn, matched)
         prepared = self._resolve_batch_closures(matched, req_by_key, deadline=deadline)
-        return prepared, cluster_sibs, pl_sources, self._format_notice_temporals(temp_rows)
+        return prepared, cluster_sibs, pl_sources, self._format_notice_temporals(temp_rows), (pl_rows, cluster_rows)
 
     def _resolve_project_link_rows(self, conn, notices: list[dict]) -> list:
         """Resolve latest confirmed/fallback ProcurementProject content rows for a batch of notice facts."""
@@ -1027,16 +1048,10 @@ class Queries:
             {"ids": notice_ids, "vers": notice_versions},
         ).all()
 
-    def _project_link_sources_conn(self, conn, items: list[dict]) -> set[str]:
-        notices = [
-            f for f in items
-            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
-            and isinstance(f.get("version"), int)
-        ]
-        if not notices:
-            return set()
+    @staticmethod
+    def _project_link_sources_from_rows(rows: Sequence) -> set[str]:
         sources: set[str] = set()
-        for _, _, content in self._resolve_project_link_rows(conn, notices):
+        for _, _, content in rows:
             if not isinstance(content, dict) or content.get("classification") != "public":
                 continue
             if has_junk_project_code(content):
@@ -1045,6 +1060,16 @@ class Queries:
             if proj_rights and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights):
                 sources.update(t[len("public:"):] for t in proj_rights)
         return sources
+
+    def _project_link_sources_conn(self, conn, items: list[dict]) -> set[str]:
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int)
+        ]
+        if not notices:
+            return set()
+        return self._project_link_sources_from_rows(self._resolve_project_link_rows(conn, notices))
 
     def project_link_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
         """Return public source_ids referenced by linked ProcurementProjects so read transport can admit them."""
@@ -1063,23 +1088,18 @@ class Queries:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             return self._project_link_sources_conn(conn, notices)
 
-    def _project_links_conn(
-        self, conn, items: list[dict], *, approved_sources: frozenset[str] | None = None
-    ) -> dict[str, dict]:
-        notices = [
-            f for f in items
-            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
-            and isinstance(f.get("version"), int)
-        ]
-        if not notices:
-            return {}
+    @staticmethod
+    def _filter_eligible_project_links(
+        notices: list[dict],
+        rows: Sequence,
+        *,
+        approved_sources: frozenset[str] | None = None,
+    ) -> tuple[dict[str, tuple[str, dict]], set[tuple[str, int]]]:
         notice_rights = {f["id"]: set(f.get("rights_tags") or ()) for f in notices}
         approved_public_tags = (
             {f"public:{s}" for s in approved_sources if isinstance(s, str) and s}
             if approved_sources is not None else None
         )
-        rows = self._resolve_project_link_rows(conn, notices)
-
         eligible_projects: dict[str, tuple[str, dict]] = {}
         member_ref_pairs: set[tuple[str, int]] = set()
         for notice_id, project_id, content in rows:
@@ -1109,11 +1129,18 @@ class Queries:
                         and isinstance(ref.get("version"), int)
                     ):
                         member_ref_pairs.add((ref["id"], ref["version"]))
+        return eligible_projects, member_ref_pairs
 
-        member_contents: dict[tuple[str, int], dict] = {}
-        if member_ref_pairs:
-            m_ids = [pair[0] for pair in sorted(member_ref_pairs)]
-            m_vers = [pair[1] for pair in sorted(member_ref_pairs)]
+    @staticmethod
+    def _load_member_contents_conn(
+        conn, member_ref_pairs: set[tuple[str, int]], seed: dict[tuple[str, int], dict] | None = None
+    ) -> dict[tuple[str, int], dict]:
+        member_contents: dict[tuple[str, int], dict] = dict(seed) if seed else {}
+        missing = member_ref_pairs - set(member_contents)
+        if missing:
+            sorted_missing = sorted(missing)
+            m_ids = [pair[0] for pair in sorted_missing]
+            m_vers = [pair[1] for pair in sorted_missing]
             m_rows = conn.execute(
                 text("""
                     SELECT v.fact_id, v.version, v.content
@@ -1125,7 +1152,13 @@ class Queries:
             for m_fid, m_ver, m_content in m_rows:
                 if isinstance(m_content, dict):
                     member_contents[(m_fid, int(m_ver))] = m_content
+        return member_contents
 
+    @staticmethod
+    def _finalize_project_links(
+        eligible_projects: dict[str, tuple[str, dict]],
+        member_contents: dict[tuple[str, int], dict],
+    ) -> dict[str, dict]:
         links: dict[str, dict] = {}
         project_deadlines_cache: dict[str, dict[str, str]] = {}
         for notice_id, (project_id, content) in eligible_projects.items():
@@ -1146,6 +1179,23 @@ class Queries:
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry
         return links
+
+    def _project_links_conn(
+        self, conn, items: list[dict], *, approved_sources: frozenset[str] | None = None
+    ) -> dict[str, dict]:
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int)
+        ]
+        if not notices:
+            return {}
+        rows = self._resolve_project_link_rows(conn, notices)
+        eligible_projects, member_ref_pairs = self._filter_eligible_project_links(
+            notices, rows, approved_sources=approved_sources
+        )
+        member_contents = self._load_member_contents_conn(conn, member_ref_pairs) if member_ref_pairs else {}
+        return self._finalize_project_links(eligible_projects, member_contents)
 
     def project_links_batch(
         self,
@@ -1418,6 +1468,7 @@ class Queries:
         approved_sources: frozenset[str],
         need_project_links: bool = True,
         need_clusters: bool = True,
+        preloaded_extras: tuple[list, list] | None = None,
         deadline=None,
     ) -> tuple[dict[str, dict], dict[str, dict]]:
         """Resolve project links and notice cluster summaries in one read-only DB transaction."""
@@ -1435,12 +1486,34 @@ class Queries:
         public_notice_ids = [f["id"] for f in notices if f.get("classification") == "public"]
         project_links: dict[str, dict] = {}
         cluster_rows: list = []
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            if need_project_links:
-                project_links = self._project_links_conn(conn, notices, approved_sources=approved_sources)
-            if need_clusters and public_notice_ids:
-                cluster_rows = self._notice_clusters_rows_conn(conn, public_notice_ids)
+        if preloaded_extras is not None:
+            pl_rows, cluster_rows = preloaded_extras
+            if need_project_links and pl_rows:
+                eligible_projects, member_ref_pairs = self._filter_eligible_project_links(
+                    notices, pl_rows, approved_sources=approved_sources
+                )
+                if eligible_projects:
+                    seed_members = {
+                        (f["id"], f["version"]): f
+                        for f in notices
+                        if isinstance(f.get("version"), int)
+                    }
+                    if member_ref_pairs - set(seed_members):
+                        with self.database.tx(deadline=deadline) as conn:
+                            conn.execute(text("SET TRANSACTION READ ONLY"))
+                            member_contents = self._load_member_contents_conn(
+                                conn, member_ref_pairs, seed=seed_members
+                            )
+                    else:
+                        member_contents = seed_members
+                    project_links = self._finalize_project_links(eligible_projects, member_contents)
+        else:
+            with self.database.tx(deadline=deadline) as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                if need_project_links:
+                    project_links = self._project_links_conn(conn, notices, approved_sources=approved_sources)
+                if need_clusters and public_notice_ids:
+                    cluster_rows = self._notice_clusters_rows_conn(conn, public_notice_ids)
         clusters = (
             self._build_notice_clusters(public_notice_ids, cluster_rows, approved_sources)
             if need_clusters and public_notice_ids

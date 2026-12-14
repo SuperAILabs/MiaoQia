@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-faster/jx"
 	"github.com/superailabs/miaoqia/services/contracts"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
@@ -4383,6 +4385,100 @@ func TestP2_8_CREC_CRCC_UmbrellaOrgIsolation(t *testing.T) {
 			"crcc_hq": true, "crcc_11": true, "crcc_jianshe": true,
 			"jv_cross": true,
 		})
+	}
+}
+
+func TestPublicDiscoveryFieldsMatchesFullMarshalUnmarshal(t *testing.T) {
+	payload := `{
+		"id": "` + testPublicNotice + `",
+		"version": 3,
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:ccgp", "public:ggzy"],
+		"title": {"value": "某工程及设备采购项目"},
+		"notice_code": {"value": "NC-2026-001"},
+		"project_code": {"value": "PC-2026-001"},
+		"approval_code": {"value": "2501-330100-04-01-999999"},
+		"location": {"code": "330100", "name": "杭州市"},
+		"notice_type": "award",
+		"procurement_category": "goods",
+		"method": "public_tender",
+		"trading_system": "zhejiang_ggzy",
+		"buyer": {"name_raw": "杭州市财政局", "uscc": "11330100000000000X"},
+		"agency": {"name_raw": "杭州招标代理有限公司"},
+		"project_owner": {"name_raw": "杭州市城投集团"},
+		"single_source_supplier": {"name_raw": "单一来源供应商有限公司"},
+		"funding_source": {"value": "财政资金"},
+		"budget": {"value": "5000000", "currency": "CNY", "raw": "500万元"},
+		"max_price": {"value": "4900000", "currency": "CNY", "raw": "490万元"},
+		"award_amount": {"value": "4500000", "currency": "CNY", "raw": "450万元", "prov": {"confidence": 0.95, "method": "rule", "evidence_ref": "ev_01AAAAAAAAAAAAAAAAAAAAAAA1"}},
+		"result_details_pending": false,
+		"published_at": {"value": "2026-12-01T08:00:00Z", "precision": "second"},
+		"published_at_source": "portal_page",
+		"observed_at": "2026-12-01T09:00:00Z",
+		"subject_categories": [{"category": {"code": "medical_equipment", "name": "医疗设备"}}],
+		"flexible_attributes": [{"key": "质保期", "value": "3年"}],
+		"semantic_tags": [{"tag": "医疗器械"}],
+		"search_keywords": [{"keyword": "CT"}],
+		"decision_brief": {"summary": "核磁共振采购中标公告"},
+		"lots": [{
+			"name": {"value": "第一标段"},
+			"procurement_category": "goods",
+			"budget": {"value": "5000000", "currency": "CNY"},
+			"max_price": {"value": "4900000", "currency": "CNY"},
+			"award_amount": {"value": "4500000", "currency": "CNY"},
+			"evaluation_method": "综合评分法",
+			"consortium_allowed": true,
+			"authorization_required": true,
+			"items": [{"name": {"value": "CT设备"}, "spec": {"value": "64排"}, "brand_required": {"value": "联影"}, "model_required": {"value": "uCT"}, "categories": [{"code": "medical_equipment"}]}],
+			"requirements": [{"kind": "qualification", "text": {"value": "医疗器械经营许可证"}, "grade_required": {"value": "三级"}}],
+			"conditions": {"scope": {"value": "供货及安装"}, "sme_policy": {"value": "专门面向中小企业"}, "delivery_location": {"value": "杭州"}, "submission_place": {"value": "网上"}, "opening_place": {"value": "开标室一"}},
+			"deadlines": [{"type": "bid_submission", "at": {"value": "2026-11-20T01:30:00Z", "precision": "minute"}}],
+			"bid_results": [{"stage": "award", "result_kind": "winner", "is_winner": true, "rank": 1, "price_kind": "total", "price": {"value": "4500000", "currency": "CNY"}, "bidder": {"name_raw": "中标医疗公司"}, "consortium_members": [{"name_raw": "联合体成员公司"}], "awarded_items": [{"name": {"value": "CT设备"}, "spec": {"value": "64排"}, "brand": {"value": "联影"}, "model": {"value": "uCT"}, "manufacturer": {"name_raw": "上海联影医疗科技股份有限公司"}, "categories": [{"code": "medical_equipment"}]}]}],
+			"winners": [{"stage": "award", "result_kind": "winner", "is_winner": true, "price_kind": "total", "price": {"value": "4500000", "currency": "CNY"}, "bidder": {"name_raw": "中标医疗公司"}}],
+			"candidates": [{"stage": "candidate", "rank": 2, "bidder": {"name_raw": "第二候选公司"}}]
+		}],
+		"contract": {
+			"amount_kind": "total",
+			"amount": {"value": "4500000", "currency": "CNY"},
+			"supplier": {"name_raw": "中标医疗公司"},
+			"conditions": {"scope": {"value": "合同范围"}},
+			"items": [{"name": {"value": "CT设备"}, "brand": {"value": "联影"}}]
+		},
+		"acceptance": {"result": "passed", "scope": {"value": "全部验收合格"}},
+		"unknown_extra_field": {"quality": 1, "notes": ["ignored"]},
+		"raw_blob": "ignored-by-publicFactFields"
+	}`
+	var fact dataapi.Fact
+	if err := fact.UnmarshalJSON([]byte(payload)); err != nil {
+		t.Fatalf("fact.UnmarshalJSON: %v", err)
+	}
+	got, err := publicDiscoveryFields(fact)
+	if err != nil {
+		t.Fatalf("publicDiscoveryFields: %v", err)
+	}
+	var want publicFactFields
+	body, err := json.Marshal(&fact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("publicDiscoveryFields mismatch vs full round-trip:\ngot:  %+v\nwant: %+v", got, want)
+	}
+	// Unknown field + missing required classification rejects with ErrPublicUnavailable.
+	badFact := dataapi.Fact{
+		ID:      testPublicNotice,
+		Version: 1,
+		AdditionalProps: dataapi.FactAdditional{
+			"info_domain": jx.Raw(`"INF-PROC"`),
+			"rights_tags": jx.Raw(`["public:ccgp"]`),
+		},
+	}
+	if _, err := publicDiscoveryFields(badFact); !errors.Is(err, searchapi.ErrPublicUnavailable) {
+		t.Fatalf("expected ErrPublicUnavailable when classification missing, got %v", err)
 	}
 }
 

@@ -145,3 +145,48 @@ def test_cached_subgraph_depth_bound(graph, depth, leaf_first):
             evaluate(root, **kwargs)
     else:
         assert evaluate(root, **kwargs) == "名称"
+
+
+def test_canonical_fast_path_matches_rfc8785_exhaustively():
+    import rfc8785
+
+    cases = [
+        {},
+        [],
+        "",
+        None,
+        True,
+        False,
+        0,
+        -1,
+        (1 << 53) - 1,
+        -(1 << 53) + 1,
+        0.0,
+        -0.0,
+        3.141592653589793,
+        1e20,
+        "".join(chr(i) for i in range(32)),
+        "中文\b\t\n\f\r\"\\/\u2028\u2029🚀",
+        {
+            "z_key": "普通文本",
+            "a_key": [1, True, False, None, {"nested": "杭州市财政局（一标段）"}],
+            "m_key": [(1 << 53) - 1, -(1 << 53) + 1],
+        },
+        {
+            "中文键": "fallback-non-ascii-key",
+            "\U0001f680": "supplementary-key",
+            "b": 2,
+            "a": 1,
+        },
+        {
+            "float_inside": {"x": 1.0, "y": -0.0, "label": "医疗设备"},
+            "safe_ints": list(range(-5, 10)),
+        },
+    ]
+    for sample in cases:
+        assert canonical(sample) == rfc8785.dumps(sample)
+    for unsafe_int in (1 << 53, -(1 << 53), 1 << 63):
+        with pytest.raises(rfc8785.IntegerDomainError):
+            canonical(unsafe_int)
+
+

@@ -691,10 +691,16 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             elif prior != ver:
                 raise ValueError("conflicting versions for fact_id in batch")
 
+        preloaded_extras = None
         try:
-            loaded, bundle_sibs, bundle_pls, bundled_temps = facts.prepare_facts_batch_bundle(
-                pairs_req, deadline=deadline,
-            )
+            if hasattr(facts, "prepare_facts_batch_with_preloaded"):
+                loaded, bundle_sibs, bundle_pls, bundled_temps, preloaded_extras = (
+                    facts.prepare_facts_batch_with_preloaded(pairs_req, deadline=deadline)
+                )
+            else:
+                loaded, bundle_sibs, bundle_pls, bundled_temps = facts.prepare_facts_batch_bundle(
+                    pairs_req, deadline=deadline,
+                )
         except (ValueError, TypeError):
             raise Problem(503) from None
         bundled_extra_sources = bundle_sibs | bundle_pls
@@ -742,12 +748,18 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 verified_sources.update(sid for sid, ok in extra_admit_map.items() if ok)
 
             try:
+                extra_kwargs = (
+                    {"preloaded_extras": preloaded_extras}
+                    if preloaded_extras is not None
+                    else {}
+                )
                 project_links, notice_clusters = facts.resolve_facts_batch_extras(
                     loaded_facts,
                     approved_sources=frozenset(verified_sources),
                     need_project_links=True,
                     need_clusters=True,
                     deadline=deadline,
+                    **extra_kwargs,
                 )
             except (ValueError, TypeError):
                 raise Problem(503) from None

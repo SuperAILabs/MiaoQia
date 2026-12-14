@@ -2539,6 +2539,32 @@ def test_r22_r5_prepare_facts_batch_bundle_cluster_and_link_rights_isolation(pla
     assert res_allow.payload["notice_clusters"][ntc_a["id"]]["cluster_stage"] == "awarded"
     assert res_allow.payload["notice_clusters"][ntc_a["id"]]["member_count"] == 2
 
+    # 3. Direct parity check between prepare_facts_batch_bundle + resolve_facts_batch_extras
+    #    and prepare_facts_batch_with_preloaded + resolve_facts_batch_extras(preloaded_extras=...)
+    with reqctx.use(ctx):
+        b_loaded, b_sibs, b_pls, b_temps = query.prepare_facts_batch_bundle([(ntc_a["id"], 1)])
+        b_links_deny, b_cl_deny = query.resolve_facts_batch_extras(
+            [f for f, _ in b_loaded], approved_sources=frozenset({src_a})
+        )
+        b_links_allow, b_cl_allow = query.resolve_facts_batch_extras(
+            [f for f, _ in b_loaded], approved_sources=frozenset({src_a, src_b})
+        )
+        p_loaded, p_sibs, p_pls, p_temps, p_raw = query.prepare_facts_batch_with_preloaded([(ntc_a["id"], 1)])
+        p_links_deny, p_cl_deny = query.resolve_facts_batch_extras(
+            [f for f, _ in p_loaded], approved_sources=frozenset({src_a}), preloaded_extras=p_raw
+        )
+        p_links_allow, p_cl_allow = query.resolve_facts_batch_extras(
+            [f for f, _ in p_loaded], approved_sources=frozenset({src_a, src_b}), preloaded_extras=p_raw
+        )
+    assert p_loaded == b_loaded
+    assert p_sibs == b_sibs
+    assert p_pls == b_pls
+    assert p_temps == b_temps
+    assert p_links_deny == b_links_deny
+    assert p_cl_deny == b_cl_deny
+    assert p_links_allow == b_links_allow
+    assert p_cl_allow == b_cl_allow
+
 
 def test_r22_r5_approval_code_row_deleted_when_removed(plane):
     """Real PG (P2 #9): dom_project_approval_codes row is deleted when a new project version drops approval_code."""

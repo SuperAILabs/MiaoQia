@@ -754,9 +754,79 @@ type publicFactFields struct {
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
 	var fields publicFactFields
-	body, err := json.Marshal(&fact)
-	if err != nil || json.Unmarshal(body, &fields) != nil || fields.Domain == "" ||
-		fields.Classification == "" || len(fields.RightsTags) == 0 {
+	for k, raw := range fact.AdditionalProps {
+		var err error
+		switch k {
+		case "info_domain":
+			err = json.Unmarshal(raw, &fields.Domain)
+		case "classification":
+			err = json.Unmarshal(raw, &fields.Classification)
+		case "rights_tags":
+			err = json.Unmarshal(raw, &fields.RightsTags)
+		case "title":
+			err = json.Unmarshal(raw, &fields.Title)
+		case "notice_code":
+			err = json.Unmarshal(raw, &fields.NoticeCode)
+		case "project_code":
+			err = json.Unmarshal(raw, &fields.ProjectCode)
+		case "approval_code":
+			err = json.Unmarshal(raw, &fields.ApprovalCode)
+		case "location":
+			err = json.Unmarshal(raw, &fields.Region)
+		case "notice_type":
+			err = json.Unmarshal(raw, &fields.NoticeType)
+		case "procurement_category":
+			err = json.Unmarshal(raw, &fields.ProcurementCategory)
+		case "method":
+			err = json.Unmarshal(raw, &fields.Method)
+		case "trading_system":
+			err = json.Unmarshal(raw, &fields.TradingSystem)
+		case "buyer":
+			err = json.Unmarshal(raw, &fields.Buyer)
+		case "agency":
+			err = json.Unmarshal(raw, &fields.Agency)
+		case "project_owner":
+			err = json.Unmarshal(raw, &fields.ProjectOwner)
+		case "single_source_supplier":
+			err = json.Unmarshal(raw, &fields.SingleSourceSupplier)
+		case "funding_source":
+			err = json.Unmarshal(raw, &fields.FundingSource)
+		case "budget":
+			err = json.Unmarshal(raw, &fields.Budget)
+		case "max_price":
+			err = json.Unmarshal(raw, &fields.MaxPrice)
+		case "award_amount":
+			err = json.Unmarshal(raw, &fields.AwardAmount)
+		case "result_details_pending":
+			err = json.Unmarshal(raw, &fields.ResultDetailsPending)
+		case "published_at":
+			err = json.Unmarshal(raw, &fields.PublishedAt)
+		case "published_at_source":
+			err = json.Unmarshal(raw, &fields.PublishedAtSource)
+		case "observed_at":
+			err = json.Unmarshal(raw, &fields.ObservedAt)
+		case "subject_categories":
+			err = json.Unmarshal(raw, &fields.SubjectCategories)
+		case "flexible_attributes":
+			err = json.Unmarshal(raw, &fields.FlexibleAttributes)
+		case "semantic_tags":
+			err = json.Unmarshal(raw, &fields.SemanticTags)
+		case "search_keywords":
+			err = json.Unmarshal(raw, &fields.SearchKeywords)
+		case "decision_brief":
+			err = json.Unmarshal(raw, &fields.DecisionBrief)
+		case "lots":
+			err = json.Unmarshal(raw, &fields.Lots)
+		case "contract":
+			err = json.Unmarshal(raw, &fields.Contract)
+		case "acceptance":
+			err = json.Unmarshal(raw, &fields.Acceptance)
+		}
+		if err != nil {
+			return fields, searchapi.ErrPublicUnavailable
+		}
+	}
+	if fields.Domain == "" || fields.Classification == "" || len(fields.RightsTags) == 0 {
 		return fields, searchapi.ErrPublicUnavailable
 	}
 	return fields, nil

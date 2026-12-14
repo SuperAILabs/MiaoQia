@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	publicQueryTimeout   = 8 * time.Second
-	publicCursorTTL      = 15 * time.Minute
-	maxPublicCursor      = 16384
-	minPublicAuthChunk   = 8
-	maxPublicAmountCNY   = 1e15
-	maxPublicFilterItems = 32
-	maxCollapseWindow    = 10000
+	publicQueryTimeout          = 8 * time.Second
+	publicCursorTTL             = 15 * time.Minute
+	maxPublicCursor             = 16384
+	minPublicAuthChunk          = 8
+	maxPublicAmountCNY          = 1e15
+	maxPublicFilterItems        = 32
+	maxCollapseWindow           = 10000
+	publicFacetPrecisionThreshold = 3000
 )
 
 func validPublicGroupBy(groupBy api.PublicGroupBy) bool {
@@ -373,7 +374,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 }
 
 // The OpenSearch hit allows only ref to be read from _source.
-func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, allowedSources ...[]string) (publicFindResult, error) {
+func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
 	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
 		return publicFindResult{}, nil
 	}
@@ -383,8 +384,11 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 	}
 	query := buildPublicBoolQuery(q, groupBy == api.PublicGroupByProject, srcFilter)
 	size := maxPublicCandidates
+	if pageSize > 0 {
+		size = min(maxPublicCandidates, max(pageSize*2, 64))
+	}
 	if groupBy == api.PublicGroupByProject {
-		size = min(maxPublicCandidates, maxCollapseWindow-from)
+		size = min(size, maxCollapseWindow-from)
 	}
 	request := map[string]any{
 		"pit":              map[string]string{"id": pit, "keep_alive": publicPITLifetime},
@@ -413,7 +417,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			return map[string]any{
 				"terms": termsSpec,
 				"aggs": map[string]any{
-					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": publicFacetPrecisionThreshold}},
 				},
 			}
 		}
@@ -1012,13 +1016,13 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 			allowedSources = []string{}
 		}
 	}
-	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, allowedSources)
+	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		freshPIT, pitErr := s.index.openPIT(ctx, current.Generation)
 		if pitErr != nil {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
-		found, err = s.index.find(ctx, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, allowedSources)
+		found, err = s.index.find(ctx, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 		if errors.Is(err, errPublicPIT) {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
