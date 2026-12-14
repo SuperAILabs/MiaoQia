@@ -114,6 +114,72 @@ def test_evaluate_single_notice_retries_transient_sse_overloaded(monkeypatch):
     assert out["usage"] == {"input_tokens": 120, "output_tokens": 30, "reasoning_tokens": 12}
 
 
+def test_evaluate_single_notice_retries_incomplete_sse_runtime_error(monkeypatch):
+    monkeypatch.setattr(cpe.time, "sleep", lambda _s: None)
+    calls: list[int] = []
+
+    class _Stream:
+        def __init__(self, idx: int):
+            self._idx = idx
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+        def get_final_response(self):
+            if self._idx == 0:
+                raise RuntimeError("Didn't receive a `response.completed` event.")
+            return SimpleNamespace(
+                output_parsed=cpe.CategoryEvalJudgement(
+                    verdict="TP",
+                    suggested_category="medical_equipment",
+                    rationale="医用CT设备采购",
+                ),
+                usage=SimpleNamespace(
+                    input_tokens=50,
+                    output_tokens=15,
+                    output_tokens_details=SimpleNamespace(reasoning_tokens=5),
+                ),
+            )
+
+    class _Client:
+        def __init__(self):
+            self.responses = self
+
+        def stream(self, **_kwargs):
+            idx = len(calls)
+            calls.append(idx)
+            return _Stream(idx)
+
+    sample = cpe.SampleNotice(
+        fact_id="ntc_01TEST00000000000000000002",
+        category="medical_equipment",
+        title="某医院64排CT设备采购项目",
+        notice_type="tender",
+        procurement_category="goods",
+        buyer_name="某市医院",
+        source_id="src-test",
+        subject_categories=("medical_equipment",),
+        budget_cny="2000000",
+        award_amount_cny=None,
+    )
+    out = cpe.evaluate_single_notice(
+        _Client(),
+        sample,
+        model="gpt-6.1-terra",
+        reasoning_effort="medium",
+        max_retries=2,
+    )
+    assert len(calls) == 2
+    assert out["status"] == "ok"
+    assert out["verdict"] == "TP"
+
+
 def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypatch, tmp_path):
     env_file = tmp_path / "llm.env"
     env_file.write_text("LLM_CLEANER_API_KEY=sk-test\nLLM_CLEANER_BASE_URL=https://orbit.paiart.com/v1\n", encoding="utf-8")

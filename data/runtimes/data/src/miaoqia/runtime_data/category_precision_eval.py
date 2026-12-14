@@ -36,6 +36,23 @@ _TRANSIENT_ERROR_CODES = frozenset({
     "overloaded_error",
 })
 
+_TRANSPORT_ERRS: list[type[BaseException]] = [
+    openai.APIConnectionError,
+    openai.APITimeoutError,
+    TimeoutError,
+    OSError,
+    RuntimeError,
+]
+for _mod_name in ("httpx", "httpx2"):
+    try:
+        _mod = __import__(_mod_name)
+        _http_err = getattr(_mod, "HTTPError", None)
+        if isinstance(_http_err, type) and issubclass(_http_err, Exception):
+            _TRANSPORT_ERRS.append(_http_err)
+    except ImportError:
+        pass
+_TRANSIENT_STREAM_ERRORS = tuple(_TRANSPORT_ERRS)
+
 _CATEGORY_DEFINITIONS: dict[str, str] = {
     "medical_equipment": (
         "医疗器械设备（medical_equipment）：仅包含用于医院/医疗/临床/疾控/血站等医疗机构的医用诊疗设备、影像设备、"
@@ -322,7 +339,7 @@ def evaluate_single_notice(
                 time.sleep(min(20.0, 1.5 * (2**attempt)) + rand.uniform(0.0, 1.0))
                 continue
             return {"sample": sample, "status": "error", "error": last_error, "usage": {}}
-        except (openai.APIConnectionError, openai.APITimeoutError, TimeoutError, OSError) as exc:
+        except _TRANSIENT_STREAM_ERRORS as exc:
             last_error = type(exc).__name__
             if attempt < max_retries:
                 time.sleep(min(20.0, 1.5 * (2**attempt)) + rand.uniform(0.0, 1.0))
